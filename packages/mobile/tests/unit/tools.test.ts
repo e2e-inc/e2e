@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { defineEngine } from '@e2e-dev/core/engine';
 import { foldTools, unstable_deviceSession, mobileTools, tvTools } from '../../src/tools.ts';
 import { cleanup, harness, type Harness, type HarnessOptions, IOS_TARGET, OWNER } from '../helpers/harness.ts';
+import { ANDROID_ID_SNAPSHOT } from '../helpers/fake-client.ts';
 
 /** A worker started on a harness, its target's app `app` (none by default), and no handle open yet. */
 async function started(options: HarnessOptions, app: { readonly bundleId?: string } = {}): Promise<Harness> {
@@ -38,6 +39,7 @@ describe('agent tool pack', () => {
     const androidH = await started({ platform: 'android', device: 'emulator-5554' });
     iosH.fake.respond('apps.open', () => ({ appName: 'Reminders' }));
     androidH.fake.respond('apps.open', () => ({ appName: 'Clock' }));
+    androidH.fake.respond('capture.snapshot', () => ANDROID_ID_SNAPSHOT);
     const [ios, android, iosFake, androidFake] = [iosH.engine, androidH.engine, iosH.fake, androidH.fake];
     const tools = mobileTools(ios, android);
     const run = async (name: string, input: unknown) =>
