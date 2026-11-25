@@ -1503,6 +1503,7 @@ export interface BrowserProvider {
 export interface BrowserProviderDownloads {
   readonly dir: string;
   read(lease: BrowserLease, file: string, context: BrowserDownloadContext): Promise<Uint8Array>;
+  before?(lease: BrowserLease, context: Omit<BrowserDownloadContext, 'suggestedFilename' | 'before'>): Promise<unknown>;
 }
 
 export interface BrowserLease {
@@ -1649,6 +1650,13 @@ to fetch the bytes through the provider's API (see
 [Notte](/integrations/notte#downloads)). Without `downloads`, calling
 `waitForDownload` on a remote browser fails. Local browser providers don't
 need it.
+
+A service that stores downloads by name can't tell a new download from an
+older file of the same name. Implement `before` to note what is already
+stored: the engine calls it once per `waitForDownload` or
+`waitForDownloads`, before the trigger runs, and passes its result to each
+`read` of that wait as `context.before`. A `before` that throws fails the
+wait with `ENGINE_FAILURE`, naming the provider.
 
 ### Recording on the provider
 
