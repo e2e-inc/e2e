@@ -43,7 +43,7 @@ export type ActionTarget =
   | { readonly kind: 'locator'; readonly locator: PwLocator }
   | { readonly kind: 'element'; readonly element: ElementHandle<Element> };
 
-interface Rect {
+export interface Rect {
   x: number;
   y: number;
   width: number;
@@ -59,6 +59,7 @@ interface Rect {
 type Actionable = Pick<
   PwLocator,
   | 'click'
+  | 'tap'
   | 'dblclick'
   | 'fill'
   | 'press'
@@ -86,7 +87,7 @@ export async function targetPage(target: ActionTarget): Promise<Page> {
  * element to resolve; an element handle is already resolved, so its box is
  * read immediately.
  */
-function targetBoundingBox(target: ActionTarget, timeout: number): Promise<Rect | null> {
+export function targetBoundingBox(target: ActionTarget, timeout: number): Promise<Rect | null> {
   return target.kind === 'locator'
     ? target.locator.boundingBox({ timeout })
     : target.element.boundingBox();
@@ -102,24 +103,20 @@ async function scrollIntoViewNearest(target: ActionTarget): Promise<void> {
 }
 
 /**
- * Drags one target onto another with the pointer.
- *
- * `Locator.dragTo` exists but takes a locator on both sides, and a node the
- * agent reached through its observed reference is an element handle — which used
- * to make the whole verb unavailable for exactly the elements that have no
- * locator: an unlabelled thumbnail, an empty drop zone. Driving the pointer
- * works for both kinds because a handle has a bounding box like anything else.
- *
+ * Resolves viewport endpoints for a drag from `source` to `destination`,
+ * checking actionability on `source` first and minimally scrolling
+ * `destination` into view if needed.
  */
-export async function performPointerDrag(
+export async function resolveDragEndpoints(
   source: ActionTarget,
   destination: ActionTarget,
   timeout: number,
-): Promise<void> {
+  options: { readonly skipHover?: boolean } = {},
+): Promise<{ readonly page: Page; readonly start: Point; readonly end: Point }> {
   // Hover the source first: it auto-waits for actionability and scrolls the
   // source into view, and the gesture starts there, so its position is the one
-  // that has to hold.
-  await asActionable(source).hover({ timeout });
+  // that has to hold. Touch drags check actionability without moving the mouse.
+  if (options.skipHover !== true) await asActionable(source).hover({ timeout });
   const page = await targetPage(source);
   const viewport = await currentViewport(page);
   let from = await targetBoundingBox(source, timeout);
@@ -166,6 +163,25 @@ export async function performPointerDrag(
       );
     }
   }
+  return { page, start, end };
+}
+
+/**
+ * Drags one target onto another with the pointer.
+ *
+ * `Locator.dragTo` exists but takes a locator on both sides, and a node the
+ * agent reached through its observed reference is an element handle — which used
+ * to make the whole verb unavailable for exactly the elements that have no
+ * locator: an unlabelled thumbnail, an empty drop zone. Driving the pointer
+ * works for both kinds because a handle has a bounding box like anything else.
+ *
+ */
+export async function performPointerDrag(
+  source: ActionTarget,
+  destination: ActionTarget,
+  timeout: number,
+): Promise<void> {
+  const { page, start, end } = await resolveDragEndpoints(source, destination, timeout);
   await page.mouse.move(start.x, start.y);
   await page.mouse.down();
   // Two moves: HTML5 drag-and-drop commits on `dragover`, and one move into the
@@ -603,7 +619,7 @@ async function wheelRendered(page: Page, deltaX: number, deltaY: number): Promis
  * replaces the timers, so it takes the native ones the clock keeps: a paused
  * clock would otherwise hold every scroll until its timeout.
  */
-function nextRenderedFrame(): Promise<void> {
+export function nextRenderedFrame(): Promise<void> {
   if (document.visibilityState === 'hidden') return Promise.resolve();
   // oxlint-disable-next-line no-underscore-dangle -- Playwright's name for its page clock, which keeps the native timers
   const native = (window as ClockHost).__pwClock?.builtins ?? window;

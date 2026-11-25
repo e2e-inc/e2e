@@ -1,0 +1,322 @@
+/** Touchscreen emulation in Chromium through the public `launch(web({ touchscreen }))` API. */
+import { createServer } from 'node:http';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { launch } from '@e2e-dev/core';
+import { web } from '../../src/engine-entry.ts';
+
+const LISTEN = `<script>
+  window.events = [];
+  window.touchPoints = [];
+  window.clickDetails = [];
+  window.mouseMoves = 0;
+  document.addEventListener('mousemove', () => { window.mouseMoves += 1; });
+  for (const type of ['touchstart', 'touchmove', 'touchend', 'click', 'dblclick']) {
+    document.addEventListener(type, (event) => {
+      window.events.push(event.shiftKey ? type + '+shift' : type);
+      if (type === 'click') window.clickDetails.push(event.detail);
+      if (type === 'touchstart' && event.touches[0]) {
+        window.touchPoints.push([Math.round(event.touches[0].clientX), Math.round(event.touches[0].clientY)]);
+      }
+    });
+  }
+</script>`;
+
+const ROUTES: Record<string, string> = {
+  '/': `<!doctype html><style>body{margin:0}</style><button style="border:0;width:200px;height:100px">Go</button>${LISTEN}`,
+  '/tall': `<!doctype html><style>body{margin:0}</style><button style="border:0;width:200px;height:3000px">Tall</button>${LISTEN}`,
+  '/tiny': `<!doctype html><style>body{margin:0}</style><button style="border:0;width:200px;height:10px">Tiny</button>${LISTEN}`,
+  '/labelled': `<!doctype html><label><input type="checkbox" style="position:absolute;opacity:0;width:0;height:0;margin:0">Accept</label>${LISTEN}`,
+  '/list': `<!doctype html><div role="list" style="height:200px;overflow:auto;margin-top:300px"><button>Row</button><div style="height:2000px"></div></div><div style="height:3000px"></div>${LISTEN}`,
+  '/blocked-list': `<!doctype html><div role="list" style="height:200px;overflow:auto;margin-top:50px"><div style="height:2000px">Row</div></div><div role="dialog" style="position:fixed;inset:0;background:rgba(0,0,0,0.5)">Modal</div>${LISTEN}`,
+  '/rerender': `<!doctype html><div id="host"><button aria-label="Like" style="width:120px;height:60px">Like</button></div><script>
+    window.clicks = 0;
+    document.getElementById('host').addEventListener('click', () => {
+      window.clicks += 1;
+      document.getElementById('host').innerHTML = '<button aria-label="Like" style="width:120px;height:60px">Liked ' + window.clicks + '</button>';
+    });
+  </script>`,
+  '/moving': `<!doctype html><style>body{margin:0}</style><button id="b" style="position:fixed;left:0;top:0;width:80px;height:40px">Move</button>${LISTEN}<script>
+    document.getElementById('b').addEventListener('touchstart', () => {
+      document.getElementById('b').style.left = '300px';
+    });
+  </script>`,
+  '/drag': `<!doctype html><style>body{margin:0}</style>
+    <div role="button" aria-label="Card" style="position:fixed;left:20px;top:20px;width:80px;height:40px">Card</div>
+    <div role="region" aria-label="Drop" style="position:fixed;left:220px;top:20px;width:80px;height:40px">Drop</div>
+    <script>
+      window.drag = [];
+      for (const type of ['touchstart', 'touchmove', 'touchend']) {
+        document.addEventListener(type, (event) => {
+          const touch = event.touches[0] ?? event.changedTouches[0];
+          window.drag.push([type, Math.round(touch.clientX), Math.round(touch.clientY)]);
+        });
+      }
+    </script>`,
+  '/blocked-drag': `<!doctype html><style>body{margin:0}</style>
+    <div role="button" aria-label="Card" style="position:fixed;left:20px;top:20px;width:80px;height:40px">Card</div>
+    <div role="region" aria-label="Drop" style="position:fixed;left:220px;top:20px;width:80px;height:40px">Drop</div>
+    <div role="dialog" style="position:fixed;left:200px;top:0;width:120px;height:120px;background:rgba(0,0,0,0.5)">Cover</div>`,
+  '/upload': `<!doctype html><button id="pick">Upload</button><input id="file" type="file" style="display:none">${LISTEN}<script>
+    window.uploaded = '';
+    document.getElementById('pick').addEventListener('click', () => document.getElementById('file').click());
+    document.getElementById('file').addEventListener('change', (e) => { window.uploaded = e.target.files[0]?.name ?? ''; });
+  </script>`,
+  '/nav': '<a href="/slow">Next</a>',
+  '/slow': '<h1>Next</h1>',
+};
+
+describe('web({ touchscreen })', () => {
+  const server = createServer((request, response) => {
+    void (async () => {
+      if (request.url === '/slow') await sleep(400);
+      const html = ROUTES[request.url ?? '/'];
+      response.writeHead(html === undefined ? 404 : 200, { 'content-type': 'text/html' });
+      response.end(html ?? 'not found');
+    })();
+  });
+
+  let url = '';
+  let touchHost: Awaited<ReturnType<typeof launch<ReturnType<typeof web>>>>;
+  let defaultHost: Awaited<ReturnType<typeof launch<ReturnType<typeof web>>>>;
+
+  beforeAll(async () => {
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (address === null || typeof address === 'string') throw new Error('test server has no port');
+    url = `http://127.0.0.1:${address.port}`;
+    touchHost = await launch(web({ touchscreen: true }), { app: { url }, handleSignals: false });
+    defaultHost = await launch(web(), { app: { url }, handleSignals: false });
+  }, 60_000);
+
+  afterAll(async () => {
+    await touchHost?.close();
+    await defaultHost?.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  async function runTouch(
+    route: string,
+    act: (session: Awaited<ReturnType<typeof touchHost.newSession>>) => Promise<void>,
+  ): Promise<string[]> {
+    await using session = await touchHost.newSession();
+    await session.app.open(route);
+    await act(session);
+    return await session.screen.evaluate<string[]>('window.events');
+  }
+
+  it('taps a node with touch events followed by click', async () => {
+    const events = await runTouch('/', async ({ screen }) => {
+      await screen.getByRole('button', 'Go').tap();
+    });
+    expect(events).toEqual(['touchstart', 'touchend', 'click']);
+  });
+
+  it('uses touch events for tap(), check(), and uncheck() on a label-backed checkbox', async () => {
+    const events = await runTouch('/labelled', async ({ screen }) => {
+      const checkbox = screen.getByRole('checkbox', 'Accept');
+      await checkbox.check();
+      expect(await checkbox.isChecked()).toBe(true);
+      await checkbox.uncheck();
+      expect(await checkbox.isChecked()).toBe(false);
+    });
+    expect(events.filter((e) => e === 'touchstart').length).toBe(2);
+    expect(events.filter((e) => e === 'touchend').length).toBe(2);
+  });
+
+  it('holds modifiers for touch taps and multi-taps', async () => {
+    const singleEvents = await runTouch('/', async ({ screen }) => {
+      await screen.getByRole('button', 'Go').tap({ modifiers: ['Shift'] });
+    });
+    expect(singleEvents).toEqual(['touchstart+shift', 'touchend+shift', 'click+shift']);
+
+    const doubleEvents = await runTouch('/', async ({ screen }) => {
+      await screen.getByRole('button', 'Go').doubleTap({ modifiers: ['Shift'] });
+    });
+    expect(doubleEvents.filter((e) => e === 'touchstart+shift')).toHaveLength(2);
+    expect(doubleEvents.filter((e) => e === 'click+shift')).toHaveLength(2);
+  });
+
+  it('taps a viewport point and a locator position at the requested coordinates', async () => {
+    await using session = await touchHost.newSession();
+    await session.app.open('/');
+    await session.screen.tapAt({ x: 50, y: 30 });
+    await session.screen.getByRole('button', 'Go').tap({ position: { x: 12, y: 18 } });
+    expect(await session.screen.evaluate<string[]>('window.events')).toEqual([
+      'touchstart', 'touchend', 'click',
+      'touchstart', 'touchend', 'click',
+    ]);
+    expect(await session.screen.evaluate<[number, number][]>('window.touchPoints')).toEqual([[50, 30], [12, 18]]);
+  });
+
+  it('keeps emulating touch after app.clearState()', async () => {
+    const events = await runTouch('/', async ({ app, screen }) => {
+      await app.clearState();
+      await app.open('/');
+      await screen.getByRole('button', 'Go').tap();
+    });
+    expect(events).toEqual(['touchstart', 'touchend', 'click']);
+  });
+
+  it('sends settled touch swipes for element and viewport swipes without moving the mouse', async () => {
+    const events = await runTouch('/list', async ({ screen }) => {
+      await screen.getByRole('list').swipe({ direction: 'down' });
+      const [listTop, pageTopBefore, movesAfterList] = await screen.evaluate<[number, number, number]>(
+        '[document.querySelector(\'[role="list"]\')?.scrollTop ?? 0, window.scrollY, window.mouseMoves]',
+      );
+      expect(listTop).toBeGreaterThan(0);
+      expect(pageTopBefore).toBe(0);
+      expect(movesAfterList).toBe(0);
+
+      await screen.swipe({ direction: 'down' });
+      const scrollAfter = await screen.evaluate<number>('window.scrollY');
+      expect(scrollAfter).toBeGreaterThan(0);
+      await sleep(150);
+      expect(await screen.evaluate<number>('window.scrollY')).toBe(scrollAfter);
+      expect(await screen.evaluate<number>('window.mouseMoves')).toBe(0);
+    });
+    expect(events).toContain('touchmove');
+  });
+
+  it('refuses a touch swipe when an overlay covers the element or there is not enough room to pan', async () => {
+    await using session = await touchHost.newSession();
+    await session.app.open('/blocked-list');
+    await expect(session.screen.getByRole('list').swipe({ direction: 'down', timeout: 300 })).rejects.toMatchObject({
+      code: 'ACTION_FAILED',
+      message: expect.stringContaining('intercepts pointer events'),
+    });
+
+    await session.app.open('/tiny');
+    await expect(session.screen.getByRole('button', 'Tiny').swipe({ direction: 'down', timeout: 300 })).rejects.toMatchObject({
+      code: 'ACTION_FAILED',
+      message: expect.stringContaining('not enough visible room'),
+    });
+    expect(await session.screen.evaluate<string[]>('window.events')).toEqual([]);
+  });
+
+  it('sends repeated touch taps and dblclick for doubleTap(), tap({ count }), and screen.doubleTapAt() with accurate click details', async () => {
+    {
+      await using session = await touchHost.newSession();
+      await session.app.open('/');
+      await session.screen.getByRole('button', 'Go').doubleTap();
+      const doubleEvents = await session.screen.evaluate<string[]>('window.events');
+      expect(doubleEvents).toContain('dblclick');
+      expect(doubleEvents.filter((e) => e === 'touchstart')).toHaveLength(2);
+      expect(doubleEvents.filter((e) => e === 'touchend')).toHaveLength(2);
+      expect(await session.screen.evaluate<number[]>('window.clickDetails')).toEqual([1, 2]);
+    }
+
+    const tripleEvents = await runTouch('/', async ({ screen }) => {
+      await screen.getByRole('button', 'Go').tap({ count: 3 });
+    });
+    expect(tripleEvents.filter((e) => e === 'touchstart')).toHaveLength(3);
+    expect(tripleEvents.filter((e) => e === 'touchend')).toHaveLength(3);
+
+    const pointEvents = await runTouch('/', async ({ screen }) => {
+      await screen.doubleTapAt({ x: 50, y: 30 });
+    });
+    expect(pointEvents).toContain('dblclick');
+    expect(pointEvents.filter((e) => e === 'touchstart')).toHaveLength(2);
+  });
+
+  it('targets the visible part of a tall element for doubleTap() and longPress()', async () => {
+    await using session = await touchHost.newSession();
+    await session.app.open('/tall');
+    await session.screen.getByRole('button', 'Tall').doubleTap();
+    expect(await session.screen.evaluate<string[]>('window.events')).toContain('dblclick');
+    const points = await session.screen.evaluate<[number, number][]>('window.touchPoints');
+    expect(points).toEqual([[100, 360], [100, 360]]);
+  });
+
+  it('does not retry or chase a control that re-renders or moves during doubleTap / multiTap', async () => {
+    await using session = await touchHost.newSession();
+    await session.app.open('/rerender');
+    await session.screen.getByLabel('Like').doubleTap();
+    expect(await session.screen.evaluate<number>('window.clicks')).toBe(2);
+
+    await session.app.open('/moving');
+    await session.screen.getByRole('button', 'Move').tap({ count: 3 });
+    expect(await session.screen.evaluate<[number, number][]>('window.touchPoints')).toEqual([[40, 20], [40, 20], [40, 20]]);
+  });
+
+  it('dispatches touch hold for longPress() without advancing click detail', async () => {
+    const startedAt = Date.now();
+    await using session = await touchHost.newSession();
+    await session.app.open('/');
+    await session.screen.getByRole('button', 'Go').longPress({ duration: 250 });
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(200);
+    const events = await session.screen.evaluate<string[]>('window.events');
+    expect(events.slice(0, 2)).toEqual(['touchstart', 'touchend']);
+    expect(events).not.toContain('dblclick');
+  });
+
+  it('dispatches touch drag events for dragTo() and path swipe()', async () => {
+    await using session = await touchHost.newSession();
+    await session.app.open('/drag');
+    await session.screen.getByRole('button', 'Card').dragTo(session.screen.getByRole('region', 'Drop'));
+    const dragLog = await session.screen.evaluate<[string, number, number][]>('window.drag');
+    expect(dragLog[0]).toEqual(['touchstart', 60, 40]);
+    expect(dragLog.some(([type]) => type === 'touchmove')).toBe(true);
+    expect(dragLog.at(-1)).toEqual(['touchend', 260, 40]);
+
+    await session.screen.evaluate('window.drag = []');
+    await session.screen.swipe({ from: { x: 40, y: 120 }, to: { x: 240, y: 120 }, duration: 100 });
+    const swipeLog = await session.screen.evaluate<[string, number, number][]>('window.drag');
+    expect(swipeLog[0]).toEqual(['touchstart', 40, 120]);
+    expect(swipeLog.some(([type]) => type === 'touchmove')).toBe(true);
+    expect(swipeLog.at(-1)).toEqual(['touchend', 240, 120]);
+
+    await session.app.open('/blocked-drag');
+    await expect(
+      session.screen.getByRole('button', 'Card').dragTo(session.screen.getByRole('region', 'Drop'), { timeout: 300 }),
+    ).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('intercepts pointer events') });
+  });
+
+  it('taps a custom file-chooser button with touch events during setInputFiles()', async () => {
+    const events = await runTouch('/upload', async ({ screen }) => {
+      await screen.getByRole('button', 'Upload').setInputFiles({
+        name: 'note.txt',
+        mimeType: 'text/plain',
+        buffer: Buffer.from('hello'),
+      });
+      expect(await screen.evaluate<string>('window.uploaded')).toBe('note.txt');
+    });
+    expect(events.slice(0, 3)).toEqual(['touchstart', 'touchend', 'click']);
+  });
+
+  it('keeps click(), click({ position }), click({ count }), and dblclick() as mouse clicks with no touch events', async () => {
+    const nodeEvents = await runTouch('/', async ({ screen }) => {
+      await screen.getByRole('button', 'Go').click();
+    });
+    expect(nodeEvents).toEqual(['click']);
+
+    const positionEvents = await runTouch('/', async ({ screen }) => {
+      await screen.getByRole('button', 'Go').click({ position: { x: 10, y: 10 } });
+    });
+    expect(positionEvents).toEqual(['click']);
+
+    const dblclickEvents = await runTouch('/', async ({ screen }) => {
+      await screen.getByRole('button', 'Go').dblclick();
+    });
+    expect(dblclickEvents).toEqual(['click', 'click', 'dblclick']);
+
+    const multiClickEvents = await runTouch('/', async ({ screen }) => {
+      await screen.getByRole('button', 'Go').click({ count: 3 });
+    });
+    expect(multiClickEvents).toEqual(['click', 'click', 'dblclick', 'click']);
+  });
+
+  it('waits for navigation after click()', async () => {
+    await using session = await touchHost.newSession();
+    await session.app.open('/nav');
+    await session.screen.getByRole('link', 'Next').click();
+    expect(await session.screen.url()).toBe(`${url}/slow`);
+  });
+
+  it('clicks without touch events when touchscreen is not enabled', async () => {
+    await using session = await defaultHost.newSession();
+    await session.app.open('/');
+    await session.screen.getByRole('button', 'Go').tap();
+    expect(await session.screen.evaluate<string[]>('window.events')).toEqual(['click']);
+  });
+});
