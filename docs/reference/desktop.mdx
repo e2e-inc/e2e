@@ -393,7 +393,9 @@ expect(await main.isActive()).toBe(true);
   closed does nothing.
 - When the active window closes, `screen` reads the focused window again.
 - The Siri dialog macOS 27 can put over an app is read only when a test makes
-  it active.
+  it active. The engine takes any untitled dialog that holds an element
+  identified `siri` for that dialog, so don't give that identifier to an
+  element of your app's own untitled dialogs.
 - Windows on another macOS Space stay readable.
 - [`DesktopWindow`](#types) has the declaration.
 
