@@ -401,8 +401,8 @@ test('buys a ticket', async ({ screen }) => {
 - Call it in a test body, a `beforeEach` or `afterEach` hook, or a fixture.
   In a `beforeAll` or `afterAll` hook, a worker fixture, or an `openHost()`
   session the function runs, but no report has the step.
-- In a fixture, call it before or after `use()`. A `test.step` around
-  `use()` fails the test with `STEP_NOT_AWAITED`.
+- In a fixture, call it before or after `use()`. In a test-scoped fixture, a
+  `test.step` around `use()` fails the test with `STEP_NOT_AWAITED`.
 - A failed [`expect.soft`](/reference/expect#soft-assertions) inside it does not
   fail the step. A `test.skip()` inside it skips the test and the step
   passes.
