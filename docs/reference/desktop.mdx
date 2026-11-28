@@ -493,6 +493,8 @@ items. Window chrome (Close, Minimize, Zoom) is left out.
   window holds more than 8,000 elements, locators keep retrying until their
   timeout instead of returning false negatives, and screenshots of that
   window are refused.
+- On a locked screen, `desktop.windows()` and the reads of a window handle
+  fail rather than read every window as closed.
 - The app's menu bar isn't readable yet. Trigger a menu item with a key
   shortcut (`press`).
 - Browser windows, Electron apps, and web views aren't supported. Use
