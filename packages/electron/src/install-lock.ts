@@ -1,15 +1,8 @@
 /**
  * The lock a process holds while it writes a project's Electron binary, so
- * two never write one `electron` package at once: runs that start together,
- * or projects that link to the same package, would otherwise each extract
- * over the other and start a half-written framework.
- *
- * A file in the package's directory that names its holder, which the holder
- * touches while it holds it. A waiter takes it over at once when the holder,
- * on this host and pid namespace, has exited, and otherwise only once it has
- * gone untouched for the stale bound. `e2e` keeps the same lock for its
- * login store (`internal/file-lock.ts`), out of an engine's reach: an engine
- * imports `@e2e-dev/core/engine` only.
+ * two never extract into one `electron` package at once. A file that names
+ * its holder, as `e2e` keeps for its login store (`internal/file-lock.ts`),
+ * which an engine cannot import.
  */
 
 import { randomUUID } from 'node:crypto';
@@ -28,9 +21,8 @@ const RETRY_MS = 50;
 const STALE_MS = 10_000;
 
 /**
- * Waits for the lock at `lockPath`, for as long as its holder lives, and
- * returns its release. `onWait` is called once, when another process holds
- * it. The heartbeat does not keep the process alive.
+ * Waits for the lock at `lockPath` and returns its release. `onWait` is
+ * called once, when another process holds it.
  */
 export async function holdInstallLock(lockPath: string, onWait: () => void): Promise<() => void> {
   const token = `${holderHost()} ${process.pid} ${randomUUID()}`;
@@ -103,10 +95,8 @@ function readLock(lockPath: string): string | undefined {
 
 /**
  * True when the lock's holder on this host and pid namespace has exited, or
- * the lock has gone untouched for the stale bound. The bound covers what the
- * pid cannot tell: a lock from another host or container, a pid another
- * program now has, and a holder suspended that long, which then loses its
- * lock.
+ * the lock has gone untouched for the stale bound, which covers another
+ * host's holder and a pid another program now has.
  */
 function abandoned(lockPath: string): boolean {
   const [host, pid] = (readLock(lockPath) ?? '').split(' ');
@@ -130,10 +120,8 @@ function running(pid: number): boolean {
 }
 
 /**
- * Removes an abandoned lock, false when another waiter is removing it.
- * Waiters take turns through a second lock file and check the holder again
- * inside their turn, so a lock another waiter created after the first check
- * is never removed.
+ * Removes an abandoned lock, false when another waiter is removing it. The
+ * waiter checks again inside its turn, so a lock created since stays.
  */
 function breakAbandoned(lockPath: string): boolean {
   const breaker = `${lockPath}.break`;

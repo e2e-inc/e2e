@@ -1,11 +1,8 @@
 /**
- * The process that downloads a project's Electron binary: it runs the
- * `electron` package's `install.js`, named in argv[2], while it holds that
- * package's install lock. The process that writes the binary is the one
- * that holds the lock, so a run that is killed leaves no unlocked writer
- * behind, and the next run waits for this process instead of extracting
- * over it. `install.js` leaves at once when the binary is in place, which
- * is the check a process that waited for the lock needs.
+ * Runs the `electron` package's `install.js`, named in argv[2], while it
+ * holds that package's install lock. The writer holds the lock, so a run
+ * that is killed leaves no unlocked writer behind. `install.js` leaves at
+ * once when the binary is in place: the check a process that waited needs.
  */
 
 import { createRequire } from 'node:module';
