@@ -555,6 +555,12 @@ describe('e2e init', () => {
     });
   });
 
+  it('adds the desktop engine an existing config imports, which has no preset of its own', async () => {
+    writeFileSync(path.join(dir, 'e2e.config.ts'), "import { desktop } from '@e2e-dev/desktop';\nexport default { targets: [{ engine: desktop(), app: { bundleId: 'com.example.todos' } }] };\n");
+    expect((await init(dir, { yes: true })).exitCode).toBe(0);
+    expect(JSON.parse(read('package.json')).devDependencies).toMatchObject({ '@e2e-dev/desktop': expect.any(String), '@e2e-dev/core': expect.any(String) });
+  });
+
   it('adds nothing for an existing config that imports zod alone, the schema library of the project', async () => {
     writeFileSync(path.join(dir, 'e2e.config.ts'), "import { z } from 'zod';\nexport default {};\n");
     expect((await init(dir, { yes: true })).exitCode).toBe(0);

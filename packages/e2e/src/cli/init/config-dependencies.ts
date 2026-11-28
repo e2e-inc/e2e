@@ -50,7 +50,11 @@ function importedSpecifiers(file: string, source: string): string[] {
 function importedDependencies(configPath: string, source: string): Readonly<Record<string, string>> {
   const specifiers = new Set(importedSpecifiers(configPath, source).filter((specifier) => aliasedFile(specifier, configPath) === undefined));
   const packages = new Set([...specifiers].flatMap((specifier) => PACKAGE_NAME.exec(specifier)?.[1] ?? []));
-  const engines = new Map(getEnginePresets().flatMap((preset) => Object.entries(preset.dependencies)));
+  // The engines a preset scaffolds, and the desktop engine, which has no preset but which a config may still import.
+  const engines = new Map([
+    ...getEnginePresets().flatMap((preset) => Object.entries(preset.dependencies)),
+    ...Object.entries(siblingDependency('@e2e-dev/desktop')),
+  ]);
   const providers = new Map(GATEWAYS.flatMap((gateway) => Object.entries(gateway.dependencies)));
   const core = siblingDependency('@e2e-dev/core');
 
