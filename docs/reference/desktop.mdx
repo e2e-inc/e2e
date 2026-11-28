@@ -413,9 +413,9 @@ background, like document-based apps, need `--headed` or
 `physicalInput: true`.
 
 - A `tap`, `doubleTap`, `secondaryTap`, `check`, `uncheck`, `fill`, `clear`,
-  or `selectOption` on a disabled control waits within the action's timeout
-  for the app to enable it, then fails with `ACTION_FAILED`. Nothing was
-  sent.
+  `focus`, a locator's `press`, or `selectOption` on a disabled control waits
+  within the action's timeout for the app to enable it, then fails with
+  `ACTION_FAILED`. Nothing was sent.
 - A box that already shows the state `check` or `uncheck` asks for is left
   alone.
 - A tap, secondary tap, `check`, `uncheck`, `fill`, `clear`, `focus`, or a
