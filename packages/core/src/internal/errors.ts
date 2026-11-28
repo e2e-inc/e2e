@@ -455,7 +455,9 @@ export function serializeError(
   }
   const stack = (error.cause instanceof Error ? error.cause.stack : undefined) ?? error.stack;
   if (stack !== undefined) serialized.stack = truncateUtf8(sanitizeRecordedText(redact(stack)), 65536);
-  const source = sourceLocation(stack, extras.projectRoot);
+  // The cause's stack shows where the failure began; when it began in an engine (a read cut short under an
+  // assertion), the error's own stack still names the test's line.
+  const source = sourceLocation(stack, extras.projectRoot) ?? (stack === error.stack ? undefined : sourceLocation(error.stack, extras.projectRoot));
   if (source !== undefined) serialized.source = source;
   return serialized;
 }

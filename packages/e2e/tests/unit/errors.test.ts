@@ -144,6 +144,14 @@ describe('serializeError', () => {
     });
   });
 
+  it("names the test's line from the error's own stack when its cause began in an engine", () => {
+    const cause = new Error('the window could not be read whole before the deadline');
+    cause.stack = 'EngineError: the window could not be read whole\n    at read (/repo/node_modules/@e2e-dev/desktop/dist/surface.js:10:5)';
+    const error = new TestError('ASSERTION_FAILED', 'expected text', { cause });
+    error.stack = 'TestError: expected text\n    at test (/repo/tests/a.e2e.ts:18:7)';
+    expect(serializeError(error, { projectRoot: '/repo' }).source).toMatchObject({ file: 'tests/a.e2e.ts', line: 18 });
+  });
+
   it('strips control characters and ANSI colors from messages', () => {
     const serialized = serializeError(new ConfigurationError('X', 'a\u0007b\u0001c'));
     expect(serialized.message).toBe('a\uFFFDb\uFFFDc');
