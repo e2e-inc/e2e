@@ -162,7 +162,7 @@ describe('downloading the Electron binary', { timeout: 60_000 }, () => {
   });
 
   // Passes without the lock too, which leaves nothing behind to wait for.
-  it('as a guard for the lock: downloads again after a download that was killed half way and left its lock', async () => {
+  it('as a guard for the lock: downloads again after a download that was killed half way', async () => {
     const { projects, installs, writer, binary, framework, finish, locked } = fixture('killed-download');
     const first = prepareRun(projects[0]);
     expect(await eventually(binary)).toBe(true);
@@ -207,6 +207,29 @@ describe('downloading the Electron binary', { timeout: 60_000 }, () => {
     });
     expect(describeExecutable(projects[0], undefined, {}).status).toBe('warn');
     expect(realFs.existsSync(binary)).toBe(true);
+  });
+
+  it('keeps a binary ELECTRON_OVERRIDE_DIST_PATH names ready while a download removes path.txt, since no download writes it', () => {
+    const { electron, projects } = fixture('late-override');
+    const pathFile = path.join(electron, 'path.txt');
+    writeFileSync(pathFile, 'electron');
+    const override = path.join(root, 'late-override', 'custom-dist');
+    mkdirSync(override);
+    writeFileSync(path.join(override, 'electron'), '');
+    // Another project's download removes path.txt just before the engine looks for the override's binary.
+    vi.mocked(existsSync).mockImplementation((target) => {
+      if (target === path.join(override, 'electron')) realFs.rmSync(pathFile, { force: true });
+      return realFs.existsSync(target);
+    });
+    expect(describeExecutable(projects[0], undefined, { ELECTRON_OVERRIDE_DIST_PATH: override }).status).toBe('pass');
+    expect(realFs.existsSync(pathFile)).toBe(false);
+  });
+
+  it('as a guard for a path.txt that cannot be read: reports the error, where a missing one means not downloaded', () => {
+    const { electron, projects } = fixture('unreadable-path');
+    // A directory is unreadable as a file on every platform and for every user.
+    mkdirSync(path.join(electron, 'path.txt'));
+    expect(() => describeExecutable(projects[0], undefined, {})).toThrow();
   });
 
   it('downloads again after a cancelled download, also when a path.txt left behind names its half-written binary', async () => {

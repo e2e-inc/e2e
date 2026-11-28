@@ -33,8 +33,9 @@ type RunEnv = Readonly<Record<string, string | undefined>>;
 function namedBinary(directory: string): string {
   try {
     return readFileSync(path.join(directory, 'path.txt'), 'utf8').trim();
-  } catch {
-    return '';
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === 'ENOENT') return '';
+    throw cause;
   }
 }
 
@@ -54,8 +55,8 @@ function electronPackage(projectRoot: string, env: RunEnv): ElectronPackage | un
   const override = env['ELECTRON_OVERRIDE_DIST_PATH'];
   const overridden = override !== undefined && override !== '';
   const binary = overridden ? path.join(override, relative === '' ? 'electron' : relative) : relative === '' ? undefined : path.join(directory, 'dist', relative);
-  // `path.txt` is read again once the binary is found: a download that began in between removed it before it wrote this binary.
-  const ready = binary !== undefined && existsSync(binary) && namedBinary(directory) === relative;
+  // `path.txt` is read again once the package's binary is found: a download that began in between removed it before it wrote this binary. No download writes an override's binary.
+  const ready = binary !== undefined && existsSync(binary) && (overridden || namedBinary(directory) === relative);
   return { directory, binary: ready ? binary : undefined, version, ...(overridden && binary !== undefined ? { override: binary } : {}) };
 }
 
