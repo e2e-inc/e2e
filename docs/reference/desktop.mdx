@@ -418,8 +418,9 @@ background, like document-based apps, need `--headed` or
   sent.
 - A box that already shows the state `check` or `uncheck` asks for is left
   alone.
-- A tap, secondary tap, `check`, or `uncheck` on a hidden node scrolls it
-  into view first, or is refused. A failure after that scroll fails with
+- A tap, secondary tap, `check`, `uncheck`, `fill`, `clear`, `focus`, or a
+  locator's `press` on a hidden node scrolls it into view first, or is
+  refused. A failure after that scroll fails with
   `ACTION_FAILED` as an action that may have taken effect, and is never
   retried.
 - `scrollTo(edge)` fails with `UNSUPPORTED_CAPABILITY`. Use
