@@ -319,6 +319,13 @@ describe('ciJobs', () => {
     expect(targetsWithoutJob([{ name: 'web', platform: 'web' }, { name: 'ios', platform: 'ios' }])).toEqual([]);
   });
 
+  it('runs no desktop target in a generated job, and names the web targets beside one', () => {
+    const targets = [{ name: 'site', platform: 'web' }, { name: 'mac', platform: 'macos' }];
+    expect(ciJobs(targets, builds)).toEqual({ web: ['site'] });
+    expect(ciJobs([{ name: 'mac', platform: 'macos' }], builds)).toEqual({});
+    expect(targetsWithoutJob(targets)).toEqual([{ name: 'mac', platform: 'macos' }]);
+  });
+
   it('runs targets of other platforms, such as HTTP tests, in the web job, beside phone jobs too', () => {
     expect(ciJobs([{ name: 'default', platform: 'custom' }], builds)).toEqual({ web: 'all' });
     expect(ciJobs([{ name: 'api', platform: 'custom' }, { name: 'ios', platform: 'ios' }], builds)).toEqual({ web: ['api'], ios: { targets: ['ios'], build: builds.ios } });

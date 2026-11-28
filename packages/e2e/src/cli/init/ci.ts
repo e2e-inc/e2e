@@ -232,8 +232,12 @@ export interface CiTarget {
 /** Phone platforms run in their own job, on a runner with a simulator or an emulator. */
 const PHONES = new Set(['ios', 'android']);
 
-/** Platforms no job of the pipeline can run: an Electron app needs a display, which the web job's runner has none of. */
-const NO_JOB = new Set(['electron']);
+/**
+ * Platforms no job of the pipeline can run: an Electron app needs a display,
+ * which the web job's runner has none of, and a desktop app needs a Mac whose
+ * Accessibility permission a hosted runner cannot grant.
+ */
+const NO_JOB = new Set(['electron', 'macos']);
 
 /** The targets the pipeline leaves out, for the caller to say so. */
 export function targetsWithoutJob(targets: readonly CiTarget[]): readonly CiTarget[] {

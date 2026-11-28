@@ -1906,6 +1906,15 @@ export default {
       }
     });
 
+    it('leaves a desktop target of an existing config out of the pipeline and says so', async () => {
+      writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ devDependencies: { '@e2e-dev/web': '*', '@e2e-dev/desktop': '*' } }));
+      writeFileSync(path.join(dir, 'e2e.config.ts'), "export default { targets: [{ name: 'site', platform: 'web' }, { name: 'mac', platform: 'macos' }] };\n");
+      expect(await init(dir, { yes: true, ci: 'github-actions' })).toMatchObject({ exitCode: 0, ci: 'github-actions' });
+      expect(read(workflow)).toContain('run: npx e2e run --target site --reporter list,junit');
+      expect(read(workflow)).not.toContain('mac');
+      expect(output()).toContain('No CI job runs mac: a desktop app needs a Mac with Accessibility permission');
+    });
+
     it('writes no pipeline for a project with neither engine', async () => {
       expect(await init(dir, { yes: true, engines: [], ci: 'github-actions' })).toMatchObject({ exitCode: 0, ci: null });
       expect(existsSync(path.join(dir, '.github'))).toBe(false);

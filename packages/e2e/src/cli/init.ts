@@ -743,8 +743,8 @@ async function readTargets(configPath: string): Promise<CiTarget[] | undefined> 
  * Plans the pipeline's jobs from the config's targets and writes it, then
  * says what the user still has to do for it to pass. An existing config that
  * does not load falls back to its package.json: with only the web engine, one
- * web job runs every target; with the mobile engine, the targets cannot be
- * told apart, and there is no pipeline.
+ * web job runs every target; with the mobile, Electron, or desktop engine,
+ * the targets cannot be told apart, and there is no pipeline.
  */
 async function writePipeline(input: {
   readonly service: CiService;
@@ -767,7 +767,7 @@ async function writePipeline(input: {
   let jobs: CiJobs;
   if (targets !== undefined) {
     jobs = ciJobs(targets, detectMobileBuilds(cwd, input.dependsOn));
-  } else if (input.dependsOn('@e2e-dev/web') && !input.dependsOn('@e2e-dev/mobile') && !input.dependsOn('@e2e-dev/electron')) {
+  } else if (input.dependsOn('@e2e-dev/web') && !input.dependsOn('@e2e-dev/mobile') && !input.dependsOn('@e2e-dev/electron') && !input.dependsOn('@e2e-dev/desktop')) {
     clack.log.warn(`The pipeline runs every target in one web job; run e2e init again once ${input.existingConfig} loads to split them`);
     jobs = { web: 'all' };
   } else {
@@ -775,8 +775,12 @@ async function writePipeline(input: {
     return;
   }
   const unrun = targets === undefined ? [] : targetsWithoutJob(targets);
-  if (unrun.length > 0) {
-    clack.log.warn(`No CI job runs ${unrun.map((target) => target.name).join(', ')}: an Electron app needs a display, so run it under xvfb-run on Linux; see ${DOCS_URL}/electron#run-in-ci-on-linux`);
+  const unrunNames = (platform: string) => unrun.filter((target) => target.platform === platform).map((target) => target.name).join(', ');
+  if (unrunNames('electron') !== '') {
+    clack.log.warn(`No CI job runs ${unrunNames('electron')}: an Electron app needs a display, so run it under xvfb-run on Linux; see ${DOCS_URL}/electron#run-in-ci-on-linux`);
+  }
+  if (unrunNames('macos') !== '') {
+    clack.log.warn(`No CI job runs ${unrunNames('macos')}: a desktop app needs a Mac with Accessibility permission, which a hosted runner can't grant; see ${DOCS_URL}/desktop`);
   }
   if (jobs.web === undefined && jobs.ios === undefined && jobs.android === undefined) {
     clack.log.warn(`No web, iOS, or Android target to run in CI, so no pipeline; see ${DOCS_URL}/ci`);
