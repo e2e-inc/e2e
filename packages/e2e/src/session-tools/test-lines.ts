@@ -561,7 +561,8 @@ export class SessionTestLines {
     let twins: { readonly located: Located; readonly probe: Probe } | undefined;
     let match: SemanticNode | undefined;
     let matchCertain = false;
-    let offScreen = false;
+    // Whether a query found only the text inside the target, which reads as hidden: an engine may refuse to act on that text.
+    let onlyTextOfHidden = false;
     const queries = nodeQueries(node);
     for (const query of queries) {
       const located = this.options.query(query);
@@ -571,7 +572,7 @@ export class SessionTestLines {
       // On a hidden target it is the text alone, which an engine may refuse to act on: a test line there would fail.
       const stands = probe.certain || probe.matches[0]?.role === node.role || node.states?.hidden !== true;
       if (probe.count === 1 && probe.index === 0 && stands) return located;
-      if (probe.count === 1 && probe.index === 0) offScreen = true;
+      if (probe.count === 1 && probe.index === 0) onlyTextOfHidden = true;
       if (probe.index >= 0 && (match === undefined || (probe.certain && !matchCertain))) {
         match = probe.matches[probe.index];
         matchCertain = probe.certain;
@@ -607,7 +608,7 @@ export class SessionTestLines {
       twins = byRole;
     }
     if (twins === undefined) {
-      if (offScreen) return { reason: 'it reads as hidden, and the locators that find it find the text inside it, not it; act on it once it shows (scroll it into view)' };
+      if (onlyTextOfHidden) return { reason: 'it reads as hidden, and the locators that find it find the text inside it, not it; act on it once it shows (scroll it into view)' };
       if (tries <= 0) return { reason: `no locator found it alone within ${String(MAX_TRIES)} tries; try locate` };
       return {
         reason:
