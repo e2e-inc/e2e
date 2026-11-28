@@ -223,7 +223,7 @@ async function runCode(options: RunCodeOptions, args: RunCodeArgs, signal: Abort
   // every line of it commented.
   options.record?.(
     outcomes.flatMap((outcome) =>
-      'error' in outcome ? [] : 'left' in outcome ? [`// run_code: ${redact(outcome.source).replaceAll('\n', '\n// ')} ${outcome.left}`] : outcome.read ? [] : [outcome.source],
+      'error' in outcome ? [] : 'left' in outcome ? [`// run_code: ${redact(outcome.source).replaceAll(/\r\n|[\r\n\u2028\u2029]/gu, '\n// ')} ${outcome.left}`] : outcome.read ? [] : [outcome.source],
     ),
   );
   let screen: string;
