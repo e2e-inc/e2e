@@ -192,8 +192,7 @@ export function resolveExecutable(projectRoot: string, executablePath: string | 
  * Downloads the project's Electron binary when it is missing. Nothing to do
  * with `executablePath`, or with the binary in place; a wrong path fails
  * here, once for the run rather than once per test. A binary another run is
- * still writing is waited for: with a `path.txt` left from an earlier
- * download, the binary is in place before the framework it loads is.
+ * still writing is waited for.
  */
 export async function ensureElectronBinary(projectRoot: string, executablePath: string | undefined, env: RunEnv, log: (line: string) => void, signal: AbortSignal): Promise<void> {
   const found = locateExecutable(projectRoot, executablePath, env, process.platform);
@@ -214,10 +213,9 @@ function installProcess(): string {
 }
 
 /**
- * Runs the package's own `install.js` (what its first `require` would run),
- * its output sent to `log`. It runs in a process that holds the package's
- * install lock (`install-process.ts`), so runs that start together, or
- * projects that link to one package, write the binary one at a time.
+ * Runs the package's own `install.js` (what its first `require` would run)
+ * in a process that holds the package's install lock, its output sent to
+ * `log`.
  */
 async function download(installed: ElectronPackage, env: RunEnv, log: (line: string) => void, signal: AbortSignal): Promise<void> {
   const script = path.join(installed.directory, 'install.js');

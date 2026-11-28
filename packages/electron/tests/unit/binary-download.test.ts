@@ -11,15 +11,11 @@ const root = mkdtempSync(path.join(tmpdir(), 'e2e-electron-download-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 /**
- * A stand-in for the `electron` package's `install.js`, with the properties
- * of the real one that matter here: it leaves at once when `path.txt` and
- * the binary are in place, it writes the binary early and the framework the
- * binary loads late, and it writes `path.txt` last. It logs `extract` when
- * it starts writing and `overlap` when another one is writing already, which
- * is what truncates a real framework. The marker holds its pid, so a marker
- * left by a killed one does not count. It writes the framework once the test
- * lets it (the `finish` file), so a test decides what happens meanwhile, and
- * gives up after a while so a failed test leaves no process behind.
+ * A stand-in for the `electron` package's `install.js`, in the real one's
+ * order: it leaves at once when `path.txt` and the binary are in place, and
+ * writes the binary early, the framework late and `path.txt` last. It logs
+ * `extract` when it starts and `overlap` when a live one is writing already.
+ * It finishes once the test writes the `finish` file, or gives up after 45 s.
  */
 const INSTALL_JS = `
 const fs = require('node:fs');
