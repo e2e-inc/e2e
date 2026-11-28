@@ -218,10 +218,11 @@ async function runCode(options: RunCodeOptions, args: RunCodeArgs, signal: Abort
   const ended: Ended = { value: failure === undefined ? plain(value) : undefined, error: failure === undefined ? undefined : describe(failure.cause, Object.keys(scope)), logs, notes };
   const { outcomes } = recorder;
   if (ended.error !== undefined) options.onFailed?.(ended.error.code ?? 'ERROR');
-  // A line no test could repeat leaves its reason in the draft, where the test is written from, with what it ran (redacted).
+  // A line no test could repeat leaves its reason in the draft, where the test is written from, with what it ran (redacted),
+  // every line of it commented.
   options.record?.(
     outcomes.flatMap((outcome) =>
-      'error' in outcome ? [] : 'left' in outcome ? [`// run_code: ${redact(outcome.source)} ${outcome.left}`] : outcome.read ? [] : [outcome.source],
+      'error' in outcome ? [] : 'left' in outcome ? [`// run_code: ${redact(outcome.source).replaceAll('\n', '\n// ')} ${outcome.left}`] : outcome.read ? [] : [outcome.source],
     ),
   );
   let screen: string;

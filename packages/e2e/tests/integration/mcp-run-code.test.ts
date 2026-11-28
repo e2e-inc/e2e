@@ -445,6 +445,9 @@ await screen.getByLabel('Password').fill(credentials.user('admin').password);`);
       const typed = await runCode(`await app.open('/echo');
 await screen.getByLabel('Token').fill(${JSON.stringify(API_KEY)});
 await screen.getByLabel('Token').fill(${JSON.stringify(`key ${API_KEY}!`)});
+await browser.evaluate(() => {
+  return ${JSON.stringify(API_KEY)}.length;
+});
 return 'done';`);
       expect(typed.isError, typed.text).toBe(false);
       const draft = (await call('test_lines')).text;
@@ -452,9 +455,11 @@ return 'done';`);
       // A secret inside other text has no spelling a test could run: no line, and the result and the draft say why,
       // though the code returned a value, which hides the reads.
       // Only the comment that stands for the left-out line holds its text, redacted.
-      expect(draft.split('\n').filter((line) => (line.includes('key ') || line.includes('<secret:apiKey>')) && !line.startsWith('// run_code:'))).toEqual([]);
+      expect(draft.split('\n').filter((line) => (line.includes('key ') || line.includes('<secret:apiKey>')) && !line.startsWith('//'))).toEqual([]);
       expect(draft).toMatch(/\/\/ run_code: await screen\.getByLabel\('Token'\)\.fill\('key <secret:apiKey>!'\); no test line: a secret here/);
       expect(typed.text).toContain('no test line: a secret here');
+      // A left-out line over several lines is commented on every one, so the draft still parses.
+      expect(draft).toContain('// run_code: await browser.evaluate(() => {\n//   return "<secret:apiKey>".length;\n// }); no test line');
     });
 
     it('redacts a secret from every read, failure, and value that comes back', async () => {
