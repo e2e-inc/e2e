@@ -136,16 +136,47 @@ describe('holdInstallLock', () => {
     await released;
   });
 
-  it.each([
-    ['a waiter that exited during it', () => heldBy(exitedPid()), 0],
-    ['another host, left for longer than a turn lasts', () => 'elsewhere.example 1 other', -60],
-  ])('takes over the takeover turn of %s', async (_waiter, content, seconds) => {
+  it('takes over the takeover turn of a waiter that exited during it', async () => {
     const lock = tempLock();
     writeFileSync(lock, heldBy(exitedPid()));
-    writeFileSync(`${lock}.break`, content());
-    age(`${lock}.break`, seconds);
+    writeFileSync(`${lock}.break`, heldBy(exitedPid()));
     expect((await takesAtOnce(lock)).taken).toBe(true);
     expect(existsSync(`${lock}.break`)).toBe(false);
+  });
+
+  it('takes over a takeover turn it has watched for ten seconds, whoever it names and whatever the clock says', async () => {
+    const lock = tempLock();
+    writeFileSync(lock, heldBy(exitedPid()));
+    // Left by a waiter on another host, whose clock is an hour ahead.
+    writeFileSync(`${lock}.break`, 'elsewhere.example 1 other');
+    age(`${lock}.break`, 3_600);
+    const waiter = waiterOnFakeClock(lock);
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(waiter.taken()).toBe(false);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(waiter.taken()).toBe(true);
+    expect(existsSync(`${lock}.break`)).toBe(false);
+    await waiter.leave();
+  });
+
+  it('leaves a takeover turn another waiter began after this one looked', async () => {
+    const lock = tempLock();
+    writeFileSync(lock, heldBy(exitedPid()));
+    writeFileSync(`${lock}.break`, heldBy(exitedPid()));
+    // Between this waiter's look at the turn a dead waiter left and its removal, another waiter removes it and begins its own.
+    vi.mocked(statSync)
+      .mockImplementationOnce(realFs.statSync as typeof statSync)
+      .mockImplementationOnce(((target: string) => {
+        const stats = realFs.statSync(target);
+        realFs.rmSync(`${lock}.break`);
+        realFs.writeFileSync(`${lock}.break`, heldBy(process.pid));
+        return stats;
+      }) as typeof statSync);
+    const { taken, released } = await takesAtOnce(lock);
+    expect(taken).toBe(false);
+    expect(readFileSync(`${lock}.break`, 'utf8')).toBe(heldBy(process.pid));
+    rmSync(`${lock}.break`);
+    await released;
   });
 
   it('leaves the takeover turn of a waiter that is in it', async () => {

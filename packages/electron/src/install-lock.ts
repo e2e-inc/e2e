@@ -20,14 +20,37 @@ const RETRY_MS = 50;
 /** How long a waiter watches a lock go untouched before it takes it over, whoever it names. */
 const STALE_MS = 10_000;
 
+/** A lock file as a waiter last saw it, and for how many of its polls in a row it has looked the same. */
+interface Watched {
+  readonly state: string;
+  readonly polls: number;
+}
+
+/** What a waiter has seen of the file at `file` after one more look. */
+function watch(seen: Watched, file: string): Watched {
+  const state = lockState(file);
+  return { state, polls: state === seen.state ? seen.polls + 1 : 0 };
+}
+
+/**
+ * True when the file's holder ran on this host and has exited, or the waiter
+ * has watched the file go unchanged for the stale bound. The bound is counted
+ * in the waiter's own polls, never read off a clock: a laptop can sleep
+ * through a download, and hosts that share a directory need not agree on the
+ * time.
+ */
+function abandoned(seen: Watched): boolean {
+  return holderExited(seen.state) || seen.polls * RETRY_MS >= STALE_MS;
+}
+
 /**
  * Waits for the lock at `lockPath` and returns its release. `onWait` is
  * called once, when another process holds it.
  */
 export async function holdInstallLock(lockPath: string, onWait: () => void): Promise<() => void> {
   const token = `${holderHost()} ${process.pid} ${randomUUID()}`;
-  // The lock's stale bound is counted in this waiter's own polls of an unchanged lock, never read off a clock: a laptop can sleep through a download, and hosts that share a directory need not agree on the time.
-  let watched = { state: '', polls: 0 };
+  let lock: Watched = { state: '', polls: 0 };
+  let turn: Watched = { state: '', polls: 0 };
   let waited = false;
   for (;;) {
     if (claim(lockPath, token)) {
@@ -40,9 +63,9 @@ export async function holdInstallLock(lockPath: string, onWait: () => void): Pro
         if (readLock(lockPath) === token) rmSync(lockPath, { force: true });
       };
     }
-    const state = lockState(lockPath);
-    watched = { state, polls: state === watched.state ? watched.polls + 1 : 0 };
-    if ((holderExited(state) || watched.polls * RETRY_MS >= STALE_MS) && breakAbandoned(lockPath, state)) continue;
+    lock = watch(lock, lockPath);
+    turn = watch(turn, `${lockPath}.break`);
+    if (abandoned(lock) && breakAbandoned(lockPath, lock, turn)) continue;
     if (!waited) onWait();
     waited = true;
     await sleep(RETRY_MS);
@@ -126,28 +149,19 @@ function running(pid: number): boolean {
 /**
  * Removes the lock a waiter found abandoned, false when another waiter is
  * removing one. Waiters take turns through a second file, and a waiter
- * removes the lock only if it is still the one it watched.
+ * removes the lock only if it is still the one it watched. A turn lasts
+ * microseconds, so one left behind is abandoned by the lock's own rule.
  */
-function breakAbandoned(lockPath: string, state: string): boolean {
+function breakAbandoned(lockPath: string, lock: Watched, turn: Watched): boolean {
   const breaker = `${lockPath}.break`;
   if (!claim(breaker, `${holderHost()} ${process.pid} ${randomUUID()}`)) {
-    if (turnLeft(breaker)) rmSync(breaker, { force: true });
+    if (abandoned(turn) && lockState(breaker) === turn.state) rmSync(breaker, { force: true });
     return false;
   }
   try {
-    if (lockState(lockPath) === state) rmSync(lockPath, { force: true });
+    if (lockState(lockPath) === lock.state) rmSync(lockPath, { force: true });
     return true;
   } finally {
     rmSync(breaker, { force: true });
-  }
-}
-
-/** True when a takeover turn was left behind: its waiter exited, or the file is older by this host's clock than the stale bound, where a turn lasts microseconds. */
-function turnLeft(breaker: string): boolean {
-  if (holderExited(lockState(breaker))) return true;
-  try {
-    return Date.now() - statSync(breaker).mtimeMs > STALE_MS;
-  } catch {
-    return false;
   }
 }
