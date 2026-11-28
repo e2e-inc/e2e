@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { closeSync, openSync, readFileSync, readlinkSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import path from 'node:path';
+import { sleep } from '@e2e-dev/core/engine';
 
 /** Where the lock of the `electron` package at `directory` is: beside its `install.js`, so projects that link to one package share one lock. */
 export function installLockPath(directory: string): string {
@@ -25,7 +26,7 @@ const STALE_MS = 10_000;
  */
 export async function holdInstallLock(lockPath: string, onWait: () => void): Promise<() => void> {
   const token = `${holderHost()} ${process.pid} ${randomUUID()}`;
-  // The stale bound is counted in this waiter's own polls of an unchanged lock, never read off a clock: a laptop can sleep through a download, and hosts that share a directory need not agree on the time.
+  // The lock's stale bound is counted in this waiter's own polls of an unchanged lock, never read off a clock: a laptop can sleep through a download, and hosts that share a directory need not agree on the time.
   let watched = { state: '', polls: 0 };
   let waited = false;
   for (;;) {
@@ -44,7 +45,7 @@ export async function holdInstallLock(lockPath: string, onWait: () => void): Pro
     if ((holderExited(state) || watched.polls * RETRY_MS >= STALE_MS) && breakAbandoned(lockPath, state)) continue;
     if (!waited) onWait();
     waited = true;
-    await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
+    await sleep(RETRY_MS);
   }
 }
 
@@ -141,7 +142,7 @@ function breakAbandoned(lockPath: string, state: string): boolean {
   }
 }
 
-/** True when a takeover turn was left behind: its waiter exited, or the file is older than the stale bound, where a turn lasts microseconds. */
+/** True when a takeover turn was left behind: its waiter exited, or the file is older by this host's clock than the stale bound, where a turn lasts microseconds. */
 function turnLeft(breaker: string): boolean {
   if (holderExited(lockState(breaker))) return true;
   try {

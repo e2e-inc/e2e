@@ -1,17 +1,26 @@
 import { type ChildProcess, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { ensureElectronBinary, resolveExecutable } from '../../src/executable.ts';
+import { describeExecutable, ensureElectronBinary, resolveExecutable } from '../../src/executable.ts';
+
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return { ...fs, existsSync: vi.fn(fs.existsSync) };
+});
+const realFs = await vi.importActual<typeof import('node:fs')>('node:fs');
 
 const root = mkdtempSync(path.join(tmpdir(), 'e2e-electron-download-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 // The variable moves the binary out of the package, so a developer's shell (a Nix shell sets it) must not decide these tests.
 beforeEach(() => vi.stubEnv('ELECTRON_OVERRIDE_DIST_PATH', undefined));
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.mocked(existsSync).mockReset();
+});
 
 /**
  * A stand-in for the `electron` package's `install.js`, in the real one's
@@ -137,7 +146,8 @@ describe('downloading the Electron binary', { timeout: 60_000 }, () => {
     for (const project of projects) expect(resolveExecutable(project, undefined, {})).toMatch(/electron$/);
   });
 
-  it('waits for a download whose run was killed, since its install.js is still writing', async () => {
+  // Windows ends a run's child processes with the run, so no writer is left there.
+  it.skipIf(process.platform === 'win32')('waits for a download whose run was killed, since its install.js is still writing', async () => {
     const { projects, installs, writer, finish } = fixture('killed-run');
     const first = prepareRun(projects[0]);
     expect(await eventually(() => writer() > 0)).toBe(true);
@@ -153,9 +163,10 @@ describe('downloading the Electron binary', { timeout: 60_000 }, () => {
 
   // Passes without the lock too, which leaves nothing behind to wait for.
   it('as a guard for the lock: downloads again after a download that was killed half way and left its lock', async () => {
-    const { projects, installs, writer, finish, locked } = fixture('killed-download');
+    const { projects, installs, writer, binary, framework, finish, locked } = fixture('killed-download');
     const first = prepareRun(projects[0]);
-    expect(await eventually(() => writer() > 0)).toBe(true);
+    expect(await eventually(binary)).toBe(true);
+    expect(framework()).toBe(false);
     process.kill(writer(), 'SIGKILL');
     expect(await first.exited()).toBeInstanceOf(Error);
     finish();
@@ -178,6 +189,24 @@ describe('downloading the Electron binary', { timeout: 60_000 }, () => {
     expect(await second).toBe(true);
     expect(await first.exited()).toBe('prepared');
     expect(installs()).toEqual(['extract']);
+  });
+
+  it('calls a binary not ready when a download began between the read of path.txt and the look for the binary', () => {
+    const { electron, projects } = fixture('late-reader');
+    const pathFile = path.join(electron, 'path.txt');
+    writeFileSync(pathFile, 'electron');
+    const binary = path.join(realpathSync(electron), 'dist', 'electron');
+    // What the download does first, here just before the engine looks for the binary: it removes the path.txt left behind, then writes the binary.
+    vi.mocked(existsSync).mockImplementation((target) => {
+      if (target === binary && realFs.existsSync(pathFile)) {
+        realFs.rmSync(pathFile);
+        realFs.mkdirSync(path.dirname(binary));
+        realFs.writeFileSync(binary, '');
+      }
+      return realFs.existsSync(target);
+    });
+    expect(describeExecutable(projects[0], undefined, {}).status).toBe('warn');
+    expect(realFs.existsSync(binary)).toBe(true);
   });
 
   it('downloads again after a cancelled download, also when a path.txt left behind names its half-written binary', async () => {

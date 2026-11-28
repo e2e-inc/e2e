@@ -29,6 +29,15 @@ interface ElectronPackage {
 /** The environment a lookup reads and a download runs in: the run's, which a host may hand other than this process's own. */
 type RunEnv = Readonly<Record<string, string | undefined>>;
 
+/** What the package's `path.txt` names, empty when there is none: a download removes one left by an earlier download, and writes its own last. */
+function namedBinary(directory: string): string {
+  try {
+    return readFileSync(path.join(directory, 'path.txt'), 'utf8').trim();
+  } catch {
+    return '';
+  }
+}
+
 /** The project's `electron` package, or undefined when the project has none. */
 function electronPackage(projectRoot: string, env: RunEnv): ElectronPackage | undefined {
   let manifest: string;
@@ -40,13 +49,14 @@ function electronPackage(projectRoot: string, env: RunEnv): ElectronPackage | un
   const directory = path.dirname(manifest);
   const parsed: unknown = JSON.parse(readFileSync(manifest, 'utf8'));
   const version = typeof parsed === 'object' && parsed !== null && 'version' in parsed && typeof parsed.version === 'string' ? parsed.version : 'unknown';
-  const pathFile = path.join(directory, 'path.txt');
-  const relative = existsSync(pathFile) ? readFileSync(pathFile, 'utf8').trim() : '';
+  const relative = namedBinary(directory);
   // Electron's own index.js takes the binary from ELECTRON_OVERRIDE_DIST_PATH when it is set (a build of your own, Nix).
   const override = env['ELECTRON_OVERRIDE_DIST_PATH'];
   const overridden = override !== undefined && override !== '';
   const binary = overridden ? path.join(override, relative === '' ? 'electron' : relative) : relative === '' ? undefined : path.join(directory, 'dist', relative);
-  return { directory, binary: binary !== undefined && existsSync(binary) ? binary : undefined, version, ...(overridden && binary !== undefined ? { override: binary } : {}) };
+  // `path.txt` is read again once the binary is found: a download that began in between removed it before it wrote this binary.
+  const ready = binary !== undefined && existsSync(binary) && namedBinary(directory) === relative;
+  return { directory, binary: ready ? binary : undefined, version, ...(overridden && binary !== undefined ? { override: binary } : {}) };
 }
 
 /**
