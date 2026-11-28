@@ -27,6 +27,19 @@ afterEach(() => {
 });
 
 describe('screen.tree', () => {
+  it('reads again when the engine says a read is to be taken again, as a window closing while it was read is', async () => {
+    const { EngineError } = await import('@e2e-dev/core/lib/engine/index');
+    let reads = 0;
+    const observe = vi.fn(() => {
+      reads += 1;
+      if (reads === 1) throw new EngineError('NODE_STALE', 'the window closed while it was read', { retryable: true });
+      return snapshot([ADD]);
+    });
+    const { screen } = screenOver({ locate: () => [ADD], observe, timeoutMs: 2_000 });
+    expect(await screen.tree()).toMatch(/#add button "Add"/);
+    expect(observe).toHaveBeenCalledTimes(2);
+  });
+
   it('renders one observation, children indented, as a screen step', async () => {
     const { screen, steps, observe } = todoScreen();
     const tree = await screen.tree();

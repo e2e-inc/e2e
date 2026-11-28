@@ -6,7 +6,7 @@ import { isKeyModifier, KEY_MODIFIERS, SCROLL_EDGES, type KeyModifier, type Scro
 import type { LocatorAction, LocatorExpression, Observation, SemanticNode } from '../engine/surface.ts';
 import { locatorBrand } from '../internal/brands.ts';
 import { isSecret } from '../secrets.ts';
-import { TestError } from '../internal/errors.ts';
+import { asEngineError, TestError } from '../internal/errors.ts';
 import { isPercentage, requireFinitePoint } from '../internal/geometry.ts';
 import { isCheckable, isValueControl } from '../internal/roles.ts';
 import { isPlainObject, rejectUnknownOptions } from '../internal/options.ts';
@@ -365,7 +365,16 @@ class ScreenImpl implements Screen {
     }
     return await this.context.steps.run('screen', api, 'whole screen', async () => {
       const { engine } = this.context;
-      return this.context.renderTree(await engine.session.observe(engine.operationWithin(engine.deadline(options?.timeout))));
+      const deadline = engine.deadline(options?.timeout);
+      // A read the engine says to take again (a window closing as it was read) is read again, as a locator reads, within the timeout.
+      for (;;) {
+        try {
+          return this.context.renderTree(await engine.session.observe(engine.operationWithin(deadline)));
+        } catch (cause) {
+          if (asEngineError(cause)?.retryable !== true || deadline.remaining() <= POLL_INTERVAL_MS) throw cause;
+          await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
+        }
+      }
     });
   }
 
