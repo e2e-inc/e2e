@@ -108,8 +108,8 @@ async function translated(call: string, body: () => Promise<unknown>): Promise<u
 /** Codes the runner reports in its own generic words, which name no step without the call. */
 const GENERIC_CODES = new Set(['NODE_STALE', 'OPERATION_TIMEOUT']);
 
-/** An engine's message that opens with the step it failed in (`close window: ...`). */
-const STEP_NAMED = /^[a-z][a-z .]*: /;
+/** An engine's message that opens with the step it failed in: words, and at most one word more that may be a key or a quoted label (`close window: ...`, `press ControlOrMeta+k: ...`, `select "Team": ...`). */
+const STEP_NAMED = /^[a-z][a-z .]*?(?: \S+)?: /;
 
 /** Finds namespace accessors without invoking them, including those defined on a class prototype. */
 function propertyDescriptor(surface: object, key: string): PropertyDescriptor | undefined {
