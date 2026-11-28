@@ -9,7 +9,7 @@ const KNOWN = ['timeout', 'interval', 'maxModelCalls', 'vision'];
 describe('rejectUnknownOptions', () => {
   it("names a secret's handle given where the options go", () => {
     const secret = secretHandle({ name: 'apiKey', purpose: 'generic-secret' });
-    expect(() => rejectUnknownOptions('getByRole', secret, ['name', 'exact'])).toThrow(expect.objectContaining({ message: expect.stringContaining('the secret "apiKey" is a handle, not its text: getByRole cannot take a secret') }));
+    expect(() => rejectUnknownOptions('getByRole', secret, ['name', 'exact'])).toThrow(expect.objectContaining({ message: expect.stringContaining('the secret "apiKey" is a handle, not its text, and getByRole takes no secret where its options go') }));
   });
 
   it('accepts an absent bag and one made of known keys only', () => {

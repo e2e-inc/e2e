@@ -32,7 +32,7 @@ export function rejectUnknownOptions(
   // no options object: say what it is, as a pattern does.
   if (typeof options === 'object' && options !== null && (options as Record<PropertyKey, unknown>)[secretBrand] === true) {
     const { name } = options as { readonly name?: unknown };
-    throw new TestError(code, `the secret ${JSON.stringify(String(name))} is a handle, not its text: ${api} cannot take a secret; find or check the node by something else`);
+    throw new TestError(code, `the secret ${JSON.stringify(String(name))} is a handle, not its text, and ${api} takes no secret where its options go; find or check the node by something else`);
   }
   if (!isPlainObject(options)) {
     throw new TestError(code, `${api} options must be a plain object`);
