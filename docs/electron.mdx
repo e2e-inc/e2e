@@ -32,8 +32,9 @@ writes the config and an example test for you.
 
 The engine launches the `electron` package installed in your project. On
 Electron 45 and newer, it downloads the binary once per run before the first
-test. Packaged apps work back to Electron 22. Run `npx e2e doctor` to check
-your setup.
+test. Runs that start together, or projects that share one `electron`
+package, wait for one download. Packaged apps work back to Electron 22. Run
+`npx e2e doctor` to check your setup.
 
 ## Point at your app
 
