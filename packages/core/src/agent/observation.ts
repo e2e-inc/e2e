@@ -205,7 +205,7 @@ const NODE_FIELDS: { readonly [Field in NodeField]-?: FieldRedaction<Field> } = 
     node.states?.secure === true || selectionMayHoldSecret(node, selection, redaction)
       ? undefined
       : redactText(selection, redaction, OBSERVED_TEXT_LIMIT),
-  testId: (testId, _node, redaction) => redactText(testId, redaction),
+  testId: (testId, _node, redaction) => redactText(testId, redaction, OBSERVED_NAME_LIMIT),
   inputPurpose: keep,
   states: keep,
   level: keep,

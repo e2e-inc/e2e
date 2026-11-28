@@ -221,6 +221,14 @@ describe('prepareObservation', () => {
     expect(prepared.text).toContain('<secret:member>');
   });
 
+  it('redacts the leading part of a secret a test id cut at the name limit ends with', () => {
+    const secret = 'cut-secret-Kq7ZrT2mWx9pLd4sNv8bHc3jFg6yQa1eUo5iRk0tYw2zXn7uM';
+    const ledger = new SecretLedger([['apiKey', secret]]);
+    const redacted = redactNode(node('n1', { role: 'button', testId: `${'P'.repeat(OBSERVED_NAME_LIMIT - 12)}${secret.slice(0, 12)}` }), { redact: ledger.redact, redactCut: ledger.redactCut });
+    expect(redacted.testId).not.toContain(secret.slice(0, 12));
+    expect(redacted.testId).toContain('<secret:apiKey>');
+  });
+
   it('redacts the leading part of a secret a field cut at its limit ends with, and leaves a cut plain value and a whole field alone', () => {
     const secret = 'cut-secret-Kq7ZrT2mWx9pLd4sNv8bHc3jFg6yQa1eUo5iRk0tYw2zXn7uM';
     const ledger = new SecretLedger([['apiKey', secret]]);
