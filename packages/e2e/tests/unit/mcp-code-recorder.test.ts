@@ -15,7 +15,8 @@ function recording(count = { handles: 0 }): Recorder {
 
 const SECRET = `sk-it's-"quoted"-\\slash`;
 
-const sources = (outcomes: readonly Outcome[]): string[] => outcomes.map((outcome) => ('error' in outcome ? `failed: ${outcome.source}` : `${outcome.read ? 'read: ' : ''}${outcome.source}`));
+const sources = (outcomes: readonly Outcome[]): string[] =>
+  outcomes.map((outcome) => ('error' in outcome ? `failed: ${outcome.source}` : 'left' in outcome ? `left: ${outcome.source}` : `${outcome.read ? 'read: ' : ''}${outcome.source}`));
 
 interface FakeLocator {
   readonly path: string;
@@ -202,6 +203,19 @@ describe('run_code recorder', () => {
     expect(sources(recorder.outcomes)).toEqual(['await services["my-mail"].createInbox();', 'await page.use(services["my-mail"].regions["eu-west"]);']);
   });
 
+  it('leaves out a line that would type the ledger\'s marker for a secret, in its call or in its locator, and says why', async () => {
+    const recorder = new Recorder((text) => text.replaceAll(SECRET, '<secret:apiKey>'), () => 1, (text) => (text === SECRET ? null : undefined));
+    const screen = recorder.wrap(fakeScreen(), 'screen', true);
+    await screen.getByRole('textbox').fill(`key ${SECRET}`);
+    expect(await screen.getByRole('cell', SECRET).textContent()).toBe(`text of cell:${SECRET}`);
+    await screen.getByRole('button', 'Go').tap();
+    const [inText, inLocator, plain] = recorder.outcomes;
+    expect(inText).toMatchObject({ left: expect.stringContaining('no test line') });
+    // A locator by a secret's text is spelled with the marker: no test could find the row by it.
+    expect(inLocator).toMatchObject({ source: expect.stringContaining("getByRole('cell', '<secret:apiKey>')"), left: expect.stringContaining('in a locator') });
+    expect(plain).toEqual({ source: "await screen.getByRole('button', 'Go').tap();", read: false, value: undefined });
+  });
+
   it("writes a credential's username by its name", async () => {
     const recorder = new Recorder((text) => text, () => 1, (text) => (text === 'ada@example.com' ? "credentials.user('admin').username" : undefined));
     await recorder.wrap(fakeScreen(), 'screen', true).getByRole('textbox').fill('ada@example.com');
@@ -283,7 +297,11 @@ describe('run_code recorder', () => {
     expect(await first.browser.body()).toBe(bytes);
     const second = make();
     await second.browser.newTab();
-    expect(sources(first.recorder.outcomes)).toEqual(["await screen.getByRole('textbox').fill('<secret:apiKey>');", 'const newTab1 = await browser.newTab();', 'await browser.body();']);
+    expect(sources(first.recorder.outcomes)).toEqual([
+      expect.stringMatching(/^left: await screen\.getByRole\('textbox'\)\.fill\('<secret:apiKey>'\); \/\/ no test line: a secret here/),
+      'const newTab1 = await browser.newTab();',
+      'await browser.body();',
+    ]);
     expect(sources(second.recorder.outcomes)).toEqual(['const newTab2 = await browser.newTab();']);
   });
 

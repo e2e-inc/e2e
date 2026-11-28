@@ -218,7 +218,8 @@ async function runCode(options: RunCodeOptions, args: RunCodeArgs, signal: Abort
   const ended: Ended = { value: failure === undefined ? plain(value) : undefined, error: failure === undefined ? undefined : describe(failure.cause, Object.keys(scope)), logs, notes };
   const { outcomes } = recorder;
   if (ended.error !== undefined) options.onFailed?.(ended.error.code ?? 'ERROR');
-  options.record?.(outcomes.flatMap((outcome) => ('error' in outcome || outcome.read ? [] : [outcome.source])));
+  // A line no test could repeat leaves its reason in the draft, where the test is written from.
+  options.record?.(outcomes.flatMap((outcome) => ('error' in outcome ? [] : 'left' in outcome ? [`// run_code: ${outcome.left}`] : outcome.read ? [] : [outcome.source])));
   let screen: string;
   try {
     screen = options.screen.update(await options.context.observe(), { expectChange: false });
@@ -425,7 +426,7 @@ function render(result: Ended, outcomes: readonly Outcome[], screen: string, red
   if (result.logs.length > 0) lines.push('console:', ...result.logs.map((log) => indent(log)));
   lines.push(...result.notes);
   const spoke = result.value !== undefined || result.logs.length > 0;
-  const listed = spoke ? outcomes.filter((outcome) => 'error' in outcome || !outcome.read) : outcomes;
+  const listed = spoke ? outcomes.filter((outcome) => !('read' in outcome) || !outcome.read) : outcomes;
   const reads = outcomes.length - listed.length;
   if (outcomes.length > 0) {
     const failed = outcomes.filter((outcome) => 'error' in outcome).length;

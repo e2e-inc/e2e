@@ -11,7 +11,11 @@ import { classifyError, type E2EError } from '@e2e-dev/core/lib/internal/errors'
 import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
 
 /** What became of one line: the value it resolved with, or the error it failed with. */
-export type Outcome = { readonly source: string; readonly read: boolean; readonly value: unknown } | { readonly source: string; readonly error: E2EError };
+export type Outcome =
+  | { readonly source: string; readonly read: boolean; readonly value: unknown }
+  /** A line that ran and that no test could repeat as written: always listed, and never in the draft. */
+  | { readonly source: string; readonly left: string; readonly value: unknown }
+  | { readonly source: string; readonly error: E2EError };
 
 /** What ended the code's turn: it settled on its own, or a timeout or a cancel cut it off. */
 type Turn = 'running' | 'settled' | 'cut';
@@ -21,8 +25,10 @@ const CUT_GRACE_MS = 2_000;
 // A line made while another still runs was not written after it: a test that awaits them in turn would wait on the first alone.
 const ALONGSIDE = ' // ran while the line above was still running; a test needs them in one Promise.all';
 const CALLBACK = ' // the function brings none of the variables run_code declared: declare the ones it uses';
-// A secret inside other text, or given to a call that takes no secret, has no spelling a test could run.
-const UNSPELLABLE = ' // no test line: a secret here, inside other text or given to a call that takes none, has no spelling; fill the secret alone';
+// A secret inside other text, in a locator, or given to a call that takes no secret, has no spelling a test could run.
+const UNSPELLABLE = 'no test line: a secret here, inside other text, in a locator, or given to a call that takes none, has no spelling; fill the secret alone';
+/** How the ledger writes a secret it redacted: a line that holds one would type the marker, not the secret. */
+const SECRET_MARKER = '<secret:';
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
 const MAX_DEPTH = 50;
 
@@ -219,7 +225,8 @@ export class Recorder {
     this.spelling = text.slice(text.lastIndexOf('.') + 1);
     this.unspellable = false;
     const line = spelled(true);
-    const left = this.unspellable;
+    // A secret the chain was given (a locator by a secret's text) is spelled as the ledger's marker, which a test would type as it is.
+    const left = this.unspellable || line.includes(SECRET_MARKER);
     this.unspellable = false;
     return this.line(line, returned, text, args, alongside ? ALONGSIDE : '', left);
   }
@@ -259,7 +266,7 @@ export class Recorder {
   private resolved(value: unknown, slot: number, source: string, alongside: string, text: string, args: readonly unknown[], left = false): unknown {
     if (left) {
       // Ran, and left out of the draft: a test could not repeat it as it is written.
-      this.slots[slot] = { source: `${source}${UNSPELLABLE}`, read: true, value: isData(value, 0) ? value : undefined };
+      this.slots[slot] = { source: `${source} // ${UNSPELLABLE}`, left: UNSPELLABLE, value: isData(value, 0) ? value : undefined };
       return isData(value, 0) ? value : this.given(value, `object${String(this.nextHandle())}`);
     }
     let note = alongside;

@@ -444,13 +444,16 @@ await screen.getByLabel('Password').fill(credentials.user('admin').password);`);
     it('spells a secret filled by its value as the test reads it, and writes no line for one inside other text', async () => {
       const typed = await runCode(`await app.open('/echo');
 await screen.getByLabel('Token').fill(${JSON.stringify(API_KEY)});
-await screen.getByLabel('Token').fill(${JSON.stringify(`key ${API_KEY}!`)});`);
+await screen.getByLabel('Token').fill(${JSON.stringify(`key ${API_KEY}!`)});
+return 'done';`);
       expect(typed.isError, typed.text).toBe(false);
       const draft = (await call('test_lines')).text;
       expect(draft).toContain("await screen.getByLabel('Token').fill(secrets.get('apiKey'));");
-      // A secret inside other text has no spelling a test could run: no line, and the result says why.
+      // A secret inside other text has no spelling a test could run: no line, and the result and the draft say why,
+      // though the code returned a value, which hides the reads.
       expect(draft).not.toContain('key ');
       expect(draft).not.toContain('<secret:apiKey>');
+      expect(draft).toContain('// run_code: no test line: a secret here');
       expect(typed.text).toContain('no test line: a secret here');
     });
 
