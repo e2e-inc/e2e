@@ -108,6 +108,7 @@ describe('authorizeSecretFill', () => {
 
   it.each([
     { sink: 'a disabled password field', node: { ...androidPasswordField, states: { secure: true, disabled: true } }, message: 'the target field is disabled' },
+    { sink: 'a read-only password field', node: { ...androidPasswordField, states: { secure: true, readonly: true } }, message: 'the target field is read-only' },
     { sink: 'a button', node: { ...androidPasswordField, role: 'button', states: {} }, message: 'the target is not an editable input (role button)' },
   ])('refuses $sink before reading the plaintext', async ({ node, message }) => {
     setSecretRegistry({ credentials: new Map([[admin.name, admin]]), secrets: new Map(), allSecrets: new Map([[adminPassword.name, adminPassword]]) });

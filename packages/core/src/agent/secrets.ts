@@ -38,6 +38,11 @@ export async function authorizeSecretFill(
     host.recordPolicy('secret.sink', 'denied', 'POLICY_DENIED');
     throw new AgentError('POLICY_DENIED', 'the target field is disabled');
   }
+  // An editable node, as the authorization requires: a read-only field takes no value, and the plaintext is not read for it.
+  if (node.states?.readonly === true) {
+    host.recordPolicy('secret.sink', 'denied', 'POLICY_DENIED');
+    throw new AgentError('POLICY_DENIED', 'the target field is read-only');
+  }
   if (!takesText(node)) {
     host.recordPolicy('secret.sink', 'denied', 'POLICY_DENIED');
     throw new AgentError(
