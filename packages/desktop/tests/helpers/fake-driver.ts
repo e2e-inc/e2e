@@ -154,7 +154,7 @@ export class FakeDriver implements DesktopDriver {
     return this.answer('snapshot', [options], snapshotAnswer('macos/appkit-form'));
   }
 
-  act(options: Parameters<DesktopDriver['act']>[0]): Promise<Envelope<unknown>> {
+  act(options: Parameters<DesktopDriver['act']>[0]): ReturnType<DesktopDriver['act']> {
     return this.answer('act', [options], ok({}));
   }
 
@@ -180,11 +180,11 @@ export class FakeDriver implements DesktopDriver {
     return this.answer('press', [options], ok({}));
   }
 
-  /** The input id and budget of each `focusWindow` call, in order. */
-  readonly focusOptions: { readonly inputId: number | undefined; readonly timeoutMs: number | undefined }[] = [];
+  /** The input id, budget, and keyboard flag of each `focusWindow` call, in order. */
+  readonly focusOptions: { readonly inputId: number | undefined; readonly timeoutMs: number | undefined; readonly keyboard?: boolean | undefined }[] = [];
 
-  focusWindow(pid: number, windowId: string, inputId?: number | null, timeoutMs?: number | null): Promise<Envelope<unknown>> {
-    this.focusOptions.push({ inputId: inputId ?? undefined, timeoutMs: timeoutMs ?? undefined });
+  focusWindow(pid: number, windowId: string, inputId?: number | null, timeoutMs?: number | null, keyboard?: boolean | null): Promise<Envelope<unknown>> {
+    this.focusOptions.push({ inputId: inputId ?? undefined, timeoutMs: timeoutMs ?? undefined, keyboard: keyboard ?? undefined });
     return this.answer('focusWindow', [pid, windowId], ok({}));
   }
 

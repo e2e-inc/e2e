@@ -2,8 +2,8 @@
 import type { Envelope, Launched, RawWindow } from './driver.ts';
 import type { RawSnapshot } from './nodes.ts';
 
-/** One action on the element a ref names. */
-export declare function act(options: ActOptions): Promise<Envelope<unknown>>
+/** One action on the element a ref names. A `focus` answers whether it moved the keyboard there. */
+export declare function act(options: ActOptions): Promise<Envelope<{ moved?: boolean }>>
 
 export interface ActOptions {
   /** The ref a snapshot handed out. */
@@ -31,8 +31,11 @@ export declare function checkCombo(combo: string): Promise<Envelope<unknown>>
 /** Closes a window as its close button does. `inputId` names it, so `cancelInput` stops it before the button is pressed. */
 export declare function closeWindow(pid: number, windowIdText: string, inputId?: number | undefined | null, timeoutMs?: number | undefined | null): Promise<Envelope<unknown>>
 
-/** Brings a window and its app forward. `inputId` names it, so `cancelInput` stops it before it changes the focus. */
-export declare function focusWindow(pid: number, windowIdText: string, inputId?: number | undefined | null, timeoutMs?: number | undefined | null): Promise<Envelope<unknown>>
+/**
+ * Brings a window and its app forward. `inputId` names it, so `cancelInput` stops it before it changes the focus.
+ * `keyboard: false` (for a hover) waits only for the app to come forward, not for the window to hold its focus.
+ */
+export declare function focusWindow(pid: number, windowIdText: string, inputId?: number | undefined | null, timeoutMs?: number | undefined | null, keyboard?: boolean | undefined | null): Promise<Envelope<unknown>>
 
 /** Drops the refs of a process that quit. */
 export declare function forgetProcess(pid: number): void
