@@ -304,14 +304,15 @@ describe('explicit fixture operations', () => {
           async refused(): Promise<void> { throw new EngineError('NOT_ACTIONABLE', 'close window: the window has no close button', { retryable: false }); },
           async closed(): Promise<void> { throw new EngineError('NOT_ACTIONABLE', 'the window has closed', { retryable: false }); },
           async keyed(): Promise<void> { throw new EngineError('NOT_ACTIONABLE', 'press ControlOrMeta+k: nothing was sent', { retryable: false }); },
+          async quoted(): Promise<void> { throw new EngineError('NOT_ACTIONABLE', 'select "Team Name": a menu is open', { retryable: false }); },
           async titled(): Promise<void> { throw new EngineError('NOT_ACTIONABLE', 'no window has the title "Controls"; open: "Sign In"', { retryable: false }); },
           async denied(): Promise<void> { throw new TestError('POLICY_DENIED', 'no'); },
           async plain(): Promise<void> { throw new Error('plain failure'); },
-        }, { lost: { kind: 'resource' }, slow: { kind: 'resource' }, wait: { kind: 'resource', label: (pattern) => JSON.stringify(pattern) }, refused: { kind: 'resource' }, closed: { kind: 'resource' }, keyed: { kind: 'resource' }, titled: { kind: 'resource' }, denied: { kind: 'resource' }, plain: { kind: 'resource' } }),
+        }, { lost: { kind: 'resource' }, slow: { kind: 'resource' }, wait: { kind: 'resource', label: (pattern) => JSON.stringify(pattern) }, refused: { kind: 'resource' }, closed: { kind: 'resource' }, keyed: { kind: 'resource' }, quoted: { kind: 'resource' }, titled: { kind: 'resource' }, denied: { kind: 'resource' }, plain: { kind: 'resource' } }),
       },
     });
     const { fixtures } = runtime(engine);
-    const gadget = (fixtures as unknown as { gadget: Record<'lost' | 'slow' | 'refused' | 'closed' | 'keyed' | 'titled' | 'denied' | 'plain', () => Promise<void>> & { wait(pattern: string): Promise<void> } }).gadget;
+    const gadget = (fixtures as unknown as { gadget: Record<'lost' | 'slow' | 'refused' | 'closed' | 'keyed' | 'quoted' | 'titled' | 'denied' | 'plain', () => Promise<void>> & { wait(pattern: string): Promise<void> } }).gadget;
     await expect(gadget.lost()).rejects.toMatchObject({ code: 'APP_NOT_OPEN', category: 'test', message: 'appstate requires an active session' });
     await expect(gadget.slow()).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'operation timed out in gadget.slow' });
     await expect(gadget.wait('foo.css')).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'operation timed out in gadget.wait "foo.css"' });
@@ -319,6 +320,7 @@ describe('explicit fixture operations', () => {
     await expect(gadget.refused()).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'close window: the window has no close button' });
     await expect(gadget.closed()).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'the window has closed in gadget.closed' });
     await expect(gadget.keyed()).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'press ControlOrMeta+k: nothing was sent' });
+    await expect(gadget.quoted()).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'select "Team Name": a menu is open' });
     await expect(gadget.titled()).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'no window has the title "Controls"; open: "Sign In" in gadget.titled' });
     await expect(gadget.denied()).rejects.toMatchObject({ code: 'POLICY_DENIED' });
     await expect(gadget.plain()).rejects.toThrow('plain failure');
