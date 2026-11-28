@@ -39,8 +39,14 @@ function namedBinary(directory: string): string {
   }
 }
 
+/** Where a dist directory keeps the binary on `platform`: what the package's `install.js` writes to `path.txt`. */
+function platformBinary(platform: NodeJS.Platform): string {
+  if (platform === 'darwin') return path.join('Electron.app', 'Contents', 'MacOS', 'Electron');
+  return platform === 'win32' ? 'electron.exe' : 'electron';
+}
+
 /** The project's `electron` package, or undefined when the project has none. */
-function electronPackage(projectRoot: string, env: RunEnv): ElectronPackage | undefined {
+function electronPackage(projectRoot: string, env: RunEnv, platform: NodeJS.Platform): ElectronPackage | undefined {
   let manifest: string;
   try {
     manifest = createRequire(path.join(projectRoot, 'package.json')).resolve('electron/package.json');
@@ -51,10 +57,12 @@ function electronPackage(projectRoot: string, env: RunEnv): ElectronPackage | un
   const parsed: unknown = JSON.parse(readFileSync(manifest, 'utf8'));
   const version = typeof parsed === 'object' && parsed !== null && 'version' in parsed && typeof parsed.version === 'string' ? parsed.version : 'unknown';
   const relative = namedBinary(directory);
-  // Electron's own index.js takes the binary from ELECTRON_OVERRIDE_DIST_PATH when it is set (a build of your own, Nix).
+  // Electron's own index.js takes the binary from ELECTRON_OVERRIDE_DIST_PATH when it is set (a build of your own, Nix), under the name in `path.txt`, else `electron`. A download removes `path.txt` while it writes, so with none the platform's own name is looked for too.
   const override = env['ELECTRON_OVERRIDE_DIST_PATH'];
   const overridden = override !== undefined && override !== '';
-  const binary = overridden ? path.join(override, relative === '' ? 'electron' : relative) : relative === '' ? undefined : path.join(directory, 'dist', relative);
+  const names: [string, ...string[]] = relative === '' ? ['electron', platformBinary(platform)] : [relative];
+  const overrideBinary = overridden ? (names.map((name) => path.join(override, name)).find((file) => existsSync(file)) ?? path.join(override, names[0])) : undefined;
+  const binary = overrideBinary ?? (relative === '' ? undefined : path.join(directory, 'dist', relative));
   // `path.txt` is read again once the package's binary is found: a download that began in between removed it before it wrote this binary. No download writes an override's binary.
   const ready = binary !== undefined && existsSync(binary) && (overridden || namedBinary(directory) === relative);
   return { directory, binary: ready ? binary : undefined, version, ...(overridden && binary !== undefined ? { override: binary } : {}) };
@@ -166,7 +174,7 @@ function locateExecutable(projectRoot: string, executablePath: string | undefine
     }
     return { kind: 'named', file: resolved };
   }
-  const installed = electronPackage(projectRoot, env);
+  const installed = electronPackage(projectRoot, env, platform);
   if (installed === undefined) {
     return {
       kind: 'misconfigured',
@@ -208,7 +216,7 @@ export async function ensureElectronBinary(projectRoot: string, executablePath: 
   if (found.kind === 'misconfigured') throw new ConfigurationError('INVALID_CONFIG', found.problem);
   if (found.kind !== 'undownloaded') return;
   await download(found.package, env, log, signal);
-  if (electronPackage(projectRoot, env)?.binary === undefined) {
+  if (electronPackage(projectRoot, env, process.platform)?.binary === undefined) {
     throw new InfrastructureError('ELECTRON_INSTALL_FAILED', `electron ${found.package.version}'s install.js finished, but its binary is still missing at ${found.package.directory}`);
   }
 }
