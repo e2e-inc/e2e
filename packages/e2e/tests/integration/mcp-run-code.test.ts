@@ -441,15 +441,17 @@ await screen.getByLabel('Password').fill(credentials.user('admin').password);`);
       expect(after.images).toBe(1);
     });
 
-    it('spells a secret typed by its value as the test reads it, never as its redaction', async () => {
+    it('spells a secret filled by its value as the test reads it, and writes no line for one inside other text', async () => {
       const typed = await runCode(`await app.open('/echo');
 await screen.getByLabel('Token').fill(${JSON.stringify(API_KEY)});
 await screen.getByLabel('Token').fill(${JSON.stringify(`key ${API_KEY}!`)});`);
       expect(typed.isError, typed.text).toBe(false);
       const draft = (await call('test_lines')).text;
       expect(draft).toContain("await screen.getByLabel('Token').fill(secrets.get('apiKey'));");
-      expect(draft).toContain("await screen.getByLabel('Token').fill(`key ${secrets.get('apiKey')}!`);");
+      // A secret inside other text has no spelling a test could run: no line, and the result says why.
+      expect(draft).not.toContain('key ');
       expect(draft).not.toContain('<secret:apiKey>');
+      expect(typed.text).toContain('no test line: a secret here');
     });
 
     it('redacts a secret from every read, failure, and value that comes back', async () => {

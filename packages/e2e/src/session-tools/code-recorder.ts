@@ -21,6 +21,8 @@ const CUT_GRACE_MS = 2_000;
 // A line made while another still runs was not written after it: a test that awaits them in turn would wait on the first alone.
 const ALONGSIDE = ' // ran while the line above was still running; a test needs them in one Promise.all';
 const CALLBACK = ' // the function brings none of the variables run_code declared: declare the ones it uses';
+// A secret inside other text, or given to a call that takes no secret, has no spelling a test could run.
+const UNSPELLABLE = ' // no test line: a secret here, inside other text or given to a call that takes none, has no spelling; fill the secret alone';
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
 const MAX_DEPTH = 50;
 
@@ -90,9 +92,18 @@ export class Recorder {
     private readonly redact: (text: string) => string,
     /** The next number for a name, counted by the session so two calls never declare the same one. */
     private readonly nextHandle: () => number,
-    /** How a test writes a string it does not spell out, such as a credential's username; a string has no identity, so it is known by its value. */
-    private readonly named: (text: string) => string | undefined = () => undefined,
+    /**
+     * How a test writes a string it does not spell out, such as a credential's username; a string has no identity, so
+     * it is known by its value. `method` is the call the string goes to. `null` says the string cannot be spelled in a
+     * line at all, as a secret inside other text: the call then writes no line.
+     */
+    private readonly named: (text: string, method: string) => string | null | undefined = () => undefined,
   ) {}
+
+  /** Set while a line is spelled when one of its strings cannot be: the line is left out of the draft. */
+  private unspellable = false;
+  /** The method of the call whose line is being spelled. */
+  private spelling = '';
 
   /** The roots whose calls that give a value back only read: the test API's own. An engine's fixture may act and answer at once. */
   private readonly reading = new Set<string>();
@@ -204,10 +215,16 @@ export class Recorder {
     }
     if (!isThenable(returned)) return this.given(returned, called);
     // A line's own strings are written by name where a test has one; a step of a chain, such as the query that finds a field, keeps what it was given.
-    return recording ? this.line(spelled(true), returned, text, args, alongside ? ALONGSIDE : '') : Promise.resolve(returned).then((value) => this.given(value, called));
+    if (!recording) return Promise.resolve(returned).then((value) => this.given(value, called));
+    this.spelling = text.slice(text.lastIndexOf('.') + 1);
+    this.unspellable = false;
+    const line = spelled(true);
+    const left = this.unspellable;
+    this.unspellable = false;
+    return this.line(line, returned, text, args, alongside ? ALONGSIDE : '', left);
   }
 
-  private line(called: string, returned: PromiseLike<unknown>, text: string, args: readonly unknown[], note: string): Promise<unknown> {
+  private line(called: string, returned: PromiseLike<unknown>, text: string, args: readonly unknown[], note: string, left = false): Promise<unknown> {
     const source = `await ${called};`;
     const slot = this.slots.push(undefined) - 1;
     const line = new Line<unknown>((resolve, reject) => {
@@ -215,7 +232,7 @@ export class Recorder {
         if (value instanceof KeptFailure) {
           this.slots[slot] = { source, error: classifyError(value.cause) };
           resolve(undefined);
-        } else resolve(this.resolved(value, slot, source, note, text, args));
+        } else resolve(this.resolved(value, slot, source, note, text, args, left));
       }, reject);
     });
     const sent: Sent = { line, failed: undefined, settled: Promise.resolve() };
@@ -239,7 +256,12 @@ export class Recorder {
    * chain on a promise: the line that made it declares the name and later
    * lines call it by that.
    */
-  private resolved(value: unknown, slot: number, source: string, alongside: string, text: string, args: readonly unknown[]): unknown {
+  private resolved(value: unknown, slot: number, source: string, alongside: string, text: string, args: readonly unknown[], left = false): unknown {
+    if (left) {
+      // Ran, and left out of the draft: a test could not repeat it as it is written.
+      this.slots[slot] = { source: `${source}${UNSPELLABLE}`, read: true, value: isData(value, 0) ? value : undefined };
+      return isData(value, 0) ? value : this.given(value, `object${String(this.nextHandle())}`);
+    }
     let note = alongside;
     // A function the server calls is written as its text, which leaves behind the variables of the code it used. A page script is sent as text and never had them.
     if (this.functions.some((code) => !this.sentAsText.has(code) && source.includes(Function.prototype.toString.call(code)))) note = `${CALLBACK}${note}`;
@@ -305,8 +327,9 @@ export class Recorder {
   /** An argument as a test would write it. */
   private spell(value: unknown, depth: number, byName = false): string {
     if (typeof value === 'string' && byName) {
-      const named = this.named(value);
-      if (named !== undefined) return named;
+      const named = this.named(value, this.spelling);
+      if (named === null) this.unspellable = true;
+      else if (named !== undefined) return named;
     }
     if (typeof value === 'string') return `'${this.redact(value).replaceAll('\\', '\\\\').replaceAll("'", "\\'").replaceAll('\n', '\\n').replaceAll('\r', '\\r')}'`;
     if (typeof value === 'bigint') return `${String(value)}n`;

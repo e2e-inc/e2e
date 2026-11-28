@@ -162,7 +162,7 @@ async function runCode(options: RunCodeOptions, args: RunCodeArgs, signal: Abort
     ...[...credentials].map(([name, credential]) => [`<secret:${credential.password.name}>`, `credentials.user(${quoted(name)}).password`] as const),
     ...[...secrets.keys()].map((name) => [`<secret:${name}>`, `secrets.get(${quoted(name)})`] as const),
   ]);
-  const recorder = new Recorder(redact, nextHandle, (text) => usernames.get(text) ?? secretExpression(redact(text), text, bySecret));
+  const recorder = new Recorder(redact, nextHandle, (text, method) => usernames.get(text) ?? secretExpression(redact(text), text, method, bySecret));
   const logs: string[] = [];
   // Kept with its wrapper: a promise may reject with nothing at all.
   const stray: { readonly cause: unknown }[] = [];
@@ -467,16 +467,16 @@ function indent(text: string): string {
 }
 
 /**
- * How a line spells a string that holds secrets, from its redaction (`spelled`): one
- * secret alone as the expression a test reads it with, text around secrets
- * as a template literal of those expressions. Undefined for a string with
- * no secret, or with one the config does not name.
+ * How a line spells a string that holds secrets, from its redaction
+ * (`spelled`): one configured secret alone, given to `fill`, as the
+ * expression a test reads it with; `null`, no spelling, for any other string
+ * with a secret in it (inside other text, given to a call that takes no
+ * secret handle, or one the config does not name), so the line is left out.
+ * Undefined for a string with no secret.
  */
-function secretExpression(spelled: string, text: string, bySecret: ReadonlyMap<string, string>): string | undefined {
+function secretExpression(spelled: string, text: string, method: string, bySecret: ReadonlyMap<string, string>): string | null | undefined {
   if (spelled === text) return undefined;
   const parts = spelled.split(/(<secret:[^>]+>)/u);
-  if (!parts.every((part, index) => index % 2 === 0 || bySecret.has(part))) return undefined;
-  if (parts.length === 3 && parts[0] === '' && parts[2] === '') return bySecret.get(parts[1]!);
-  const literal = parts.map((part, index) => (index % 2 === 1 ? `\${${bySecret.get(part)!}}` : part.replaceAll('\\', '\\\\').replaceAll('`', '\\`').replaceAll('${', '\\${')));
-  return `\`${literal.join('')}\``;
+  const alone = parts.length === 3 && parts[0] === '' && parts[2] === '' ? bySecret.get(parts[1]!) : undefined;
+  return method === 'fill' && alone !== undefined ? alone : null;
 }
