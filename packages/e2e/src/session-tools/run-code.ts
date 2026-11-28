@@ -153,8 +153,16 @@ async function runCode(options: RunCodeOptions, args: RunCodeArgs, signal: Abort
   const attempt = options.attempt(signal);
   const redact = attempt.agentRuntime.redact;
   // As the single actions draft a typed username: by the credential's name, so the test follows the environment's account.
-  const usernames = new Map([...attempt.agentRuntime.config.credentials].map(([name, credential]) => [credential.username, `credentials.user('${name.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}').username`]));
-  const recorder = new Recorder(redact, nextHandle, (text) => usernames.get(text));
+  const quoted = (name: string): string => `'${name.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}'`;
+  const { credentials, secrets } = attempt.agentRuntime.config;
+  const usernames = new Map([...credentials].map(([name, credential]) => [credential.username, `credentials.user(${quoted(name)}).username`]));
+  // A secret's value is known by its redaction, which names it: a line spells the secret as the test reads it, never
+  // as the redaction, which a test would type as text.
+  const bySecret = new Map([
+    ...[...credentials].map(([name, credential]) => [`<secret:${credential.password.name}>`, `credentials.user(${quoted(name)}).password`] as const),
+    ...[...secrets.keys()].map((name) => [`<secret:${name}>`, `secrets.get(${quoted(name)})`] as const),
+  ]);
+  const recorder = new Recorder(redact, nextHandle, (text) => usernames.get(text) ?? secretExpression(redact(text), text, bySecret));
   const logs: string[] = [];
   // Kept with its wrapper: a promise may reject with nothing at all.
   const stray: { readonly cause: unknown }[] = [];
@@ -456,4 +464,19 @@ function shortened(text: string): string {
 
 function indent(text: string): string {
   return text.split('\n').map((line) => `   ${line}`).join('\n');
+}
+
+/**
+ * How a line spells a string that holds secrets, from its redaction (`spelled`): one
+ * secret alone as the expression a test reads it with, text around secrets
+ * as a template literal of those expressions. Undefined for a string with
+ * no secret, or with one the config does not name.
+ */
+function secretExpression(spelled: string, text: string, bySecret: ReadonlyMap<string, string>): string | undefined {
+  if (spelled === text) return undefined;
+  const parts = spelled.split(/(<secret:[^>]+>)/u);
+  if (!parts.every((part, index) => index % 2 === 0 || bySecret.has(part))) return undefined;
+  if (parts.length === 3 && parts[0] === '' && parts[2] === '') return bySecret.get(parts[1]!);
+  const literal = parts.map((part, index) => (index % 2 === 1 ? `\${${bySecret.get(part)!}}` : part.replaceAll('\\', '\\\\').replaceAll('`', '\\`').replaceAll('${', '\\${')));
+  return `\`${literal.join('')}\``;
 }
