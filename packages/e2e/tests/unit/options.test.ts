@@ -1,3 +1,4 @@
+import { secretHandle } from '@e2e-dev/core/lib/secrets';
 import { describe, expect, it } from 'vitest';
 
 import { TestError } from '@e2e-dev/core/lib/internal/errors';
@@ -6,6 +7,11 @@ import { rejectUnknownOptions } from '@e2e-dev/core/lib/internal/options';
 const KNOWN = ['timeout', 'interval', 'maxModelCalls', 'vision'];
 
 describe('rejectUnknownOptions', () => {
+  it("names a secret's handle given where the options go", () => {
+    const secret = secretHandle({ name: 'apiKey', purpose: 'generic-secret' });
+    expect(() => rejectUnknownOptions('getByRole', secret, ['name', 'exact'])).toThrow(expect.objectContaining({ message: expect.stringContaining('the secret "apiKey" is a handle, not its text: getByRole cannot take a secret') }));
+  });
+
   it('accepts an absent bag and one made of known keys only', () => {
     expect(() => rejectUnknownOptions('agent.waitFor', undefined, KNOWN)).not.toThrow();
     expect(() => rejectUnknownOptions('agent.waitFor', { timeout: 1, interval: 100 }, KNOWN)).not.toThrow();

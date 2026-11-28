@@ -5,6 +5,7 @@
  * too, naming the rename when there is one, rather than run on the default.
  */
 
+import { secretBrand } from './brands.ts';
 import { ConfigurationError, TestError } from './errors.ts';
 import { didYouMean } from './suggest.ts';
 
@@ -27,6 +28,12 @@ export function rejectUnknownOptions(
   code: 'INVALID_ARGUMENT' | 'INVALID_LOCATOR' = 'INVALID_ARGUMENT',
 ): void {
   if (options === undefined) return;
+  // A secret's handle where an argument or the options go (getByRole(role, secret), toHaveAttribute(name, secret)) is
+  // no options object: say what it is, as a pattern does.
+  if (typeof options === 'object' && options !== null && (options as Record<PropertyKey, unknown>)[secretBrand] === true) {
+    const { name } = options as { readonly name?: unknown };
+    throw new TestError(code, `the secret ${JSON.stringify(String(name))} is a handle, not its text: ${api} cannot take a secret; find or check the node by something else`);
+  }
   if (!isPlainObject(options)) {
     throw new TestError(code, `${api} options must be a plain object`);
   }
