@@ -213,8 +213,24 @@ export class LocatorEngine {
    * could never act on would report it as missing instead.
    */
   private checkAction(action: LocatorAction): void {
-    if (!this.session.actions.has(action.kind)) {
-      if (action.kind === 'setInputFilePayloads') {
+    this.requireActionKind(action.kind);
+    if ('modifiers' in action && action.modifiers !== undefined && !this.session.tapModifiers) {
+      throw new ConfigurationError(
+        'UNSUPPORTED_CAPABILITY',
+        `modifiers on the "${action.kind}" action are not available on this target: its engine does not declare tapModifiers`,
+      );
+    }
+    if (action.kind === 'press') requireKey(action.key);
+  }
+
+  /**
+   * Refuses an action kind the engine does not declare, before any node is
+   * resolved: for an action built inside the retry (a drag, whose drop
+   * target resolves there), which `checkAction` cannot see whole.
+   */
+  private requireActionKind(kind: LocatorAction['kind']): void {
+    if (!this.session.actions.has(kind)) {
+      if (kind === 'setInputFilePayloads') {
         throw new ConfigurationError(
           'UNSUPPORTED_CAPABILITY',
           `in-memory files for setInputFiles are not available on this target; update its engine${
@@ -224,18 +240,11 @@ export class LocatorEngine {
       }
       throw new ConfigurationError(
         'UNSUPPORTED_CAPABILITY',
-        `the "${action.kind}" action is not available on this target: its engine declares ${
+        `the "${kind}" action is not available on this target: its engine declares ${
           this.session.actions.size === 0 ? 'no actions' : [...this.session.actions].join(', ')
         }`,
       );
     }
-    if ('modifiers' in action && action.modifiers !== undefined && !this.session.tapModifiers) {
-      throw new ConfigurationError(
-        'UNSUPPORTED_CAPABILITY',
-        `modifiers on the "${action.kind}" action are not available on this target: its engine does not declare tapModifiers`,
-      );
-    }
-    if (action.kind === 'press') requireKey(action.key);
   }
 
   /** Refuses a pointer action the session would refuse: an undeclared kind is `UNSUPPORTED_CAPABILITY`. */
@@ -800,6 +809,7 @@ const ref = await this.singleOf(await this.resolveOnce(expression, reads, missin
     performFailure?: (cause: unknown) => (Error & { readonly code: string }) | undefined,
   ): Promise<void> {
     if (typeof action !== 'function') this.checkAction(action);
+    else if ('kind' in action && typeof action.kind === 'string') this.requireActionKind(action.kind as LocatorAction['kind']);
     const startedAt = timestamp();
     const startedMs = Date.now();
     let stale = 0;

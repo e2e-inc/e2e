@@ -297,6 +297,18 @@ describe('locator action options', () => {
     });
   });
 
+  it('refuses dragTo on an engine that does not declare it before resolving either node', async () => {
+    const locate = vi.fn(async (expression: LocatorExpression) => resolveExpression(expression, NODES));
+    const { screen } = screenOver({ locate, observe: () => snapshot(NODES), actions: ['tap'], perform: () => undefined, timeoutMs: 1_000 });
+    const started = Date.now();
+    await expect(screen.getByLabel('Missing').dragTo(screen.getByRole('region', { name: 'Bin' }))).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: expect.stringContaining('the "dragTo" action is not available on this target'),
+    });
+    expect(Date.now() - started).toBeLessThan(500);
+    expect(locate).not.toHaveBeenCalled();
+  });
+
   it('longPress sends a duration from 100 through 10000 and none when unset, so the engine default holds', async () => {
     const { screen, actions } = boxScreen();
     const box = screen.getByLabel('Agree');

@@ -611,12 +611,16 @@ class LocatorImpl extends ScreenImpl implements Locator {
     const internals = this.ownLocator(target, 'dragTo');
     // The drop target resolves inside the retry, so a superseded target ref
     // is re-resolved along with the source instead of looping until timeout.
+    // The builder names its kind, so an engine with no drag refuses it before any node resolves.
     return this.perform(
       'dragTo',
-      async (deadline) => ({
-        kind: 'dragTo',
-        target: await this.context.engine.resolveExactlyOne(internals.expression, deadline),
-      }),
+      Object.assign(
+        async (deadline: Deadline) => ({
+          kind: 'dragTo' as const,
+          target: await this.context.engine.resolveExactlyOne(internals.expression, deadline),
+        }),
+        { kind: 'dragTo' as const },
+      ),
       options,
     );
   }
