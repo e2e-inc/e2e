@@ -5,7 +5,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { LOCATOR_ACTION_KINDS, type LocatorActionKind } from '@e2e-dev/core/lib/engine/index';
+import { EngineError, LOCATOR_ACTION_KINDS, type LocatorActionKind } from '@e2e-dev/core/lib/engine/index';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
 import { secrets, setSecretRegistry } from '@e2e-dev/core/lib/secrets';
 import { screenOver } from '../helpers/screen-over.ts';
@@ -14,7 +14,7 @@ import { snapshot } from '../helpers/snapshot.ts';
 const FIELD = { ref: { id: 'city', revision: '' }, role: 'textbox' as const, name: 'City' };
 
 /** A screen over an in-memory engine that logs every action and keystroke it receives. */
-function fieldScreen(shape: { keyboard?: boolean; actions?: readonly LocatorActionKind[] } = {}) {
+function fieldScreen(shape: { keyboard?: boolean; actions?: readonly LocatorActionKind[]; refuseAfter?: number } = {}) {
   const log: string[] = [];
   const locate = vi.fn(async () => [FIELD]);
   const { screen, steps } = screenOver({
@@ -29,6 +29,10 @@ function fieldScreen(shape: { keyboard?: boolean; actions?: readonly LocatorActi
       : {
           keyboard: {
             type: async (text: string, options: { readonly replace: boolean }) => {
+              // An engine that gives up on a character it has no time left to send, before the deadline itself.
+              if (shape.refuseAfter !== undefined && log.filter((entry) => entry.startsWith('type:')).length >= shape.refuseAfter) {
+                throw new EngineError('OPERATION_TIMEOUT', "type: the action's time ran out before its input was sent", { retryable: false });
+              }
               log.push(`type:${text}${options.replace ? ':replace' : ''}`);
             },
             press: async (key: string) => {
@@ -81,6 +85,15 @@ describe('locator.pressSequentially', () => {
     // Returned before the 1000 ms pause could elapse; the log proves nothing went out past the cut.
     expect(Date.now() - started).toBeLessThan(1000);
     expect(log).toEqual(['focus:city', 'type:a']);
+  });
+
+  it('names how many characters landed when the engine gives up on one for want of time', async () => {
+    const { screen, log } = fieldScreen({ refuseAfter: 2 });
+    await expect(screen.getByRole('textbox', { name: 'City' }).pressSequentially('abcde', { delay: 1 })).rejects.toMatchObject({
+      code: 'ACTION_FAILED',
+      message: expect.stringContaining('operation timed out after typing 2 of 5 characters'),
+    });
+    expect(log).toEqual(['focus:city', 'type:a', 'type:b']);
   });
 
   it('splits by code point, so a surrogate pair is one keystroke', async () => {

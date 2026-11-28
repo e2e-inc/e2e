@@ -25,7 +25,7 @@ import {
 import { requireKey } from '../internal/keys.ts';
 import { isPixelPoint, resolveScreenPoint } from '../internal/geometry.ts';
 import { describeExpression, expressionHints, filterSpine } from './expression.ts';
-import { abortError, cancelledError, Deadline, POLL_INTERVAL_MS, pollDelay, pollReads, ReadWindow, sleep, StepDeadline, stepTimeout } from '../internal/time.ts';
+import { abortError, cancelledError, Deadline, isOperationTimeout, POLL_INTERVAL_MS, pollDelay, pollReads, ReadWindow, sleep, StepDeadline, stepTimeout } from '../internal/time.ts';
 import { timestamp } from '../internal/ids.ts';
 import { obj } from '../internal/objects.ts';
 import { targetLabel } from '../cache/trace.ts';
@@ -763,10 +763,11 @@ const ref = await this.singleOf(await this.resolveOnce(expression, reads, missin
     }
     const deadline = this.deadline(timeoutMs);
     await this.performUntil(expression, { kind: 'focus' }, deadline);
-    const timedOut = (typed: number): TestError =>
+    const timedOut = (typed: number, cause?: unknown): TestError =>
       new TestError(
         'ACTION_FAILED',
         `operation timed out after typing ${typed} of ${chunks.length} characters: ${describeExpression(expression)}`,
+        cause === undefined ? undefined : { cause },
       );
     for (const [index, chunk] of chunks.entries()) {
       if (index > 0) {
@@ -782,6 +783,9 @@ const ref = await this.singleOf(await this.resolveOnce(expression, reads, missin
       try {
         await this.session.keyboard.type(chunk, { replace: false }, this.operationWithin(deadline));
       } catch (cause) {
+        // An engine that gives up on a character it no longer has time to send runs out of the same budget: the typing
+        // timed out, and how many characters landed is what the test needs to know.
+        if (isOperationTimeout(cause)) throw timedOut(index, cause);
         throw translateLocatorError(cause, expression);
       }
     }
