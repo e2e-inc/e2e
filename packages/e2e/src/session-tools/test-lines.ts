@@ -280,7 +280,7 @@ export class SessionTestLines {
             ]
           : [
               `Draft test body from this session's actions, ${count}:`,
-              `Split these lines into tests, one behavior each: its arrange lines, the act under test, then its checks together at the end. Each test body is async ({ ${fixturesIn(body, this.options.engineFixtures ?? []).join(', ')} }) => { ... }. Every test needs a check of its outcome; add one where none is here. A check of a screen the flow later leaves belongs to its own test. Name a locator a test uses twice.${agentGuidance} See topic writing-tests, Structure.`,
+              `Split these lines into tests, one behavior each: its arrange lines, the act under test, then its checks together at the end. Each test body is async ({ ${fixturesIn(body, this.options.engineFixtures ?? []).join(', ')} }) => { ... }.${engineTest(fixturesIn(body, this.options.engineFixtures ?? []), this.options.engineFixtures ?? [])} Every test needs a check of its outcome; add one where none is here. A check of a screen the flow later leaves belongs to its own test. Name a locator a test uses twice.${agentGuidance} See topic writing-tests, Structure.`,
             ];
     return [
       lead,
@@ -388,10 +388,12 @@ export class SessionTestLines {
     }
     switch (name) {
       case 'type': {
-        if (target === undefined) return { reason: 'the value went to the focused field; type into a listed node by id for a line' };
         const value = stringField(input, 'value') ?? '';
         // A value that holds a secret would be written as its redaction, which a test would type as text.
         if (this.options.redact(value) !== value) return { reason: 'the value holds a secret, which a test line cannot spell; fill it with type_secret for a line' };
+        // A desktop app takes text with no target through its keyboard, into the field that has focus.
+        if (target === undefined && this.options.engineFixtures?.includes('desktop') === true) return { line: `await desktop.keyboard.type(${this.typed(value)});` };
+        if (target === undefined) return { reason: 'the value went to the focused field; type into a listed node by id for a line' };
         return this.onTarget(target, (locator) => `${locator}.fill(${this.typed(value)})`);
       }
       case 'type_secret': {
@@ -417,9 +419,18 @@ export class SessionTestLines {
       }
       case 'drag':
         return this.drag(target, stringField(input, 'to'));
-      case 'scroll_to':
-        if (target !== undefined && stringField(input, 'text') === undefined) return this.onTarget(target, (locator) => `${locator}.scrollIntoView()`);
+      case 'scroll_to': {
+        if (target !== undefined && stringField(input, 'text') === undefined) {
+          // A node a list holds out of view is skipped by the role query that names it, which scrollUntilVisible polls until it shows.
+          const hidden = this.listed(target)?.node;
+          const rowName = clean(hidden?.name);
+          if (hidden?.states?.hidden === true && hidden.role !== undefined && ROLES.has(hidden.role) && rowName !== undefined && this.options.redact(rowName) === rowName) {
+            return { line: `await screen.scrollUntilVisible(${this.options.query({ role: hidden.role, name: rowName }).code});` };
+          }
+          return this.onTarget(target, (locator) => `${locator}.scrollIntoView()`);
+        }
         return { reason: 'scrolling to a text has none; a test action brings its node into view, and a row deep in a windowed list takes screen.scrollUntilVisible(locator)' };
+      }
       case 'scroll':
         return { reason: 'a test action brings its node into view itself, and a row deep in a windowed list takes screen.scrollUntilVisible(locator)' };
       case 'dismiss_keyboard':
@@ -874,6 +885,12 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
 }
 
 const IMPORTED: ReadonlySet<string> = new Set(['expect', 'credentials', 'secrets']);
+
+/** Where `test` comes from when a body asks for an engine's fixture, which only the engine's own `test` declares. */
+function engineTest(fixtures: readonly string[], engine: readonly string[]): string {
+  const used = fixtures.filter((name) => engine.includes(name));
+  return used.length === 0 ? '' : ` ${used.map((name) => `\`${name}\``).join(' and ')} comes from the engine: import test from the engine's package, as the config imports the engine, not from 'e2e'.`;
+}
 
 /** The fixtures a draft's lines start from, `app` and `screen` first, so the test body asks for each one. */
 function fixturesIn(body: readonly string[], engine: readonly string[]): readonly string[] {

@@ -213,6 +213,18 @@ describe('SessionTestLines', () => {
     const tools = lines.wrap({ press: { description: 'press', inputSchema: undefined as never, execute: async () => 'Pressed ControlOrMeta+n.' } } as unknown as ToolSet);
     const text = await (tools['press'] as unknown as { execute: (input: unknown, options: unknown) => Promise<string> }).execute({ key: 'ControlOrMeta+n' }, { toolCallId: '1', messages: [] });
     expect(text).toContain('Test line: await desktop.keyboard.press("ControlOrMeta+n");');
+    // Text typed with no target goes to the focused field through the same keyboard.
+    const typing = lines.wrap({ type: { description: 'type', inputSchema: undefined as never, execute: async () => 'Typed.' } } as unknown as ToolSet);
+    const typed = await (typing['type'] as unknown as { execute: (input: unknown, options: unknown) => Promise<string> }).execute({ value: 'Hello' }, { toolCallId: '2', messages: [] });
+    expect(typed).toContain('Test line: await desktop.keyboard.type("Hello");');
+    // The engine's fixture comes with the engine's own test, which the draft says.
+    expect(lines.draft()).toContain("`desktop` comes from the engine: import test from the engine's package");
+  });
+
+  it('writes scrollUntilVisible for a scroll to a row its list holds out of view, which the role query skips until it shows', async () => {
+    const row: Fake = { id: 'n46', role: 'row', name: 'Item 12', y: 400, hidden: true };
+    const session = await harness({ screen: [row], matches: {} });
+    expect(noteOf(await session.run('scroll_to', { target: 'n46' }))).toBe('Test line: await screen.scrollUntilVisible(screen.getByRole("row", "Item 12"));');
   });
 
   it('writes no line for a typed value that holds a secret, which the line would spell as its redaction', async () => {
