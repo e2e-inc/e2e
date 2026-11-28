@@ -91,21 +91,25 @@ export class FixtureRecorder {
  * that lost its session throws `INVALID_STATE`, which a test reads as
  * `APP_NOT_OPEN`. Anything else is rethrown as the fixture threw it. `call`
  * names the operation and its label, so a timeout or a stale read says what
- * it waited for; the engine's own text for a refused or uncertain action
- * names its step already, and the step list names the call.
+ * it waited for, and so does any message that does not open with the step it
+ * failed in (`close window: ...`), which would only say it twice.
  */
 async function translated(call: string, body: () => Promise<unknown>): Promise<unknown> {
   try {
     return await body();
   } catch (cause) {
-    const code = asEngineError(cause)?.code;
-    if (code === undefined) throw cause;
-    throw translateEngineError(cause, GENERIC_CODES.has(code) ? ` in ${call}` : '');
+    const engineError = asEngineError(cause);
+    if (engineError === undefined) throw cause;
+    const named = !GENERIC_CODES.has(engineError.code) && STEP_NAMED.test(engineError.message);
+    throw translateEngineError(cause, named ? '' : ` in ${call}`);
   }
 }
 
 /** Codes the runner reports in its own generic words, which name no step without the call. */
 const GENERIC_CODES = new Set(['NODE_STALE', 'OPERATION_TIMEOUT']);
+
+/** An engine's message that opens with the step it failed in (`close window: ...`). */
+const STEP_NAMED = /^[a-z][a-z .]*: /;
 
 /** Finds namespace accessors without invoking them, including those defined on a class prototype. */
 function propertyDescriptor(surface: object, key: string): PropertyDescriptor | undefined {
