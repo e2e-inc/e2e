@@ -241,9 +241,9 @@ that applies, each as its own test with its own arrange steps.
 - **A row action:** keep the two-item minimum from "Act on the second item
   shown" (unless the requirement is about position 1), adding a third row
   where the list allows when both neighbors need checking. Repeat each row
-  action (tick, edit, delete) with each view control (filter, sort, search)
-  switched on, acting on the second row shown after the control hides or
-  moves an earlier row.
+  action available in that view with each view control on that list
+  (filter, sort, search) switched on alone, acting on the second row shown
+  after the control hides or moves an earlier row.
 - **A reversible action** (tick, favorite, lock): one test does it, another
   starts from the done state and undoes it.
 - **A sum, count, or progress line:** at least three counted items with
@@ -263,38 +263,32 @@ that applies, each as its own test with its own arrange steps.
 - **A fixed set** (the seeded items, the options of a select): compare the
   whole rendered list (`toHaveText([...])` when order is promised, or
   sorted copies when only membership is promised), and run one test per
-  member with `test.each` when each member has behavior to exercise (array
-  rows spread only when every row is an array; otherwise each row arrives
-  whole), never only the first two.
+  member with `test.each` when each member has behavior to exercise (row
+  shape: see `Fixtures`), never only the first two.
 
 ## Review: before the suite is done
 
 Reread every file as its reviewer and fix what you find.
 
-- **Setup written twice:** move it to a fixture or a helper module with
-  typed parameters, never `any`.
+- **Setup written twice:** extract to a fixture or helper with typed
+  parameters, never `any` (per Structure).
 - **A CSS selector, test id, or `browser.evaluate` read** where a role,
   label, or text locator and matcher can observe the state (keeping
   `expect.poll` for computed CSS or DOM values no matcher reads): use the
   accessible locator and matcher.
 - **An assertion another row could satisfy:** scope it to the named row or
-  card and assert the promised state there, such as `toHaveText` on the
-  value cell, `toBeChecked` on the toggle, or `toHaveCount(0)` after
-  removal.
-- **A rejection checked by its message or a count alone:** also check the
-  state the refusal protects, reopening afresh to check the unchanged rows
-  with literal values (list-form `toHaveText` when order is promised, or
-  sorted copies when order can vary) when no persisted write is promised,
-  or checking that protected content stays gated after a failed sign-in.
+  card (`toHaveText`, `toBeChecked`, `toHaveCount(0)`, per Structure).
+- **A rejection checked by its message or a count alone:** verify the
+  protected state per Structure (list-form `toHaveText` when order is
+  promised, sorted copies when order can vary).
 - **A persisted change checked only on the screen that made it:** add a
-  test that waits for confirmation, reloads or reopens afresh, and checks
-  the saved state.
+  reload or reopen test (per Structure).
 - **An opaque value the app assigns** (order number, generated id,
   timestamp): read it from the screen rather than guessing a formula; when
   the requirement specifies a calculation, assert the expected literal from
   the inputs.
 - **A test that needs another to run first, or changes records another
-  test reads:** give it records of its own.
+  test reads:** give it its own records (per Structure).
 
 ## Registration
 
@@ -334,10 +328,12 @@ from the spec's directory. Run that spec after adding or moving it and
 confirm the runner collects and executes the intended test.
 
 - **Destructure the first parameter.** A test body, a hook, and a fixture
-  function name what they use as `async ({ app, screen }) => {}` (a
-  `test.each` or `test.for` body takes its row first and the fixtures in
-  the parameter after it); `async (fixtures) => {}`, `async (_, use)`, and
-  a rest property are `COLLECTION_ERROR`. A fixture that needs nothing takes `({}, use)`.
+  function name what they use as `async ({ app, screen }) => {}`. For
+  `test.each`, array rows spread into leading arguments only when every row
+  is an array (otherwise each row arrives whole); `test.for` always passes
+  each row whole, and fixtures always come after the row arguments.
+  `async (fixtures) => {}`, `async (_, use)`, and a rest property are
+  `COLLECTION_ERROR`. A fixture that needs nothing takes `({}, use)`.
 - **Fixtures run on demand.** A test sets up the fixtures it, its hooks,
   and those fixtures name. One that exists for its side effect takes
   `[fn, { auto: true }]`. Naming a fixture no target provides fails at
