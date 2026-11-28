@@ -12,7 +12,6 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ConfigurationError, InfrastructureError } from '@e2e-dev/core/engine';
-import { installLockPath } from './install-lock.ts';
 
 /** How much of a failed download's output its error quotes, in characters. */
 const INSTALL_OUTPUT_TAIL = 2000;
@@ -139,7 +138,7 @@ type Executable =
   /** An `executablePath` that runs. */
   | { readonly kind: 'named'; readonly file: string }
   /** The project's Electron binary, downloaded. */
-  | { readonly kind: 'installed'; readonly file: string; readonly version: string; readonly package: ElectronPackage }
+  | { readonly kind: 'installed'; readonly file: string; readonly version: string }
   /** The project's `electron` package, its binary not downloaded yet. */
   | { readonly kind: 'undownloaded'; readonly package: ElectronPackage }
   | { readonly kind: 'misconfigured'; readonly problem: string };
@@ -163,7 +162,7 @@ function locateExecutable(projectRoot: string, executablePath: string | undefine
       problem: `electron() starts the electron package installed in the project, and ${projectRoot} has none: install it (npm install --save-dev electron), or name an executable with electron({ executablePath })`,
     };
   }
-  if (installed.binary !== undefined) return { kind: 'installed', file: installed.binary, version: installed.version, package: installed };
+  if (installed.binary !== undefined) return { kind: 'installed', file: installed.binary, version: installed.version };
   // The variable is wrong, and downloading would not help.
   if (installed.override !== undefined) {
     return { kind: 'misconfigured', problem: `ELECTRON_OVERRIDE_DIST_PATH names the directory of the Electron binary, and none is at ${installed.override}; fix the variable or unset it` };
@@ -191,15 +190,12 @@ export function resolveExecutable(projectRoot: string, executablePath: string | 
 /**
  * Downloads the project's Electron binary when it is missing. Nothing to do
  * with `executablePath`, or with the binary in place; a wrong path fails
- * here, once for the run rather than once per test. A binary another run is
- * still writing is waited for.
+ * here, once for the run rather than once per test.
  */
 export async function ensureElectronBinary(projectRoot: string, executablePath: string | undefined, env: RunEnv, log: (line: string) => void, signal: AbortSignal): Promise<void> {
   const found = locateExecutable(projectRoot, executablePath, env, process.platform);
   if (found.kind === 'misconfigured') throw new ConfigurationError('INVALID_CONFIG', found.problem);
-  if (found.kind === 'named') return;
-  if (found.kind === 'installed' && (found.package.override !== undefined || !existsSync(installLockPath(found.package.directory)))) return;
-  log(found.kind === 'installed' ? `waiting for another run that is writing the Electron ${found.package.version} binary` : `downloading the Electron ${found.package.version} binary`);
+  if (found.kind !== 'undownloaded') return;
   await download(found.package, env, log, signal);
   if (electronPackage(projectRoot, env)?.binary === undefined) {
     throw new InfrastructureError('ELECTRON_INSTALL_FAILED', `electron ${found.package.version}'s install.js finished, but its binary is still missing at ${found.package.directory}`);
@@ -222,6 +218,7 @@ async function download(installed: ElectronPackage, env: RunEnv, log: (line: str
   if (!existsSync(script)) {
     throw new InfrastructureError('ELECTRON_INSTALL_FAILED', `electron ${installed.version} at ${installed.directory} has no binary and no install.js to download it with; reinstall the electron package`);
   }
+  log(`downloading the Electron ${installed.version} binary`);
   const failure = await new Promise<string | undefined>((resolve) => {
     const child = spawn(process.execPath, [installProcess(), script], { cwd: installed.directory, env, stdio: ['ignore', 'pipe', 'pipe'], signal });
     let tail = '';

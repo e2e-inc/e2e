@@ -9,7 +9,6 @@ import { randomUUID } from 'node:crypto';
 import { closeSync, openSync, readFileSync, readlinkSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import path from 'node:path';
-import { setTimeout as sleep } from 'node:timers/promises';
 
 /** Where the lock of the `electron` package at `directory` is: beside its `install.js`, so projects that link to one package share one lock. */
 export function installLockPath(directory: string): string {
@@ -17,7 +16,7 @@ export function installLockPath(directory: string): string {
 }
 
 const RETRY_MS = 50;
-/** How long a lock may go untouched before waiters take it over, whoever it names. */
+/** How long a waiter watches a lock go untouched before it takes it over, whoever it names. */
 const STALE_MS = 10_000;
 
 /**
@@ -26,6 +25,8 @@ const STALE_MS = 10_000;
  */
 export async function holdInstallLock(lockPath: string, onWait: () => void): Promise<() => void> {
   const token = `${holderHost()} ${process.pid} ${randomUUID()}`;
+  // The stale bound is counted in this waiter's own polls of an unchanged lock, never read off a clock: a laptop can sleep through a download, and hosts that share a directory need not agree on the time.
+  let watched = { state: '', polls: 0 };
   let waited = false;
   for (;;) {
     if (claim(lockPath, token)) {
@@ -38,10 +39,12 @@ export async function holdInstallLock(lockPath: string, onWait: () => void): Pro
         if (readLock(lockPath) === token) rmSync(lockPath, { force: true });
       };
     }
-    if (abandoned(lockPath) && breakAbandoned(lockPath)) continue;
+    const state = lockState(lockPath);
+    watched = { state, polls: state === watched.state ? watched.polls + 1 : 0 };
+    if ((holderExited(state) || watched.polls * RETRY_MS >= STALE_MS) && breakAbandoned(lockPath, state)) continue;
     if (!waited) onWait();
     waited = true;
-    await sleep(RETRY_MS);
+    await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
   }
 }
 
@@ -93,19 +96,19 @@ function readLock(lockPath: string): string | undefined {
   }
 }
 
-/**
- * True when the lock's holder on this host and pid namespace has exited, or
- * the lock has gone untouched for the stale bound, which covers another
- * host's holder and a pid another program now has.
- */
-function abandoned(lockPath: string): boolean {
-  const [host, pid] = (readLock(lockPath) ?? '').split(' ');
-  if (host === holderHost() && pid !== undefined && /^\d+$/.test(pid) && !running(Number(pid))) return true;
+/** The lock's holder token and when the holder last touched it, empty when there is no lock. */
+function lockState(lockPath: string): string {
   try {
-    return Date.now() - statSync(lockPath).mtimeMs > STALE_MS;
+    return `${readLock(lockPath) ?? ''} ${statSync(lockPath).mtimeMs}`;
   } catch {
-    return false;
+    return '';
   }
+}
+
+/** True when the holder a lock names ran on this host and pid namespace and has exited. */
+function holderExited(state: string): boolean {
+  const [host, pid] = state.split(' ');
+  return host === holderHost() && pid !== undefined && /^\d+$/.test(pid) && !running(Number(pid));
 }
 
 /** True while `pid` exists, whoever owns it. */
@@ -120,19 +123,30 @@ function running(pid: number): boolean {
 }
 
 /**
- * Removes an abandoned lock, false when another waiter is removing it. The
- * waiter checks again inside its turn, so a lock created since stays.
+ * Removes the lock a waiter found abandoned, false when another waiter is
+ * removing one. Waiters take turns through a second file, and a waiter
+ * removes the lock only if it is still the one it watched.
  */
-function breakAbandoned(lockPath: string): boolean {
+function breakAbandoned(lockPath: string, state: string): boolean {
   const breaker = `${lockPath}.break`;
   if (!claim(breaker, `${holderHost()} ${process.pid} ${randomUUID()}`)) {
-    if (abandoned(breaker)) rmSync(breaker, { force: true });
+    if (turnLeft(breaker)) rmSync(breaker, { force: true });
     return false;
   }
   try {
-    if (abandoned(lockPath)) rmSync(lockPath, { force: true });
+    if (lockState(lockPath) === state) rmSync(lockPath, { force: true });
     return true;
   } finally {
     rmSync(breaker, { force: true });
+  }
+}
+
+/** True when a takeover turn was left behind: its waiter exited, or the file is older than the stale bound, where a turn lasts microseconds. */
+function turnLeft(breaker: string): boolean {
+  if (holderExited(lockState(breaker))) return true;
+  try {
+    return Date.now() - statSync(breaker).mtimeMs > STALE_MS;
+  } catch {
+    return false;
   }
 }

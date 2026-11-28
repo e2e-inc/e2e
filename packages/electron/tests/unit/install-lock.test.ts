@@ -19,6 +19,7 @@ function tempLock(): string {
   return path.join(dir, '.e2e-install.lock');
 }
 afterEach(() => {
+  vi.useRealTimers();
   vi.mocked(statSync).mockReset();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
@@ -45,6 +46,17 @@ async function takesAtOnce(lockPath: string): Promise<{ taken: boolean; waits: n
   return { ...state, released };
 }
 
+/** A waiter for the lock on a clock the test moves: `taken()` says whether it holds the lock, `leave()` ends it once it does. */
+function waiterOnFakeClock(lockPath: string): { readonly taken: () => boolean; readonly leave: () => Promise<void> } {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  let taken = false;
+  const held = holdInstallLock(lockPath, () => undefined).then((release) => {
+    taken = true;
+    return release;
+  });
+  return { taken: () => taken, leave: async () => (await held)() };
+}
+
 describe('holdInstallLock', () => {
   it('names its holder in the lock, and removes it on release', async () => {
     const lock = tempLock();
@@ -56,10 +68,14 @@ describe('holdInstallLock', () => {
     expect(waits).toBe(0);
   });
 
-  it.each([
+  const holders: [string, () => string][] = [
     ['a running process', () => heldBy(process.pid)],
     ['another host', () => `elsewhere.example ${exitedPid()} other`],
-  ])('waits for a fresh lock held by %s, and says so once', async (_holder, content) => {
+  ];
+  // Windows has no pid 1. Run as root, pid 1 can be signalled, so this checks a running process instead.
+  if (process.platform !== 'win32') holders.push(['a process of another user', () => heldBy(1)]);
+
+  it.each(holders)('waits for a fresh lock held by %s, and says so once', async (_holder, content) => {
     const lock = tempLock();
     writeFileSync(lock, content());
     const { taken, waits, released } = await takesAtOnce(lock);
@@ -75,19 +91,38 @@ describe('holdInstallLock', () => {
     expect(await takesAtOnce(lock)).toMatchObject({ taken: true, waits: 0 });
   });
 
-  it('takes over a lock gone untouched, whoever it names', async () => {
+  it('takes over a lock it has watched go untouched for ten seconds, whoever it names', async () => {
     const lock = tempLock();
     // Another host's holder that died, or a pid another program now has.
     writeFileSync(lock, heldBy(process.pid));
-    age(lock, -60);
-    expect((await takesAtOnce(lock)).taken).toBe(true);
+    const waiter = waiterOnFakeClock(lock);
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(waiter.taken()).toBe(false);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(waiter.taken()).toBe(true);
+    await waiter.leave();
   });
 
-  it('never removes a lock another process created after the check', async () => {
+  it('waits for a holder that keeps touching its lock, however old the clock says the lock is', async () => {
     const lock = tempLock();
-    writeFileSync(lock, '');
+    writeFileSync(lock, heldBy(process.pid));
+    // What a waiter reads after the machine slept, or from a host whose clock is behind.
     age(lock, -60);
-    // Between this process's stale check and its takeover, another process takes the stale lock over and holds a fresh one.
+    const waiter = waiterOnFakeClock(lock);
+    for (const seconds of [-50, -40, -30]) {
+      await vi.advanceTimersByTimeAsync(9_000);
+      age(lock, seconds);
+    }
+    expect(waiter.taken()).toBe(false);
+    rmSync(lock);
+    await vi.advanceTimersByTimeAsync(100);
+    await waiter.leave();
+  });
+
+  it('leaves a lock another process created after the waiter looked', async () => {
+    const lock = tempLock();
+    writeFileSync(lock, heldBy(exitedPid()));
+    // Between this waiter's look at the lock and its takeover turn, another waiter takes the lock over and holds a fresh one.
     vi.mocked(statSync).mockImplementationOnce(((target: string) => {
       const stats = realFs.statSync(target);
       realFs.rmSync(lock);
@@ -101,44 +136,51 @@ describe('holdInstallLock', () => {
     await released;
   });
 
-  it('takes over the takeover turn of a waiter that exited during it', async () => {
+  it.each([
+    ['a waiter that exited during it', () => heldBy(exitedPid()), 0],
+    ['another host, left for longer than a turn lasts', () => 'elsewhere.example 1 other', -60],
+  ])('takes over the takeover turn of %s', async (_waiter, content, seconds) => {
     const lock = tempLock();
     writeFileSync(lock, heldBy(exitedPid()));
-    writeFileSync(`${lock}.break`, heldBy(exitedPid()));
+    writeFileSync(`${lock}.break`, content());
+    age(`${lock}.break`, seconds);
     expect((await takesAtOnce(lock)).taken).toBe(true);
     expect(existsSync(`${lock}.break`)).toBe(false);
+  });
+
+  it('leaves the takeover turn of a waiter that is in it', async () => {
+    const lock = tempLock();
+    writeFileSync(lock, heldBy(exitedPid()));
+    writeFileSync(`${lock}.break`, heldBy(process.pid));
+    const { taken, released } = await takesAtOnce(lock);
+    expect(taken).toBe(false);
+    expect(readFileSync(`${lock}.break`, 'utf8')).toBe(heldBy(process.pid));
+    rmSync(`${lock}.break`);
+    await released;
   });
 
   it('neither touches nor removes a lock a waiter took over from it', async () => {
     const lock = tempLock();
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
-    try {
-      const release = await holdInstallLock(lock, () => undefined);
-      // What a holder suspended past the stale bound finds when it resumes: the lock names the waiter that took it over.
-      writeFileSync(lock, heldBy(exitedPid()));
-      age(lock, -60);
-      vi.advanceTimersByTime(3_000);
-      expect(realFs.statSync(lock).mtimeMs).toBeLessThan(Date.now() - 50_000);
-      release();
-      expect(existsSync(lock)).toBe(true);
-    } finally {
-      vi.useRealTimers();
-    }
+    const release = await holdInstallLock(lock, () => undefined);
+    // What a holder stopped past the stale bound finds when it runs again: the lock names the waiter that took it over.
+    writeFileSync(lock, heldBy(exitedPid()));
+    age(lock, -60);
+    vi.advanceTimersByTime(3_000);
+    expect(realFs.statSync(lock).mtimeMs).toBeLessThan(Date.now() - 50_000);
+    release();
+    expect(existsSync(lock)).toBe(true);
   });
 
-  it('keeps a held lock fresh, so waiters never take it as untouched', async () => {
+  it('keeps a held lock fresh, so waiters never see it go untouched', async () => {
     const lock = tempLock();
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
-    try {
-      const release = await holdInstallLock(lock, () => undefined);
-      age(lock, -60);
-      // A holder touches its lock several times within the stale bound.
-      vi.advanceTimersByTime(3_000);
-      expect(realFs.statSync(lock).mtimeMs).toBeGreaterThan(Date.now() - 5_000);
-      release();
-      expect(vi.getTimerCount()).toBe(0);
-    } finally {
-      vi.useRealTimers();
-    }
+    const release = await holdInstallLock(lock, () => undefined);
+    age(lock, -60);
+    // A holder touches its lock several times within the stale bound.
+    vi.advanceTimersByTime(3_000);
+    expect(realFs.statSync(lock).mtimeMs).toBeGreaterThan(Date.now() - 5_000);
+    release();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

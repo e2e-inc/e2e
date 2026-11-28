@@ -1,14 +1,17 @@
-import { type ChildProcess, execFile } from 'node:child_process';
+import { type ChildProcess, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
-import { afterAll, describe, expect, it, onTestFinished } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ensureElectronBinary, resolveExecutable } from '../../src/executable.ts';
 
 const root = mkdtempSync(path.join(tmpdir(), 'e2e-electron-download-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+// The variable moves the binary out of the package, so a developer's shell (a Nix shell sets it) must not decide these tests.
+beforeEach(() => vi.stubEnv('ELECTRON_OVERRIDE_DIST_PATH', undefined));
+afterEach(() => vi.unstubAllEnvs());
 
 /**
  * A stand-in for the `electron` package's `install.js`, in the real one's
@@ -48,13 +51,15 @@ interface Fixture {
   readonly projects: readonly [string, string];
   /** What the stand-in `install.js` logged, one word per line. */
   readonly installs: () => string[];
-  /** Whether a stand-in `install.js` is writing the binary. */
-  readonly extracting: () => boolean;
+  /** The pid of the stand-in `install.js` that is writing the binary, 0 when none has said so yet. */
+  readonly writer: () => number;
+  /** Whether the binary is written: the first part of a download. */
+  readonly binary: () => boolean;
   /** Whether the framework the binary loads is written: the last part of a download. */
   readonly framework: () => boolean;
   /** Lets the stand-in `install.js` that is writing, and any later one, finish. */
   readonly finish: () => void;
-  /** Whether a process holds the package's install lock. */
+  /** Whether the package's install lock is there. */
   readonly locked: () => boolean;
 }
 
@@ -72,11 +77,13 @@ function fixture(name: string): Fixture {
     return directory;
   }) as [string, string];
   const log = path.join(electron, 'install.log');
+  const marker = path.join(electron, 'extracting');
   return {
     electron,
     projects,
     installs: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []),
-    extracting: () => existsSync(path.join(electron, 'extracting')),
+    writer: () => (existsSync(marker) ? Number(readFileSync(marker, 'utf8')) : 0),
+    binary: () => existsSync(path.join(electron, 'dist', 'electron')),
     framework: () => existsSync(path.join(electron, 'dist', 'framework')),
     finish: () => writeFileSync(path.join(electron, 'finish'), ''),
     locked: () => existsSync(path.join(electron, '.e2e-install.lock')),
@@ -85,22 +92,28 @@ function fixture(name: string): Fixture {
 
 const helper = fileURLToPath(new URL('./helpers/prepare-run.ts', import.meta.url));
 
+/** What a run prints while another run's download holds the package's lock. */
+const WAITS = 'waiting for another run that is downloading the Electron binary';
+
 /** How long a run's prepare step may take here once its download may finish: process starts on a busy machine. */
 const PREPARE_MS = 20_000;
 
-/**
- * Starts a run's prepare step for `project` in a process of its own, killed
- * when the test ends. `exited()` says how it ended, `'still running'` when
- * it has not `PREPARE_MS` after the call.
- */
-function prepareRun(project: string): { readonly child: ChildProcess; readonly exited: () => Promise<'prepared' | 'still running' | Error> } {
-  const run = promisify(execFile)(process.execPath, [helper, project]);
-  onTestFinished(() => void run.child.kill('SIGKILL'));
-  const exited = run.then(
-    () => 'prepared' as const,
-    (cause: unknown) => (cause instanceof Error ? cause : new Error(String(cause))),
-  );
-  return { child: run.child, exited: () => Promise.race([exited, sleep(PREPARE_MS).then(() => 'still running' as const)]) };
+interface PrepareRun {
+  readonly child: ChildProcess;
+  /** Whether the run has said that it waits for another run's download. */
+  readonly waits: () => boolean;
+  /** How the run ended, `'still running'` when it has not `PREPARE_MS` after the call. */
+  readonly exited: () => Promise<'prepared' | 'still running' | Error>;
+}
+
+/** Starts a run's prepare step for `project` in a process of its own, killed when the test ends. */
+function prepareRun(project: string): PrepareRun {
+  const child = spawn(process.execPath, [helper, project], { stdio: ['ignore', 'pipe', 'pipe'] });
+  onTestFinished(() => void child.kill('SIGKILL'));
+  let output = '';
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk: Buffer) => (output += chunk.toString('utf8')));
+  const closed = new Promise<'prepared' | Error>((resolve) => child.on('close', (code) => resolve(code === 0 ? 'prepared' : new Error(output))));
+  return { child, waits: () => output.includes(WAITS), exited: () => Promise.race([closed, sleep(PREPARE_MS).then(() => 'still running' as const)]) };
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -111,29 +124,12 @@ async function eventually(condition: () => boolean): Promise<boolean> {
   return condition();
 }
 
-/** Time for a second run to start and reach the package while the first one's download is held open. */
-const ARRIVAL_MS = 1_500;
-
-/** How this process's own prepare step for `project` ended within `ARRIVAL_MS`, and what it logged; cancelled after that. */
-async function prepared(project: string, env: NodeJS.ProcessEnv): Promise<{ outcome: string; lines: string[] }> {
-  const lines: string[] = [];
-  const cancel = new AbortController();
-  const step = ensureElectronBinary(project, undefined, env, (line) => lines.push(line), cancel.signal).then(
-    () => 'ready',
-    (cause: unknown) => `failed: ${String(cause)}`,
-  );
-  const outcome = await Promise.race([step, sleep(ARRIVAL_MS).then(() => 'still preparing')]);
-  cancel.abort();
-  await step;
-  return { outcome, lines };
-}
-
 describe('downloading the Electron binary', { timeout: 60_000 }, () => {
   it('writes it once when two runs that share the electron package start together', async () => {
-    const { projects, installs, extracting, finish, locked } = fixture('together');
+    const { projects, installs, writer, finish, locked } = fixture('together');
     const runs = projects.map((project) => prepareRun(project));
-    expect(await eventually(extracting)).toBe(true);
-    await sleep(ARRIVAL_MS);
+    expect(await eventually(() => writer() > 0)).toBe(true);
+    expect(await eventually(() => runs.some((run) => run.waits()))).toBe(true);
     finish();
     expect(await Promise.all(runs.map((run) => run.exited()))).toEqual(['prepared', 'prepared']);
     expect(installs()).toEqual(['extract']);
@@ -142,14 +138,14 @@ describe('downloading the Electron binary', { timeout: 60_000 }, () => {
   });
 
   it('waits for a download whose run was killed, since its install.js is still writing', async () => {
-    const { projects, installs, extracting, finish } = fixture('killed-run');
+    const { projects, installs, writer, finish } = fixture('killed-run');
     const first = prepareRun(projects[0]);
-    expect(await eventually(extracting)).toBe(true);
+    expect(await eventually(() => writer() > 0)).toBe(true);
     // The run only: what a timeout or an out-of-memory kill takes, leaving the process it started.
     first.child.kill('SIGKILL');
     expect(await first.exited()).toBeInstanceOf(Error);
     const second = prepareRun(projects[1]);
-    await sleep(ARRIVAL_MS);
+    expect(await eventually(second.waits)).toBe(true);
     finish();
     expect(await second.exited()).toBe('prepared');
     expect(installs()).toEqual(['extract']);
@@ -157,10 +153,10 @@ describe('downloading the Electron binary', { timeout: 60_000 }, () => {
 
   // Passes without the lock too, which leaves nothing behind to wait for.
   it('as a guard for the lock: downloads again after a download that was killed half way and left its lock', async () => {
-    const { electron, projects, installs, extracting, finish, locked } = fixture('killed-download');
+    const { projects, installs, writer, finish, locked } = fixture('killed-download');
     const first = prepareRun(projects[0]);
-    expect(await eventually(extracting)).toBe(true);
-    process.kill(Number(readFileSync(path.join(electron, 'extracting'), 'utf8')), 'SIGKILL');
+    expect(await eventually(() => writer() > 0)).toBe(true);
+    process.kill(writer(), 'SIGKILL');
     expect(await first.exited()).toBeInstanceOf(Error);
     finish();
     expect(await prepareRun(projects[1]).exited()).toBe('prepared');
@@ -168,64 +164,63 @@ describe('downloading the Electron binary', { timeout: 60_000 }, () => {
     expect(locked()).toBe(false);
   });
 
-  it('waits for the framework when a path.txt left behind makes a half-written binary look ready', async () => {
-    const { electron, projects, installs, extracting, framework, finish } = fixture('left-path');
-    // What deleting only `dist` leaves, or a download over an older binary.
+  it('waits for the framework when a path.txt left behind names a binary that is half written', async () => {
+    const { electron, projects, installs, binary, framework, finish } = fixture('left-path');
+    // What deleting only `dist` leaves.
     writeFileSync(path.join(electron, 'path.txt'), 'electron');
     const first = prepareRun(projects[0]);
-    expect(await eventually(extracting)).toBe(true);
+    expect(await eventually(binary)).toBe(true);
     const lines: string[] = [];
     const second = ensureElectronBinary(projects[1], undefined, process.env, (line) => lines.push(line), new AbortController().signal).then(framework);
-    expect(await Promise.race([second, sleep(ARRIVAL_MS).then(() => 'waiting')])).toBe('waiting');
+    const waited = eventually(() => lines.includes(WAITS)).then((seen) => (seen ? 'waited' : 'never waited'));
+    expect(await Promise.race([second, waited])).toBe('waited');
     finish();
     expect(await second).toBe(true);
-    expect(lines).toEqual(['waiting for another run that is writing the Electron 45.5.0 binary', 'waiting for another run that is downloading the Electron binary']);
     expect(await first.exited()).toBe('prepared');
     expect(installs()).toEqual(['extract']);
   });
 
-  it('as a guard for that wait: starts no process for a binary that is in place, with no download running', async () => {
+  it('downloads again after a cancelled download, also when a path.txt left behind names its half-written binary', async () => {
+    const { electron, projects, installs, binary, framework, finish } = fixture('cancelled-download');
+    writeFileSync(path.join(electron, 'path.txt'), 'electron');
+    const cancel = new AbortController();
+    const downloading = ensureElectronBinary(projects[0], undefined, process.env, () => undefined, cancel.signal);
+    expect(await eventually(binary)).toBe(true);
+    cancel.abort();
+    await expect(downloading).rejects.toMatchObject({ code: 'ELECTRON_INSTALL_FAILED' });
+    finish();
+    await ensureElectronBinary(projects[1], undefined, process.env, () => undefined, new AbortController().signal);
+    expect(framework()).toBe(true);
+    expect(installs()).toEqual(['extract', 'extract']);
+  });
+
+  it('as a guard for a binary in place: starts no process, also beside a lock a killed download left', async () => {
     const { electron, projects, installs } = fixture('in-place');
     mkdirSync(path.join(electron, 'dist'));
     writeFileSync(path.join(electron, 'dist', 'electron'), '');
     writeFileSync(path.join(electron, 'path.txt'), 'electron');
+    writeFileSync(path.join(electron, '.e2e-install.lock'), 'elsewhere.example 1 other');
     // An install.js that would fail the step if anything ran it.
     writeFileSync(path.join(electron, 'install.js'), 'process.exit(1);');
-    expect(await prepared(projects[0], process.env)).toEqual({ outcome: 'ready', lines: [] });
+    const lines: string[] = [];
+    await ensureElectronBinary(projects[0], undefined, process.env, (line) => lines.push(line), new AbortController().signal);
+    expect(lines).toEqual([]);
     expect(installs()).toEqual([]);
-  });
-
-  it('as a guard for that wait: waits for no download when ELECTRON_OVERRIDE_DIST_PATH names the binary, which no download writes', async () => {
-    const { electron, projects, installs } = fixture('override');
-    const override = path.join(root, 'override', 'custom-dist');
-    mkdirSync(override);
-    writeFileSync(path.join(override, 'electron'), '');
-    // Another run is downloading the package's own binary.
-    writeFileSync(path.join(electron, '.e2e-install.lock'), `elsewhere.example ${process.pid} other`);
-    expect(await prepared(projects[0], { ...process.env, ELECTRON_OVERRIDE_DIST_PATH: override })).toEqual({ outcome: 'ready', lines: [] });
-    expect(installs()).toEqual([]);
-  });
-
-  it('releases the lock when the run that is downloading is cancelled', async () => {
-    const { projects, installs, extracting, locked } = fixture('cancelled-download');
-    const cancel = new AbortController();
-    const downloading = ensureElectronBinary(projects[0], undefined, process.env, () => undefined, cancel.signal);
-    expect(await eventually(extracting)).toBe(true);
-    expect(locked()).toBe(true);
-    cancel.abort();
-    await expect(downloading).rejects.toMatchObject({ code: 'ELECTRON_INSTALL_FAILED' });
-    expect(await eventually(() => !locked())).toBe(true);
-    expect(installs()).toEqual(['extract']);
   });
 
   it('stops waiting for another run\'s download when its own run is cancelled', async () => {
-    const { projects, installs, extracting, finish } = fixture('cancelled');
+    const { projects, installs, writer, finish } = fixture('cancelled');
     const first = prepareRun(projects[0]);
-    expect(await eventually(extracting)).toBe(true);
+    expect(await eventually(() => writer() > 0)).toBe(true);
     const cancel = new AbortController();
-    const waiting = ensureElectronBinary(projects[1], undefined, process.env, () => undefined, cancel.signal);
-    setTimeout(() => cancel.abort(), ARRIVAL_MS);
-    await expect(waiting).rejects.toMatchObject({ code: 'ELECTRON_INSTALL_FAILED' });
+    const lines: string[] = [];
+    const outcome = ensureElectronBinary(projects[1], undefined, process.env, (line) => lines.push(line), cancel.signal).then(
+      () => 'prepared',
+      (cause: unknown) => cause,
+    );
+    expect(await eventually(() => lines.includes(WAITS))).toBe(true);
+    cancel.abort();
+    expect(await outcome).toMatchObject({ code: 'ELECTRON_INSTALL_FAILED' });
     finish();
     expect(await first.exited()).toBe('prepared');
     expect(installs()).toEqual(['extract']);
