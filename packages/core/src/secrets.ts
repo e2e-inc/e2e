@@ -102,9 +102,26 @@ function requireRegistry(caller: string, code: 'AUTH_CREDENTIAL_UNAVAILABLE' | '
   return registry;
 }
 
-/** The opaque handle of a secret the registry holds, for a host that hands every configured secret to a step (`e2e mcp`). */
+/**
+ * The opaque handle of a secret the registry holds, as `credentials` and
+ * `secrets` give it to a test, and as a host hands every configured secret
+ * to a step (`e2e mcp`). Turned into a string (a template literal, `String()`,
+ * `+`) it throws: it would become the text "[object Object]", which a fill
+ * types into the app as if it were the value.
+ */
 export function secretHandle({ name, purpose }: RegisteredSecret): Secret {
-  return Object.freeze({ name, purpose, [secretBrand]: true as const });
+  const notText = (): never => {
+    throw new ConfigurationError(
+      'INVALID_ARGUMENT',
+      `the secret ${JSON.stringify(name)} is a handle, not its text: pass it alone to fill(), which types the value, and type the text around it with its own step`,
+    );
+  };
+  const handle = { name, purpose, [secretBrand]: true as const };
+  Object.defineProperties(handle, {
+    toString: { value: notText },
+    [Symbol.toPrimitive]: { value: notText },
+  });
+  return Object.freeze(handle);
 }
 
 /**
