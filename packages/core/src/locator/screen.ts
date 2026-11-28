@@ -75,7 +75,7 @@ export interface ScreenContext {
   readonly renderTree: (observation: Observation) => string;
 }
 
-/** How near the scroll's deadline a swipe that ran out of time counts as the scroll timing out: an engine gives up on an input before its budget ends, to answer within it. */
+/** How near the scroll's deadline a swipe or a read that ran out of time counts as the scroll timing out: an engine gives up before its budget ends, to answer within it. */
 const SWIPE_DEADLINE_SLACK_MS = 500;
 
 /** Internal accessor used by expect() to reach a locator's expression/engine. */
@@ -302,7 +302,8 @@ class ScreenImpl implements Screen {
         try {
           ({ node } = await engine.tryRead(internals.expression, reads));
         } catch (cause) {
-          if (sampled && reads.cutOff(cause)) throw notVisible(cause);
+          // A read that ran out of time near the deadline, as a swipe can, is the scroll timing out too.
+          if (sampled && (reads.cutOff(cause) || (isOperationTimeout(cause) && deadline.remaining() < SWIPE_DEADLINE_SLACK_MS))) throw notVisible(cause);
           throw cause;
         }
         sampled = true;
