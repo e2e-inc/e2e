@@ -81,7 +81,10 @@ the way a user would.
   the sibling packages' versions in `dist/cli/init/sibling-versions.json` for the
   ranges they write. Each preset owns its prompt label, dependencies, config,
   example, and run command; interactive choices derive from this list. These
-  presets never import engine implementations.
+  presets never import engine implementations. A re-run of `init` on an
+  existing config adds the engines it imports to package.json
+  (`config-dependencies.ts`): every preset's, and the desktop engine, which
+  has no preset.
   - `src/run/` runner core (scheduler, units, workers, retries, sessions;
     `standalone-kinds.ts` the hosted and one-shot kinds of `@e2e-dev/core`'s
     standalone worker, `host-trace.ts` a hosted attempt's `trace.md`, and
