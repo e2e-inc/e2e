@@ -1,6 +1,7 @@
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { bound, boundIsAmbiguous, compareText, matchesText, normalizeRegexpFlags, normalizeText, toTextPattern } from '@e2e-dev/core/lib/internal/text';
+import { secretHandle } from '@e2e-dev/core/lib/secrets';
 
 describe('normalizeText', () => {
   it('trims and collapses unicode whitespace runs to one ASCII space', () => {
@@ -56,6 +57,11 @@ describe('compareText', () => {
 });
 
 describe('toTextPattern', () => {
+  it("names a secret's handle given as a pattern, which has no text to match", () => {
+    const secret = secretHandle({ name: 'apiKey', purpose: 'generic-secret' });
+    expect(() => toTextPattern(secret as never)).toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('the secret "apiKey" is a handle, not its text') }));
+  });
+
   it('defaults strings to exact', () => {
     expect(toTextPattern('x')).toEqual({ kind: 'string', value: 'x', exact: true });
     expect(toTextPattern('x', { exact: false })).toEqual({ kind: 'string', value: 'x', exact: false });

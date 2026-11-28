@@ -3,6 +3,7 @@
 import { types } from 'node:util';
 import type { TextPattern } from '../engine/contract.ts';
 import type { TextMatch } from '../types.ts';
+import { secretBrand } from './brands.ts';
 import { sanitizeText, TestError } from './errors.ts';
 import { testPattern } from './regexp.ts';
 
@@ -58,6 +59,11 @@ export function toTextPattern(match: TextMatch, options?: { exact?: boolean }): 
     return { kind: 'string', value: match, exact: options?.exact ?? true };
   }
   if (!types.isRegExp(match)) {
+    // A secret's handle holds no text to match, and its value is one no test may spell.
+    if (typeof match === 'object' && match !== null && (match as Record<PropertyKey, unknown>)[secretBrand] === true) {
+      const { name } = match as { readonly name?: unknown };
+      throw new TestError('INVALID_ARGUMENT', `the secret ${JSON.stringify(String(name))} is a handle, not its text: a locator or a matcher cannot match by a secret; find or check the node by something else`);
+    }
     throw new TestError('INVALID_ARGUMENT', `pattern must be a string or RegExp, got ${typeof match}`);
   }
   return { kind: 'regexp', source: match.source, flags: normalizeRegexpFlags(match.flags) };
