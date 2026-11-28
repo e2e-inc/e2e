@@ -331,9 +331,11 @@ Test lines: 2, 1 failed.
 - The result shows `<secret:name>` where a configured secret value is.
   A line given a secret's value alone to `fill` is drafted with
   `secrets.get('name')` or the credential's field. A line with a secret
-  anywhere else (inside other text, in a locator, given to another call)
-  runs, is listed with a `no test line` note, and leaves only that note in
-  the draft.
+  anywhere else (inside other text, in a locator or a pattern, in a
+  function, given to another call) runs, is always listed with a
+  `no test line` note, and leaves the line, redacted, in the draft as a
+  comment. So does a line that uses what such a line returned. A read
+  with a secret in its locator is a read like any other.
 
 The code is not confined. It has the authority of a test file: it can
 import modules, read files, and read the values the app shows, a secret

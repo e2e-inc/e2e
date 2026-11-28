@@ -451,9 +451,9 @@ return 'done';`);
       expect(draft).toContain("await screen.getByLabel('Token').fill(secrets.get('apiKey'));");
       // A secret inside other text has no spelling a test could run: no line, and the result and the draft say why,
       // though the code returned a value, which hides the reads.
-      expect(draft).not.toContain('key ');
-      expect(draft).not.toContain('<secret:apiKey>');
-      expect(draft).toContain('// run_code: no test line: a secret here');
+      // Only the comment that stands for the left-out line holds its text, redacted.
+      expect(draft.split('\n').filter((line) => (line.includes('key ') || line.includes('<secret:apiKey>')) && !line.startsWith('// run_code:'))).toEqual([]);
+      expect(draft).toMatch(/\/\/ run_code: await screen\.getByLabel\('Token'\)\.fill\('key <secret:apiKey>!'\); no test line: a secret here/);
       expect(typed.text).toContain('no test line: a secret here');
     });
 

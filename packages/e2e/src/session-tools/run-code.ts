@@ -218,8 +218,12 @@ async function runCode(options: RunCodeOptions, args: RunCodeArgs, signal: Abort
   const ended: Ended = { value: failure === undefined ? plain(value) : undefined, error: failure === undefined ? undefined : describe(failure.cause, Object.keys(scope)), logs, notes };
   const { outcomes } = recorder;
   if (ended.error !== undefined) options.onFailed?.(ended.error.code ?? 'ERROR');
-  // A line no test could repeat leaves its reason in the draft, where the test is written from.
-  options.record?.(outcomes.flatMap((outcome) => ('error' in outcome ? [] : 'left' in outcome ? [`// run_code: ${outcome.left}`] : outcome.read ? [] : [outcome.source])));
+  // A line no test could repeat leaves its reason in the draft, where the test is written from, with what it ran (redacted).
+  options.record?.(
+    outcomes.flatMap((outcome) =>
+      'error' in outcome ? [] : 'left' in outcome ? [`// run_code: ${redact(outcome.source)} ${outcome.left}`] : outcome.read ? [] : [outcome.source],
+    ),
+  );
   let screen: string;
   try {
     screen = options.screen.update(await options.context.observe(), { expectChange: false });
@@ -433,7 +437,11 @@ function render(result: Ended, outcomes: readonly Outcome[], screen: string, red
     const counts = [...(failed === 0 ? [] : [`${String(failed)} failed`]), ...(reads === 0 ? [] : [`${String(reads)} ${reads === 1 ? 'read' : 'reads'} not listed`])];
     lines.push(`Test lines: ${String(outcomes.length)}${counts.map((count) => `, ${count}`).join('')}.`);
     const numbered = listed.map((outcome, index) => ({ outcome, index }));
-    const shown = numbered.length <= MAX_LINES_SHOWN ? numbered : [...numbered.slice(0, SHOWN_EACH_END), ...numbered.slice(-SHOWN_EACH_END)];
+    // A line left out of the draft is always shown, wherever it falls, with why.
+    const shown =
+      numbered.length <= MAX_LINES_SHOWN
+        ? numbered
+        : numbered.filter(({ outcome, index }) => index < SHOWN_EACH_END || index >= numbered.length - SHOWN_EACH_END || 'left' in outcome);
     let previous = -1;
     for (const { outcome, index } of shown) {
       if (index !== previous + 1) lines.push(`   ... ${String(index - previous - 1)} more ...`);
@@ -443,7 +451,8 @@ function render(result: Ended, outcomes: readonly Outcome[], screen: string, red
         lines.push(`${number} failed: ${outcome.source}`, indent(`${outcome.error.code}: ${outcome.error.message}`));
       } else {
         const value = redacted(outcome.value, redact);
-        lines.push(`${number} ${outcome.source}${value === undefined ? '' : ` -> ${shortened(show(value))}`}`);
+        const note = 'left' in outcome ? ` // ${outcome.left}` : '';
+        lines.push(`${number} ${outcome.source}${note}${value === undefined ? '' : ` -> ${shortened(show(value))}`}`);
       }
     }
   }

@@ -203,17 +203,28 @@ describe('run_code recorder', () => {
     expect(sources(recorder.outcomes)).toEqual(['await services["my-mail"].createInbox();', 'await page.use(services["my-mail"].regions["eu-west"]);']);
   });
 
-  it('leaves out a line that would type the ledger\'s marker for a secret, in its call or in its locator, and says why', async () => {
-    const recorder = new Recorder((text) => text.replaceAll(SECRET, '<secret:apiKey>'), () => 1, (text) => (text === SECRET ? null : undefined));
+  it('leaves out a line that holds a secret no test could spell, wherever it is, and says why', async () => {
+    const PLAIN = 's3cr3t-pw';
+    const recorder = new Recorder((text) => text.replaceAll(SECRET, '<secret:apiKey>').replaceAll(PLAIN, '<secret:pw>'), () => 1, (text) => (text === SECRET ? null : undefined));
     const screen = recorder.wrap(fakeScreen(), 'screen', true);
+    const desktop = recorder.wrap({ window: (_title: string) => Promise.resolve({ activate: () => Promise.resolve() }), within: (run: () => Promise<void>) => run() }, 'desktop');
     await screen.getByRole('textbox').fill(`key ${SECRET}`);
-    expect(await screen.getByRole('cell', SECRET).textContent()).toBe(`text of cell:${SECRET}`);
-    await screen.getByRole('button', 'Go').tap();
-    const [inText, inLocator, plain] = recorder.outcomes;
-    expect(inText).toMatchObject({ left: expect.stringContaining('no test line') });
-    // A locator by a secret's text is spelled with the marker: no test could find the row by it.
-    expect(inLocator).toMatchObject({ source: expect.stringContaining("getByRole('cell', '<secret:apiKey>')"), left: expect.stringContaining('in a locator') });
-    expect(plain).toEqual({ source: "await screen.getByRole('button', 'Go').tap();", read: false, value: undefined });
+    // A locator by a secret's text: every line on it holds the marker. A read on it makes no line at all, as any read.
+    const cell = screen.getByRole('cell', SECRET);
+    await cell.tap();
+    expect(await cell.textContent()).toBe(`text of cell:${SECRET}`);
+    // A secret in a pattern or a function is written as its value, which the ledger only redacts later.
+    await screen.getByRole('textbox').fill(/s3cr3t-pw/);
+    await desktop.within(async () => screen.getByRole('textbox').fill('s3cr3t-pw'));
+    // What a left-out line gave has a name no test declares: a line that uses it is left out too.
+    const window = await desktop.window(`Notes ${SECRET}`);
+    await window.activate();
+    // The marker's text with no secret in it is text like any other.
+    await screen.getByRole('button', '<secret: not one>').tap();
+    const kinds = recorder.outcomes.map((outcome) => ('left' in outcome ? 'left' : 'error' in outcome ? 'error' : outcome.read ? 'read' : 'line'));
+    expect(kinds).toEqual(['left', 'left', 'read', 'left', 'left', 'left', 'left', 'line']);
+    expect(recorder.outcomes[1]).toMatchObject({ source: "await screen.getByRole('cell', '<secret:apiKey>').tap();", left: expect.stringContaining('in a locator') });
+    expect(recorder.outcomes.at(-1)).toEqual({ source: "await screen.getByRole('button', '<secret: not one>').tap();", read: false, value: undefined });
   });
 
   it("writes a credential's username by its name", async () => {
@@ -298,7 +309,7 @@ describe('run_code recorder', () => {
     const second = make();
     await second.browser.newTab();
     expect(sources(first.recorder.outcomes)).toEqual([
-      expect.stringMatching(/^left: await screen\.getByRole\('textbox'\)\.fill\('<secret:apiKey>'\); \/\/ no test line: a secret here/),
+      "left: await screen.getByRole('textbox').fill('<secret:apiKey>');",
       'const newTab1 = await browser.newTab();',
       'await browser.body();',
     ]);

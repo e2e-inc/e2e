@@ -13,7 +13,7 @@ import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
 /** What became of one line: the value it resolved with, or the error it failed with. */
 export type Outcome =
   | { readonly source: string; readonly read: boolean; readonly value: unknown }
-  /** A line that ran and that no test could repeat as written: always listed, and never in the draft. */
+  /** A line that ran and that no test could repeat as written, and why: always listed, and in the draft as a comment. */
   | { readonly source: string; readonly left: string; readonly value: unknown }
   | { readonly source: string; readonly error: E2EError };
 
@@ -25,10 +25,8 @@ const CUT_GRACE_MS = 2_000;
 // A line made while another still runs was not written after it: a test that awaits them in turn would wait on the first alone.
 const ALONGSIDE = ' // ran while the line above was still running; a test needs them in one Promise.all';
 const CALLBACK = ' // the function brings none of the variables run_code declared: declare the ones it uses';
-// A secret inside other text, in a locator, or given to a call that takes no secret, has no spelling a test could run.
-const UNSPELLABLE = 'no test line: a secret here, inside other text, in a locator, or given to a call that takes none, has no spelling; fill the secret alone';
-/** How the ledger writes a secret it redacted: a line that holds one would type the marker, not the secret. */
-const SECRET_MARKER = '<secret:';
+// A secret inside other text, in a locator or a pattern, or given to a call that takes no secret, has no spelling a test could run.
+const UNSPELLABLE = 'no test line: a secret here has no spelling a test could run (inside other text, in a locator or a pattern, in a function, or given to a call that takes none); a test fills a secret only alone, and cannot find or match by one';
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
 const MAX_DEPTH = 50;
 
@@ -108,6 +106,12 @@ export class Recorder {
 
   /** Set while a line is spelled when one of its strings cannot be: the line is left out of the draft. */
   private unspellable = false;
+  /** Set while a call is spelled when the ledger redacted one of its strings: the spelling holds a marker, not the value. */
+  private redactedHere = false;
+  /** The text of each chain step whose spelling held a secret, such as a locator by a secret's text: a line on it has none. */
+  private readonly secretChains = new Set<string>();
+  /** The names given to what a left-out line resolved with: no test declares them, so no line may use them. */
+  private readonly leftNames = new Set<string>();
   /** The method of the call whose line is being spelled. */
   private spelling = '';
 
@@ -208,7 +212,9 @@ export class Recorder {
   private call(method: object, receiver: object | undefined, text: string, args: unknown[]): unknown {
     if (this.turn === 'cut') return PARKED;
     const spelled = (line: boolean): string => `${text}(${args.map((arg) => this.spell(arg, 0, line)).join(', ')})`;
+    this.redactedHere = false;
     const called = spelled(false);
+    const chainSecret = this.redactedHere || this.holdsSecret(called);
     const recording = this.turn === 'running' && insideFunction.getStore() === undefined;
     // Asked before the call runs: a line the call itself makes, as a poll's read is, does not run alongside it.
     const alongside = this.pending.size > 0;
@@ -219,16 +225,30 @@ export class Recorder {
       if (recording) this.slots.push({ source: `${called};`, error: classifyError(cause) });
       throw cause;
     }
-    if (!isThenable(returned)) return this.given(returned, called);
+    if (!isThenable(returned)) {
+      if (chainSecret) this.secretChains.add(called);
+      return this.given(returned, called);
+    }
     // A line's own strings are written by name where a test has one; a step of a chain, such as the query that finds a field, keeps what it was given.
     if (!recording) return Promise.resolve(returned).then((value) => this.given(value, called));
     this.spelling = text.slice(text.lastIndexOf('.') + 1);
     this.unspellable = false;
+    this.redactedHere = false;
     const line = spelled(true);
-    // A secret the chain was given (a locator by a secret's text) is spelled as the ledger's marker, which a test would type as it is.
-    const left = this.unspellable || line.includes(SECRET_MARKER);
+    // A secret in a string is spelled as the ledger's marker, which a test would type as it is; one in a pattern or a
+    // function is spelled as its value; and a chain step's secret stays in every line on it.
+    const left = this.unspellable || this.redactedHere || this.holdsSecret(line);
     this.unspellable = false;
+    this.redactedHere = false;
     return this.line(line, returned, text, args, alongside ? ALONGSIDE : '', left);
+  }
+
+  /** Whether a spelling holds a secret no line may carry: a value the ledger knows, a chain step that held one, or a name only a left-out line gave. */
+  private holdsSecret(text: string): boolean {
+    if (this.redact(text) !== text) return true;
+    for (const chain of this.secretChains) if (text.includes(chain)) return true;
+    for (const name of this.leftNames) if (new RegExp(`(?<![\\w$])${name}(?![\\w$])`, 'u').test(text)) return true;
+    return false;
   }
 
   private line(called: string, returned: PromiseLike<unknown>, text: string, args: readonly unknown[], note: string, left = false): Promise<unknown> {
@@ -264,17 +284,21 @@ export class Recorder {
    * lines call it by that.
    */
   private resolved(value: unknown, slot: number, source: string, alongside: string, text: string, args: readonly unknown[], left = false): unknown {
-    if (left) {
+    // A call that gives a value back only read, unless it ran a function of the code's, which may have changed the app.
+    const read = isData(value, 0) && value !== undefined && this.reading.has(rootOf(text)) && !ANSWERING_ACTIONS.has(text.slice(text.lastIndexOf('.') + 1)) && !args.some((arg) => holdsFunction(arg, 0));
+    // A read never makes a line, so one with a secret in its locator is a read like any other.
+    if (left && !read) {
       // Ran, and left out of the draft: a test could not repeat it as it is written.
-      this.slots[slot] = { source: `${source} // ${UNSPELLABLE}`, left: UNSPELLABLE, value: isData(value, 0) ? value : undefined };
-      return isData(value, 0) ? value : this.given(value, `object${String(this.nextHandle())}`);
+      this.slots[slot] = { source, left: UNSPELLABLE, value: isData(value, 0) ? value : undefined };
+      if (isData(value, 0)) return value;
+      const name = `object${String(this.nextHandle())}`;
+      this.leftNames.add(name);
+      return this.given(value, name);
     }
     let note = alongside;
     // A function the server calls is written as its text, which leaves behind the variables of the code it used. A page script is sent as text and never had them.
     if (this.functions.some((code) => !this.sentAsText.has(code) && source.includes(Function.prototype.toString.call(code)))) note = `${CALLBACK}${note}`;
     if (isData(value, 0)) {
-      // A call that gives a value back only read, unless it ran a function of the code's, which may have changed the app.
-      const read = value !== undefined && this.reading.has(rootOf(text)) && !ANSWERING_ACTIONS.has(text.slice(text.lastIndexOf('.') + 1)) && !args.some((arg) => holdsFunction(arg, 0));
       this.slots[slot] = { source: read ? source : `${source}${note}`, read, value };
       return value;
     }
@@ -338,6 +362,7 @@ export class Recorder {
       if (named === null) this.unspellable = true;
       else if (named !== undefined) return named;
     }
+    if (typeof value === 'string' && this.redact(value) !== value) this.redactedHere = true;
     if (typeof value === 'string') return `'${this.redact(value).replaceAll('\\', '\\\\').replaceAll("'", "\\'").replaceAll('\n', '\\n').replaceAll('\r', '\\r')}'`;
     if (typeof value === 'bigint') return `${String(value)}n`;
     if (typeof value !== 'object' && typeof value !== 'function') return String(value);
