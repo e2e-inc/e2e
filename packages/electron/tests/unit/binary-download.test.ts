@@ -209,7 +209,7 @@ describe('downloading the Electron binary', { timeout: 60_000 }, () => {
     expect(realFs.existsSync(binary)).toBe(true);
   });
 
-  it('keeps a binary ELECTRON_OVERRIDE_DIST_PATH names ready while a download removes path.txt, since no download writes it', () => {
+  it('as a guard for an override: keeps the binary ELECTRON_OVERRIDE_DIST_PATH names ready while a download removes path.txt', () => {
     const { electron, projects } = fixture('late-override');
     const pathFile = path.join(electron, 'path.txt');
     writeFileSync(pathFile, 'electron');
