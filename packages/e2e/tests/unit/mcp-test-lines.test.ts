@@ -32,6 +32,8 @@ interface Fake {
   readonly placeholder?: string;
   /** Top edge; every node is 100 by 20 at x 0, so no two boxes overlap. */
   readonly y: number;
+  /** Off screen: scrolled out of its list. */
+  readonly hidden?: boolean;
   readonly children?: readonly Fake[];
 }
 
@@ -42,6 +44,7 @@ const listed = (node: Fake): ExecutorNode => ({
   ...(node.text === undefined ? {} : { text: node.text }),
   ...(node.placeholder === undefined ? {} : { attributes: { placeholder: node.placeholder } }),
   ...(node.testId === undefined ? {} : { testId: node.testId }),
+  ...(node.hidden === true ? { states: { hidden: true } } : {}),
   rect: { x: 0, y: node.y, width: 100, height: 20 },
   ...(node.children === undefined ? {} : { children: node.children.map(listed) }),
 });
@@ -203,6 +206,16 @@ describe('SessionTestLines', () => {
     const draft = await session.run('test_lines', {});
     expect(draft).toContain('\nawait screen.getByRole("button", "Save").tap();\n');
     expect(draft).toContain('(1 lines)');
+  });
+
+  it('writes no line from the text inside an off-screen row, which an engine may refuse to act on', async () => {
+    const row: Fake = { id: 'n7', role: 'row', name: 'Item 30', y: 400, hidden: true };
+    const label: Fake = { id: 'n8', role: 'text', text: 'Item 30', y: 400 };
+    const session = await harness({ screen: [row], matches: { 'getByLabel("Item 30")': [label], 'getByText("Item 30")': [label] } });
+    expect(noteOf(await session.run('tap', { target: 'n7' }))).toMatch(/No test line: .*off screen.*scroll it into view first/);
+    // On screen, the text inside stands for the row, as a button's inner text does.
+    const shown = await harness({ screen: [{ ...row, hidden: false }], matches: { 'getByLabel("Item 30")': [label] } });
+    expect(noteOf(await shown.run('tap', { target: 'n7' }))).toBe('Test line: await screen.getByLabel("Item 30").tap();');
   });
 
   it('falls back to the label, the placeholder, and the text in that order', async () => {
