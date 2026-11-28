@@ -209,8 +209,12 @@ Without a `dev` script, or with a port that isn't a fixed number (such as
 ##### CI pipeline
 
 `--ci github-actions` or `--ci gitlab` writes a pipeline with one job for
-each platform the config's targets run on: web, iOS, and Android. A config
-with web and mobile targets gets all of its jobs in one file. Each job
+each platform the config's targets run on: iOS, Android, and a web job for
+every other target. A desktop target gets no job, since a hosted runner
+can't grant the Accessibility permission it needs. An Electron target gets
+none either, since the web job's runner has no display. `init` names each
+target it leaves out. A config with web and mobile targets gets all of its
+jobs in one file. Each job
 installs the dependencies, runs `e2e run --target <its targets> --reporter
 list,junit`, and keeps `.e2e/report.json`, `.e2e/junit.xml`, and
 `.e2e/results/`.
