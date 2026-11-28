@@ -115,6 +115,11 @@ export interface AgentContext {
   readonly redact: (text: string) => string;
   /** The same ledger's redaction for text an engine cut at a length limit. */
   readonly redactCut: (text: string) => string;
+  /**
+   * The name of the secret whose value `text` is, exactly; undefined for any other text, a form the redaction also
+   * matches (upper-cased, encoded) included. A recorder spells a secret by name only for its value as it is.
+   */
+  readonly secretNamed?: (text: string) => string | undefined;
   readonly artifacts: ArtifactSink;
   /** The attempt's trace cache, or undefined when caching is off. */
   readonly cache?: AgentCacheContext;

@@ -162,7 +162,8 @@ async function runCode(options: RunCodeOptions, args: RunCodeArgs, signal: Abort
     ...[...credentials].map(([name, credential]) => [`<secret:${credential.password.name}>`, `credentials.user(${quoted(name)}).password`] as const),
     ...[...secrets.keys()].map((name) => [`<secret:${name}>`, `secrets.get(${quoted(name)})`] as const),
   ]);
-  const recorder = new Recorder(redact, nextHandle, (text, method) => usernames.get(text) ?? secretExpression(redact(text), text, method, bySecret));
+  const exact = attempt.agentRuntime.secretNamed;
+  const recorder = new Recorder(redact, nextHandle, (text, method) => usernames.get(text) ?? secretExpression(redact(text), text, method, bySecret, exact));
   const logs: string[] = [];
   // Kept with its wrapper: a promise may reject with nothing at all.
   const stray: { readonly cause: unknown }[] = [];
@@ -485,9 +486,18 @@ function indent(text: string): string {
  * secret handle, or one the config does not name), so the line is left out.
  * Undefined for a string with no secret.
  */
-function secretExpression(spelled: string, text: string, method: string, bySecret: ReadonlyMap<string, string>): string | null | undefined {
+function secretExpression(
+  spelled: string,
+  text: string,
+  method: string,
+  bySecret: ReadonlyMap<string, string>,
+  exact: ((text: string) => string | undefined) | undefined,
+): string | null | undefined {
   if (spelled === text) return undefined;
   const parts = spelled.split(/(<secret:[^>]+>)/u);
-  const alone = parts.length === 3 && parts[0] === '' && parts[2] === '' ? bySecret.get(parts[1]!) : undefined;
+  const marker = parts.length === 3 && parts[0] === '' && parts[2] === '' ? parts[1]! : undefined;
+  // Only the value as it is: an upper-cased or encoded form also redacts to the marker, and the handle fills the value.
+  const whole = marker !== undefined && exact !== undefined && `<secret:${exact(text) ?? ''}>` === marker;
+  const alone = whole ? bySecret.get(marker) : undefined;
   return method === 'fill' && alone !== undefined ? alone : null;
 }

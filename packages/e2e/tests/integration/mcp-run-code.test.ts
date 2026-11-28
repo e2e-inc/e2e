@@ -445,13 +445,15 @@ await screen.getByLabel('Password').fill(credentials.user('admin').password);`);
       const typed = await runCode(`await app.open('/echo');
 await screen.getByLabel('Token').fill(${JSON.stringify(API_KEY)});
 await screen.getByLabel('Token').fill(${JSON.stringify(`key ${API_KEY}!`)});
+await screen.getByLabel('Token').fill(${JSON.stringify(API_KEY.toUpperCase())});
 await browser.evaluate(() => {
   return ${JSON.stringify(API_KEY)}.length;
 });
 return 'done';`);
       expect(typed.isError, typed.text).toBe(false);
       const draft = (await call('test_lines')).text;
-      expect(draft).toContain("await screen.getByLabel('Token').fill(secrets.get('apiKey'));");
+      // Only the value as it is: an upper-cased one redacts the same, but the handle would fill the value itself.
+      expect(draft.match(/fill\(secrets\.get\('apiKey'\)\)/g)).toHaveLength(1);
       // A secret inside other text has no spelling a test could run: no line, and the result and the draft say why,
       // though the code returned a value, which hides the reads.
       // Only the comment that stands for the left-out line holds its text, redacted.
