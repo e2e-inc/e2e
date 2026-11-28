@@ -47,7 +47,7 @@ import {
   testIdQuery,
   textQuery,
 } from './expression.ts';
-import { type Deadline, isOperationTimeout, POLL_INTERVAL_MS, pollReads } from '../internal/time.ts';
+import { type Deadline, isOperationTimeout, pollReads } from '../internal/time.ts';
 import { SampleHistory } from '../expect/samples.ts';
 import type { ArtifactSink } from '../run/fixtures.ts';
 import type { ScreenshotContext } from '../run/screenshots.ts';
@@ -74,6 +74,9 @@ export interface ScreenContext {
   /** Renders an observation as `screen.tree()` returns it: redacted, one node per line. */
   readonly renderTree: (observation: Observation) => string;
 }
+
+/** How near the scroll's deadline a swipe that ran out of time counts as the scroll timing out: an engine gives up on an input before its budget ends, to answer within it. */
+const SWIPE_DEADLINE_SLACK_MS = 500;
 
 /** Internal accessor used by expect() to reach a locator's expression/engine. */
 export interface LocatorInternals {
@@ -309,10 +312,11 @@ class ScreenImpl implements Screen {
           await swipeStep(deadline);
         } catch (cause) {
           // A swipe cut by the scroll's deadline is the scroll timing out. The
-          // engine's timer can wake a millisecond before this clock reads the
-          // deadline, so a swipe that ran out of its budget within a poll
-          // interval of the deadline is the deadline too, whichever timer fired first.
-          if (deadline.expired() || (isOperationTimeout(cause) && deadline.remaining() < POLL_INTERVAL_MS)) {
+          // engine's timer can wake before this clock reads the deadline, and an
+          // engine gives up on an input a moment early so it still answers in
+          // time, so a swipe that ran out of its budget near the deadline is the
+          // deadline too, whichever timer fired first.
+          if (deadline.expired() || (isOperationTimeout(cause) && deadline.remaining() < SWIPE_DEADLINE_SLACK_MS)) {
             throw notVisible(cause);
           }
           throw cause;

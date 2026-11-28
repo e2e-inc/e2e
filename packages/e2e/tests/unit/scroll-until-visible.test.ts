@@ -45,6 +45,8 @@ interface ScrollScript {
    * number of milliseconds of its own clock.
    */
   readonly hang?: boolean | number;
+  /** Every swipe gives up this many milliseconds before its budget ends, as an engine that must answer in time does, and fails as a timeout. */
+  readonly givesUpEarly?: number;
   /** The action timeout of the locator engine; default 1000 ms. */
   readonly actionTimeout?: number;
 }
@@ -64,6 +66,9 @@ function scrollScreen(script: ScrollScript) {
           actions: ['swipe'],
           perform: async (ref, action, operation) => {
             if (action.kind !== 'swipe') throw new Error(`unexpected ${action.kind}`);
+            if (script.givesUpEarly !== undefined && operation.timeoutMs <= script.givesUpEarly) {
+              throw new EngineError('OPERATION_TIMEOUT', 'swipe: reach the app ran out of time', { retryable: false });
+            }
             if (script.hang !== undefined && script.hang !== false) {
               const budget = script.hang === true ? operation.timeoutMs : script.hang;
               await sleep(budget);
@@ -165,6 +170,14 @@ describe('screen.scrollUntilVisible', () => {
     });
     expect(Date.now() - started).toBeLessThan(2_000);
     expect(steps.all()).toEqual([expect.objectContaining({ api: 'screen.scrollUntilVisible', status: 'failed' })]);
+  });
+
+  it('reads a swipe an engine gave up on just before the deadline as the scroll timing out', async () => {
+    const { screen } = scrollScreen({ screens: [[]], givesUpEarly: 300, actionTimeout: 5_000 });
+    await expect(screen.scrollUntilVisible(screen.getByText('Accept'), { timeout: 1_000 })).rejects.toMatchObject({
+      code: 'LOCATOR_NOT_FOUND',
+      message: 'target did not become visible while scrolling: getByText("Accept")',
+    });
   });
 
   it('bounds a locator swipe by the same deadline', async () => {
