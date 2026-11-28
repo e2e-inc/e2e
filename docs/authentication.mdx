@@ -203,7 +203,9 @@ await agent.act('Connect Stripe with the given key', {
 });
 ```
 
-`secrets` entries can fill any editable input, and asking for an
+The handle is not the value's text: turned into a string (a template
+literal, `String()`, `+`) it throws, so type the text around a secret with
+its own step. `secrets` entries can fill any editable input, and asking for an
 unconfigured secret fails the step. Because plain inputs aren't masked like
 password fields, screenshots (including model screenshots) will show the
 value while it's visible in the input. `credentials.admin` and
