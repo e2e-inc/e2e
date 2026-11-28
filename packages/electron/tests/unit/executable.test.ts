@@ -57,8 +57,8 @@ describe('the project\'s electron package', () => {
   ] as const)('finds the binary ELECTRON_OVERRIDE_DIST_PATH holds under its %s name when the package has no path.txt, as while a download runs', (platform, name) => {
     const { project, override } = overriddenProject(`override-${platform}`, [name]);
     const env = { ELECTRON_OVERRIDE_DIST_PATH: override };
-    expect(resolveExecutable(project, undefined, env, platform)).toBe(path.join(override, name));
     expect(describeExecutable(project, undefined, env, platform).status).toBe('pass');
+    expect(resolveExecutable(project, undefined, env, platform)).toBe(path.join(override, name));
   });
 
   it('as a guard for the name Electron\'s index.js looks for: takes `electron` first when the package has no path.txt', () => {
