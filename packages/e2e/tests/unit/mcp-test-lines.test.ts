@@ -208,6 +208,13 @@ describe('SessionTestLines', () => {
     expect(draft).toContain('(1 lines)');
   });
 
+  it("writes a desktop keyboard line for a key pressed on no control, which a desktop app's menu takes", async () => {
+    const lines = new SessionTestLines({ query: locateQuery, resolve: async () => [], read: async () => ({ ref: { id: 'x', revision: 'x' } }), redact: (text) => text, engineFixtures: ['desktop'] });
+    const tools = lines.wrap({ press: { description: 'press', inputSchema: undefined as never, execute: async () => 'Pressed ControlOrMeta+n.' } } as unknown as ToolSet);
+    const text = await (tools['press'] as unknown as { execute: (input: unknown, options: unknown) => Promise<string> }).execute({ key: 'ControlOrMeta+n' }, { toolCallId: '1', messages: [] });
+    expect(text).toContain('Test line: await desktop.keyboard.press("ControlOrMeta+n");');
+  });
+
   it('writes no line for a typed value that holds a secret, which the line would spell as its redaction', async () => {
     const field: Fake = { id: 'n9', role: 'textbox', name: 'Token', y: 40 };
     const session = await harness({ screen: [field], matches: { 'getByRole("textbox", name: "Token")': [field] } });

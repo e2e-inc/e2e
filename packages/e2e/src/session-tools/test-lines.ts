@@ -400,8 +400,10 @@ export class SessionTestLines {
         return this.onTarget(target, (locator) => `${locator}.fill(${secret})`);
       }
       case 'press': {
-        if (target === undefined) return { reason: 'the key went to whatever had focus; press it on a listed node by id for a line' };
         if (typeof input['times'] === 'number' && input['times'] > 1) return { reason: 'a key pressed several times in one call has no one-line equivalent; press it once per call for lines' };
+        // A desktop app takes a key with no control (a menu shortcut, Escape to close a menu) through its keyboard.
+        if (target === undefined && this.options.engineFixtures?.includes('desktop') === true) return { line: `await desktop.keyboard.press(${JSON.stringify(stringField(input, 'key') ?? '')});` };
+        if (target === undefined) return { reason: 'the key went to whatever had focus; press it on a listed node by id for a line' };
         return this.onTarget(target, (locator) => `${locator}.press(${JSON.stringify(stringField(input, 'key') ?? '')})`);
       }
       case 'select':
