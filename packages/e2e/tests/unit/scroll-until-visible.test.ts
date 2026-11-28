@@ -49,17 +49,28 @@ interface ScrollScript {
   readonly givesUpEarly?: number;
   /** The action timeout of the locator engine; default 1000 ms. */
   readonly actionTimeout?: number;
+  /** How long each swipe takes before it lands; default `SWIPE_MS`. */
+  readonly swipeMs?: number;
+  /** Every read after the first with this many milliseconds of budget or less gives up at once, as an engine that must answer in time does, and fails as a timeout. */
+  readonly readGivesUpEarly?: number;
 }
 
 /** A screen over a fake engine that pages through `screens` one swipe at a time and logs every swipe. */
 function scrollScreen(script: ScrollScript) {
   const swipes: Swipe[] = [];
+  let reads = 0;
   const current = (): readonly SemanticNode[] =>
     script.screens[Math.min(swipes.length, script.screens.length - 1)] ?? [];
   const { screen, steps } = screenOver({
     // The root stays one node whatever is on screen, since a viewport swipe is addressed to it.
     observe: () => ({ root: { ref: ROOT, role: 'root', children: current() }, viewport: VIEWPORT }),
-    locate: (expression) => resolveExpression(expression, current()),
+    locate: (expression, operation) => {
+      reads += 1;
+      if (script.readGivesUpEarly !== undefined && reads > 1 && operation.timeoutMs <= script.readGivesUpEarly) {
+        throw new EngineError('OPERATION_TIMEOUT', 'read: the app did not answer in time', { retryable: false });
+      }
+      return resolveExpression(expression, current());
+    },
     ...(script.swipeable === false
       ? {}
       : {
@@ -75,7 +86,7 @@ function scrollScreen(script: ScrollScript) {
               throw new EngineError('OPERATION_TIMEOUT', `swipe exceeded ${budget} ms`, { retryable: false });
             }
             // A swipe resolves once the scroll it caused is on screen, a frame or more later.
-            await sleep(SWIPE_MS);
+            await sleep(script.swipeMs ?? SWIPE_MS);
             swipes.push({ ref: ref.id, direction: action.direction, momentum: action.momentum });
           },
         }),
@@ -204,6 +215,16 @@ describe('screen.scrollUntilVisible', () => {
       code: 'LOCATOR_NOT_FOUND',
       cause: expect.objectContaining({ code: 'OPERATION_TIMEOUT' }),
     });
+  });
+
+  it('reads a read that ran out of time near the deadline, after a swipe, as the scroll timing out, and one far from it as the failure it is', async () => {
+    const near = scrollScreen({ screens: [[]], swipeMs: 800, readGivesUpEarly: 300, actionTimeout: 5_000 });
+    await expect(near.screen.scrollUntilVisible(near.screen.getByText('Accept'), { timeout: 1_000 })).rejects.toMatchObject({
+      code: 'LOCATOR_NOT_FOUND',
+      cause: expect.objectContaining({ code: 'ACTION_FAILED', cause: expect.objectContaining({ message: 'read: the app did not answer in time' }) }),
+    });
+    const far = scrollScreen({ screens: [[]], readGivesUpEarly: 60_000, actionTimeout: 5_000 });
+    await expect(far.screen.scrollUntilVisible(far.screen.getByText('Accept'), { timeout: 30_000 })).rejects.not.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
   });
 
   it('still swipes with less than a poll interval of the budget left', async () => {
