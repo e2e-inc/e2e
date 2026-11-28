@@ -422,9 +422,20 @@ export class SessionTestLines {
       case 'scroll_to': {
         if (target !== undefined && stringField(input, 'text') === undefined) {
           // A node a list holds out of view is skipped by the role query that names it, which scrollUntilVisible polls until it shows.
-          const hidden = this.listed(target)?.node;
+          const listed = this.listed(target);
+          const hidden = listed?.node;
           const rowName = clean(hidden?.name);
-          if (hidden?.states?.hidden === true && hidden.role !== undefined && ROLES.has(hidden.role) && rowName !== undefined && this.options.redact(rowName) === rowName) {
+          // Only a role and name no other node of the screen has, hidden or not: the query must find this one alone once it shows.
+          const alone = (node: ExecutorNode): number => (node.role === hidden?.role && clean(node.name) === rowName ? 1 : 0) + (node.children ?? []).reduce((sum, child) => sum + alone(child), 0);
+          if (
+            listed !== undefined &&
+            hidden?.states?.hidden === true &&
+            hidden.role !== undefined &&
+            ROLES.has(hidden.role) &&
+            rowName !== undefined &&
+            this.options.redact(rowName) === rowName &&
+            alone(listed.root) === 1
+          ) {
             return { line: `await screen.scrollUntilVisible(${this.options.query({ role: hidden.role, name: rowName }).code});` };
           }
           return this.onTarget(target, (locator) => `${locator}.scrollIntoView()`);

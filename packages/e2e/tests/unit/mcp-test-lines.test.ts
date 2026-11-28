@@ -225,6 +225,9 @@ describe('SessionTestLines', () => {
     const row: Fake = { id: 'n46', role: 'row', name: 'Item 12', y: 400, hidden: true };
     const session = await harness({ screen: [row], matches: {} });
     expect(noteOf(await session.run('scroll_to', { target: 'n46' }))).toBe('Test line: await screen.scrollUntilVisible(screen.getByRole("row", "Item 12"));');
+    // A look-alike (a Remove button on every row) has no query that finds it alone once it shows.
+    const twins = await harness({ screen: [{ id: 'n50', role: 'button', name: 'Remove', y: 20 }, { id: 'n51', role: 'button', name: 'Remove', y: 400, hidden: true }], matches: {} });
+    expect(noteOf(await twins.run('scroll_to', { target: 'n51' }))).not.toContain('scrollUntilVisible');
   });
 
   it('writes no line for a typed value that holds a secret, which the line would spell as its redaction', async () => {
