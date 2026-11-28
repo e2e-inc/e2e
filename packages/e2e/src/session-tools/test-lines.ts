@@ -390,6 +390,8 @@ export class SessionTestLines {
       case 'type': {
         if (target === undefined) return { reason: 'the value went to the focused field; type into a listed node by id for a line' };
         const value = stringField(input, 'value') ?? '';
+        // A value that holds a secret would be written as its redaction, which a test would type as text.
+        if (this.options.redact(value) !== value) return { reason: 'the value holds a secret, which a test line cannot spell; fill it with type_secret for a line' };
         return this.onTarget(target, (locator) => `${locator}.fill(${this.typed(value)})`);
       }
       case 'type_secret': {
@@ -484,6 +486,7 @@ export class SessionTestLines {
       return { reason: name === 'select_at' ? 'no listed control is at the point' : 'no listed control is at the point: it was tapped to focus what is there and the keys went through the keyboard, which no locator line repeats' };
     }
     const value = stringField(input, 'value') ?? '';
+    if (name === 'type_at' && this.options.redact(value) !== value) return { reason: 'the value holds a secret, which a test line cannot spell; fill it with type_secret for a line' };
     if (name === 'type_at') return this.onTarget(hit.control.id, (locator) => `${locator}.fill(${this.typed(value)})`);
     if (name === 'select_at') return this.onTarget(hit.control.id, (locator) => `${locator}.selectOption(${JSON.stringify(value)})`);
     return this.onTarget(hit.control.id, (locator) => `${locator}.press(${JSON.stringify(stringField(input, 'key') ?? '')})`);

@@ -208,6 +208,12 @@ describe('SessionTestLines', () => {
     expect(draft).toContain('(1 lines)');
   });
 
+  it('writes no line for a typed value that holds a secret, which the line would spell as its redaction', async () => {
+    const field: Fake = { id: 'n9', role: 'textbox', name: 'Token', y: 40 };
+    const session = await harness({ screen: [field], matches: { 'getByRole("textbox", name: "Token")': [field] } });
+    expect(noteOf(await session.run('type', { target: 'n9', value: 'sk-live-0000' }))).toMatch(/No test line: the value holds a secret.*type_secret/);
+  });
+
   it('writes no line from the text inside an off-screen row, which an engine may refuse to act on', async () => {
     const row: Fake = { id: 'n7', role: 'row', name: 'Item 30', y: 400, hidden: true };
     const label: Fake = { id: 'n8', role: 'text', text: 'Item 30', y: 400 };
