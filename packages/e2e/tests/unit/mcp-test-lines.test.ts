@@ -218,7 +218,7 @@ describe('SessionTestLines', () => {
     const row: Fake = { id: 'n7', role: 'row', name: 'Item 30', y: 400, hidden: true };
     const label: Fake = { id: 'n8', role: 'text', text: 'Item 30', y: 400 };
     const session = await harness({ screen: [row], matches: { 'getByLabel("Item 30")': [label], 'getByText("Item 30")': [label] } });
-    expect(noteOf(await session.run('tap', { target: 'n7' }))).toMatch(/No test line: .*off screen.*scroll it into view first/);
+    expect(noteOf(await session.run('tap', { target: 'n7' }))).toMatch(/No test line: it reads as hidden.*scroll it into view/);
     // On screen, the text inside stands for the row, as a button's inner text does.
     const shown = await harness({ screen: [{ ...row, hidden: false }], matches: { 'getByLabel("Item 30")': [label] } });
     expect(noteOf(await shown.run('tap', { target: 'n7' }))).toBe('Test line: await screen.getByLabel("Item 30").tap();');
