@@ -32,8 +32,10 @@ writes the config and an example test for you.
 
 The engine launches the `electron` package installed in your project. On
 Electron 45 and newer, it downloads the binary once per run before the first
-test. Runs that start together, or projects that share one `electron`
-package, wait for one download. Packaged apps work back to Electron 22. Run
+test. Runs that share one `electron` package wait for its download to finish,
+including when `ELECTRON_OVERRIDE_DIST_PATH` points to that package's `dist`
+directory. An override pointing to a separate installation can start immediately.
+Packaged apps work back to Electron 22. Run
 `npx e2e doctor` to check your setup.
 
 ## Point at your app

@@ -225,6 +225,86 @@ describe('downloading the Electron binary', { timeout: 60_000 }, () => {
     expect(realFs.existsSync(pathFile)).toBe(false);
   });
 
+  it('waits when an override links to the distribution the other run is still writing', async () => {
+    const { electron, projects, binary, framework, finish, installs } = fixture('shared-override');
+    const first = prepareRun(projects[0]);
+    expect(await eventually(binary)).toBe(true);
+    const override = path.join(root, 'linked-dist');
+    symlinkSync(path.join(electron, 'dist'), override, 'junction');
+    const env = { ...process.env, ELECTRON_OVERRIDE_DIST_PATH: override };
+    const lines: string[] = [];
+    const second = ensureElectronBinary(projects[1], undefined, env, (line) => lines.push(line), new AbortController().signal).then(framework);
+    try {
+      expect(await Promise.race([second, eventually(() => lines.includes(WAITS)).then((seen) => seen && 'waiting')])).toBe('waiting');
+    } finally {
+      finish();
+      await first.exited();
+    }
+    expect(await second).toBe(true);
+    expect(installs()).toEqual(['extract']);
+    expect(existsSync(path.join(electron, '.e2e-install.incomplete'))).toBe(false);
+  });
+
+  it('repairs a failed extraction before an override of the package distribution can use it', async () => {
+    const { electron, projects, framework, finish, locked } = fixture('failed-override');
+    const dist = path.join(electron, 'dist');
+    const script = path.join(electron, 'install.js');
+    writeFileSync(script, `
+      const fs = require('node:fs');
+      fs.mkdirSync('dist', { recursive: true });
+      fs.writeFileSync('dist/electron', '');
+      process.exit(1);
+    `);
+    await expect(ensureElectronBinary(projects[0], undefined, process.env, () => undefined, new AbortController().signal)).rejects.toMatchObject({ code: 'ELECTRON_INSTALL_FAILED' });
+    writeFileSync(script, INSTALL_JS);
+    finish();
+    await ensureElectronBinary(projects[1], undefined, { ...process.env, ELECTRON_OVERRIDE_DIST_PATH: dist }, () => undefined, new AbortController().signal);
+    expect(framework()).toBe(true);
+    expect(locked()).toBe(false);
+    expect(existsSync(path.join(electron, '.e2e-install.incomplete'))).toBe(false);
+  });
+
+  it('waits through the download before extraction creates the executable at a linked override', async () => {
+    const { electron, projects, finish, framework } = fixture('early-override');
+    const ready = path.join(electron, 'downloading');
+    const script = `
+      const fs = require('node:fs');
+      fs.writeFileSync('downloading', '');
+      const timer = setInterval(() => {
+        if (fs.existsSync('finish')) {
+          clearInterval(timer);
+          require('./extract.cjs');
+        }
+      }, 10);
+    `;
+    writeFileSync(path.join(electron, 'install.js'), script);
+    writeFileSync(path.join(electron, 'extract.cjs'), INSTALL_JS);
+    const first = prepareRun(projects[0]);
+    expect(await eventually(() => existsSync(ready))).toBe(true);
+    const override = path.join(projects[1], 'node_modules', 'electron', 'dist');
+    const lines: string[] = [];
+    const env = { ...process.env, ELECTRON_OVERRIDE_DIST_PATH: override };
+    const second = ensureElectronBinary(projects[1], undefined, env, (line) => lines.push(line), new AbortController().signal).then(framework, (cause: unknown) => cause);
+    try {
+      expect(await Promise.race([second, eventually(() => lines.includes(WAITS)).then((seen) => seen && 'waiting')])).toBe('waiting');
+    } finally {
+      finish();
+      await first.exited();
+    }
+    expect(await second).toBe(true);
+  });
+
+  it('keeps an explicitly supplied binary in the package dist usable without path.txt when no download started', async () => {
+    const { electron, projects, installs } = fixture('manual-dist');
+    const dist = path.join(electron, 'dist');
+    mkdirSync(dist);
+    writeFileSync(path.join(dist, 'electron'), '');
+    const env = { ...process.env, ELECTRON_OVERRIDE_DIST_PATH: dist };
+    await ensureElectronBinary(projects[0], undefined, env, () => undefined, new AbortController().signal);
+    expect(resolveExecutable(projects[0], undefined, env)).toBe(path.join(dist, 'electron'));
+    expect(installs()).toEqual([]);
+  });
+
   it('as a guard for a path.txt that cannot be read: reports the error, where a missing one means not downloaded', () => {
     const { electron, projects } = fixture('unreadable-path');
     // A directory is unreadable as a file on every platform and for every user.

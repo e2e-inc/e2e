@@ -16,6 +16,9 @@ export function installLockPath(directory: string): string {
   return path.join(directory, '.e2e-install.lock');
 }
 
+/** Beside install.js while its dist is incomplete, including after an interrupted extraction. */
+export const INCOMPLETE_INSTALL = '.e2e-install.incomplete';
+
 const RETRY_MS = 50;
 /** How long a waiter watches a lock go untouched before it takes it over, whoever it names. */
 const STALE_MS = 10_000;

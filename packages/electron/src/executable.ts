@@ -7,11 +7,12 @@
  */
 
 import { spawn } from 'node:child_process';
-import { accessSync, closeSync, constants, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
+import { accessSync, closeSync, constants, existsSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ConfigurationError, InfrastructureError } from '@e2e-dev/core/engine';
+import { INCOMPLETE_INSTALL } from './install-lock.ts';
 
 /** How much of a failed download's output its error quotes, in characters. */
 const INSTALL_OUTPUT_TAIL = 2000;
@@ -45,6 +46,18 @@ function platformBinary(platform: NodeJS.Platform): string {
   return platform === 'win32' ? 'electron.exe' : 'electron';
 }
 
+/** Whether this override points back into the package distribution an install has started writing. */
+function usesIncompleteDistribution(directory: string, override: string): boolean {
+  if (!existsSync(path.join(directory, INCOMPLETE_INSTALL))) return false;
+  const dist = path.join(directory, 'dist');
+  if (path.resolve(override) === dist) return true;
+  try {
+    return realpathSync(override) === realpathSync(dist);
+  } catch {
+    return false;
+  }
+}
+
 /** The project's `electron` package, or undefined when the project has none. */
 function electronPackage(projectRoot: string, env: RunEnv, platform: NodeJS.Platform): ElectronPackage | undefined {
   let manifest: string;
@@ -59,13 +72,15 @@ function electronPackage(projectRoot: string, env: RunEnv, platform: NodeJS.Plat
   const relative = namedBinary(directory);
   // Electron's own index.js takes the binary from ELECTRON_OVERRIDE_DIST_PATH when it is set (a build of your own, Nix), under the name in `path.txt`, else `electron`. A download removes `path.txt` while it writes, so with none the platform's own name is looked for too.
   const override = env['ELECTRON_OVERRIDE_DIST_PATH'];
-  const overridden = override !== undefined && override !== '';
-  const names: [string, ...string[]] = relative === '' ? ['electron', platformBinary(platform)] : [relative];
-  const overrideBinary = overridden ? (names.map((name) => path.join(override, name)).find((file) => existsSync(file)) ?? path.join(override, names[0])) : undefined;
-  const binary = overrideBinary ?? (relative === '' ? undefined : path.join(directory, 'dist', relative));
-  // `path.txt` is read again once the package's binary is found: a download that began in between removed it before it wrote this binary. No download writes an override's binary.
-  const ready = binary !== undefined && existsSync(binary) && (overridden || namedBinary(directory) === relative);
-  return { directory, binary: ready ? binary : undefined, version, ...(overridden && binary !== undefined ? { override: binary } : {}) };
+  if (override) {
+    const names = relative === '' ? ['electron', platformBinary(platform)] : [relative];
+    const binary = names.map((name) => path.join(override, name)).find((file) => existsSync(file));
+    // Check after looking for the binary: extraction can start between reading path.txt and finding the new file.
+    if (!usesIncompleteDistribution(directory, override)) return { directory, binary, version, override: binary ?? path.join(override, relative || 'electron') };
+  }
+  const binary = relative === '' ? undefined : path.join(directory, 'dist', relative);
+  const ready = binary !== undefined && existsSync(binary) && namedBinary(directory) === relative;
+  return { directory, binary: ready ? binary : undefined, version };
 }
 
 /**
@@ -239,7 +254,7 @@ async function download(installed: ElectronPackage, env: RunEnv, log: (line: str
   }
   log(`downloading the Electron ${installed.version} binary`);
   const failure = await new Promise<string | undefined>((resolve) => {
-    const child = spawn(process.execPath, [installProcess(), script], { cwd: installed.directory, env, stdio: ['ignore', 'pipe', 'pipe'], signal });
+    const child = spawn(process.execPath, [installProcess(), script], { cwd: installed.directory, env: { ...env, ELECTRON_OVERRIDE_DIST_PATH: undefined }, stdio: ['ignore', 'pipe', 'pipe'], signal });
     let tail = '';
     const read = (chunk: Buffer): void => {
       const text = chunk.toString('utf8');
