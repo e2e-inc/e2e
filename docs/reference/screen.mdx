@@ -1044,6 +1044,7 @@ await screen.getByText('Design review').dragTo(screen.getByRole('region', 'Done'
 | Throws | When |
 | --- | --- |
 | `INVALID_LOCATOR` | `target` is not a runner locator, or was made by another target's screen. |
+| `UNSUPPORTED_CAPABILITY` | The engine lacks the `dragTo` action; thrown before any node resolves. |
 
 #### `scrollIntoView`
 
