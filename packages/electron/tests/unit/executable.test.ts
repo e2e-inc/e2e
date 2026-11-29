@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -51,6 +51,29 @@ setTimeout(() => { fs.mkdirSync('dist', { recursive: true }); fs.writeFileSync('
     await Promise.all([ensure(), ensure()]);
     expect(readFileSync(path.join(electron, 'runs'), 'utf8')).toBe('x');
     expect(existsSync(path.join(electron, '.e2e-install.lock'))).toBe(false);
+  });
+
+  it('says it waits on a lock another run holds, and takes over one a killed run left', async () => {
+    const project = path.join(root, 'locked');
+    const electron = path.join(project, 'node_modules', 'electron');
+    mkdirSync(electron, { recursive: true });
+    writeFileSync(path.join(project, 'package.json'), '{}');
+    writeFileSync(path.join(electron, 'package.json'), JSON.stringify({ name: 'electron', version: '45.5.0', main: 'index.js' }));
+    writeFileSync(path.join(electron, 'install.js'), `const fs = require('node:fs'); fs.mkdirSync('dist', { recursive: true }); fs.writeFileSync('dist/electron', ''); fs.writeFileSync('path.txt', 'electron');`);
+    const lock = path.join(electron, '.e2e-install.lock');
+    mkdirSync(lock);
+    const lines: string[] = [];
+    const waited = new AbortController();
+    setTimeout(() => waited.abort(), 400);
+    await expect(ensureElectronBinary(project, undefined, { PATH: process.env['PATH'] }, (line) => void lines.push(line), waited.signal)).rejects.toThrow();
+    // Once, however long it waits; the package's path is the one resolved, links and all.
+    expect(lines).toEqual([expect.stringMatching(/^waiting for another run's download of the Electron binary \(.*locked\/node_modules\/electron\/\.e2e-install\.lock\)$/)]);
+    // Untouched for a minute: its run was killed, and the next one downloads.
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(lock, old, old);
+    await ensureElectronBinary(project, undefined, { PATH: process.env['PATH'] }, () => undefined, new AbortController().signal);
+    expect(existsSync(path.join(electron, 'dist', 'electron'))).toBe(true);
+    expect(existsSync(lock)).toBe(false);
   });
 
   it('names the variable, and downloads nothing, when ELECTRON_OVERRIDE_DIST_PATH points where no binary is', async () => {

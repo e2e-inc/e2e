@@ -7,7 +7,7 @@
  */
 
 import { spawn } from 'node:child_process';
-import { accessSync, closeSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from 'node:fs';
+import { accessSync, closeSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, utimesSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { ConfigurationError, InfrastructureError, sleep } from '@e2e-dev/core/engine';
@@ -18,8 +18,11 @@ const INSTALL_OUTPUT_TAIL = 2000;
 /** How often a run waiting for another's Electron download looks again. */
 const INSTALL_LOCK_POLL_MS = 250;
 
-/** An install lock older than this was left by a run that was killed: no download takes so long. */
-const STALE_INSTALL_LOCK_MS = 10 * 60_000;
+/** How often the run downloading Electron touches its lock. */
+const INSTALL_LOCK_HEARTBEAT_MS = 5_000;
+
+/** An install lock its holder has not touched for this long was left by a run that was killed. */
+const STALE_INSTALL_LOCK_MS = 30_000;
 
 /** The `electron` package a project installed: its directory and the binary it runs. */
 interface ElectronPackage {
@@ -204,7 +207,16 @@ export async function ensureElectronBinary(projectRoot: string, executablePath: 
   // install.js extracts into the package's directory, and two runs extracting there at once leave a broken binary that
   // looks installed: one run downloads, and another that started meanwhile finds the binary in place.
   const lock = path.join(found.package.directory, '.e2e-install.lock');
-  await lockInstall(lock, signal);
+  await lockInstall(lock, log, signal);
+  // Touched while the download runs, so a slow one is never taken for a lock a killed run left.
+  const heartbeat = setInterval(() => {
+    const now = new Date();
+    try {
+      utimesSync(lock, now, now);
+    } catch {
+      // The lock is removed below once the download ends; a touch that fails leaves it to age, nothing more.
+    }
+  }, INSTALL_LOCK_HEARTBEAT_MS).unref();
   try {
     if (electronPackage(projectRoot, env)?.binary !== undefined) return;
     await download(found.package, env, log, signal);
@@ -212,12 +224,14 @@ export async function ensureElectronBinary(projectRoot: string, executablePath: 
       throw new InfrastructureError('ELECTRON_INSTALL_FAILED', `electron ${found.package.version}'s install.js finished, but its binary is still missing at ${found.package.directory}`);
     }
   } finally {
+    clearInterval(heartbeat);
     rmSync(lock, { recursive: true, force: true });
   }
 }
 
 /** Takes the install lock, a directory only one process can create, waiting while another run holds it. */
-async function lockInstall(lock: string, signal: AbortSignal): Promise<void> {
+async function lockInstall(lock: string, log: (line: string) => void, signal: AbortSignal): Promise<void> {
+  let waiting = false;
   for (;;) {
     try {
       mkdirSync(lock);
@@ -225,10 +239,23 @@ async function lockInstall(lock: string, signal: AbortSignal): Promise<void> {
     } catch (cause) {
       if ((cause as NodeJS.ErrnoException).code !== 'EEXIST') throw cause;
     }
-    // A lock older than any download takes is one a run that was killed left behind.
+    // A lock its holder stopped touching is one a run that was killed left behind. It is moved aside before it is
+    // removed, so two runs that both find it stale cannot remove the lock one of them takes next.
     const since = statSync(lock, { throwIfNoEntry: false })?.mtimeMs;
-    if (since !== undefined && Date.now() - since > STALE_INSTALL_LOCK_MS) rmSync(lock, { recursive: true, force: true });
-    else await sleep(INSTALL_LOCK_POLL_MS, signal);
+    if (since !== undefined && Date.now() - since > STALE_INSTALL_LOCK_MS) {
+      const aside = `${lock}.${process.pid}.${Date.now()}`;
+      try {
+        renameSync(lock, aside);
+        rmSync(aside, { recursive: true, force: true });
+      } catch (cause) {
+        // Another run moved it first.
+        if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') throw cause;
+      }
+      continue;
+    }
+    if (!waiting) log(`waiting for another run's download of the Electron binary (${lock})`);
+    waiting = true;
+    await sleep(INSTALL_LOCK_POLL_MS, signal);
   }
 }
 
