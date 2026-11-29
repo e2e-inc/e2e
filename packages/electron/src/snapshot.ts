@@ -107,8 +107,12 @@ export class DomSnapshot {
   private readonly blanks: number[] = [];
   /** Per node, its nearest table cell, or -1. */
   private readonly cells: number[] = [];
-  /** The shadow roots, each a tree of its own: an id names an element in the tree it is in only. */
-  private readonly shadowRoots: ReadonlySet<number>;
+  /**
+   * The nodes inside a shadow tree. The snapshot has no node for a shadow
+   * root: every node in one carries its type, and the root's children have
+   * the host as their parent.
+   */
+  private readonly inShadowTree: ReadonlySet<number>;
   /** The nodes whose computed `visibility` is `hidden` or `collapse`. */
   private readonly invisible = new Set<number>();
 
@@ -123,7 +127,7 @@ export class DomSnapshot {
     this.attributePairs = nodes.attributes ?? [];
     this.rendered = new Set(layout.nodeIndex);
     const shadowRoots = this.rare(nodes.shadowRootType);
-    this.shadowRoots = new Set(shadowRoots.keys());
+    this.inShadowTree = new Set(shadowRoots.keys());
     this.closedShadow = new Set([...shadowRoots].filter(([, type]) => type === 'closed').map(([node]) => node));
     this.types.forEach((_, index) => this.blanks.push((this.blanks[index - 1] ?? 0) + (/^\s+$/.test(this.sourceText(index) ?? '') ? 1 : 0)));
     // A parent precedes its children, so its cell is known first.
@@ -198,8 +202,9 @@ export class DomSnapshot {
     // An empty `for` names no element, as `label.control` reads it; a `for` names an element in its own tree only.
     const scope = this.scopeOf(index);
     const labels = id === undefined || id === '' ? [] : (this.labelsFor.get(id) ?? []).filter((label) => this.scopeOf(label) === scope);
-    // A label around the control is its label only when it has no `for`, which names another control or none.
-    for (let at = this.parents[index] ?? -1; at >= 0; at = this.parents[at] ?? -1) if (this.nameAt(at) === 'LABEL' && !('for' in this.attributesAt(at))) labels.push(at);
+    // A label around the control is its label only when it has no `for`, which names another control or none, and is in
+    // its tree: a label around a shadow host labels nothing inside its shadow tree.
+    for (let at = this.parents[index] ?? -1; at >= 0 && this.scopeOf(at) === scope; at = this.parents[at] ?? -1) if (this.nameAt(at) === 'LABEL' && !('for' in this.attributesAt(at))) labels.push(at);
     return labels.some((label) => {
       const box = this.boxes.get(label);
       // A label that draws nothing (no box, or visibility hidden) puts no control on screen.
@@ -209,11 +214,16 @@ export class DomSnapshot {
     });
   }
 
-  /** The shadow root a node is in, or -1 for the document's own tree. */
+  /**
+   * The tree a node is in: the host of the shadow tree it is in, or -1 for
+   * the document's own. A shadow tree inside another one's is taken as the
+   * outer one: the snapshot marks the nodes of both alike.
+   */
   private scopeOf(index: number): number {
-    let at = this.parents[index] ?? -1;
-    while (at >= 0 && !this.shadowRoots.has(at)) at = this.parents[at] ?? -1;
-    return at;
+    if (!this.inShadowTree.has(index)) return -1;
+    let at = index;
+    while (this.inShadowTree.has(this.parents[at] ?? -1)) at = this.parents[at] ?? -1;
+    return this.parents[at] ?? -1;
   }
 
   /**

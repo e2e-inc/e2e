@@ -226,24 +226,29 @@ describe('projectTree', () => {
   });
 
   it('shows a checkbox with no box through a label that draws it, but not through an invisible label or one in another tree', () => {
+    // As Chromium captures it: no node for a shadow root, every node inside one marked with its type, and the root's
+    // children parented to the host.
     // #document > BODY > [LABEL for=shown (box), INPUT#shown, LABEL for=ghost (box, visibility hidden), INPUT#ghost,
-    // LABEL for=inner (box), DIV > shadow root > INPUT#inner]
-    const strings = ['#document', 'BODY', 'LABEL', 'INPUT', 'DIV', '#document-fragment', 'for', 'shown', 'ghost', 'inner', 'id', 'type', 'checkbox', 'data-testid', 'hidden', 'visible', 'open'];
+    //   LABEL for=inner (box), DIV host > {INPUT#inner}, DIV host > {DIV > LABEL for=pair (box), DIV > INPUT#pair}]
+    const strings = ['#document', 'BODY', 'LABEL', 'INPUT', 'DIV', 'for', 'shown', 'ghost', 'inner', 'id', 'type', 'checkbox', 'data-testid', 'hidden', 'visible', 'open', 'pair'];
     const document: SnapshotDocument = {
       nodes: {
-        backendNodeId: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
-        nodeName: [0, 1, 2, 3, 2, 3, 2, 4, 5, 3],
-        parentIndex: [-1, 0, 1, 1, 1, 1, 1, 1, 7, 8],
-        attributes: [[], [], [6, 7], [10, 7, 11, 12, 13, 7], [6, 8], [10, 8, 11, 12, 13, 8], [6, 9], [], [], [10, 9, 11, 12, 13, 9]],
-        shadowRootType: { index: [8], value: [16] },
+        backendNodeId: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
+        nodeName: [0, 1, 2, 3, 2, 3, 2, 4, 3, 4, 4, 2, 4, 3],
+        parentIndex: [-1, 0, 1, 1, 1, 1, 1, 1, 7, 1, 9, 10, 9, 12],
+        attributes: [[], [], [5, 6], [9, 6, 10, 11, 12, 6], [5, 7], [9, 7, 10, 11, 12, 7], [5, 8], [], [9, 8, 10, 11, 12, 8], [], [], [5, 16], [], [9, 16, 10, 11, 12, 16]],
+        shadowRootType: { index: [8, 10, 11, 12, 13], value: [15, 15, 15, 15, 15] },
       },
-      layout: { nodeIndex: [2, 4, 6], bounds: [[0, 0, 50, 10], [0, 20, 50, 10], [0, 40, 50, 10]], styles: [[15], [14], [15]] },
+      layout: { nodeIndex: [2, 4, 6, 11], bounds: [[0, 0, 50, 10], [0, 20, 50, 10], [0, 40, 50, 10], [0, 60, 50, 10]], styles: [[14], [13], [14], [14]] },
     };
     const ax: AXNode[] = [{ nodeId: '1', ignored: false, role: { value: 'RootWebArea' }, backendDOMNodeId: 1 }];
     const { root } = projectTree(ax, new DomSnapshot(document, strings), { scale: 1, scrollX: 0, scrollY: 0, width: 640, height: 480 }, { mode: 'node', testIdAttribute: 'data-testid', idOf: (id) => `1.${id}`, rootId: 'window' });
     expect(find(root, (node) => node.testId === 'shown').states?.hidden).toBeUndefined();
     expect(find(root, (node) => node.testId === 'ghost').states?.hidden).toBe(true);
+    // A document label names no element inside a shadow tree.
     expect(find(root, (node) => node.testId === 'inner').states?.hidden).toBe(true);
+    // A label and a checkbox in one shadow tree, under different parents, are in the same tree.
+    expect(find(root, (node) => node.testId === 'pair').states?.hidden).toBeUndefined();
   });
 
   it('reads a native checkbox as checked by its own state, though Chromium\'s tree says mixed for an indeterminate one', () => {
