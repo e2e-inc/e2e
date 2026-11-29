@@ -339,6 +339,14 @@ describe('downloading the Electron binary', { timeout: 60_000 }, () => {
     expect(installs()).toEqual([]);
   });
 
+  it('calls the package not downloaded when an override names its dist by its resolved path and an interrupted download left none', () => {
+    const { electron, projects } = fixture('removed-dist');
+    // What an interrupted download leaves once its dist is deleted.
+    writeFileSync(path.join(electron, '.e2e-install.incomplete'), '');
+    const env = { ELECTRON_OVERRIDE_DIST_PATH: path.join(realpathSync(electron), 'dist') };
+    expect(describeExecutable(projects[0], undefined, env).status).toBe('warn');
+  });
+
   it('as a guard for a path.txt that cannot be read: reports the error, where a missing one means not downloaded', () => {
     const { electron, projects } = fixture('unreadable-path');
     // A directory is unreadable as a file on every platform and for every user.
