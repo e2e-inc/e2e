@@ -264,7 +264,7 @@ async function download(installed: ElectronPackage, env: RunEnv, log: (line: str
     child.stdout.on('data', read);
     child.stderr.on('data', read);
     child.on('error', (cause) => resolve(cause.message));
-    child.on('close', (code) => resolve(code === 0 ? undefined : `install.js exited with ${code}: ${tail.trim()}`));
+    child.on('close', (code, killSignal) => resolve(code === 0 ? undefined : `install.js ${killSignal === null ? `exited with ${String(code)}` : `was killed (${killSignal})`}${tail.trim() === '' ? '' : `: ${tail.trim()}`}`));
   });
   if (failure !== undefined) throw new InfrastructureError('ELECTRON_INSTALL_FAILED', `downloading the Electron ${installed.version} binary failed: ${failure}`);
 }
