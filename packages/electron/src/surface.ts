@@ -590,7 +590,12 @@ export class ElectronSurface {
     if (attempt === undefined) throw invalidState('a download is waited for inside a test');
     this.failOnDialog();
     const deadline = new Deadline(operation.timeoutMs);
-    const before = (await this.app.downloads()).length;
+    // Read in the main process, which a busy app keeps from answering: each read ends with the wait.
+    const unanswered = (): TestError => new TestError('ACTION_FAILED', `no download finished within ${operation.timeoutMs}ms: the app's main process did not answer`);
+    const downloads = (): Promise<readonly AppDownload[]> => withTimeout(this.app.downloads(), Math.max(1, deadline.remaining()), unanswered);
+    const before = (await downloads()).length;
+    // A trigger never runs once the wait is out of time.
+    if (deadline.expired()) throw unanswered();
     const triggerMs = await runTrigger(trigger, deadline, 'electron.waitForDownload', operation.timeoutMs);
     const timedOut = (): TestError => new TestError('ACTION_FAILED', `no download finished within ${operation.timeoutMs}ms; the trigger resolved after ${triggerMs}ms`);
     // The wait includes the trigger's own time, as the window wait's does.
@@ -601,7 +606,7 @@ export class ElectronSurface {
       signal: operation.signal,
       negated: false,
       evaluate: async () => {
-        const next = (await this.app.downloads())[before];
+        const next = (await downloads())[before];
         if (next === undefined || next.state === 'progressing') return false;
         finished = next;
         return true;

@@ -17,6 +17,7 @@ import { DevTools } from '../../src/devtools.ts';
 import { ensureFfmpeg } from '../../src/ffmpeg.ts';
 import { readWindow } from '../../src/locate.ts';
 import { resolveOptions } from '../../src/options.ts';
+import { ElectronSurface } from '../../src/surface.ts';
 import { Recorder } from '../../src/video.ts';
 import { DialogRouter } from '../../src/dialogs.ts';
 import { Windows, type AppWindow } from '../../src/windows.ts';
@@ -324,6 +325,30 @@ describe('dialogs', () => {
     await windows.require().page.session.send('Runtime.evaluate', { expression: 'document.title = String(confirm("Again?"))' });
     expect(await windows.require().page.title()).toBe('false');
     expect(dialogs.take()).toMatchObject({ code: 'ENGINE_FAILURE', message: 'dialog handler failed: boom' });
+  });
+});
+
+describe('electron.waitForDownload', () => {
+  it('fails in its time, and runs no trigger, while the app\'s main process is too busy to answer', async () => {
+    const { app, windows, dialogs, directory, launch } = appWith(`app.whenReady().then(() => { ${LOADED}; });`);
+    await launch();
+    const surface = new ElectronSurface(resolveOptions({}));
+    Object.assign(surface, { app, windowList: windows, dialogs, attempt: { artifactsDir: path.join(directory, 'artifacts') } });
+    // The main process loops for four seconds: nothing it is asked is answered until then.
+    void app.evaluate(() => {
+      const until = Date.now() + 4000;
+      while (Date.now() < until);
+    }, undefined).catch(() => undefined);
+    let triggered = false;
+    const operation = { signal: new AbortController().signal, timeoutMs: 1000, runId: 'run', attemptId: 'attempt', origin: 'test' } as OperationContext;
+    const started = Date.now();
+    const failure = await surface.waitForDownload(() => {
+      triggered = true;
+      return Promise.resolve();
+    }, operation).then(() => undefined, (error: unknown) => error);
+    expect(failure).toMatchObject({ code: 'ACTION_FAILED', message: 'no download finished within 1000ms: the app\'s main process did not answer' });
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(triggered).toBe(false);
   });
 });
 
