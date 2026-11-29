@@ -83,7 +83,7 @@ const INSPECTOR_GRACE_MS = 500;
 /** How many of the app's last stderr lines a failed launch quotes. */
 const QUOTED_STDERR_LINES = 10;
 
-/** How much of each stderr line a launch failure quotes, in characters. */
+/** The longest stderr line a launch failure quotes, in characters. */
 const QUOTED_LINE_CHARS = 500;
 
 /** One launched app. */
@@ -472,15 +472,13 @@ export class AppProcess {
 }
 
 /**
- * A stderr line as a failed launch quotes it: its first `QUOTED_LINE_CHARS`
- * characters, cut at white space. A cut inside a word could keep the start of
- * a secret, which the run's redaction, matching whole values only, would let
- * through; a line with no white space early enough is not quoted at all.
+ * A stderr line as a failed launch quotes it: whole up to `QUOTED_LINE_CHARS`
+ * characters, and only its length past that. Any cut, at white space too,
+ * could keep the start of a secret, which the run's redaction, matching whole
+ * values only, would let through.
  */
 function quotedLine(line: string): string {
-  if (line.length <= QUOTED_LINE_CHARS) return line;
-  const cut = /^[\s\S]*\s/.exec(line.slice(0, QUOTED_LINE_CHARS + 1))?.[0].trimEnd() ?? '';
-  return cut === '' ? `(a line of ${line.length} characters)` : `${cut} …`;
+  return line.length <= QUOTED_LINE_CHARS ? line : `(a line of ${line.length} characters)`;
 }
 
 const NO_INSPECTOR =
@@ -577,7 +575,7 @@ function launchError(
 
 /** What the app wrote to stderr, for a failure's message; empty when it wrote nothing. */
 function stderrQuote(process: ElectronProcess): string {
-  // A line is quoted to its start: a minified stack or a data: URL in one would fill the report.
+  // A longer line is left out: a minified stack or a data: URL in one would fill the report.
   const lines = process.stderrTail(QUOTED_STDERR_LINES).map(quotedLine);
   return lines.length === 0 ? '' : `. The app wrote to stderr:\n${lines.join('\n')}`;
 }
