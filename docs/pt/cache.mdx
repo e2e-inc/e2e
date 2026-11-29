@@ -1,6 +1,6 @@
 ---
 title: Cache
-description: Reproduza ações verificadas do agente sem chamadas ao modelo e deixe o agente assumir quando o app mudar.
+description: "Reproduza ações verificadas do agente a partir do cache de replay, sem nenhuma chamada ao modelo, e deixe o agente assumir quando a interface mudar."
 "og:image": "https://e2e.com/docs/images/og/cache.png?v=d035986b13"
 "twitter:image": "https://e2e.com/docs/images/og/cache.png?v=d035986b13"
 ---
@@ -64,7 +64,7 @@ No relatório JSON, `step.cache.write` registra o que aconteceu com a entrada:
 | `kept` | Entrada existente mantida como está. |
 | `unconfirmed` | Não salva porque nenhuma verificação passou depois do passo. |
 | `evicted` | Apagada porque o replay falhou, precisou de reparo ou não foi confirmado antes de uma falha. |
-| `no-change` | Não salva porque nenhum controle visível nem a rota mudaram (incluindo passos que só mexem em um [iframe de origem cruzada](/browser#reach-into-an-iframe)). Um passo assim roda ao vivo em toda execução. |
+| `no-change` | Não salva porque nenhum controle visível nem a rota mudaram (incluindo passos que só mexem em um [iframe de origem cruzada](/reference/web#framelocator)). Um passo assim roda ao vivo em toda execução. |
 | `not-written` | Não salva porque o armazenamento do cache rejeitou a entrada (por exemplo, por passar do limite de tamanho). |
 
 Se um teste falha no meio do caminho, o e2e ainda salva os passos anteriores

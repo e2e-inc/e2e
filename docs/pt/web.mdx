@@ -1,12 +1,15 @@
 ---
 title: Web
-description: Aponte a engine web para o seu app ou deixe o runner iniciá-lo, e rode uma suíte em vários tamanhos de viewport.
+description: "Teste um app web no Chromium, Firefox ou WebKit com @e2e-dev/web, apontado para a sua URL ou para um servidor de desenvolvimento que o runner inicia, em vários tamanhos de viewport."
 "og:image": "https://e2e.com/docs/images/og/web.png?v=e860636537"
 "twitter:image": "https://e2e.com/docs/images/og/web.png?v=e860636537"
 ---
 
-`@e2e-dev/web` roda testes em um navegador contra a URL do seu app. Para rotas,
-cookies, diálogos e downloads, veja [Trabalhando com o navegador](/browser).
+`@e2e-dev/web` roda testes em um navegador contra a URL do seu app. Para
+[rotas](/reference/web#route), [cookies](/reference/web#setcookies),
+[diálogos](/reference/web#ondialog) e
+[downloads](/reference/web#waitfordownload), veja a
+[referência da engine web](/reference/web).
 
 ## Iniciar seu app
 
@@ -58,7 +61,7 @@ O comando roda diretamente, sem shell (`executable` é resolvido a partir do
 
 | Opção | Finalidade |
 | --- | --- |
-| `reuseExisting: true` | Reutiliza um servidor que já está rodando (por exemplo, um iniciado por uma [sessão MCP](/mcp-server#run-tests-next-to-a-session)). Ignorado na CI, onde um servidor que já está rodando faz a execução falhar. |
+| `reuseExisting: true` | Reutiliza um servidor que já está rodando (por exemplo, um iniciado por uma [sessão MCP](/coding-agents)). Ignorado na CI, onde um servidor que já está rodando faz a execução falhar. |
 | `log` | Salva o stdout e o stderr do app em um arquivo relativo ao projeto. Se o servidor não conseguir iniciar ou cair no meio da execução, o e2e imprime as linhas relevantes desse log (valores de `env` e `inheritEnv` com 4 ou mais caracteres são ocultados na citação). O arquivo de log em si não é ocultado. |
 | `env` | Variáveis de ambiente para o app, ou uma função que as retorna a partir dos [serviços](/services) da configuração. |
 | `inheritEnv` | Variáveis do host a repassar quando definidas, por nome ou prefixo: `['DATABASE_URL', 'STRIPE_*']`. `env` tem precedência sobre elas. |
@@ -279,8 +282,7 @@ Um viewport estreito testa apenas o layout responsivo. O navegador continua
 sendo um navegador de desktop: fator de escala 1, ponteiro de desktop e seu
 user agent de sempre. Ele não emula toque. Para testar em um simulador ou
 emulador, use a [engine mobile](/mobile). Para modo escuro e movimento
-reduzido, veja
-[Emular modo escuro e movimento reduzido](/browser#emulate-dark-mode-and-reduced-motion).
+reduzido, veja a [emulação de mídia](/reference/web).
 
 Um vídeo mantém o tamanho que a página tinha quando a gravação começou. Defina
 `web({ screencast: { size } })` para um tamanho fixo. Um provedor de navegador
@@ -314,10 +316,10 @@ app usar a área de transferência, conceda-a no alvo:
 ## Próximos passos
 
 <CardGroup cols={2}>
-  <Card title="Trabalhando com o navegador" icon="globe" href="/browser">
-    Simule rotas, defina cookies, trate diálogos e baixe arquivos.
-  </Card>
   <Card title="Referência da engine web" icon="masks-theater" href="/reference/web">
-    Todas as opções de `web()` e todos os métodos de `browser`.
+    Todas as opções de `web()` e todos os métodos de `browser`: rotas, cookies, diálogos e downloads.
+  </Card>
+  <Card title="Navegadores hospedados" icon="globe" href="/reference/web">
+    Reserve navegadores de um serviço em vez de iniciá-los localmente.
   </Card>
 </CardGroup>
