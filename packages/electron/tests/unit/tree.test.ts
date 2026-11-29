@@ -282,6 +282,19 @@ describe('projectTree', () => {
     // A nearer aria-disabled="false" enables it again.
     expect(find(root, (node) => node.testId === 'unmarked').states?.disabled).toBe(false);
     expect(find(root, (node) => node.testId === 'grouped').states?.disabled).toBe(true);
+    expect(find(root, (node) => node.testId === 'grouped').states?.selected).toBe(false);
+  });
+
+  it('reads a hidden option the tree leaves out as selected by its own state', () => {
+    const strings = ['#document', 'BODY', 'SELECT', 'OPTION', 'data-testid', 'first', 'second'];
+    const document: SnapshotDocument = {
+      nodes: { backendNodeId: [1, 2, 3, 4, 5], nodeName: [0, 1, 2, 3, 3], parentIndex: [-1, 0, 1, 2, 2], attributes: [[], [], [], [4, 5], [4, 6]], optionSelected: { index: [3] } },
+      layout: { nodeIndex: [], bounds: [] },
+    };
+    const ax: AXNode[] = [{ nodeId: '1', ignored: false, role: { value: 'RootWebArea' }, backendDOMNodeId: 1 }];
+    const { root } = projectTree(ax, new DomSnapshot(document, strings), { scale: 1, scrollX: 0, scrollY: 0, width: 640, height: 480 }, { mode: 'node', testIdAttribute: 'data-testid', idOf: (id) => `1.${id}`, rootId: 'window' });
+    expect(find(root, (node) => node.testId === 'first').states?.selected).toBe(true);
+    expect(find(root, (node) => node.testId === 'second').states?.selected).toBe(false);
   });
 
   it('takes a widget of the app\'s own the tree leaves out as disabled by its aria-disabled', () => {

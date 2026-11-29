@@ -297,6 +297,8 @@ function statesOf(node: AXNode | undefined, facts: DomFacts | undefined, role: s
     if (NATIVE_CONTROLS.has(facts.nodeName)) states['disabled'] = 'disabled' in facts.attributes || facts.inheritsDisabled || facts.ariaDisabled;
     // A widget of the app's own (role="button") has only the state its aria-disabled gives it.
     else if (facts.attributes['role'] !== undefined && facts.ariaDisabled) states['disabled'] = true;
+    // A native option is selected by its own state, which the tree would have read had it kept the option.
+    if (facts.nodeName === 'OPTION') states['selected'] = facts.selected;
     const checked = facts.attributes['aria-checked']?.toLowerCase();
     if (ARIA_CHECKABLE.has(facts.attributes['role']?.toLowerCase() ?? '') && checked !== undefined) states['checked'] = checked === 'true';
   }

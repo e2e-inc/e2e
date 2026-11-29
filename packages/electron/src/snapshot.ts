@@ -66,6 +66,8 @@ export interface DomFacts {
   readonly selectValue?: string;
   /** An option's value: its value attribute, else its text. */
   readonly optionValue?: string;
+  /** An option that is selected now. */
+  readonly selected: boolean;
   /** A checkbox or radio that is checked now, whatever its `checked` attribute says. */
   readonly checked: boolean;
   /** Device-pixel document bounds; none for a node with no layout box. */
@@ -284,6 +286,7 @@ export class DomSnapshot {
     const optionValues = this.optionValues();
     const selectValues = this.selectValues(nodes.optionSelected?.index ?? [], optionValues);
     const checked = new Set(nodes.inputChecked?.index ?? []);
+    const selectedOptions = new Set(nodes.optionSelected?.index ?? []);
     const withText = this.nodesWithText();
     const bounds = this.boxes;
     const { invisible } = this;
@@ -307,6 +310,7 @@ export class DomSnapshot {
         hasText: withText.has(index),
         invisible: invisible.has(index),
         checked: checked.has(index),
+        selected: selectedOptions.has(index),
         ariaDisabled: this.ariaDisabled(index),
         inheritsDisabled: this.inheritsDisabled(index),
         ...(input === undefined ? {} : { inputValue: input }),
