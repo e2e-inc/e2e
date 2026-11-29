@@ -683,7 +683,8 @@ pub fn focus_window(pid: i32, window: u32, keyboard: bool, input_id: Option<u32>
 }
 
 /// Closes a window of `pid` as its close button does, and waits for it to leave the app's windows. A window that asks
-/// before it closes (unsaved changes) stays open: the press landed, and the failure says so.
+/// before it closes (unsaved changes), in a sheet or an alert window, stays open: the press landed, and the failure says
+/// so.
 pub fn close_window(pid: i32, window: u32, input_id: Option<u32>, deadline: Instant) -> Outcome<()> {
     guarded(input_id, deadline, || {
         // A call given up on before it began reads nothing either.
@@ -696,6 +697,10 @@ pub fn close_window(pid: i32, window: u32, input_id: Option<u32>, deadline: Inst
         if stalled(button.attribute("AXEnabled")).map_err(|error| unread(error, "close the window"))?.and_then(|value| value.boolean()) == Some(false) {
             return Err(Failure::refused(codes::ACTION_FAILED, "the window's close button is disabled, as it is while a sheet is open on the window"));
         }
+        // The app's windows before the press: an alert window the press opens is none of them, while the window that takes
+        // the focus once this one closed is. A list that cannot be read leaves only the sheet to end the wait early.
+        let app = Element::application(pid);
+        let open_before: Option<Vec<Element>> = windows::ax_windows(&app).ok().map(|listed| listed.into_iter().map(|(window, _)| window).collect());
         // A press that closes its own window may answer with an error: the window lists tell whether it closed.
         let pressed = perform(&button, "AXPress", "close the window");
         if let Err(failure) = &pressed
@@ -704,13 +709,15 @@ pub fn close_window(pid: i32, window: u32, input_id: Option<u32>, deadline: Inst
             return pressed;
         }
         // A window can take a while to close (it saves first), up to the action's deadline, less the time to answer. One
-        // that asks about unsaved changes shows a sheet and stays open until the user answers: that ends the wait.
+        // that asks about unsaved changes stays open until the user answers, in a sheet or in an alert window of its own
+        // that takes the app's focus: either ends the wait.
         let mut asks = false;
         let closed = until_by(refuse_at().unwrap_or(deadline), || {
             if windows::closed(pid, window) {
                 return true;
             }
-            asks = holds_sheet(&element);
+            asks = holds_sheet(&element)
+                || open_before.as_ref().is_some_and(|open| focused_window(&app).is_some_and(|focused| focused != element && !open.contains(&focused)));
             asks
         });
         if closed && !asks {
@@ -719,6 +726,11 @@ pub fn close_window(pid: i32, window: u32, input_id: Option<u32>, deadline: Inst
         pressed?;
         Err(Failure::unconfirmed(codes::ACTION_FAILED, "the window stayed open after its close button was pressed; it may be asking to save its changes"))
     })
+}
+
+/// The app's focused window. A read that fails is none: the close waits on.
+fn focused_window(app: &Element) -> Option<Element> {
+    app.attribute("AXFocusedWindow").ok().and_then(|value| value.element().cloned())
 }
 
 /// Whether a window holds a sheet, as one that asks before it closes does. A read that fails is no sheet: the close

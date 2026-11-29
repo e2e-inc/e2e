@@ -4,7 +4,8 @@
 // window with one control per engine capability the form does not reach
 // (a scrolling list, a key handler, a context menu, a slider, a disabled
 // button, a SwiftUI alert, and double-click and hover targets for physical
-// input), each writing what happened into that window's status line.
+// input), each writing what happened into that window's status line, and a
+// Notes window that asks in an alert of its own before it closes.
 
 import AppKit
 import SwiftUI
@@ -182,6 +183,32 @@ final class HandoffField: NSTextField {
 }
 
 /// The second window: one control per capability, and a status line.
+/// A window that asks before it closes in an alert window of its own, as an app with unsaved changes can: its close
+/// button opens the alert and leaves the window open.
+final class NotesWindow: NSObject, NSWindowDelegate {
+  var window: NSWindow?
+
+  func show() {
+    if let window { window.makeKeyAndOrderFront(nil); return }
+    let window = NSWindow(contentRect: NSRect(x: 320, y: 260, width: 300, height: 160),
+                          styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    window.title = "Notes"
+    window.isReleasedWhenClosed = false
+    window.delegate = self
+    window.contentView = NSTextField(labelWithString: "Unsaved notes")
+    self.window = window
+    window.makeKeyAndOrderFront(nil)
+  }
+
+  func windowShouldClose(_ sender: NSWindow) -> Bool {
+    let alert = NSAlert()
+    alert.messageText = "Save changes to Notes?"
+    alert.addButton(withTitle: "Cancel")
+    alert.runModal()
+    return false
+  }
+}
+
 final class ControlsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate, NSTextFieldDelegate {
   var window: NSWindow?
   var popup: NSWindow?
@@ -373,7 +400,8 @@ final class ControlsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate
     lines.widthAnchor.constraint(equalTo: flat.contentView.widthAnchor).isActive = true
     flat.heightAnchor.constraint(equalToConstant: 100).isActive = true
     flat.widthAnchor.constraint(equalToConstant: 200).isActive = true
-    let reads = NSStackView(views: [heading, outlineScroll, flat])
+    let openNotes = NSButton(title: "Notes…", target: self, action: #selector(openNotes(_:)))
+    let reads = NSStackView(views: [heading, outlineScroll, flat, openNotes])
     reads.orientation = .vertical
     reads.alignment = .leading
     reads.edgeInsets = NSEdgeInsets(top: 20, left: 0, bottom: 20, right: 20)
@@ -385,6 +413,10 @@ final class ControlsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate
     self.window = window
     window.makeKeyAndOrderFront(nil)
   }
+
+  let notes = NotesWindow()
+
+  @objc func openNotes(_ sender: NSButton) { notes.show() }
 
   @objc func enableLater(_ sender: NSButton) {
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in

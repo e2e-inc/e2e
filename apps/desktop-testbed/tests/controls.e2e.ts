@@ -42,6 +42,19 @@ test.describe('controls window', () => {
     expect(await desktop.windows()).toHaveLength(1);
   });
 
+  test('fails a close at once when the window asks in an alert window of its own', async ({ screen, desktop }) => {
+    const notes = await desktop.waitForWindow(() => screen.getByRole('button', 'Notes…').tap());
+    const started = Date.now();
+    const refused = await notes.close().then(
+      () => undefined,
+      (cause: unknown) => cause,
+    );
+    expect(refused).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/may be asking to save/) });
+    // The alert ends the wait: well before the action timeout, which a wait for the window to close would run out.
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(await notes.isClosed()).toBe(false);
+  });
+
   test('types into the focused field through the desktop keyboard', async ({ screen, desktop }) => {
     const note = screen.getByRole('textbox', 'Note');
     await note.focus();
