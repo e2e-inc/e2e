@@ -25,6 +25,8 @@ const STDERR_TAIL = 2_000;
 const LAST_SCREEN_MS = 2_000;
 /** How long the end of a recording waits for a window switch a window that does not answer holds up. */
 const SWITCH_WAIT_MS = 2_000;
+/** How long a window gets to answer the end of its screencast: a busy main process answers no DevTools call. */
+const STOP_SCREENCAST_MS = 2_000;
 
 interface Size {
   readonly width: number;
@@ -93,7 +95,7 @@ export class Recorder {
       stop: async () => {
         off();
         page.recording = false;
-        await session.send('Page.stopScreencast').catch(() => undefined);
+        await answerWithin(session.send('Page.stopScreencast'), STOP_SCREENCAST_MS);
       },
     };
     const source = this.source;

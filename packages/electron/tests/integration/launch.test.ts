@@ -566,11 +566,11 @@ describe('video', () => {
     return frames;
   }
 
-  async function twoWindows(): Promise<{ readonly windows: Windows; readonly directory: string; readonly ffmpeg: string }> {
-    const { windows, launch, directory } = appWith(TWO_WINDOWS);
+  async function twoWindows(): Promise<{ readonly app: AppProcess; readonly windows: Windows; readonly directory: string; readonly ffmpeg: string }> {
+    const { app, windows, launch, directory } = appWith(TWO_WINDOWS);
     await launch();
     await expect.poll(() => windows.open().length).toBe(2);
-    return { windows, directory, ffmpeg: await ensureFfmpeg(process.env, new AbortController().signal) };
+    return { app, windows, directory, ffmpeg: await ensureFfmpeg(process.env, new AbortController().signal) };
   }
 
   it('records the shown window, and the next one shown, into one file', async () => {
@@ -650,6 +650,22 @@ describe('video', () => {
     expect(await recorder.stop()).toEqual([]);
     expect(Date.now() - started).toBeLessThan(5000);
     expect(existsSync(path.join(directory, 'video', 'busy.webm'))).toBe(false);
+  });
+
+  it('ends a recording, in its close time, while the app\'s main process answers nothing', async () => {
+    const { app, windows, directory, ffmpeg } = await twoWindows();
+    const recorder = new Recorder(ffmpeg, directory, 'video/blocked.webm', () => true);
+    recorder.follow(windows.open()[0]!.page);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    // The main process runs the browser's DevTools handlers: while it is busy, no window answers the end of its screencast.
+    void app.evaluate(() => {
+      const end = Date.now() + 15_000;
+      while (Date.now() < end);
+    }, undefined).catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const started = Date.now();
+    expect(await recorder.stop()).toEqual([{ path: 'video/blocked.webm', startedAt: expect.any(String) as string }]);
+    expect(Date.now() - started).toBeLessThan(8000);
   });
 
   it('keeps no frame of a window it may not show, and writes no file for a recording with none', async () => {
