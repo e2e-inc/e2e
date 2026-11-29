@@ -70,6 +70,8 @@ export class Recorder {
   private async switchTo(page: PageTarget | undefined): Promise<void> {
     if (this.stopped || this.source?.page === page) return;
     await this.source?.stop();
+    // The recording ended while the window before was stopped: the window shown next gets no screencast.
+    if (this.stopped) return;
     this.source = undefined;
     if (page === undefined || page.isClosed()) return;
     const { session } = page;
