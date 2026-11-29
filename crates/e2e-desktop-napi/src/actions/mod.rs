@@ -467,6 +467,8 @@ fn click_shown(entry: &Entry, deadline: Instant) -> Outcome<()> {
     if let Some(action) = ["AXPress", "AXOpen", "AXConfirm"].into_iter().find(|name| names.iter().any(|candidate| candidate == name)) {
         // Only a press that opens a menu waits for it, so only it counts the open menus, a read of every window there is.
         let before = (ax_role == "AXPopUpButton" || ax_role == "AXMenuButton").then(|| windows::open_menus(entry.pid));
+        // The waits since `run` checked (for the control to be enabled, for a scroll) leave the app time to open a sheet.
+        unblocked(element, entry.pid)?;
         perform(element, action, "click")?;
         if let Some(before) = before {
             menu_shown(entry.pid, before, deadline);
@@ -582,7 +584,8 @@ fn run(reference: &str, action: Action, deadline: Instant) -> Outcome<()> {
             }
             let scrolled = reveal(element, deadline, "right click")?;
             let before = windows::open_menus(entry.pid);
-            after_scroll(scrolled, perform(element, "AXShowMenu", "right click"))?;
+            // As for a click: the waits above leave the app time to open a sheet over the element.
+            after_scroll(scrolled, unblocked(element, entry.pid).and_then(|()| perform(element, "AXShowMenu", "right click")))?;
             menu_shown(entry.pid, before, deadline);
             Ok(())
         }
