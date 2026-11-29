@@ -6,7 +6,7 @@
  */
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { EngineError, type VideoFile } from '@e2e-dev/core/engine';
 import { answerWithin } from './budget.ts';
@@ -120,9 +120,10 @@ export class Recorder {
     } finally {
       this.source = undefined;
       await encoder.close().catch((cause: unknown) => {
-        if (!existsSync(this.absolute)) {
-          throw new EngineError('ENGINE_FAILURE', `the video ${this.relative} could not be finalized: ${cause instanceof Error ? cause.message : String(cause)}`, { retryable: false, cause });
-        }
+        // What ffmpeg wrote before it failed still plays; an empty file is no video.
+        if ((statSync(this.absolute, { throwIfNoEntry: false })?.size ?? 0) > 0) return;
+        rmSync(this.absolute, { force: true });
+        throw new EngineError('ENGINE_FAILURE', `the video ${this.relative} could not be finalized: ${cause instanceof Error ? cause.message : String(cause)}`, { retryable: false, cause });
       });
     }
     return existsSync(this.absolute) ? [{ path: this.relative, startedAt }] : [];

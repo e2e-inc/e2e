@@ -610,6 +610,18 @@ describe('video', () => {
     expect(frames.some(([red, , blue]) => red < 80 && blue > 180)).toBe(true);
   });
 
+  it.skipIf(process.platform === 'win32')('fails, and keeps no file, when the encoder fails before it writes any video', async () => {
+    const { windows, directory } = await twoWindows();
+    // An encoder that opens its output, as ffmpeg does before it reads a frame, and then fails.
+    const failing = path.join(directory, 'failing-ffmpeg.sh');
+    writeFileSync(failing, '#!/bin/sh\nfor output; do :; done\n: > "$output"\ncat > /dev/null\nexit 23\n', { mode: 0o755 });
+    const recorder = new Recorder(failing, directory, 'video/failed.webm', () => true);
+    recorder.follow(windows.open()[0]!.page);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(await recorder.stop().then(() => undefined, (error: unknown) => error)).toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('exited with 23') as string });
+    expect(existsSync(path.join(directory, 'video', 'failed.webm'))).toBe(false);
+  });
+
   it('keeps no frame of a window it may not show, and writes no file for a recording with none', async () => {
     const { windows, directory, ffmpeg } = await twoWindows();
     const [one, two] = windows.open();
