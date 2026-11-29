@@ -470,8 +470,10 @@ expect(file.suggestedFilename).toBe('report.csv');
 - It registers the file as a `download` artifact, saved as
   `downloads/<NNN>-<name>`, and returns that relative `path`, the
   `absolutePath` of the saved copy, and `suggestedFilename`.
-- Downloads never land in your own Downloads folder: the app saves them in
-  the `Downloads` folder of the test's [user-data directory](#userdatadir).
+- The app saves downloads in the `Downloads` folder of the test's
+  [user-data directory](#userdatadir), not your own Downloads folder. A
+  download that starts before the app's first window loads goes where the
+  app would save it, and `waitForDownload` does not see it.
 - A trigger that throws fails with its own error.
 
 | Throws | When |
