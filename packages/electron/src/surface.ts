@@ -455,8 +455,12 @@ export class ElectronSurface {
   /** `window.activate()`: reads and acts in the window from now on. */
   async activateWindow(window: AppWindow, operation: OperationContext): Promise<void> {
     this.failOnDialog();
-    this.windowList.activate(window);
-    await withBudget(operation, 'activate window', () => window.page.bringToFront().catch(() => undefined));
+    await withBudget(operation, 'activate window', async (budget) => {
+      // A call cancelled meanwhile (a waitForWindow whose trigger outlasted the step) shows no other window.
+      budget.check();
+      this.windowList.activate(window);
+      await window.page.bringToFront().catch(() => undefined);
+    });
   }
 
   /** `window.close()`: any window, the app's last one too. */

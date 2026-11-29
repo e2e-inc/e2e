@@ -328,6 +328,25 @@ describe('dialogs', () => {
   });
 });
 
+describe('electron.waitForWindow', () => {
+  it('shows no window for a wait cancelled while its trigger ran', async () => {
+    const { app, windows, dialogs, launch } = appWith(`app.whenReady().then(() => { ${LOADED}; });`);
+    await launch();
+    const surface = new ElectronSurface(resolveOptions({}));
+    Object.assign(surface, { app, windowList: windows, dialogs });
+    const first = windows.require();
+    const cancel = new AbortController();
+    const operation = { signal: cancel.signal, timeoutMs: 5000, runId: 'run', attemptId: 'attempt', origin: 'test' } as OperationContext;
+    const failure = await surface.waitForWindow(async () => {
+      await app.evaluate(({ BrowserWindow }) => void new BrowserWindow({ show: false }).loadURL('data:text/html,<title>Second</title>'), undefined);
+      await expect.poll(() => windows.open().length).toBe(2);
+      cancel.abort();
+    }, operation).then(() => undefined, (error: unknown) => error);
+    expect(failure).toMatchObject({ code: 'CANCELLED' });
+    expect(windows.current()).toBe(first);
+  });
+});
+
 describe('electron.waitForDownload', () => {
   it('fails in its time, and runs no trigger, while the app\'s main process is too busy to answer', async () => {
     const { app, windows, dialogs, directory, launch } = appWith(`app.whenReady().then(() => { ${LOADED}; });`);
