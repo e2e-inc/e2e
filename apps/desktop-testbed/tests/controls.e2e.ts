@@ -69,8 +69,11 @@ test.describe('controls window', () => {
 
   test('reads which outline rows are expanded', async ({ screen }) => {
     await expect(screen.getByRole('treeitem', 'Fruits', { expanded: true })).toBeVisible();
-    await expect(screen.getByRole('treeitem', 'Vegetables', { expanded: false })).toBeVisible();
     await expect(screen.getByRole('treeitem', { expanded: true })).toHaveCount(1);
+    // `expanded: false` also matches a row with no expanded state, so the collapsed row is opened and read again.
+    await screen.getByRole('treeitem', 'Vegetables').getByRole('button').tap();
+    await expect(screen.getByRole('treeitem', 'Vegetables', { expanded: true })).toBeVisible();
+    await expect(screen.getByRole('treeitem', { expanded: true })).toHaveCount(2);
   });
 
   test('swipes a scroll area whose rows are its children by half its height', async ({ screen }) => {
