@@ -182,7 +182,6 @@ final class HandoffField: NSTextField {
   }
 }
 
-/// The second window: one control per capability, and a status line.
 /// A window that asks before it closes in an alert window of its own, as an app with unsaved changes can: its close
 /// button opens the alert and leaves the window open.
 final class NotesWindow: NSObject, NSWindowDelegate {
@@ -209,6 +208,7 @@ final class NotesWindow: NSObject, NSWindowDelegate {
   }
 }
 
+/// The second window: one control per capability, and a status line.
 final class ControlsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate, NSTextFieldDelegate {
   var window: NSWindow?
   var popup: NSWindow?

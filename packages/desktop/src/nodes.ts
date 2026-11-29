@@ -103,7 +103,7 @@ export interface ProjectedScreen {
   /** Rects of the secure fields, in the viewport's points, for masking. Undefined when a secure field has no bounds to mask. */
   readonly secureRects: readonly Rect[] | undefined;
   readonly truncated: boolean;
-  /** The read was cut short by its deadline, a stall, or the node budget (`complete: false`, `truncated`), which the next read may not be; a tree cut only at its depth limit is cut the same way every time. */
+  /** The read was cut short by its deadline or a stall (`complete: false`), which the next read may not be, or by the node budget (`truncated`, see `nodeLimit`): either way it may have missed what a caller looks for. A tree cut only at its depth limit is not cut short. */
   readonly cutShort: boolean;
   /** The read stopped at the elements a snapshot reads (`truncated`): cut the same way every time, as at the depth limit. */
   readonly nodeLimit: boolean;

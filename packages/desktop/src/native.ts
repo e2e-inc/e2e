@@ -2,7 +2,10 @@
 import type { Envelope, Launched, RawWindow } from './driver.ts';
 import type { RawSnapshot } from './nodes.ts';
 
-/** One action on the element a ref names. A `focus` answers whether it moved the keyboard there. */
+/**
+ * One action on the element a ref names. A `focus` answers whether it changed the app: moved the keyboard there, or
+ * scrolled the control into view first.
+ */
 export declare function act(options: ActOptions): Promise<Envelope<{ moved?: boolean }>>
 
 export interface ActOptions {

@@ -188,7 +188,8 @@ pub struct ActOptions {
     pub timeout_ms: f64,
 }
 
-/// One action on the element a ref names. A `focus` answers whether it moved the keyboard there.
+/// One action on the element a ref names. A `focus` answers whether it changed the app: moved the keyboard there, or
+/// scrolled the control into view first.
 #[napi(ts_return_type = "Promise<Envelope<{ moved?: boolean }>>")]
 pub async fn act(options: ActOptions) -> Value {
     let deadline = deadline(options.timeout_ms);
