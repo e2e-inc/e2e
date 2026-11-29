@@ -25,7 +25,7 @@ export interface RawNode {
   readonly value?: string;
   readonly description?: string;
   readonly hint?: string;
-  /** A heading's level, from the app's `AXHeadingLevel`. */
+  /** A heading's level: the app's `AXHeadingLevel`, a web view's value, or a name that starts with it. */
   readonly level?: number;
   readonly placeholder?: string;
   readonly native_id?: { readonly kind: string; readonly value: string };
@@ -459,14 +459,13 @@ export function projectSnapshot(
 }
 
 /**
- * A heading's level: the one the app reports, else one its description names (`heading level 2`). Other words with a
- * number (`Battery level 2 of 5`) name no level, and a description that is also the heading's name is the heading's
- * own text unless it starts with the level (`Heading level 2: Settings`).
+ * A heading's level: the one the driver reports, else one its description names (`heading level 2`). Other words with
+ * a number (`Battery level 2 of 5`) name no level. The driver reads the level of a heading whose name starts with it,
+ * and sends no description that is also the name.
  */
 function headingLevel(node: RawNode): { level?: number } {
   if (node.level !== undefined) return { level: node.level };
-  const description = node.description ?? '';
-  const match = (description === node.name ? /^heading level ([1-6])\b/i : /\bheading level ([1-6])\b/i).exec(description);
+  const match = /\bheading level ([1-6])\b/i.exec(node.description ?? '');
   return match === null ? {} : { level: Number(match[1]) };
 }
 
