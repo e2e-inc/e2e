@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { redactParams, validateActOptions, validateParams } from '@e2e-dev/core/lib/agent/act-validation';
+import { redactParams, validateActOptions, validateParams, validateVerdict } from '@e2e-dev/core/lib/agent/act-validation';
 import { templateParams } from '@e2e-dev/core/lib/cache/template';
 import { unique } from '@e2e-dev/core/lib/params';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
@@ -81,5 +81,20 @@ describe('redactParams', () => {
         message: 'agent.act params has two keys that read "id <secret:probe>" once secret values are redacted; a key cannot be told apart by a secret',
       }),
     );
+  });
+});
+
+describe('validateVerdict', () => {
+  it('refuses an errorCode named after an Object.prototype member, as any unknown code', () => {
+    for (const errorCode of ['NOPE', 'toString', 'constructor', 'hasOwnProperty', '__proto__']) {
+      expect(() => validateVerdict({ status: 'failed', summary: 'x', errorCode }, 'ex', (text) => text), errorCode).toThrow(
+        expect.objectContaining({ code: 'MODEL_OUTPUT_INVALID', message: expect.stringContaining('unknown errorCode') }),
+      );
+    }
+    expect(validateVerdict({ status: 'failed', summary: 'x', errorCode: 'LOCATOR_NOT_FOUND' }, 'ex', (text) => text)).toEqual({
+      status: 'failed',
+      summary: 'x',
+      errorCode: 'LOCATOR_NOT_FOUND',
+    });
   });
 });

@@ -243,7 +243,7 @@ export function validateVerdict(verdict: unknown, executorName: string, redact: 
   }
   const errorCode = candidate['errorCode'];
   if (errorCode !== undefined) {
-    if (typeof errorCode !== 'string' || !(errorCode in CATEGORY_BY_CODE)) {
+    if (typeof errorCode !== 'string' || !Object.hasOwn(CATEGORY_BY_CODE, errorCode)) {
       return invalid(`unknown errorCode ${JSON.stringify(errorCode)}`);
     }
   }

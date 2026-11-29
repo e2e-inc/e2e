@@ -446,7 +446,7 @@ class ActDispatch {
     this.explanation = settled.summary;
     if (settled.status === 'passed') return;
     const code =
-      settled.errorCode !== undefined && settled.errorCode in CATEGORY_BY_CODE
+      settled.errorCode !== undefined && Object.hasOwn(CATEGORY_BY_CODE, settled.errorCode)
         ? settled.errorCode
         : this.spec.defaultFailureCode;
     const assertionCode = this.assertionCode(code);

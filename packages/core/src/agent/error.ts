@@ -159,6 +159,6 @@ export function isAgentError(value: unknown): value is AgentError {
     AGENT_ERROR_MARKER in value &&
     'code' in value &&
     typeof value.code === 'string' &&
-    value.code in CATEGORY_BY_CODE
+    Object.hasOwn(CATEGORY_BY_CODE, value.code)
   );
 }
