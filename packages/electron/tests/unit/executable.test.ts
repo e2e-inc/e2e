@@ -85,7 +85,8 @@ setInterval(() => undefined, 1000);
     setTimeout(() => waited.abort(), 400);
     await expect(ensureElectronBinary(project, undefined, { PATH: process.env['PATH'] }, (line) => void lines.push(line), waited.signal)).rejects.toThrow();
     // Once, however long it waits; the package's path is the one resolved, links and all.
-    expect(lines).toEqual([expect.stringMatching(/^waiting for another run's download of the Electron binary \(.*locked\/node_modules\/electron\/\.e2e-install\.lock\)$/)]);
+    expect(lines).toEqual([expect.stringMatching(/^waiting for another run's download of the Electron binary \(.*\)$/)]);
+    expect(lines[0]).toContain(path.join('locked', 'node_modules', 'electron', '.e2e-install.lock'));
     // Untouched for a minute: its run was killed, and the next one downloads.
     const old = new Date(Date.now() - 60_000);
     utimesSync(lock, old, old);
