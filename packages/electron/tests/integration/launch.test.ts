@@ -431,6 +431,24 @@ describe('values and states read from the DOM', () => {
     expect(byTestId('plain')?.value).toBe('Plain text');
     expect(byTestId('switch')?.states?.checked).toBe(true);
   });
+
+  it('reads a hidden control as disabled by a fieldset in its own tree only', async () => {
+    const page = `<body><fieldset disabled><div id="host"></div><input type="checkbox" data-testid="light" style="display:none"></fieldset><script>
+      document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<input type="checkbox" data-testid="shadowed" style="display:none">';
+    </script></body>`;
+    const { windows, launch } = appWith(`app.whenReady().then(() => new BrowserWindow({ show: false }).loadURL('data:text/html,' + ${JSON.stringify(encodeURIComponent(page))}));`);
+    await launch();
+    const window = windows.require();
+    const nodes: SemanticNode[] = [];
+    const walk = (node: SemanticNode): void => {
+      nodes.push(node);
+      for (const child of node.children ?? []) walk(child);
+    };
+    walk(projectRead(await readWindow(new DevTools(), window), 'node', { testIdAttribute: 'data-testid', open: [window] }).root);
+    const light = nodes.find((node) => node.testId === 'light');
+    const shadowed = nodes.find((node) => node.testId === 'shadowed');
+    expect([light?.states?.disabled, shadowed === undefined, Boolean(shadowed?.states?.disabled)]).toEqual([true, false, false]);
+  });
 });
 
 describe('a checkbox its label draws', () => {

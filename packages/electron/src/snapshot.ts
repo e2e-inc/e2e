@@ -337,9 +337,11 @@ export class DomSnapshot {
       const group = this.parents[index] ?? -1;
       return group >= 0 && this.nameAt(group) === 'OPTGROUP' && 'disabled' in this.attributesAt(group);
     }
-    // A fieldset disables the form controls in it; an optgroup is none.
+    // A fieldset disables the form controls in it, in its own tree only: not one in a shadow tree whose host it holds. An
+    // optgroup is no form control.
     if (this.nameAt(index) === 'OPTGROUP') return false;
-    for (let child = index, at = this.parents[index] ?? -1; at >= 0; child = at, at = this.parents[at] ?? -1) {
+    const scope = this.scopeOf(index);
+    for (let child = index, at = this.parents[index] ?? -1; at >= 0 && this.scopeOf(at) === scope; child = at, at = this.parents[at] ?? -1) {
       if (this.nameAt(at) !== 'FIELDSET' || !('disabled' in this.attributesAt(at))) continue;
       if (this.nameAt(child) !== 'LEGEND') return true;
       // Children follow their parent in the snapshot, in order: the first LEGEND whose parent is the fieldset is its first legend.
