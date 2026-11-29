@@ -308,6 +308,27 @@ describe('projectTree', () => {
     expect(find(root, (node) => node.testId === 'save').states?.disabled).toBe(true);
   });
 
+  it('takes an element the tree leaves out as disabled by its own aria-disabled, and a link by one above it', () => {
+    // #document > BODY > [A href aria-disabled=true #own, SPAN aria-disabled=true #plain, DIV aria-disabled=true > [A href #inherited, SPAN #text]]
+    const strings = ['#document', 'BODY', 'A', 'SPAN', 'DIV', 'href', '/next', 'aria-disabled', 'true', 'data-testid', 'own', 'plain', 'inherited', 'text'];
+    const document: SnapshotDocument = {
+      nodes: {
+        backendNodeId: [1, 2, 3, 4, 5, 6, 7],
+        nodeName: [0, 1, 2, 3, 4, 2, 3],
+        parentIndex: [-1, 0, 1, 1, 1, 4, 4],
+        attributes: [[], [], [5, 6, 7, 8, 9, 10], [7, 8, 9, 11], [7, 8], [5, 6, 9, 12], [9, 13]],
+      },
+      layout: { nodeIndex: [], bounds: [] },
+    };
+    const ax: AXNode[] = [{ nodeId: '1', ignored: false, role: { value: 'RootWebArea' }, backendDOMNodeId: 1 }];
+    const { root } = projectTree(ax, new DomSnapshot(document, strings), { scale: 1, scrollX: 0, scrollY: 0, width: 640, height: 480 }, { mode: 'node', testIdAttribute: 'data-testid', idOf: (id) => `1.${id}`, rootId: 'window' });
+    expect(find(root, (node) => node.testId === 'own').states?.disabled).toBe(true);
+    expect(find(root, (node) => node.testId === 'plain').states?.disabled).toBe(true);
+    expect(find(root, (node) => node.testId === 'inherited').states?.disabled).toBe(true);
+    // aria-disabled above it reaches a widget only: text takes no disabled state.
+    expect(find(root, (node) => node.testId === 'text').states?.disabled).toBeUndefined();
+  });
+
   it('shows an element with no box of its own while something inside it is rendered, and hides one whose box has no size', () => {
     const strings = ['#document', 'BODY', 'UL', 'LI', 'DIV', 'P'];
     const document: SnapshotDocument = {

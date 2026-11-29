@@ -286,6 +286,11 @@ const ARIA_CHECKABLE = new Set(['checkbox', 'switch', 'radio', 'menuitemcheckbox
 /** The elements a `disabled` attribute disables. */
 const NATIVE_CONTROLS = new Set(['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'OPTION', 'OPTGROUP', 'FIELDSET']);
 
+/** Whether an element the tree leaves out takes the aria-disabled above it: one with a role, or a link. */
+function takesInheritedAriaDisabled(facts: DomFacts): boolean {
+  return facts.attributes['role'] !== undefined || ((facts.nodeName === 'A' || facts.nodeName === 'AREA') && 'href' in facts.attributes);
+}
+
 function statesOf(node: AXNode | undefined, facts: DomFacts | undefined, role: string): Record<string, boolean> {
   const states: Record<string, boolean> = {};
   if (isSecure(facts)) states['secure'] = true;
@@ -295,8 +300,9 @@ function statesOf(node: AXNode | undefined, facts: DomFacts | undefined, role: s
   // An element the accessibility tree leaves out (a control with `hidden`) still has the state its own DOM gives it.
   if (node === undefined && facts !== undefined) {
     if (NATIVE_CONTROLS.has(facts.nodeName)) states['disabled'] = 'disabled' in facts.attributes || facts.inheritsDisabled || facts.ariaDisabled;
-    // A widget of the app's own (role="button") has only the state its aria-disabled gives it.
-    else if (facts.attributes['role'] !== undefined && facts.ariaDisabled) states['disabled'] = true;
+    // Anything else has only the state aria-disabled gives it, as the web reads it: its own, whatever it is, and one
+    // above it for a widget, one of the app's own (role="button") or a link.
+    else if (facts.attributes['aria-disabled']?.toLowerCase() === 'true' || (takesInheritedAriaDisabled(facts) && facts.ariaDisabled)) states['disabled'] = true;
     // A native option is selected by its own state, which the tree would have read had it kept the option.
     if (facts.nodeName === 'OPTION') states['selected'] = facts.selected;
     const checked = facts.attributes['aria-checked']?.toLowerCase();
