@@ -58,15 +58,29 @@ pub(super) fn enclosing_scroll_area(element: &Element, vertical: bool) -> Option
 
 /// How long a scroll area's content is along one axis: the span its contents cover. `AXContents` lists the document
 /// view, or, where AppKit leaves that view out, every control in it (a sidebar of buttons); with no `AXContents`, the
-/// children but the scroll bars. Zero when none has a frame.
-fn content_length(area: &Element, vertical: bool) -> f64 {
+/// children but the scroll bars. Zero when none has a frame. A frame the app did not answer in time fails the read as a
+/// stall, and the scan stops once the action is cancelled or out of time: a list of thousands would otherwise go on
+/// asking an app that stopped answering.
+fn content_length(area: &Element, vertical: bool, what: &str) -> Outcome<f64> {
     let listed = area.elements("AXContents", 4096).ok().filter(|contents| !contents.is_empty());
     let contents = listed.unwrap_or_else(|| {
         area.elements("AXChildren", 4096).unwrap_or_default().into_iter().filter(|child| child.text("AXRole").as_deref() != Some("AXScrollBar")).collect()
     });
-    let spans = contents.iter().filter_map(Element::frame).map(|(x, y, width, height)| if vertical { (y, y + height) } else { (x, x + width) });
-    let (start, end) = spans.fold((f64::INFINITY, f64::NEG_INFINITY), |(start, end), (from, to)| (start.min(from), end.max(to)));
-    if end > start { end - start } else { 0.0 }
+    let (mut start, mut end) = (f64::INFINITY, f64::NEG_INFINITY);
+    for (index, content) in contents.iter().enumerate() {
+        if index % 64 == 0 {
+            go(what)?;
+        }
+        let (x, y, width, height) = match content.read_frame() {
+            Ok(Some(frame)) => frame,
+            Err(ax::AX_CANNOT_COMPLETE) => return Err(unread(ax::AX_CANNOT_COMPLETE, what)),
+            // No frame, or an element replaced as it was read: it covers nothing.
+            Ok(None) | Err(_) => continue,
+        };
+        let (from, to) = if vertical { (y, y + height) } else { (x, x + width) };
+        (start, end) = (start.min(from), end.max(to));
+    }
+    Ok(if end > start { end - start } else { 0.0 })
 }
 
 /// The accessibility action that scrolls an element a page in `direction`.
@@ -103,7 +117,7 @@ pub(super) fn scroll_by(element: &Element, direction: &str, pages: f64) -> Outco
         };
         let (_, _, width, height) = element.frame().unwrap_or((0.0, 0.0, 0.0, 0.0));
         let visible = if vertical { height } else { width };
-        let content = content_length(element, vertical);
+        let content = content_length(element, vertical, "scroll")?;
         let step = if content > visible && visible > 0.0 { pages * visible / (content - visible) } else { pages * 0.25 };
         if let Some(current) = current
             && settable(&bar, "AXValue", "scroll")?
@@ -161,7 +175,7 @@ fn scroll_areas_to(element: &Element, what: &str, moved: &mut bool) -> Outcome<(
                 let ((start, end), (view_start, view_end)) = (span(frame), span(view));
                 let offset = offset_to_show(start, end, view_start, view_end);
                 let Some(bar) = scroll_bar(&area, vertical) else { continue };
-                let room = content_length(&area, vertical) - (view_end - view_start);
+                let room = content_length(&area, vertical, what)? - (view_end - view_start);
                 if offset == 0.0 || room <= 0.0 {
                     continue;
                 }
