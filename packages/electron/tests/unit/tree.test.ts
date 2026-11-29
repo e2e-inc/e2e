@@ -225,6 +225,25 @@ describe('projectTree', () => {
     expect(find(root, (node) => node.testId === 'in-legend').states?.disabled).toBe(false);
   });
 
+  it('takes a control the tree leaves out as disabled under aria-disabled, and an option in a disabled optgroup', () => {
+    const strings = ['#document', 'BODY', 'DIV', 'BUTTON', 'SELECT', 'OPTGROUP', 'OPTION', 'aria-disabled', 'true', 'false', 'data-testid', 'marked', 'unmarked', 'disabled', '', 'grouped'];
+    const document: SnapshotDocument = {
+      nodes: {
+        backendNodeId: [1, 2, 3, 4, 5, 6, 7, 8, 9],
+        nodeName: [0, 1, 2, 3, 2, 3, 4, 5, 6],
+        parentIndex: [-1, 0, 1, 2, 2, 4, 1, 6, 7],
+        attributes: [[], [], [7, 8], [10, 11], [7, 9], [10, 12], [], [13, 14], [10, 15]],
+      },
+      layout: { nodeIndex: [], bounds: [] },
+    };
+    const ax: AXNode[] = [{ nodeId: '1', ignored: false, role: { value: 'RootWebArea' }, backendDOMNodeId: 1 }];
+    const { root } = projectTree(ax, new DomSnapshot(document, strings), { scale: 1, scrollX: 0, scrollY: 0, width: 640, height: 480 }, { mode: 'node', testIdAttribute: 'data-testid', idOf: (id) => `1.${id}`, rootId: 'window' });
+    expect(find(root, (node) => node.testId === 'marked').states?.disabled).toBe(true);
+    // A nearer aria-disabled="false" enables it again.
+    expect(find(root, (node) => node.testId === 'unmarked').states?.disabled).toBe(false);
+    expect(find(root, (node) => node.testId === 'grouped').states?.disabled).toBe(true);
+  });
+
   it('shows an element with no box of its own while something inside it is rendered, and hides one whose box has no size', () => {
     const strings = ['#document', 'BODY', 'UL', 'LI', 'DIV', 'P'];
     const document: SnapshotDocument = {

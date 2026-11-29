@@ -70,8 +70,12 @@ export interface DomFacts {
   readonly bounds?: readonly number[];
   /** Its computed `visibility` is `hidden` or `collapse`. */
   readonly invisible: boolean;
-  /** Inside a disabled fieldset, and not in its first legend: a form control there is disabled. */
-  readonly inDisabledFieldset: boolean;
+  /**
+   * Disabled by what is around it: the nearest aria-disabled, its own
+   * included, saying true; for an option, a disabled optgroup holding it; for
+   * another control, a disabled fieldset holding it outside its first legend.
+   */
+  readonly inheritsDisabled: boolean;
 }
 
 /** A password input: it reports no value and no text, and a screenshot paints it over. */
@@ -272,7 +276,7 @@ export class DomSnapshot {
         hasText: withText.has(index),
         invisible: invisible.has(index),
         checked: checked.has(index),
-        inDisabledFieldset: this.inDisabledFieldset(index),
+        inheritsDisabled: this.inheritsDisabled(index),
         ...(input === undefined ? {} : { inputValue: input }),
         ...(text === undefined ? {} : { textValue: text }),
         ...(selected === undefined ? {} : { selectValue: selected }),
@@ -281,8 +285,21 @@ export class DomSnapshot {
     });
   }
 
-  /** Whether a disabled fieldset holds the node outside its first legend child, which keeps its controls enabled. */
-  private inDisabledFieldset(index: number): boolean {
+  /** See `DomFacts.inheritsDisabled`. */
+  private inheritsDisabled(index: number): boolean {
+    for (let at = index; at >= 0; at = this.parents[at] ?? -1) {
+      const aria = this.attributesAt(at)['aria-disabled'];
+      if (aria === undefined) continue;
+      if (aria.toLowerCase() === 'true') return true;
+      // A nearer aria-disabled="false" enables it again.
+      break;
+    }
+    if (this.nameAt(index) === 'OPTION') {
+      const group = this.parents[index] ?? -1;
+      return group >= 0 && this.nameAt(group) === 'OPTGROUP' && 'disabled' in this.attributesAt(group);
+    }
+    // A fieldset disables the form controls in it; an optgroup is none.
+    if (this.nameAt(index) === 'OPTGROUP') return false;
     for (let child = index, at = this.parents[index] ?? -1; at >= 0; child = at, at = this.parents[at] ?? -1) {
       if (this.nameAt(at) !== 'FIELDSET' || !('disabled' in this.attributesAt(at))) continue;
       if (this.nameAt(child) !== 'LEGEND') return true;

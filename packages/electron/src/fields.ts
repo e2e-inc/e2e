@@ -278,7 +278,6 @@ function shownAttributes(facts: DomFacts, policy: ProjectionPolicy, baseUrl: str
 
 /** The elements a `disabled` attribute disables. */
 const NATIVE_CONTROLS = new Set(['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'OPTION', 'OPTGROUP', 'FIELDSET']);
-const OPTIONS = new Set(['OPTION', 'OPTGROUP']);
 
 function statesOf(node: AXNode | undefined, facts: DomFacts | undefined, role: string): Record<string, boolean> {
   const states: Record<string, boolean> = {};
@@ -288,8 +287,7 @@ function statesOf(node: AXNode | undefined, facts: DomFacts | undefined, role: s
   }
   // An element the accessibility tree leaves out (a control with `hidden`) still has the state its own DOM gives it.
   if (node === undefined && facts !== undefined) {
-    // A disabled fieldset disables the form controls in it, not an option, whose select carries the state.
-    if (NATIVE_CONTROLS.has(facts.nodeName)) states['disabled'] = 'disabled' in facts.attributes || (facts.inDisabledFieldset && !OPTIONS.has(facts.nodeName));
+    if (NATIVE_CONTROLS.has(facts.nodeName)) states['disabled'] = 'disabled' in facts.attributes || facts.inheritsDisabled;
     if (isCheckable(facts)) states['checked'] = facts.checked;
   }
   const readOnly = readOnlyOf(node, facts, role);
