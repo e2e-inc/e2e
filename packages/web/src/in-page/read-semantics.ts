@@ -504,8 +504,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
   const HAS_ICON_GLYPH = /\p{Co}/u;
 
   /**
-   * A zero-width space and a soft hyphen show nothing unless a line breaks
-   * there, and Playwright's `getByRole` drops them, so a name drops them too:
+   * A zero-width space never shows and a soft hyphen shows only where a line
+   * breaks at it, and Playwright's `getByRole` drops both, so a name does too:
    * `Datenschutz&shy;erklärung` is the link "Datenschutzerklärung".
    */
   const INVISIBLE_BREAKS = /[\u200b\u00ad]/g;
