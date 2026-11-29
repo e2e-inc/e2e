@@ -43,15 +43,18 @@ const name = addonFile(addon, platform);
 // Paths the binary would otherwise carry (panic locations, a dylib's install name) name the machine and the user that
 // built it, and make two builds of one commit differ: they are mapped to fixed names.
 const cargoHome = process.env.CARGO_HOME ?? path.join(os.homedir(), '.cargo');
+// Encoded, one argument per unit separator: cargo splits RUSTFLAGS at whitespace, so a checkout or a CARGO_HOME whose
+// path has a space would break the build. The flags already set, encoded or not, come first, as cargo would read them.
+const given = process.env.CARGO_ENCODED_RUSTFLAGS !== undefined ? process.env.CARGO_ENCODED_RUSTFLAGS.split('\x1f') : (process.env.RUSTFLAGS ?? '').split(/\s+/);
 const rustflags = [
-  process.env.RUSTFLAGS,
+  ...given,
   `--remap-path-prefix=${ROOT}=e2e`,
   `--remap-path-prefix=${cargoHome}=cargo`,
   ...(target.includes('-apple-') ? [`-Clink-arg=-Wl,-install_name,@rpath/${name}`] : []),
-]
-  .filter(Boolean)
-  .join(' ');
-const env: NodeJS.ProcessEnv = { ...run.env, MACOSX_DEPLOYMENT_TARGET: DEPLOYMENT_TARGET, RUSTFLAGS: rustflags };
+].filter((flag) => flag !== '');
+const env: NodeJS.ProcessEnv = { ...run.env, MACOSX_DEPLOYMENT_TARGET: DEPLOYMENT_TARGET, CARGO_ENCODED_RUSTFLAGS: rustflags.join('\x1f') };
+// Cargo reads RUSTFLAGS only when no encoded flags are set: it is in them now.
+delete env.RUSTFLAGS;
 // Before cargo runs: a checkout with nothing installed is told so at once, not after the compile.
 const typeGenerator = values.types
   ? await import('@napi-rs/cli').catch((cause: unknown) => {
