@@ -503,19 +503,23 @@ export class ElectronSurface {
     this.failOnDialog();
     if (!this.app.running) throw this.app.notRunning();
     const before = new Set(this.windowList.open());
+    const deadline = new Deadline(operation.timeoutMs);
     const started = Date.now();
     await trigger();
     const triggerMs = Date.now() - started;
+    const timedOut = (): TestError => new TestError('ACTION_FAILED', `no window opened within ${operation.timeoutMs}ms; the trigger resolved after ${triggerMs}ms`);
+    // The wait includes the trigger's own time: a window it opened after that ran out is not taken.
+    if (deadline.expired()) throw timedOut();
     let opened: AppWindow | undefined;
     await pollCondition({
-      deadline: new Deadline(Math.max(1, operation.timeoutMs - triggerMs)),
+      deadline,
       signal: operation.signal,
       negated: false,
       evaluate: () => {
         opened = this.windowList.open().find((window) => !before.has(window));
         return Promise.resolve(opened !== undefined);
       },
-      onTimeout: () => new TestError('ACTION_FAILED', `no window opened within ${operation.timeoutMs}ms; the trigger resolved after ${triggerMs}ms`),
+      onTimeout: timedOut,
     });
     if (opened === undefined) throw invalidState('the window was lost');
     await this.activateWindow(opened, operation);

@@ -386,6 +386,13 @@ test.describe('windows', () => {
     const none = await electron.waitForWindow(() => Promise.resolve(), { timeout: 500 }).then(() => undefined, (error: unknown) => error);
     expect(none).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/no window opened within 500ms/) });
     expect(await electron.evaluate(() => (globalThis as unknown as { testbedState: { settingsOpened: number } }).testbedState.settingsOpened)).toBe(1);
+    // The wait includes the trigger's own time: a window the trigger opens after that ran out is not taken.
+    const late = await electron.waitForWindow(async () => {
+      await screen.getByRole('button', 'Open settings').tap();
+      await new Promise((resolve) => setTimeout(resolve, 800));
+    }, { timeout: 500 }).then(() => undefined, (error: unknown) => error);
+    expect(late).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/no window opened within 500ms; the trigger resolved after \d+ms/) });
+    expect(main!.isActive()).toBe(true);
   });
 
   test('gives a window with no document title the OS window\'s, which is a title it is found by', async ({ app, electron }) => {
