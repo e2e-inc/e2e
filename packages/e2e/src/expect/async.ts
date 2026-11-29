@@ -310,7 +310,7 @@ class AsyncExpectationImpl implements AsyncExpectation {
     const ignoreCase = this.readOptions(name, options, def.takesIgnoreCase ? 'ignoreCase' : undefined);
     const comparison: TextComparison = { mode: def.mode, normalize: def.normalize, ignoreCase };
     if (isTextMatchList(expected)) return this.textListMatcher(name, expected, comparison, options?.timeout);
-    const pattern = withIgnoreCase(toTextPattern(expected, { exact: true }), ignoreCase);
+    const pattern = expectedFor(def, withIgnoreCase(toTextPattern(expected, { exact: true }), ignoreCase));
     return this.poll(
       {
         name,
@@ -650,9 +650,21 @@ function matchesSubsequence(
  * device engine omits an empty value; any other node is not a form control
  * and cannot answer `toHaveValue` at all.
  */
+/**
+ * Zero-width spaces and soft hyphens, which a web name drops as Playwright's
+ * `getByRole` does. An accessible-name comparison drops them on both sides, so
+ * a name copied from a page, hidden soft hyphen and all, still matches.
+ */
+const INVISIBLE_BREAKS = /[\u200b\u00ad]/gu;
+
+/** The expected side of an accessible-name comparison, its invisible breaks dropped. */
+function expectedFor(def: TextMatcherDef, pattern: TextPattern): TextPattern {
+  return def.field === 'name' && pattern.kind === 'string' ? { ...pattern, value: pattern.value.replace(INVISIBLE_BREAKS, '') } : pattern;
+}
+
 function readField(def: TextMatcherDef, node: SemanticNode): string | undefined {
   const raw = node[def.field];
-  if (raw !== undefined) return raw;
+  if (raw !== undefined) return def.field === 'name' ? raw.replace(INVISIBLE_BREAKS, '') : raw;
   if (def.field !== 'value') return '';
   return isValueControl(node) ? '' : undefined;
 }

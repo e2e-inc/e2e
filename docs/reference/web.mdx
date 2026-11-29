@@ -1759,7 +1759,9 @@ A zero-width space and a soft hyphen (`&shy;`) show nothing unless a line
 breaks there, and a name drops them, as `getByRole` does:
 `<a href="https://example.com/privacy">Datenschutz&shy;erklärung</a>` is
 `link "Datenschutzerklärung"`, and
-`toHaveAccessibleName('Datenschutzerklärung')` holds for it.
+`toHaveAccessibleName('Datenschutzerklärung')` holds for it. Labels drop
+them too, and an exact `getByLabel` and `toHaveAccessibleName` drop them from
+the text you pass, so a name copied from the page still matches.
 
 ## Semantic capture recovery
 

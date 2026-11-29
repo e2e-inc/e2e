@@ -30,6 +30,7 @@ const PAGE = `
   <button>Log<i class="glyph"></i>out</button>
   <label class="next">Email <input></label>
   <label><i class="glyph"></i> Phone <input></label>
+  <label>Daten&shy;schutz <input></label>
   <h2 data-testid="don't">Don't "quote" a &gt;&gt; b</h2>
 `;
 
@@ -143,5 +144,7 @@ describe('names with CSS generated content', () => {
     const label = (value: string): LocatorExpression => ({ kind: 'query', query: { kind: 'label', value: { kind: 'string', value, exact: true } } });
     expect(await names(label('Email'))).toEqual(['→Email']);
     expect(await names(label('Phone'))).toEqual(['Phone']);
+    expect(await names(label('Datenschutz'))).toEqual(['Datenschutz']);
+    expect(await names(label('Daten\u00adschutz'))).toEqual(['Datenschutz']);
   });
 });

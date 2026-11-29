@@ -310,7 +310,11 @@ function project(scope: PwScope, expression: LocatorExpression, options: Project
           ? scope
           : requireComposable(project(scope, expression.scope, options));
       const { query } = expression;
-      const exactLabel = query.kind === 'label' && query.value.kind === 'string' && query.value.exact ? query.value : null;
+      // The tree drops zero-width spaces and soft hyphens from a label, so the label asked for drops them too.
+      const exactLabel =
+        query.kind === 'label' && query.value.kind === 'string' && query.value.exact
+          ? { ...query.value, value: query.value.value.replace(/[\u200b\u00ad]/gu, '') }
+          : null;
       const locator = visibleQueryToPw(inner, query, options);
       return {
         locator,
