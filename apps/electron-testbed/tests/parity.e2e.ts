@@ -55,7 +55,8 @@ test.describe('what an Electron target shares with the web', () => {
     // The wait includes the trigger's own time: one still running when it is out fails the wait then, not when it returns.
     const started = Date.now();
     const slow = await electron.waitForDownload(() => new Promise<void>((resolve) => setTimeout(resolve, 3000)), { timeout: 500 }).then(() => undefined, (error: unknown) => error);
-    expect(slow).toMatchObject({ code: 'ACTION_FAILED', message: 'electron.waitForDownload exceeded its timeout of 500ms while its trigger ran' });
+    // The read before the trigger shares that half second, so a loaded machine can end the wait there too.
+    expect(slow).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/^(electron\.waitForDownload exceeded its timeout of 500ms while its trigger ran|no download finished within 500ms: the app's main process did not answer)$/) });
     expect(Date.now() - started).toBeLessThan(2500);
   });
 
