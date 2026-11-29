@@ -359,6 +359,23 @@ describe('electron.waitForWindow', () => {
     expect(failure).toMatchObject({ code: 'CANCELLED' });
     expect(Date.now() - started).toBeLessThan(1000);
   });
+
+  it('runs no trigger for a step cancelled before it starts', async () => {
+    const { app, windows, dialogs, launch } = appWith(`app.whenReady().then(() => { ${LOADED}; });`);
+    await launch();
+    const surface = new ElectronSurface(resolveOptions({}));
+    Object.assign(surface, { app, windowList: windows, dialogs });
+    const cancel = new AbortController();
+    cancel.abort();
+    const operation = { signal: cancel.signal, timeoutMs: 2000, runId: 'run', attemptId: 'attempt', origin: 'test' } as OperationContext;
+    let triggered = false;
+    const failure = await surface.waitForWindow(() => {
+      triggered = true;
+      return Promise.resolve();
+    }, operation).then(() => undefined, (error: unknown) => error);
+    expect(failure).toMatchObject({ code: 'CANCELLED' });
+    expect(triggered).toBe(false);
+  });
 });
 
 describe('electron.waitForDownload', () => {

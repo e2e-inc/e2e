@@ -672,10 +672,17 @@ export class ElectronSurface {
  */
 async function runTrigger(trigger: () => Promise<void>, deadline: Deadline, api: string, operation: OperationContext): Promise<number> {
   const started = Date.now();
-  // Test code: a trigger written in JavaScript, or one that does not return its promise, returns none.
-  const running = (async () => await trigger())();
-  running.catch(() => undefined);
-  // A step cancelled while its trigger runs ends then, as cancelled, not at its timeout.
-  await raceAbort(() => withTimeout(running, Math.max(1, deadline.remaining()), () => new TestError('ACTION_FAILED', `${api} exceeded its timeout of ${operation.timeoutMs}ms while its trigger ran`)), operation.signal, api);
+  // A step cancelled before its trigger runs never runs it; one cancelled while it runs ends then, as cancelled, not at
+  // its timeout.
+  await raceAbort(
+    () => {
+      // Test code: a trigger written in JavaScript, or one that does not return its promise, returns none.
+      const running = (async () => await trigger())();
+      running.catch(() => undefined);
+      return withTimeout(running, Math.max(1, deadline.remaining()), () => new TestError('ACTION_FAILED', `${api} exceeded its timeout of ${operation.timeoutMs}ms while its trigger ran`));
+    },
+    operation.signal,
+    api,
+  );
   return Date.now() - started;
 }
