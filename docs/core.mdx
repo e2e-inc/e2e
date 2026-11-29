@@ -4,9 +4,9 @@ sidebarTitle: Automation scripts
 description: "Automate a browser, an iOS or Android app, or a Mac app from your own script with @e2e-dev/core, using the e2e engines, screen, and an optional AI agent, with no test runner."
 ---
 
-`@e2e-dev/core` drives a browser, an iOS or Android app, or a Mac app from plain code. It
-uses the e2e engines, `screen`, and the agent, without the test runner: there
-is no config file, no report, and no `expect`.
+`@e2e-dev/core` drives a browser, an iOS or Android app, or a Mac app from
+plain code. It uses the e2e engines, `screen`, and the agent, without the
+test runner: there is no config file, no report, and no `expect`.
 
 ## When to use it
 
@@ -36,8 +36,9 @@ bun add @e2e-dev/core @e2e-dev/web
 </CodeGroup>
 
 Install `@e2e-dev/mobile` instead of (or alongside) `@e2e-dev/web` to drive
-mobile devices, or `@e2e-dev/desktop` to drive Mac apps. `@e2e-dev/core` doesn't need the `e2e` test runner installed,
-and runs on Node.js 22.22.3+ or 24.8+.
+mobile devices, or `@e2e-dev/desktop` to drive Mac apps. `@e2e-dev/core`
+doesn't need the `e2e` test runner installed, and runs on Node.js 22.22.3+
+or 24.8+.
 
 <Note>
 Always import engines from their `/engine` subpath (like
@@ -192,8 +193,11 @@ permissions: see [Desktop](/desktop#set-up).
 </Note>
 
 `app.open()` launches the app in the background, unless you pass
-`headed: true` to `launch`. [The desktop fixture](/desktop#the-desktop-fixture)
-covers windows and keyboard input.
+`headed: true` to `launch`. An app that opens no window in the background,
+like a document-based app, needs `headed: true` or
+`desktop({ physicalInput: true })`.
+[The desktop fixture](/desktop#the-desktop-fixture) covers windows and
+keyboard input.
 
 ## Keep a signed-in state
 
