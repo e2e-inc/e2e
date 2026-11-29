@@ -7,8 +7,8 @@
  */
 
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { lstat, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { constants, existsSync } from 'node:fs';
+import { access, lstat, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -75,11 +75,15 @@ export async function checkBundle(bundle: string, bundleId: string | undefined, 
   if (bundleId !== undefined && bundleId !== declared) {
     return { problem: `app.bundleId "${bundleId}" is not the CFBundleIdentifier "${declared}" of app.appPath ${bundle}; the build at appPath is what app.open() launches` };
   }
-  // A build cut short can leave the plist without the binary it names, which macOS then refuses to launch.
+  // A build cut short can leave the plist without the binary it names, and a copy can drop its execute bits: macOS
+  // refuses to launch either.
   const executable = await read('CFBundleExecutable');
   if (executable === '' || !existsSync(path.join(bundle, 'Contents', 'MacOS', executable))) {
     return { problem: `app.appPath ${bundle} has no executable${executable === '' ? ': its Info.plist names no CFBundleExecutable' : ` Contents/MacOS/${executable}, which its Info.plist names`}. Build the app first` };
   }
+  const binary = path.join(bundle, 'Contents', 'MacOS', executable);
+  const runnable = await stat(binary).then((info) => info.isFile(), () => false) && (await access(binary, constants.X_OK).then(() => true, () => false));
+  if (!runnable) return { problem: `${binary} is not an executable file, so macOS cannot launch app.appPath ${bundle}; rebuild it, or restore its execute permission` };
   return { bundleId: declared };
 }
 
