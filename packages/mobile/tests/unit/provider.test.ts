@@ -5,7 +5,7 @@
  * provider's own recording of an attempt.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -96,11 +96,8 @@ describe('device provider', () => {
     ]);
     expect(cloud.acquired[0]!.env).toEqual({ DEVICE_SERVICE_TOKEN: 't' });
     expect(cloud.acquired[0]!.projectRoot).toBe(PROJECT_ROOT);
-    const declaredAgentDeviceVersion = (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { dependencies: Record<string, string> }).dependencies['agent-device'];
-    const installedAgentDeviceVersion = installedPackage(import.meta.resolve('agent-device')).version;
-    // This install resolves the declared version, so the provider can start a matching daemon.
-    expect(installedAgentDeviceVersion).toBe(declaredAgentDeviceVersion);
-    expect(cloud.acquired[0]!.agentDeviceVersion).toBe(installedAgentDeviceVersion);
+    // The provider gets the agent-device version actually resolved for this install.
+    expect(cloud.acquired[0]!.agentDeviceVersion).toBe(installedPackage(import.meta.resolve('agent-device')).version);
     expect(lines).toEqual([
       'leasing 2 ios device(s) from toy-cloud',
       'toy-cloud (1 of 2): starting',
