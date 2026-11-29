@@ -500,11 +500,13 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
    * ends, finds it by that.
    */
   const ICON_GLYPHS = /\p{Co}/gu;
+  /** `ICON_GLYPHS` without the global flag, for `test`. */
+  const HAS_ICON_GLYPH = /\p{Co}/u;
 
   /**
-   * A zero-width space and a soft hyphen draw nothing where they sit, so a
-   * name drops them, as Playwright's `getByRole` does: `Datenschutz&shy;erklärung`
-   * is the link "Datenschutzerklärung".
+   * A zero-width space and a soft hyphen show nothing unless a line breaks
+   * there, and Playwright's `getByRole` drops them, so a name drops them too:
+   * `Datenschutz&shy;erklärung` is the link "Datenschutzerklärung".
    */
   const INVISIBLE_BREAKS = /[\u200b\u00ad]/g;
 
@@ -523,7 +525,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
   const reportedName = (el: Element, name: string | null): string | null => {
     if (name === null) return null;
     const shown = withoutGlyphs(name);
-    if (shown !== '' || !/\p{Co}/u.test(name)) return shown;
+    if (shown !== '' || !HAS_ICON_GLYPH.test(name)) return shown;
     const title = withoutGlyphs((el.getAttribute('title') ?? '').trim());
     return title === '' ? null : title;
   };

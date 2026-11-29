@@ -1755,10 +1755,11 @@ characters from every name:
 - A `RegExp` name matches the browser's name, glyph included, so don't
   anchor it: `/Login/`.
 
-A zero-width space and a soft hyphen (`&shy;`) draw nothing, and a name
-drops them too, as `getByRole` does: `<a href="https://example.com/privacy">Datenschutz&shy;erklärung</a>` is
-`link "Datenschutzerklärung"`, and `toHaveAccessibleName('Datenschutzerklärung')`
-holds for it.
+A zero-width space and a soft hyphen (`&shy;`) show nothing unless a line
+breaks there, and a name drops them, as `getByRole` does:
+`<a href="https://example.com/privacy">Datenschutz&shy;erklärung</a>` is
+`link "Datenschutzerklärung"`, and
+`toHaveAccessibleName('Datenschutzerklärung')` holds for it.
 
 ## Semantic capture recovery
 
