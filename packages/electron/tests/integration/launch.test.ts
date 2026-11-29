@@ -160,6 +160,13 @@ describe('launch', () => {
     expect(String(await launch().then(() => undefined, (error: unknown) => error))).toMatch(/license failure/);
   });
 
+  it('quotes the start of a long stderr line, not all of it', async () => {
+    const { launch } = appWith(`process.stderr.write('x'.repeat(100000) + '\\n'); process.exit(3);`);
+    const message = String(await launch().then(() => undefined, (error: unknown) => error));
+    expect(message).toMatch(/x{500}…/);
+    expect(message.length).toBeLessThan(2000);
+  });
+
   it('says how the app ended, with what it wrote to stderr, when it quits before a window', async () => {
     const { directory, launch } = appWith(`console.error('license check failed'); process.exit(3);`);
     const failure = await launch().then(() => undefined, (error: unknown) => error);

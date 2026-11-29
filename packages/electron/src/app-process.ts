@@ -82,6 +82,9 @@ const INSPECTOR_GRACE_MS = 500;
 /** How many of the app's last stderr lines a failed launch quotes. */
 const QUOTED_STDERR_LINES = 10;
 
+/** How much of each stderr line a launch failure quotes, in characters. */
+const QUOTED_LINE_CHARS = 500;
+
 /** One launched app. */
 interface RunningApp {
   readonly process: ElectronProcess;
@@ -552,7 +555,8 @@ function launchError(
 
 /** What the app wrote to stderr, for a failure's message; empty when it wrote nothing. */
 function stderrQuote(process: ElectronProcess): string {
-  const lines = process.stderrTail(QUOTED_STDERR_LINES);
+  // A line is quoted to its start: a minified stack or a data: URL in one would fill the report.
+  const lines = process.stderrTail(QUOTED_STDERR_LINES).map((line) => (line.length > QUOTED_LINE_CHARS ? `${line.slice(0, QUOTED_LINE_CHARS)}…` : line));
   return lines.length === 0 ? '' : `. The app wrote to stderr:\n${lines.join('\n')}`;
 }
 
