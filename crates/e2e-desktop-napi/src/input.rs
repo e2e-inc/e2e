@@ -206,7 +206,14 @@ pub struct Combo {
     flags: CGEventFlags,
 }
 
-/// Parses `cmd+shift+a`: modifiers, then one key. A lone capital letter adds Shift.
+/// Whether a combo's key adds Shift: a capital letter does, so it types a capital, but not under Command, Control, or
+/// Option, where it is its key alone, as on the web: `cmd+A` is Command-A.
+fn adds_shift(character: char, flags: CGEventFlags) -> bool {
+    character.is_ascii_uppercase()
+        && !flags.intersects(CGEventFlags::CGEventFlagCommand | CGEventFlags::CGEventFlagControl | CGEventFlags::CGEventFlagAlternate)
+}
+
+/// Parses `cmd+shift+a`: modifiers, then one key (`adds_shift` says when a capital letter adds Shift).
 pub fn parse_combo(combo: &str) -> Outcome<Combo> {
     let parts: Vec<&str> = combo.split('+').collect();
     let Some((last, modifiers)) = parts.split_last() else {
@@ -225,7 +232,7 @@ pub fn parse_combo(combo: &str) -> Outcome<Combo> {
     let mut characters = last.chars();
     let key = match (characters.next(), characters.next()) {
         (Some(character), None) => {
-            if character.is_ascii_uppercase() {
+            if adds_shift(character, flags) {
                 flags |= CGEventFlags::CGEventFlagShift;
             }
             let lower = character.to_ascii_lowercase();
@@ -496,6 +503,12 @@ mod tests {
             assert_eq!(parsed.key.character, typed, "{combo}");
         }
         assert!(parse_combo("shift+a").unwrap().flags.contains(CGEventFlags::CGEventFlagShift));
+        // A lone capital types a capital; under Command, Control, or Option it is its key alone, as on the web.
+        assert!(parse_combo("A").unwrap().flags.contains(CGEventFlags::CGEventFlagShift));
+        assert!(!super::adds_shift('A', CGEventFlags::CGEventFlagCommand));
+        assert!(!super::adds_shift('A', CGEventFlags::CGEventFlagControl));
+        assert!(!super::adds_shift('A', CGEventFlags::CGEventFlagAlternate));
+        assert!(!super::adds_shift('a', CGEventFlags::CGEventFlagNull));
     }
 
     #[test]
