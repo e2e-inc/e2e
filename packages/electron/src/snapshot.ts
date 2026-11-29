@@ -80,8 +80,8 @@ export interface DomFacts {
   readonly ariaDisabled: boolean;
   /**
    * A native control disabled by what holds it: for an option, a disabled
-   * optgroup; for another control, a disabled fieldset holding it outside its
-   * first legend.
+   * optgroup; for another control in the document's tree, a disabled fieldset
+   * there holding it outside its first legend.
    */
   readonly inheritsDisabled: boolean;
 }
@@ -358,8 +358,10 @@ export class DomSnapshot {
       return group >= 0 && this.nameAt(group) === 'OPTGROUP' && 'disabled' in this.attributesAt(group);
     }
     // A fieldset disables the form controls in it, in its own tree only: not one in a shadow tree whose host it holds. An
-    // optgroup is no form control.
-    if (this.nameAt(index) === 'OPTGROUP') return false;
+    // optgroup is no form control. A control in a shadow tree keeps its own attribute's answer: the snapshot marks nested
+    // shadow trees alike, so a fieldset in a component's shadow tree would pass for one in the tree of a control slotted
+    // into it from an outer one, which it does not disable.
+    if (this.nameAt(index) === 'OPTGROUP' || this.scopeOf(index) !== -1) return false;
     // `child` is the ancestor before `at` in the control's tree: a fieldset's child, when `at` is a fieldset.
     let child = index;
     for (const at of this.ancestorsInTree(index)) {

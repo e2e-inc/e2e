@@ -468,6 +468,28 @@ describe('values and states read from the DOM', () => {
     expect(slotted).toBeDefined();
     expect(slotted?.states?.disabled).toBe(true);
   });
+
+  it('reads a hidden control in a shadow tree as enabled when a fieldset in a nested component\'s shadow tree is disabled', async () => {
+    // A Lit-style app: the control sits in #outer's shadow tree, slotted into an inner component whose own shadow tree
+    // wraps the slot in a disabled fieldset. The fieldset is in another tree, so the browser does not disable it.
+    const page = `<body><div id="outer"></div><script>
+      customElements.define('x-group', class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<fieldset disabled><slot></slot></fieldset>'; } });
+      document.getElementById('outer').attachShadow({ mode: 'open' }).innerHTML = '<x-group><input type="checkbox" data-testid="nested" style="display:none"></x-group>';
+    </script></body>`;
+    const { windows, launch } = appWith(`app.whenReady().then(() => new BrowserWindow({ show: false }).loadURL('data:text/html,' + ${JSON.stringify(encodeURIComponent(page))}));`);
+    await launch();
+    const window = windows.require();
+    expect(await window.page.evaluate(() => document.getElementById('outer')?.shadowRoot?.querySelector('input')?.matches(':disabled'))).toBe(false);
+    const nodes: SemanticNode[] = [];
+    const walk = (node: SemanticNode): void => {
+      nodes.push(node);
+      for (const child of node.children ?? []) walk(child);
+    };
+    walk(projectRead(await readWindow(new DevTools(), window), 'node', { testIdAttribute: 'data-testid', open: [window] }).root);
+    const nested = nodes.find((node) => node.testId === 'nested');
+    expect(nested).toBeDefined();
+    expect(nested?.states?.disabled).toBe(false);
+  });
 });
 
 describe('a checkbox its label draws', () => {
