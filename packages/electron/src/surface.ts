@@ -596,7 +596,9 @@ export class ElectronSurface {
     const deadline = new Deadline(operation.timeoutMs);
     // Read in the main process, which a busy app keeps from answering: each read ends with the wait.
     const unanswered = (): TestError => new TestError('ACTION_FAILED', `no download finished within ${operation.timeoutMs}ms: the app's main process did not answer`);
-    const downloads = (): Promise<readonly AppDownload[]> => withTimeout(this.app.downloads(), Math.max(1, deadline.remaining()), unanswered);
+    // A step cancelled while the app was asked ends then, as cancelled.
+    const downloads = (): Promise<readonly AppDownload[]> =>
+      raceAbort(() => withTimeout(this.app.downloads(), Math.max(1, deadline.remaining()), unanswered), operation.signal, 'electron.waitForDownload');
     const before = (await downloads()).length;
     // A trigger never runs once the wait is out of time, or its step was cancelled while the app was asked.
     if (operation.signal.aborted) throw new EngineError('CANCELLED', 'electron.waitForDownload was cancelled', { retryable: false });
