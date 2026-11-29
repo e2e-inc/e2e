@@ -50,7 +50,8 @@ test.describe('what an Electron target shares with the web', () => {
     expect(file.path).toMatch(/^downloads\/\d+-note\.txt$/);
     expect(readFileSync(file.absolutePath, 'utf8')).toBe('downloaded note');
     const none = await electron.waitForDownload(() => Promise.resolve(), { timeout: 500 }).then(() => undefined, (error: unknown) => error);
-    expect(none).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/no download finished within 500ms; the trigger resolved after \d+ms/) });
+    // On a loaded machine the app's main process can take the whole half second to answer, which the message says instead.
+    expect(none).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/^no download finished within 500ms(; the trigger resolved after \d+ms|: the app's main process did not answer)$/) });
     // The wait includes the trigger's own time: one still running when it is out fails the wait then, not when it returns.
     const started = Date.now();
     const slow = await electron.waitForDownload(() => new Promise<void>((resolve) => setTimeout(resolve, 3000)), { timeout: 500 }).then(() => undefined, (error: unknown) => error);
