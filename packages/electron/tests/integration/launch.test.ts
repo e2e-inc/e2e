@@ -448,7 +448,9 @@ describe('a checkbox its label draws', () => {
       for (const child of node.children ?? []) walk(child);
     };
     walk(projectRead(await readWindow(new DevTools(), window), 'node', { testIdAttribute: 'data-testid', open: [window] }).root);
-    expect(nodes.find((node) => node.testId === 'pair')?.states?.hidden).toBeUndefined();
+    const pair = nodes.find((node) => node.testId === 'pair');
+    expect(pair).toBeDefined();
+    expect(pair?.states?.hidden).toBeUndefined();
     expect(nodes.find((node) => node.testId === 'inner')?.states?.hidden).toBe(true);
   });
 });
