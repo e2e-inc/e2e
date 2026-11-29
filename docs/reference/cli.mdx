@@ -361,8 +361,9 @@ permissions:
   `e2e` dev dependency, the `test:e2e` script, and the ignore entries.
   Existing dependencies, scripts, and entries stay as they are.
 - `init` reads the existing config's imports and adds the packages
-  `package.json` lacks, at the ranges a new project gets: `@e2e-dev/web` and
-  `@e2e-dev/mobile` with `@e2e-dev/core`, `ai` with `zod`, and the provider
+  `package.json` lacks, at the ranges a new project gets: `@e2e-dev/web`,
+  `@e2e-dev/mobile`, `@e2e-dev/electron`, and `@e2e-dev/desktop` with
+  `@e2e-dev/core`, `ai` with `zod`, and the provider
   packages of a gateway `init` offers. Any other package the config imports
   is yours to add, `zod` on its own included.
 - Those ranges belong to the `e2e` that runs `init`. When `package.json`
