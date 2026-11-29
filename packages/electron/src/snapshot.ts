@@ -64,6 +64,8 @@ export interface DomFacts {
   readonly hasText: boolean;
   /** A select's value: what its first selected option submits. */
   readonly selectValue?: string;
+  /** An option's value: its value attribute, else its text. */
+  readonly optionValue?: string;
   /** A checkbox or radio that is checked now, whatever its `checked` attribute says. */
   readonly checked: boolean;
   /** Device-pixel document bounds; none for a node with no layout box. */
@@ -277,7 +279,8 @@ export class DomSnapshot {
   private indexFacts(nodes: SnapshotDocument['nodes'], layout: SnapshotDocument['layout']): void {
     const inputValues = this.rare(nodes.inputValue);
     const textValues = this.rare(nodes.textValue);
-    const selectValues = this.selectValues(nodes.optionSelected?.index ?? []);
+    const optionValues = this.optionValues();
+    const selectValues = this.selectValues(nodes.optionSelected?.index ?? [], optionValues);
     const checked = new Set(nodes.inputChecked?.index ?? []);
     const withText = this.nodesWithText();
     const bounds = this.boxes;
@@ -293,6 +296,7 @@ export class DomSnapshot {
       const input = inputValues.get(index);
       const text = textValues.get(index);
       const selected = selectValues.get(index);
+      const option = optionValues.get(index);
       const box = bounds.get(index);
       this.facts.set(backendNodeId, {
         index,
@@ -305,6 +309,7 @@ export class DomSnapshot {
         ...(input === undefined ? {} : { inputValue: input }),
         ...(text === undefined ? {} : { textValue: text }),
         ...(selected === undefined ? {} : { selectValue: selected }),
+        ...(option === undefined ? {} : { optionValue: option }),
         ...(box === undefined ? {} : { bounds: box }),
       });
     });
@@ -347,28 +352,34 @@ export class DomSnapshot {
   }
 
   /**
-   * Each select's value, by node index: what its first selected option
-   * submits, the option's `value` attribute or else its text, as
-   * `HTMLSelectElement.value` reads it. An option's text is all the text
-   * under it, with ASCII white space collapsed and no other: a no-break
+   * Each option's value, by node index: its `value` attribute or else its
+   * text, as `HTMLOptionElement.value` reads it. An option's text is all the
+   * text under it, with ASCII white space collapsed and no other: a no-break
    * space stays one.
    */
-  private selectValues(selected: readonly number[]): Map<number, string> {
-    const values = new Map<number, string>();
-    if (selected.length === 0) return values;
+  private optionValues(): Map<number, string> {
     const texts = new Map<number, string>();
-    this.types.forEach((_, index) => {
+    this.names.forEach((_, index) => {
+      if (this.nameAt(index) === 'OPTION') texts.set(index, texts.get(index) ?? '');
       const text = this.sourceText(index);
       if (text === undefined) return;
       let option = this.parents[index] ?? -1;
       while (option >= 0 && this.nameAt(option) !== 'OPTION') option = this.parents[option] ?? -1;
       if (option >= 0) texts.set(option, (texts.get(option) ?? '') + text);
     });
+    const values = new Map<number, string>();
+    for (const [option, text] of texts) values.set(option, this.attributesAt(option)['value'] ?? text.replace(/[\t\n\f\r ]+/g, ' ').replace(/^ | $/g, ''));
+    return values;
+  }
+
+  /** Each select's value, by node index: what its first selected option submits, as `HTMLSelectElement.value` reads it. */
+  private selectValues(selected: readonly number[], optionValues: ReadonlyMap<number, string>): Map<number, string> {
+    const values = new Map<number, string>();
     for (const option of selected.toSorted((a, b) => a - b)) {
       let select = this.parents[option] ?? -1;
       while (select >= 0 && this.nameAt(select) !== 'SELECT') select = this.parents[select] ?? -1;
       if (select < 0 || values.has(select)) continue;
-      values.set(select, this.attributesAt(option)['value'] ?? (texts.get(option) ?? '').replace(/[\t\n\f\r ]+/g, ' ').replace(/^ | $/g, ''));
+      values.set(select, optionValues.get(option) ?? '');
     }
     return values;
   }

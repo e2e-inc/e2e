@@ -223,9 +223,13 @@ function valueOf(node: AXNode | undefined, facts: DomFacts | undefined, role: st
   // A field's value is the element's own, whatever role Chromium gives it (a date input is no textbox).
   if (isTextField(facts)) return (facts!.nodeName === 'INPUT' ? facts!.inputValue : facts!.textValue) ?? '';
   if (RANGE_ROLES.has(role)) return rangeValueOf(node, facts, role);
-  // An editing host or an ARIA widget has no DOM value: its value is the one Chromium computes. A combobox that only
-  // shows its choice (a div) has none, as on the web; Chromium would echo its text.
-  if (VALUE_ROLES.has(role) && (role !== 'combobox' || isEditingHost(facts))) return stringOf(node?.value) ?? '';
+  // An option submits its value attribute, else its text, as option.value reads it.
+  if (facts?.nodeName === 'OPTION') return facts.optionValue ?? '';
+  // An editing host or an ARIA widget has no DOM value: its value is the one Chromium computes, for an editing host
+  // with no role as for one with a textbox role. A combobox that only shows its choice (a div) has none, as on the
+  // web; Chromium would echo its text.
+  if (isEditingHost(facts)) return stringOf(node?.value) ?? '';
+  if (VALUE_ROLES.has(role) && role !== 'combobox') return stringOf(node?.value) ?? '';
   return undefined;
 }
 
@@ -276,6 +280,9 @@ function shownAttributes(facts: DomFacts, policy: ProjectionPolicy, baseUrl: str
   return shown;
 }
 
+/** The roles an `aria-checked` gives a checked state, read from the DOM for an element the tree leaves out. */
+const ARIA_CHECKABLE = new Set(['checkbox', 'switch', 'radio', 'menuitemcheckbox', 'menuitemradio']);
+
 /** The elements a `disabled` attribute disables. */
 const NATIVE_CONTROLS = new Set(['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'OPTION', 'OPTGROUP', 'FIELDSET']);
 
@@ -288,6 +295,8 @@ function statesOf(node: AXNode | undefined, facts: DomFacts | undefined, role: s
   // An element the accessibility tree leaves out (a control with `hidden`) still has the state its own DOM gives it.
   if (node === undefined && facts !== undefined) {
     if (NATIVE_CONTROLS.has(facts.nodeName)) states['disabled'] = 'disabled' in facts.attributes || facts.inheritsDisabled;
+    const checked = facts.attributes['aria-checked']?.toLowerCase();
+    if (ARIA_CHECKABLE.has(facts.attributes['role']?.toLowerCase() ?? '') && checked !== undefined) states['checked'] = checked === 'true';
   }
   // A native checkbox or radio is checked by its own checked state, as check() and web() read it: Chromium's tree says
   // mixed for an indeterminate one, checked or not.

@@ -413,6 +413,26 @@ describe('an app with no inspector', () => {
   });
 });
 
+describe('values and states read from the DOM', () => {
+  it('reads an editing host\'s text, an option\'s value, and a hidden switch\'s checked state', async () => {
+    const page = `<body><div contenteditable data-testid="editor">Hello</div><select data-testid="country"><option data-testid="us" value="us">United States</option><option data-testid="plain">Plain text</option></select><div role="switch" aria-checked="true" data-testid="switch" hidden>Wi-Fi</div></body>`;
+    const { windows, launch } = appWith(`app.whenReady().then(() => new BrowserWindow({ show: false }).loadURL('data:text/html,' + ${JSON.stringify(encodeURIComponent(page))}));`);
+    await launch();
+    const window = windows.require();
+    const nodes: SemanticNode[] = [];
+    const walk = (node: SemanticNode): void => {
+      nodes.push(node);
+      for (const child of node.children ?? []) walk(child);
+    };
+    walk(projectRead(await readWindow(new DevTools(), window), 'node', { testIdAttribute: 'data-testid', open: [window] }).root);
+    const byTestId = (testId: string): SemanticNode | undefined => nodes.find((node) => node.testId === testId);
+    expect(byTestId('editor')?.value).toBe('Hello');
+    expect(byTestId('us')?.value).toBe('us');
+    expect(byTestId('plain')?.value).toBe('Plain text');
+    expect(byTestId('switch')?.states?.checked).toBe(true);
+  });
+});
+
 describe('a checkbox its label draws', () => {
   it('is shown through a label in its own shadow tree, and not through a label outside it', async () => {
     const page = `<body><label for="inner">Outside</label><div id="host"></div><div id="paired"></div><script>
