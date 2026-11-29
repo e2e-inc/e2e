@@ -235,29 +235,38 @@ pub(super) fn finite(text: &str) -> Result<f64, ()> {
     text.trim().parse::<f64>().ok().filter(|number| number.is_finite()).ok_or(())
 }
 
+/// How a control takes a value: written to `AXValue`, or stepped from the number it shows toward a finite one.
+pub(super) enum Takes {
+    Write,
+    Step { from: f64, to: f64 },
+}
+
 /// Refuses a value the control can never take, before anything is sent or scrolled: no settable value and no steps, a
-/// stepper that shows no number or a text that names none, or a number outside the range a stepper reports. `set_value` makes the same checks as it writes.
-pub(super) fn takes_value(element: &Element, text: &str) -> Outcome<()> {
+/// stepper that shows no number or a text that names none, or a number outside the range a stepper reports. Else says
+/// how the control takes it. `fill` asks before it scrolls, and `set_value` again as it writes.
+pub(super) fn takes_value(element: &Element, text: &str) -> Outcome<Takes> {
     let (_, role) = role_of(element, "set value")?;
     if settable(element, "AXValue", "set value")? {
-        return Ok(());
+        return Ok(Takes::Write);
     }
+    let cannot = || Failure::refused(codes::ACTION_NOT_SUPPORTED, format!("the value of this {role} cannot be set"));
     let names = action_names(element, "set value")?;
     if !names.iter().any(|name| name == "AXIncrement" || name == "AXDecrement") {
-        return Err(Failure::refused(codes::ACTION_NOT_SUPPORTED, format!("the value of this {role} cannot be set")));
+        return Err(cannot());
     }
-    // A stepper steps only from a number it shows toward a finite one: `set_value` refuses anything else.
-    let (Some(_), Ok(target)) = (shown_number(element.attribute("AXValue"), "set value")?, finite(text)) else {
-        return Err(Failure::refused(codes::ACTION_NOT_SUPPORTED, format!("the value of this {role} cannot be set")));
+    // A stepper whose value cannot be written still steps, from a number it shows toward a finite one.
+    let (Some(from), Ok(to)) = (shown_number(element.attribute("AXValue"), "set value")?, finite(text)) else {
+        return Err(cannot());
     };
     let bound = |name: &str| match element.attribute(name) {
         Ok(Value::Number(number)) => Some(number),
         _ => None,
     };
-    if outside(target, bound("AXMinValue"), bound("AXMaxValue")) {
+    // A value outside the range the stepper reports is one no step reaches.
+    if outside(to, bound("AXMinValue"), bound("AXMaxValue")) {
         return Err(Failure::refused(codes::ACTION_FAILED, format!("the value is outside the range of this {role}")));
     }
-    Ok(())
+    Ok(Takes::Step { from, to })
 }
 
 pub(super) fn set_value(element: &Element, text: &str, deadline: Instant) -> Outcome<()> {
@@ -265,42 +274,27 @@ pub(super) fn set_value(element: &Element, text: &str, deadline: Instant) -> Out
     enabled(element, deadline, "set value")?;
     let (ax_role, role) = role_of(element, "set value")?;
     let secure = ax_role == "AXSecureTextField" || element.text("AXSubrole").as_deref() == Some("AXSecureTextField");
-    if !settable(element, "AXValue", "set value")? {
-        // A stepper whose value cannot be written still steps toward a number.
-        let names = action_names(element, "set value")?;
-        let steps = names.iter().any(|name| name == "AXIncrement" || name == "AXDecrement");
-        let current = if steps { shown_number(element.attribute("AXValue"), "set value")? } else { None };
-        if let (Some(first), Ok(target)) = (current, finite(text)) {
-            // A value outside the range the stepper reports is one no step reaches: refused before any press.
-            let bound = |name: &str| match element.attribute(name) {
-                Ok(Value::Number(number)) => Some(number),
-                _ => None,
-            };
-            if outside(target, bound("AXMinValue"), bound("AXMaxValue")) {
-                return Err(Failure::refused(codes::ACTION_FAILED, format!("the value is outside the range of this {role}")));
-            }
-            let number = || match element.attribute("AXValue") {
-                Ok(Value::Number(number)) => Some(number),
-                _ => None,
-            };
-            // The number read above, not a second read, which a stall would turn into no number and a fill that stops
-            // short without a step.
-            let mut shown = Some(first);
-            let reached = step_to(
-                target,
-                shown,
-                deadline,
-                |up| perform(element, if up { "AXIncrement" } else { "AXDecrement" }, "step the value"),
-                || {
-                    let before = shown;
-                    until(deadline, || number() != before);
-                    shown = number();
-                    shown
-                },
-            )?;
-            return if reached { Ok(()) } else { Err(Failure::unconfirmed(codes::ACTION_FAILED, format!("the {role} stopped short of the value"))) };
-        }
-        return Err(Failure::refused(codes::ACTION_NOT_SUPPORTED, format!("the value of this {role} cannot be set")));
+    if let Takes::Step { from, to } = takes_value(element, text)? {
+        let number = || match element.attribute("AXValue") {
+            Ok(Value::Number(number)) => Some(number),
+            _ => None,
+        };
+        // The number read above, not a second read, which a stall would turn into no number and a fill that stops short
+        // without a step.
+        let mut shown = Some(from);
+        let reached = step_to(
+            to,
+            shown,
+            deadline,
+            |up| perform(element, if up { "AXIncrement" } else { "AXDecrement" }, "step the value"),
+            || {
+                let before = shown;
+                until(deadline, || number() != before);
+                shown = number();
+                shown
+            },
+        )?;
+        return if reached { Ok(()) } else { Err(Failure::unconfirmed(codes::ACTION_FAILED, format!("the {role} stopped short of the value"))) };
     }
     // Whether the value is a number (a slider's), read before anything is sent: a read the app did not answer in time is
     // no proof it is text, and writing text to a number fails.
