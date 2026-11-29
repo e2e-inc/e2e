@@ -225,6 +225,27 @@ describe('projectTree', () => {
     expect(find(root, (node) => node.testId === 'in-legend').states?.disabled).toBe(false);
   });
 
+  it('shows a checkbox with no box through a label that draws it, but not through an invisible label or one in another tree', () => {
+    // #document > BODY > [LABEL for=shown (box), INPUT#shown, LABEL for=ghost (box, visibility hidden), INPUT#ghost,
+    // LABEL for=inner (box), DIV > shadow root > INPUT#inner]
+    const strings = ['#document', 'BODY', 'LABEL', 'INPUT', 'DIV', '#document-fragment', 'for', 'shown', 'ghost', 'inner', 'id', 'type', 'checkbox', 'data-testid', 'hidden', 'visible', 'open'];
+    const document: SnapshotDocument = {
+      nodes: {
+        backendNodeId: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+        nodeName: [0, 1, 2, 3, 2, 3, 2, 4, 5, 3],
+        parentIndex: [-1, 0, 1, 1, 1, 1, 1, 1, 7, 8],
+        attributes: [[], [], [6, 7], [10, 7, 11, 12, 13, 7], [6, 8], [10, 8, 11, 12, 13, 8], [6, 9], [], [], [10, 9, 11, 12, 13, 9]],
+        shadowRootType: { index: [8], value: [16] },
+      },
+      layout: { nodeIndex: [2, 4, 6], bounds: [[0, 0, 50, 10], [0, 20, 50, 10], [0, 40, 50, 10]], styles: [[15], [14], [15]] },
+    };
+    const ax: AXNode[] = [{ nodeId: '1', ignored: false, role: { value: 'RootWebArea' }, backendDOMNodeId: 1 }];
+    const { root } = projectTree(ax, new DomSnapshot(document, strings), { scale: 1, scrollX: 0, scrollY: 0, width: 640, height: 480 }, { mode: 'node', testIdAttribute: 'data-testid', idOf: (id) => `1.${id}`, rootId: 'window' });
+    expect(find(root, (node) => node.testId === 'shown').states?.hidden).toBeUndefined();
+    expect(find(root, (node) => node.testId === 'ghost').states?.hidden).toBe(true);
+    expect(find(root, (node) => node.testId === 'inner').states?.hidden).toBe(true);
+  });
+
   it('reads a native checkbox as checked by its own state, though Chromium\'s tree says mixed for an indeterminate one', () => {
     const strings = ['#document', 'BODY', 'INPUT', 'type', 'checkbox', 'data-testid', 'indeterminate'];
     const document: SnapshotDocument = {
