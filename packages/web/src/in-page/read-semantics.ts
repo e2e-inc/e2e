@@ -523,8 +523,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
   const reportedName = (el: Element, name: string | null): string | null => {
     if (name === null) return null;
     const shown = withoutGlyphs(name);
-    if (shown !== '' || shown === name) return shown;
-    const title = (el.getAttribute('title') ?? '').trim();
+    if (shown !== '' || !/\p{Co}/u.test(name)) return shown;
+    const title = withoutGlyphs((el.getAttribute('title') ?? '').trim());
     return title === '' ? null : title;
   };
 

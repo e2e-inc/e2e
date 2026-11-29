@@ -280,9 +280,12 @@ export const FIXTURE_PAGES: readonly FixturePage[] = [
   {
     name: 'invisible characters',
     html: `
+      <style>.glyph::before { content: "\\f090"; }</style>
       <a href="/privacy">Datenschutz&shy;erklärung</a>
       <a href="/signin">Sign&#8203;in</a>
       <button>&#8203;Go&#8203;</button>
+      <button aria-label="&#8203;" title="Save"></button>
+      <a href="/out" title="Sign&#8203;out"><i class="glyph"></i></a>
     `,
   },
   {
