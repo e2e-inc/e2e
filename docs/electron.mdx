@@ -268,11 +268,8 @@ expect(file.suggestedFilename).toBe('report.csv');
 ```
 
 The app saves downloads inside the test's user-data directory, not your own
-Downloads folder. A download whose name a file there already has gets a
-number, as `note (1).txt`: a file that was there at launch, one the app wrote
-or saved there itself, or another download. An Electron older than 32 knows
-only the files there at launch and the downloads. A download that starts
-before the app's first window loads goes where the app would save it.
+Downloads folder, and numbers a name already taken there, as `note (1).txt`
+([details](/reference/electron#waitfordownload)).
 
 ## Record video
 

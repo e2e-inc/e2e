@@ -472,8 +472,12 @@ expect(file.suggestedFilename).toBe('report.csv');
   `absolutePath` of the saved copy, and `suggestedFilename`.
 - The app saves downloads in the `Downloads` folder of the test's
   [user-data directory](#userdatadir), not your own Downloads folder. A
-  download that starts before the app's first window loads goes where the
-  app would save it, and `waitForDownload` does not see it.
+  download whose name is taken there gets a number, as `note (1).txt`: by a
+  file there at launch, one the app wrote or saved there itself, or another
+  download. An Electron older than 32 knows only the files there at launch
+  and the downloads. A download that starts before the app's first window
+  loads goes where the app would save it, and `waitForDownload` does not see
+  it.
 - The wait includes the trigger's own time. A trigger that throws fails with
   its own error.
 
