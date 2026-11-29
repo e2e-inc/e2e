@@ -117,14 +117,26 @@ pub(super) fn repeat(element: &Element, action: &str, count: usize) -> Outcome<(
 
 /// How far a scroll area's own children other than its scroll bars reach along the axis: its content, when it holds the
 /// content directly (a table, or each row of a SwiftUI `ScrollView`). The first 16 and the last 4 are measured, as
-/// `scroll_bar` reads them.
-fn children_span(element: &Element, vertical: bool) -> Option<f64> {
-    let first = element.elements("AXChildren", 16).ok()?;
-    let last = if first.len() < 16 { Vec::new() } else { element.last_elements("AXChildren", 4).unwrap_or_default() };
-    let frames: Vec<_> = first.iter().chain(&last).filter(|child| child.text("AXRole").as_deref() != Some("AXScrollBar")).filter_map(Element::frame).collect();
+/// `scroll_bar` reads them. `Err(AX_CANNOT_COMPLETE)` for a read the app did not answer in time.
+fn children_span(element: &Element, vertical: bool) -> Result<Option<f64>, AXError> {
+    let empty_unless_stalled = |error: AXError| if error == ax::AX_CANNOT_COMPLETE { Err(error) } else { Ok(Vec::new()) };
+    let first = element.elements("AXChildren", 16).or_else(empty_unless_stalled)?;
+    let last = if first.len() < 16 { Vec::new() } else { element.last_elements("AXChildren", 4).or_else(empty_unless_stalled)? };
+    let mut frames = Vec::new();
+    for child in first.iter().chain(&last) {
+        if stalled(child.attribute("AXRole"))?.as_ref().and_then(Value::text) == Some("AXScrollBar") {
+            continue;
+        }
+        frames.extend(child.read_frame().or_else(none_unless_stalled)?);
+    }
     let start = frames.iter().map(|&(x, y, _, _)| if vertical { y } else { x }).fold(f64::INFINITY, f64::min);
     let end = frames.iter().map(|&(x, y, width, height)| if vertical { y + height } else { x + width }).fold(f64::NEG_INFINITY, f64::max);
-    (end > start).then_some(end - start)
+    Ok((end > start).then_some(end - start))
+}
+
+/// Any error but `AX_CANNOT_COMPLETE` reads as nothing; that one stays, as no proof there is nothing.
+fn none_unless_stalled<T>(error: AXError) -> Result<Option<T>, AXError> {
+    if error == ax::AX_CANNOT_COMPLETE { Err(error) } else { Ok(None) }
 }
 
 pub(super) fn scroll_by(element: &Element, direction: &str, pages: f64) -> Outcome<()> {
@@ -137,13 +149,17 @@ pub(super) fn scroll_by(element: &Element, direction: &str, pages: f64) -> Outco
             Err(ax::AX_CANNOT_COMPLETE) => return Err(unread(ax::AX_CANNOT_COMPLETE, "scroll")),
             _ => None,
         };
-        let (_, _, width, height) = element.frame().unwrap_or((0.0, 0.0, 0.0, 0.0));
+        // A size the app did not answer in time is no size: the step would be a guess, and the swipe would pass.
+        let (_, _, width, height) = element.read_frame().or_else(none_unless_stalled).map_err(|error| unread(error, "scroll"))?.unwrap_or((0.0, 0.0, 0.0, 0.0));
         let visible = if vertical { height } else { width };
+        let along = |(_, _, width, height): (f64, f64, f64, f64)| if vertical { height } else { width };
         // AXContents is a list of elements: one is the document the area scrolls through.
-        let content = match element.elements("AXContents", 2).ok().as_deref() {
-            Some([contents]) => contents.frame().map(|(_, _, width, height)| if vertical { height } else { width }),
+        let content = match element.elements("AXContents", 2) {
+            Ok(contents) if contents.len() == 1 => contents[0].read_frame().or_else(none_unless_stalled).map(|frame| frame.map(along)),
+            Err(ax::AX_CANNOT_COMPLETE) => Err(ax::AX_CANNOT_COMPLETE),
             _ => children_span(element, vertical),
         }
+        .map_err(|error| unread(error, "scroll"))?
         .unwrap_or(0.0);
         let step = if content > visible && visible > 0.0 { pages * visible / (content - visible) } else { pages * 0.25 };
         if let Some(current) = current
