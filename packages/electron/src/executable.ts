@@ -241,16 +241,19 @@ async function lockInstall(lock: string, log: (line: string) => void, signal: Ab
     }
     // A lock its holder stopped touching is one a run that was killed left behind. It is moved aside before it is
     // removed, so two runs that both find it stale cannot remove the lock one of them takes next.
-    const since = statSync(lock, { throwIfNoEntry: false })?.mtimeMs;
-    if (since !== undefined && Date.now() - since > STALE_INSTALL_LOCK_MS) {
+    const found = statSync(lock, { throwIfNoEntry: false });
+    if (found !== undefined && Date.now() - found.mtimeMs > STALE_INSTALL_LOCK_MS) {
       const aside = `${lock}.${process.pid}.${Date.now()}`;
       try {
         renameSync(lock, aside);
-        rmSync(aside, { recursive: true, force: true });
       } catch (cause) {
         // Another run moved it first.
         if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') throw cause;
+        continue;
       }
+      // Another run that found the same stale lock may have moved it and taken a fresh one since: that one goes back.
+      if (statSync(aside).ino !== found.ino) renameSync(aside, lock);
+      else rmSync(aside, { recursive: true, force: true });
       continue;
     }
     if (!waiting) log(`waiting for another run's download of the Electron binary (${lock})`);
