@@ -327,8 +327,9 @@ fn pieces(text: &str) -> Vec<Piece> {
 /// Before each event it checks `run` and `deadline`: a cancelled run, or one out of time, sends nothing more, so keys never
 /// keep going after the caller gave up, when another app may have taken the keyboard.
 /// `still` is asked before each key too: a Return can open another window or app, and the keys after it must not follow
-/// the keyboard there.
-pub fn type_text(text: &str, route: Route, run: &TypingRun, deadline: std::time::Instant, still: &dyn Fn() -> Outcome<()>) -> Outcome<()> {
+/// the keyboard there. `finished` runs once after the last key, so the caller can wait for the app to take it: a key posted
+/// to the app is only in its queue, and a read right after typing would miss it.
+pub fn type_text(text: &str, route: Route, run: &TypingRun, deadline: std::time::Instant, still: &dyn Fn() -> Outcome<()>, finished: &dyn Fn()) -> Outcome<()> {
     let source = source()?;
     // The key that types each character on this Mac's layout, and Shift when it takes Shift, so a control that reads the
     // key code sees the key a person would press; a character no key types keeps code 0, and its text says what it is.
@@ -371,6 +372,7 @@ pub fn type_text(text: &str, route: Route, run: &TypingRun, deadline: std::time:
         }
         sleep(Duration::from_millis(1));
     }
+    finished();
     Ok(())
 }
 
@@ -511,11 +513,24 @@ mod tests {
         let later = std::time::Instant::now() + std::time::Duration::from_secs(60);
         // A pid no process has: nothing below may reach it.
         let route = super::Route::Process(-1);
-        let lost = super::type_text("ab", route, &TypingRun::start(None), later, &|| Err(Failure::refused(codes::ACTION_FAILED, "lost the keyboard")));
+        let finished = std::cell::Cell::new(0);
+        let count = || finished.set(finished.get() + 1);
+        let lost = super::type_text("ab", route, &TypingRun::start(None), later, &|| Err(Failure::refused(codes::ACTION_FAILED, "lost the keyboard")), &count);
         assert_eq!(lost.expect_err("stopped").delivery, Delivery::NotDelivered);
         cancel_input(1_000_041);
-        let cancelled = super::type_text("ab", route, &TypingRun::start(Some(1_000_041)), later, &|| Ok(()));
+        let cancelled = super::type_text("ab", route, &TypingRun::start(Some(1_000_041)), later, &|| Ok(()), &count);
         assert_eq!(cancelled.expect_err("cancelled").delivery, Delivery::NotDelivered);
+        // Typing that stopped waits for no last key.
+        assert_eq!(finished.get(), 0);
+    }
+
+    #[test]
+    fn waits_for_the_last_key_once_typing_ends() {
+        let later = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let finished = std::cell::Cell::new(0);
+        // No text sends no key, and still answers once the wait for the last one ran.
+        super::type_text("", super::Route::Process(-1), &TypingRun::start(None), later, &|| Ok(()), &|| finished.set(finished.get() + 1)).expect("typed");
+        assert_eq!(finished.get(), 1);
     }
 
     #[test]
