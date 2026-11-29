@@ -96,6 +96,13 @@ describe('locator.pressSequentially', () => {
     expect(log).toEqual(['focus:city', 'type:a', 'type:b']);
   });
 
+  it('gives no count when the engine gives up on text typed in one call', async () => {
+    const { screen, log } = fieldScreen({ refuseAfter: 0 });
+    const failure = screen.getByRole('textbox', { name: 'City' }).pressSequentially('abcde');
+    await expect(failure).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/^operation timed out: /) });
+    expect(log).toEqual(['focus:city']);
+  });
+
   it('splits by code point, so a surrogate pair is one keystroke', async () => {
     const { screen, log } = fieldScreen();
     await screen.getByLabel('City').pressSequentially('a\u{1F600}', { delay: 0 });

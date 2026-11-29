@@ -784,8 +784,9 @@ const ref = await this.singleOf(await this.resolveOnce(expression, reads, missin
         await this.session.keyboard.type(chunk, { replace: false }, this.operationWithin(deadline));
       } catch (cause) {
         // An engine that gives up on a character it no longer has time to send runs out of the same budget: the typing
-        // timed out, and how many characters landed is what the test needs to know.
-        if (isOperationTimeout(cause)) throw timedOut(index, cause);
+        // timed out, and how many characters landed is what the test needs to know. Only one character per call gives a
+        // count: without a delay the whole text is one call, and the engine may have typed part of it.
+        if (chunks.length > 1 && isOperationTimeout(cause)) throw timedOut(index, cause);
         throw translateLocatorError(cause, expression);
       }
     }
