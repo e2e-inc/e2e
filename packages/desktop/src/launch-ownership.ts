@@ -66,11 +66,19 @@ export async function checkBundle(bundle: string, bundleId: string | undefined, 
   const plist = path.join(bundle, 'Contents', 'Info.plist');
   if (!existsSync(plist)) return { problem: `app.appPath ${bundle} is not an app bundle: it has no Contents/Info.plist. Build the app first` };
   // plutil exits with an error when the key is missing or the file is no plist.
-  const { stdout } = await execFileAsync('plutil', ['-extract', 'CFBundleIdentifier', 'raw', '-o', '-', plist], { signal }).catch(() => ({ stdout: '' }));
-  const declared = stdout.trim();
+  const read = async (key: string): Promise<string> => {
+    const { stdout } = await execFileAsync('plutil', ['-extract', key, 'raw', '-o', '-', plist], { signal }).catch(() => ({ stdout: '' }));
+    return stdout.trim();
+  };
+  const declared = await read('CFBundleIdentifier');
   if (declared === '') return { problem: `${plist} declares no CFBundleIdentifier` };
   if (bundleId !== undefined && bundleId !== declared) {
     return { problem: `app.bundleId "${bundleId}" is not the CFBundleIdentifier "${declared}" of app.appPath ${bundle}; the build at appPath is what app.open() launches` };
+  }
+  // A build cut short can leave the plist without the binary it names, which macOS then refuses to launch.
+  const executable = await read('CFBundleExecutable');
+  if (executable === '' || !existsSync(path.join(bundle, 'Contents', 'MacOS', executable))) {
+    return { problem: `app.appPath ${bundle} has no executable${executable === '' ? ': its Info.plist names no CFBundleExecutable' : ` Contents/MacOS/${executable}, which its Info.plist names`}. Build the app first` };
   }
   return { bundleId: declared };
 }
