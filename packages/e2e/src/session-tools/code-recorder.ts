@@ -25,8 +25,8 @@ const CUT_GRACE_MS = 2_000;
 // A line made while another still runs was not written after it: a test that awaits them in turn would wait on the first alone.
 const ALONGSIDE = ' // ran while the line above was still running; a test needs them in one Promise.all';
 const CALLBACK = ' // the function brings none of the variables run_code declared: declare the ones it uses';
-// A secret inside other text, in a locator or a pattern, or given to a call that takes no secret, has no spelling a test could run.
-const UNSPELLABLE = 'no test line: a secret here has no spelling a test could run (inside other text, in a locator or a pattern, in a function, or given to a call that takes none); a test fills a secret only alone, and cannot find or match by one';
+// A secret changed, inside other text, in a locator or a pattern, or given to a call that takes no secret, has no spelling a test could run.
+const UNSPELLABLE = 'no test line: a secret here has no spelling a test could run (changed, as upper-cased or encoded, inside other text, in a locator or a pattern, in a function, or given to a call that takes none); a test fills a secret only alone and as it is, and cannot find or match by one';
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
 const MAX_DEPTH = 50;
 

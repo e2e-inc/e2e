@@ -329,13 +329,14 @@ Test lines: 2, 1 failed.
 - The whole call may run 5 minutes, the lines it left running included. Code that never yields, such as
   `while (true) {}`, blocks the server.
 - The result shows `<secret:name>` where a configured secret value is.
-  A line given a secret's value alone to `fill` is drafted with
-  `secrets.get('name')` or the credential's field. A line with a secret
-  anywhere else (inside other text, in a locator or a pattern, in a
-  function, given to another call) runs, is always listed with a
-  `no test line` note, and leaves the line, redacted, in the draft as a
-  comment. So does a line that uses what such a line returned. A read
-  with a secret in its locator is a read like any other.
+  A line given a secret's value alone and as it is to `fill` is drafted
+  with `secrets.get('name')` or the credential's field. A line with a
+  secret anywhere else (changed, as upper-cased or encoded, inside other
+  text, in a locator or a pattern, in a function, given to another call)
+  runs, is always listed with a `no test line` note, and leaves the
+  line, redacted, in the draft as a comment. So does a line that uses
+  what such a line returned. A read with a secret in its locator is a
+  read like any other.
 
 The code is not confined. It has the authority of a test file: it can
 import modules, read files, and read the values the app shows, a secret
