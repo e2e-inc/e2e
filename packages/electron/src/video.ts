@@ -110,23 +110,40 @@ export class Recorder {
    * ever shown.
    */
   async stop(): Promise<readonly VideoFile[]> {
-    await this.switching;
-    this.stopped = true;
-    const { source, encoder, startedAt } = this;
-    if (encoder === undefined || startedAt === undefined) return [];
+    return await this.withinCloseTime(async () => {
+      await this.switching;
+      this.stopped = true;
+      const { source, encoder, startedAt } = this;
+      if (encoder === undefined || startedAt === undefined) return [];
+      try {
+        await this.snap();
+        await source?.stop();
+      } finally {
+        this.source = undefined;
+        await encoder.close().catch((cause: unknown) => {
+          // What ffmpeg wrote before it failed still plays; an empty file is no video.
+          if ((statSync(this.absolute, { throwIfNoEntry: false })?.size ?? 0) > 0) return;
+          rmSync(this.absolute, { force: true });
+          throw new EngineError('ENGINE_FAILURE', `the video ${this.relative} could not be finalized: ${cause instanceof Error ? cause.message : String(cause)}`, { retryable: false, cause });
+        });
+      }
+      return existsSync(this.absolute) ? [{ path: this.relative, startedAt }] : [];
+    });
+  }
+
+  /**
+   * Runs the end of a recording with the encoder killed once it has had
+   * `CLOSE_TIMEOUT_MS`: an ffmpeg that stops reading holds a frame's write,
+   * and the window switch and the last snapshot that wait on it, before its
+   * own close would start a timer.
+   */
+  private async withinCloseTime<T>(end: () => Promise<T>): Promise<T> {
+    const stuck = setTimeout(() => this.encoder?.kill(), CLOSE_TIMEOUT_MS);
     try {
-      await this.snap();
-      await source?.stop();
+      return await end();
     } finally {
-      this.source = undefined;
-      await encoder.close().catch((cause: unknown) => {
-        // What ffmpeg wrote before it failed still plays; an empty file is no video.
-        if ((statSync(this.absolute, { throwIfNoEntry: false })?.size ?? 0) > 0) return;
-        rmSync(this.absolute, { force: true });
-        throw new EngineError('ENGINE_FAILURE', `the video ${this.relative} could not be finalized: ${cause instanceof Error ? cause.message : String(cause)}`, { retryable: false, cause });
-      });
+      clearTimeout(stuck);
     }
-    return existsSync(this.absolute) ? [{ path: this.relative, startedAt }] : [];
   }
 
   /**
@@ -146,11 +163,13 @@ export class Recorder {
 
   /** Ends a recording nobody collects: the file it wrote is removed. */
   async abandon(): Promise<void> {
-    await this.switching;
-    this.stopped = true;
-    await this.source?.stop();
-    this.source = undefined;
-    await this.encoder?.abort();
+    await this.withinCloseTime(async () => {
+      await this.switching;
+      this.stopped = true;
+      await this.source?.stop();
+      this.source = undefined;
+      await this.encoder?.abort();
+    });
   }
 }
 
@@ -229,6 +248,13 @@ class FrameEncoder {
     const { code, signal } = await this.exited.finally(() => clearTimeout(timer));
     if (this.failure !== undefined) throw new Error(`ffmpeg failed: ${this.failure.message}`);
     if (code !== 0) throw new Error(`ffmpeg ${signal === null ? `exited with ${String(code)}` : `was killed (${signal})`}${this.stderr === '' ? '' : `: ${this.stderr.trim()}`}`);
+  }
+
+  /** Kills the encoder: the frames it holds are dropped, and a write waiting on it returns. */
+  kill(): void {
+    this.process.kill('SIGKILL');
+    // Its input closes on this side too, so a write waiting for room in it returns whatever still holds the pipe.
+    this.process.stdin?.destroy();
   }
 
   /** Kills the encoder and removes what it wrote. */
