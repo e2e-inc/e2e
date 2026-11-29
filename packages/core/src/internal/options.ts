@@ -5,7 +5,7 @@
  * too, naming the rename when there is one, rather than run on the default.
  */
 
-import { secretBrand } from './brands.ts';
+import { isSecret } from '../secrets.ts';
 import { ConfigurationError, TestError } from './errors.ts';
 import { didYouMean } from './suggest.ts';
 
@@ -30,9 +30,8 @@ export function rejectUnknownOptions(
   if (options === undefined) return;
   // A secret's handle where an argument or the options go (getByRole(role, secret), toHaveAttribute(name, secret)) is
   // no options object: say what it is, as a pattern does.
-  if (typeof options === 'object' && options !== null && (options as Record<PropertyKey, unknown>)[secretBrand] === true) {
-    const { name } = options as { readonly name?: unknown };
-    throw new TestError(code, `the secret ${JSON.stringify(String(name))} is a handle, not its text, and ${api} takes no secret where its options go; find or check the node by something else`);
+  if (isSecret(options)) {
+    throw new TestError(code, `the secret ${JSON.stringify(options.name)} is a handle, not its text, and ${api} takes no secret where its options go; find or check the node by something else`);
   }
   if (!isPlainObject(options)) {
     throw new TestError(code, `${api} options must be a plain object`);
