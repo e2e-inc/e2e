@@ -47,7 +47,7 @@ import {
   testIdQuery,
   textQuery,
 } from './expression.ts';
-import { type Deadline, isOperationTimeout, POLL_INTERVAL_MS, pollReads } from '../internal/time.ts';
+import { type Deadline, isOperationTimeout, POLL_INTERVAL_MS, pollReads, sleep } from '../internal/time.ts';
 import { SampleHistory } from '../expect/samples.ts';
 import type { ArtifactSink } from '../run/fixtures.ts';
 import type { ScreenshotContext } from '../run/screenshots.ts';
@@ -372,7 +372,7 @@ class ScreenImpl implements Screen {
           return this.context.renderTree(await engine.session.observe(engine.operationWithin(deadline)));
         } catch (cause) {
           if (asEngineError(cause)?.retryable !== true || deadline.remaining() <= POLL_INTERVAL_MS) throw cause;
-          await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
+          await sleep(POLL_INTERVAL_MS, engine.signal);
         }
       }
     });
