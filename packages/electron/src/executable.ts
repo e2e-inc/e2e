@@ -276,8 +276,13 @@ async function download(installed: ElectronPackage, env: RunEnv, log: (line: str
     };
     child.stdout.on('data', read);
     child.stderr.on('data', read);
-    child.on('error', (cause) => resolve(cause.message));
-    child.on('close', (code) => resolve(code === 0 ? undefined : `install.js exited with ${code}: ${tail.trim()}`));
+    // A cancelled download emits its error before install.js has exited: the lock is held until it has, so no other run
+    // extracts beside it.
+    let failed: string | undefined;
+    child.on('error', (cause) => {
+      failed ??= cause.message;
+    });
+    child.on('close', (code) => resolve(failed ?? (code === 0 ? undefined : `install.js exited with ${code}: ${tail.trim()}`)));
   });
   if (failure !== undefined) throw new InfrastructureError('ELECTRON_INSTALL_FAILED', `downloading the Electron ${installed.version} binary failed: ${failure}`);
 }

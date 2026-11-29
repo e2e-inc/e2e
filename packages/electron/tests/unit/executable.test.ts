@@ -53,6 +53,24 @@ setTimeout(() => { fs.mkdirSync('dist', { recursive: true }); fs.writeFileSync('
     expect(existsSync(path.join(electron, '.e2e-install.lock'))).toBe(false);
   });
 
+  it.skipIf(process.platform === 'win32')('holds the lock until a cancelled download\'s install.js has exited', async () => {
+    const project = path.join(root, 'cancelled');
+    const electron = path.join(project, 'node_modules', 'electron');
+    mkdirSync(electron, { recursive: true });
+    writeFileSync(path.join(project, 'package.json'), '{}');
+    writeFileSync(path.join(electron, 'package.json'), JSON.stringify({ name: 'electron', version: '45.5.0', main: 'index.js' }));
+    // An install.js that takes half a second to stop when told to, as one mid-extraction can.
+    writeFileSync(path.join(electron, 'install.js'), `const fs = require('node:fs');
+process.on('SIGTERM', () => setTimeout(() => { fs.writeFileSync('exited', ''); process.exit(1); }, 500));
+setInterval(() => undefined, 1000);
+`);
+    const cancel = new AbortController();
+    setTimeout(() => cancel.abort(), 200);
+    await expect(ensureElectronBinary(project, undefined, { PATH: process.env['PATH'] }, () => undefined, cancel.signal)).rejects.toThrow();
+    expect(existsSync(path.join(electron, 'exited'))).toBe(true);
+    expect(existsSync(path.join(electron, '.e2e-install.lock'))).toBe(false);
+  });
+
   it('says it waits on a lock another run holds, and takes over one a killed run left', async () => {
     const project = path.join(root, 'locked');
     const electron = path.join(project, 'node_modules', 'electron');
