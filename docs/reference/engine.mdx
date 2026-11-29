@@ -1392,8 +1392,12 @@ instead:
 
 An `EngineError` a contributed fixture method throws is mapped by the table
 above, so a fixture over a session that ended reports `APP_NOT_OPEN` the way
-an observation would. A method can also fail a step with the runner's own
-error classes, exported from the same entry.
+an observation would. The message ends with the call and its label
+(` in gadget.wait "foo.css"`), unless it opens with the step it failed in:
+lowercase words and at most one more word or quoted label before `: `
+(`close window: ...`, `press ControlOrMeta+k: ...`, `select "Team Name": ...`).
+`OPERATION_TIMEOUT` and `NODE_STALE` always name the call. A method can also
+fail a step with the runner's own error classes, exported from the same entry.
 
 ```ts
 throw new TestError('ASSERTION_FAILED', 'expected the receipt to print');
