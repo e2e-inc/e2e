@@ -321,7 +321,8 @@ pub(super) fn select(entry: &Entry, label: &str, deadline: Instant) -> Outcome<(
     Err(Failure::refused(codes::ACTION_NOT_SUPPORTED, format!("a {role} has no options to select")))
 }
 
-/// The tabs of a tab view: its `AXTabs`, else those of its children whose role is a tab's.
+/// The tabs of a tab view: its `AXTabs`, else those of its children that read as tabs. A plain radio button among the
+/// children is the page's, not a tab: AppKit's tab buttons carry the `AXTabButton` subrole, which reads as `tab`.
 fn tabs_of(group: &Element) -> Outcome<Vec<Element>> {
     let tabs = all(group, "AXTabs", "read the tabs")?;
     if !tabs.is_empty() {
@@ -329,7 +330,7 @@ fn tabs_of(group: &Element) -> Outcome<Vec<Element>> {
     }
     let mut found = Vec::new();
     for child in all(group, "AXChildren", "read the tabs")? {
-        if matches!(role_of(&child, "read the tabs")?.1, "tab" | "radiobutton") {
+        if role_of(&child, "read the tabs")?.1 == "tab" {
             found.push(child);
         }
     }
