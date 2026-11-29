@@ -68,7 +68,8 @@ const shop = await launch(web(), {
 
 - `secrets`: values by name, 6 characters or more each. See
   [Pass secrets](/core#pass-secrets).
-- `headed`: shows the browser window. A device ignores it.
+- `headed`: shows the browser window, or brings a desktop app to the front
+  when it opens. A device ignores it.
 - `signal`: cancels the launch, and every session and operation on the host.
 - `handleSignals`: closes the host on SIGINT, SIGTERM, and SIGHUP, then lets
   the signal end the program, unless the program listens for it itself.
