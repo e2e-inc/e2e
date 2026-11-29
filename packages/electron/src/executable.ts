@@ -207,7 +207,7 @@ export async function ensureElectronBinary(projectRoot: string, executablePath: 
   // install.js extracts into the package's directory, and two runs extracting there at once leave a broken binary that
   // looks installed: one run downloads, and another that started meanwhile finds the binary in place.
   const lock = path.join(found.package.directory, '.e2e-install.lock');
-  await lockInstall(lock, log, signal);
+  const held = await lockInstall(lock, log, signal);
   // Touched while the download runs, so a slow one is never taken for a lock a killed run left.
   const heartbeat = setInterval(() => {
     const now = new Date();
@@ -225,17 +225,22 @@ export async function ensureElectronBinary(projectRoot: string, executablePath: 
     }
   } finally {
     clearInterval(heartbeat);
-    rmSync(lock, { recursive: true, force: true });
+    // A run that took this lock over (its holder silent for 30 s, as on a machine that slept) holds the path now.
+    if (statSync(lock, { throwIfNoEntry: false })?.ino === held) rmSync(lock, { recursive: true, force: true });
   }
 }
 
-/** Takes the install lock, a directory only one process can create, waiting while another run holds it. */
-async function lockInstall(lock: string, log: (line: string) => void, signal: AbortSignal): Promise<void> {
+/**
+ * Takes the install lock, a directory only one process can create, waiting
+ * while another run holds it. Resolves with the lock's inode, so the run
+ * removes only the lock it took.
+ */
+async function lockInstall(lock: string, log: (line: string) => void, signal: AbortSignal): Promise<number> {
   let waiting = false;
   for (;;) {
     try {
       mkdirSync(lock);
-      return;
+      return statSync(lock).ino;
     } catch (cause) {
       if ((cause as NodeJS.ErrnoException).code !== 'EEXIST') throw cause;
     }
