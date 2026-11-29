@@ -2251,7 +2251,7 @@ export interface SemanticNode {
 
 | Constant | Value | Cuts |
 | --- | --- | --- |
-| `OBSERVED_NAME_LIMIT` | 256 | `name` |
+| `OBSERVED_NAME_LIMIT` | 256 | `name`, and any `testId` the engine cuts |
 | `OBSERVED_TEXT_LIMIT` | 512 | `text`, and any `value` or `selection` the engine cuts |
 
 - An engine that cuts an observed field cuts it at exactly its limit. A field
