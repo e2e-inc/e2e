@@ -603,7 +603,8 @@ export class ElectronSurface {
       raceAbort(() => withTimeout(this.app.downloads(), Math.max(1, deadline.remaining()), unanswered), operation.signal, 'electron.waitForDownload');
     const before = (await downloads()).length;
     // A trigger never runs once the wait is out of time, or its step was cancelled while the app was asked.
-    if (operation.signal.aborted) throw new EngineError('CANCELLED', 'electron.waitForDownload was cancelled', { retryable: false });
+    // Worded as raceAbort words the same cancel.
+    if (operation.signal.aborted) throw new EngineError('CANCELLED', 'electron.waitForDownload cancelled', { retryable: false });
     if (deadline.expired()) throw unanswered();
     const triggerMs = await runTrigger(trigger, deadline, 'electron.waitForDownload', operation);
     const timedOut = (): TestError => new TestError('ACTION_FAILED', `no download finished within ${operation.timeoutMs}ms; the trigger resolved after ${triggerMs}ms`);

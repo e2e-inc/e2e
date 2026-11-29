@@ -439,7 +439,7 @@ describe('electron.waitForDownload', () => {
     const operation = { signal: cancel.signal, timeoutMs: 1000, runId: 'run', attemptId: 'attempt', origin: 'test' } as OperationContext;
     const started = Date.now();
     const failure = await surface.waitForDownload(() => Promise.resolve(), operation).then(() => undefined, (error: unknown) => error);
-    expect(failure).toMatchObject({ code: 'CANCELLED' });
+    expect(failure).toMatchObject({ code: 'CANCELLED', message: 'electron.waitForDownload cancelled' });
     expect(Date.now() - started).toBeLessThan(500);
   });
 
@@ -456,7 +456,7 @@ describe('electron.waitForDownload', () => {
       triggered = true;
       return Promise.resolve();
     }, operation).then(() => undefined, (error: unknown) => error);
-    expect(failure).toMatchObject({ code: 'CANCELLED' });
+    expect(failure).toMatchObject({ code: 'CANCELLED', message: 'electron.waitForDownload cancelled' });
     expect(triggered).toBe(false);
   });
 });
