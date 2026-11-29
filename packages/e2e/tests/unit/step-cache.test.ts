@@ -11,6 +11,7 @@ import { StoredRecordings } from '@e2e-dev/core/lib/cache/rekeyed';
 import { FileCacheStore, MAX_CACHE_WIRE_BYTES } from '@e2e-dev/core/lib/cache/store';
 import { buildTraceEntry, MAX_TRACE_DESCRIPTOR_CHARS, type ActionTrace, type DerivedReason, type TraceEntry } from '@e2e-dev/core/lib/cache/trace';
 import { failedStepOutcome, recordedVerdictOf, StepTraceSession, type StepCacheHost, type StepCacheOptions } from '@e2e-dev/core/lib/agent/step-cache';
+import { ActionTraceRecorder } from '@e2e-dev/core/lib/agent/action-trace-recorder';
 import { AgentError } from '@e2e-dev/core/lib/agent/error';
 import type { ExecutorActions } from '@e2e-dev/core/lib/agent/executor';
 import type { SettleMode } from '@e2e-dev/core/lib/agent/settle-policy';
@@ -140,6 +141,29 @@ function recordingSession(
 
 const noEntry = fakeContext(async () => {
   throw new Error('no entry');
+});
+
+describe('ActionTraceRecorder', () => {
+  it.each(['press', 'pressKey'] as const)('records a standalone %s in a marked field as a gap', (name) => {
+    const field = redacted({
+      ref: { id: 'input', revision: 'r1' },
+      role: 'textbox',
+      inputPurpose: 'one-time-code',
+    });
+    const action = name === 'press' ? { name, node: field, key: 'x' } as const : { name, key: 'x' } as const;
+    const trace = makeSession(noEntry, makeHost([]));
+    const record = vi.spyOn(trace, 'record');
+    const recordGap = vi.spyOn(trace, 'recordDerivedGap');
+
+    new ActionTraceRecorder().record(action, trace, {
+      oneTimeCodeShown: name === 'pressKey',
+      shownText: () => new Set<string>(),
+      pixelsShown: false,
+    }, { instruction: 'fill the field', params: undefined }, false);
+
+    expect(recordGap).toHaveBeenCalledExactlyOnceWith('minted-token');
+    expect(record).not.toHaveBeenCalled();
+  });
 });
 
 /** What the executor costs between the hand-off and its verdict: a model call and its looks. */
