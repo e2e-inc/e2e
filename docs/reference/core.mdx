@@ -83,7 +83,7 @@ const shop = await launch(web(), {
 | Throws | When |
 | --- | --- |
 | `INVALID_ARGUMENT` | The first argument is not an engine, or an option or `app` key is unknown. |
-| `INVALID_CONFIG` | The engine refuses the app: `web()` without `app.url`, `mobile()` or `desktop()` without `app.bundleId` or `app.appPath`, `desktop()` with `app.url` or `app.permissions`. |
+| `INVALID_CONFIG` | The engine refuses the app: `web()` without `app.url`, `mobile()` or `desktop()` without `app.bundleId` or `app.appPath`, `desktop()` with `app.url`, `app.permissions`, or an `app.appPath` that isn't a `.app` bundle. |
 | `WORKER_PROTOCOL` | Another host owns this engine instance. Call the factory again: `launch(web())`. |
 
 <a id="app" />
