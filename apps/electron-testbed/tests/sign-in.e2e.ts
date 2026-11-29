@@ -391,7 +391,7 @@ test.describe('windows', () => {
       await screen.getByRole('button', 'Open settings').tap();
       await new Promise((resolve) => setTimeout(resolve, 800));
     }, { timeout: 500 }).then(() => undefined, (error: unknown) => error);
-    expect(late).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/no window opened within 500ms; the trigger resolved after \d+ms/) });
+    expect(late).toMatchObject({ code: 'ACTION_FAILED', message: 'electron.waitForWindow exceeded its timeout of 500ms while its trigger ran' });
     expect(main!.isActive()).toBe(true);
   });
 

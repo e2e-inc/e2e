@@ -50,7 +50,12 @@ test.describe('what an Electron target shares with the web', () => {
     expect(file.path).toMatch(/^downloads\/\d+-note\.txt$/);
     expect(readFileSync(file.absolutePath, 'utf8')).toBe('downloaded note');
     const none = await electron.waitForDownload(() => Promise.resolve(), { timeout: 500 }).then(() => undefined, (error: unknown) => error);
-    expect(none).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/no download finished/) });
+    expect(none).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/no download finished within 500ms; the trigger resolved after \d+ms/) });
+    // The wait includes the trigger's own time: one still running when it is out fails the wait then, not when it returns.
+    const started = Date.now();
+    const slow = await electron.waitForDownload(() => new Promise<void>((resolve) => setTimeout(resolve, 3000)), { timeout: 500 }).then(() => undefined, (error: unknown) => error);
+    expect(slow).toMatchObject({ code: 'ACTION_FAILED', message: 'electron.waitForDownload exceeded its timeout of 500ms while its trigger ran' });
+    expect(Date.now() - started).toBeLessThan(2500);
   });
 
   test('refuses a tap on a link another element covers, though both sit in a checkbox label', async ({ screen }) => {

@@ -14,7 +14,7 @@
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { ConfigurationError, Deadline, EngineError, pollCondition, sleep, TestError, validateComputedStyleProperties } from '@e2e-dev/core/engine';
+import { ConfigurationError, Deadline, EngineError, pollCondition, sleep, TestError, validateComputedStyleProperties, withTimeout } from '@e2e-dev/core/engine';
 import type {
   ComputedStyleProperty,
   ComputedStyleValues,
@@ -504,9 +504,7 @@ export class ElectronSurface {
     if (!this.app.running) throw this.app.notRunning();
     const before = new Set(this.windowList.open());
     const deadline = new Deadline(operation.timeoutMs);
-    const started = Date.now();
-    await trigger();
-    const triggerMs = Date.now() - started;
+    const triggerMs = await runTrigger(trigger, deadline, 'electron.waitForWindow', operation.timeoutMs);
     const timedOut = (): TestError => new TestError('ACTION_FAILED', `no window opened within ${operation.timeoutMs}ms; the trigger resolved after ${triggerMs}ms`);
     // The wait includes the trigger's own time: a window it opened after that ran out is not taken.
     if (deadline.expired()) throw timedOut();
@@ -591,11 +589,15 @@ export class ElectronSurface {
     const attempt = this.attempt;
     if (attempt === undefined) throw invalidState('a download is waited for inside a test');
     this.failOnDialog();
+    const deadline = new Deadline(operation.timeoutMs);
     const before = (await this.app.downloads()).length;
-    await trigger();
+    const triggerMs = await runTrigger(trigger, deadline, 'electron.waitForDownload', operation.timeoutMs);
+    const timedOut = (): TestError => new TestError('ACTION_FAILED', `no download finished within ${operation.timeoutMs}ms; the trigger resolved after ${triggerMs}ms`);
+    // The wait includes the trigger's own time, as the window wait's does.
+    if (deadline.expired()) throw timedOut();
     let finished: AppDownload | undefined;
     await pollCondition({
-      deadline: new Deadline(operation.timeoutMs),
+      deadline,
       signal: operation.signal,
       negated: false,
       evaluate: async () => {
@@ -604,7 +606,7 @@ export class ElectronSurface {
         finished = next;
         return true;
       },
-      onTimeout: () => new TestError('ACTION_FAILED', `no download finished within ${operation.timeoutMs}ms of the trigger`),
+      onTimeout: timedOut,
     });
     if (finished === undefined) throw invalidState('the download was lost');
     if (finished.state !== 'completed') throw new EngineError('ENGINE_FAILURE', `the download of ${finished.filename} was ${finished.state}`, { retryable: false });
@@ -649,4 +651,17 @@ export class ElectronSurface {
     this.recorder = undefined;
     return (await recorder?.stop()) ?? [];
   }
+}
+
+/**
+ * Runs a wait's trigger, test code, within the wait's deadline, and returns
+ * how long it took. A trigger still running at the deadline fails the wait
+ * and is left to finish on its own; its error, before then, is its own.
+ */
+async function runTrigger(trigger: () => Promise<void>, deadline: Deadline, api: string, timeoutMs: number): Promise<number> {
+  const started = Date.now();
+  const running = trigger();
+  running.catch(() => undefined);
+  await withTimeout(running, Math.max(1, deadline.remaining()), () => new TestError('ACTION_FAILED', `${api} exceeded its timeout of ${timeoutMs}ms while its trigger ran`));
+  return Date.now() - started;
 }
