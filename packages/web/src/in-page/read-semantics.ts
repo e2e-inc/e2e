@@ -1976,8 +1976,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
       const node = nodes[index]!;
       node.frameSelector = frameSelectorOf(el);
       if (node.name === null) {
-        const title = el.getAttribute('title');
-        if (title !== null && title.trim() !== '') node.name = title.trim();
+        const title = withoutGlyphs((el.getAttribute('title') ?? '').trim());
+        if (title !== '') node.name = title;
       }
       return;
     }
