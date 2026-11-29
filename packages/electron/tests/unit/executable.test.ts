@@ -95,6 +95,33 @@ setInterval(() => undefined, 1000);
     expect(existsSync(lock)).toBe(false);
   });
 
+  it('leaves a stale lock to the run taking it over, and takes over a takeover a killed run left', async () => {
+    const project = path.join(root, 'takeover');
+    const electron = path.join(project, 'node_modules', 'electron');
+    mkdirSync(electron, { recursive: true });
+    writeFileSync(path.join(project, 'package.json'), '{}');
+    writeFileSync(path.join(electron, 'package.json'), JSON.stringify({ name: 'electron', version: '45.5.0', main: 'index.js' }));
+    writeFileSync(path.join(electron, 'install.js'), `const fs = require('node:fs'); fs.mkdirSync('dist', { recursive: true }); fs.writeFileSync('dist/electron', ''); fs.writeFileSync('path.txt', 'electron');`);
+    const lock = path.join(electron, '.e2e-install.lock');
+    const takeover = `${lock}.takeover`;
+    const old = new Date(Date.now() - 60_000);
+    mkdirSync(lock);
+    utimesSync(lock, old, old);
+    // Another run found the same stale lock and is removing it: this one waits rather than touch the lock.
+    mkdirSync(takeover);
+    const waited = new AbortController();
+    setTimeout(() => waited.abort(), 400);
+    await expect(ensureElectronBinary(project, undefined, { PATH: process.env['PATH'] }, () => undefined, waited.signal)).rejects.toThrow();
+    expect(existsSync(lock)).toBe(true);
+    expect(existsSync(path.join(electron, 'dist', 'electron'))).toBe(false);
+    // That run was killed mid-takeover: once its takeover is stale too, the next run removes both and downloads.
+    utimesSync(takeover, old, old);
+    await ensureElectronBinary(project, undefined, { PATH: process.env['PATH'] }, () => undefined, new AbortController().signal);
+    expect(existsSync(path.join(electron, 'dist', 'electron'))).toBe(true);
+    expect(existsSync(lock)).toBe(false);
+    expect(existsSync(takeover)).toBe(false);
+  });
+
   it('names the variable, and downloads nothing, when ELECTRON_OVERRIDE_DIST_PATH points where no binary is', async () => {
     const project = path.join(root, 'project');
     const env = { ELECTRON_OVERRIDE_DIST_PATH: path.join(root, 'nowhere') };
