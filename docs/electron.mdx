@@ -267,9 +267,10 @@ expect(file.suggestedFilename).toBe('report.csv');
 // file.absolutePath is the saved file
 ```
 
-The app saves downloads inside the test's user-data directory, not your own
-Downloads folder, and numbers a name already taken there, as `note (1).txt`
-([details](/reference/electron#waitfordownload)).
+Downloads go inside the test's user-data directory, not your own Downloads
+folder, unless the app picks the path itself or the download starts before its
+first window loads. A name already taken there gets a number, as
+`note (1).txt` ([details](/reference/electron#waitfordownload)).
 
 ## Record video
 
