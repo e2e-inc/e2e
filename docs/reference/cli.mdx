@@ -864,7 +864,7 @@ wider selection. An empty `--reporter` is the same usage error, never a run
 with no reporters. A numeric flag (`--retries`, `--workers`,
 `--max-failures`, a timeout) takes decimal digits only: an empty value
 (`--retries "$RETRIES"` with the variable unset), `0x1`, or `1e3` is the same
-usage error, never a 0.
+usage error, never read as some other number.
 
 Filters only narrow, and each applies after the one before: positionals, then
 `.only`, `--tag`, `--exclude-tag`, `--grep`, `--grep-invert`, `--last-failed`,
