@@ -137,8 +137,11 @@ export class Recorder {
   async snap(): Promise<void> {
     const { source, encoder } = this;
     if (source === undefined || encoder === undefined || source.page.isClosed() || !this.allowed(source.page)) return;
+    const { generation } = source.page;
     const screen = await answerWithin(source.page.session.send('Page.captureScreenshot', { format: 'jpeg', quality: JPEG_QUALITY }), LAST_SCREEN_MS);
-    if (screen !== undefined) await encoder.frame(Buffer.from(screen.data, 'base64'));
+    // A window that loaded another document while it was captured may show what no frame may: the capture is dropped.
+    if (screen === undefined || source.page.generation !== generation || !this.allowed(source.page)) return;
+    await encoder.frame(Buffer.from(screen.data, 'base64'));
   }
 
   /** Ends a recording nobody collects: the file it wrote is removed. */
