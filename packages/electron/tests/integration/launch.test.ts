@@ -505,6 +505,34 @@ describe('downloads', () => {
     expect(readFileSync(path.join(downloads, 'report.txt'), 'utf8')).toBe('/report.txt');
     expect(readFileSync(path.join(downloads, 'notes.txt'), 'utf8')).toBe('the app\'s own');
   });
+
+  it.skipIf(process.platform === 'win32')('gives a download the name of one the app saved in a folder of its own', async () => {
+    const launched = appWith(`let first = true;
+      app.whenReady().then(() => {
+        require('electron').session.defaultSession.on('will-download', (_event, item) => {
+          // The app saves its first download itself, in a folder outside the downloads folder.
+          if (first) item.setSavePath(require('node:path').join(__dirname, 'exports', item.getFilename()));
+          first = false;
+        });
+        const server = require('node:http').createServer((request, response) => {
+          if (request.url === '/') return response.end('<title>Loaded</title>');
+          response.setHeader('Content-Disposition', 'attachment; filename="' + request.url.slice(1) + '"');
+          response.end(request.url);
+        });
+        server.listen(0, '127.0.0.1', () => new BrowserWindow({ show: false }).loadURL('http://127.0.0.1:' + server.address().port + '/'));
+      });`);
+    await launched.launch();
+    const origin = new URL(launched.windows.require().page.url()).origin;
+    const downloads = path.join(launched.directory, 'data', 'Downloads');
+    const exports = path.join(launched.directory, 'exports');
+    const download = async (name: string): Promise<void> => {
+      await launched.app.evaluate(({ BrowserWindow }, url) => BrowserWindow.getAllWindows()[0]?.webContents.downloadURL(url), `${origin}/${name}`);
+    };
+    await download('report.txt');
+    await expect.poll(() => (existsSync(exports) ? readdirSync(exports) : [])).toContain('report.txt');
+    await download('report.txt');
+    await expect.poll(() => (existsSync(downloads) ? readdirSync(downloads) : [])).toEqual(['report.txt']);
+  });
 });
 
 describe('an app with no inspector', () => {

@@ -575,6 +575,8 @@ async function placeDownloads(main: MainProcess, directory: string, withinMs: nu
       const taken = new Set(earlier.map((name) => name.toLowerCase()));
       // A file the app wrote there itself since launch is taken too; an Electron before getBuiltinModule knows only the list.
       const files = (process as { getBuiltinModule?: (id: string) => unknown }).getBuiltinModule?.('node:fs') as { existsSync(file: string): boolean } | undefined;
+      // A file's folder, its separators either way round: an app on Windows may write either.
+      const folderOf = (file: string): string => file.replace(/[\\/][^\\/]*$/, '').replaceAll('\\', '/').toLowerCase();
       const unique = (name: string): string => {
         const dot = name.lastIndexOf('.');
         const [stem, extension] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
@@ -592,8 +594,8 @@ async function placeDownloads(main: MainProcess, directory: string, withinMs: nu
         target.on('will-download', (_event, item) => {
           const chosen = item.getSavePath();
           if (chosen === '') item.setSavePath(`${downloads}/${unique(item.getFilename())}`);
-          // A path the app chose is taken, so a later download is not given it.
-          else taken.add((chosen.split(/[\\/]/).pop() ?? '').toLowerCase());
+          // A path the app chose in the downloads folder is taken, so a later download is not given it.
+          else if (folderOf(chosen) === folderOf(`${downloads}/-`)) taken.add((chosen.split(/[\\/]/).pop() ?? '').toLowerCase());
           // What `electron.waitForDownload` reads: each download the app started, and how it ended.
           const entry = { filename: item.getFilename(), path: item.getSavePath(), state: 'progressing' };
           const log = ((globalThis as { e2eDownloads?: (typeof entry)[] }).e2eDownloads ??= []);
