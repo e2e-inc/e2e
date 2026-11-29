@@ -193,6 +193,12 @@ describe('launch', () => {
     expect(await gone(directory)).toBe(true);
   });
 
+  it('gives the first window nearly all of the launch\'s time, keeping only a moment to say why it failed', async () => {
+    const { windows, launch } = appWith(`app.whenReady().then(() => setTimeout(() => { ${LOADED}; }, 2500));`);
+    await launch(4000);
+    expect(windows.open()).toHaveLength(1);
+  });
+
   it('starts no app when the operation spent all its time before the launch', async () => {
     const { directory, launch } = appWith(`require('node:fs').writeFileSync(require('node:path').join(__dirname, 'started'), '1'); app.whenReady().then(() => { ${LOADED}; });`);
     const failure = await launch(500, AbortSignal.timeout(5000), 700).then(() => undefined, (error: unknown) => error);

@@ -54,12 +54,14 @@ const ANSWER_MS = 500;
 /** How long a killed app gets to exit, and let go of its files, before its data is deleted. */
 const EXIT_WAIT_MS = 2_000;
 
+/** How long a failed launch waits for each answer it asks the app for, to say why it failed. */
+const FAILURE_ANSWER_MS = 250;
+
 /**
- * The longest a failed launch takes to say why and end the app: the main
- * process and its ready state asked, then a quit (its guard, its grace, and
- * the wait for the killed process).
+ * What a failed launch keeps of its time to say why and end the app: the main
+ * process and its ready state asked, then the app killed, which ends at once.
  */
-const FAILURE_REPORT_MS = 2 * ANSWER_MS + 2 * ANSWER_MS + DISCARD_CLOSE_MS + EXIT_WAIT_MS;
+const FAILURE_REPORT_MS = 3 * FAILURE_ANSWER_MS;
 
 /** How long setting the downloads directory may take of a launch's budget. */
 const DOWNLOADS_SETUP_MS = 2_000;
@@ -204,11 +206,12 @@ export class AppProcess {
     } catch (cause) {
       // Read before the engine's own quit, which ends the process too.
       const exited = app.process.ended;
-      const main = exited === undefined ? await answerWithin(app.main, ANSWER_MS) : undefined;
+      const main = exited === undefined ? await answerWithin(app.main, FAILURE_ANSWER_MS) : undefined;
       // Electron can stall before its ready event on a loaded machine; say so rather than blame the app's window.
-      const ready = main === undefined ? undefined : await answerWithin(main.evaluate(({ app: electronApp }) => electronApp.isReady(), undefined), ANSWER_MS);
+      const ready = main === undefined ? undefined : await answerWithin(main.evaluate(({ app: electronApp }) => electronApp.isReady(), undefined), FAILURE_ANSWER_MS);
       const stuck = [...app.pages.values()].filter((page) => !this.windows.has(page)).length;
-      await this.quit({ timeoutMs: DISCARD_CLOSE_MS }, DISCARD_CLOSE_MS);
+      // Killed, with no graceful quit: an app that failed to launch has nothing to save, and the time is the report's.
+      await this.quit({ timeoutMs: 0 }, 0);
       if (cause instanceof EngineError) throw cause;
       throw launchError(setup, app.process, { exited, ready, stuck, timeout, opened }, cause);
     }
@@ -462,6 +465,15 @@ const NO_INSPECTOR =
 async function stop(app: RunningApp, graceMs: number): Promise<void> {
   const { process } = app;
   if (process.ended !== undefined) return;
+  if (graceMs > 0 && (await quitGracefully(app, graceMs))) return;
+  process.killNow();
+  // Its files in the user-data directory are deleted next: wait, briefly, until it has let go of them.
+  await answerWithin(process.exited, EXIT_WAIT_MS);
+}
+
+/** Asks the app to quit, and whether it exited within `graceMs`. */
+async function quitGracefully(app: RunningApp, graceMs: number): Promise<boolean> {
+  const { process } = app;
   const main = await answerWithin(app.main, ANSWER_MS);
   if (main === undefined) {
     void process.browser.root.send('Browser.close').catch(() => undefined);
@@ -476,10 +488,7 @@ async function stop(app: RunningApp, graceMs: number): Promise<void> {
     );
     void main.evaluate(({ app: electronApp }) => electronApp.quit(), undefined).catch(() => undefined);
   }
-  if ((await answerWithin(process.exited, graceMs)) !== undefined) return;
-  process.killNow();
-  // Its files in the user-data directory are deleted next: wait, briefly, until it has let go of them.
-  await answerWithin(process.exited, EXIT_WAIT_MS);
+  return (await answerWithin(process.exited, graceMs)) !== undefined;
 }
 
 /** The first of the app's open windows, in the order they opened, to have a parsed document: a window is read from then on. */
