@@ -3,7 +3,9 @@
  * a tool call on every turn (`toolChoice: 'required'`) and names
  * `complete_step` on the final ones; some models reject that request shape
  * outright (Anthropic's Claude Fable 5.1 answers HTTP 400 with
- * `tool_choice: type "tool" and "any" are not supported for this model.`;
+ * `tool_choice: type "tool" and "any" are not supported for this model.`, and
+ * manual extended thinking on Claude answers
+ * `Thinking may not be enabled when tool_choice forces tool use.`;
  * DeepSeek's V4 models think by default and answer a forced choice with
  * `Thinking mode does not support this tool_choice`; Meta's Muse Spark models
  * answer ``only `"auto"` is supported for `tool_choice` ``), and a gateway
@@ -82,21 +84,75 @@ const MAX_CAUSE_DEPTH = 8;
  */
 export function isForcedToolChoiceRejected(error: unknown): boolean {
   let current: unknown = error;
+  let matched = false;
   for (let depth = 0; depth < MAX_CAUSE_DEPTH && current !== undefined && current !== null; depth += 1) {
-    if (describesRejection(current)) return true;
-    if (typeof current !== 'object') return false;
-    const wrapper = current as { cause?: unknown; lastError?: unknown };
-    current = wrapper.cause ?? wrapper.lastError;
+    if (typeof current !== 'object') break;
+    const record = current as {
+      message?: unknown;
+      statusCode?: unknown;
+      status?: unknown;
+      responseBody?: unknown;
+      cause?: unknown;
+      lastError?: unknown;
+    };
+    const status = record.statusCode ?? record.status;
+    if (typeof status === 'number' && (status < 400 || status >= 500)) return false;
+    if (
+      !matched &&
+      [record.message, record.responseBody].some(
+        (text) => typeof text === 'string' && FORCED_CHOICE_PATTERNS.some((pattern) => pattern.test(text)),
+      )
+    ) {
+      matched = true;
+    }
+    current = record.cause ?? record.lastError;
   }
-  return false;
+  return matched;
 }
 
-function describesRejection(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) return false;
-  const record = error as { message?: unknown; statusCode?: unknown; status?: unknown; responseBody?: unknown };
-  const status = record.statusCode ?? record.status;
-  if (typeof status === 'number' && (status < 400 || status >= 500)) return false;
-  return [record.message, record.responseBody].some(
-    (text) => typeof text === 'string' && FORCED_CHOICE_PATTERNS.some((pattern) => pattern.test(text)),
-  );
+/**
+ * Models — and, when `providerOptions` is set, the specific option sets — that
+ * refused or downgraded a forced tool choice once. A refusal with no
+ * `providerOptions` records `'*'`, since the model itself rejects forced tool
+ * use; a refusal under explicit options (such as manual extended thinking)
+ * scopes `auto` to matching options so sibling agents sharing the model
+ * instance keep forced tool calls.
+ */
+const AUTO_TOOL_CHOICE_SCOPES = new WeakMap<object, Set<string>>();
+
+/** Whether earlier steps learned that `model` needs `auto` under `providerOptions`. */
+export function prefersAutoToolChoice(model: object, providerOptions: unknown): boolean {
+  const scopes = AUTO_TOOL_CHOICE_SCOPES.get(model);
+  if (scopes === undefined) return false;
+  return scopes.has('*') || scopes.has(providerOptionsScope(providerOptions));
+}
+
+/** Records that `model` rejected or downgraded forced tool choice under `providerOptions`. */
+export function rememberAutoToolChoice(model: object, providerOptions: unknown): void {
+  let scopes = AUTO_TOOL_CHOICE_SCOPES.get(model);
+  if (scopes === undefined) {
+    scopes = new Set();
+    AUTO_TOOL_CHOICE_SCOPES.set(model, scopes);
+  }
+  scopes.add(providerOptionsScope(providerOptions));
+}
+
+/** Stable scope key for `providerOptions`, or `'*'` when no options narrow the refusal. */
+function providerOptionsScope(value: unknown): string {
+  if (value === undefined) return '*';
+  try {
+    return JSON.stringify(canonicalize(value));
+  } catch {
+    return '*';
+  }
+}
+
+/** Recursively sorts plain-object keys and drops `undefined` properties for deterministic JSON hashing. */
+function canonicalize(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (typeof value !== 'object' || value === null) return value;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, entry]) => entry !== undefined)
+    .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return Object.fromEntries(entries.map(([key, entry]) => [key, canonicalize(entry)]));
 }

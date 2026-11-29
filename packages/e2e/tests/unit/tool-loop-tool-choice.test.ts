@@ -88,6 +88,7 @@ describe('tool loop forced tool choice', () => {
     { maxModelCalls: 10, forcedChoice: 'required' },
     { maxModelCalls: 1, forcedChoice: 'tool:complete_step' },
   ])('retries Anthropic manual thinking with auto after $forcedChoice is rejected', async ({ maxModelCalls, forcedChoice }) => {
+    const thinking = { anthropic: { thinking: { type: 'enabled', budgetTokens: 2048 } } };
     const model = installFakeLoopModel(({ toolChoice }) => {
       if (toolChoice !== 'auto') {
         throw Object.assign(new Error('Bad Request'), {
@@ -99,12 +100,49 @@ describe('tool loop forced tool choice', () => {
       }
       return [conclude];
     });
-    const { fixtures, steps } = runtime({ agents: { default: { model, maxModelCalls } } });
+    const { fixtures, steps } = runtime({
+      agents: { default: { model, maxModelCalls, providerOptions: thinking } },
+    });
 
-    await fixtures.agent.act('do the thing');
+    await expect(fixtures.agent.act('do the thing')).resolves.toMatchObject({ summary: 'done' });
 
     expect(loopCalls.map((call) => call.toolChoice)).toEqual([forcedChoice, 'auto']);
+    expect(loopCalls.map((call) => call.providerOptions)).toEqual([thinking, thinking]);
     expect(steps.all()[0]).toMatchObject({ status: 'passed', metrics: { modelCalls: 1 } });
+  });
+
+  it('scopes a manual-thinking refusal to matching providerOptions when agents share a model', async () => {
+    const thinking = { anthropic: { thinking: { type: 'enabled', budgetTokens: 2048 } } };
+    const model = installFakeLoopModel(({ toolChoice, providerOptions }) => {
+      const manualThinking =
+        (providerOptions?.['anthropic'] as { thinking?: { type?: string } } | undefined)?.thinking?.type === 'enabled';
+      if (manualThinking && toolChoice !== 'auto') {
+        throw Object.assign(new Error('Thinking may not be enabled when tool_choice forces tool use.'), {
+          statusCode: 400,
+        });
+      }
+      if (!manualThinking && toolChoice === 'auto') {
+        return { text: 'Looks ready.' };
+      }
+      return [conclude];
+    });
+    const { fixtures } = runtime({
+      agents: {
+        default: { model, maxModelCalls: 1 },
+        deep: { model, providerOptions: thinking },
+      },
+    });
+
+    await expect(fixtures.agent.act('first deep step', { agent: 'deep' })).resolves.toMatchObject({ summary: 'done' });
+    await expect(fixtures.agent.act('second deep step', { agent: 'deep' })).resolves.toMatchObject({ summary: 'done' });
+    await expect(fixtures.agent.act('fast non-thinking step')).resolves.toMatchObject({ summary: 'done' });
+
+    expect(loopCalls.map((call) => call.toolChoice)).toEqual([
+      'required',
+      'auto',
+      'auto',
+      'tool:complete_step',
+    ]);
   });
 
   it('remembers the refusal for later steps on the same model', async () => {
@@ -345,6 +383,26 @@ describe('isForcedToolChoiceRejected', () => {
     expect(
       isForcedToolChoiceRejected(Object.assign(new Error('only auto is supported for tool_choice'), { statusCode: 400 })),
     ).toBe(true);
+  });
+
+  it("reads Anthropic's manual-thinking refusal across gateway wrappers and ignores 5xx RetryErrors or unrelated thinking 400s", () => {
+    const message = 'Thinking may not be enabled when tool_choice forces tool use.';
+    expect(isForcedToolChoiceRejected(Object.assign(new Error(`${message} [gen_1]`), { statusCode: 400 }))).toBe(true);
+    expect(isForcedToolChoiceRejected(Object.assign(new Error(message.toLowerCase()), { statusCode: 400 }))).toBe(true);
+    expect(
+      isForcedToolChoiceRejected({
+        name: 'AI_RetryError',
+        message: `Failed after 6 attempts. Last error: ${message}`,
+        lastError: Object.assign(new Error(message), { statusCode: 502 }),
+      }),
+    ).toBe(false);
+    expect(
+      isForcedToolChoiceRejected(
+        Object.assign(new Error('thinking.budget_tokens: Input should be greater than or equal to 1024'), {
+          statusCode: 400,
+        }),
+      ),
+    ).toBe(false);
   });
 
   it('ignores server failures and unrelated messages that mention tools', () => {

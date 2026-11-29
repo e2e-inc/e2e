@@ -26,6 +26,8 @@ import {
   isForcedToolCallSkipped,
   isForcedToolChoiceDowngraded,
   isForcedToolChoiceRejected,
+  prefersAutoToolChoice,
+  rememberAutoToolChoice,
 } from './model/tool-choice.ts';
 import { missingCredentialError, withMissingCredentialNamed } from './model/missing-credential.ts';
 import { withStallGuard } from './model/stall.ts';
@@ -90,14 +92,6 @@ interface LoopTurn extends StepTurn {
   /** Loop events after the turn (a resent request, a shrunk history), each prefixed with `LOOP_NOTE`. */
   notes: string[];
 }
-
-/**
- * Models that refused a forced tool choice once. The loop asks every model
- * for a tool call on each turn; a model that answers HTTP 400 to that request
- * shape gets `auto` for the rest of the process, so the refusal costs one
- * round trip per model, not one per step.
- */
-const FREE_TOOL_CHOICE_MODELS = new WeakSet<object>();
 
 /** How the loop asks for tool calls: the SDK's forced modes, or `auto` for a model that rejects them. */
 type ToolChoiceMode = 'required' | 'auto';
@@ -313,7 +307,9 @@ class LoopRun {
     private readonly model: SdkLanguageModel,
   ) {
     this.conclusion = createVerdictTool(context.step.kind);
-    this.toolChoice = FREE_TOOL_CHOICE_MODELS.has(model) ? 'auto' : 'required';
+    this.toolChoice = prefersAutoToolChoice(model, options.providerOptions ?? context.providerOptions)
+      ? 'auto'
+      : 'required';
     this.requestModel = ai.wrapLanguageModel({
       model: withStallGuard(ai, withMissingCredentialNamed(ai, model), (stallMs) => {
         this.note(`turn ${String(this.turnsUsed + 1)} got no response in ${String(stallMs / 1000)}s: sending it again`);
@@ -652,7 +648,7 @@ class LoopRun {
       return undefined;
     }
     this.toolChoice = 'auto';
-    FREE_TOOL_CHOICE_MODELS.add(this.model);
+    rememberAutoToolChoice(this.model, this.options.providerOptions ?? this.context.providerOptions);
     this.turnOffset = this.turnsUsed;
     return this.lastRequest;
   }
@@ -667,7 +663,7 @@ class LoopRun {
   private noticeToolChoiceDowngrade(step: StepResult<ToolSet>): void {
     if (this.toolChoice === 'auto' || step.warnings?.some(isForcedToolChoiceDowngraded) !== true) return;
     this.toolChoice = 'auto';
-    FREE_TOOL_CHOICE_MODELS.add(this.model);
+    rememberAutoToolChoice(this.model, this.options.providerOptions ?? this.context.providerOptions);
     this.note(`the provider sent auto in place of a forced tool choice on turn ${String(this.turnsUsed)}: continuing with auto`);
   }
 
