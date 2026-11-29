@@ -169,7 +169,6 @@ export class AppProcess {
     const available = budget.waits.remaining();
     const timeout = Math.max(1, available - Math.min(FAILURE_REPORT_MS, available / 2));
     const deadline = new Deadline(timeout);
-    const left = (): number => Math.max(1, deadline.remaining());
     let app: RunningApp;
     let opened = false;
     try {
@@ -190,7 +189,10 @@ export class AppProcess {
       const window = (): Promise<PageTarget> => raceAbort(() => Promise.race([loaded(open, deadline, operation.signal), quitEarly]), operation.signal, 'waiting for the first window to load');
       let first = await window();
       opened = true;
-      // Still inside the launch: an app that quits here, or a caller that stopped waiting, fails it.
+      // Still inside the launch: an app that quits here, or a caller that stopped waiting, fails it. A window that loaded
+      // as the wait for one ran out still gets the operation's time to connect its main process and place its downloads:
+      // with none left, an app with an inspector would be taken for one with none, and save downloads where it likes.
+      const left = (): number => Math.max(1, budget.waits.remaining());
       const reported = await raceAbort(() => Promise.race([this.setUp(app, setup, left), quitEarly]), operation.signal, 'setting up the app');
       // A splash screen can close while the app is set up: the launch ends on a window that is there.
       while (first.isClosed()) first = await window();
