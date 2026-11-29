@@ -45,6 +45,12 @@ pub(super) fn row_label(element: &Element) -> Result<Option<String>, AXError> {
     Ok(crate::snapshot::content_name(&texts))
 }
 
+/// Whether a text the app shows is `label`, compared as the snapshot names nodes: without invisible bidirectional marks,
+/// which AppKit puts around numbers and paths, and which a label a test typed does not carry.
+fn shows(text: Option<&str>, label: &str) -> bool {
+    text.is_some_and(|text| crate::snapshot::unmarked(text) == crate::snapshot::unmarked(label))
+}
+
 /// An element's own name, as the snapshot gives it: its title, else the text of the element that labels it
 /// (`AXTitleUIElement`), else its description, else, for a text, its value.
 pub(super) fn own_label(element: &Element) -> Result<Option<String>, AXError> {
@@ -224,7 +230,7 @@ pub(super) fn select(entry: &Entry, label: &str, deadline: Instant) -> Outcome<(
         // A menu the user or a tap already opened on this button is the list: a press would close it. With it open, the
         // option shown is chosen from it too, so the menu does not stay open over the window.
         let already_open = current_menu(element).map_err(|error| unread(error, "read the list's menu"))?;
-        if already_open.is_none() && value_text(element).as_deref() == Some(label) {
+        if already_open.is_none() && shows(value_text(element).as_deref(), label) {
             return Ok(());
         }
         let menu = if let Some(menu) = already_open {
@@ -241,7 +247,7 @@ pub(super) fn select(entry: &Entry, label: &str, deadline: Instant) -> Outcome<(
         let items = all(&menu, "AXChildren", "read the list's options").map_err(unchosen)?;
         // A title the app did not answer in time may be the option asked for: that is no proof it is missing.
         let (found, stalled) =
-            scan(items, "read the list's options", usize::MAX, |candidate| candidate.attribute("AXTitle").map(|title| title.text() == Some(label)))
+            scan(items, "read the list's options", usize::MAX, |candidate| candidate.attribute("AXTitle").map(|title| shows(title.text(), label)))
                 .map_err(unchosen)?;
         if found.is_empty() {
             return Err(unchosen(if stalled {
@@ -259,7 +265,7 @@ pub(super) fn select(entry: &Entry, label: &str, deadline: Instant) -> Outcome<(
             Delivery::NotDelivered => unchosen(failure),
             Delivery::Unknown => failure,
         })?;
-        if until(deadline, || value_text(element).as_deref() == Some(label)) {
+        if until(deadline, || shows(value_text(element).as_deref(), label)) {
             // The menu fades out after the choice; the next action must not land on it.
             until(deadline, || windows::open_menus(entry.pid) == 0);
             return Ok(());
@@ -281,7 +287,7 @@ pub(super) fn select(entry: &Entry, label: &str, deadline: Instant) -> Outcome<(
         };
         // A row the app did not answer in time may be the option asked for: that is no proof it is missing.
         // Two rows that show the label leave the choice open: neither is selected, as no handler of the wrong one may run.
-        let (found, stalled) = scan(rows, "read the list's rows", 2, |candidate| row_label(candidate).map(|text| text.as_deref() == Some(label)))?;
+        let (found, stalled) = scan(rows, "read the list's rows", 2, |candidate| row_label(candidate).map(|text| shows(text.as_deref(), label)))?;
         if found.len() > 1 {
             return Err(Failure::refused(codes::ACTION_FAILED, format!("more than one option of the list is \"{label}\"; select it another way")));
         }
@@ -337,4 +343,18 @@ pub(super) fn choose_row(list: Option<&Element>, row: &Element, deadline: Instan
         return Ok(true);
     }
     Err(Failure::unconfirmed(codes::ACTION_FAILED, unselected))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shows;
+
+    #[test]
+    fn compares_a_label_without_the_marks_appkit_puts_around_numbers() {
+        assert!(shows(Some("\u{200E}12\u{200E} items"), "12 items"));
+        assert!(shows(Some("\u{2068}Documents\u{2069}"), "Documents"));
+        assert!(shows(Some("Large"), "\u{200E}Large"));
+        assert!(!shows(Some("Larger"), "Large"));
+        assert!(!shows(None, "Large"));
+    }
 }

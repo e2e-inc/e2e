@@ -169,9 +169,15 @@ fn bidi_mark(character: char) -> bool {
     matches!(character, '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
+/// `text` without invisible bidirectional marks, as a person reads it and the snapshot names a node: what an action
+/// compares a label a test gave against.
+pub(crate) fn unmarked(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.chars().any(bidi_mark) { text.chars().filter(|character| !bidi_mark(*character)).collect::<String>().into() } else { text.into() }
+}
+
 /// A text as a person reads it: without invisible bidirectional marks, and no text when nothing else is left.
 fn plain(text: Option<String>) -> Option<String> {
-    label(text.map(|text| if text.chars().any(bidi_mark) { text.chars().filter(|character| !bidi_mark(*character)).collect() } else { text }))
+    label(text.map(|text| unmarked(&text).into_owned()))
 }
 
 /// Whether an identifier is one AppKit made up rather than one a developer gave: a nib's object id (`_NS:61`) on any
