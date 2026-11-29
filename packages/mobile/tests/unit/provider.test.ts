@@ -11,6 +11,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { OperationContext, ProviderRecordContext, ProviderRecording, ProviderRecordingResult, ProviderRecordingStopContext } from '@e2e-dev/core/engine';
 import type { DeviceLease, DeviceProvider, DeviceReleaseContext, DeviceRequest } from '../../src/provider.ts';
+import { installedPackage } from '../../src/lease/package.ts';
 import { boot, harness, poolVariableIn, PROJECT_ROOT, type Harness } from '../helpers/harness.ts';
 import { ignoreTrace, noSecrets } from '../helpers/secrets.ts';
 
@@ -95,8 +96,11 @@ describe('device provider', () => {
     ]);
     expect(cloud.acquired[0]!.env).toEqual({ DEVICE_SERVICE_TOKEN: 't' });
     expect(cloud.acquired[0]!.projectRoot).toBe(PROJECT_ROOT);
-    // The agent-device the package pins, so a provider can start a daemon of the same version.
-    expect(cloud.acquired[0]!.agentDeviceVersion).toBe((JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { dependencies: Record<string, string> }).dependencies['agent-device']);
+    const declaredAgentDeviceVersion = (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { dependencies: Record<string, string> }).dependencies['agent-device'];
+    const installedAgentDeviceVersion = installedPackage(import.meta.resolve('agent-device')).version;
+    // This install resolves the declared version, so the provider can start a matching daemon.
+    expect(installedAgentDeviceVersion).toBe(declaredAgentDeviceVersion);
+    expect(cloud.acquired[0]!.agentDeviceVersion).toBe(installedAgentDeviceVersion);
     expect(lines).toEqual([
       'leasing 2 ios device(s) from toy-cloud',
       'toy-cloud (1 of 2): starting',

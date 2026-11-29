@@ -88,7 +88,7 @@ export interface ExpoSimulatorsOptions {
   readonly maxDurationMinutes?: number | undefined;
   /**
    * The agent-device version Expo starts the session's daemon at. Defaults to
-   * the one `@e2e-dev/mobile` pins, so the remote daemon answers as the
+   * the one installed for `@e2e-dev/mobile`, so the remote daemon answers as the
    * engine's client expects; Expo otherwise starts the latest.
    */
   readonly agentDeviceVersion?: string | undefined;
