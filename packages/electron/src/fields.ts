@@ -288,8 +288,10 @@ function statesOf(node: AXNode | undefined, facts: DomFacts | undefined, role: s
   // An element the accessibility tree leaves out (a control with `hidden`) still has the state its own DOM gives it.
   if (node === undefined && facts !== undefined) {
     if (NATIVE_CONTROLS.has(facts.nodeName)) states['disabled'] = 'disabled' in facts.attributes || facts.inheritsDisabled;
-    if (isCheckable(facts)) states['checked'] = facts.checked;
   }
+  // A native checkbox or radio is checked by its own checked state, as check() and web() read it: Chromium's tree says
+  // mixed for an indeterminate one, checked or not.
+  if (facts !== undefined && isCheckable(facts)) states['checked'] = facts.checked;
   const readOnly = readOnlyOf(node, facts, role);
   if (readOnly !== undefined) states['readonly'] = readOnly;
   return states;

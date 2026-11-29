@@ -225,6 +225,20 @@ describe('projectTree', () => {
     expect(find(root, (node) => node.testId === 'in-legend').states?.disabled).toBe(false);
   });
 
+  it('reads a native checkbox as checked by its own state, though Chromium\'s tree says mixed for an indeterminate one', () => {
+    const strings = ['#document', 'BODY', 'INPUT', 'type', 'checkbox', 'data-testid', 'indeterminate'];
+    const document: SnapshotDocument = {
+      nodes: { backendNodeId: [1, 2, 3], nodeName: [0, 1, 2], parentIndex: [-1, 0, 1], attributes: [[], [], [3, 4, 5, 6]], inputChecked: { index: [2] } },
+      layout: { nodeIndex: [2], bounds: [[0, 0, 10, 10]] },
+    };
+    const ax: AXNode[] = [
+      { nodeId: '1', ignored: false, role: { value: 'RootWebArea' }, backendDOMNodeId: 1, childIds: ['3'] },
+      { nodeId: '3', ignored: false, role: { value: 'checkbox' }, backendDOMNodeId: 3, properties: [{ name: 'checked', value: { value: 'mixed' } }] },
+    ];
+    const { root } = projectTree(ax, new DomSnapshot(document, strings), { scale: 1, scrollX: 0, scrollY: 0, width: 640, height: 480 }, { mode: 'node', testIdAttribute: 'data-testid', idOf: (id) => `1.${id}`, rootId: 'window' });
+    expect(find(root, (node) => node.testId === 'indeterminate').states?.checked).toBe(true);
+  });
+
   it('takes a control the tree leaves out as disabled under aria-disabled, and an option in a disabled optgroup', () => {
     const strings = ['#document', 'BODY', 'DIV', 'BUTTON', 'SELECT', 'OPTGROUP', 'OPTION', 'aria-disabled', 'true', 'false', 'data-testid', 'marked', 'unmarked', 'disabled', '', 'grouped'];
     const document: SnapshotDocument = {
