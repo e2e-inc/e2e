@@ -284,6 +284,17 @@ describe('projectTree', () => {
     expect(find(root, (node) => node.testId === 'grouped').states?.disabled).toBe(true);
   });
 
+  it('takes a widget of the app\'s own the tree leaves out as disabled by its aria-disabled', () => {
+    const strings = ['#document', 'BODY', 'DIV', 'role', 'button', 'aria-disabled', 'true', 'data-testid', 'save'];
+    const document: SnapshotDocument = {
+      nodes: { backendNodeId: [1, 2, 3], nodeName: [0, 1, 2], parentIndex: [-1, 0, 1], attributes: [[], [], [3, 4, 5, 6, 7, 8]] },
+      layout: { nodeIndex: [], bounds: [] },
+    };
+    const ax: AXNode[] = [{ nodeId: '1', ignored: false, role: { value: 'RootWebArea' }, backendDOMNodeId: 1 }];
+    const { root } = projectTree(ax, new DomSnapshot(document, strings), { scale: 1, scrollX: 0, scrollY: 0, width: 640, height: 480 }, { mode: 'node', testIdAttribute: 'data-testid', idOf: (id) => `1.${id}`, rootId: 'window' });
+    expect(find(root, (node) => node.testId === 'save').states?.disabled).toBe(true);
+  });
+
   it('shows an element with no box of its own while something inside it is rendered, and hides one whose box has no size', () => {
     const strings = ['#document', 'BODY', 'UL', 'LI', 'DIV', 'P'];
     const document: SnapshotDocument = {

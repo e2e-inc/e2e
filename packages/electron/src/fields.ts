@@ -294,7 +294,9 @@ function statesOf(node: AXNode | undefined, facts: DomFacts | undefined, role: s
   }
   // An element the accessibility tree leaves out (a control with `hidden`) still has the state its own DOM gives it.
   if (node === undefined && facts !== undefined) {
-    if (NATIVE_CONTROLS.has(facts.nodeName)) states['disabled'] = 'disabled' in facts.attributes || facts.inheritsDisabled;
+    if (NATIVE_CONTROLS.has(facts.nodeName)) states['disabled'] = 'disabled' in facts.attributes || facts.inheritsDisabled || facts.ariaDisabled;
+    // A widget of the app's own (role="button") has only the state its aria-disabled gives it.
+    else if (facts.attributes['role'] !== undefined && facts.ariaDisabled) states['disabled'] = true;
     const checked = facts.attributes['aria-checked']?.toLowerCase();
     if (ARIA_CHECKABLE.has(facts.attributes['role']?.toLowerCase() ?? '') && checked !== undefined) states['checked'] = checked === 'true';
   }

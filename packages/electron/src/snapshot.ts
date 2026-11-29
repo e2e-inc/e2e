@@ -72,10 +72,12 @@ export interface DomFacts {
   readonly bounds?: readonly number[];
   /** Its computed `visibility` is `hidden` or `collapse`. */
   readonly invisible: boolean;
+  /** The nearest aria-disabled, its own included, says true: a nearer "false" enables it again. */
+  readonly ariaDisabled: boolean;
   /**
-   * Disabled by what is around it: the nearest aria-disabled, its own
-   * included, saying true; for an option, a disabled optgroup holding it; for
-   * another control, a disabled fieldset holding it outside its first legend.
+   * A native control disabled by what holds it: for an option, a disabled
+   * optgroup; for another control, a disabled fieldset holding it outside its
+   * first legend.
    */
   readonly inheritsDisabled: boolean;
 }
@@ -305,6 +307,7 @@ export class DomSnapshot {
         hasText: withText.has(index),
         invisible: invisible.has(index),
         checked: checked.has(index),
+        ariaDisabled: this.ariaDisabled(index),
         inheritsDisabled: this.inheritsDisabled(index),
         ...(input === undefined ? {} : { inputValue: input }),
         ...(text === undefined ? {} : { textValue: text }),
@@ -315,15 +318,17 @@ export class DomSnapshot {
     });
   }
 
-  /** See `DomFacts.inheritsDisabled`. */
-  private inheritsDisabled(index: number): boolean {
+  /** See `DomFacts.ariaDisabled`. */
+  private ariaDisabled(index: number): boolean {
     for (let at = index; at >= 0; at = this.parents[at] ?? -1) {
       const aria = this.attributesAt(at)['aria-disabled'];
-      if (aria === undefined) continue;
-      if (aria.toLowerCase() === 'true') return true;
-      // A nearer aria-disabled="false" enables it again.
-      break;
+      if (aria !== undefined) return aria.toLowerCase() === 'true';
     }
+    return false;
+  }
+
+  /** See `DomFacts.inheritsDisabled`. */
+  private inheritsDisabled(index: number): boolean {
     if (this.nameAt(index) === 'OPTION') {
       const group = this.parents[index] ?? -1;
       return group >= 0 && this.nameAt(group) === 'OPTGROUP' && 'disabled' in this.attributesAt(group);
