@@ -43,7 +43,8 @@ export function processArguments(args: readonly string[], platform: NodeJS.Platf
     ...args,
     // macOS asks, in a modal alert before the app is ready, whether to reopen the windows of an app that quit uncleanly,
     // as the engine's kills leave it: the launch would wait out its timeout. After the app's own arguments, since Electron
-    // takes the first one that is no switch as the app's path.
+    // takes the first one that is no switch as the app's path. Two arguments, so the app's argv ends with a bare YES: macOS
+    // reads no one-argument form (`-ApplePersistenceIgnoreState=YES` sets nothing on Electron 45).
     ...(platform === 'darwin' ? ['-ApplePersistenceIgnoreState', 'YES'] : []),
   ];
 }

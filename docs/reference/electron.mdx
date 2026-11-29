@@ -203,7 +203,7 @@ them.
 | `--disable-features=CalculateNativeWinOcclusion` | The same. Left out when your arguments set `--disable-features`. |
 | `--no-sandbox` | On Linux only. |
 | `--user-data-dir=<directory>` | The test's own [user-data directory](#userdatadir). |
-| `-ApplePersistenceIgnoreState YES` | On macOS only, after your arguments: an app the engine killed is not asked, in a modal alert, whether to reopen its windows. |
+| `-ApplePersistenceIgnoreState YES` | On macOS only, after your arguments: an app the engine killed is not asked, in a modal alert, whether to reopen its windows. macOS reads the setting only as two arguments, so the app's `process.argv` ends with a bare `YES`. An app that opens its leftover arguments as files or URLs must skip that pair. |
 
 `app.launchArguments` and `launch({ launchArguments })` must not set `--user-data-dir`,
 `--inspect`, `--inspect-brk`, `--remote-debugging-port`, or
