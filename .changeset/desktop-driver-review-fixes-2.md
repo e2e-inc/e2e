@@ -15,7 +15,7 @@ Windows:
 
 Input:
 - A locator `press` on a control that already had focus, refused, fails as nothing sent; one a run cancelled fails as `CANCELLED`.
-- A disabled control is waited for through a short timeout.
+- A disabled control is waited for within the action's timeout, a short one too, then refused.
 - A fill a stepper can never take is refused before the control scrolls into view.
 - `selectOption` waits for a disabled list row.
 - A hover is not refused because another of the app's windows took focus.
@@ -28,6 +28,6 @@ Reads:
 - A read cut at `maxDepth` names the depth limit when typing or a window swipe finds nothing.
 
 Processes:
-- Every test quits the processes the app started with it, also when the app quit right after its launch.
+- Every test quits the processes the app started that kept its environment, also when the app quit right after its launch.
 - A quit's timeout counts from its call.
 - A launch record stays while its launch may still start the app.
