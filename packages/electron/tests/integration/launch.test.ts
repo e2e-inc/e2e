@@ -638,6 +638,20 @@ describe('video', () => {
     expect(Date.now() - started).toBeLessThan(14_000);
   });
 
+  it('ends a recording whose window never answers the start of its screencast', async () => {
+    const { windows, directory, ffmpeg } = await twoWindows();
+    const busy = windows.open()[0]!.page;
+    // A page that never yields: the window answers no DevTools call its renderer handles.
+    void busy.session.send('Runtime.evaluate', { expression: 'while (true) {}' }).catch(() => undefined);
+    const recorder = new Recorder(ffmpeg, directory, 'video/busy.webm', () => true);
+    recorder.follow(busy);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const started = Date.now();
+    expect(await recorder.stop()).toEqual([]);
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(existsSync(path.join(directory, 'video', 'busy.webm'))).toBe(false);
+  });
+
   it('keeps no frame of a window it may not show, and writes no file for a recording with none', async () => {
     const { windows, directory, ffmpeg } = await twoWindows();
     const [one, two] = windows.open();

@@ -23,6 +23,8 @@ const CLOSE_TIMEOUT_MS = 10_000;
 const STDERR_TAIL = 2_000;
 /** How long a window gets to hand over its last screen when the recording stops. */
 const LAST_SCREEN_MS = 2_000;
+/** How long the end of a recording waits for a window switch a window that does not answer holds up. */
+const SWITCH_WAIT_MS = 2_000;
 
 interface Size {
   readonly width: number;
@@ -71,6 +73,8 @@ export class Recorder {
     const { session } = page;
     if (this.encoder === undefined) {
       const { cssVisualViewport } = await session.send('Page.getLayoutMetrics');
+      // The recording ended while the window was asked: it gets no encoder.
+      if (this.stopped) return;
       // Even sides: the encoder's pixel format halves them.
       const size = { width: Math.max(2, Math.floor(cssVisualViewport.clientWidth / 2) * 2), height: Math.max(2, Math.floor(cssVisualViewport.clientHeight / 2) * 2) };
       mkdirSync(path.dirname(this.absolute), { recursive: true });
@@ -92,6 +96,7 @@ export class Recorder {
         await session.send('Page.stopScreencast').catch(() => undefined);
       },
     };
+    const source = this.source;
     try {
       await session.send('Page.startScreencast', { format: 'jpeg', quality: JPEG_QUALITY, maxWidth: encoder.size.width, maxHeight: encoder.size.height });
     } catch {
@@ -99,6 +104,11 @@ export class Recorder {
       off();
       page.recording = false;
       this.source = undefined;
+      return;
+    }
+    // The recording ended while the screencast started: it sends no frame to an encoder that closed.
+    if (this.stopped && this.source !== source) {
+      await source.stop();
       return;
     }
     // A window shown again repaints nothing: the video would hold the window before it.
@@ -111,8 +121,7 @@ export class Recorder {
    */
   async stop(): Promise<readonly VideoFile[]> {
     return await this.withinCloseTime(async () => {
-      await this.switching;
-      this.stopped = true;
+      await this.settleSwitching();
       const { source, encoder, startedAt } = this;
       if (encoder === undefined || startedAt === undefined) return [];
       try {
@@ -129,6 +138,16 @@ export class Recorder {
       }
       return existsSync(this.absolute) ? [{ path: this.relative, startedAt }] : [];
     });
+  }
+
+  /**
+   * Waits for the window switch in progress, for at most `SWITCH_WAIT_MS`: a
+   * window that does not answer the switch's DevTools calls holds it up for
+   * good. A switch that answers later backs out (`stopped`).
+   */
+  private async settleSwitching(): Promise<void> {
+    await answerWithin(this.switching, SWITCH_WAIT_MS);
+    this.stopped = true;
   }
 
   /**
@@ -164,8 +183,7 @@ export class Recorder {
   /** Ends a recording nobody collects: the file it wrote is removed. */
   async abandon(): Promise<void> {
     await this.withinCloseTime(async () => {
-      await this.switching;
-      this.stopped = true;
+      await this.settleSwitching();
       await this.source?.stop();
       this.source = undefined;
       await this.encoder?.abort();
