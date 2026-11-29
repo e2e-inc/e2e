@@ -266,6 +266,25 @@ const UNSUPPORTED_CODES = new Set(['ACTION_NOT_SUPPORTED', 'POLICY_DENIED']);
 const GONE_CODES = new Set(['APP_NOT_FOUND', 'WINDOW_NOT_FOUND']);
 const REFUSED_CODES = new Set(['ACTION_FAILED', 'TIMEOUT']);
 
+/** The driver's own words for a step, which its messages start with, and the step a test wrote for each. */
+const DRIVER_STEPS: Readonly<Record<string, string>> = {
+  click: 'tap',
+  'double click': 'double tap',
+  'right click': 'secondary tap',
+  'set value': 'fill',
+};
+
+/**
+ * The driver's message, starting with `label`. A message the driver starts with its own word for that step ("set
+ * value: ...") gets the label in place of the word, so the step is named once and as the test wrote it; any other
+ * ("check for a sheet: ...") keeps its words after the label.
+ */
+function labeled(message: string, label: string): string {
+  if (message.startsWith(`${label}: `)) return message;
+  const own = Object.keys(DRIVER_STEPS).find((word) => DRIVER_STEPS[word] === label && message.startsWith(`${word}: `));
+  return own === undefined ? `${label}: ${message}` : `${label}: ${message.slice(own.length + 2)}`;
+}
+
 /**
  * The engine error for a failure of `label`. An `EngineError` passes through.
  * `input` says whether the call sent input to the app: its failure is
@@ -273,8 +292,7 @@ const REFUSED_CODES = new Set(['ACTION_FAILED', 'TIMEOUT']);
  */
 export function translate(cause: unknown, label: string, input: boolean): Error {
   if (!(cause instanceof DriverFailure)) return cause instanceof Error ? cause : new EngineError('ENGINE_FAILURE', `${label}: ${String(cause)}`, { retryable: false });
-  // The driver names the step that failed itself ("set value: ...", "focus: ..."): the label would only say it again.
-  const text = /^[a-z][a-z ]*: /.test(cause.message) ? cause.message : `${label}: ${cause.message}`;
+  const text = labeled(cause.message, label);
   if (input && !cause.notDelivered) return new EngineError('ACTION_MAY_HAVE_COMMITTED', `${text} (the input may have reached the app)`, { retryable: false, cause });
   if (STALE_CODES.has(cause.code)) return new EngineError('NODE_STALE', text, { retryable: true, cause });
   // A read the driver says is safe to try again (the app was busy): read again, as a stale one.

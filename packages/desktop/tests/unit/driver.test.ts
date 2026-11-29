@@ -68,6 +68,19 @@ describe('translate', () => {
     }
   });
 
+  it("names the step a test wrote once, in place of the driver's word for it", () => {
+    const said = (message: string, label: string): string => translate(new DriverFailure({ code: 'ACTION_FAILED', message, disposition: { delivery: 'not_delivered' } }), label, true).message;
+    expect(said('set value: the value did not change to the text set', 'fill')).toBe('fill: the value did not change to the text set');
+    expect(said('click: the app did not answer in time', 'tap')).toBe('tap: the app did not answer in time');
+    expect(said('right click: this element has no context menu', 'secondary tap')).toBe('secondary tap: this element has no context menu');
+    expect(said('focus: the window is not the key window', 'focus')).toBe('focus: the window is not the key window');
+    // A check the driver made on the way names no step a test wrote: the step comes first.
+    expect(said('check for a sheet: the app did not answer in time', 'tap')).toBe('tap: check for a sheet: the app did not answer in time');
+    // The driver's word for another step is kept, after the label.
+    expect(said('click: the app did not answer in time', 'select "Large"')).toBe('select "Large": click: the app did not answer in time');
+    expect(said('the control is disabled', 'fill')).toBe('fill: the control is disabled');
+  });
+
   it('names the permission to grant, and passes an engine error through', () => {
     expect(translate(failed('PERM_DENIED', 'not_delivered'), 'snapshot', false)).toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringMatching(/Grant Accessibility/) });
     const engineError = new EngineError('CANCELLED', 'cancelled', { retryable: false });
