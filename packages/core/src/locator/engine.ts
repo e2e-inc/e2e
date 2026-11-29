@@ -107,9 +107,12 @@ interface LocatorEngineOptions {
 /**
  * Builds an action once its node has resolved, on every resolve: a `dragTo`
  * resolves its drop target alongside the source, a secret fill clears the
- * node it is about to land on.
+ * node it is about to land on. A builder that names its `kind` is refused
+ * before any node resolves when the engine does not declare that kind.
  */
-type ActionBuilder = (deadline: Deadline, ref: NodeRef) => Promise<LocatorAction>;
+export type ActionBuilder = ((deadline: Deadline, ref: NodeRef) => Promise<LocatorAction>) & {
+  readonly kind?: LocatorAction['kind'];
+};
 
 /** A resolve that found its one match, and how long it polled for it: 0 when the first round found it. */
 interface Resolved {
@@ -809,7 +812,7 @@ const ref = await this.singleOf(await this.resolveOnce(expression, reads, missin
     performFailure?: (cause: unknown) => (Error & { readonly code: string }) | undefined,
   ): Promise<void> {
     if (typeof action !== 'function') this.checkAction(action);
-    else if ('kind' in action && typeof action.kind === 'string') this.requireActionKind(action.kind as LocatorAction['kind']);
+    else if (action.kind !== undefined) this.requireActionKind(action.kind);
     const startedAt = timestamp();
     const startedMs = Date.now();
     let stale = 0;

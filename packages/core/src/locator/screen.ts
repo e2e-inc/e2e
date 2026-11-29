@@ -38,7 +38,7 @@ import type {
   TextMatchOptions,
 } from '../types.ts';
 import type { StepRecorder } from '../run/steps.ts';
-import { attributeOf, denySecureRead, isNodeVisible, locatorDetails, type LocatorEngine } from './engine.ts';
+import { type ActionBuilder, attributeOf, denySecureRead, isNodeVisible, locatorDetails, type LocatorEngine } from './engine.ts';
 import {
   describeExpression,
   filterExpression,
@@ -415,7 +415,7 @@ class LocatorImpl extends ScreenImpl implements Locator {
    */
   private perform(
     verb: string,
-    action: LocatorAction | ((deadline: Deadline) => Promise<LocatorAction>),
+    action: LocatorAction | ActionBuilder,
     options: ActionOptions | undefined,
   ): Promise<void> {
     rejectUnknownOptions(verb, options, ['timeout']);
