@@ -16,6 +16,7 @@
 
 const FORCED_CHOICE_PATTERNS: readonly RegExp[] = [
   /tool_choice.*not supported/i, // Anthropic
+  /\bThinking may not be enabled when tool_choice forces tool use\b/i, // Anthropic manual thinking
   /does not support (?:this |the )?tool_choice/i, // DeepSeek V4 in thinking mode (its default)
   /tool_choice.*(?:unsupported|is not allowed|cannot be)/i, // OpenAI-compatible proxies
   /only\W+auto\W+is supported for\W+tool_choice/i, // Meta Muse Spark

@@ -84,6 +84,29 @@ describe('tool loop forced tool choice', () => {
     expect(step.metrics?.modelCalls).toBe(2);
   });
 
+  it.each([
+    { maxModelCalls: 10, forcedChoice: 'required' },
+    { maxModelCalls: 1, forcedChoice: 'tool:complete_step' },
+  ])('retries Anthropic manual thinking with auto after $forcedChoice is rejected', async ({ maxModelCalls, forcedChoice }) => {
+    const model = installFakeLoopModel(({ toolChoice }) => {
+      if (toolChoice !== 'auto') {
+        throw Object.assign(new Error('Bad Request'), {
+          statusCode: 400,
+          responseBody: JSON.stringify({
+            error: { message: 'Thinking may not be enabled when tool_choice forces tool use.' },
+          }),
+        });
+      }
+      return [conclude];
+    });
+    const { fixtures, steps } = runtime({ agents: { default: { model, maxModelCalls } } });
+
+    await fixtures.agent.act('do the thing');
+
+    expect(loopCalls.map((call) => call.toolChoice)).toEqual([forcedChoice, 'auto']);
+    expect(steps.all()[0]).toMatchObject({ status: 'passed', metrics: { modelCalls: 1 } });
+  });
+
   it('remembers the refusal for later steps on the same model', async () => {
     const model = installFakeLoopModel(refusingForcedChoice(() => [conclude]));
     const { fixtures } = runtime({ agents: { default: { model } } });
