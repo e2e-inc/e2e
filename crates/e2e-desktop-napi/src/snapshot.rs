@@ -61,7 +61,7 @@ pub struct RawNode {
     #[serde(skip_serializing_if = "Option::is_none")]
     hint: Option<String>,
     /// A heading's level, 1-based, from `AXHeadingLevel` (macOS 26), else from the number a web view reports as the
-    /// heading's value.
+    /// heading's value, else from a name that starts with it (`level_named`).
     #[serde(skip_serializing_if = "Option::is_none")]
     level: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -240,6 +240,18 @@ fn level_of(value: Option<Value>) -> Option<u32> {
     match value {
         Some(Value::Number(number)) if number.fract() == 0.0 && (1.0..=f64::from(u32::MAX)).contains(&number) => Some(number as u32),
         _ => None,
+    }
+}
+
+/// The level a heading's own text starts with (`Heading level 2: Settings`). Other words with a number (`Battery level
+/// 2`) name no level.
+fn level_named(text: &str) -> Option<u32> {
+    let prefix = text.get(..14).filter(|prefix| prefix.eq_ignore_ascii_case("heading level "))?;
+    let mut rest = text[prefix.len()..].chars();
+    let level = rest.next().and_then(|digit| digit.to_digit(10)).filter(|level| (1..=6).contains(level))?;
+    match rest.next() {
+        Some(next) if next.is_ascii_alphanumeric() || next == '_' => None,
+        _ => Some(level),
     }
 }
 
@@ -630,10 +642,16 @@ impl Walk {
             .or_else(|| read.description.clone())
             .or_else(|| if roles::text(role) { label(text_value.clone()) } else { None })
             .or_else(|| if roles::takes_text(role) { read.placeholder.clone() } else { None });
-        // A heading with no AXHeadingLevel keeps a description that is also its name: the engine reads its level from it
-        // (`heading level 2`).
-        let level_in_description = role == "heading" && read.heading_level.is_none();
-        let description = read.description.clone().filter(|description| level_in_description || Some(description) != name.as_ref());
+        let description = read.description.clone().filter(|description| Some(description) != name.as_ref());
+        // A description that is also the heading's name is left out: a level it starts with is read here. One that
+        // differs stays, and the engine reads a level it names.
+        let heading_level = if role == "heading" {
+            read.heading_level
+                .or_else(|| level_of(read.value.clone()))
+                .or_else(|| read.description.as_deref().filter(|description| Some(*description) == name.as_deref()).and_then(level_named))
+        } else {
+            None
+        };
 
         let mut states = Vec::new();
         // The app's focused element is the one source: a table's cells report the table's focus as their own.
@@ -701,7 +719,7 @@ impl Walk {
             value: text_value,
             description,
             hint: read.help.clone(),
-            level: if role == "heading" { read.heading_level.or_else(|| level_of(read.value.clone())) } else { None },
+            level: heading_level,
             placeholder: read.placeholder.clone(),
             native_id: read.identifier.clone().map(|value| NativeId { kind: "ax_identifier", value }),
             states,
@@ -864,9 +882,21 @@ pub fn snapshot(request: Request) -> Outcome<RawSnapshot> {
 
 #[cfg(test)]
 mod tests {
-    use super::{content_name, expanded, inner_clip, level_of, missed, outside, selected, shown_value};
+    use super::{content_name, expanded, inner_clip, level_named, level_of, missed, outside, selected, shown_value};
     use crate::ax;
     use crate::windows::Rect;
+
+    #[test]
+    fn reads_a_level_only_from_a_name_that_starts_with_it() {
+        assert_eq!(level_named("heading level 4"), Some(4));
+        assert_eq!(level_named("Heading level 2: Settings"), Some(2));
+        assert_eq!(level_named("Battery level 2"), None);
+        assert_eq!(level_named("Heading level 7"), None);
+        assert_eq!(level_named("Heading level 23"), None);
+        assert_eq!(level_named("Heading levels"), None);
+        assert_eq!(level_named("Heading level"), None);
+        assert_eq!(level_named("Überschrift"), None);
+    }
 
     #[test]
     fn names_a_row_from_the_text_inside_it() {
