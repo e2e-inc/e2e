@@ -329,6 +329,27 @@ describe('projectTree', () => {
     expect(find(root, (node) => node.testId === 'text').states?.disabled).toBeUndefined();
   });
 
+  it('takes the aria-disabled above an element the tree leaves out only for a role it applies to, as the web reads it', () => {
+    // #document > BODY > DIV aria-disabled=true > [DIV role=heading, DIV role=none, DIV role=button, TABLE > TBODY > TR, HR]
+    const strings = ['#document', 'BODY', 'DIV', 'TABLE', 'TBODY', 'TR', 'HR', 'aria-disabled', 'true', 'role', 'heading', 'none', 'button', 'data-testid', 'title', 'plain', 'widget', 'row', 'rule'];
+    const document: SnapshotDocument = {
+      nodes: {
+        backendNodeId: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+        nodeName: [0, 1, 2, 2, 2, 2, 3, 4, 5, 6],
+        parentIndex: [-1, 0, 1, 2, 2, 2, 2, 6, 7, 2],
+        attributes: [[], [], [7, 8], [9, 10, 13, 14], [9, 11, 13, 15], [9, 12, 13, 16], [], [], [13, 17], [13, 18]],
+      },
+      layout: { nodeIndex: [], bounds: [] },
+    };
+    const ax: AXNode[] = [{ nodeId: '1', ignored: false, role: { value: 'RootWebArea' }, backendDOMNodeId: 1 }];
+    const { root } = projectTree(ax, new DomSnapshot(document, strings), { scale: 1, scrollX: 0, scrollY: 0, width: 640, height: 480 }, { mode: 'node', testIdAttribute: 'data-testid', idOf: (id) => `1.${id}`, rootId: 'window' });
+    expect(find(root, (node) => node.testId === 'title').states?.disabled).toBeUndefined();
+    expect(find(root, (node) => node.testId === 'plain').states?.disabled).toBeUndefined();
+    expect(find(root, (node) => node.testId === 'widget').states?.disabled).toBe(true);
+    expect(find(root, (node) => node.testId === 'row').states?.disabled).toBe(true);
+    expect(find(root, (node) => node.testId === 'rule').states?.disabled).toBe(true);
+  });
+
   it('reads a hidden treeitem and option the tree leaves out as checked by their aria-checked, as check() does', () => {
     const strings = ['#document', 'BODY', 'DIV', 'role', 'treeitem', 'option', 'aria-checked', 'true', 'false', 'data-testid', 'item', 'choice'];
     const document: SnapshotDocument = {

@@ -298,9 +298,36 @@ const ARIA_CHECKABLE = new Set(['checkbox', 'switch', 'radio', 'menuitemcheckbox
 /** The elements a `disabled` attribute disables. */
 const NATIVE_CONTROLS = new Set(['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'OPTION', 'OPTGROUP', 'FIELDSET']);
 
-/** Whether an element the tree leaves out takes the aria-disabled above it: one with a role, or a link. */
-function takesInheritedAriaDisabled(facts: DomFacts): boolean {
-  return facts.attributes['role'] !== undefined || ((facts.nodeName === 'A' || facts.nodeName === 'AREA') && 'href' in facts.attributes);
+/**
+ * The roles an `aria-disabled` above an element reaches, as WAI-ARIA 1.2 and
+ * Playwright's `toBeDisabled` list them. The web engine's in-page copy is
+ * `ARIA_DISABLED_ROLES` in `packages/web/src/in-page/read-semantics.ts`.
+ */
+const ARIA_DISABLED_ROLES = new Set([
+  'application', 'button', 'composite', 'gridcell', 'group', 'input', 'link', 'menuitem', 'scrollbar',
+  'separator', 'tab', 'checkbox', 'columnheader', 'combobox', 'grid', 'listbox', 'menu', 'menubar',
+  'menuitemcheckbox', 'menuitemradio', 'option', 'radio', 'radiogroup', 'row', 'rowheader', 'searchbox',
+  'select', 'slider', 'spinbutton', 'switch', 'tablist', 'textbox', 'toolbar', 'tree', 'treegrid', 'treeitem',
+]);
+
+/**
+ * The tags outside `NATIVE_CONTROLS` whose role, as the web engine's `tagRole`
+ * reads it, is one `ARIA_DISABLED_ROLES` holds. A link needs an `href`.
+ */
+const TAG_WIDGET_ROLES: Readonly<Record<string, string>> = { A: 'link', TR: 'row', TH: 'columnheader', HR: 'separator', DETAILS: 'group', ADDRESS: 'group' };
+
+/**
+ * The role of an element the tree leaves out, as far as an inherited
+ * `aria-disabled` needs it: the first token of its `role`, else an editing
+ * host's textbox, else its tag's. The tree's role for such an element is
+ * `generic`, which says nothing.
+ */
+function domRoleOf(facts: DomFacts): string | undefined {
+  const explicit = facts.attributes['role']?.trim().toLowerCase().split(/\s+/)[0];
+  if (explicit !== undefined && explicit !== '') return explicit;
+  if (isEditingHost(facts)) return 'textbox';
+  if (facts.nodeName === 'A' && !('href' in facts.attributes)) return undefined;
+  return TAG_WIDGET_ROLES[facts.nodeName];
 }
 
 function statesOf(node: AXNode | undefined, facts: DomFacts | undefined, role: string): Record<string, boolean> {
@@ -313,8 +340,8 @@ function statesOf(node: AXNode | undefined, facts: DomFacts | undefined, role: s
   if (node === undefined && facts !== undefined) {
     if (NATIVE_CONTROLS.has(facts.nodeName)) states['disabled'] = 'disabled' in facts.attributes || facts.inheritsDisabled || facts.ariaDisabled;
     // Anything else has only the state aria-disabled gives it, as the web reads it: its own, whatever it is, and one
-    // above it for a widget, one of the app's own (role="button") or a link.
-    else if (facts.attributes['aria-disabled']?.toLowerCase() === 'true' || (takesInheritedAriaDisabled(facts) && facts.ariaDisabled)) states['disabled'] = true;
+    // above it for a role it applies to (role="button", a link, a table row), not a heading or a plain container.
+    else if (facts.attributes['aria-disabled']?.toLowerCase() === 'true' || (ARIA_DISABLED_ROLES.has(domRoleOf(facts) ?? '') && facts.ariaDisabled)) states['disabled'] = true;
     // A native option is selected by its own state, which the tree would have read had it kept the option.
     if (facts.nodeName === 'OPTION') states['selected'] = facts.selected;
     const checked = facts.attributes['aria-checked']?.toLowerCase();
