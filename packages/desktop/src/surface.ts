@@ -1255,6 +1255,7 @@ export class DesktopSurface {
     if (text.includes('\0')) throw notActionable('a NUL character cannot be typed');
     const operation = withDeadline(context);
     const screen = await this.capture(operation);
+    if (screen === undefined && this.pid === undefined) throw invalidState('the app is not running; open it with app.open()');
     const focused = screen === undefined ? undefined : [...screen.bindings.values()].find((binding) => binding.ref !== undefined && binding.states?.focused === true);
     // A read that ran out of time may stop short of the focused field: no proof that none has focus.
     if (focused === undefined && screen?.cutShort === true) throw partialRead('which field has keyboard focus');

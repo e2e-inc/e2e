@@ -557,6 +557,7 @@ describe('DesktopSurface: reading', () => {
     expect(observed.root.children).toBeUndefined();
     expect(await surface.locate(testId('username'), operation())).toEqual([]);
     await expect(surface.pressKey('Enter', operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await expect(surface.typeText('x', { replace: false }, operation())).rejects.toMatchObject({ code: 'INVALID_STATE', message: expect.stringMatching(/open it with app\.open\(\)/) });
     expect(fake.calls.filter((call) => call.method === 'snapshot' || call.method === 'listWindows')).toHaveLength(before);
     expect(inputs(fake)).toEqual([]);
   });
