@@ -255,6 +255,7 @@ async function download(installed: ElectronPackage, env: RunEnv, log: (line: str
   }
   log(`downloading the Electron ${installed.version} binary`);
   const failure = await new Promise<string | undefined>((resolve) => {
+    // Started without ELECTRON_OVERRIDE_DIST_PATH: after extraction `install.js` would look for an `electron.d.ts` in the override directory and move it into the package.
     const child = spawn(process.execPath, [installProcess(), script], { cwd: installed.directory, env: { ...env, ELECTRON_OVERRIDE_DIST_PATH: undefined }, stdio: ['ignore', 'pipe', 'pipe'], signal });
     let tail = '';
     const read = (chunk: Buffer): void => {

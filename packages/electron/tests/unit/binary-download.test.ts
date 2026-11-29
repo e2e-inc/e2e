@@ -26,7 +26,8 @@ afterEach(() => {
  * A stand-in for the `electron` package's `install.js`, in the real one's
  * order: it leaves at once when `path.txt` and the binary are in place, and
  * writes the binary early, the framework late and `path.txt` last. It logs
- * `extract` when it starts and `overlap` when a live one is writing already.
+ * `extract` when it starts, `overlap` when a live one is writing already and
+ * `override` when it extracts with `ELECTRON_OVERRIDE_DIST_PATH` set.
  * It finishes once the test writes the `finish` file, or gives up after 45 s.
  */
 const INSTALL_JS = `
@@ -39,6 +40,7 @@ const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { retu
 if (fs.existsSync(path.join(__dirname, 'path.txt')) && fs.existsSync(binary)) process.exit(0);
 if (fs.existsSync(marker) && alive(Number(fs.readFileSync(marker, 'utf8')))) log('overlap');
 fs.writeFileSync(marker, String(process.pid));
+if (process.env.ELECTRON_OVERRIDE_DIST_PATH) log('override');
 log('extract');
 fs.mkdirSync(path.dirname(binary), { recursive: true });
 fs.writeFileSync(binary, '');
@@ -280,7 +282,7 @@ describe('downloading the Electron binary', { timeout: 60_000 }, () => {
   });
 
   it('repairs a failed extraction before an override of the package distribution can use it', async () => {
-    const { electron, projects, framework, finish, locked } = fixture('failed-override');
+    const { electron, projects, installs, framework, finish, locked } = fixture('failed-override');
     const dist = path.join(electron, 'dist');
     const script = path.join(electron, 'install.js');
     writeFileSync(script, `
@@ -294,6 +296,8 @@ describe('downloading the Electron binary', { timeout: 60_000 }, () => {
     finish();
     await ensureElectronBinary(projects[1], undefined, { ...process.env, ELECTRON_OVERRIDE_DIST_PATH: dist }, () => undefined, new AbortController().signal);
     expect(framework()).toBe(true);
+    // The download itself runs without the override: Electron's `install.js` would take `electron.d.ts` from the directory it names.
+    expect(installs()).toEqual(['extract']);
     expect(locked()).toBe(false);
     expect(existsSync(path.join(electron, '.e2e-install.incomplete'))).toBe(false);
   });
