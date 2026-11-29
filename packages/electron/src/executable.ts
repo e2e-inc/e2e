@@ -7,22 +7,13 @@
  */
 
 import { spawn } from 'node:child_process';
-import { accessSync, closeSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, utimesSync } from 'node:fs';
+import { accessSync, closeSync, constants, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { ConfigurationError, InfrastructureError, sleep } from '@e2e-dev/core/engine';
+import { ConfigurationError, InfrastructureError } from '@e2e-dev/core/engine';
 
 /** How much of a failed download's output its error quotes, in characters. */
 const INSTALL_OUTPUT_TAIL = 2000;
-
-/** How often a run waiting for another's Electron download looks again. */
-const INSTALL_LOCK_POLL_MS = 250;
-
-/** How often the run downloading Electron touches its lock. */
-const INSTALL_LOCK_HEARTBEAT_MS = 5_000;
-
-/** An install lock its holder has not touched for this long was left by a run that was killed. */
-const STALE_INSTALL_LOCK_MS = 30_000;
 
 /** The `electron` package a project installed: its directory and the binary it runs. */
 interface ElectronPackage {
@@ -204,78 +195,10 @@ export async function ensureElectronBinary(projectRoot: string, executablePath: 
   const found = locateExecutable(projectRoot, executablePath, env, process.platform);
   if (found.kind === 'misconfigured') throw new ConfigurationError('INVALID_CONFIG', found.problem);
   if (found.kind !== 'undownloaded') return;
-  // install.js extracts into the package's directory, and two runs extracting there at once leave a broken binary that
-  // looks installed: one run downloads, and another that started meanwhile finds the binary in place.
-  const lock = path.join(found.package.directory, '.e2e-install.lock');
-  await lockInstall(lock, log, signal);
-  // Touched while the download runs, so a slow one is never taken for a lock a killed run left.
-  const heartbeat = setInterval(() => {
-    const now = new Date();
-    try {
-      utimesSync(lock, now, now);
-    } catch {
-      // The lock is removed below once the download ends; a touch that fails leaves it to age, nothing more.
-    }
-  }, INSTALL_LOCK_HEARTBEAT_MS).unref();
-  try {
-    if (electronPackage(projectRoot, env)?.binary !== undefined) return;
-    await download(found.package, env, log, signal);
-    if (electronPackage(projectRoot, env)?.binary === undefined) {
-      throw new InfrastructureError('ELECTRON_INSTALL_FAILED', `electron ${found.package.version}'s install.js finished, but its binary is still missing at ${found.package.directory}`);
-    }
-  } finally {
-    clearInterval(heartbeat);
-    rmSync(lock, { recursive: true, force: true });
+  await download(found.package, env, log, signal);
+  if (electronPackage(projectRoot, env)?.binary === undefined) {
+    throw new InfrastructureError('ELECTRON_INSTALL_FAILED', `electron ${found.package.version}'s install.js finished, but its binary is still missing at ${found.package.directory}`);
   }
-}
-
-/** Takes the install lock, a directory only one process can create, waiting while another run holds it. */
-async function lockInstall(lock: string, log: (line: string) => void, signal: AbortSignal): Promise<void> {
-  let waiting = false;
-  for (;;) {
-    try {
-      mkdirSync(lock);
-      return;
-    } catch (cause) {
-      if ((cause as NodeJS.ErrnoException).code !== 'EEXIST') throw cause;
-    }
-    // A lock its holder stopped touching is one a run that was killed left behind.
-    if (isStale(statSync(lock, { throwIfNoEntry: false })) && removeStaleLock(lock)) continue;
-    if (!waiting) log(`waiting for another run's download of the Electron binary (${lock})`);
-    waiting = true;
-    await sleep(INSTALL_LOCK_POLL_MS, signal);
-  }
-}
-
-/** Whether a lock, or the takeover of one, has gone untouched long enough that its holder was killed. */
-function isStale(found: { readonly mtimeMs: number } | undefined): boolean {
-  return found !== undefined && Date.now() - found.mtimeMs > STALE_INSTALL_LOCK_MS;
-}
-
-/**
- * Removes a stale install lock under a second lock, `<lock>.takeover`, which
- * one waiter holds at a time. The waiter looks at the lock again under it, so
- * it never removes the fresh lock another waiter took after removing the stale
- * one, and the lock is never moved away from a run that holds it. A takeover
- * is held for three system calls; one a run was killed inside goes stale too.
- * False while another waiter holds the takeover, so the caller waits.
- */
-function removeStaleLock(lock: string): boolean {
-  const takeover = `${lock}.takeover`;
-  try {
-    mkdirSync(takeover);
-  } catch (cause) {
-    if ((cause as NodeJS.ErrnoException).code !== 'EEXIST') throw cause;
-    if (!isStale(statSync(takeover, { throwIfNoEntry: false }))) return false;
-    rmSync(takeover, { recursive: true, force: true });
-    return true;
-  }
-  try {
-    if (isStale(statSync(lock, { throwIfNoEntry: false }))) rmSync(lock, { recursive: true, force: true });
-  } finally {
-    rmSync(takeover, { recursive: true, force: true });
-  }
-  return true;
 }
 
 /** Runs the package's own `install.js` (what its first `require` would run), its output sent to `log`. */
@@ -295,13 +218,8 @@ async function download(installed: ElectronPackage, env: RunEnv, log: (line: str
     };
     child.stdout.on('data', read);
     child.stderr.on('data', read);
-    // A cancelled download emits its error before install.js has exited: the lock is held until it has, so no other run
-    // extracts beside it.
-    let failed: string | undefined;
-    child.on('error', (cause) => {
-      failed ??= cause.message;
-    });
-    child.on('close', (code) => resolve(failed ?? (code === 0 ? undefined : `install.js exited with ${code}: ${tail.trim()}`)));
+    child.on('error', (cause) => resolve(cause.message));
+    child.on('close', (code) => resolve(code === 0 ? undefined : `install.js exited with ${code}: ${tail.trim()}`));
   });
   if (failure !== undefined) throw new InfrastructureError('ELECTRON_INSTALL_FAILED', `downloading the Electron ${installed.version} binary failed: ${failure}`);
 }

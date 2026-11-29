@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -34,96 +34,6 @@ describe('the project\'s electron package', () => {
     expect(describeExecutable(project, undefined, env).status).toBe('pass');
     // Read from the environment it is given, never this process's, whatever this process has.
     expect(process.env['ELECTRON_OVERRIDE_DIST_PATH']).toBe(ambientOverride);
-  });
-
-  it('downloads the binary once when two runs start at the same time', async () => {
-    const project = path.join(root, 'concurrent');
-    const electron = path.join(project, 'node_modules', 'electron');
-    mkdirSync(electron, { recursive: true });
-    writeFileSync(path.join(project, 'package.json'), '{}');
-    writeFileSync(path.join(electron, 'package.json'), JSON.stringify({ name: 'electron', version: '45.5.0', main: 'index.js' }));
-    // An install.js that counts its runs and takes a moment to extract, as the real one does.
-    writeFileSync(path.join(electron, 'install.js'), `const fs = require('node:fs');
-fs.appendFileSync('runs', 'x');
-setTimeout(() => { fs.mkdirSync('dist', { recursive: true }); fs.writeFileSync('dist/electron', ''); fs.writeFileSync('path.txt', 'electron'); }, 300);
-`);
-    const ensure = (): Promise<void> => ensureElectronBinary(project, undefined, { PATH: process.env['PATH'] }, () => undefined, new AbortController().signal);
-    await Promise.all([ensure(), ensure()]);
-    expect(readFileSync(path.join(electron, 'runs'), 'utf8')).toBe('x');
-    expect(existsSync(path.join(electron, '.e2e-install.lock'))).toBe(false);
-  });
-
-  it.skipIf(process.platform === 'win32')('holds the lock until a cancelled download\'s install.js has exited', async () => {
-    const project = path.join(root, 'cancelled');
-    const electron = path.join(project, 'node_modules', 'electron');
-    mkdirSync(electron, { recursive: true });
-    writeFileSync(path.join(project, 'package.json'), '{}');
-    writeFileSync(path.join(electron, 'package.json'), JSON.stringify({ name: 'electron', version: '45.5.0', main: 'index.js' }));
-    // An install.js that takes half a second to stop when told to, as one mid-extraction can. It says when it listens,
-    // so the cancel never comes before it does, however slowly the machine starts it.
-    writeFileSync(path.join(electron, 'install.js'), `const fs = require('node:fs');
-process.on('SIGTERM', () => setTimeout(() => { fs.writeFileSync('exited', ''); process.exit(1); }, 500));
-console.log('listening for SIGTERM');
-setInterval(() => undefined, 1000);
-`);
-    const cancel = new AbortController();
-    const log = (line: string): void => {
-      if (line === 'listening for SIGTERM') cancel.abort();
-    };
-    await expect(ensureElectronBinary(project, undefined, { PATH: process.env['PATH'] }, log, cancel.signal)).rejects.toThrow();
-    expect(existsSync(path.join(electron, 'exited'))).toBe(true);
-    expect(existsSync(path.join(electron, '.e2e-install.lock'))).toBe(false);
-  });
-
-  it('says it waits on a lock another run holds, and takes over one a killed run left', async () => {
-    const project = path.join(root, 'locked');
-    const electron = path.join(project, 'node_modules', 'electron');
-    mkdirSync(electron, { recursive: true });
-    writeFileSync(path.join(project, 'package.json'), '{}');
-    writeFileSync(path.join(electron, 'package.json'), JSON.stringify({ name: 'electron', version: '45.5.0', main: 'index.js' }));
-    writeFileSync(path.join(electron, 'install.js'), `const fs = require('node:fs'); fs.mkdirSync('dist', { recursive: true }); fs.writeFileSync('dist/electron', ''); fs.writeFileSync('path.txt', 'electron');`);
-    const lock = path.join(electron, '.e2e-install.lock');
-    mkdirSync(lock);
-    const lines: string[] = [];
-    const waited = new AbortController();
-    setTimeout(() => waited.abort(), 400);
-    await expect(ensureElectronBinary(project, undefined, { PATH: process.env['PATH'] }, (line) => void lines.push(line), waited.signal)).rejects.toThrow();
-    // Once, however long it waits; the package's path is the one resolved, links and all.
-    expect(lines).toEqual([expect.stringMatching(/^waiting for another run's download of the Electron binary \(.*\)$/)]);
-    expect(lines[0]).toContain(path.join('locked', 'node_modules', 'electron', '.e2e-install.lock'));
-    // Untouched for a minute: its run was killed, and the next one downloads.
-    const old = new Date(Date.now() - 60_000);
-    utimesSync(lock, old, old);
-    await ensureElectronBinary(project, undefined, { PATH: process.env['PATH'] }, () => undefined, new AbortController().signal);
-    expect(existsSync(path.join(electron, 'dist', 'electron'))).toBe(true);
-    expect(existsSync(lock)).toBe(false);
-  });
-
-  it('leaves a stale lock to the run taking it over, and takes over a takeover a killed run left', async () => {
-    const project = path.join(root, 'takeover');
-    const electron = path.join(project, 'node_modules', 'electron');
-    mkdirSync(electron, { recursive: true });
-    writeFileSync(path.join(project, 'package.json'), '{}');
-    writeFileSync(path.join(electron, 'package.json'), JSON.stringify({ name: 'electron', version: '45.5.0', main: 'index.js' }));
-    writeFileSync(path.join(electron, 'install.js'), `const fs = require('node:fs'); fs.mkdirSync('dist', { recursive: true }); fs.writeFileSync('dist/electron', ''); fs.writeFileSync('path.txt', 'electron');`);
-    const lock = path.join(electron, '.e2e-install.lock');
-    const takeover = `${lock}.takeover`;
-    const old = new Date(Date.now() - 60_000);
-    mkdirSync(lock);
-    utimesSync(lock, old, old);
-    // Another run found the same stale lock and is removing it: this one waits rather than touch the lock.
-    mkdirSync(takeover);
-    const waited = new AbortController();
-    setTimeout(() => waited.abort(), 400);
-    await expect(ensureElectronBinary(project, undefined, { PATH: process.env['PATH'] }, () => undefined, waited.signal)).rejects.toThrow();
-    expect(existsSync(lock)).toBe(true);
-    expect(existsSync(path.join(electron, 'dist', 'electron'))).toBe(false);
-    // That run was killed mid-takeover: once its takeover is stale too, the next run removes both and downloads.
-    utimesSync(takeover, old, old);
-    await ensureElectronBinary(project, undefined, { PATH: process.env['PATH'] }, () => undefined, new AbortController().signal);
-    expect(existsSync(path.join(electron, 'dist', 'electron'))).toBe(true);
-    expect(existsSync(lock)).toBe(false);
-    expect(existsSync(takeover)).toBe(false);
   });
 
   it('names the variable, and downloads nothing, when ELECTRON_OVERRIDE_DIST_PATH points where no binary is', async () => {
