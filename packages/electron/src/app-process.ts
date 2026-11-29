@@ -471,6 +471,18 @@ async function stop(app: RunningApp, graceMs: number): Promise<void> {
   if (graceMs > 0 && (await quitGracefully(app, graceMs))) return;
   process.killNow();
   // Its files in the user-data directory are deleted next: wait, briefly, until it has let go of them.
+/**
+ * A stderr line as a failed launch quotes it: its first `QUOTED_LINE_CHARS`
+ * characters, cut at white space. A cut inside a word could keep the start of
+ * a secret, which the run's redaction, matching whole values only, would let
+ * through; a line with no white space early enough is not quoted at all.
+ */
+function quotedLine(line: string): string {
+  if (line.length <= QUOTED_LINE_CHARS) return line;
+  const cut = /^[\s\S]*\s/.exec(line.slice(0, QUOTED_LINE_CHARS + 1))?.[0].trimEnd() ?? '';
+  return cut === '' ? `(a line of ${line.length} characters)` : `${cut} …`;
+}
+
   await answerWithin(process.exited, EXIT_WAIT_MS);
 }
 
@@ -556,7 +568,7 @@ function launchError(
 /** What the app wrote to stderr, for a failure's message; empty when it wrote nothing. */
 function stderrQuote(process: ElectronProcess): string {
   // A line is quoted to its start: a minified stack or a data: URL in one would fill the report.
-  const lines = process.stderrTail(QUOTED_STDERR_LINES).map((line) => (line.length > QUOTED_LINE_CHARS ? `${line.slice(0, QUOTED_LINE_CHARS)}…` : line));
+  const lines = process.stderrTail(QUOTED_STDERR_LINES).map(quotedLine);
   return lines.length === 0 ? '' : `. The app wrote to stderr:\n${lines.join('\n')}`;
 }
 

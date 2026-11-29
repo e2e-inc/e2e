@@ -160,10 +160,12 @@ describe('launch', () => {
     expect(String(await launch().then(() => undefined, (error: unknown) => error))).toMatch(/license failure/);
   });
 
-  it('quotes the start of a long stderr line, not all of it', async () => {
-    const { launch } = appWith(`process.stderr.write('x'.repeat(100000) + '\\n'); process.exit(3);`);
+  it('quotes the start of a long stderr line, cut at white space, and no part of a word it would cut', async () => {
+    const { launch } = appWith(`process.stderr.write('x'.repeat(498) + ' ' + 'y'.repeat(5000) + '\\n' + 'z'.repeat(5000) + '\\n'); process.exit(3);`);
     const message = String(await launch().then(() => undefined, (error: unknown) => error));
-    expect(message).toMatch(/x{500}…/);
+    expect(message).toMatch(/x{498} …/);
+    expect(message).toContain('(a line of 5000 characters)');
+    expect(message).not.toMatch(/[yz]{2}/);
     expect(message.length).toBeLessThan(2000);
   });
 
