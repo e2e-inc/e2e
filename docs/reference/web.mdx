@@ -1755,6 +1755,11 @@ characters from every name:
 - A `RegExp` name matches the browser's name, glyph included, so don't
   anchor it: `/Login/`.
 
+A zero-width space and a soft hyphen (`&shy;`) draw nothing, and a name
+drops them too, as `getByRole` does: `<a>Datenschutz&shy;erklärung</a>` is
+`link "Datenschutzerklärung"`, and `toHaveAccessibleName('Datenschutzerklärung')`
+holds for it.
+
 ## Semantic capture recovery
 
 When the semantic reader times out, agent observations can recover with a

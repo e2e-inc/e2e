@@ -501,9 +501,16 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
    */
   const ICON_GLYPHS = /\p{Co}/gu;
 
-  /** A computed name or label as the tree reports it: each icon glyph a space, whitespace collapsed. */
+  /**
+   * A zero-width space and a soft hyphen draw nothing where they sit, so a
+   * name drops them, as Playwright's `getByRole` does: `Datenschutz&shy;erklärung`
+   * is the link "Datenschutzerklärung".
+   */
+  const INVISIBLE_BREAKS = /[\u200b\u00ad]/g;
+
+  /** A computed name or label as the tree reports it: each icon glyph a space, invisible breaks dropped, whitespace collapsed. */
   const withoutGlyphs = (name: string): string => {
-    const spaced = name.replace(ICON_GLYPHS, ' ');
+    const spaced = name.replace(ICON_GLYPHS, ' ').replace(INVISIBLE_BREAKS, '');
     return spaced === name ? name : spaced.replace(/\s+/g, ' ').trim();
   };
 
