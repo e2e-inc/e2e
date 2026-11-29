@@ -60,7 +60,8 @@ export function sleep(ms: number, signal: AbortSignal): Promise<void> {
 
 /**
  * What `init` needs of an `appPath` bundle: an Info.plist naming the
- * bundle id, which is the target's `bundleId` when that is set too.
+ * bundle id, which is the target's `bundleId` when that is set too, and the
+ * executable macOS launches, present and runnable by this user.
  */
 export async function checkBundle(bundle: string, bundleId: string | undefined, signal: AbortSignal): Promise<{ bundleId: string } | { problem: string }> {
   const plist = path.join(bundle, 'Contents', 'Info.plist');
@@ -76,12 +77,10 @@ export async function checkBundle(bundle: string, bundleId: string | undefined, 
     return { problem: `app.bundleId "${bundleId}" is not the CFBundleIdentifier "${declared}" of app.appPath ${bundle}; the build at appPath is what app.open() launches` };
   }
   // A build cut short can leave the plist without the binary it names, and a copy can drop its execute bits: macOS
-  // refuses to launch either.
-  const executable = await read('CFBundleExecutable');
-  if (executable === '' || !existsSync(path.join(bundle, 'Contents', 'MacOS', executable))) {
-    return { problem: `app.appPath ${bundle} has no executable${executable === '' ? ': its Info.plist names no CFBundleExecutable' : ` Contents/MacOS/${executable}, which its Info.plist names`}. Build the app first` };
-  }
+  // refuses to launch either. With no CFBundleExecutable, macOS runs the binary named after the bundle.
+  const executable = (await read('CFBundleExecutable')) || path.basename(bundle, '.app');
   const binary = path.join(bundle, 'Contents', 'MacOS', executable);
+  if (!existsSync(binary)) return { problem: `app.appPath ${bundle} has no executable Contents/MacOS/${executable}. Build the app first` };
   const runnable = await stat(binary).then((info) => info.isFile(), () => false) && (await access(binary, constants.X_OK).then(() => true, () => false));
   if (!runnable) return { problem: `${binary} is not an executable file, so macOS cannot launch app.appPath ${bundle}; rebuild it, or restore its execute permission` };
   return { bundleId: declared };

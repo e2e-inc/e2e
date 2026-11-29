@@ -2243,6 +2243,10 @@ describe('DesktopSurface: doctor', () => {
     mkdirSync(path.join(directory, 'Copied.app', 'Contents', 'MacOS'), { recursive: true });
     writeFileSync(path.join(directory, 'Copied.app', 'Contents', 'Info.plist'), plist(named));
     writeFileSync(path.join(directory, 'Copied.app', 'Contents', 'MacOS', 'Built'), '', { mode: 0o644 });
+    // With no CFBundleExecutable, macOS launches the binary named after the bundle.
+    mkdirSync(path.join(directory, 'Unnamed.app', 'Contents', 'MacOS'), { recursive: true });
+    writeFileSync(path.join(directory, 'Unnamed.app', 'Contents', 'Info.plist'), plist('<key>CFBundleIdentifier</key><string>dev.e2e.unnamed</string>'));
+    writeFileSync(path.join(directory, 'Unnamed.app', 'Contents', 'MacOS', 'Unnamed'), '', { mode: 0o755 });
     const surface = new DesktopSurface(resolveOptions({}), 'macos', () => fakeDriver());
     const appPath = async (app: { appPath: string; bundleId?: string }) => (await surface.doctor({ targetName: 'mac', projectRoot: directory, app, env: {}, headed: false, signal, log: () => undefined })).find((check) => check.id === 'app-path');
     expect(await appPath({ appPath: 'Anonymous.app' })).toMatchObject({ status: 'fail', message: expect.stringMatching(/declares no CFBundleIdentifier/) });
@@ -2250,5 +2254,8 @@ describe('DesktopSurface: doctor', () => {
     expect(await appPath({ appPath: 'Built.app', bundleId: 'dev.e2e.built' })).toMatchObject({ status: 'pass' });
     expect(await appPath({ appPath: 'Partial.app' })).toMatchObject({ status: 'fail', message: expect.stringMatching(/has no executable Contents\/MacOS\/Built/) });
     expect(await appPath({ appPath: 'Copied.app' })).toMatchObject({ status: 'fail', message: expect.stringMatching(/is not an executable file/) });
+    expect(await appPath({ appPath: 'Unnamed.app' })).toMatchObject({ status: 'pass' });
+    rmSync(path.join(directory, 'Unnamed.app', 'Contents', 'MacOS', 'Unnamed'));
+    expect(await appPath({ appPath: 'Unnamed.app' })).toMatchObject({ status: 'fail', message: expect.stringMatching(/has no executable Contents\/MacOS\/Unnamed/) });
   });
 });
