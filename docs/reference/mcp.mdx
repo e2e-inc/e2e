@@ -348,7 +348,9 @@ name with the line it was thrown on.
 #### `test_lines`
 
 Returns, in order, the test lines from session actions and passing
-[`run_code`](#run_code) statements. Takes no arguments.
+[`run_code`](#run_code) statements. Takes no arguments. When a line uses
+the engine's fixture, such as `desktop`, the draft says to import `test` from
+the engine's package, since only that `test` declares the fixture.
 
 After `open_session {test}`, the lines continue that test from where it
 stopped. After `open_session {attach}`, they belong at the held test's
@@ -384,15 +386,19 @@ Test line: await screen.getByRole("button", "Sign in").tap();
 | `type` into a node | `fill(value)`; a credential's username as `credentials.user(name).username` |
 | `type_secret` | `fill(credentials.user(name).password)` or `fill(secrets.get(name))`, never the value |
 | `press` on a node, once | `press(key)` |
+| `type` or `press` with no target, on a desktop target | `desktop.keyboard.type(value)` or `desktop.keyboard.press(key)` |
 | `select`, `check` | `selectOption(label)`, `check()` or `uncheck()` |
 | `drag`, `upload` | `dragTo(locator)`, `setInputFiles(files)` |
-| `scroll_to` a node | `scrollIntoView()` |
+| `scroll_to` a node | `scrollIntoView()`; for a row its list holds out of view, when no other node has its role and name, `screen.scrollUntilVisible(locator)` |
 | `navigate`, `back` | `app.open(url)`, with a URL on the app's origin as its path; `app.back()` |
 | `tap_at` where the engine takes a bare point | `screen.tapAt({ x, y })` in the viewport's CSS pixels, with a comment that a point holds only while the layout does |
 | `tap_at`, `hover_at`, `type_at`, `press_at`, `select_at` on the listed control under the point | The control's line, as for `tap`, `hover`, `type`, `press`, and `select` by id |
 | `drag_at` between two listed controls | `dragTo(locator)` |
 
-No line: `type` or `press` with no target, `press` with `times` over 1,
+No line: `type` or `press` with no target, except on a desktop target, a
+`type` or `type_at` value that holds a secret (fill it with
+`type_secret`), an action on a node that reads as hidden when the only
+locators that find it find the text inside it, `press` with `times` over 1,
 `scroll`, `scroll_to` a text, `dismiss_keyboard`, `resize_viewport` (set the
 size with the engine's built-in fixture, `browser.setViewport` on web), `switch_tab`
 and `close_tab` (`browser.tabs()[tab - 1].activate()` and `.close()` on
