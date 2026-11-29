@@ -494,6 +494,11 @@ describe('DesktopSurface: the launch wait', () => {
     await expect(launched({ listWindows: [busy, ok([])] }, { runHeaded: true, openTimeoutMs: 15_000 })).rejects.toThrow(/listed no window within 10 s/);
   }, 30_000);
 
+  it("names the driver's failure when every window list of the launch stalled", async () => {
+    const busy = failure('APP_UNRESPONSIVE', 'not_delivered', 'the app did not answer its window list in time', { retryable: true });
+    await expect(launched({ listWindows: [busy] }, { runHeaded: true, openTimeoutMs: 15_000 })).rejects.toThrow(/the last read failed with APP_UNRESPONSIVE \(the app did not answer its window list in time\)/);
+  }, 30_000);
+
   it('reads until the end of the launch wait, so a window that shows up late still opens', async () => {
     await launched({ listWindows: [{ ok: true, data: [], sleepMs: 9_100 }, windows(() => [{ id: 'w-mine', is_focused: true }])] }, { openTimeoutMs: 15_000, observe: false });
   }, 30_000);

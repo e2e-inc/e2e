@@ -9,8 +9,17 @@ export const LAUNCH_READY_MS = 10_000;
 
 /** The cause of a read of an app that quit since it launched. */
 export const QUIT = new Error('the app quit');
-/** The cause of a retryable read that failed listing the app's windows: it saw none, nor that there are none. */
-export const UNLISTED = new Error('the app did not list its windows in time');
+/** The retryable reads that failed listing the app's windows: each saw none, nor that there are none. */
+const unlistedReads = new WeakSet<Error>();
+
+/**
+ * `error`, a retryable read that failed listing the app's windows, marked as one: it saw no window. Its cause stays
+ * the driver's failure, which the launch's error reports when no read gets further.
+ */
+export function unlisted(error: EngineError): EngineError {
+  unlistedReads.add(error);
+  return error;
+}
 
 /** What the launch wait asks of the surface that launched the app. */
 export interface LaunchedApp {
@@ -73,7 +82,7 @@ export async function windowReadable(operation: OperationContext, launched: Laun
       const stale = cause instanceof EngineError && cause.code === 'NODE_STALE' && cause.retryable;
       if (!(cause instanceof EngineError && (stale || cause.cause === QUIT))) throw cause;
       // A window list the app did not answer in time saw no window: an app still starting up answers it so.
-      if (stale && cause.cause !== UNLISTED) sawWindow = true;
+      if (stale && !unlistedReads.has(cause)) sawWindow = true;
     }
     // A window whose root the app did not answer for is there but not readable yet, which is what this wait is for.
     if (screen !== undefined && !screen.rootUnread) return;

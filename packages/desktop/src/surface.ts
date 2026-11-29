@@ -42,7 +42,7 @@ import { toCombo } from './keys.ts';
 import { abandon, alive, APP_FILE, checkBundle, inheritedEnv, killed, OWNER_FILE, sleep, STATE_PREFIX, sweepStateDirectories } from './launch-ownership.ts';
 import { launchArgumentList } from './launch-arguments.ts';
 import { handOffClause, type WindowsRead } from './launch-report.ts';
-import { LAUNCH_READY_MS, QUIT, UNLISTED, windowReadable } from './launch-wait.ts';
+import { LAUNCH_READY_MS, QUIT, unlisted, windowReadable } from './launch-wait.ts';
 import { ROOT_ID, projectSnapshot, type NodeBinding, type ProjectedScreen, type RawSnapshot, type Rect } from './nodes.ts';
 import type { DesktopPlatform, ResolvedDesktopOptions } from './options.ts';
 import { describeCapture, encodePng, windowImage } from './png.ts';
@@ -845,7 +845,7 @@ export class DesktopSurface {
         return [];
       }
       const error = translate(cause, 'list windows', false);
-      if (error instanceof EngineError && error.code === 'NODE_STALE') throw new EngineError('NODE_STALE', error.message, { retryable: true, cause: UNLISTED });
+      if (error instanceof EngineError && error.code === 'NODE_STALE') throw unlisted(error);
       throw error;
     }
   }
