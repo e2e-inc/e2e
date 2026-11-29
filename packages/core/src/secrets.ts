@@ -2,7 +2,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { credentialBrand, secretBrand } from './internal/brands.ts';
-import { ConfigurationError } from './internal/errors.ts';
+import { ConfigurationError, TestError } from './internal/errors.ts';
 import { realmSlot } from './internal/realm-slot.ts';
 import { credentialNamed, envName } from './config/secrets.ts';
 import type { Credential, Credentials, Secret, SecretPurpose, Secrets } from './types.ts';
@@ -111,7 +111,7 @@ function requireRegistry(caller: string, code: 'AUTH_CREDENTIAL_UNAVAILABLE' | '
  */
 export function secretHandle({ name, purpose }: RegisteredSecret): Secret {
   const notText = (): never => {
-    throw new ConfigurationError(
+    throw new TestError(
       'INVALID_ARGUMENT',
       `the secret ${JSON.stringify(name)} is a handle, not its text: pass it alone to fill(), which types the value, and type the text around it with its own step`,
     );

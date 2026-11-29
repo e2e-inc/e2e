@@ -167,7 +167,7 @@ describe('secret handles', () => {
   it('refuse to become text, which a fill would type as "[object Object]"', async () => {
     const { secretHandle } = await import('@e2e-dev/core/lib/secrets');
     const handle = secretHandle({ name: 'ada.password', purpose: 'password' });
-    expect(() => `key ${String(handle)}`).toThrow(/is a handle, not its text/);
+    expect(() => `key ${String(handle)}`).toThrow(expect.objectContaining({ category: 'test', code: 'INVALID_ARGUMENT', message: expect.stringContaining('is a handle, not its text') }));
     expect(() => 'x ' + (handle as unknown as string)).toThrow(/is a handle, not its text/);
     expect(handle.name).toBe('ada.password');
   });
