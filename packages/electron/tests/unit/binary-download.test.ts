@@ -328,7 +328,7 @@ describe('downloading the Electron binary', { timeout: 60_000 }, () => {
     expect(await second).toBe(true);
   });
 
-  it('keeps an explicitly supplied binary in the package dist usable without path.txt when no download started', async () => {
+  it('as a guard for a binary supplied by hand: keeps one in the package dist usable without path.txt when no download started', async () => {
     const { electron, projects, installs } = fixture('manual-dist');
     const dist = path.join(electron, 'dist');
     mkdirSync(dist);
