@@ -350,6 +350,37 @@ describe('projectTree', () => {
     expect(find(root, (node) => node.testId === 'rule').states?.disabled).toBe(true);
   });
 
+  it('reads the role an inherited aria-disabled needs as the web does: the first valid role token, and a cell\'s role from its table', () => {
+    // #document > BODY > DIV aria-disabled=true > [
+    //   DIV role="x-foo button" #listed,
+    //   TABLE role=grid > TBODY > TR > TD #gridcell,
+    //   TABLE > TBODY > TR > TD #cell,
+    //   TABLE > TR > TH #lone,
+    //   TABLE > TBODY > [TR > TH #header, TR > TD],
+    // ]
+    const strings = ['#document', 'BODY', 'DIV', 'TABLE', 'TBODY', 'TR', 'TD', 'TH', 'aria-disabled', 'true', 'role', 'x-foo button', 'grid', 'data-testid', 'listed', 'gridcell', 'cell', 'lone', 'header'];
+    const document: SnapshotDocument = {
+      nodes: {
+        backendNodeId: Array.from({ length: 21 }, (_, at) => at + 1),
+        nodeName: [0, 1, 2, 2, 3, 4, 5, 6, 3, 4, 5, 6, 3, 5, 7, 3, 4, 5, 7, 5, 6],
+        nodeType: [9, ...Array.from({ length: 20 }, () => 1)],
+        parentIndex: [-1, 0, 1, 2, 2, 4, 5, 6, 2, 8, 9, 10, 2, 12, 13, 2, 15, 16, 17, 16, 19],
+        attributes: [[], [], [8, 9], [10, 11, 13, 14], [10, 12], [], [], [13, 15], [], [], [], [13, 16], [], [], [13, 17], [], [], [], [13, 18], [], []],
+      },
+      layout: { nodeIndex: [], bounds: [] },
+    };
+    const ax: AXNode[] = [{ nodeId: '1', ignored: false, role: { value: 'RootWebArea' }, backendDOMNodeId: 1 }];
+    const { root } = projectTree(ax, new DomSnapshot(document, strings), { scale: 1, scrollX: 0, scrollY: 0, width: 640, height: 480 }, { mode: 'node', testIdAttribute: 'data-testid', idOf: (id) => `1.${id}`, rootId: 'window' });
+    // `x-foo` is no WAI-ARIA role: the element is a button.
+    expect(find(root, (node) => node.testId === 'listed').states?.disabled).toBe(true);
+    // A grid's cell is a gridcell, which aria-disabled reaches; a plain table's is a cell, which it does not.
+    expect(find(root, (node) => node.testId === 'gridcell').states?.disabled).toBe(true);
+    expect(find(root, (node) => node.testId === 'cell').states?.disabled).toBeUndefined();
+    // A header alone in a table of one row has no role; in a table of two rows it is a column header.
+    expect(find(root, (node) => node.testId === 'lone').states?.disabled).toBeUndefined();
+    expect(find(root, (node) => node.testId === 'header').states?.disabled).toBe(true);
+  });
+
   it('reads a hidden treeitem and option the tree leaves out as checked by their aria-checked, as check() does', () => {
     const strings = ['#document', 'BODY', 'DIV', 'role', 'treeitem', 'option', 'aria-checked', 'true', 'false', 'data-testid', 'item', 'choice'];
     const document: SnapshotDocument = {

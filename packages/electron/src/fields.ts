@@ -6,7 +6,7 @@
  */
 
 import type { SemanticNode } from '@e2e-dev/core/engine';
-import { isSecureField, type DomFacts } from './snapshot.ts';
+import { explicitRoleOf, isSecureField, type DomFacts } from './snapshot.ts';
 
 /** The fields of a Chromium `AXValue` the projection reads. */
 interface AXValue {
@@ -316,21 +316,24 @@ const ARIA_DISABLED_ROLES = new Set([
 ]);
 
 /**
- * The tags outside `NATIVE_CONTROLS` whose role, as the web engine's `tagRole`
- * reads it, is one `ARIA_DISABLED_ROLES` holds. A link needs an `href`.
+ * The tags outside `NATIVE_CONTROLS` and table cells whose role, as the web
+ * engine's `tagRole` reads it, is one `ARIA_DISABLED_ROLES` holds. A link
+ * needs an `href`.
  */
-const TAG_WIDGET_ROLES: Readonly<Record<string, string>> = { A: 'link', TR: 'row', TH: 'columnheader', HR: 'separator', DETAILS: 'group', ADDRESS: 'group' };
+const TAG_WIDGET_ROLES: Readonly<Record<string, string>> = { A: 'link', TR: 'row', HR: 'separator', DETAILS: 'group', ADDRESS: 'group' };
 
 /**
  * The role of an element the tree leaves out, as far as an inherited
- * `aria-disabled` needs it: the first token of its `role`, else an editing
- * host's textbox, else its tag's. The tree's role for such an element is
- * `generic`, which says nothing.
+ * `aria-disabled` needs it: the first token of its `role` that names a
+ * WAI-ARIA role, else an editing host's textbox, else its tag's (a table
+ * cell's from its table). The tree's role for such an element is `generic`,
+ * which says nothing.
  */
 function domRoleOf(facts: DomFacts): string | undefined {
-  const explicit = facts.attributes['role']?.trim().toLowerCase().split(/\s+/)[0];
-  if (explicit !== undefined && explicit !== '') return explicit;
+  const explicit = explicitRoleOf(facts.attributes);
+  if (explicit !== undefined) return explicit;
   if (isEditingHost(facts)) return 'textbox';
+  if (facts.nodeName === 'TD' || facts.nodeName === 'TH') return facts.cellRole;
   if (facts.nodeName === 'A' && !('href' in facts.attributes)) return undefined;
   return TAG_WIDGET_ROLES[facts.nodeName];
 }

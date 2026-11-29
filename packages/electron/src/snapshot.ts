@@ -50,6 +50,37 @@ const CONTROL_TAGS = new Set(['A', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'SUM
 /** `Node.TEXT_NODE`. */
 const TEXT_NODE = 3;
 
+/** `Node.ELEMENT_NODE`. */
+const ELEMENT_NODE = 1;
+
+/**
+ * The concrete WAI-ARIA roles, as the web engine's `ARIA_ROLES` in
+ * `packages/web/src/in-page/read-semantics.ts` lists them: a `role` token
+ * outside it is skipped.
+ */
+const ARIA_ROLES = new Set([
+  'alert', 'alertdialog', 'application', 'article', 'banner', 'blockquote', 'button', 'caption',
+  'cell', 'checkbox', 'code', 'columnheader', 'combobox', 'complementary', 'contentinfo', 'definition',
+  'deletion', 'dialog', 'directory', 'document', 'emphasis', 'feed', 'figure', 'form',
+  'generic', 'grid', 'gridcell', 'group', 'heading', 'img', 'insertion', 'link',
+  'list', 'listbox', 'listitem', 'log', 'main', 'mark', 'marquee', 'math',
+  'meter', 'menu', 'menubar', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'navigation', 'none',
+  'note', 'option', 'paragraph', 'presentation', 'progressbar', 'radio', 'radiogroup', 'region',
+  'row', 'rowgroup', 'rowheader', 'scrollbar', 'search', 'searchbox', 'separator', 'slider',
+  'spinbutton', 'status', 'strong', 'subscript', 'superscript', 'switch', 'tab', 'table',
+  'tablist', 'tabpanel', 'term', 'textbox', 'time', 'timer', 'toolbar', 'tooltip',
+  'tree', 'treegrid', 'treeitem',
+]);
+
+/**
+ * An element's explicit role: the first token of its `role` that names a
+ * concrete WAI-ARIA role, as the web engine's `explicitRole` reads it (case
+ * as written), so `role="x-foo button"` is a button.
+ */
+export function explicitRoleOf(attributes: Readonly<Record<string, string>>): string | undefined {
+  return (attributes['role'] ?? '').split(/[ \t\n\f\r]+/).find((role) => ARIA_ROLES.has(role));
+}
+
 /** One element's facts from the snapshot. */
 export interface DomFacts {
   /** The node's position in the snapshot, its document order. */
@@ -84,6 +115,13 @@ export interface DomFacts {
    * there holding it outside its first legend.
    */
   readonly inheritsDisabled: boolean;
+  /**
+   * A `td`'s or `th`'s role from its table, as the web engine's `tagRole`
+   * reads it: `gridcell` in a grid's or treegrid's table, else `cell`;
+   * `rowheader` or `columnheader`, or none for a lone header in a table of
+   * one row. Absent on any other element.
+   */
+  readonly cellRole?: string;
 }
 
 /** A password input: it reports no value and no text, and a screenshot paints it over. */
@@ -123,6 +161,8 @@ export class DomSnapshot {
   private readonly inShadowTree: ReadonlySet<number>;
   /** The nodes whose computed `visibility` is `hidden` or `collapse`. */
   private readonly invisible = new Set<number>();
+  /** Per element, its element children in order; built on the first table cell's read. */
+  private elementChildren: Map<number, number[]> | undefined;
 
   constructor(document: SnapshotDocument, strings: readonly string[]) {
     const { nodes, layout } = document;
@@ -322,6 +362,7 @@ export class DomSnapshot {
       const box = bounds.get(index);
       const editable = this.attributesAt(index)['contenteditable'];
       const editor = editable === undefined || editable.toLowerCase() === 'false' ? undefined : [...this.subtree(index)].map((at) => this.sourceText(at) ?? '').join('');
+      const cellRole = this.cellRoleOf(index, withText);
       this.facts.set(backendNodeId, {
         index,
         nodeName: this.nameAt(index),
@@ -338,8 +379,67 @@ export class DomSnapshot {
         ...(selected === undefined ? {} : { selectValue: selected }),
         ...(option === undefined ? {} : { optionValue: option }),
         ...(box === undefined ? {} : { bounds: box }),
+        ...(cellRole === undefined ? {} : { cellRole }),
       });
     });
+  }
+
+  /** See `DomFacts.cellRole`; undefined for a header with no role. `withText` holds the nodes whose text is not blank. */
+  private cellRoleOf(index: number, withText: ReadonlySet<number>): string | undefined {
+    const name = this.nameAt(index);
+    if (name !== 'TD' && name !== 'TH') return undefined;
+    let table = -1;
+    for (const at of this.ancestorsInTree(index)) {
+      if (this.nameAt(at) === 'TABLE') {
+        table = at;
+        break;
+      }
+    }
+    if (name === 'TD') {
+      const role = table === -1 ? undefined : explicitRoleOf(this.attributesAt(table));
+      return role === 'grid' || role === 'treegrid' ? 'gridcell' : 'cell';
+    }
+    const scope = (this.attributesAt(index)['scope'] ?? '').toLowerCase();
+    if (scope === 'row' || scope === 'rowgroup') return 'rowheader';
+    if (scope === 'col' || scope === 'colgroup') return 'columnheader';
+    const parent = this.parents[index] ?? -1;
+    const siblings = this.childrenOf(parent);
+    const at = siblings.indexOf(index);
+    const previous = siblings[at - 1];
+    const next = siblings[at + 1];
+    if (previous === undefined && next === undefined) {
+      const inRow = parent >= 0 && this.nameAt(parent) === 'TR' && table !== -1;
+      return inRow && this.rowCount(table) <= 1 ? undefined : 'columnheader';
+    }
+    if (previous !== undefined && next !== undefined && this.nameAt(previous) === 'TH' && this.nameAt(next) === 'TH') return 'columnheader';
+    const isData = (cell: number | undefined): boolean => cell !== undefined && this.nameAt(cell) === 'TD' && (withText.has(cell) || this.childrenOf(cell).length > 0);
+    return isData(previous) || isData(next) ? 'rowheader' : 'columnheader';
+  }
+
+  /** A node's element children, in order. */
+  private childrenOf(index: number): readonly number[] {
+    if (this.elementChildren === undefined) {
+      const children = new Map<number, number[]>();
+      this.parents.forEach((parent, at) => {
+        if (this.types[at] !== undefined && this.types[at] !== ELEMENT_NODE) return;
+        const list = children.get(parent);
+        if (list === undefined) children.set(parent, [at]);
+        else list.push(at);
+      });
+      this.elementChildren = children;
+    }
+    return this.elementChildren.get(index) ?? [];
+  }
+
+  /** How many rows `HTMLTableElement.rows` lists: the table's own rows and those of its row groups. */
+  private rowCount(table: number): number {
+    let count = 0;
+    for (const child of this.childrenOf(table)) {
+      const name = this.nameAt(child);
+      if (name === 'TR') count += 1;
+      else if (name === 'THEAD' || name === 'TBODY' || name === 'TFOOT') count += this.childrenOf(child).filter((row) => this.nameAt(row) === 'TR').length;
+    }
+    return count;
   }
 
   /** See `DomFacts.ariaDisabled`. */
