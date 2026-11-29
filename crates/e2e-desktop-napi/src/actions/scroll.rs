@@ -35,8 +35,13 @@ fn listed_bar(element: &Element, vertical: bool) -> Result<Option<Element>, AXEr
         }
         let along = match stalled(child.attribute("AXOrientation"))?.as_ref().and_then(Value::text) {
             Some(shown) => shown == orientation,
-            // No orientation: a vertical bar is taller than it is wide.
-            None => child.frame().is_some_and(|(_, _, width, height)| (height > width) == vertical),
+            // No orientation: a vertical bar is taller than it is wide. A frame the app did not answer in time is no proof
+            // the bar runs the other way; a bar that went away is none.
+            None => match child.read_frame() {
+                Ok(frame) => frame.is_some_and(|(_, _, width, height)| (height > width) == vertical),
+                Err(ax::AX_CANNOT_COMPLETE) => return Err(ax::AX_CANNOT_COMPLETE),
+                Err(_) => false,
+            },
         };
         if along {
             return Ok(Some(child));
