@@ -341,6 +341,26 @@ describe('projectTree', () => {
     expect(find(root, (node) => node.testId === 'choice').states?.checked).toBe(false);
   });
 
+  it('reads a hidden editing host the tree leaves out by its text, and an invisible one as empty, as innerText does', () => {
+    // #document > BODY > [DIV contenteditable #hidden > [#text "Hello ", B > #text "world"], DIV contenteditable #invisible (box, visibility hidden) > #text "Hi"]
+    const strings = ['#document', 'BODY', 'DIV', 'B', '#text', 'contenteditable', '', 'data-testid', 'hidden', 'invisible', 'Hello ', 'world', 'Hi'];
+    const document: SnapshotDocument = {
+      nodes: {
+        backendNodeId: [1, 2, 3, 4, 5, 6, 7, 8],
+        nodeName: [0, 1, 2, 4, 3, 4, 2, 4],
+        nodeType: [9, 1, 1, 3, 1, 3, 1, 3],
+        nodeValue: [-1, -1, -1, 10, -1, 11, -1, 12],
+        parentIndex: [-1, 0, 1, 2, 2, 4, 1, 6],
+        attributes: [[], [], [5, 6, 7, 8], [], [], [], [5, 6, 7, 9], []],
+      },
+      layout: { nodeIndex: [6, 7], bounds: [[0, 0, 50, 10], [0, 0, 20, 10]], styles: [[13], [13]] },
+    };
+    const ax: AXNode[] = [{ nodeId: '1', ignored: false, role: { value: 'RootWebArea' }, backendDOMNodeId: 1 }];
+    const { root } = projectTree(ax, new DomSnapshot(document, [...strings, 'hidden']), { scale: 1, scrollX: 0, scrollY: 0, width: 640, height: 480 }, { mode: 'node', testIdAttribute: 'data-testid', idOf: (id) => `1.${id}`, rootId: 'window' });
+    expect(find(root, (node) => node.testId === 'hidden').value).toBe('Hello world');
+    expect(find(root, (node) => node.testId === 'invisible').value).toBe('');
+  });
+
   it('shows an element with no box of its own while something inside it is rendered, and hides one whose box has no size', () => {
     const strings = ['#document', 'BODY', 'UL', 'LI', 'DIV', 'P'];
     const document: SnapshotDocument = {

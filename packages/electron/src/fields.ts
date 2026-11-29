@@ -214,6 +214,18 @@ function rangeValueOf(node: AXNode | undefined, facts: DomFacts | undefined, rol
   return native ?? (role === 'slider' || role === 'spinbutton' ? '' : undefined);
 }
 
+/**
+ * The value of an editing host the tree leaves out, as the web reads it from
+ * `innerText`: a host with no box reads as its text content, one that is
+ * invisible as nothing. The zero-width no-break space an editor pads an empty
+ * line with is no text, and a lone newline is an empty editor.
+ */
+function hiddenEditorValue(facts: DomFacts): string {
+  if (facts.invisible) return '';
+  const text = (facts.editorText ?? '').replaceAll('\uFEFF', '');
+  return text === '\n' ? '' : text;
+}
+
 function valueOf(node: AXNode | undefined, facts: DomFacts | undefined, role: string, policy: ProjectionPolicy): string | undefined {
   // A select's value is what its chosen option submits, as `select.value` reads it; its options name the labels.
   if (facts?.nodeName === 'SELECT') return facts.selectValue ?? '';
@@ -228,7 +240,7 @@ function valueOf(node: AXNode | undefined, facts: DomFacts | undefined, role: st
   // An editing host or an ARIA widget has no DOM value: its value is the one Chromium computes, for an editing host
   // with no role as for one with a textbox role. A combobox that only shows its choice (a div) has none, as on the
   // web; Chromium would echo its text.
-  if (isEditingHost(facts)) return stringOf(node?.value) ?? '';
+  if (isEditingHost(facts)) return node === undefined ? hiddenEditorValue(facts!) : (stringOf(node.value) ?? '');
   if (VALUE_ROLES.has(role) && role !== 'combobox') return stringOf(node?.value) ?? '';
   return undefined;
 }

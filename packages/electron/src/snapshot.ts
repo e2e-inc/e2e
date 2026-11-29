@@ -62,6 +62,8 @@ export interface DomFacts {
   readonly textValue?: string;
   /** Whether the node's text content holds anything but white space, as `textContent` reads it. */
   readonly hasText: boolean;
+  /** An editing host's (`contenteditable`) text content, white space as written. */
+  readonly editorText?: string;
   /** A select's value: what its first selected option submits. */
   readonly selectValue?: string;
   /** An option's value: its value attribute, else its text. */
@@ -318,6 +320,8 @@ export class DomSnapshot {
       const selected = selectValues.get(index);
       const option = optionValues.get(index);
       const box = bounds.get(index);
+      const editable = this.attributesAt(index)['contenteditable'];
+      const editor = editable === undefined || editable.toLowerCase() === 'false' ? undefined : [...this.subtree(index)].map((at) => this.sourceText(at) ?? '').join('');
       this.facts.set(backendNodeId, {
         index,
         nodeName: this.nameAt(index),
@@ -330,6 +334,7 @@ export class DomSnapshot {
         inheritsDisabled: this.inheritsDisabled(index),
         ...(input === undefined ? {} : { inputValue: input }),
         ...(text === undefined ? {} : { textValue: text }),
+        ...(editor === undefined ? {} : { editorText: editor }),
         ...(selected === undefined ? {} : { selectValue: selected }),
         ...(option === undefined ? {} : { optionValue: option }),
         ...(box === undefined ? {} : { bounds: box }),
