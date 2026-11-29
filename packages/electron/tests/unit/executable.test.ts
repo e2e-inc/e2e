@@ -59,14 +59,18 @@ setTimeout(() => { fs.mkdirSync('dist', { recursive: true }); fs.writeFileSync('
     mkdirSync(electron, { recursive: true });
     writeFileSync(path.join(project, 'package.json'), '{}');
     writeFileSync(path.join(electron, 'package.json'), JSON.stringify({ name: 'electron', version: '45.5.0', main: 'index.js' }));
-    // An install.js that takes half a second to stop when told to, as one mid-extraction can.
+    // An install.js that takes half a second to stop when told to, as one mid-extraction can. It says when it listens,
+    // so the cancel never comes before it does, however slowly the machine starts it.
     writeFileSync(path.join(electron, 'install.js'), `const fs = require('node:fs');
 process.on('SIGTERM', () => setTimeout(() => { fs.writeFileSync('exited', ''); process.exit(1); }, 500));
+console.log('listening for SIGTERM');
 setInterval(() => undefined, 1000);
 `);
     const cancel = new AbortController();
-    setTimeout(() => cancel.abort(), 200);
-    await expect(ensureElectronBinary(project, undefined, { PATH: process.env['PATH'] }, () => undefined, cancel.signal)).rejects.toThrow();
+    const log = (line: string): void => {
+      if (line === 'listening for SIGTERM') cancel.abort();
+    };
+    await expect(ensureElectronBinary(project, undefined, { PATH: process.env['PATH'] }, log, cancel.signal)).rejects.toThrow();
     expect(existsSync(path.join(electron, 'exited'))).toBe(true);
     expect(existsSync(path.join(electron, '.e2e-install.lock'))).toBe(false);
   });
