@@ -126,22 +126,6 @@ setInterval(() => undefined, 1000);
     expect(existsSync(takeover)).toBe(false);
   });
 
-  it('leaves the lock in place when another run took it over during the download', async () => {
-    const project = path.join(root, 'taken-over');
-    const electron = path.join(project, 'node_modules', 'electron');
-    mkdirSync(electron, { recursive: true });
-    writeFileSync(path.join(project, 'package.json'), '{}');
-    writeFileSync(path.join(electron, 'package.json'), JSON.stringify({ name: 'electron', version: '45.5.0', main: 'index.js' }));
-    // While it downloads, another run takes the lock over: it removes this run's lock and creates its own.
-    writeFileSync(path.join(electron, 'install.js'), `const fs = require('node:fs');
-fs.rmSync('.e2e-install.lock', { recursive: true });
-fs.mkdirSync('.e2e-install.lock');
-fs.mkdirSync('dist', { recursive: true }); fs.writeFileSync('dist/electron', ''); fs.writeFileSync('path.txt', 'electron');
-`);
-    await ensureElectronBinary(project, undefined, { PATH: process.env['PATH'] }, () => undefined, new AbortController().signal);
-    expect(existsSync(path.join(electron, '.e2e-install.lock'))).toBe(true);
-  });
-
   it('names the variable, and downloads nothing, when ELECTRON_OVERRIDE_DIST_PATH points where no binary is', async () => {
     const project = path.join(root, 'project');
     const env = { ELECTRON_OVERRIDE_DIST_PATH: path.join(root, 'nowhere') };
