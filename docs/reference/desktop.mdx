@@ -391,8 +391,8 @@ expect(await main.isActive()).toBe(true);
   `actionTimeout`.
 - `close()` presses the window's close button, so it fails on a window that
   stays open to ask about unsaved changes. A sheet or an alert window that
-  asks ends the wait at once. Closing a window that already closed does
-  nothing.
+  stays open a second ends the wait, not the action timeout. Closing a window
+  that already closed does nothing.
 - When the active window closes, `screen` reads the focused window again.
 - The Siri dialog macOS 27 can put over an app is read only when a test makes
   it active. The engine takes any untitled dialog that holds an element

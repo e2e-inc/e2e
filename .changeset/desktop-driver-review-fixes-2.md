@@ -11,7 +11,7 @@ Windows:
 - A window's sheet is part of it, not an extra window, and another window behind the sheet stays listed. The active window is the one `screen` reads.
 - `desktop.window({ title })` keeps a sticky RegExp anchored.
 - `waitForWindow` counts the whole call toward its timeout, takes a window found up to its end and none a read brings back after it, and activates the window it found though the app stalls once.
-- `window.close()` waits for a window that saves before it closes, and leaves alone a window whose app quit with it. One it cannot reach while the app runs fails as retryable `NODE_STALE`, not as closed. One that asks in an alert window of its own fails at once, not at the end of the action timeout.
+- `window.close()` waits for a window that saves before it closes, and leaves alone a window whose app quit with it. One it cannot reach while the app runs fails as retryable `NODE_STALE`, not as closed. One that asks in an alert window of its own fails within seconds, not at the end of the action timeout.
 
 Input:
 - A locator `press` on a control that already had focus, refused, fails as nothing sent; one a run cancelled fails as `CANCELLED`.

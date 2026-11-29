@@ -710,14 +710,18 @@ pub fn close_window(pid: i32, window: u32, input_id: Option<u32>, deadline: Inst
         }
         // A window can take a while to close (it saves first), up to the action's deadline, less the time to answer. One
         // that asks about unsaved changes stays open until the user answers, in a sheet or in an alert window of its own
-        // that takes the app's focus: either ends the wait.
+        // that takes the app's focus: either ends the wait once it has stayed as long as an action's effect is waited
+        // for, so a progress sheet that a window shows as it closes does not.
         let mut asks = false;
+        let mut asking_since: Option<Instant> = None;
         let closed = until_by(refuse_at().unwrap_or(deadline), || {
             if windows::closed(pid, window) {
                 return true;
             }
-            asks = holds_sheet(&element)
+            let asking = holds_sheet(&element)
                 || open_before.as_ref().is_some_and(|open| focused_window(&app).is_some_and(|focused| focused != element && !open.contains(&focused)));
+            asking_since = if asking { asking_since.or_else(|| Some(Instant::now())) } else { None };
+            asks = asking_since.is_some_and(|since| since.elapsed() >= EFFECT_WAIT);
             asks
         });
         if closed && !asks {
