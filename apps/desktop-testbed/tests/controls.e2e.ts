@@ -215,6 +215,39 @@ test.describe('controls window', () => {
     });
   }
 
+  test('taps a button whose handler blocks the app for longer than a press is answered in', async ({ screen }) => {
+    await screen.getByRole('button', 'Busy').tap();
+    await expect(screen.getByTestId('controls-status')).toHaveText('Busy done');
+  });
+
+  test('scrolls a plain button out of view in through the scroll bar, then taps it', async ({ screen }) => {
+    // The sidebar opens scrolled to its end: its first button reads as hidden until a tap scrolls it in.
+    await expect(screen.getByTestId('side-0')).toBeHidden();
+    await screen.getByTestId('side-0').tap();
+    await expect(screen.getByTestId('controls-status')).toHaveText('Tapped Side 0');
+    await expect(screen.getByRole('button', 'Side 0')).toBeVisible();
+  });
+
+  test('refuses a tap on a control behind an open alert, and sends nothing', async ({ screen }) => {
+    await screen.getByRole('button', 'Delete draft…').tap();
+    await expect(screen.getByText('Delete draft?')).toBeVisible();
+    // A person cannot reach the list while the alert is open: the tap fails before it presses the cell.
+    const refused = await screen
+      .getByRole('cell', 'Item 2')
+      .tap({ timeout: 1_000 })
+      .then(
+        () => undefined,
+        (cause: unknown) => cause,
+      );
+    expect(refused).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/^tap: a (sheet|modal window) is open/) });
+    await expect(screen.getByTestId('controls-status')).not.toHaveText('Selected Item 2');
+    await screen.getByRole('button', 'Cancel').tap();
+    await expect(screen.getByTestId('controls-status')).toHaveText('Kept the draft');
+    // With the alert gone, the same tap goes through.
+    await screen.getByRole('cell', 'Item 2').tap();
+    await expect(screen.getByTestId('controls-status')).toHaveText('Selected Item 2');
+  });
+
   test('finds a label by its text, and the value it names by its own text or by that label', async ({ screen }) => {
     await expect(screen.getByText('Words')).toHaveText('Words');
     await expect(screen.getByText('5')).toHaveAccessibleName('Words');

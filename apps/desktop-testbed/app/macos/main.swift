@@ -3,8 +3,10 @@
 // can check every control reached the app. "Controls…" opens a second
 // window with one control per engine capability the form does not reach
 // (a scrolling list, a key handler, a context menu, a slider, a disabled
-// button, a SwiftUI alert, and double-click and hover targets for physical
-// input), each writing what happened into that window's status line.
+// button, a button whose handler blocks the app, a sidebar of plain buttons
+// scrolled to its end, a SwiftUI alert, and double-click and hover targets
+// for physical input), each writing what happened into that window's status
+// line.
 
 import AppKit
 import SwiftUI
@@ -90,6 +92,11 @@ struct DraftAlert: View {
         Button("Delete", role: .destructive) { report("Deleted the draft") }
       }
   }
+}
+
+/// A view whose origin is its top-left corner, so a scroll area's content starts at its top.
+final class FlippedView: NSView {
+  override var isFlipped: Bool { true }
 }
 
 /// A view that reports the pointer entering it, for `hover`.
@@ -267,6 +274,30 @@ final class ControlsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate
     agree.setAccessibilityIdentifier("agree")
     let enableLater = NSButton(title: "Enable later", target: self, action: #selector(enableLater(_:)))
     enableLater.setAccessibilityIdentifier("enable-later")
+    // Its handler blocks the app for longer than the driver waits for a press to be answered: the press still landed.
+    let busy = NSButton(title: "Busy", target: self, action: #selector(busy(_:)))
+    busy.setAccessibilityIdentifier("busy")
+    let later = NSStackView(views: [enableLater, busy])
+
+    // A sidebar of plain buttons scrolled to its end: a button has no scroll action of its own, so a tap on one out of
+    // view moves the scroll bar.
+    let sideStack = NSStackView(views: (0..<12).map { index in
+      let button = NSButton(title: "Side \(index)", target: self, action: #selector(side(_:)))
+      button.setAccessibilityIdentifier("side-\(index)")
+      return button
+    })
+    sideStack.orientation = .vertical
+    sideStack.alignment = .leading
+    sideStack.spacing = 2
+    let sideDocument = FlippedView(frame: NSRect(origin: .zero, size: sideStack.fittingSize))
+    sideStack.frame = sideDocument.bounds
+    sideDocument.addSubview(sideStack)
+    let sidebar = NSScrollView()
+    sidebar.documentView = sideDocument
+    sidebar.hasVerticalScroller = true
+    sidebar.setAccessibilityIdentifier("sidebar")
+    sidebar.heightAnchor.constraint(equalToConstant: 30).isActive = true
+    sidebar.widthAnchor.constraint(equalToConstant: 120).isActive = true
 
     // A button of the app's content with the close-button subrole, as a tab's close button has: it is the app's, not
     // window chrome, and must stay in the tree.
@@ -287,6 +318,7 @@ final class ControlsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate
     hoverStatus.setAccessibilityIdentifier("hover-status")
     hover.widthAnchor.constraint(equalToConstant: 120).isActive = true
     hover.heightAnchor.constraint(equalToConstant: 30).isActive = true
+    let hoverRow = NSStackView(views: [hover, sidebar])
 
     let draft = NSHostingView(rootView: DraftAlert { [weak self] text in self?.status.stringValue = text })
 
@@ -296,7 +328,7 @@ final class ControlsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate
     wordCount.setAccessibilityLabel("Words")
     let words = NSStackView(views: [wordsLabel, wordCount])
 
-    let stack = NSStackView(views: [scroll, accountScroll, note, opener, tags, handoff, tabs, options, volume, disabled, enableLater, size, agree, closeTab, draft, double, hover, words, hoverStatus, status])
+    let stack = NSStackView(views: [scroll, accountScroll, note, opener, tags, handoff, tabs, options, volume, disabled, later, size, agree, closeTab, draft, double, hoverRow, words, hoverStatus, status])
     stack.orientation = .vertical
     stack.alignment = .leading
     stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
@@ -304,7 +336,17 @@ final class ControlsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate
     window.contentView = stack
     self.window = window
     window.makeKeyAndOrderFront(nil)
+    stack.layoutSubtreeIfNeeded()
+    sidebar.contentView.scroll(to: NSPoint(x: 0, y: sideDocument.frame.height - sidebar.contentSize.height))
+    sidebar.reflectScrolledClipView(sidebar.contentView)
   }
+
+  @objc func busy(_ sender: NSButton) {
+    Thread.sleep(forTimeInterval: 2)
+    status.stringValue = "Busy done"
+  }
+
+  @objc func side(_ sender: NSButton) { status.stringValue = "Tapped \(sender.title)" }
 
   @objc func enableLater(_ sender: NSButton) {
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
