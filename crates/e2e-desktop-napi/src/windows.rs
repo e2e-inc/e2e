@@ -244,10 +244,17 @@ pub fn list(pid: i32) -> Outcome<Vec<WindowInfo>> {
         listed.push(id);
         // A sheet is part of its window, which lists it as a child: the window server lists it as a window of its own,
         // which must not be listed again below as one accessibility cannot read. A read the app did not answer in time
-        // is no proof the window holds no sheet.
+        // is no proof the window holds no sheet. A sheet whose own window the server shows on screen is that window;
+        // only another is looked for by its frame below, as a SwiftUI alert's, whose window is off screen while the
+        // server shows the sheet in a window of its own.
         for sheet in window_sheets(element).map_err(|_| unanswered())? {
-            listed.extend(sheet.window_id());
-            sheets.extend(sheet.frame());
+            match sheet.window_id() {
+                Some(id) if server.iter().any(|window| window.id == id && window.onscreen) => listed.push(id),
+                other => {
+                    listed.extend(other);
+                    sheets.extend(sheet.frame());
+                }
+            }
         }
         out.push(WindowInfo {
             id: id.to_string(),
