@@ -469,7 +469,12 @@ describe('values and states read from the DOM', () => {
       for (const child of node.children ?? []) walk(child);
     };
     walk(projectRead(await readWindow(new DevTools(), window), 'node', { testIdAttribute: 'data-testid', open: [window] }).root);
-    const disabled = (testId: string): boolean | undefined => nodes.find((node) => node.testId === testId)?.states?.disabled;
+    // A missing node fails the test: `undefined` must mean a projected node with no disabled state.
+    const disabled = (testId: string): boolean | undefined => {
+      const node = nodes.find((each) => each.testId === testId);
+      if (node === undefined) throw new Error(`no node with test id ${testId}`);
+      return node.states?.disabled;
+    };
     expect(['listed', 'gridcell', 'cell', 'lone', 'header'].map(disabled)).toEqual([true, true, undefined, undefined, true]);
   });
 
