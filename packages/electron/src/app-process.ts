@@ -54,6 +54,13 @@ const ANSWER_MS = 500;
 /** How long a killed app gets to exit, and let go of its files, before its data is deleted. */
 const EXIT_WAIT_MS = 2_000;
 
+/**
+ * The longest a failed launch takes to say why and end the app: the main
+ * process and its ready state asked, then a quit (its guard, its grace, and
+ * the wait for the killed process).
+ */
+const FAILURE_REPORT_MS = 2 * ANSWER_MS + 2 * ANSWER_MS + DISCARD_CLOSE_MS + EXIT_WAIT_MS;
+
 /** How long setting the downloads directory may take of a launch's budget. */
 const DOWNLOADS_SETUP_MS = 2_000;
 
@@ -158,7 +165,9 @@ export class AppProcess {
     // rather than the operation timing out; each phase gets what the ones before it left.
     // An operation cancelled, or out of time after the quit before it, starts no app.
     budget.check();
-    const timeout = Math.max(1, budget.waits.remaining());
+    // A failed launch then asks the app why and quits it: that is left out of the launch's own time, up to half of it.
+    const available = budget.waits.remaining();
+    const timeout = Math.max(1, available - Math.min(FAILURE_REPORT_MS, available / 2));
     const deadline = new Deadline(timeout);
     const left = (): number => Math.max(1, deadline.remaining());
     let app: RunningApp;

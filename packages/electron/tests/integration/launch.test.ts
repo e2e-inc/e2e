@@ -183,6 +183,16 @@ describe('launch', () => {
     expect(String(failure)).toMatch(/1 window has loaded nothing yet/);
   });
 
+  it('reports why a launch failed within the operation\'s time, for an app whose main process is stuck', async () => {
+    const { directory, launch } = appWith(`app.whenReady().then(() => { new BrowserWindow({ show: false }); const until = Date.now() + 60_000; while (Date.now() < until); });`);
+    const started = Date.now();
+    const failure = await launch(8000, AbortSignal.timeout(8000)).then(() => undefined, (error: unknown) => error);
+    // Its reasons and its quit fit in what the launch left, so the caller's own timeout never takes the failure's place.
+    expect(Date.now() - started).toBeLessThan(8000);
+    expect(String(failure)).toMatch(/the app opened no window within \d+ms/);
+    expect(await gone(directory)).toBe(true);
+  });
+
   it('starts no app when the operation spent all its time before the launch', async () => {
     const { directory, launch } = appWith(`require('node:fs').writeFileSync(require('node:path').join(__dirname, 'started'), '1'); app.whenReady().then(() => { ${LOADED}; });`);
     const failure = await launch(500, AbortSignal.timeout(5000), 700).then(() => undefined, (error: unknown) => error);
