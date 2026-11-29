@@ -218,7 +218,7 @@ describe('SessionTestLines', () => {
     const typed = await (typing['type'] as unknown as { execute: (input: unknown, options: unknown) => Promise<string> }).execute({ value: 'Hello' }, { toolCallId: '2', messages: [] });
     expect(typed).toContain('Test line: await desktop.keyboard.type("Hello");');
     // The engine's fixture comes with the engine's own test, which the draft says.
-    expect(lines.draft()).toContain("`desktop` comes from the engine: import test from the engine's package");
+    expect(lines.draft()).toContain("`desktop` comes from the engine: import { test } from the engine's package");
   });
 
   it('writes scrollUntilVisible for a scroll to a row its list holds out of view, which the role query skips until it shows', async () => {

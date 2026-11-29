@@ -900,7 +900,7 @@ const IMPORTED: ReadonlySet<string> = new Set(['expect', 'credentials', 'secrets
 /** Where `test` comes from when a body asks for an engine's fixture, which only the engine's own `test` declares. */
 function engineTest(fixtures: readonly string[], engine: readonly string[]): string {
   const used = fixtures.filter((name) => engine.includes(name));
-  return used.length === 0 ? '' : ` ${used.map((name) => `\`${name}\``).join(' and ')} comes from the engine: import test from the engine's package, as the config imports the engine, not from 'e2e'.`;
+  return used.length === 0 ? '' : ` ${used.map((name) => `\`${name}\``).join(' and ')} ${used.length === 1 ? 'comes' : 'come'} from the engine: import { test } from the engine's package, as the config imports the engine, not from 'e2e'.`;
 }
 
 /** The fixtures a draft's lines start from, `app` and `screen` first, so the test body asks for each one. */
