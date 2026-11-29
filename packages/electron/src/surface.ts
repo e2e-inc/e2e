@@ -594,7 +594,8 @@ export class ElectronSurface {
     const unanswered = (): TestError => new TestError('ACTION_FAILED', `no download finished within ${operation.timeoutMs}ms: the app's main process did not answer`);
     const downloads = (): Promise<readonly AppDownload[]> => withTimeout(this.app.downloads(), Math.max(1, deadline.remaining()), unanswered);
     const before = (await downloads()).length;
-    // A trigger never runs once the wait is out of time.
+    // A trigger never runs once the wait is out of time, or its step was cancelled while the app was asked.
+    if (operation.signal.aborted) throw new EngineError('CANCELLED', 'electron.waitForDownload was cancelled', { retryable: false });
     if (deadline.expired()) throw unanswered();
     const triggerMs = await runTrigger(trigger, deadline, 'electron.waitForDownload', operation.timeoutMs);
     const timedOut = (): TestError => new TestError('ACTION_FAILED', `no download finished within ${operation.timeoutMs}ms; the trigger resolved after ${triggerMs}ms`);

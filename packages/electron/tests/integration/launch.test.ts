@@ -350,6 +350,23 @@ describe('electron.waitForDownload', () => {
     expect(Date.now() - started).toBeLessThan(2000);
     expect(triggered).toBe(false);
   });
+
+  it('runs no trigger for a step cancelled while the app was asked for its downloads', async () => {
+    const { app, windows, dialogs, directory, launch } = appWith(`app.whenReady().then(() => { ${LOADED}; });`);
+    await launch();
+    const surface = new ElectronSurface(resolveOptions({}));
+    Object.assign(surface, { app, windowList: windows, dialogs, attempt: { artifactsDir: path.join(directory, 'artifacts') } });
+    const cancel = new AbortController();
+    cancel.abort();
+    let triggered = false;
+    const operation = { signal: cancel.signal, timeoutMs: 5000, runId: 'run', attemptId: 'attempt', origin: 'test' } as OperationContext;
+    const failure = await surface.waitForDownload(() => {
+      triggered = true;
+      return Promise.resolve();
+    }, operation).then(() => undefined, (error: unknown) => error);
+    expect(failure).toMatchObject({ code: 'CANCELLED' });
+    expect(triggered).toBe(false);
+  });
 });
 
 describe('electron.evaluate', () => {
