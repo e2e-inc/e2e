@@ -18,7 +18,7 @@ const MAX_NODES: usize = 8_000;
 pub(crate) const MAX_CHILDREN: usize = MAX_NODES;
 
 /// Every attribute one request reads of a node.
-const ATTRIBUTES: [&str; 18] = [
+const ATTRIBUTES: [&str; 19] = [
     "AXRole",
     "AXSubrole",
     "AXTitle",
@@ -37,6 +37,7 @@ const ATTRIBUTES: [&str; 18] = [
     "AXVerticalScrollBar",
     "AXHorizontalScrollBar",
     "AXHeadingLevel",
+    "AXDisclosing",
 ];
 
 #[derive(Serialize)]
@@ -197,7 +198,8 @@ fn read(element: &Element) -> Result<Read, ax::AXError> {
     let enabled = take(6).and_then(|value| value.boolean());
     let focused = take(7).and_then(|value| value.boolean());
     let selected = take(8).and_then(|value| value.boolean());
-    let expanded = take(9).and_then(|value| value.boolean());
+    // An outline row says whether its children show as `AXDisclosing`, and has no `AXExpanded`.
+    let expanded = take(9).and_then(|value| value.boolean()).or_else(|| take(18).and_then(|value| value.boolean()));
     let bounds = match (take(10), take(11)) {
         (Some(Value::Point(x, y)), Some(Value::Size(width, height))) => Some(Rect { x, y, width, height }),
         _ => None,
