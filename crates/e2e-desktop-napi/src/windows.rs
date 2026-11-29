@@ -252,7 +252,12 @@ pub fn list(pid: i32) -> Outcome<Vec<WindowInfo>> {
                 Some(id) if server.iter().any(|window| window.id == id && window.onscreen) => listed.push(id),
                 other => {
                     listed.extend(other);
-                    sheets.extend(sheet.frame());
+                    // A frame the app did not answer in time would leave the sheet's window listed as one of its own.
+                    match sheet.read_frame() {
+                        Ok(frame) => sheets.extend(frame),
+                        Err(ax::AX_CANNOT_COMPLETE) => return Err(unanswered()),
+                        Err(_) => {}
+                    }
                 }
             }
         }
