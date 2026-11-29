@@ -292,7 +292,12 @@ function shownAttributes(facts: DomFacts, policy: ProjectionPolicy, baseUrl: str
   return shown;
 }
 
-/** The roles an `aria-checked` gives a checked state, read from the DOM for an element the tree leaves out: `CHECKED_ROLES` in `in-page/node-ops.ts`. */
+/**
+ * The roles an `aria-checked` gives a checked state, read from the DOM for an
+ * element the tree leaves out. The same list as `CHECKED_ROLES` in
+ * `in-page/node-ops.ts` and in `@e2e-dev/core`'s `internal/roles.ts`, which
+ * `@e2e-dev/core/engine` does not export: a change belongs in all three.
+ */
 const ARIA_CHECKABLE = new Set(['checkbox', 'switch', 'radio', 'menuitemcheckbox', 'menuitemradio', 'option', 'treeitem']);
 
 /** The elements a `disabled` attribute disables. */
