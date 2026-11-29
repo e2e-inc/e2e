@@ -128,6 +128,17 @@ describe('names with CSS generated content', () => {
     expect(await names(first(unicode('testId', "^don't$")))).toEqual([quoted]);
   });
 
+  it('drops a soft hyphen and a zero-width space from the document name, as from any other', async () => {
+    const page = surfaceOf(engine)!.page();
+    await page.evaluate(() => { document.title = 'Daten\u00adschutz\u200b'; });
+    try {
+      const snapshot = await engine.observe!(op);
+      expect(flatten(snapshot.root).find((node) => node.role === 'document')?.name).toBe('Datenschutz');
+    } finally {
+      await page.evaluate(() => { document.title = ''; });
+    }
+  });
+
   it('keeps generated content out of label text, as getByLabel reads it, and drops a glyph from it', async () => {
     const label = (value: string): LocatorExpression => ({ kind: 'query', query: { kind: 'label', value: { kind: 'string', value, exact: true } } });
     expect(await names(label('Email'))).toEqual(['→Email']);

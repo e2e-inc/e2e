@@ -1856,7 +1856,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
     // A secure field withholds its value, never its labels: a password field is still found by its label.
     const labels = labelsOf(el);
     const isDocumentRoot = projection.documentRoot && tag === 'html';
-    if (isDocumentRoot) name = el.ownerDocument.title;
+    if (isDocumentRoot) name = withoutGlyphs(el.ownerDocument.title);
 
     // No layout box at all (`display: none`, an empty `display: contents`) is
     // no rect, as Playwright's `boundingBox()` answers null; a box with no
