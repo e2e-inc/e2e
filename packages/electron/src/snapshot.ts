@@ -163,6 +163,8 @@ export class DomSnapshot {
   private readonly invisible = new Set<number>();
   /** Per element, its element children in order; built on the first table cell's read. */
   private elementChildren: Map<number, number[]> | undefined;
+  /** Per table, how many rows it lists; filled as lone headers ask. */
+  private readonly rowCounts = new Map<number, number>();
 
   constructor(document: SnapshotDocument, strings: readonly string[]) {
     const { nodes, layout } = document;
@@ -431,14 +433,17 @@ export class DomSnapshot {
     return this.elementChildren.get(index) ?? [];
   }
 
-  /** How many rows `HTMLTableElement.rows` lists: the table's own rows and those of its row groups. */
+  /** How many rows `HTMLTableElement.rows` lists: the table's own rows and those of its row groups. Counted once per table. */
   private rowCount(table: number): number {
+    const known = this.rowCounts.get(table);
+    if (known !== undefined) return known;
     let count = 0;
     for (const child of this.childrenOf(table)) {
       const name = this.nameAt(child);
       if (name === 'TR') count += 1;
       else if (name === 'THEAD' || name === 'TBODY' || name === 'TFOOT') count += this.childrenOf(child).filter((row) => this.nameAt(row) === 'TR').length;
     }
+    this.rowCounts.set(table, count);
     return count;
   }
 
