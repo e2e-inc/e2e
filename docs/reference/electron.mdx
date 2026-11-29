@@ -190,7 +190,7 @@ export default {
 
 The engine starts every app with switches of its own, before the target's
 `app.launchArguments` and a test's
-[`launch({ launchArguments })`](#launch). An app with a strict argument parser must allow
+[`launch({ launchArguments })`](#launch), and on macOS one after them. An app with a strict argument parser must allow
 them.
 
 | Switch | Why |
@@ -202,6 +202,7 @@ them.
 | `--disable-features=CalculateNativeWinOcclusion` | The same. Left out when your arguments set `--disable-features`. |
 | `--no-sandbox` | On Linux only. |
 | `--user-data-dir=<directory>` | The test's own [user-data directory](#userdatadir). |
+| `-ApplePersistenceIgnoreState YES` | On macOS only, after your arguments: an app the engine killed is not asked, in a modal alert, whether to reopen its windows. |
 
 `app.launchArguments` and `launch({ launchArguments })` must not set `--user-data-dir`,
 `--inspect`, `--inspect-brk`, `--remote-debugging-port`, or
