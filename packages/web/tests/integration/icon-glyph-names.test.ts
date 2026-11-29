@@ -29,10 +29,13 @@ const PAGE = `
   <a href="/bare"><i class="glyph"></i></a>
   <button>Log<i class="glyph"></i>out</button>
   <a href="/privacy">Datenschutz&shy;erklärung</a>
+  <a href="/exit" title="Ex&#8203;it"><i class="glyph"></i></a>
+  <button aria-label="&#8203;" title="Save"></button>
+  <button>Sign&#8203;up</button>
+  <form id="address"><label>Post&#8203;code <input></label></form>
   <label class="next">Email <input></label>
   <label><i class="glyph"></i> Phone <input></label>
   <label>Daten&shy;schutz <input></label>
-  <label>Post&#8203;code <input></label>
   <h2 data-testid="don't">Don't "quote" a &gt;&gt; b</h2>
 `;
 
@@ -100,6 +103,9 @@ describe('names with CSS generated content', () => {
       ['link', undefined],
       ['button', 'Log out'],
       ['link', 'Datenschutzerklärung'],
+      ['link', 'Exit'],
+      ['button', ''],
+      ['button', 'Signup'],
     ]);
   });
 
@@ -114,6 +120,7 @@ describe('names with CSS generated content', () => {
     expect(await names(byRole('link', 'Datenschutzerklärung'))).toEqual(['Datenschutzerklärung']);
     expect(await names(byRole('link', 'Datenschutz\u00aderklärung'))).toEqual(['Datenschutzerklärung']);
     expect(await names(byRole('link', 'schutz\u00aderkl', false))).toEqual(['Datenschutzerklärung']);
+    expect(await names(byRole('button', 'Sign\u200bup'))).toEqual(['Signup']);
   });
 
   it('matches a substring across a glyph and stays exact where asked', async () => {
@@ -157,5 +164,7 @@ describe('names with CSS generated content', () => {
     expect(await names(label('Daten\u00adschutz'))).toEqual(['Datenschutz']);
     expect(await names(label('Postcode'))).toEqual(['Postcode']);
     expect(await names(label('Post\u200bcode'))).toEqual(['Postcode']);
+    const form: LocatorExpression = { kind: 'selector', selector: '#address' };
+    expect(await engine.locate!({ kind: 'filter', source: form, has: label('Post\u200bcode') }, op)).toHaveLength(1);
   });
 });

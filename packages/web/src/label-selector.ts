@@ -44,10 +44,10 @@ export function exactLabelSelector(body: ExactLabelSelectorBody): string {
  * The engine behind `e2e-label=<json>`: the labelable controls under the query
  * root, across the closed shadow roots recorded under it, whose labels as the
  * reader names them (`RawNodeData.labels`) include the body's value once both
- * are whitespace-normalized and rid of zero-width spaces and soft hyphens: the
- * comparison the surface makes with `matchesText` on an exact string pattern,
- * whose labels the reader and whose pattern the projection have already rid
- * of them. Reading a node's semantics for
+ * are whitespace-normalized and rid of zero-width spaces and soft hyphens, the
+ * comparison the surface makes with `matchesText` on an exact string pattern.
+ * The body's value is the label as the test wrote it, so the engine drops them
+ * itself. Reading a node's semantics for
  * each candidate is what the standalone query pays too. The reader is embedded
  * as source because a selector engine, like the reader, is one self-contained
  * page function.

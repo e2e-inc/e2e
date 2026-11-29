@@ -1761,7 +1761,8 @@ breaks there, and a name drops them, as `getByRole` does:
 `link "Datenschutzerklärung"`, and
 `toHaveAccessibleName('Datenschutzerklärung')` holds for it. Labels drop
 them too, and `getByRole` and an exact `getByLabel` drop them from the name
-you pass, so a name copied from the page still finds the control.
+you pass, so a name copied from the page still finds the control. The text
+you pass to `toHaveAccessibleName` keeps them: write the name without them.
 
 ## Semantic capture recovery
 

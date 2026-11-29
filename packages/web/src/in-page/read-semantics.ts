@@ -510,6 +510,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
    */
   const INVISIBLE_BREAKS = /[\u200b\u00ad]/g;
 
+  /** A title as a name falls back to it: as the page set it, less its invisible breaks. */
+  const titleName = (title: string): string => title.replace(INVISIBLE_BREAKS, '').trim();
+
   /** A computed name or label as the tree reports it: each icon glyph a space, invisible breaks dropped, whitespace collapsed. */
   const withoutGlyphs = (name: string): string => {
     const spaced = name.replace(ICON_GLYPHS, ' ').replace(INVISIBLE_BREAKS, '');
@@ -526,7 +529,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
     if (name === null) return null;
     const shown = withoutGlyphs(name);
     if (shown !== '' || !HAS_ICON_GLYPH.test(name)) return shown;
-    const title = withoutGlyphs((el.getAttribute('title') ?? '').trim());
+    const title = titleName(el.getAttribute('title') ?? '');
     return title === '' ? null : title;
   };
 
@@ -1856,7 +1859,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
     // A secure field withholds its value, never its labels: a password field is still found by its label.
     const labels = labelsOf(el);
     const isDocumentRoot = projection.documentRoot && tag === 'html';
-    if (isDocumentRoot) name = withoutGlyphs(el.ownerDocument.title);
+    if (isDocumentRoot) name = titleName(el.ownerDocument.title);
 
     // No layout box at all (`display: none`, an empty `display: contents`) is
     // no rect, as Playwright's `boundingBox()` answers null; a box with no
@@ -1978,7 +1981,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
       const node = nodes[index]!;
       node.frameSelector = frameSelectorOf(el);
       if (node.name === null) {
-        const title = withoutGlyphs((el.getAttribute('title') ?? '').trim());
+        const title = titleName(el.getAttribute('title') ?? '');
         if (title !== '') node.name = title;
       }
       return;
