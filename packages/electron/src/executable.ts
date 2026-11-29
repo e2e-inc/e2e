@@ -7,13 +7,19 @@
  */
 
 import { spawn } from 'node:child_process';
-import { accessSync, closeSync, constants, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
+import { accessSync, closeSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { ConfigurationError, InfrastructureError } from '@e2e-dev/core/engine';
+import { ConfigurationError, InfrastructureError, sleep } from '@e2e-dev/core/engine';
 
 /** How much of a failed download's output its error quotes, in characters. */
 const INSTALL_OUTPUT_TAIL = 2000;
+
+/** How often a run waiting for another's Electron download looks again. */
+const INSTALL_LOCK_POLL_MS = 250;
+
+/** An install lock older than this was left by a run that was killed: no download takes so long. */
+const STALE_INSTALL_LOCK_MS = 10 * 60_000;
 
 /** The `electron` package a project installed: its directory and the binary it runs. */
 interface ElectronPackage {
@@ -195,9 +201,34 @@ export async function ensureElectronBinary(projectRoot: string, executablePath: 
   const found = locateExecutable(projectRoot, executablePath, env, process.platform);
   if (found.kind === 'misconfigured') throw new ConfigurationError('INVALID_CONFIG', found.problem);
   if (found.kind !== 'undownloaded') return;
-  await download(found.package, env, log, signal);
-  if (electronPackage(projectRoot, env)?.binary === undefined) {
-    throw new InfrastructureError('ELECTRON_INSTALL_FAILED', `electron ${found.package.version}'s install.js finished, but its binary is still missing at ${found.package.directory}`);
+  // install.js extracts into the package's directory, and two runs extracting there at once leave a broken binary that
+  // looks installed: one run downloads, and another that started meanwhile finds the binary in place.
+  const lock = path.join(found.package.directory, '.e2e-install.lock');
+  await lockInstall(lock, signal);
+  try {
+    if (electronPackage(projectRoot, env)?.binary !== undefined) return;
+    await download(found.package, env, log, signal);
+    if (electronPackage(projectRoot, env)?.binary === undefined) {
+      throw new InfrastructureError('ELECTRON_INSTALL_FAILED', `electron ${found.package.version}'s install.js finished, but its binary is still missing at ${found.package.directory}`);
+    }
+  } finally {
+    rmSync(lock, { recursive: true, force: true });
+  }
+}
+
+/** Takes the install lock, a directory only one process can create, waiting while another run holds it. */
+async function lockInstall(lock: string, signal: AbortSignal): Promise<void> {
+  for (;;) {
+    try {
+      mkdirSync(lock);
+      return;
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code !== 'EEXIST') throw cause;
+    }
+    // A lock older than any download takes is one a run that was killed left behind.
+    const since = statSync(lock, { throwIfNoEntry: false })?.mtimeMs;
+    if (since !== undefined && Date.now() - since > STALE_INSTALL_LOCK_MS) rmSync(lock, { recursive: true, force: true });
+    else await sleep(INSTALL_LOCK_POLL_MS, signal);
   }
 }
 

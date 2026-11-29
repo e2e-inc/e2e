@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -34,6 +34,23 @@ describe('the project\'s electron package', () => {
     expect(describeExecutable(project, undefined, env).status).toBe('pass');
     // Read from the environment it is given, never this process's, whatever this process has.
     expect(process.env['ELECTRON_OVERRIDE_DIST_PATH']).toBe(ambientOverride);
+  });
+
+  it('downloads the binary once when two runs start at the same time', async () => {
+    const project = path.join(root, 'concurrent');
+    const electron = path.join(project, 'node_modules', 'electron');
+    mkdirSync(electron, { recursive: true });
+    writeFileSync(path.join(project, 'package.json'), '{}');
+    writeFileSync(path.join(electron, 'package.json'), JSON.stringify({ name: 'electron', version: '45.5.0', main: 'index.js' }));
+    // An install.js that counts its runs and takes a moment to extract, as the real one does.
+    writeFileSync(path.join(electron, 'install.js'), `const fs = require('node:fs');
+fs.appendFileSync('runs', 'x');
+setTimeout(() => { fs.mkdirSync('dist', { recursive: true }); fs.writeFileSync('dist/electron', ''); fs.writeFileSync('path.txt', 'electron'); }, 300);
+`);
+    const ensure = (): Promise<void> => ensureElectronBinary(project, undefined, { PATH: process.env['PATH'] }, () => undefined, new AbortController().signal);
+    await Promise.all([ensure(), ensure()]);
+    expect(readFileSync(path.join(electron, 'runs'), 'utf8')).toBe('x');
+    expect(existsSync(path.join(electron, '.e2e-install.lock'))).toBe(false);
   });
 
   it('names the variable, and downloads nothing, when ELECTRON_OVERRIDE_DIST_PATH points where no binary is', async () => {
