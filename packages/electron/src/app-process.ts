@@ -180,6 +180,7 @@ export class AppProcess {
     // An operation cancelled, or out of time after the quit before it, starts no app.
     budget.check();
     // A failed launch then asks the app why and quits it: that is left out of the launch's own time, up to half of it.
+    // With under 1.5 s left, half is less than the report can take, so a very short launch can still end in TEST_TIMEOUT.
     const available = budget.waits.remaining();
     const timeout = Math.max(1, available - Math.min(FAILURE_REPORT_MS, available / 2));
     const deadline = new Deadline(timeout);
