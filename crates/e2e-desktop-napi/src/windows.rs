@@ -304,12 +304,8 @@ pub fn list(pid: i32) -> Outcome<Vec<WindowInfo>> {
 /// The sheets a window holds, among all its children. `Err(AX_CANNOT_COMPLETE)` for a read the app did not answer in
 /// time.
 pub(crate) fn window_sheets(window: &Element) -> Result<Vec<Element>, ax::AXError> {
-    let count = match window.count("AXChildren") {
-        Ok(count) => count,
-        Err(ax::AX_CANNOT_COMPLETE) => return Err(ax::AX_CANNOT_COMPLETE),
-        Err(_) => return Ok(Vec::new()),
-    };
-    let children = match window.elements("AXChildren", count.max(1)) {
+    // One read of every child: a count and then that many would miss a sheet that opened in between.
+    let children = match window.elements("AXChildren", isize::MAX as usize) {
         Ok(children) => children,
         Err(ax::AX_CANNOT_COMPLETE) => return Err(ax::AX_CANNOT_COMPLETE),
         Err(_) => return Ok(Vec::new()),
