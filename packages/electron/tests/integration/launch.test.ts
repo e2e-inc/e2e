@@ -346,6 +346,30 @@ describe('electron.waitForWindow', () => {
     expect(windows.current()).toBe(first);
   });
 
+  it('shows no window for a wait cancelled while the window is brought to the front', async () => {
+    const { app, windows, dialogs, launch } = appWith(`app.whenReady().then(() => { ${LOADED}; });`);
+    await launch();
+    const surface = new ElectronSurface(resolveOptions({}));
+    Object.assign(surface, { app, windowList: windows, dialogs });
+    const first = windows.require();
+    const cancel = new AbortController();
+    const operation = { signal: cancel.signal, timeoutMs: 5000, runId: 'run', attemptId: 'attempt', origin: 'test' } as OperationContext;
+    const failure = await surface.waitForWindow(async () => {
+      await app.evaluate(({ BrowserWindow }) => void new BrowserWindow({ show: false }).loadURL('data:text/html,<title>Second</title>'), undefined);
+      await expect.poll(() => windows.open().length).toBe(2);
+      const second = windows.open()[1]!;
+      // The step is cancelled while the engine raises the new window.
+      Object.assign(second.page, {
+        bringToFront: () => {
+          cancel.abort();
+          return Promise.resolve();
+        },
+      });
+    }, operation).then(() => undefined, (error: unknown) => error);
+    expect(failure).toMatchObject({ code: 'CANCELLED' });
+    expect(windows.current()).toBe(first);
+  });
+
   it('ends as cancelled, then, when its step is cancelled while its trigger still runs', async () => {
     const { app, windows, dialogs, launch } = appWith(`app.whenReady().then(() => { ${LOADED}; });`);
     await launch();

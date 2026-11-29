@@ -456,10 +456,12 @@ export class ElectronSurface {
   async activateWindow(window: AppWindow, operation: OperationContext): Promise<void> {
     this.failOnDialog();
     await withBudget(operation, 'activate window', async (budget) => {
-      // A call cancelled meanwhile (a waitForWindow whose trigger outlasted the step) shows no other window.
+      // A call cancelled meanwhile (a waitForWindow whose trigger outlasted the step) shows no other window, one cancelled
+      // while the window is raised included: the window `screen` reads changes last.
+      budget.check();
+      await window.page.bringToFront().catch(() => undefined);
       budget.check();
       this.windowList.activate(window);
-      await window.page.bringToFront().catch(() => undefined);
     });
   }
 
