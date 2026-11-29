@@ -329,6 +329,18 @@ describe('projectTree', () => {
     expect(find(root, (node) => node.testId === 'text').states?.disabled).toBeUndefined();
   });
 
+  it('reads a hidden treeitem and option the tree leaves out as checked by their aria-checked, as check() does', () => {
+    const strings = ['#document', 'BODY', 'DIV', 'role', 'treeitem', 'option', 'aria-checked', 'true', 'false', 'data-testid', 'item', 'choice'];
+    const document: SnapshotDocument = {
+      nodes: { backendNodeId: [1, 2, 3, 4], nodeName: [0, 1, 2, 2], parentIndex: [-1, 0, 1, 1], attributes: [[], [], [3, 4, 6, 7, 9, 10], [3, 5, 6, 8, 9, 11]] },
+      layout: { nodeIndex: [], bounds: [] },
+    };
+    const ax: AXNode[] = [{ nodeId: '1', ignored: false, role: { value: 'RootWebArea' }, backendDOMNodeId: 1 }];
+    const { root } = projectTree(ax, new DomSnapshot(document, strings), { scale: 1, scrollX: 0, scrollY: 0, width: 640, height: 480 }, { mode: 'node', testIdAttribute: 'data-testid', idOf: (id) => `1.${id}`, rootId: 'window' });
+    expect(find(root, (node) => node.testId === 'item').states?.checked).toBe(true);
+    expect(find(root, (node) => node.testId === 'choice').states?.checked).toBe(false);
+  });
+
   it('shows an element with no box of its own while something inside it is rendered, and hides one whose box has no size', () => {
     const strings = ['#document', 'BODY', 'UL', 'LI', 'DIV', 'P'];
     const document: SnapshotDocument = {

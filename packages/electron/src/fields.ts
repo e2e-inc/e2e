@@ -280,8 +280,8 @@ function shownAttributes(facts: DomFacts, policy: ProjectionPolicy, baseUrl: str
   return shown;
 }
 
-/** The roles an `aria-checked` gives a checked state, read from the DOM for an element the tree leaves out. */
-const ARIA_CHECKABLE = new Set(['checkbox', 'switch', 'radio', 'menuitemcheckbox', 'menuitemradio']);
+/** The roles an `aria-checked` gives a checked state, read from the DOM for an element the tree leaves out: `CHECKED_ROLES` in `in-page/node-ops.ts`. */
+const ARIA_CHECKABLE = new Set(['checkbox', 'switch', 'radio', 'menuitemcheckbox', 'menuitemradio', 'option', 'treeitem']);
 
 /** The elements a `disabled` attribute disables. */
 const NATIVE_CONTROLS = new Set(['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'OPTION', 'OPTGROUP', 'FIELDSET']);
