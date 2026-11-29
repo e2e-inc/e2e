@@ -28,9 +28,11 @@ const PAGE = `
   <a href="/leave" title="Sign out"><i class="glyph"></i></a>
   <a href="/bare"><i class="glyph"></i></a>
   <button>Log<i class="glyph"></i>out</button>
+  <a href="/privacy">Datenschutz&shy;erklärung</a>
   <label class="next">Email <input></label>
   <label><i class="glyph"></i> Phone <input></label>
   <label>Daten&shy;schutz <input></label>
+  <label>Post&#8203;code <input></label>
   <h2 data-testid="don't">Don't "quote" a &gt;&gt; b</h2>
 `;
 
@@ -97,6 +99,7 @@ describe('names with CSS generated content', () => {
       ['link', 'Sign out'],
       ['link', undefined],
       ['button', 'Log out'],
+      ['link', 'Datenschutzerklärung'],
     ]);
   });
 
@@ -105,6 +108,12 @@ describe('names with CSS generated content', () => {
     expect(await names(byRole('button', 'Sign in'))).toEqual(['Sign in']);
     expect(await names(byRole('link', 'Inbox3 new'))).toEqual(['Inbox3 new']);
     expect(await names(byRole('button', 'Log out'))).toEqual(['Log out']);
+  });
+
+  it('finds a control by a name copied from the page, its soft hyphen included, as Playwright does', async () => {
+    expect(await names(byRole('link', 'Datenschutzerklärung'))).toEqual(['Datenschutzerklärung']);
+    expect(await names(byRole('link', 'Datenschutz\u00aderklärung'))).toEqual(['Datenschutzerklärung']);
+    expect(await names(byRole('link', 'schutz\u00aderkl', false))).toEqual(['Datenschutzerklärung']);
   });
 
   it('matches a substring across a glyph and stays exact where asked', async () => {
@@ -146,5 +155,7 @@ describe('names with CSS generated content', () => {
     expect(await names(label('Phone'))).toEqual(['Phone']);
     expect(await names(label('Datenschutz'))).toEqual(['Datenschutz']);
     expect(await names(label('Daten\u00adschutz'))).toEqual(['Datenschutz']);
+    expect(await names(label('Postcode'))).toEqual(['Postcode']);
+    expect(await names(label('Post\u200bcode'))).toEqual(['Postcode']);
   });
 });

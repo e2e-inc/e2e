@@ -102,7 +102,10 @@ const GLYPH_OR_SPACE = '[\\s\\p{Co}]';
  * string name.
  */
 function glyphTolerantName(name: string, exact: boolean): RegExp {
+  // Playwright drops zero-width spaces and soft hyphens from the name it computes, so a name
+  // copied from the page with one in it is matched without it.
   const body = name
+    .replace(/[\u200b\u00ad]/gu, '')
     .trim()
     .split(/\s+/)
     .map((word) => word.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'))

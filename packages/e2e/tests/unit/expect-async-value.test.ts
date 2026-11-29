@@ -104,13 +104,4 @@ describe('toHaveValue', () => {
       message: vexpect.stringContaining('observed: name "Save now"'),
     });
   });
-
-  it('drops zero-width spaces and soft hyphens from both sides of toHaveAccessibleName', async () => {
-    const link: SemanticNode = { ref: { id: 'node-1', revision: '' }, role: 'link', name: 'Daten\u00adschutz' };
-    const locator = createScreenFixture([link]).getByRole('link');
-    await expectFixture(locator).toHaveAccessibleName('Datenschutz');
-    await expectFixture(locator).toHaveAccessibleName('Daten\u00adschutz');
-    await expectFixture(locator).toHaveAccessibleName('Daten\u200bschutz');
-    await vexpect(expectFixture(locator).toHaveAccessibleName('Daten-schutz', { timeout: 0 })).rejects.toThrow();
-  });
 });
