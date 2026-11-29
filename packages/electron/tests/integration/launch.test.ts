@@ -5,7 +5,7 @@
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { Transformer } from '@napi-rs/image';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -424,6 +424,37 @@ describe('downloads', () => {
     const downloads = path.join(launched.directory, 'data', 'Downloads');
     await expect.poll(() => (existsSync(downloads) ? readdirSync(downloads) : [])).toContain('later.txt');
     expect(existsSync(path.join(launched.directory, 'outside', 'later.txt'))).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('numbers a download whose name the app took itself, by a download or a file written after launch', async () => {
+    const launched = appWith(`let first = true;
+      app.whenReady().then(() => {
+        require('electron').session.defaultSession.on('will-download', (_event, item) => {
+          // The app saves its first download itself, under the name it suggests.
+          if (first) item.setSavePath(require('node:path').join(app.getPath('downloads'), item.getFilename()));
+          first = false;
+        });
+        const server = require('node:http').createServer((request, response) => {
+          if (request.url === '/') return response.end('<title>Loaded</title>');
+          response.setHeader('Content-Disposition', 'attachment; filename="' + request.url.slice(1) + '"');
+          response.end(request.url);
+        });
+        server.listen(0, '127.0.0.1', () => new BrowserWindow({ show: false }).loadURL('http://127.0.0.1:' + server.address().port + '/'));
+      });`);
+    await launched.launch();
+    const origin = new URL(launched.windows.require().page.url()).origin;
+    const downloads = path.join(launched.directory, 'data', 'Downloads');
+    const download = async (name: string, expected: string): Promise<void> => {
+      await launched.app.evaluate(({ BrowserWindow }, url) => BrowserWindow.getAllWindows()[0]?.webContents.downloadURL(url), `${origin}/${name}`);
+      await expect.poll(() => (existsSync(downloads) ? readdirSync(downloads).toSorted() : [])).toContain(expected);
+    };
+    await download('report.txt', 'report.txt');
+    await download('report.txt', 'report (1).txt');
+    // A file the app wrote there itself after launch.
+    writeFileSync(path.join(downloads, 'notes.txt'), 'the app\'s own');
+    await download('notes.txt', 'notes (1).txt');
+    expect(readFileSync(path.join(downloads, 'report.txt'), 'utf8')).toBe('/report.txt');
+    expect(readFileSync(path.join(downloads, 'notes.txt'), 'utf8')).toBe('the app\'s own');
   });
 });
 

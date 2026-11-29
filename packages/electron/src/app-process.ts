@@ -573,11 +573,13 @@ async function placeDownloads(main: MainProcess, directory: string, withinMs: nu
       electronApp.setPath('downloads', downloads);
       // Compared without case: two names that differ only in case are one file on macOS and Windows.
       const taken = new Set(earlier.map((name) => name.toLowerCase()));
+      // A file the app wrote there itself since launch is taken too; an Electron before getBuiltinModule knows only the list.
+      const files = (process as { getBuiltinModule?: (id: string) => unknown }).getBuiltinModule?.('node:fs') as { existsSync(file: string): boolean } | undefined;
       const unique = (name: string): string => {
         const dot = name.lastIndexOf('.');
         const [stem, extension] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
         let candidate = name;
-        for (let count = 1; taken.has(candidate.toLowerCase()); count += 1) candidate = `${stem} (${count})${extension}`;
+        for (let count = 1; taken.has(candidate.toLowerCase()) || files?.existsSync(`${downloads}/${candidate}`) === true; count += 1) candidate = `${stem} (${count})${extension}`;
         taken.add(candidate.toLowerCase());
         return candidate;
       };
@@ -588,7 +590,10 @@ async function placeDownloads(main: MainProcess, directory: string, withinMs: nu
         if (placed.has(target)) return;
         placed.add(target);
         target.on('will-download', (_event, item) => {
-          if (item.getSavePath() === '') item.setSavePath(`${downloads}/${unique(item.getFilename())}`);
+          const chosen = item.getSavePath();
+          if (chosen === '') item.setSavePath(`${downloads}/${unique(item.getFilename())}`);
+          // A path the app chose is taken, so a later download is not given it.
+          else taken.add((chosen.split(/[\\/]/).pop() ?? '').toLowerCase());
           // What `electron.waitForDownload` reads: each download the app started, and how it ended.
           const entry = { filename: item.getFilename(), path: item.getSavePath(), state: 'progressing' };
           const log = ((globalThis as { e2eDownloads?: (typeof entry)[] }).e2eDownloads ??= []);
