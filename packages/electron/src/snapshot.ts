@@ -70,6 +70,8 @@ export interface DomFacts {
   readonly bounds?: readonly number[];
   /** Its computed `visibility` is `hidden` or `collapse`. */
   readonly invisible: boolean;
+  /** Inside a disabled fieldset, and not in its first legend: a form control there is disabled. */
+  readonly inDisabledFieldset: boolean;
 }
 
 /** A password input: it reports no value and no text, and a screenshot paints it over. */
@@ -270,12 +272,26 @@ export class DomSnapshot {
         hasText: withText.has(index),
         invisible: invisible.has(index),
         checked: checked.has(index),
+        inDisabledFieldset: this.inDisabledFieldset(index),
         ...(input === undefined ? {} : { inputValue: input }),
         ...(text === undefined ? {} : { textValue: text }),
         ...(selected === undefined ? {} : { selectValue: selected }),
         ...(box === undefined ? {} : { bounds: box }),
       });
     });
+  }
+
+  /** Whether a disabled fieldset holds the node outside its first legend child, which keeps its controls enabled. */
+  private inDisabledFieldset(index: number): boolean {
+    for (let child = index, at = this.parents[index] ?? -1; at >= 0; child = at, at = this.parents[at] ?? -1) {
+      if (this.nameAt(at) !== 'FIELDSET' || !('disabled' in this.attributesAt(at))) continue;
+      if (this.nameAt(child) !== 'LEGEND') return true;
+      // Children follow their parent in the snapshot, in order: the first LEGEND whose parent is the fieldset is its first legend.
+      let first = at + 1;
+      while (first < this.parents.length && !(this.parents[first] === at && this.nameAt(first) === 'LEGEND')) first += 1;
+      if (first !== child) return true;
+    }
+    return false;
   }
 
   /** The node indices whose text content holds anything but white space: every ancestor of such a text node. */

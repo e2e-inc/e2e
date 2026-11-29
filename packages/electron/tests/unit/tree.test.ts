@@ -208,6 +208,23 @@ describe('projectTree', () => {
     expect(find(root, (node) => node.testId === 'user')).toMatchObject({ value: 'a', inputPurpose: 'username', states: { hidden: true, empty: false } });
   });
 
+  it('takes a control the tree leaves out as disabled inside a disabled fieldset, outside its first legend', () => {
+    const strings = ['#document', 'BODY', 'FIELDSET', 'LEGEND', 'INPUT', 'disabled', '', 'hidden', 'data-testid', 'in-legend', 'inside'];
+    const document: SnapshotDocument = {
+      nodes: {
+        backendNodeId: [1, 2, 3, 4, 5, 6],
+        nodeName: [0, 1, 2, 3, 4, 4],
+        parentIndex: [-1, 0, 1, 2, 3, 2],
+        attributes: [[], [], [5, 6, 7, 6], [], [8, 9], [8, 10]],
+      },
+      layout: { nodeIndex: [], bounds: [] },
+    };
+    const ax: AXNode[] = [{ nodeId: '1', ignored: false, role: { value: 'RootWebArea' }, backendDOMNodeId: 1 }];
+    const { root } = projectTree(ax, new DomSnapshot(document, strings), { scale: 1, scrollX: 0, scrollY: 0, width: 640, height: 480 }, { mode: 'node', testIdAttribute: 'data-testid', idOf: (id) => `1.${id}`, rootId: 'window' });
+    expect(find(root, (node) => node.testId === 'inside').states?.disabled).toBe(true);
+    expect(find(root, (node) => node.testId === 'in-legend').states?.disabled).toBe(false);
+  });
+
   it('shows an element with no box of its own while something inside it is rendered, and hides one whose box has no size', () => {
     const strings = ['#document', 'BODY', 'UL', 'LI', 'DIV', 'P'];
     const document: SnapshotDocument = {
