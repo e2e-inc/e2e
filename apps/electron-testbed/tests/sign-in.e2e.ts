@@ -416,6 +416,11 @@ test.describe('windows', () => {
     expect(electron.windows()[0]?.isActive()).toBe(true);
     await expect(screen.getByTestId('status')).toHaveText('Not signed in');
     expect(await settings.activate().then(() => undefined, (error: unknown) => error)).toMatchObject({ code: 'ACTION_FAILED' });
+    // A trigger that does not return its promise, as JavaScript allows: the window it opens is still waited for.
+    const unreturned = await electron.waitForWindow((() => {
+      void screen.getByRole('button', 'Open settings').tap();
+    }) as unknown as () => Promise<void>);
+    expect(await unreturned.title()).toBe('Settings');
   });
 
   test('types into a field inside a closed shadow root', async ({ app, screen, electron }) => {

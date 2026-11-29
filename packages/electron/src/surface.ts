@@ -665,7 +665,8 @@ export class ElectronSurface {
  */
 async function runTrigger(trigger: () => Promise<void>, deadline: Deadline, api: string, timeoutMs: number): Promise<number> {
   const started = Date.now();
-  const running = trigger();
+  // Test code: a trigger written in JavaScript, or one that does not return its promise, returns none.
+  const running = (async () => await trigger())();
   running.catch(() => undefined);
   await withTimeout(running, Math.max(1, deadline.remaining()), () => new TestError('ACTION_FAILED', `${api} exceeded its timeout of ${timeoutMs}ms while its trigger ran`));
   return Date.now() - started;
