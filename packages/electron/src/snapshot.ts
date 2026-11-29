@@ -210,7 +210,7 @@ export class DomSnapshot {
     const labels = id === undefined || id === '' ? [] : (this.labelsFor.get(id) ?? []).filter((label) => this.scopeOf(label) === scope);
     // A label around the control is its label only when it has no `for`, which names another control or none, and is in
     // its tree: a label around a shadow host labels nothing inside its shadow tree.
-    for (let at = this.parents[index] ?? -1; at >= 0 && this.scopeOf(at) === scope; at = this.parents[at] ?? -1) if (this.nameAt(at) === 'LABEL' && !('for' in this.attributesAt(at))) labels.push(at);
+    for (const at of this.ancestorsInTree(index)) if (this.nameAt(at) === 'LABEL' && !('for' in this.attributesAt(at))) labels.push(at);
     return labels.some((label) => {
       const box = this.boxes.get(label);
       // A label that draws nothing (no box, or visibility hidden) puts no control on screen.
@@ -218,6 +218,21 @@ export class DomSnapshot {
       for (const at of this.subtree(label)) if (at !== index && at !== label && this.isControl(at)) return false;
       return true;
     });
+  }
+
+  /**
+   * The node's ancestors in its own tree, nearest first: the snapshot follows
+   * the tree as drawn, where a slotted node's parent is its slot, so the
+   * nodes of a shadow tree it is slotted through are passed over to reach its
+   * host and the host's own ancestors. A node in a shadow tree stops at its
+   * host.
+   */
+  private *ancestorsInTree(index: number): IterableIterator<number> {
+    const scope = this.scopeOf(index);
+    for (let at = this.parents[index] ?? -1; at >= 0; at = this.parents[at] ?? -1) {
+      if (this.scopeOf(at) === scope) yield at;
+      else if (scope !== -1) return;
+    }
   }
 
   /**
@@ -340,14 +355,18 @@ export class DomSnapshot {
     // A fieldset disables the form controls in it, in its own tree only: not one in a shadow tree whose host it holds. An
     // optgroup is no form control.
     if (this.nameAt(index) === 'OPTGROUP') return false;
-    const scope = this.scopeOf(index);
-    for (let child = index, at = this.parents[index] ?? -1; at >= 0 && this.scopeOf(at) === scope; child = at, at = this.parents[at] ?? -1) {
-      if (this.nameAt(at) !== 'FIELDSET' || !('disabled' in this.attributesAt(at))) continue;
-      if (this.nameAt(child) !== 'LEGEND') return true;
-      // Children follow their parent in the snapshot, in order: the first LEGEND whose parent is the fieldset is its first legend.
-      let first = at + 1;
-      while (first < this.parents.length && !(this.parents[first] === at && this.nameAt(first) === 'LEGEND')) first += 1;
-      if (first !== child) return true;
+    // `child` is the ancestor before `at` in the control's tree: a fieldset's child, when `at` is a fieldset.
+    let child = index;
+    for (const at of this.ancestorsInTree(index)) {
+      const disabled = this.nameAt(at) === 'FIELDSET' && 'disabled' in this.attributesAt(at);
+      if (disabled && this.nameAt(child) !== 'LEGEND') return true;
+      if (disabled) {
+        // Children follow their parent in the snapshot, in order: the first LEGEND whose parent is the fieldset is its first legend.
+        let first = at + 1;
+        while (first < this.parents.length && !(this.parents[first] === at && this.nameAt(first) === 'LEGEND')) first += 1;
+        if (first !== child) return true;
+      }
+      child = at;
     }
     return false;
   }

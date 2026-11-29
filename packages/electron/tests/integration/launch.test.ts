@@ -449,6 +449,24 @@ describe('values and states read from the DOM', () => {
     const shadowed = nodes.find((node) => node.testId === 'shadowed');
     expect([light?.states?.disabled, shadowed === undefined, Boolean(shadowed?.states?.disabled)]).toEqual([true, false, false]);
   });
+
+  it('reads a hidden control slotted into a shadow tree as disabled by a fieldset around its host', async () => {
+    const page = `<body><fieldset disabled><div id="host"><input type="checkbox" data-testid="slotted" style="display:none"></div></fieldset><script>
+      document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<div><slot></slot></div>';
+    </script></body>`;
+    const { windows, launch } = appWith(`app.whenReady().then(() => new BrowserWindow({ show: false }).loadURL('data:text/html,' + ${JSON.stringify(encodeURIComponent(page))}));`);
+    await launch();
+    const window = windows.require();
+    const nodes: SemanticNode[] = [];
+    const walk = (node: SemanticNode): void => {
+      nodes.push(node);
+      for (const child of node.children ?? []) walk(child);
+    };
+    walk(projectRead(await readWindow(new DevTools(), window), 'node', { testIdAttribute: 'data-testid', open: [window] }).root);
+    const slotted = nodes.find((node) => node.testId === 'slotted');
+    expect(slotted).toBeDefined();
+    expect(slotted?.states?.disabled).toBe(true);
+  });
 });
 
 describe('a checkbox its label draws', () => {
@@ -470,6 +488,24 @@ describe('a checkbox its label draws', () => {
     expect(pair).toBeDefined();
     expect(pair?.states?.hidden).toBeUndefined();
     expect(nodes.find((node) => node.testId === 'inner')?.states?.hidden).toBe(true);
+  });
+
+  it('is shown through a label around the host of the shadow tree it is slotted into', async () => {
+    const page = `<body><label>Wrapped <span id="host"><input type="checkbox" data-testid="wrapped" style="display:none"></span></label><script>
+      document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<b><slot></slot></b>';
+    </script></body>`;
+    const { windows, launch } = appWith(`app.whenReady().then(() => new BrowserWindow({ show: false }).loadURL('data:text/html,' + ${JSON.stringify(encodeURIComponent(page))}));`);
+    await launch();
+    const window = windows.require();
+    const nodes: SemanticNode[] = [];
+    const walk = (node: SemanticNode): void => {
+      nodes.push(node);
+      for (const child of node.children ?? []) walk(child);
+    };
+    walk(projectRead(await readWindow(new DevTools(), window), 'node', { testIdAttribute: 'data-testid', open: [window] }).root);
+    const wrapped = nodes.find((node) => node.testId === 'wrapped');
+    expect(wrapped).toBeDefined();
+    expect(wrapped?.states?.hidden).toBeUndefined();
   });
 });
 
