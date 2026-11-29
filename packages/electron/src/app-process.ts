@@ -59,7 +59,8 @@ const FAILURE_ANSWER_MS = 250;
 
 /**
  * What a failed launch keeps of its time to say why and end the app: the main
- * process and its ready state asked, then the app killed, which ends at once.
+ * process and its ready state asked, then the app killed and its exit waited
+ * for as long again.
  */
 const FAILURE_REPORT_MS = 3 * FAILURE_ANSWER_MS;
 
@@ -113,6 +114,8 @@ export interface AppDownload {
 export class AppProcess {
   private app: RunningApp | undefined;
   private exit: string | undefined;
+  /** The exit of an app a failed launch killed, which the next quit waits for. */
+  private exiting: Promise<unknown> | undefined;
   private directory: string | undefined;
   private queue: Promise<void> = Promise.resolve();
 
@@ -150,14 +153,20 @@ export class AppProcess {
   }
 
   /** Quits the running app, if any: a graceful quit within `graceMs` and the budget, then its process tree killed. */
-  async quit(budget: { readonly timeoutMs: number }, graceMs: number): Promise<void> {
+  async quit(budget: { readonly timeoutMs: number }, graceMs: number, exitWaitMs = EXIT_WAIT_MS): Promise<void> {
+    // A failed launch waited only briefly for the app it killed: its files in the user-data directory, removed after
+    // this quit, are let go of first.
+    const exiting = this.exiting;
+    this.exiting = undefined;
+    if (exiting !== undefined) await answerWithin(exiting, EXIT_WAIT_MS);
     const app = this.app;
     this.app = undefined;
     this.exit = undefined;
     this.directory = undefined;
     this.windows.clear();
     if (app === undefined) return;
-    await stop(app, Math.min(budget.timeoutMs, graceMs));
+    await stop(app, Math.min(budget.timeoutMs, graceMs), exitWaitMs);
+    if (app.process.ended === undefined && exitWaitMs < EXIT_WAIT_MS) this.exiting = app.process.exited;
   }
 
   /**
@@ -213,8 +222,9 @@ export class AppProcess {
       // Electron can stall before its ready event on a loaded machine; say so rather than blame the app's window.
       const ready = main === undefined ? undefined : await answerWithin(main.evaluate(({ app: electronApp }) => electronApp.isReady(), undefined), FAILURE_ANSWER_MS);
       const stuck = [...app.pages.values()].filter((page) => !this.windows.has(page)).length;
-      // Killed, with no graceful quit: an app that failed to launch has nothing to save, and the time is the report's.
-      await this.quit({ timeoutMs: 0 }, 0);
+      // Killed, with no graceful quit and only a moment's wait for its exit: an app that failed to launch has nothing to
+      // save, and the time is the report's. The next quit waits for the rest.
+      await this.quit({ timeoutMs: 0 }, 0, FAILURE_ANSWER_MS);
       if (cause instanceof EngineError) throw cause;
       throw launchError(setup, app.process, { exited, ready, stuck, timeout, opened }, cause);
     }
@@ -461,16 +471,6 @@ export class AppProcess {
   }
 }
 
-const NO_INSPECTOR =
-  'the app\'s main process opened no inspector, so electron.evaluate cannot run in it and windows are known by their document titles only: a packaged app built with the EnableNodeCliInspectArguments fuse off ignores --inspect';
-
-/** Ends an app: a graceful quit within `graceMs`, then its process tree killed and waited for. */
-async function stop(app: RunningApp, graceMs: number): Promise<void> {
-  const { process } = app;
-  if (process.ended !== undefined) return;
-  if (graceMs > 0 && (await quitGracefully(app, graceMs))) return;
-  process.killNow();
-  // Its files in the user-data directory are deleted next: wait, briefly, until it has let go of them.
 /**
  * A stderr line as a failed launch quotes it: its first `QUOTED_LINE_CHARS`
  * characters, cut at white space. A cut inside a word could keep the start of
@@ -483,7 +483,17 @@ function quotedLine(line: string): string {
   return cut === '' ? `(a line of ${line.length} characters)` : `${cut} …`;
 }
 
-  await answerWithin(process.exited, EXIT_WAIT_MS);
+const NO_INSPECTOR =
+  'the app\'s main process opened no inspector, so electron.evaluate cannot run in it and windows are known by their document titles only: a packaged app built with the EnableNodeCliInspectArguments fuse off ignores --inspect';
+
+/** Ends an app: a graceful quit within `graceMs`, then its process tree killed and waited for. */
+async function stop(app: RunningApp, graceMs: number, exitWaitMs: number): Promise<void> {
+  const { process } = app;
+  if (process.ended !== undefined) return;
+  if (graceMs > 0 && (await quitGracefully(app, graceMs))) return;
+  process.killNow();
+  // Its files in the user-data directory are deleted next: wait, briefly, until it has let go of them.
+  await answerWithin(process.exited, exitWaitMs);
 }
 
 /** Asks the app to quit, and whether it exited within `graceMs`. */
