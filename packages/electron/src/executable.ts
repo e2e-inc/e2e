@@ -46,13 +46,14 @@ function platformBinary(platform: NodeJS.Platform): string {
   return platform === 'win32' ? 'electron.exe' : 'electron';
 }
 
-/** Whether this override points back into the package distribution an install has started writing. */
-function usesIncompleteDistribution(directory: string, override: string): boolean {
+/** Whether this override points back into the package distribution an install has started writing: the directory is that one, or the binary found in it is really a file inside it. */
+function usesIncompleteDistribution(directory: string, override: string, binary: string | undefined): boolean {
   if (!existsSync(path.join(directory, INCOMPLETE_INSTALL))) return false;
   const dist = path.join(directory, 'dist');
   if (path.resolve(override) === dist) return true;
   try {
-    return realpathSync(override) === realpathSync(dist);
+    const written = realpathSync(dist);
+    return realpathSync(override) === written || (binary !== undefined && realpathSync(binary).startsWith(written + path.sep));
   } catch {
     return false;
   }
@@ -76,7 +77,7 @@ function electronPackage(projectRoot: string, env: RunEnv, platform: NodeJS.Plat
     const names = relative === '' ? ['electron', platformBinary(platform)] : [relative];
     const binary = names.map((name) => path.join(override, name)).find((file) => existsSync(file));
     // Check after looking for the binary: extraction can start between reading path.txt and finding the new file.
-    if (!usesIncompleteDistribution(directory, override)) return { directory, binary, version, override: binary ?? path.join(override, relative || 'electron') };
+    if (!usesIncompleteDistribution(directory, override, binary)) return { directory, binary, version, override: binary ?? path.join(override, relative || 'electron') };
   }
   const binary = relative === '' ? undefined : path.join(directory, 'dist', relative);
   const ready = binary !== undefined && existsSync(binary) && namedBinary(directory) === relative;

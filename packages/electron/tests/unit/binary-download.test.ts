@@ -254,6 +254,31 @@ describe('downloading the Electron binary', { timeout: 60_000 }, () => {
     expect(existsSync(path.join(electron, '.e2e-install.incomplete'))).toBe(false);
   });
 
+  it('calls a binary not ready when an override directory of its own links it into the distribution a download is still writing', () => {
+    const { electron, projects } = fixture('linked-binary');
+    // What a download has written once its binary is there: the binary, and the mark that dist is incomplete.
+    const bundle = path.join(electron, 'dist', 'Electron.app');
+    mkdirSync(path.join(bundle, 'Contents', 'MacOS'), { recursive: true });
+    writeFileSync(path.join(bundle, 'Contents', 'MacOS', 'Electron'), '');
+    writeFileSync(path.join(electron, '.e2e-install.incomplete'), '');
+    const override = path.join(root, 'linked-binary', 'override');
+    mkdirSync(override);
+    symlinkSync(bundle, path.join(override, 'Electron.app'), 'junction');
+    expect(describeExecutable(projects[0], undefined, { ELECTRON_OVERRIDE_DIST_PATH: override }, 'darwin').status).toBe('warn');
+  });
+
+  it('as a guard for a separate override: keeps its own binary ready while the package\'s download is incomplete', () => {
+    const { electron, projects } = fixture('separate-override');
+    // What a download leaves from its start until it completes.
+    mkdirSync(path.join(electron, 'dist'));
+    writeFileSync(path.join(electron, '.e2e-install.incomplete'), '');
+    // Beside dist, under a name that begins with it: only a path inside dist belongs to the download.
+    const override = path.join(electron, 'dist-of-its-own');
+    mkdirSync(override);
+    writeFileSync(path.join(override, 'electron'), '');
+    expect(describeExecutable(projects[0], undefined, { ELECTRON_OVERRIDE_DIST_PATH: override }).status).toBe('pass');
+  });
+
   it('repairs a failed extraction before an override of the package distribution can use it', async () => {
     const { electron, projects, framework, finish, locked } = fixture('failed-override');
     const dist = path.join(electron, 'dist');
