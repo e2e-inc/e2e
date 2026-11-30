@@ -364,7 +364,7 @@ function notInstalledCause(cause: unknown): boolean {
   return isAgentDeviceError(cause) && normalizeAgentDeviceError(cause).code === 'APP_NOT_INSTALLED';
 }
 
-/** True for a translated `open` agent-device refused because no installed app matches the name. */
+/** True for a translated failure agent-device refused as `APP_NOT_INSTALLED`, or the `TEST_SETUP_FAILED` that `appNotInstalled` builds from one (it keeps that error as `cause`). */
 export function isAppNotInstalled(error: unknown): error is Error {
   return error instanceof Error && notInstalledCause(error.cause);
 }
@@ -380,7 +380,7 @@ export function appNotInstalled(error: unknown, app: string, where: string | und
   const location = where === undefined ? '' : ` (${where})`;
   return new ConfigurationError(
     'TEST_SETUP_FAILED',
-    `${operation} ${app} failed: ${app} is not installed on the device${location}. Install it with device.installApp() first (with no path, it installs the target's app.appPath), or check the bundle id or package name.`,
+    `${operation} ${app} failed: ${app} is not installed on the device${location}. Install it on the device first (for the target's own build, device.installApp()), or check the bundle id or package name.`,
     { cause: error.cause },
   );
 }

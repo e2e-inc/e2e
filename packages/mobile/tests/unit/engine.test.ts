@@ -3487,7 +3487,7 @@ describe('device fixture', () => {
     const notInstalled = (verb: string) =>
       expect.objectContaining({
         code: 'TEST_SETUP_FAILED',
-        message: expect.stringMatching(new RegExp(`^${verb} Settings failed: Settings is not installed on the device .*Install it with device\\.installApp\\(\\) first`)),
+        message: expect.stringMatching(new RegExp(`^${verb} Settings failed: Settings is not installed on the device .*Install it on the device first .*device\\.installApp\\(\\)`)),
       });
     h.fake.respond('apps.open', missing);
     const restart = await h.engine.session!.restart!(operation()).then(() => undefined, (error: unknown) => error as Error);
