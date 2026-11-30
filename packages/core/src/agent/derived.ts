@@ -103,10 +103,10 @@ export function derivedReason(
  * The rule that makes values typed in a row into several fields this run's
  * data once joined, or undefined when the join replays. `joined` is the
  * values with no separator, as a code split one digit per box (or three and
- * three) reads whole. No piece of such a code is a word the screen showed,
- * so every piece passes `derivedReason`, which already applied the date,
- * pixel, and field-purpose rules to each. The join meets only the screen
- * rules, and a join the instruction or the params spell out is literal.
+ * three) reads whole. `type`, `typeText`, and keypresses with a
+ * one-time-code purpose get a single-value check first. The join only
+ * checks the screen's text, and a join the instruction or the params
+ * spell out is literal.
  */
 export function derivedJoinReason(
   joined: string,
