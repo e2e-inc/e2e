@@ -290,7 +290,7 @@ test.describe('expect(electron) and the fixture\'s waits', () => {
     expect(Date.now() - started).toBeLessThan(5000);
   });
 
-  test('says a crashed window\'s title cannot be read, and reads it again once the app reloads it', async ({ electron }) => {
+  test('says a crashed window\'s title and classes cannot be read, and reads the title again once the app reloads it', async ({ electron }) => {
     const started = Date.now();
     const waiting = failure(expect(electron).not.toHaveTitle('Sign In', { timeout: 20_000 }));
     await electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.forcefullyCrashRenderer());
@@ -298,6 +298,8 @@ test.describe('expect(electron) and the fixture\'s waits', () => {
     expect(await waiting).toMatchObject({ code: 'APP_NOT_OPEN', message: expect.stringContaining('renderer crashed') });
     expect(await failure(expect(electron).toHaveTitle('Sign In', { timeout: 20_000 }))).toMatchObject({ code: 'APP_NOT_OPEN', message: expect.stringContaining('renderer crashed') });
     expect(Date.now() - started).toBeLessThan(10_000);
+    // A class read goes through the same wait, and ends the same way.
+    expect(await failure(expect(electron).toHaveClass(electron.locator('body'), 'x', { timeout: 20_000 }))).toMatchObject({ code: 'APP_NOT_OPEN', message: expect.stringContaining('renderer crashed') });
     // Reloaded, as the error says to: the wait goes on to the page that loads.
     await electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.reload());
     await expect(electron).toHaveTitle('Sign In', { timeout: 5000 });
