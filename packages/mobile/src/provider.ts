@@ -13,6 +13,7 @@ import path from 'node:path';
 import {
   ConfigurationError,
   EngineError,
+  isE2EError,
   isProviderRecording,
   obj,
   type EngineFinishInfo,
@@ -220,17 +221,6 @@ function isDeviceLease(lease: Pick<DeviceLease, 'id'>): lease is DeviceLease {
 
 const REJECTED_LEASE = 'returned a lease without an id and a daemon baseUrl or JSON client configuration (no `session` or daemon keys)';
 
-/**
- * True for a `ConfigurationError` from any module copy: a provider package
- * with its own copy of `@e2e-dev/core` throws errors that fail `instanceof`.
- */
-function isConfigurationError(cause: unknown): cause is Error & { code: string } {
-  if (cause instanceof ConfigurationError) return true;
-  if (!(cause instanceof Error)) return false;
-  const { category, code } = cause as { category?: unknown; code?: unknown };
-  return category === 'configuration' && typeof code === 'string';
-}
-
 /** Runs every task, then reports the first failure: nothing is skipped because a sibling failed. */
 async function allOrFirstFailure<T>(tasks: readonly (() => Promise<T>)[], describe: string): Promise<T[]> {
   // `async` so a task that throws before its first await is a rejection like any other, not an escape.
@@ -238,8 +228,9 @@ async function allOrFirstFailure<T>(tasks: readonly (() => Promise<T>)[], descri
   const failed = settled.find((result) => result.status === 'rejected');
   if (failed !== undefined) {
     // A provider's configuration error (a missing key, an unknown device) stays one, so the run exits with its code.
-    if (isConfigurationError(failed.reason)) {
-      throw new ConfigurationError(failed.reason.code, `${describe}: ${failed.reason.message}`, { cause: failed.reason });
+    // `isE2EError`, not `instanceof`: a provider package with its own copy of `@e2e-dev/core` throws another class.
+    if (isE2EError(failed.reason) && failed.reason.category === 'configuration') {
+      throw new ConfigurationError(failed.reason.code, `${describe}: ${failed.reason.message}`, obj({ cause: failed.reason, details: failed.reason.details }));
     }
     throw new EngineError('ENGINE_FAILURE', `${describe}: ${message(failed.reason)}`, { retryable: false, cause: failed.reason });
   }
