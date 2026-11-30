@@ -111,20 +111,18 @@ export function isForcedToolChoiceRejected(error: unknown): boolean {
 }
 
 /**
- * Models — and, when `providerOptions` is set, the specific option sets — that
- * refused or downgraded a forced tool choice once. A refusal with no
- * `providerOptions` records `'*'`, since the model itself rejects forced tool
- * use; a refusal under explicit options (such as manual extended thinking)
- * scopes `auto` to matching options so sibling agents sharing the model
- * instance keep forced tool calls.
+ * The `providerOptions` sets, per model, under which the model refused or
+ * downgraded a forced tool choice once. Steps with matching options start
+ * with `auto`; steps with other options, or none, keep forced tool calls,
+ * since a refusal can come from the options (manual extended thinking) and
+ * a model can carry settings of its own (AI SDK `defaultSettingsMiddleware`)
+ * that a sibling agent's options turn off.
  */
 const AUTO_TOOL_CHOICE_SCOPES = new WeakMap<object, Set<string>>();
 
 /** Whether earlier steps learned that `model` needs `auto` under `providerOptions`. */
 export function prefersAutoToolChoice(model: object, providerOptions: unknown): boolean {
-  const scopes = AUTO_TOOL_CHOICE_SCOPES.get(model);
-  if (scopes === undefined) return false;
-  return scopes.has('*') || scopes.has(providerOptionsScope(providerOptions));
+  return AUTO_TOOL_CHOICE_SCOPES.get(model)?.has(providerOptionsScope(providerOptions)) === true;
 }
 
 /** Records that `model` rejected or downgraded forced tool choice under `providerOptions`. */
@@ -137,14 +135,13 @@ export function rememberAutoToolChoice(model: object, providerOptions: unknown):
   scopes.add(providerOptionsScope(providerOptions));
 }
 
-/** Stable scope key for `providerOptions`, or `'*'` when no options narrow the refusal. */
+/**
+ * Stable scope key for `providerOptions`: their canonical JSON, or `''`, which
+ * no JSON text equals, when there are none. `providerOptions` are JSON values
+ * by type, so serializing them cannot fail.
+ */
 function providerOptionsScope(value: unknown): string {
-  if (value === undefined) return '*';
-  try {
-    return JSON.stringify(canonicalize(value));
-  } catch {
-    return '*';
-  }
+  return value === undefined ? '' : JSON.stringify(canonicalize(value));
 }
 
 /** Recursively sorts plain-object keys and drops `undefined` properties for deterministic JSON hashing. */

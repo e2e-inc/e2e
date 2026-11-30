@@ -145,6 +145,36 @@ describe('tool loop forced tool choice', () => {
     ]);
   });
 
+  it('keeps forced tool calls for an agent that turns off thinking the shared model enables by default', async () => {
+    const off = { anthropic: { thinking: { type: 'disabled' } } };
+    // Thinking comes from the model itself here, as with AI SDK `defaultSettingsMiddleware`,
+    // so the agent that inherits it sends no providerOptions.
+    const model = installFakeLoopModel(({ toolChoice, providerOptions }) => {
+      const thinkingOff =
+        (providerOptions?.['anthropic'] as { thinking?: { type?: string } } | undefined)?.thinking?.type === 'disabled';
+      if (!thinkingOff && toolChoice !== 'auto') {
+        throw Object.assign(new Error('Thinking may not be enabled when tool_choice forces tool use.'), {
+          statusCode: 400,
+        });
+      }
+      if (thinkingOff && toolChoice === 'auto') {
+        return { text: 'Looks ready.' };
+      }
+      return [conclude];
+    });
+    const { fixtures } = runtime({
+      agents: {
+        default: { model },
+        lean: { model, maxModelCalls: 1, providerOptions: off },
+      },
+    });
+
+    await expect(fixtures.agent.act('default-thinking step')).resolves.toMatchObject({ summary: 'done' });
+    await expect(fixtures.agent.act('lean step', { agent: 'lean' })).resolves.toMatchObject({ summary: 'done' });
+
+    expect(loopCalls.map((call) => call.toolChoice)).toEqual(['required', 'auto', 'tool:complete_step']);
+  });
+
   it('remembers the refusal for later steps on the same model', async () => {
     const model = installFakeLoopModel(refusingForcedChoice(() => [conclude]));
     const { fixtures } = runtime({ agents: { default: { model } } });
