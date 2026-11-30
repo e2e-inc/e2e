@@ -212,6 +212,11 @@ jobs:
           set -euo pipefail
           PLAYWRIGHT="$(node -p "require('./packages/web/package.json').dependencies['playwright-core']")"
           npx --yes "playwright-core@$PLAYWRIGHT" install-deps chromium
+      # Downloaded here, before the model key is in the environment, so the
+      # engine never runs Electron's installer during the tests.
+      - name: Download the Electron binary
+        working-directory: ${{ matrix.tests }}
+        run: node node_modules/electron/install.js
       - name: Run the tests
         id: test
         working-directory: ${{ matrix.tests }}
