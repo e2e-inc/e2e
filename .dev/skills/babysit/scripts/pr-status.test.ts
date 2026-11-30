@@ -163,6 +163,9 @@ test('a pending maintainer decision blocks the PR', () => {
   const status = summarize({ now: later, pr: pr({ labels }), threads: [], comments: [] });
   assert.deepEqual(status.blockers, ['maintainer-decision']);
   assert.equal(status.verdict, 'ACTION');
+  const running = [{ name: 'ci', status: 'IN_PROGRESS', conclusion: null }];
+  const pending = summarize({ now: later, pr: pr({ labels, statusCheckRollup: running }), threads: [], comments: [] });
+  assert.equal(pending.verdict, 'WAITING');
 });
 
 test('the head push time is the first check start, not the commit date', () => {

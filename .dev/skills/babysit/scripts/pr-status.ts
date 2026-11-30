@@ -215,11 +215,15 @@ export function acknowledges(reactions: { content: string; user: Author }[], vie
   return reactions.some((reaction) => reaction.content === '+1' && reaction.user?.login === viewer);
 }
 
-/** CLOSED for a merged or closed PR, else the most urgent open state. */
+/**
+ * CLOSED for a merged or closed PR, else the most urgent open state. A pending
+ * maintainer decision alone still waits for checks, since no fix clears it.
+ */
 function verdictOf(state: string, blockers: string[], pending: unknown[]): Verdict {
   if (state !== 'OPEN') return 'CLOSED';
-  if (blockers.length > 0) return 'ACTION';
+  if (blockers.some((blocker) => blocker !== 'maintainer-decision')) return 'ACTION';
   if (pending.length > 0) return 'WAITING';
+  if (blockers.length > 0) return 'ACTION';
   return 'READY';
 }
 
