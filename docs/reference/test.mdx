@@ -108,8 +108,16 @@ test.skip('not on this tenant'); // inside a body, always
 
 Inside a body, for a condition you learn at runtime:
 
-- When the condition is true, the call throws, as Playwright's does. Nothing
-  after the call runs.
+- When the condition is truthy, the call throws, as Playwright's does.
+  Nothing after the call runs.
+- A falsy condition does nothing, as in Playwright. The type takes a
+  `boolean`, but a JavaScript test or an `any` value can pass `undefined` or
+  `0`, and those do nothing too, except in the one-argument forms below.
+- With one argument, a string or `undefined` is the reason, not a
+  condition, so the call always skips. Playwright does not skip on
+  `test.skip(undefined)` or `test.skip('')`.
+- A Promise or a function as the condition fails the test with
+  `INVALID_ARGUMENT`. Await the Promise, or call the function, first.
 - With no failure before it, the test is reported `skipped` with `reason`,
   with no retry.
 - Steps before it stay in the report as they ran.
@@ -125,7 +133,8 @@ Inside a body, for a condition you learn at runtime:
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | Called in a setup test with a true condition, or none. A setup test cannot skip because other tests depend on its sessions. |
+| `INVALID_ARGUMENT` | Called in a setup test with a truthy condition, or none. A setup test cannot skip because other tests depend on its sessions. |
+| `INVALID_ARGUMENT` | A Promise or function condition inside a running test, its hooks, or its fixtures. |
 | `COLLECTION_ERROR` | The conditional form, outside a test body. |
 | `COLLECTION_ERROR` | The registration form, inside a serial group. Set [`skip`](#skip) on the serial `describe` instead. |
 
@@ -169,7 +178,8 @@ test.fixme(); // inside a body, always
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | Called in a setup test with a true condition, or none. A setup test cannot skip because other tests depend on its sessions. |
+| `INVALID_ARGUMENT` | Called in a setup test with a truthy condition, or none. A setup test cannot skip because other tests depend on its sessions. |
+| `INVALID_ARGUMENT` | A Promise or function condition inside a running test, its hooks, or its fixtures. |
 | `COLLECTION_ERROR` | The conditional form, outside a test body. Use `test.fixme(title, fn)` at collection. |
 | `COLLECTION_ERROR` | The registration form, inside a serial group. Set [`skip`](#skip) on the serial `describe` instead. |
 
@@ -303,6 +313,9 @@ To mark every test in a group, use [`describe.fail`](#describe-fail).
 
 - The body keeps running after the call. A `beforeEach` hook can mark the
   test too.
+- The condition reads as in `test.skip`: a falsy one does nothing, a lone
+  string or `undefined` is the reason and always marks, and a Promise or a
+  function fails the test.
 - A failed assertion, action, thrown error, or timeout makes the test
   `passed`. The report keeps the reason and the error.
 - A pass makes the test `failed` with `UNEXPECTED_PASS`. Remove the mark
@@ -314,7 +327,8 @@ To mark every test in a group, use [`describe.fail`](#describe-fail).
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | A true condition in a setup test, a serial group member, an `afterEach` hook, or a fixture teardown. |
+| `INVALID_ARGUMENT` | A Promise or function condition inside a running test, its hooks, or its fixtures. |
+| `INVALID_ARGUMENT` | A truthy condition in a setup test, a serial group member, an `afterEach` hook, or a fixture teardown. |
 | `COLLECTION_ERROR` | The conditional form, outside a test body, or the `fail` option inside a serial group. |
 
 #### `test.setTimeout`
@@ -369,15 +383,17 @@ test('renders the report', async ({ platform }) => {
 - As in Playwright, it slows an attempt once: a second call, in the body or
   a `beforeEach` hook, does nothing. A later `test.setTimeout` still
   replaces the timeout.
-- With a false condition it does nothing. The reason is for the reader and
-  is not reported.
+- The condition reads as in [`test.skip`](#test-skip): a falsy one does
+  nothing, and a lone string or `undefined` is the reason and always slows.
+  The reason is for the reader and is not reported.
 - There is no `test.slow(title, fn)`. Call `test.slow()` first in the body,
   or pass `timeout`.
 
 | Throws | When |
 | --- | --- |
+| `INVALID_ARGUMENT` | A Promise or function condition inside a test body or hook. |
 | `INVALID_ARGUMENT` | A call from an `afterEach` or `afterAll` hook, a fixture teardown, or a hosted session; or from code a test or hook left running after it ended. |
-| `COLLECTION_ERROR` | A call outside a running test or hook, even with a false condition, or `test.slow(title, fn)`. Use the `timeout` option there. |
+| `COLLECTION_ERROR` | A call outside a running test or hook, even with a falsy condition, or `test.slow(title, fn)`. Use the `timeout` option there. |
 
 #### `test.step`
 
