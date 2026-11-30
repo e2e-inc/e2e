@@ -1,4 +1,7 @@
 import { execFile } from 'node:child_process';
+import { rm } from 'node:fs/promises';
+import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
@@ -24,7 +27,9 @@ export async function simRemote(session: CloudSession, args: readonly string[], 
     return stdout;
   } catch (cause) {
     if (signal?.aborted) throw signal.reason;
-    const detail = typeof cause === 'object' && cause !== null && 'stderr' in cause ? String(cause.stderr).trim() : '';
+    const stderr = typeof cause === 'object' && cause !== null && 'stderr' in cause ? String(cause.stderr).trim() : '';
+    // A sim-remote that cannot be started (ENOENT, EACCES) prints nothing; its cause is in the message.
+    const detail = stderr || (cause instanceof Error ? cause.message : '');
     throw new Error(`sim-remote ${args[0]} failed${detail === '' ? '' : `: ${detail}`}`, { cause });
   }
 }
@@ -40,6 +45,8 @@ export async function login(session: CloudSession, timeoutSeconds: number, signa
 export async function logout(session: CloudSession, signal: AbortSignal): Promise<void> {
   await simRemote(session, ['logout'], signal, 60_000);
   await simRemote(session, ['daemon', 'stop'], signal, 30_000);
+  // sim-remote leaves the stopped daemon's socket behind; one per lease piles up in HOME (else /tmp, as sim-remote does).
+  await rm(path.join(session.env['HOME'] || '/tmp', `.sim-remote-daemon-${session.env['SIM_REMOTE_SESSION']}.sock`), { force: true }).catch(() => {});
 }
 
 export async function simulators(session: CloudSession, signal: AbortSignal): Promise<Simulator[]> {
@@ -85,5 +92,24 @@ export async function installShims(session: CloudSession, directory: string, sig
 
 /** Opens `sim-remote reverse` so the simulator reaches `port` on this machine (a dev server). */
 export async function reverse(session: CloudSession, udid: string, port: number, signal: AbortSignal): Promise<void> {
-  await simRemote(session, ['reverse', 'start', udid, String(port)], signal);
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await simRemote(session, ['reverse', 'start', udid, String(port)], signal);
+      return;
+    } catch (error) {
+      const verdict = reverseFailure(error instanceof Error ? error.message : String(error));
+      if (verdict === 'done') return;
+      if (verdict === 'fatal' || attempt === 4) throw error;
+      await sleep(2000 * attempt, undefined, { signal }).catch(() => { throw signal.reason; });
+    }
+  }
+}
+
+/**
+ * What a failed `reverse start` means: the port forwarder sometimes answers 5xx right after a
+ * machine boots, which passes on retry, and a retry after a late success finds the tunnel up.
+ */
+export function reverseFailure(message: string): 'retry' | 'done' | 'fatal' {
+  if (/tunnel already active/i.test(message)) return 'done';
+  return /HTTP 5\d\d|Gateway Timeout/i.test(message) ? 'retry' : 'fatal';
 }

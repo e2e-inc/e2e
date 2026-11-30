@@ -13,7 +13,8 @@ const engine = mobile({ platform: 'ios', device: argent() });
 Set `ARGENT_CLOUD_API_KEY` in the run environment and put
 [`sim-remote`](https://github.com/software-mansion/sim-remote-releases/releases/latest) on
 `PATH` (or set `SIM_REMOTE_BIN`). The provider needs `sim-remote` 1.0.1 or newer, runs on
-macOS and Linux, and needs no Xcode.
+macOS and Linux, and needs no Xcode. Keep the file named `sim-remote`: rename a downloaded
+`sim-remote-<target>`, because sim-remote 1.0.1 starts its daemon by that name.
 
 ## Options
 

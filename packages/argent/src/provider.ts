@@ -1,6 +1,6 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, copyFile, cp, mkdir, mkdtemp, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { access, chmod, constants, copyFile, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -48,12 +48,18 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
     clearInterval(resource.keepalive);
     const errors: unknown[] = [];
     if (resource.daemonStarted) await stopDaemon(resource.stateDir, resource.daemonEnv, signal).catch((error: unknown) => errors.push(error));
+    // The runner's xcodebuild shim tears its tunnel down through the session's daemon, and a sim-remote
+    // call after `daemon stop` would start another one: wait while the shim or its janitor still runs.
+    for (const deadline = Date.now() + 10_000; Date.now() < deadline && !signal.aborted && await shimRunning(resource.dir);) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
     // Logging out releases the machine; the orchestrator erases its simulators for the next tenant.
-    await logout(resource.session, signal).catch((error: unknown) => errors.push(error));
+    const loggedOut = await logout(resource.session, signal).then(() => true, (error: unknown) => { errors.push(error); return false; });
     for (const kept of ['home', 'state']) {
       await cp(path.join(resource.dir, kept), path.join(cacheDir(), 'logs', `${id}.${kept}`), { recursive: true, filter: (source) => !source.includes(`${path.sep}derived`) }).catch(() => {});
     }
-    await rm(resource.dir, { recursive: true, force: true });
+    // Kept when logout failed: the lease's watchdog then logs out once this process exits.
+    if (loggedOut) await rm(resource.dir, { recursive: true, force: true });
     held.delete(id);
     if (errors.length > 0) throw new AggregateError(errors, `Could not fully release Argent Cloud session ${id}: ${errors.map(messageOf).join('; ')}`);
   }
@@ -66,12 +72,20 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
       if (!apiKey) throw new ConfigurationError('INVALID_CONFIG', 'argent() requires ARGENT_CLOUD_API_KEY in the run environment');
       const installed = agentDevice().version;
       if (installed !== request.agentDeviceVersion) throw new Error(`@e2e-dev/argent uses agent-device ${installed}, but @e2e-dev/mobile uses ${request.agentDeviceVersion}. Install matching versions.`);
+      if (request.appPath !== undefined && !await stat(request.appPath).then(() => true, () => false)) {
+        throw new ConfigurationError('INVALID_CONFIG', `argent(): the app at appPath ${request.appPath} does not exist; build it first`);
+      }
+      const hostPath = request.env['PATH'] ?? process.env['PATH'] ?? '';
+      const bin = options.simRemote ?? request.env['SIM_REMOTE_BIN'] ?? 'sim-remote';
+      const resolved = await resolveExecutable(bin, hostPath);
+      if (resolved !== undefined && path.basename(resolved) !== 'sim-remote') {
+        // sim-remote 1.0.1 starts its daemon by that name: under another it runs whichever `sim-remote` is on PATH.
+        throw new ConfigurationError('INVALID_CONFIG', `sim-remote must be installed under the name \`sim-remote\` (rename the downloaded sim-remote-<target> file), not ${resolved}: sim-remote 1.0.1 starts its daemon by that name`);
+      }
       request.signal.throwIfAborted();
 
       const dir = await mkdtemp(path.join(tmpdir(), 'e2e-argent-'));
       const name = `e2e-${createHash('sha256').update(dir).digest('hex').slice(0, 12)}`;
-      const hostPath = request.env['PATH'] ?? process.env['PATH'] ?? '';
-      const bin = options.simRemote ?? request.env['SIM_REMOTE_BIN'] ?? 'sim-remote';
       const session: CloudSession = {
         bin,
         env: {
@@ -94,6 +108,7 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
           ARGENT_SIM_REMOTE: bin,
           ARGENT_SIM_REMOTE_SHIMS: simRemoteShims,
           SIM_REMOTE_BIN: bin,
+          ARGENT_LEASE_DIR: dir,
           AGENT_DEVICE_HOME: path.join(dir, 'home'),
           // Kept after release, for a lease that went wrong.
           ARGENT_SHIM_LOG: path.join(cacheDir(), 'logs', `${name}.shims.log`),
@@ -106,6 +121,11 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
         },
       };
       held.set(name, resource);
+      spawn(process.execPath, [path.join(SHIMS, 'lease-watchdog.mjs')], {
+        detached: true,
+        stdio: 'ignore',
+        env: { ...session.env, NODE_OPTIONS: undefined, ARGENT_LEASE_DIR: dir, ARGENT_LEASE_OWNER: String(process.pid), ARGENT_SIM_REMOTE: bin, ARGENT_SHIM_LOG: resource.daemonEnv['ARGENT_SHIM_LOG'] },
+      }).on('error', () => {}).unref();
       try {
         const machine = await login(session, options.acquireTimeout ?? 600, request.signal);
         request.log(`${name}: acquired ${machine}`);
@@ -118,7 +138,8 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
         await boot(session, simulator.udid, request.signal);
 
         await mkdir(binDir, { recursive: true });
-        await mkdir(path.join(cacheDir(), 'logs'), { recursive: true });
+        // 0o755: the cache may hold the stand-in Xcode, whose every ancestor agent-device wants unwritable by others.
+        await mkdir(path.join(cacheDir(), 'logs'), { recursive: true, mode: 0o755 });
         for (const shim of ['xcodebuild', 'xcrun', 'plutil']) {
           await copyFile(path.join(SHIMS, shim), path.join(binDir, shim));
           await chmod(path.join(binDir, shim), 0o755);
@@ -126,7 +147,7 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
         await copyFile(path.join(SHIMS, 'xctestconfiguration.plist'), path.join(binDir, 'xctestconfiguration.plist'));
         await installShims(session, simRemoteShims, request.signal);
         resource.daemonEnv['ARGENT_RUNNER_APP'] = await releaseRunner(installed, request.signal);
-        if (process.platform !== 'darwin') resource.daemonEnv['DEVELOPER_DIR'] = await standInXcode(dir);
+        if (process.platform !== 'darwin') resource.daemonEnv['DEVELOPER_DIR'] = await standInXcode();
         for (const port of options.reversePorts ?? []) await reverse(session, simulator.udid, port, request.signal);
 
         resource.daemonStarted = true;
@@ -153,6 +174,28 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
       if (resource) await release(lease.id, resource, context.signal);
     },
   };
+}
+
+/** The file `bin` runs, as named on PATH (a link named `sim-remote` is fine), or `undefined` when there is none. */
+async function resolveExecutable(bin: string, hostPath: string): Promise<string | undefined> {
+  const candidates = bin.includes('/') ? [bin] : hostPath.split(':').filter(Boolean).map((entry) => path.resolve(entry, bin));
+  for (const file of candidates) {
+    if (await access(file, constants.X_OK).then(() => true, () => false)) return file;
+  }
+  return undefined;
+}
+
+/** Whether a runner xcodebuild shim of the lease in `dir`, or its janitor, still runs. */
+async function shimRunning(dir: string): Promise<boolean> {
+  for (const entry of (await readdir(dir).catch(() => [])).filter((name) => name.startsWith('argent-xcodebuild-'))) {
+    const state: unknown = await readFile(path.join(dir, entry, 'state.json'), 'utf8').then(JSON.parse, () => undefined);
+    for (const pid of isRecord(state) ? [state['pid'], state['janitor']] : []) {
+      try {
+        if (typeof pid === 'number') { process.kill(pid, 0); return true; }
+      } catch { /* exited */ }
+    }
+  }
+  return false;
 }
 
 /**
@@ -190,15 +233,23 @@ async function releaseRunner(version: string, signal: AbortSignal): Promise<stri
 /**
  * Off macOS, an Xcode with only the version files agent-device keys its runner cache on. The
  * versions are those of the Xcode the release runner is built with; nothing else reads them.
+ * It lives in the cache: agent-device refuses a DEVELOPER_DIR on a path others can write to.
  */
-async function standInXcode(dir: string): Promise<string> {
-  const developer = path.join(dir, 'Xcode.app', 'Contents', 'Developer');
+async function standInXcode(): Promise<string> {
+  const developer = path.join(cacheDir(), `xcode-${STAND_IN_XCODE.version}`, 'Xcode.app', 'Contents', 'Developer');
   const sdk = path.join(developer, 'Platforms', 'iPhoneSimulator.platform', 'Developer', 'SDKs', 'iPhoneSimulator.sdk');
   const plist = (entries: Record<string, string>) => `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<dict>\n${Object.entries(entries).map(([key, value]) => `\t<key>${key}</key>\n\t<string>${value}</string>\n`).join('')}</dict>\n</plist>\n`;
-  await mkdir(path.join(sdk, 'System', 'Library', 'CoreServices'), { recursive: true });
-  await writeFile(path.join(developer, '..', 'version.plist'), plist({ CFBundleShortVersionString: STAND_IN_XCODE.version, ProductBuildVersion: STAND_IN_XCODE.build }));
-  await writeFile(path.join(sdk, 'SDKSettings.json'), JSON.stringify({ Version: STAND_IN_XCODE.sdkVersion }));
-  await writeFile(path.join(sdk, 'System', 'Library', 'CoreServices', 'SystemVersion.plist'), plist({ ProductBuildVersion: STAND_IN_XCODE.sdkBuild }));
+  // Shared by parallel leases: a file is replaced whole, never seen half written.
+  const put = async (file: string, text: string) => {
+    if (await readFile(file, 'utf8').catch(() => '') === text) return;
+    const temp = `${file}.${process.pid}-${Math.random().toString(36).slice(2)}`;
+    await writeFile(temp, text);
+    await rename(temp, file);
+  };
+  await mkdir(path.join(sdk, 'System', 'Library', 'CoreServices'), { recursive: true, mode: 0o755 });
+  await put(path.join(developer, '..', 'version.plist'), plist({ CFBundleShortVersionString: STAND_IN_XCODE.version, ProductBuildVersion: STAND_IN_XCODE.build }));
+  await put(path.join(sdk, 'SDKSettings.json'), JSON.stringify({ Version: STAND_IN_XCODE.sdkVersion }));
+  await put(path.join(sdk, 'System', 'Library', 'CoreServices', 'SystemVersion.plist'), plist({ ProductBuildVersion: STAND_IN_XCODE.sdkBuild }));
   return developer;
 }
 

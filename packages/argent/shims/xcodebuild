@@ -33,7 +33,8 @@ const SIM_REMOTE = env.ARGENT_SIM_REMOTE || 'sim-remote';
 const HOST_PATH = env.ARGENT_HOST_PATH || env.PATH;
 // Xcode's iPhoneSimulator platform on the runner host, for the XCTest runtime.
 const REMOTE_SIM_DEV = env.ARGENT_REMOTE_XCODE_SIM_DEV || '/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer';
-const STARTUP_SECONDS = 90;
+// The runner has taken 86 s to start listening on a slow host.
+const STARTUP_SECONDS = 180;
 const REAL_XCODEBUILD = env.ARGENT_REAL_XCODEBUILD || '/usr/bin/xcodebuild';
 
 const log = (line) => {
@@ -186,12 +187,17 @@ const testBundle = path.basename(resolve(target.TestBundlePath));
 const runnerEnv = target.EnvironmentVariables;
 const localPort = runnerEnv.AGENT_DEVICE_RUNNER_PORT;
 
-const work = mkdtempSync(path.join(tmpdir(), 'argent-xcodebuild-'));
-const state = { work, udid, runnerBundleId, tunnel: undefined, stream: undefined, staged: undefined, launched: false };
+// In the lease directory, which release removes even if this shim and its janitor are killed first.
+const work = mkdtempSync(path.join(env.ARGENT_LEASE_DIR || tmpdir(), 'argent-xcodebuild-'));
+// pid and janitor: release waits for these before it stops the session's sim-remote daemon.
+const state = { pid: process.pid, janitor: undefined, work, udid, runnerBundleId, tunnel: undefined, stream: undefined, staged: undefined, launched: false };
 const statePath = path.join(work, 'state.json');
 const saveState = () => writeFileSync(statePath, JSON.stringify(state));
 saveState();
-spawn(process.execPath, [process.argv[1]], { detached: true, stdio: 'ignore', env: { ...env, ARGENT_XCODEBUILD_JANITOR: `${process.pid}:${statePath}` } }).unref();
+const janitor = spawn(process.execPath, [process.argv[1]], { detached: true, stdio: 'ignore', env: { ...env, ARGENT_XCODEBUILD_JANITOR: `${process.pid}:${statePath}` } });
+janitor.unref();
+state.janitor = janitor.pid;
+saveState();
 let stopping = false;
 const stop = (code) => {
   if (stopping) return;

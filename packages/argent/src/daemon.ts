@@ -57,10 +57,14 @@ export function startDaemon(request: DriverRequest, env: NodeJS.ProcessEnv): Pro
  */
 export async function stopDaemon(stateDir: string, env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<void> {
   const pid = daemonPid(stateDir);
+  // agent-device starts its daemon detached, so it leads its own process group, and a shim child it
+  // left running (a recorder) is still in that group. The group is signalled only when that agent-device
+  // daemon leads it, never one that could hold this process; checked while the daemon still runs.
+  const { stdout: group } = pid === undefined ? { stdout: '' } : await exec('ps', ['-o', 'pgid=,command=', '-p', String(pid)]).catch(() => ({ stdout: '' }));
   try {
     await exec(process.execPath, [agentDevice().bin, 'daemon', 'stop', '--state-dir', stateDir, '--clean', '--json'], { env, signal });
   } finally {
-    if (pid !== undefined) await reap(pid);
+    if (pid !== undefined) await reap(pid, Number.parseInt(group.trim(), 10) === pid && group.includes('agent-device'));
   }
 }
 
@@ -73,11 +77,15 @@ function daemonPid(stateDir: string): number | undefined {
   }
 }
 
-async function reap(pid: number): Promise<void> {
-  if (await exited(pid, 5000)) return;
-  try { process.kill(pid, 'SIGTERM'); } catch { return; }
-  if (await exited(pid, 3000)) return;
-  try { process.kill(pid, 'SIGKILL'); } catch { /* gone meanwhile */ }
+async function reap(pid: number, leadsGroup: boolean): Promise<void> {
+  if (!await exited(pid, 5000)) {
+    try { process.kill(pid, 'SIGTERM'); } catch { /* gone meanwhile */ }
+    if (!await exited(pid, 3000)) try { process.kill(pid, 'SIGKILL'); } catch { /* gone meanwhile */ }
+  }
+  if (!leadsGroup) return;
+  // SIGINT first: a recorder then stops its remote recording, which would otherwise keep the simulator busy.
+  try { process.kill(-pid, 'SIGINT'); } catch { return; }
+  if (!await exited(-pid, 5000)) try { process.kill(-pid, 'SIGKILL'); } catch { /* gone meanwhile */ }
 }
 
 async function exited(pid: number, withinMs: number): Promise<boolean> {
