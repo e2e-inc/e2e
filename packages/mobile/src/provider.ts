@@ -230,7 +230,7 @@ async function allOrFirstFailure<T>(tasks: readonly (() => Promise<T>)[], descri
     // A provider's configuration error (a missing key, an unknown device) stays one, so the run exits with its code.
     // `isE2EError`, not `instanceof`: a provider package with its own copy of `@e2e-dev/core` throws another class.
     if (isE2EError(failed.reason) && failed.reason.category === 'configuration') {
-      throw new ConfigurationError(failed.reason.code, `${describe}: ${failed.reason.message}`, obj({ cause: failed.reason, details: failed.reason.details }));
+      throw new ConfigurationError(failed.reason.code, `${describe}: ${failed.reason.message}`, { cause: failed.reason });
     }
     throw new EngineError('ENGINE_FAILURE', `${describe}: ${message(failed.reason)}`, { retryable: false, cause: failed.reason });
   }
