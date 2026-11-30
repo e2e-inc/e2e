@@ -8,6 +8,14 @@ pela árvore de acessibilidade do Chromium, por meio do protocolo DevTools, e
 controla o app com entrada confiável. Os testes usam as mesmas APIs `agent`,
 `screen` e `expect` dos testes de todas as outras plataformas.
 
+<Warning>
+  **O suporte a Electron é experimental.** As opções de `electron()`, a fixture
+  `electron` e o comportamento da engine podem mudar em qualquer release,
+  inclusive em uma release de patch, enquanto o suporte não for estável. Fixe
+  `@e2e-dev/electron` em uma versão exata no `package.json`, sem `^`, e leia as
+  [notas de release](https://github.com/e2e-inc/e2e/releases) antes de atualizar.
+</Warning>
+
 ## Configuração
 
 Instale o runner, a engine e o Electron:
@@ -99,8 +107,8 @@ test('signs in and opens settings', async ({ app, screen, electron }) => {
 
 `electron` é o que um teste pede ao próprio app: iniciar o app com argumentos
 deste teste, encontrar janelas e alternar entre elas, rodar código no processo
-principal, enviar teclas, responder a diálogos e esperar downloads. As seções
-abaixo mostram cada um desses usos. A
+principal, enviar teclas, responder a diálogos, esperar downloads e fazer
+asserções sobre a janela. As seções abaixo mostram cada um desses usos. A
 [referência da engine Electron](/reference/electron#the-electron-fixture) lista
 cada membro com seus parâmetros, padrões e erros.
 
@@ -202,6 +210,39 @@ const theme = await window.evaluate((key) => localStorage.getItem(key), 'theme')
 await window.reload();
 ```
 
+## Espere e faça asserções sobre a janela
+
+`expect(electron)` faz asserções sobre a janela ativa e tenta novamente até o
+tempo limite de asserção, como [`expect(browser)`](/reference/expect) faz na
+web:
+
+```ts
+await expect(electron).toHaveURL(/\/settings$/);
+await expect(electron).toHaveTitle('Settings');
+await expect(electron).toHaveClass(screen.getByRole('row', 'Draft'), /selected/);
+await expect(electron).not.toHaveTitle('Sign in');
+```
+
+- `toHaveURL` e `waitForURL` aceitam uma URL absoluta ou um `RegExp`. Um app
+  Electron não tem URL base, então uma string sem esquema, como
+  `'settings.html'` ou `'**/settings'`, é recusada com `INVALID_ARGUMENT`. Uma
+  string nunca é um glob: use um `RegExp` para um padrão.
+- `toHaveClass` recebe o localizador primeiro. Uma string é a lista inteira de
+  classes. Um elemento sem atributo `class` não corresponde a nenhuma string,
+  nem mesmo a `''`.
+- Todo matcher aceita `{ timeout }`, e `toHaveURL` também aceita
+  `{ ignoreCase }`.
+
+`electron.waitForURL()` roda a mesma espera como um passo próprio:
+
+```ts
+await electron.waitForURL(/\/workspace\/[^/]+\/debug$/);
+```
+
+Para qualquer outra condição da página, como um estilo computado, faça polling
+de [`window.evaluate()`](#run-code-in-a-window) com
+[`expect.poll`](/reference/expect#polling-a-value).
+
 ## Teclado e mouse
 
 `electron.keyboard` e `electron.mouse` enviam entrada para a janela ativa,
@@ -289,9 +330,8 @@ testes. O vídeo acompanha a janela que `screen` lê, inclusive depois de
 teste. Para gravar só parte de um teste, chame `app.startRecording()` e
 `app.stopRecording()`.
 
-A codificação precisa do ffmpeg. A engine usa o que estiver no seu `PATH`, ou
-baixa um na primeira gravação. Defina `E2E_FFMPEG_PATH` para usar o seu
-próprio.
+A codificação precisa do ffmpeg: a engine encontra um ou baixa o ffmpeg na
+primeira gravação. Defina `E2E_FFMPEG_PATH` para usar o seu próprio.
 
 ## Teste um app empacotado
 
