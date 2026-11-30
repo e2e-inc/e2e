@@ -357,8 +357,9 @@ describe('doctor', () => {
   });
 
   it('decodes a binary plist whose containers share one child once per object, not once per reference', () => {
-    // Each array holds its successor twice: decoded per reference this is 2^40 visits.
-    const depth = 40;
+    // Each array holds its successor twice: decoded per reference this is 2^24 visits, seconds of work, so a
+    // regression fails the time bound below instead of hanging the synchronous parse.
+    const depth = 24;
     const objects = Array.from({ length: depth }, (_, i) => Buffer.from([0xa2, i + 1, i + 1]));
     objects.push(Buffer.from([0x51, 0x78]));
     const offsets: number[] = [];
@@ -374,16 +375,19 @@ describe('doctor', () => {
     trailer.writeBigUInt64BE(0n, 16);
     trailer.writeBigUInt64BE(BigInt(position), 24);
     const bplist = Buffer.concat([Buffer.from('bplist00', 'ascii'), ...objects, Buffer.from(offsets), trailer]);
+    const started = performance.now();
     let value: unknown = parsePlist(bplist);
+    expect(performance.now() - started).toBeLessThan(1000);
     for (let i = 0; i < depth; i += 1) value = (value as unknown[])[1];
     expect(value).toBe('x');
   });
 
   it('reads a CDATA section in an XML plist as literal text', () => {
-    const xml = Buffer.from('<plist version="1.0"><dict><key>CFBundleSupportedPlatforms</key><array><string><![CDATA[iPhoneSimulator]]></string></array><key>mixed</key><string>a &amp; <![CDATA[&amp;]]></string></dict></plist>');
+    const xml = Buffer.from('<plist version="1.0"><dict><key>CFBundleSupportedPlatforms</key><array><string><![CDATA[iPhoneSimulator]]></string></array><key>mixed</key><string>a &amp; <![CDATA[&amp;]]></string><key>nested</key><string><![CDATA[</string>]]></string></dict></plist>');
     const parsed = parsePlist(xml) as Record<string, unknown>;
     expect(parsed.CFBundleSupportedPlatforms).toEqual(['iPhoneSimulator']);
     expect(parsed.mixed).toBe('a & &amp;');
+    expect(parsed.nested).toBe('</string>');
   });
 });
 

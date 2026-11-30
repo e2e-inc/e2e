@@ -249,8 +249,21 @@ function parseXmlPlist(text: string): PlistValue | undefined {
   const readTextUntilClose = (tagName: string): string | undefined => {
     const start = cursor;
     const closeTag = `</${tagName}>`;
-    const end = text.indexOf(closeTag, start);
-    if (end === -1) return undefined;
+    // The element ends at the first close tag outside a CDATA section, which may itself hold one.
+    let scan = start;
+    let end = -1;
+    while (end === -1) {
+      const close = text.indexOf(closeTag, scan);
+      if (close === -1) return undefined;
+      const cdata = text.indexOf('<![CDATA[', scan);
+      if (cdata === -1 || cdata > close) {
+        end = close;
+      } else {
+        const cdataEnd = text.indexOf(']]>', cdata + '<![CDATA['.length);
+        if (cdataEnd === -1) return undefined;
+        scan = cdataEnd + ']]>'.length;
+      }
+    }
     const content = text.slice(start, end);
     cursor = end + closeTag.length;
     // A CDATA section is literal text: keep what it holds as written and unescape only the text around it.
