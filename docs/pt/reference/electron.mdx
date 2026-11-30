@@ -191,14 +191,16 @@ export default {
 | --- | --- |
 | `INVALID_CONFIG` | Ao carregar a configuração: um `app.url`, um `app.bundleId` ou `app.permissions`; nem `app.appPath` nem `executablePath`; ou uma entrada de `app.launchArguments` que pertence à engine (veja [Argumentos de inicialização](#launch-arguments)). |
 | `INVALID_CONFIG` | Quando o worker inicia: `app.appPath` não indica um app que o binário consiga rodar. A mensagem diz o que está errado com o caminho. |
-| `APP_NOT_OPEN` | O app se encerrou antes de abrir uma janela, ou logo depois de abrir a primeira. A mensagem cita as últimas linhas que o app escreveu no stderr. |
+| `APP_NOT_OPEN` | O app se encerrou antes de abrir uma janela, ou logo depois de abrir a primeira. A mensagem cita as últimas linhas que o app escreveu no stderr; uma linha com mais de 500 caracteres mostra só o tamanho dela. |
+| `APP_NOT_OPEN` | Nenhuma janela carregou uma página dentro do tempo da inicialização: o app não abriu nenhuma, as janelas dele não carregaram nada, ou o Electron nunca ficou pronto. A mensagem diz qual foi o caso e, no macOS, sugere `--use-mock-keychain` para um app que espera um prompt do keychain. |
 | `ENGINE_FAILURE` | O sistema operacional se recusou a iniciar o binário. |
 
 #### Argumentos de inicialização
 
 A engine inicia todo app com flags próprias, antes do `app.launchArguments`
-do alvo e do [`launch({ launchArguments })`](#launch) de um teste. Um app com
-um parser de argumentos estrito precisa aceitar essas flags.
+do alvo e do [`launch({ launchArguments })`](#launch) de um teste, e no macOS
+com uma depois deles. Um app com um parser de argumentos estrito precisa
+aceitar essas flags.
 
 | Flag | Por quê |
 | --- | --- |
@@ -209,6 +211,7 @@ um parser de argumentos estrito precisa aceitar essas flags.
 | `--disable-features=CalculateNativeWinOcclusion` | O mesmo. Fica de fora quando os seus argumentos definem `--disable-features`. |
 | `--no-sandbox` | Só no Linux. |
 | `--user-data-dir=<directory>` | O [diretório de dados do usuário](#userdatadir) do próprio teste. |
+| `-ApplePersistenceIgnoreState YES` | Só no macOS, depois dos seus argumentos: o macOS não pergunta a um app que a engine encerrou à força, em um alerta modal, se ele deve reabrir as janelas. O macOS só lê essa configuração como dois argumentos, então o `process.argv` do app termina com os dois, `-ApplePersistenceIgnoreState` e depois `YES`, que não é uma flag. Um app que abre os argumentos que sobram como arquivos ou URLs precisa ignorar os dois. |
 
 `app.launchArguments` e `launch({ launchArguments })` não podem definir
 `--user-data-dir`, `--inspect`, `--inspect-brk`, `--remote-debugging-port` nem
