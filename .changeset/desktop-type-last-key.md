@@ -2,4 +2,4 @@
 '@e2e-dev/desktop': patch
 ---
 
-Typing (`keyboard.type`, `pressSequentially`, and the agent's `type`) now answers only once the app has taken the last key. Before, a read right after it, such as `inputValue()`, could miss the last character.
+Typing (`keyboard.type`, `pressSequentially`, and the agent's `type`) now waits, up to the key settle time, for the app to take the last key before it answers. Before, a read right after it, such as `inputValue()`, could miss the last character.

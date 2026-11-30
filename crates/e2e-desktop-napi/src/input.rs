@@ -538,7 +538,7 @@ mod tests {
     }
 
     #[test]
-    fn waits_for_the_last_key_once_typing_ends() {
+    fn calls_finished_once_for_empty_text() {
         let later = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let finished = std::cell::Cell::new(0);
         // No text sends no key, and still answers once the wait for the last one ran.
