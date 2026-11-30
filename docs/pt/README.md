@@ -351,7 +351,7 @@ translation moves or goes with it in the same change.
 | scope (`'attempt'`, `'worker'`) | escopo por tentativa, escopo por worker (where English names the value in code, keep it: escopo `'attempt'`) |
 | release (a lease or device) | liberar, liberação |
 | live view | visualização ao vivo |
-| registration (an MCP server) | registro (registre o servidor) |
+| registration (an MCP server) | registro (o registro do servidor MCP) |
 | trusted (a Codex project) | marcado como confiável |
 | orphan (a lease a dead worker left) | reserva órfã |
 | consequential action (WebMCP) | ação com consequências |
