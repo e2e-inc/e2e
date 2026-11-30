@@ -8,9 +8,10 @@
  *
  * The provider's peer floor on the engine is what keeps a user's install in
  * step, so every engine release its range admits must ship the same pin:
- * every tagged `@e2e-dev/mobile` release at or above the floor pins it, and
- * the floor names no release past the one being cut (the current version
- * when it has no tag yet, else the next patch or minor).
+ * every tagged `@e2e-dev/mobile` release at or above the floor and below its
+ * next major pins it, and the floor names no release past the one being cut
+ * (the current version when it has no tag yet, else the next patch, minor,
+ * or major).
  */
 
 import { wideRangeFloor, type PackageManifest } from './public-packages.ts';
@@ -44,7 +45,7 @@ export function compareVersions(a: string, b: string): number {
   return 0;
 }
 
-/** The next patch and the next minor release after `version`: either can be the next one changesets cuts. */
+/** The next patch, minor, and major release after `version`: any of them can be the next one changesets cuts. */
 function nextReleases(version: string): [patch: string, minor: string, major: string] {
   const [major, minor, patch] = version.split(/[.-]/).slice(0, 3).map(Number);
   return [`${major}.${minor}.${(patch ?? 0) + 1}`, `${major}.${(minor ?? 0) + 1}.0`, `${(major ?? 0) + 1}.0.0`];
@@ -122,10 +123,13 @@ function floorRule(releases: EngineReleases, pin: string, current: string): (flo
     // A wide range stops below the floor's next major (`>=0.12.10 <1`), so releases of another major never count.
     const ceiling = `${Number(floor.split('.')[0]) + 1}.0.0`;
     const below = (release: string) => compareVersions(release, ceiling) < 0;
-    const lastOffPin = offPin.filter(below).at(-1);
-    const after = (release: string) => below(release) && (lastOffPin === undefined || compareVersions(release, lastOffPin) > 0);
+    const lastOffPin = offPin.findLast(below);
+    // A suggestion stays in the floor's major, or the range it produces would not have the wide shape.
+    const valid = (release: string) =>
+      below(release) && Number(release.split('.')[0]) === Number(floor.split('.')[0]) && (lastOffPin === undefined || compareVersions(release, lastOffPin) > 0);
     // The lowest floor that admits only releases on the pin: the first tag past the last one on another pin, else the release being cut.
-    const lowest = tagged.find(after) ?? (!currentTagged && after(current) ? current : nextReleases(current)[0]);
+    const candidates = currentTagged ? nextReleases(current) : [current];
+    const lowest = tagged.find(valid) ?? candidates.find(valid) ?? candidates[0];
     const fix = `set it to >=${lowest}, the first ${ENGINE} release on agent-device ${pin}`;
     const admitted = offPin.find((release) => compareVersions(release, floor) >= 0 && below(release));
     if (admitted !== undefined) {

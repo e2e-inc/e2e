@@ -144,6 +144,16 @@ describe('agentDevicePins', () => {
     assert.deepEqual(problems, []);
   });
 
+  it('suggests the next major for a floor on that major when no release of it is tagged', () => {
+    const released = releases({ '0.13.0': '0.21.44' });
+    const { problems } = agentDevicePins([
+      { ...engine, version: '0.13.0', dependencies: { 'agent-device': '0.22.0' } },
+      { name: '@e2e-dev/e2b', dependencies: { 'agent-device': '0.22.0' }, peerDependencies: { '@e2e-dev/mobile': '>=1.0.1 <2' } },
+    ], released);
+    assert.equal(problems.length, 1);
+    assert.match(problems[0]!, /set it to >=1\.0\.0,/);
+  });
+
   it('flags an engine pin that is a range, even when every package matches it', () => {
     const caret = { ...engine, dependencies: { 'agent-device': '^0.21.44' } };
     const { problems } = agentDevicePins([caret, provider('@e2e-dev/e2b', 'agent-device', '^0.21.44', '0.12.10')], history);
