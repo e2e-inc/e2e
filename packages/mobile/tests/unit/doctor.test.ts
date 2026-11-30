@@ -382,6 +382,44 @@ describe('doctor', () => {
     expect(value).toBe('x');
   });
 
+  it('decodes the bytes several offset-table entries share once, not once per entry', () => {
+    // 20000 entries name one 20000-item array: decoded per entry that is 4e8 items.
+    const n = 20_000;
+    const ref = (index: number) => Buffer.from([index >> 8, index & 0xff]);
+    const arrayOf = (refs: readonly number[]) => Buffer.concat([Buffer.from([0xaf, 0x11, n >> 8, n & 0xff]), ...refs.map(ref)]);
+    const top = arrayOf(Array.from({ length: n }, (_, i) => i + 1));
+    const shared = arrayOf(Array.from({ length: n }, () => n + 1));
+    const leaf = Buffer.from([0x51, 0x78]);
+    const offsets = [8, ...Array.from({ length: n }, () => 8 + top.length), 8 + top.length + shared.length];
+    const table = Buffer.alloc(offsets.length * 4);
+    offsets.forEach((offset, i) => table.writeUInt32BE(offset, i * 4));
+    const trailer = Buffer.alloc(32);
+    trailer[6] = 4;
+    trailer[7] = 2;
+    trailer.writeBigUInt64BE(BigInt(offsets.length), 8);
+    trailer.writeBigUInt64BE(0n, 16);
+    trailer.writeBigUInt64BE(BigInt(8 + top.length + shared.length + leaf.length), 24);
+    const bplist = Buffer.concat([Buffer.from('bplist00', 'ascii'), top, shared, leaf, table, trailer]);
+    const started = performance.now();
+    const value = parsePlist(bplist) as unknown[][];
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(value).toHaveLength(n);
+    expect(value[n - 1]![n - 1]).toBe('x');
+  });
+
+  it('treats a binary plist with a dictionary that contains itself as malformed', () => {
+    const dict = Buffer.from([0xd1, 0x01, 0x00]);
+    const key = Buffer.from([0x51, 0x6b]);
+    const trailer = Buffer.alloc(32);
+    trailer[6] = 1;
+    trailer[7] = 1;
+    trailer.writeBigUInt64BE(2n, 8);
+    trailer.writeBigUInt64BE(0n, 16);
+    trailer.writeBigUInt64BE(BigInt(8 + dict.length + key.length), 24);
+    const bplist = Buffer.concat([Buffer.from('bplist00', 'ascii'), dict, key, Buffer.from([8, 8 + dict.length]), trailer]);
+    expect(parsePlist(bplist)).toBeUndefined();
+  });
+
   it('reads a CDATA section in an XML plist as literal text', () => {
     const xml = Buffer.from('<plist version="1.0"><dict><key>CFBundleSupportedPlatforms</key><array><string><![CDATA[iPhoneSimulator]]></string></array><key>mixed</key><string>a &amp; <![CDATA[&amp;]]></string><key>nested</key><string><![CDATA[</string>]]></string></dict></plist>');
     const parsed = parsePlist(xml) as Record<string, unknown>;

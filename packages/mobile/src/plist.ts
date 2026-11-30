@@ -76,24 +76,30 @@ function parseBinaryPlist(buf: Buffer): PlistValue | undefined {
     return { length, dataPos: pos + 1 + byteCount };
   };
 
-  // An object many containers reference is decoded once, so shared references cannot make the work grow with nesting depth.
+  // The bytes at one offset are decoded once, however many references or offset-table entries name them, so the
+  // work stays linear in the file's size. A reference back into the object being decoded makes the whole file
+  // malformed: dropping the value would leave a partial dictionary that reads as valid.
   const decoded = new Map<number, PlistValue | undefined>();
+  let cyclic = false;
   const decode = (index: number): PlistValue | undefined => {
-    if (visited.has(index)) return undefined;
-    if (decoded.has(index)) return decoded.get(index);
-    visited.add(index);
+    const offset = readOffset(index);
+    if (offset === undefined) return undefined;
+    if (visited.has(offset)) {
+      cyclic = true;
+      return undefined;
+    }
+    if (decoded.has(offset)) return decoded.get(offset);
+    visited.add(offset);
     try {
-      const value = decodeAt(index);
-      decoded.set(index, value);
+      const value = decodeAt(offset);
+      decoded.set(offset, value);
       return value;
     } finally {
-      visited.delete(index);
+      visited.delete(offset);
     }
   };
 
-  const decodeAt = (index: number): PlistValue | undefined => {
-    const offset = readOffset(index);
-    if (offset === undefined) return undefined;
+  const decodeAt = (offset: number): PlistValue | undefined => {
     const marker = buf[offset]!;
     const type = (marker & 0xf0) >> 4;
     const info = marker & 0x0f;
@@ -175,7 +181,8 @@ function parseBinaryPlist(buf: Buffer): PlistValue | undefined {
     }
   };
 
-  return decode(topObject);
+  const root = decode(topObject);
+  return cyclic ? undefined : root;
 }
 
 function isValidIntSize(size: number): boolean {
