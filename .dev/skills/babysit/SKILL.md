@@ -84,9 +84,9 @@ your own sleep loop.
       answered in one attributed PR comment.
    6. **Maintainer decision** (`maintainer-decision`): the PR carries
       `needs:maintainer-decision`, so a maintainer has not accepted its
-      issue or direction. No change to the PR clears it. Handle the other
-      blockers through steps 3 to 5 (verify, push, reply), then stop and
-      hand off; never add `Ready for Human Review`.
+      issue or direction. No change to the PR clears it. Keep looping until
+      it is the only blocker and no check is pending, then stop and hand
+      off; never add `Ready for Human Review`.
 3. Fixes that change behavior get re-verified with the
    [verify](../verify/SKILL.md) skill before the push, not after.
 4. Push, then run `writing-pr`, "After every push to an open PR". When the
