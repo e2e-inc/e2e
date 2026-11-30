@@ -109,7 +109,7 @@ describe('agentDevicePins', () => {
   it('flags a floor past the next release when the current one is tagged', () => {
     const { problems } = agentDevicePins([engine, provider('@e2e-dev/limrun', 'agent-device', '0.21.44', '0.12.11')], history);
     assert.equal(problems.length, 1);
-    assert.match(problems[0]!, /0\.12\.10 or 0\.13\.0 is the next @e2e-dev\/mobile release/);
+    assert.match(problems[0]!, /0\.12\.10, 0\.13\.0 or 1\.0\.0 is the next @e2e-dev\/mobile release/);
   });
 
   it('flags a pin moved back to an older release when the range also admits a later release on another pin', () => {
@@ -124,6 +124,23 @@ describe('agentDevicePins', () => {
     // 1.0.0 pins another agent-device, but >=0.12.10 <1 stops below it.
     const major = releases({ '0.12.9': '0.21.42', '0.12.10': '0.21.44', '1.0.0': '0.22.0' });
     const { problems } = agentDevicePins([{ ...engine, version: '0.12.10' }, provider('@e2e-dev/e2b', 'agent-device', '0.21.44', '0.12.10')], major);
+    assert.deepEqual(problems, []);
+  });
+
+  it('suggests a floor within the range\'s major, past a release of another major', () => {
+    // 1.0.0 shipped from main while 0.12.11 is cut from a maintenance branch; 0.12.10 is the first 0.x release on the pin.
+    const released = releases({ '0.12.9': '0.21.42', '0.12.10': '0.21.44', '1.0.0': '0.22.0' });
+    const { problems } = agentDevicePins([{ ...engine, version: '0.12.11' }, provider('@e2e-dev/e2b', 'agent-device', '0.21.44', '0.12.9')], released);
+    assert.equal(problems.length, 1);
+    assert.match(problems[0]!, /set it to >=0\.12\.10,/);
+  });
+
+  it('accepts the next major as a floor when a major release moves the pin', () => {
+    const released = releases({ '0.13.0': '0.21.44' });
+    const { problems } = agentDevicePins([
+      { ...engine, version: '0.13.0', dependencies: { 'agent-device': '0.22.0' } },
+      { name: '@e2e-dev/e2b', dependencies: { 'agent-device': '0.22.0' }, peerDependencies: { '@e2e-dev/mobile': '>=1.0.0 <2' } },
+    ], released);
     assert.deepEqual(problems, []);
   });
 

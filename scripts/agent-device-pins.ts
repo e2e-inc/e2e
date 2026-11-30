@@ -45,9 +45,9 @@ export function compareVersions(a: string, b: string): number {
 }
 
 /** The next patch and the next minor release after `version`: either can be the next one changesets cuts. */
-function nextReleases(version: string): [patch: string, minor: string] {
+function nextReleases(version: string): [patch: string, minor: string, major: string] {
   const [major, minor, patch] = version.split(/[.-]/).slice(0, 3).map(Number);
-  return [`${major}.${minor}.${(patch ?? 0) + 1}`, `${major}.${(minor ?? 0) + 1}.0`];
+  return [`${major}.${minor}.${(patch ?? 0) + 1}`, `${major}.${(minor ?? 0) + 1}.0`, `${(major ?? 0) + 1}.0.0`];
 }
 
 /** What `agentDevicePins` found: the pin, the packages on it, every disagreement as one line, and notes that do not fail the check. */
@@ -117,21 +117,22 @@ function floorRule(releases: EngineReleases, pin: string, current: string): (flo
   const tagged = releases.versions;
   const currentTagged = tagged.includes(current);
   const offPin = tagged.filter((release) => releases.pinOf(release) !== pin);
-  const lastOffPin = offPin.at(-1);
-  const after = (release: string) => lastOffPin === undefined || compareVersions(release, lastOffPin) > 0;
-  // The lowest floor that admits only releases on the pin: the first tag past the last one on another pin, else the release being cut.
-  const lowest = tagged.find(after) ?? (!currentTagged && after(current) ? current : nextReleases(current)[0]);
-  const fix = `set it to >=${lowest}, the first ${ENGINE} release on agent-device ${pin}`;
   const highest = currentTagged ? nextReleases(current) : [current];
   return (floor) => {
-    // A wide range stops below the floor's next major (`>=0.12.10 <1`).
+    // A wide range stops below the floor's next major (`>=0.12.10 <1`), so releases of another major never count.
     const ceiling = `${Number(floor.split('.')[0]) + 1}.0.0`;
-    const admitted = offPin.find((release) => compareVersions(release, floor) >= 0 && compareVersions(release, ceiling) < 0);
+    const below = (release: string) => compareVersions(release, ceiling) < 0;
+    const lastOffPin = offPin.filter(below).at(-1);
+    const after = (release: string) => below(release) && (lastOffPin === undefined || compareVersions(release, lastOffPin) > 0);
+    // The lowest floor that admits only releases on the pin: the first tag past the last one on another pin, else the release being cut.
+    const lowest = tagged.find(after) ?? (!currentTagged && after(current) ? current : nextReleases(current)[0]);
+    const fix = `set it to >=${lowest}, the first ${ENGINE} release on agent-device ${pin}`;
+    const admitted = offPin.find((release) => compareVersions(release, floor) >= 0 && below(release));
     if (admitted !== undefined) {
       return `${ENGINE} ${admitted}, which that range admits, pins agent-device ${JSON.stringify(releases.pinOf(admitted))}, not ${JSON.stringify(pin)}: ${fix}`;
     }
     if (compareVersions(floor, current) > 0 && !highest.some((release) => compareVersions(release, floor) === 0)) {
-      const cut = currentTagged ? `${highest.join(' or ')} is the next ${ENGINE} release` : `${current} is the ${ENGINE} release being cut`;
+      const cut = currentTagged ? `${highest.slice(0, -1).join(', ')} or ${highest.at(-1)} is the next ${ENGINE} release` : `${current} is the ${ENGINE} release being cut`;
       return `${floor} is past every ${ENGINE} release: ${cut}, so no published engine would satisfy it: ${fix}`;
     }
     return undefined;
