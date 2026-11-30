@@ -95,8 +95,13 @@ electron({ executablePath: 'dist/win-unpacked/MyApp.exe' });
   `app-<version>`: indique o `.exe` dentro da pasta da versão.
 - Com o padrão, a engine baixa o binário do pacote `electron` antes do
   primeiro teste quando o binário está ausente, como acontece do Electron 45
-  em diante, até o primeiro uso. Apps empacotados funcionam a partir do
-  Electron 22.
+  em diante, até o primeiro uso. As execuções que compartilham um pacote
+  `electron` esperam o download dele terminar, inclusive quando
+  `ELECTRON_OVERRIDE_DIST_PATH` aponta para o diretório `dist` desse pacote. Um
+  override que aponta para uma instalação separada começa na hora. Um diretório
+  de override sem binário falha com `INVALID_CONFIG` em vez de baixar o binário,
+  a menos que seja o `dist` do pacote e uma instalação ali não tenha terminado.
+  Apps empacotados funcionam a partir do Electron 22.
 - [Teste um app empacotado](/electron#test-a-packaged-app) traz a receita.
 
 | Lança | Quando |
