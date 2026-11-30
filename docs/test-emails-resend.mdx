@@ -159,10 +159,10 @@ expect(email?.html).toContain('Confirm your email');
   other emails don't push our test email off the first page.
 - All API keys on our team share Resend's
   [rate limit](https://resend.com/docs/api-reference/rate-limit), including
-  the key our app uses. While a test waits for an email, `toPass()` retries
+  the key our app uses. While a test waits for an email, `toPass()` checks
   about four times in the first second and then once a second, so our app can
-  hit `429` when sending if we run many email tests in parallel. If that happens, we can lower `workers` or run fewer email
-  tests.
+  hit `429` when sending if we run many email tests in parallel. If that
+  happens, we can lower `workers` or run fewer email tests.
 - Both test emails and received emails count toward our Resend quota.
 
 ## Next
