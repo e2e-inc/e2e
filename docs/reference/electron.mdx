@@ -99,12 +99,14 @@ electron({ executablePath: 'dist/win-unpacked/MyApp.exe' });
   until first use. Runs that share one `electron` package wait for its
   download to finish, including when `ELECTRON_OVERRIDE_DIST_PATH` points to
   that package's `dist` directory. An override pointing to a separate
-  installation starts immediately. Packaged apps work back to Electron 22.
+  installation starts immediately. With the variable set, the engine never
+  starts a download: a directory with no binary and no download in progress
+  fails with `INVALID_CONFIG`. Packaged apps work back to Electron 22.
 - [Test a packaged app](/electron#test-a-packaged-app) has the recipe.
 
 | Throws | When |
 | --- | --- |
-| `INVALID_CONFIG` | The path names no executable the engine can start. The message says what is wrong with it. |
+| `INVALID_CONFIG` | The path names no executable the engine can start, or `ELECTRON_OVERRIDE_DIST_PATH` names a directory with no Electron binary. The message says what is wrong with it. |
 | `ELECTRON_INSTALL_FAILED` | The `electron` package's binary is missing and its download failed, or the package has no `install.js` to download it with. |
 
 #### `env`
