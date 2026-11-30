@@ -28,7 +28,7 @@ test('drops the label on a conflict, a draft, a pending decision, or a standing 
   assert.deepEqual(staleReasons(pr({ mergeable: 'CONFLICTING' })), ['merge conflict']);
   assert.deepEqual(staleReasons(pr({ isDraft: true })), ['draft']);
   assert.deepEqual(staleReasons(pr({ labels: ['size:S', 'needs:maintainer-decision'] })), [
-    'waiting on a maintainer decision (`needs:maintainer-decision`)',
+    'a maintainer has not decided on this PR yet (`needs:maintainer-decision`); nothing to fix, a maintainer removes the label',
   ]);
   assert.deepEqual(
     staleReasons(

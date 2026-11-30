@@ -55,8 +55,10 @@ jobs:
         run: |
           labels=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels" --jq '.[].name')
           if [ "$ACTION" = labeled ] && ! grep -qx 'needs:maintainer-decision' <<< "$labels"; then exit 0; fi
-          if grep -qx 'Ready for Human Review' <<< "$labels"; then
-            gh api --method DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/Ready%20for%20Human%20Review" --silent
+          if ! grep -qx 'Ready for Human Review' <<< "$labels"; then exit 0; fi
+          # A push run and a label run can both see the label; the second DELETE is a 404.
+          if ! out=$(gh api --method DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/Ready%20for%20Human%20Review" --silent 2>&1); then
+            grep -q 'HTTP 404' <<< "$out" || { echo "$out" >&2; exit 1; }
           fi
 
   sweep:

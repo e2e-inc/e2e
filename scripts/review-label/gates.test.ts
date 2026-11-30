@@ -66,7 +66,7 @@ test('blocks on what makes the label stale', () => {
     readyBlockers(
       pr({ mergeable: 'CONFLICTING', isDraft: true, labels: ['needs:maintainer-decision'], verdicts: [{ state: 'CHANGES_REQUESTED', author: 'grace' }] }),
     ),
-    ['merge conflict', 'draft', 'waiting on a maintainer decision (`needs:maintainer-decision`)', 'changes requested by grace'],
+    ['merge conflict', 'draft', 'a maintainer has not decided on this PR yet (`needs:maintainer-decision`); nothing to fix, a maintainer removes the label', 'changes requested by grace'],
   );
 });
 

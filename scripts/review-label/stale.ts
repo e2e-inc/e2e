@@ -31,7 +31,7 @@ export function staleReasons(pr: LabeledPullRequest): string[] {
   const reasons: string[] = [];
   if (pr.mergeable === 'CONFLICTING') reasons.push('merge conflict');
   if (pr.isDraft) reasons.push('draft');
-  if (pr.labels.includes(DECISION_LABEL)) reasons.push(`waiting on a maintainer decision (\`${DECISION_LABEL}\`)`);
+  if (pr.labels.includes(DECISION_LABEL)) reasons.push(`a maintainer has not decided on this PR yet (\`${DECISION_LABEL}\`); nothing to fix, a maintainer removes the label`);
   const requesters = pr.verdicts.filter(({ state }) => state === 'CHANGES_REQUESTED').map(({ author }) => author ?? 'ghost');
   if (requesters.length > 0) reasons.push(`changes requested by ${requesters.join(', ')}`);
   return reasons;
