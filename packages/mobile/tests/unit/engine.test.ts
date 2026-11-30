@@ -1565,6 +1565,41 @@ describe('observation', () => {
     expect(square.maskedRegionCount).toBe(1);
   });
 
+  it('checks a screenshot against the screen as the snapshot just read it, not the size cached before a resize', async () => {
+    const h = harness();
+    const turned = encodePng({ width: 134, height: 291, channels: 3, pixels: new Uint8Array(134 * 291 * 3).fill(200) });
+    const upright = encodePng({ width: 291, height: 134, channels: 3, pixels: new Uint8Array(291 * 134 * 3).fill(200) });
+    let shot = upright;
+    let screen = { width: 390, height: 844 };
+    h.fake.respond('capture.screenshot', (args) => {
+      writeFileSync((args as { path: string }).path, shot);
+      return { path: (args as { path: string }).path };
+    });
+    h.fake.respond('capture.snapshot', () => ({
+      viewport: screen,
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'application', label: 'Bank', rect: { x: 0, y: 0, ...screen } },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'SecureTextField', label: 'Password', rect: { x: 0, y: 210, width: screen.width, height: 45 } },
+      ],
+    }));
+    await openAttempt(h);
+    await h.engine.observe!(operation(), {});
+
+    // A foldable opens: the screen is neither the old size nor the old one turned, and nothing observes before the screenshot.
+    screen = { width: 874, height: 402 };
+    h.fake.respond('capture.snapshot', () => ({
+      viewport: screen,
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'application', label: 'Bank', rect: { x: 0, y: 0, ...screen } },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'SecureTextField', label: 'Password', rect: { x: 0, y: 210, width: screen.width, height: 45 } },
+      ],
+    }));
+    shot = turned;
+    await expect(h.engine.artifacts!.screenshot('turned', operation())).rejects.toMatchObject({ category: 'configuration', code: 'POLICY_DENIED' });
+    shot = upright;
+    expect(await h.engine.artifacts!.screenshot('upright', operation())).toBe('screenshots/001-upright.png');
+  });
+
   it('holds the status bar in a fixed state for a screenshot taken for comparison, and only then', async () => {
     const h = harness();
     const png = encodePng({ width: 195, height: 422, channels: 4, pixels: new Uint8Array(195 * 422 * 4).fill(255) });

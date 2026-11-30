@@ -2102,12 +2102,14 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * hold a credential must not leave the engine.
    */
   private async maskedScreenshot(operation: OperationContext, budget: InputBudget): Promise<{ data: Uint8Array; masked: number }> {
-    const secure = secureBounds(this.project(await this.snapshotOrEmpty(operation, false, budget)));
+    const projected = this.project(await this.snapshotOrEmpty(operation, false, budget));
+    const secure = secureBounds(projected);
     if (secure === undefined) {
       throw new ConfigurationError('POLICY_DENIED', 'a secure field on screen has no bounds to mask, so the screenshot is withheld');
     }
+    const viewport = await this.viewportFor(projected.viewport, operation.signal, budget);
     const data = await this.rawScreenshot(operation.signal, {}, budget);
-    const masked = redactSecure(data, secure, this.knownViewport);
+    const masked = redactSecure(data, secure, viewport);
     if (masked === 'turned') {
       throw new ConfigurationError('POLICY_DENIED', 'the screenshot is turned 90 degrees from the screen, so the secure fields on screen cannot be masked; screenshot withheld');
     }
