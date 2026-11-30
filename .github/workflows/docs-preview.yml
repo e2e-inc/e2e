@@ -162,6 +162,13 @@ jobs:
       PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
       PR_SHA: ${{ needs.pick.outputs.sha }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
       - name: Require the configuration
         env:
           SITE_REPOSITORY: ${{ vars.DOCS_SITE_REPOSITORY }}
@@ -175,13 +182,6 @@ jobs:
           [ "$HAS_SITE_TOKEN" = true ] || missing="$missing DOCS_SITE_TOKEN"
           [ "$HAS_VERCEL_TOKEN" = true ] || missing="$missing VERCEL_TOKEN"
           [ -z "$missing" ] || { echo "::error::not set:$missing"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: scripts
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 26
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ vars.DOCS_SITE_REPOSITORY }}
