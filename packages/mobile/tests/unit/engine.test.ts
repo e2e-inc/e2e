@@ -1600,6 +1600,20 @@ describe('observation', () => {
     expect(await h.engine.artifacts!.screenshot('upright', operation())).toBe('screenshots/001-upright.png');
   });
 
+  it('takes a screenshot of a screen with no secure field without needing the screen size', async () => {
+    const h = harness();
+    const png = encodePng({ width: 195, height: 422, channels: 3, pixels: new Uint8Array(195 * 422 * 3).fill(200) });
+    h.fake.respond('capture.screenshot', (args) => {
+      writeFileSync((args as { path: string }).path, png);
+      return { path: (args as { path: string }).path };
+    });
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [{ ref: 'e1', index: 0, depth: 0, type: 'application', label: 'Bank' }],
+    }));
+    await openAttempt(h);
+    expect(await h.engine.artifacts!.screenshot('plain', operation())).toBe('screenshots/001-plain.png');
+  });
+
   it('holds the status bar in a fixed state for a screenshot taken for comparison, and only then', async () => {
     const h = harness();
     const png = encodePng({ width: 195, height: 422, channels: 4, pixels: new Uint8Array(195 * 422 * 4).fill(255) });
