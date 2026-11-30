@@ -1,10 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import { expect, test } from 'e2e';
 import { AgentMailClient } from 'agentmail';
 
 const agentmail = new AgentMailClient();
 
 async function createInbox() {
-  const inbox = await agentmail.inboxes.create();
+  const inbox = await agentmail.inboxes.create({ clientId: randomUUID() });
 
   return {
     ...inbox,
@@ -26,7 +27,7 @@ test('signing up sends a welcome email', async ({ app, screen }) => {
 
     expect(messages).toHaveLength(1);
     id = messages[0]?.messageId ?? '';
-  }).toPass();
+  }).toPass({ timeout: 60_000 });
 
   const email = await agentmail.inboxes.messages.get(inbox.inboxId, id);
 
