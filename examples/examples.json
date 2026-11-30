@@ -1033,10 +1033,10 @@
       }
     },
     {
-      "slug": "electron-slack",
-      "title": "Testing an Electron Slack clone with e2e",
-      "shortTitle": "Electron Slack clone",
-      "description": "A Slack clone with its backend mocked in the Electron main process, tested on macOS, Windows, and Linux with locator tests and agent tests.",
+      "slug": "electron",
+      "title": "Testing an Electron app with e2e",
+      "shortTitle": "Electron app",
+      "description": "A demo Electron app, tested on macOS, Windows, and Linux with locator tests and agent tests.",
       "source": "official",
       "repository": "https://github.com/e2e-inc/e2e-electron",
       "author": {
