@@ -186,6 +186,26 @@ const pages = {
        <a href="/logout">Sign out</a>`,
   }),
 
+  '/signup': (request) => ({
+    title: 'Sign up',
+    body:
+      request.sent === undefined
+        ? `<h1>Sign up</h1>
+       ${request.error === undefined ? '' : `<p role="alert">${request.error}</p>`}
+       <form method="post" action="/signup">
+         <label for="email">Email</label>
+         <input id="email" name="email" type="email" autocomplete="email" />
+         <button type="submit">Sign up</button>
+       </form>`
+        : `<h1>Check your inbox</h1>
+       <p>We sent a confirmation link to ${request.sent}.</p>`,
+  }),
+
+  '/signup/confirm': (request) => ({
+    title: 'Confirm your email',
+    body: request.confirmed === true ? '<h1>Email confirmed</h1>' : '<h1>This link is not valid</h1>',
+  }),
+
   '/checkout': () => ({
     title: 'Checkout',
     body: `<h1>Checkout</h1>

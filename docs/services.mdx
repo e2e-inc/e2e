@@ -8,6 +8,10 @@ provider, or a database. Services start before your app starts and stop
 after your app stops. You can use them in `e2e run`, `e2e explore`, and
 [`e2e mcp`](#services-in-e2e-mcp).
 
+To catch the emails your app sends, use
+[`@e2e-dev/maildev`](/integrations/maildev), a ready-made MailDev service,
+instead of writing your own.
+
 ## Define a service
 
 In `defineService`, use an async generator for `start`. Start the dependency
