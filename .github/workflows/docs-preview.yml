@@ -11,7 +11,7 @@ name: docs preview
 # The site compiles and runs every MDX page as JavaScript, so a preview runs
 # the pull request's docs as code in the site's preview build. A pull request
 # from this repository's branches previews on every push. A fork's previews
-# when someone with write access comments `/docs-preview <sha>` after reading
+# when someone with write access comments `/docs-preview <full sha>` after reading
 # it; the run refuses any commit other than the pull request's head, so a
 # push after the review is never built on that approval. pull_request_target
 # and issue_comment give those runs the secrets; the checkout is the base
@@ -75,6 +75,8 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      # Reacts to the command comment.
+      issues: write
       pull-requests: write
     outputs:
       sha: ${{ steps.commit.outputs.sha }}
@@ -90,16 +92,20 @@ jobs:
         with:
           node-version: 26
       # A push builds its own head while it is still the head, so a rerun of
-      # an older push builds nothing. A command builds the commit it names,
-      # and only while that commit is still the pull request's head, its
-      # author can push to this repository (an association alone does not say
-      # so), and the pull request changes what the site reads.
+      # an older push builds nothing. A command builds the commit it names in
+      # full (a short prefix can be ground for a second commit), only while
+      # that commit is still the pull request's head, its author can push to
+      # this repository (an association alone does not say so), and the pull
+      # request changes what the site reads. The command comment gets 👀 when
+      # accepted and 😕 when refused, since an issue_comment run does not show
+      # on the pull request.
       - name: Pick the commit
         id: commit
         env:
           PUSHED_SHA: ${{ github.event.pull_request.head.sha }}
           COMMAND: ${{ github.event.comment.body }}
           COMMENTER: ${{ github.event.comment.user.login }}
+          COMMENT_ID: ${{ github.event.comment.id }}
         run: |
           head="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha)"
           if [ -n "$PUSHED_SHA" ]; then
@@ -110,26 +116,31 @@ jobs:
             echo "sha=$PUSHED_SHA" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          react() {
+            gh api --method POST "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT_ID/reactions" -f content="$1" --silent
+          }
+          refuse() {
+            echo "::error::$1"
+            react confused
+            exit 1
+          }
           permission="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$COMMENTER/permission" --jq .permission)"
           case "$permission" in
             admin | write) ;;
-            *) echo "::error::$COMMENTER has $permission access; a preview needs write access"; exit 1 ;;
+            *) refuse "$COMMENTER has $permission access; a preview needs write access" ;;
           esac
           files="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" --paginate --jq '.[].filename')"
-          if ! grep -qE '^(docs/|examples/examples\.json$|examples/icons/)' <<< "$files"; then
-            echo "::error::the pull request changes nothing under docs/ or the examples registry"
-            exit 1
-          fi
-          requested="$(printf '%s\n' "$COMMAND" | head -n 1 | sed -nE 's/^\/docs-preview +([0-9a-f]{7,40})[[:space:]]*$/\1/p')"
-          if [ -z "$requested" ]; then
-            echo "::error::write the command as /docs-preview <commit sha, at least 7 characters>"
-            exit 1
-          fi
-          if [ "${head#"$requested"}" = "$head" ]; then
+          grep -qE '^(docs/|examples/examples\.json$|examples/icons/)' <<< "$files" \
+            || refuse "the pull request changes nothing under docs/ or the examples registry"
+          requested="$(printf '%s\n' "$COMMAND" | head -n 1 | sed -nE 's/^\/docs-preview +([0-9a-f]{40})[[:space:]]*$/\1/p')"
+          [ -n "$requested" ] || refuse "write the command as /docs-preview <the full 40-character commit sha>"
+          if [ "$requested" != "$head" ]; then
+            react confused
             echo "::warning::$requested is not the head ($head)"
             PR_SHA="$head" REQUESTED_SHA="$requested" node scripts/docs-preview/post.ts head-moved
             exit 0
           fi
+          react eyes
           echo "sha=$head" >> "$GITHUB_OUTPUT"
 
   deploy:

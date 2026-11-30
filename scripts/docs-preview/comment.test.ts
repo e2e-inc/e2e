@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { formatComment, MARKER, pagePath, type ChangedFile } from './comment.ts';
 
 const url = 'https://site-abc.vercel.app';
-const sha = 'abcdef1234567';
+const sha = 'abcdef1234567890abcdef1234567890abcdef12';
 
 function modified(...paths: string[]): ChangedFile[] {
   return paths.map((path) => ({ path, changeType: 'MODIFIED' }));
@@ -71,13 +71,13 @@ test('a long list stops at 20 pages and counts the rest', () => {
 });
 
 test("a fork's pull request names the command that previews its head", () => {
-  assert.match(formatComment({ kind: 'awaiting-approval', sha }), /To preview abcdef1, comment `\/docs-preview abcdef1`\.$/);
+  assert.match(formatComment({ kind: 'awaiting-approval', sha }), /To preview abcdef1, comment `\/docs-preview abcdef1234567890abcdef1234567890abcdef12`\.$/);
 });
 
 test('a command for an older commit names the current head', () => {
   assert.match(
-    formatComment({ kind: 'head-moved', requested: '1234567', sha }),
-    /the command named 1234567, but the pull request's head is abcdef1\. Read the new commits, then comment `\/docs-preview abcdef1`\.$/,
+    formatComment({ kind: 'head-moved', requested: '1234567890abcdef1234567890abcdef12345678', sha }),
+    /the command named 1234567, but the pull request's head is abcdef1\. Read the new commits, then comment `\/docs-preview abcdef1234567890abcdef1234567890abcdef12`\.$/,
   );
 });
 

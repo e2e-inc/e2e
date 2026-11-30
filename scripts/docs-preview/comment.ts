@@ -45,9 +45,13 @@ function changedPages(files: readonly ChangedFile[]): string[] {
   return [...new Set([...paths.filter((path) => !translated(path)), ...paths.filter(translated)])];
 }
 
-/** The command a maintainer comments to preview `sha`. */
+/**
+ * The command a maintainer comments to preview `sha`. It names the whole sha: a
+ * fork's author could grind a second commit sharing a short prefix and push it
+ * after the review.
+ */
 function command(sha: string): string {
-  return `\`/docs-preview ${sha.slice(0, 7)}\``;
+  return `\`/docs-preview ${sha}\``;
 }
 
 /** The comment's Markdown for one preview, starting with {@link MARKER}. */
@@ -65,7 +69,7 @@ export function formatComment(preview: Preview): string {
       break;
     case 'head-moved':
       lines.push(
-        `Not previewed: the command named ${preview.requested}, but the pull request's head is ${short}. Read the new commits, then comment ${command(preview.sha)}.`,
+        `Not previewed: the command named ${preview.requested.slice(0, 7)}, but the pull request's head is ${short}. Read the new commits, then comment ${command(preview.sha)}.`,
       );
       break;
     case 'ready': {
