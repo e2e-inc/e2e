@@ -555,6 +555,7 @@ describe('downloads', () => {
     await download('/held');
     await expect.poll(placed).toEqual([['report.txt', 'progressing']]);
     // Chromium writes the file as soon as the app names it, so it is removed: only the name the app took is left to number around.
+    await expect.poll(() => existsSync(path.join(downloads, 'report.txt'))).toBe(true);
     rmSync(path.join(downloads, 'report.txt'));
     await download('/now');
     await expect.poll(placed).toEqual([
