@@ -109,7 +109,7 @@ bunx e2e init --yes --gateway openrouter --skills .agents/skills --mcp .mcp.json
 | --- | --- |
 | `[directory]` | Onde criar a estrutura; o diretório é criado quando não existe. Padrão: o diretório de trabalho. |
 | `-y`, `--yes` | Pula as perguntas. Cada resposta não dada como flag assume o padrão: engine Web, Vercel AI Gateway, skill e configuração do MCP nos dois locais, sem pipeline de CI, sem instalação. |
-| `--example [name]` | Começa a partir de um app de exemplo: `with-vite`, `with-next`, `with-astro`, `with-angular`, `with-expo`, `with-swiftui`, `with-compose`, `with-kotlin-multiplatform`, `with-flutter` ou `with-maui`. O prefixo `with-` é opcional. Sem um nome, lista os exemplos para você escolher. Veja [Começar a partir de um exemplo](#starting-from-an-example). |
+| `--example [name]` | Começa a partir de um app de exemplo: `with-vite`, `with-next`, `with-astro`, `with-angular`, `with-expo`, `with-swiftui`, `with-compose`, `with-kotlin-multiplatform`, `with-flutter`, `with-maui` ou `with-electron`. O prefixo `with-` é opcional. Sem um nome, lista os exemplos para você escolher. Veja [Começar a partir de um exemplo](#starting-from-an-example). |
 | `--engine <ids>` | As engines de uma configuração nova: `web`, `mobile`, `electron`, `desktop` ou `none`. Separadas por vírgula ou repetidas; `web,mobile` escreve um alvo para cada uma. Padrão: o assistente pergunta. |
 | `--gateway <id>` | O gateway de modelo para os passos do agente em uma configuração nova: `vercel`, `openrouter`, `openai-compatible`, `chatgpt`, `copilot`, `opencode-console`, `grok` ou `none`. Padrão: o assistente pergunta. |
 | `--endpoint <url>` | URL base para `--gateway openai-compatible`, e implica esse gateway. HTTPS, ou HTTP em um host de loopback. Padrão: o assistente pergunta; `http://127.0.0.1:11434/v1` com `--yes`. |
@@ -307,8 +307,8 @@ bunx e2e init --yes --ci gitlab
 `--example` copia um dos
 [apps de exemplo](https://github.com/e2e-inc/e2e/tree/main/examples) para um
 diretório novo ou vazio e depois roda o assistente no projeto e2e do exemplo.
-Esse projeto é o próprio diretório para um app web ou Expo, e a pasta `e2e/`
-do diretório para um app nativo.
+Esse projeto é o próprio diretório para um app web, Expo ou Electron, e a pasta
+`e2e/` do diretório para um app nativo.
 
 <CodeGroup>
 ```bash npm
@@ -334,8 +334,9 @@ bunx e2e init my-app --example with-expo
   `AGENTS.md` e no `CLAUDE.md`. Em um app nativo, esses arquivos ficam em
   `e2e/`, então abra seu agente de código ali.
 - O `package.json` do projeto e2e recebe o nome do diretório (com `-e2e` ao
-  lado de um app nativo). `e2e`, `@e2e-dev/web` e `@e2e-dev/mobile` recebem
-  os intervalos que o `init` escreve para um projeto novo.
+  lado de um app nativo). `e2e` e os pacotes `@e2e-dev/*`, como `@e2e-dev/web` e
+  `@e2e-dev/electron`, recebem os intervalos que o `init` escreve para um
+  projeto novo.
 - A linha final `Next:` indica o script de teste do exemplo. Um app nativo
   precisa de um build antes; o `README.md` do app diz como.
 

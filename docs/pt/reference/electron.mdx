@@ -445,7 +445,7 @@ const settings = await electron.waitForWindow(() =>
 | Lança | Quando |
 | --- | --- |
 | `INVALID_ARGUMENT` | `trigger` não é uma função. |
-| `ACTION_FAILED` | Nenhuma janela abriu a tempo. A mensagem é `no window opened within <n>ms; the trigger resolved after <m>ms`. |
+| `ACTION_FAILED` | Nenhuma janela abriu a tempo. A mensagem é `no window opened within <n>ms; the trigger resolved after <m>ms` ou `electron.waitForWindow exceeded its timeout of <n>ms while its trigger ran`. |
 
 #### `window`
 
@@ -487,16 +487,24 @@ expect(file.suggestedFilename).toBe('report.csv');
 - Registra o arquivo como um artefato `download`, salvo como
   `downloads/<NNN>-<name>`, e retorna esse `path` relativo, o
   `absolutePath` da cópia salva e `suggestedFilename`.
-- Os downloads nunca vão parar na sua própria pasta Downloads: o app os salva
-  na pasta `Downloads` do [diretório de dados do usuário](#userdatadir) do
-  teste.
-- Um gatilho que lança um erro falha com o próprio erro.
+- A engine salva um download na pasta `Downloads` do
+  [diretório de dados do usuário](#userdatadir) do teste, não na sua própria
+  pasta Downloads. Um nome já usado ali recebe um número, como `note (1).txt`,
+  seja por um arquivo que estava ali na inicialização, por um que o próprio app
+  escreveu ou salvou ali, ou por outro download. Um Electron anterior à versão
+  32 só conhece os arquivos que estavam ali na inicialização e os downloads. Um
+  caminho que o app define no próprio handler de `will-download` fica como o app
+  o definiu, sem número. Um download que começa antes de a primeira janela do
+  app carregar vai para onde o app o salvaria, e `waitForDownload` não o vê.
+- A espera inclui o tempo do próprio gatilho. Um gatilho que lança um erro
+  falha com o próprio erro.
 
 | Lança | Quando |
 | --- | --- |
 | `INVALID_ARGUMENT` | `trigger` não é uma função. |
-| `ACTION_FAILED` | Nenhum download terminou a tempo. A mensagem é `no download finished within <n>ms of the trigger`. |
+| `ACTION_FAILED` | Nenhum download terminou a tempo. A mensagem é `no download finished within <n>ms; the trigger resolved after <m>ms`, `electron.waitForDownload exceeded its timeout of <n>ms while its trigger ran` ou `no download finished within <n>ms: the app's main process did not answer` quando o processo principal está ocupado demais para responder. |
 | `ENGINE_FAILURE` | O download terminou sem ser concluído, como um que o app cancelou. |
+| `UNSUPPORTED_CAPABILITY` | O processo principal não abriu nenhum inspector, como acontece em um app empacotado com o fuse `EnableNodeCliInspectArguments` desativado: é ali que a engine lê os downloads do app. |
 
 #### `onDialog`
 
