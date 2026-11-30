@@ -76,94 +76,102 @@ function parseBinaryPlist(buf: Buffer): PlistValue | undefined {
     return { length, dataPos: pos + 1 + byteCount };
   };
 
+  // An object many containers reference is decoded once, so shared references cannot make the work grow with nesting depth.
+  const decoded = new Map<number, PlistValue | undefined>();
   const decode = (index: number): PlistValue | undefined => {
     if (visited.has(index)) return undefined;
-    const offset = readOffset(index);
-    if (offset === undefined) return undefined;
-
+    if (decoded.has(index)) return decoded.get(index);
     visited.add(index);
     try {
-      const marker = buf[offset]!;
-      const type = (marker & 0xf0) >> 4;
-      const info = marker & 0x0f;
-      const pos = offset + 1;
-
-      switch (type) {
-        case 0x0:
-          if (info === 0x08) return false;
-          if (info === 0x09) return true;
-          return undefined;
-        case 0x1: {
-          const size = 1 << info;
-          if (size > 8 || pos + size > offsetTableOffset) return undefined;
-          if (size === 8) return Number(buf.readBigInt64BE(pos));
-          return readUIntBE(buf, pos, size);
-        }
-        case 0x2: {
-          const size = 1 << info;
-          if (pos + size > offsetTableOffset) return undefined;
-          if (size === 4) return buf.readFloatBE(pos);
-          if (size === 8) return buf.readDoubleBE(pos);
-          return undefined;
-        }
-        case 0x3: {
-          if (pos + 8 > offsetTableOffset) return undefined;
-          const seconds = buf.readDoubleBE(pos);
-          // Apple Cocoa reference date is 2001-01-01T00:00:00Z (978307200000 ms after Unix epoch).
-          return new Date(978307200000 + seconds * 1000);
-        }
-        case 0x4: {
-          const header = readLength(pos, info);
-          if (header === undefined || header.dataPos + header.length > offsetTableOffset) return undefined;
-          return Buffer.from(buf.subarray(header.dataPos, header.dataPos + header.length));
-        }
-        case 0x5: {
-          const header = readLength(pos, info);
-          if (header === undefined || header.dataPos + header.length > offsetTableOffset) return undefined;
-          return buf.toString('latin1', header.dataPos, header.dataPos + header.length);
-        }
-        case 0x6: {
-          const header = readLength(pos, info);
-          const byteLength = header === undefined ? undefined : header.length * 2;
-          if (header === undefined || byteLength === undefined || header.dataPos + byteLength > offsetTableOffset) return undefined;
-          return Buffer.from(buf.subarray(header.dataPos, header.dataPos + byteLength)).swap16().toString('utf16le');
-        }
-        case 0xa:
-        case 0xc: {
-          const header = readLength(pos, info);
-          if (header === undefined || header.dataPos + header.length * objectRefSize > offsetTableOffset) return undefined;
-          const items: PlistValue[] = [];
-          for (let i = 0; i < header.length; i += 1) {
-            const ref = readUIntBE(buf, header.dataPos + i * objectRefSize, objectRefSize);
-            if (ref === undefined) return undefined;
-            const item = decode(ref);
-            if (item === undefined) return undefined;
-            items.push(item);
-          }
-          return items;
-        }
-        case 0xd: {
-          const header = readLength(pos, info);
-          if (header === undefined || header.dataPos + header.length * 2 * objectRefSize > offsetTableOffset) return undefined;
-          const dict = Object.create(null) as Record<string, PlistValue>;
-          const keysOffset = header.dataPos;
-          const valuesOffset = header.dataPos + header.length * objectRefSize;
-          for (let i = 0; i < header.length; i += 1) {
-            const keyRef = readUIntBE(buf, keysOffset + i * objectRefSize, objectRefSize);
-            const valRef = readUIntBE(buf, valuesOffset + i * objectRefSize, objectRefSize);
-            if (keyRef === undefined || valRef === undefined) return undefined;
-            const key = decode(keyRef);
-            if (typeof key !== 'string') return undefined;
-            const val = decode(valRef);
-            if (val !== undefined) dict[key] = val;
-          }
-          return dict;
-        }
-        default:
-          return undefined;
-      }
+      const value = decodeAt(index);
+      decoded.set(index, value);
+      return value;
     } finally {
       visited.delete(index);
+    }
+  };
+
+  const decodeAt = (index: number): PlistValue | undefined => {
+    const offset = readOffset(index);
+    if (offset === undefined) return undefined;
+    const marker = buf[offset]!;
+    const type = (marker & 0xf0) >> 4;
+    const info = marker & 0x0f;
+    const pos = offset + 1;
+
+    switch (type) {
+      case 0x0:
+        if (info === 0x08) return false;
+        if (info === 0x09) return true;
+        return undefined;
+      case 0x1: {
+        const size = 1 << info;
+        if (size > 8 || pos + size > offsetTableOffset) return undefined;
+        if (size === 8) return Number(buf.readBigInt64BE(pos));
+        return readUIntBE(buf, pos, size);
+      }
+      case 0x2: {
+        const size = 1 << info;
+        if (pos + size > offsetTableOffset) return undefined;
+        if (size === 4) return buf.readFloatBE(pos);
+        if (size === 8) return buf.readDoubleBE(pos);
+        return undefined;
+      }
+      case 0x3: {
+        if (pos + 8 > offsetTableOffset) return undefined;
+        const seconds = buf.readDoubleBE(pos);
+        // Apple Cocoa reference date is 2001-01-01T00:00:00Z (978307200000 ms after Unix epoch).
+        return new Date(978307200000 + seconds * 1000);
+      }
+      case 0x4: {
+        const header = readLength(pos, info);
+        if (header === undefined || header.dataPos + header.length > offsetTableOffset) return undefined;
+        return Buffer.from(buf.subarray(header.dataPos, header.dataPos + header.length));
+      }
+      case 0x5: {
+        const header = readLength(pos, info);
+        if (header === undefined || header.dataPos + header.length > offsetTableOffset) return undefined;
+        return buf.toString('latin1', header.dataPos, header.dataPos + header.length);
+      }
+      case 0x6: {
+        const header = readLength(pos, info);
+        const byteLength = header === undefined ? undefined : header.length * 2;
+        if (header === undefined || byteLength === undefined || header.dataPos + byteLength > offsetTableOffset) return undefined;
+        return Buffer.from(buf.subarray(header.dataPos, header.dataPos + byteLength)).swap16().toString('utf16le');
+      }
+      case 0xa:
+      case 0xc: {
+        const header = readLength(pos, info);
+        if (header === undefined || header.dataPos + header.length * objectRefSize > offsetTableOffset) return undefined;
+        const items: PlistValue[] = [];
+        for (let i = 0; i < header.length; i += 1) {
+          const ref = readUIntBE(buf, header.dataPos + i * objectRefSize, objectRefSize);
+          if (ref === undefined) return undefined;
+          const item = decode(ref);
+          if (item === undefined) return undefined;
+          items.push(item);
+        }
+        return items;
+      }
+      case 0xd: {
+        const header = readLength(pos, info);
+        if (header === undefined || header.dataPos + header.length * 2 * objectRefSize > offsetTableOffset) return undefined;
+        const dict = Object.create(null) as Record<string, PlistValue>;
+        const keysOffset = header.dataPos;
+        const valuesOffset = header.dataPos + header.length * objectRefSize;
+        for (let i = 0; i < header.length; i += 1) {
+          const keyRef = readUIntBE(buf, keysOffset + i * objectRefSize, objectRefSize);
+          const valRef = readUIntBE(buf, valuesOffset + i * objectRefSize, objectRefSize);
+          if (keyRef === undefined || valRef === undefined) return undefined;
+          const key = decode(keyRef);
+          if (typeof key !== 'string') return undefined;
+          const val = decode(valRef);
+          if (val !== undefined) dict[key] = val;
+        }
+        return dict;
+      }
+      default:
+        return undefined;
     }
   };
 
@@ -245,7 +253,11 @@ function parseXmlPlist(text: string): PlistValue | undefined {
     if (end === -1) return undefined;
     const content = text.slice(start, end);
     cursor = end + closeTag.length;
-    return unescapeXml(content);
+    // A CDATA section is literal text: keep what it holds as written and unescape only the text around it.
+    return content
+      .split(/(<!\[CDATA\[[\s\S]*?\]\]>)/)
+      .map((part) => (part.startsWith('<![CDATA[') && part.endsWith(']]>') ? part.slice('<![CDATA['.length, -']]>'.length) : unescapeXml(part)))
+      .join('');
   };
 
   const parseValue = (): PlistValue | undefined => {

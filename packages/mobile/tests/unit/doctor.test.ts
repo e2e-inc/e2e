@@ -355,6 +355,36 @@ describe('doctor', () => {
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
     expect(parsed.ok).toBe('hiA');
   });
+
+  it('decodes a binary plist whose containers share one child once per object, not once per reference', () => {
+    // Each array holds its successor twice: decoded per reference this is 2^40 visits.
+    const depth = 40;
+    const objects = Array.from({ length: depth }, (_, i) => Buffer.from([0xa2, i + 1, i + 1]));
+    objects.push(Buffer.from([0x51, 0x78]));
+    const offsets: number[] = [];
+    let position = 8;
+    for (const object of objects) {
+      offsets.push(position);
+      position += object.length;
+    }
+    const trailer = Buffer.alloc(32);
+    trailer[6] = 1;
+    trailer[7] = 1;
+    trailer.writeBigUInt64BE(BigInt(objects.length), 8);
+    trailer.writeBigUInt64BE(0n, 16);
+    trailer.writeBigUInt64BE(BigInt(position), 24);
+    const bplist = Buffer.concat([Buffer.from('bplist00', 'ascii'), ...objects, Buffer.from(offsets), trailer]);
+    let value: unknown = parsePlist(bplist);
+    for (let i = 0; i < depth; i += 1) value = (value as unknown[])[1];
+    expect(value).toBe('x');
+  });
+
+  it('reads a CDATA section in an XML plist as literal text', () => {
+    const xml = Buffer.from('<plist version="1.0"><dict><key>CFBundleSupportedPlatforms</key><array><string><![CDATA[iPhoneSimulator]]></string></array><key>mixed</key><string>a &amp; <![CDATA[&amp;]]></string></dict></plist>');
+    const parsed = parsePlist(xml) as Record<string, unknown>;
+    expect(parsed.CFBundleSupportedPlatforms).toEqual(['iPhoneSimulator']);
+    expect(parsed.mixed).toBe('a & &amp;');
+  });
 });
 
 function writeAppBundle(root: string, name: string, plistContent: string | Buffer): string {
