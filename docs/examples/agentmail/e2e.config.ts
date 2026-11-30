@@ -3,7 +3,6 @@ import { registerProviderKey } from 'e2e/agent';
 import { web } from '@e2e-dev/web';
 
 registerProviderKey('agentmail', process.env.AGENTMAIL_API_KEY);
-registerProviderKey('resend', process.env.RESEND_API_KEY);
 
 export default defineConfig({
   projectId: 'dev.example.signup',
@@ -16,7 +15,6 @@ export default defineConfig({
         command: {
           executable: 'node',
           args: ['app/server.mjs'],
-          inheritEnv: ['RESEND_API_KEY'],
           env: { PORT: '{port}' },
         },
       },
