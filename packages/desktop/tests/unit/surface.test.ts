@@ -1221,12 +1221,12 @@ describe('DesktopSurface: acting', () => {
     const budgeted = every((await capped.surface.observe(operation(), undefined)).root).find((node) => node.name === 'Row');
     await expect(capped.surface.perform(budgeted!.ref, { kind: 'hover' }, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/more than the 8,000 elements/) });
     expect(inputs(capped.fake)).toEqual([]);
-    // A node the read observed, which a later read cut at the depth limit leaves out, is not read again until the timeout.
+    // A node the read observed and a later read cut at the depth limit leaves out may have gone: observe again, with the limit named.
     const flat = screen('w-mine', { name: 'Form', bounds: { x: 0, y: 0, width: 200, height: 200 }, children: [{ role: 'statictext', value: 'Moved', bounds: { x: 10, y: 10, width: 100, height: 20 } }] });
     const nested = screen('w-mine', { name: 'Form', bounds: { x: 0, y: 0, width: 200, height: 200 }, children: [{ role: 'group', name: 'Box', bounds: { x: 10, y: 10, width: 100, height: 50 }, children_count: 1 }] });
     const moved = await launched({ snapshot: [flat, flat, nested], listWindows: [placed] }, { observe: false, options: { physicalInput: true } });
     const text = every((await moved.surface.observe(operation(), undefined)).root).find((node) => node.name === 'Moved');
-    await expect(moved.surface.perform(text!.ref, { kind: 'hover' }, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/deeper than desktop\(\{ maxDepth \}\) reads/) });
+    await expect(moved.surface.perform(text!.ref, { kind: 'hover' }, operation())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true, message: expect.stringMatching(/no longer on screen, or is below where the read stopped \(raise desktop\(\{ maxDepth \}\)/) });
     expect(inputs(moved.fake)).toEqual([]);
     // Text inside a button is the button's: a double-click there presses it. Text in a selectable row is not.
     const labelled = (role: string, actions: string[]) =>

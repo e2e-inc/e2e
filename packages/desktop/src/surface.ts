@@ -1160,9 +1160,11 @@ export class DesktopSurface {
     // A read stopped at the depth limit left out what is below some nodes: a control at the center may be one of them.
     if (kind === 'doubleTap' && now?.truncated === true) throw this.cutRead(now, `what is at the center of node ${binding.id}`);
     const fresh = [...(now?.bindings.values() ?? [])].find((candidate) => sameNode(candidate, binding));
-    // A node a read cut at the depth limit left out stays out of every read: name the limit rather than read again.
-    if (fresh === undefined && now?.truncated === true) throw this.cutRead(now, `whether node ${binding.id} is still on screen`);
-    if (fresh === undefined) throw new EngineError('NODE_STALE', `node ${binding.id} (${binding.role ?? 'unknown'}) is no longer on screen; observe again`, { retryable: true });
+    if (fresh === undefined) {
+      // The node may have gone, or be below where a read cut at the depth limit stopped: say so, and the agent reads again.
+      const cut = now?.truncated === true ? `, or is below where the read stopped (raise desktop({ maxDepth }) for a deep window)` : '';
+      throw new EngineError('NODE_STALE', `node ${binding.id} (${binding.role ?? 'unknown'}) is no longer on screen${cut}; observe again`, { retryable: true });
+    }
     if (fresh.states?.hidden === true) throw notActionable(`node ${binding.id} is not on screen; scroll it into view first`);
     const rect = fresh.rect;
     if (rect === undefined || rect.width <= 0 || rect.height <= 0) throw notActionable(`node ${binding.id} (${binding.role ?? 'unknown'}) has no box on screen to ${what}`);
