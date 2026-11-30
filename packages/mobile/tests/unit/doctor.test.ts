@@ -420,6 +420,15 @@ describe('doctor', () => {
     expect(parsePlist(bplist)).toBeUndefined();
   });
 
+  it('parses a large XML plist in time linear in its size', () => {
+    const entries = Array.from({ length: 32_000 }, (_, i) => `<key>k${i}</key><string>value ${i}</string>`).join('');
+    const xml = Buffer.from(`<plist version="1.0"><dict>${entries}</dict></plist>`);
+    const started = performance.now();
+    const parsed = parsePlist(xml) as Record<string, unknown>;
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(parsed.k31999).toBe('value 31999');
+  });
+
   it('reads a CDATA section in an XML plist as literal text', () => {
     const xml = Buffer.from('<plist version="1.0"><dict><key>CFBundleSupportedPlatforms</key><array><string><![CDATA[iPhoneSimulator]]></string></array><key>mixed</key><string>a &amp; <![CDATA[&amp;]]></string><key>nested</key><string><![CDATA[</string>]]></string></dict></plist>');
     const parsed = parsePlist(xml) as Record<string, unknown>;

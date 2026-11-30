@@ -262,8 +262,10 @@ function parseXmlPlist(text: string): PlistValue | undefined {
     while (end === -1) {
       const close = text.indexOf(closeTag, scan);
       if (close === -1) return undefined;
-      const cdata = text.indexOf('<![CDATA[', scan);
-      if (cdata === -1 || cdata > close) {
+      // Look for a CDATA section only before this close tag, so each element costs its own length, not the rest of the file.
+      const before = text.slice(scan, close).indexOf('<![CDATA[');
+      const cdata = before === -1 ? -1 : scan + before;
+      if (cdata === -1) {
         end = close;
       } else {
         const cdataEnd = text.indexOf(']]>', cdata + '<![CDATA['.length);
