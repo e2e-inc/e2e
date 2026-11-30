@@ -2255,6 +2255,9 @@ describe('DesktopSurface: doctor', () => {
     expect(await appPath({ appPath: 'Partial.app' })).toMatchObject({ status: 'fail', message: expect.stringMatching(/has no executable Contents\/MacOS\/Built/) });
     expect(await appPath({ appPath: 'Copied.app' })).toMatchObject({ status: 'fail', message: expect.stringMatching(/is not an executable file/) });
     expect(await appPath({ appPath: 'Unnamed.app' })).toMatchObject({ status: 'pass' });
+    // A symlinked appPath launches the bundle it leads to, whose name names the binary.
+    symlinkSync(path.join(directory, 'Unnamed.app'), path.join(directory, 'Link.app'));
+    expect(await appPath({ appPath: 'Link.app' })).toMatchObject({ status: 'pass' });
     rmSync(path.join(directory, 'Unnamed.app', 'Contents', 'MacOS', 'Unnamed'));
     expect(await appPath({ appPath: 'Unnamed.app' })).toMatchObject({ status: 'fail', message: expect.stringMatching(/has no executable Contents\/MacOS\/Unnamed/) });
   });
