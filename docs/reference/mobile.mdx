@@ -222,8 +222,8 @@ moved. Raise it for slower transitions.
   to check for movement, so consecutive point actions wait between them even
   on a still screen.
 - `tap({ position })`, `click({ position })`, and a replayed `tap_at` wait too,
-  but they read the control's box before the wait. For a control that is
-  still arriving, use `locator.tap()`.
+  but they read the control's box before the wait. To tap a control that is
+  still arriving, call `tap()` without a `position`.
 - The wait counts against the action's timeout. A timeout too short for the
   rest of the budget, or for a swipe's `duration` after it, fails with
   `ACTION_FAILED` and sends nothing.
