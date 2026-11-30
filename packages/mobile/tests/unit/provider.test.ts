@@ -460,6 +460,26 @@ describe('device provider', () => {
     });
   });
 
+  it('keeps a configuration error from another copy of @e2e-dev/core, with its own code', async () => {
+    // A provider package with its own copy of the runner throws errors that fail `instanceof ConfigurationError`.
+    const foreign = Object.assign(new Error('LIMRUN_API_KEY is not set'), { name: 'ConfigurationError', category: 'configuration', code: 'MISSING_KEY' });
+    const unconfigured: DeviceProvider = {
+      name: 'unconfigured',
+      async acquire() {
+        throw foreign;
+      },
+      async release() {},
+    };
+    const h = harness({ device: unconfigured });
+    const rejection = h.prepare(prepareInfo({}, 1));
+    await expect(rejection).rejects.toBeInstanceOf(ConfigurationError);
+    await expect(rejection).rejects.toMatchObject({
+      code: 'MISSING_KEY',
+      message: 'device provider "unconfigured" could not lease a device: LIMRUN_API_KEY is not set',
+      cause: foreign,
+    });
+  });
+
   it('reports a release failure once every lease was tried, and a slot outside the leases as an engine defect', async () => {
     const cloud = provider({ failRelease: true });
     const h = harness({ device: cloud.impl });
