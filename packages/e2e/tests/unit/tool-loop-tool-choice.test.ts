@@ -394,6 +394,45 @@ describe('tool loop downgraded tool choice', () => {
     expect(loopCalls[1]!.system).toBe(loopCalls[0]!.system);
   });
 
+  it('remembers a downgrade only for the providerOptions it came with', async () => {
+    const thinking = { anthropic: { thinking: { type: 'enabled', budgetTokens: 2048 } } };
+    // The Anthropic provider downgrades a forced choice under manual thinking and says only `toolChoice`.
+    const model = installFakeLoopModel(({ toolChoice, providerOptions }) =>
+      providerOptions !== undefined && toolChoice !== 'auto' ? { toolCalls: [conclude], warnings: [DOWNGRADE] } : [conclude],
+    );
+    const { fixtures } = runtime({
+      agents: {
+        default: { model, providerOptions: thinking },
+        lean: { model, maxModelCalls: 1 },
+      },
+    });
+
+    await fixtures.agent.act('thinking step');
+    await fixtures.agent.act('lean step', { agent: 'lean' });
+    await fixtures.agent.act('second thinking step');
+
+    expect(loopCalls.map((call) => call.toolChoice)).toEqual(['required', 'tool:complete_step', 'auto']);
+  });
+
+  it('remembers a prose reply under a forced choice only for the providerOptions it came with', async () => {
+    const thinking = { anthropic: { thinking: { type: 'enabled', budgetTokens: 2048 } } };
+    const model = installFakeLoopModel(({ toolChoice, providerOptions }) =>
+      providerOptions !== undefined && toolChoice !== 'auto' ? { text: 'Let me look around first.' } : [conclude],
+    );
+    const { fixtures } = runtime({
+      agents: {
+        default: { model, providerOptions: thinking },
+        lean: { model, maxModelCalls: 1 },
+      },
+    });
+
+    await fixtures.agent.act('thinking step');
+    await fixtures.agent.act('lean step', { agent: 'lean' });
+    await fixtures.agent.act('second thinking step');
+
+    expect(loopCalls.map((call) => call.toolChoice)).toEqual(['required', 'auto', 'tool:complete_step', 'auto']);
+  });
+
   it('ignores warnings about other features', async () => {
     const model = installFakeLoopModel(() => ({
       toolCalls: [conclude],
