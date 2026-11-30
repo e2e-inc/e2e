@@ -36,11 +36,17 @@ bun add --dev e2e @e2e-dev/electron electron
 
 Em um projeto ainda sem configuração do e2e, `npx e2e init --yes --engine electron`
 escreve a configuração e um teste de exemplo para você.
+`npx e2e init my-app --example with-electron` cria, em vez disso, um projeto novo
+a partir do
+[exemplo do Electron](https://github.com/e2e-inc/e2e/tree/main/examples/with-electron).
 
 A engine inicia o pacote `electron` instalado no seu projeto. No Electron 45 ou
 mais recente, ela baixa o binário uma vez por execução, antes do primeiro
-teste. Apps empacotados funcionam a partir do Electron 22. Rode
-`npx e2e doctor` para verificar sua configuração.
+teste. As execuções que compartilham um pacote `electron` esperam o download
+dele terminar, inclusive quando `ELECTRON_OVERRIDE_DIST_PATH` aponta para o
+diretório `dist` desse pacote. Um override que aponta para uma instalação
+separada pode começar na hora. Apps empacotados funcionam a partir do
+Electron 22. Rode `npx e2e doctor` para verificar sua configuração.
 
 ## Aponte para o seu app
 
@@ -315,12 +321,11 @@ expect(file.suggestedFilename).toBe('report.csv');
 // file.absolutePath is the saved file
 ```
 
-Os downloads nunca vão parar na sua própria pasta Downloads: o app os salva
-dentro do diretório de dados do usuário do teste. Um nome que um arquivo já
-tinha nesse diretório na inicialização, ou que outro download já usou, recebe
-um número, como `note (1).txt`; um arquivo que o próprio app escreve ali não
-entra na contagem. Um download que começa antes de a primeira janela do app
-carregar vai para onde o app o salvaria.
+Os downloads vão para dentro do diretório de dados do usuário do teste, não
+para a sua própria pasta Downloads, a menos que o app escolha o caminho por
+conta própria ou que o download comece antes de a primeira janela do app
+carregar. Um nome já usado ali recebe um número, como `note (1).txt`
+([detalhes](/reference/electron#waitfordownload)).
 
 ## Grave vídeo
 
@@ -364,11 +369,11 @@ do Electron Forge) mantém um inicializador de mesmo nome ao lado das pastas
 `app-<version>`. Aponte para o `.exe` dentro da pasta da versão.
 
 - Se o build desativar o fuse `EnableNodeCliInspectArguments`, `screen`,
-  `expect` e o agente continuam funcionando, mas `electron.evaluate()` falha e
-  `electron.window({ title })` só corresponde a títulos de documento. No
-  Windows e no Linux, a captura de tela de uma janela que o app escondeu com
-  `hide()` também estoura o tempo limite, e a gravação dessa janela não tem
-  quadros.
+  `expect` e o agente continuam funcionando, mas `electron.evaluate()` e
+  `electron.waitForDownload()` falham e `electron.window({ title })` só
+  corresponde a títulos de documento. No Windows e no Linux, a captura de tela
+  de uma janela que o app escondeu com `hide()` também estoura o tempo limite, e
+  a gravação dessa janela não tem quadros.
 - No macOS, um build sem assinatura que lê o keychain (`safeStorage`) pode
   travar em um prompt do sistema. Adicione `--use-mock-keychain` a
   `app.launchArguments`.
