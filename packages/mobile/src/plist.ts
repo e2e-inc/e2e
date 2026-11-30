@@ -25,7 +25,7 @@ export function parsePlist(data: Buffer): PlistValue | undefined {
     }
     return undefined;
   } catch (error) {
-    // A file nested past the call stack's depth, or one whose offsets point past its end, throws a RangeError: it is malformed, not a doctor failure.
+    // A file nested past the call stack's depth throws a RangeError: it is malformed, not a doctor failure. Every buffer read is bounds-checked, so nothing else does.
     if (error instanceof RangeError) return undefined;
     throw error;
   }
