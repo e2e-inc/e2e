@@ -205,10 +205,13 @@ jobs:
           working-directory: ${{ matrix.tests }}
           agent-device-version: ${{ inputs.agent-device-version }}
       # Electron needs the system libraries Chromium links against, and
-      # Playwright's list includes Xvfb.
+      # Playwright's list includes Xvfb. The example has no playwright-core of
+      # its own, so this runs the one the web engine pins.
       - name: Chromium system dependencies
-        working-directory: ${{ matrix.tests }}
-        run: npx --yes playwright-core install-deps chromium
+        run: |
+          set -euo pipefail
+          PLAYWRIGHT="$(node -p "require('./packages/web/package.json').dependencies['playwright-core']")"
+          npx --yes "playwright-core@$PLAYWRIGHT" install-deps chromium
       - name: Run the tests
         id: test
         working-directory: ${{ matrix.tests }}
