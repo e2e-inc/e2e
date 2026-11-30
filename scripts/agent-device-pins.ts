@@ -124,7 +124,9 @@ function floorRule(releases: EngineReleases, pin: string, current: string): (flo
   const fix = `set it to >=${lowest}, the first ${ENGINE} release on agent-device ${pin}`;
   const highest = currentTagged ? nextReleases(current) : [current];
   return (floor) => {
-    const admitted = offPin.find((release) => compareVersions(release, floor) >= 0);
+    // A wide range stops below the floor's next major (`>=0.12.10 <1`).
+    const ceiling = `${Number(floor.split('.')[0]) + 1}.0.0`;
+    const admitted = offPin.find((release) => compareVersions(release, floor) >= 0 && compareVersions(release, ceiling) < 0);
     if (admitted !== undefined) {
       return `${ENGINE} ${admitted}, which that range admits, pins agent-device ${JSON.stringify(releases.pinOf(admitted))}, not ${JSON.stringify(pin)}: ${fix}`;
     }

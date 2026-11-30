@@ -120,6 +120,13 @@ describe('agentDevicePins', () => {
     assert.match(problems[0]!, /0\.12\.9, which that range admits, pins agent-device "0\.21\.42".*set it to >=0\.12\.10/);
   });
 
+  it('does not count a release past the range\'s major as admitted', () => {
+    // 1.0.0 pins another agent-device, but >=0.12.10 <1 stops below it.
+    const major = releases({ '0.12.9': '0.21.42', '0.12.10': '0.21.44', '1.0.0': '0.22.0' });
+    const { problems } = agentDevicePins([{ ...engine, version: '0.12.10' }, provider('@e2e-dev/e2b', 'agent-device', '0.21.44', '0.12.10')], major);
+    assert.deepEqual(problems, []);
+  });
+
   it('flags an engine pin that is a range, even when every package matches it', () => {
     const caret = { ...engine, dependencies: { 'agent-device': '^0.21.44' } };
     const { problems } = agentDevicePins([caret, provider('@e2e-dev/e2b', 'agent-device', '^0.21.44', '0.12.10')], history);
