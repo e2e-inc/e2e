@@ -1446,6 +1446,16 @@ export class InfrastructureError extends E2EError {
 }
 ```
 
+Para testar um erro capturado, use `isE2EError` e leia o `category` e o `code`
+dele. `instanceof` não reconhece um erro lançado por outra cópia de
+`@e2e-dev/core`, como a que um pacote de provedor de dispositivos carrega.
+
+```ts
+import { isE2EError } from '@e2e-dev/core/engine';
+
+if (isE2EError(error) && error.category === 'configuration') throw error;
+```
+
 ### Semântica compartilhada
 
 Funções auxiliares para a semântica que toda engine reproduz. Importe as
