@@ -7,29 +7,31 @@
  * so a pin one package missed in a bump installs cleanly and fails the run.
  *
  * The provider's peer floor on the engine is what keeps a user's install in
- * step, so it must name an engine release that ships the same pin: a tagged
- * `@e2e-dev/mobile@<floor>` whose manifest pins it, or, with no such tag, the
- * release still to come, at or above the engine's current version.
+ * step, so every engine release its range admits must ship the same pin:
+ * every tagged `@e2e-dev/mobile` release at or above the floor pins it, and
+ * the floor names no release past the one being cut (the current version
+ * when it has no tag yet, else the next patch or minor).
  */
 
 import { wideRangeFloor, type PackageManifest } from './public-packages.ts';
 
 const ENGINE = '@e2e-dev/mobile';
 
-/** What the engine's release history says about one version: the agent-device it pinned, or that no release of it is tagged. */
-export type EngineRelease = { readonly tagged: true; readonly agentDevice: string | undefined } | { readonly tagged: false };
-
 /** The engine's releases, read from its git tags; `undefined` when the checkout has none of them. */
 export interface EngineReleases {
-  release(version: string): EngineRelease;
-  /** The versions released with `pin`, oldest first. */
-  releasedWith(pin: string): readonly string[];
+  /** Every tagged stable version, oldest first. */
+  readonly versions: readonly string[];
+  /** The agent-device a tagged version pinned. */
+  pinOf(version: string): string | undefined;
 }
 
 /** Whether `name` is agent-device or one of its device-cloud plugins. */
 function isAgentDevicePackage(name: string): boolean {
   return name === 'agent-device' || name.startsWith('@agent-device/');
 }
+
+/** An exact version, the only specifier `assertVersion` can compare an installed copy with. */
+const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
 /** Compares two `major.minor.patch` versions, ignoring any prerelease. */
 export function compareVersions(a: string, b: string): number {
@@ -42,10 +44,10 @@ export function compareVersions(a: string, b: string): number {
   return 0;
 }
 
-/** The next patch release after `version`. */
-function nextPatch(version: string): string {
+/** The next patch and the next minor release after `version`: either can be the next one changesets cuts. */
+function nextReleases(version: string): [patch: string, minor: string] {
   const [major, minor, patch] = version.split(/[.-]/).slice(0, 3).map(Number);
-  return `${major}.${minor}.${(patch ?? 0) + 1}`;
+  return [`${major}.${minor}.${(patch ?? 0) + 1}`, `${major}.${(minor ?? 0) + 1}.0`];
 }
 
 /** What `agentDevicePins` found: the pin, the packages on it, every disagreement as one line, and notes that do not fail the check. */
@@ -57,9 +59,10 @@ export interface AgentDevicePins {
 }
 
 /**
- * Checks that every package depending on agent-device or a plugin of it pins
- * the version `@e2e-dev/mobile` pins, exactly, and that every such package
- * other than the engine peers on the engine with a floor that ships that pin.
+ * Checks that `@e2e-dev/mobile` pins agent-device to an exact version, that
+ * every package depending on agent-device or a plugin of it pins the same
+ * one, and that every such package other than the engine peers on the
+ * engine with a floor whose range admits only releases on that pin.
  * Without `releases` (a checkout with no engine tags), the floors are not
  * checked and a note says so.
  */
@@ -69,12 +72,14 @@ export function agentDevicePins(manifests: readonly PackageManifest[], releases:
   if (engine === undefined || version === undefined) {
     return { version: undefined, pinned: [], problems: [`${ENGINE} does not depend on agent-device, so no pin can be checked`], notes: [] };
   }
-  const current = engine.version ?? '0.0.0';
-  const shipped = releases?.releasedWith(version)[0];
-  const expected = shipped ?? nextPatch(current);
   const problems: string[] = [];
   const notes: string[] = [];
   const pinned: string[] = [];
+  if (!EXACT_VERSION.test(version)) {
+    problems.push(`${ENGINE} depends on agent-device ${JSON.stringify(version)}, not an exact version; a lease compares the installed copy with it and fails`);
+  }
+  const current = engine.version ?? '0.0.0';
+  const floors = releases === undefined ? undefined : floorRule(releases, version, current);
   for (const manifest of manifests) {
     // npm installs an optional dependency over a same-named regular one, so it is the one held to the pin.
     const drivers = Object.entries({ ...manifest.dependencies, ...manifest.optionalDependencies }).filter(([name]) => isAgentDevicePackage(name));
@@ -91,18 +96,42 @@ export function agentDevicePins(manifests: readonly PackageManifest[], releases:
       continue;
     }
     // A package off the pin is reported above; its floor belongs to another pin.
-    if (offPin.length > 0 || releases === undefined) continue;
+    if (offPin.length > 0 || floors === undefined) continue;
     const floor = wideRangeFloor(range);
     if (floor === undefined) continue;
-    const release = releases.release(floor);
-    const fix = `raise it to >=${expected}, the first ${ENGINE} release on agent-device ${version}`;
-    if (release.tagged && release.agentDevice !== version) {
-      problems.push(`${manifest.name} peers on ${ENGINE} ${JSON.stringify(range)}, but ${ENGINE} ${floor} pins agent-device ${JSON.stringify(release.agentDevice)}, not ${JSON.stringify(version)}: ${fix}`);
-    } else if (!release.tagged && compareVersions(floor, current) < 0) {
-      // An untagged floor at the current version is the release being cut: `version-packages` moves the engine before publish tags it.
-      problems.push(`${manifest.name} peers on ${ENGINE} ${JSON.stringify(range)}, but no ${ENGINE} ${floor} release is tagged, and ${current} is the engine's current version: ${fix}`);
-    }
+    const problem = floors(floor);
+    if (problem !== undefined) problems.push(`${manifest.name} peers on ${ENGINE} ${JSON.stringify(range)}, but ${problem}`);
   }
   if (releases === undefined) notes.push(`${ENGINE} floors not checked: this checkout has no ${ENGINE}@ tags (git fetch --tags)`);
   return { version, pinned: pinned.toSorted(), problems, notes };
+}
+
+/**
+ * What is wrong with a provider floor on the engine, or undefined when its
+ * range admits only engine releases on `pin`. A tagged release at or above
+ * the floor on another pin is wrong; so is a floor past the release being
+ * cut, which no published engine satisfies. A minor bump that skips the
+ * floor's version is fine: the floor still admits only releases on the pin.
+ */
+function floorRule(releases: EngineReleases, pin: string, current: string): (floor: string) => string | undefined {
+  const tagged = releases.versions;
+  const currentTagged = tagged.includes(current);
+  const offPin = tagged.filter((release) => releases.pinOf(release) !== pin);
+  const lastOffPin = offPin.at(-1);
+  const after = (release: string) => lastOffPin === undefined || compareVersions(release, lastOffPin) > 0;
+  // The lowest floor that admits only releases on the pin: the first tag past the last one on another pin, else the release being cut.
+  const lowest = tagged.find(after) ?? (!currentTagged && after(current) ? current : nextReleases(current)[0]);
+  const fix = `set it to >=${lowest}, the first ${ENGINE} release on agent-device ${pin}`;
+  const highest = currentTagged ? nextReleases(current) : [current];
+  return (floor) => {
+    const admitted = offPin.find((release) => compareVersions(release, floor) >= 0);
+    if (admitted !== undefined) {
+      return `${ENGINE} ${admitted}, which that range admits, pins agent-device ${JSON.stringify(releases.pinOf(admitted))}, not ${JSON.stringify(pin)}: ${fix}`;
+    }
+    if (compareVersions(floor, current) > 0 && !highest.some((release) => compareVersions(release, floor) === 0)) {
+      const cut = currentTagged ? `${highest.join(' or ')} is the next ${ENGINE} release` : `${current} is the ${ENGINE} release being cut`;
+      return `${floor} is past every ${ENGINE} release: ${cut}, so no published engine would satisfy it: ${fix}`;
+    }
+    return undefined;
+  };
 }

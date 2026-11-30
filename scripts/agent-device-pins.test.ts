@@ -7,10 +7,7 @@ const engine: PackageManifest = { name: '@e2e-dev/mobile', version: '0.12.9', de
 
 /** Engine releases as tags would give them: each released version and the agent-device it pinned. */
 function releases(history: Record<string, string>): EngineReleases {
-  return {
-    release: (version) => (version in history ? { tagged: true, agentDevice: history[version] } : { tagged: false }),
-    releasedWith: (pin) => Object.keys(history).filter((version) => history[version] === pin),
-  };
+  return { versions: Object.keys(history), pinOf: (version) => history[version] };
 }
 
 /** Tags up to 0.12.9, which pinned 0.21.42; the pin 0.21.44 is not released yet, so it ships in 0.12.10. */
@@ -60,7 +57,7 @@ describe('agentDevicePins', () => {
       provider('@e2e-dev/testmu', '@agent-device/testmu', '0.21.45', '0.12.10'),
     ], released);
     assert.equal(problems.length, 2);
-    assert.match(problems[0]!, /@e2e-dev\/mobile 0\.12\.10 pins agent-device "0\.21\.44", not "0\.21\.45": raise it to >=0\.12\.11/);
+    assert.match(problems[0]!, /@e2e-dev\/mobile 0\.12\.10, which that range admits, pins agent-device "0\.21\.44", not "0\.21\.45": set it to >=0\.12\.11/);
   });
 
   it('points a floor on an older release at the first release that ships the pin, as #2304 needed', () => {
@@ -72,7 +69,7 @@ describe('agentDevicePins', () => {
       provider('@e2e-dev/e2b', 'agent-device', '0.21.43', '0.12.6'),
     ], history);
     assert.equal(problems.length, 2);
-    for (const problem of problems) assert.match(problem, /raise it to >=0\.12\.10/);
+    for (const problem of problems) assert.match(problem, /set it to >=0\.12\.10/);
   });
 
   it('accepts an untagged floor at the current engine version, as the release commit has it before publish tags it', () => {
@@ -80,10 +77,54 @@ describe('agentDevicePins', () => {
     assert.deepEqual(problems, []);
   });
 
-  it('flags an untagged floor below the current engine version', () => {
+  it('flags a floor whose range admits a tagged release on another pin', () => {
     const { problems } = agentDevicePins([engine, provider('@e2e-dev/limrun', 'agent-device', '0.21.44', '0.12.7')], history);
     assert.equal(problems.length, 1);
-    assert.match(problems[0]!, /no @e2e-dev\/mobile 0\.12\.7 release is tagged/);
+    assert.match(problems[0]!, /@e2e-dev\/mobile 0\.12\.8, which that range admits, pins agent-device "0\.21\.39"/);
+  });
+
+  it('accepts a floor a minor release skipped, as the version commit for 0.13.0 has it', () => {
+    // 0.12.10 is never released: changesets cut 0.13.0, and every release >=0.12.10 ships 0.21.44.
+    const { problems } = agentDevicePins([{ ...engine, version: '0.13.0' }, provider('@e2e-dev/e2b', 'agent-device', '0.21.44', '0.12.10')], history);
+    assert.deepEqual(problems, []);
+  });
+
+  it('accepts the next minor as a floor before the version commit, when that is the release that ships the pin', () => {
+    const { problems } = agentDevicePins([engine, provider('@e2e-dev/e2b', 'agent-device', '0.21.44', '0.13.0')], history);
+    assert.deepEqual(problems, []);
+  });
+
+  it('names the untagged release being cut as the fix, not the patch after it', () => {
+    const { problems } = agentDevicePins([{ ...engine, version: '0.12.10' }, provider('@e2e-dev/limrun', 'agent-device', '0.21.44', '0.12.9')], history);
+    assert.equal(problems.length, 1);
+    assert.match(problems[0]!, /set it to >=0\.12\.10,/);
+  });
+
+  it('flags a floor past the release being cut', () => {
+    const { problems } = agentDevicePins([{ ...engine, version: '0.12.10' }, provider('@e2e-dev/limrun', 'agent-device', '0.21.44', '0.13.10')], history);
+    assert.equal(problems.length, 1);
+    assert.match(problems[0]!, /0\.13\.10 is past every @e2e-dev\/mobile release: 0\.12\.10 is the @e2e-dev\/mobile release being cut/);
+  });
+
+  it('flags a floor past the next release when the current one is tagged', () => {
+    const { problems } = agentDevicePins([engine, provider('@e2e-dev/limrun', 'agent-device', '0.21.44', '0.12.11')], history);
+    assert.equal(problems.length, 1);
+    assert.match(problems[0]!, /0\.12\.10 or 0\.13\.0 is the next @e2e-dev\/mobile release/);
+  });
+
+  it('flags a pin moved back to an older release when the range also admits a later release on another pin', () => {
+    // 0.12.8 shipped 0.21.39, but >=0.12.8 also admits 0.12.9, which pins 0.21.42.
+    const reverted = { ...engine, dependencies: { 'agent-device': '0.21.39' } };
+    const { problems } = agentDevicePins([reverted, provider('@e2e-dev/limrun', 'agent-device', '0.21.39', '0.12.8')], history);
+    assert.equal(problems.length, 1);
+    assert.match(problems[0]!, /0\.12\.9, which that range admits, pins agent-device "0\.21\.42".*set it to >=0\.12\.10/);
+  });
+
+  it('flags an engine pin that is a range, even when every package matches it', () => {
+    const caret = { ...engine, dependencies: { 'agent-device': '^0.21.44' } };
+    const { problems } = agentDevicePins([caret, provider('@e2e-dev/e2b', 'agent-device', '^0.21.44', '0.12.10')], history);
+    assert.equal(problems.length, 1);
+    assert.match(problems[0]!, /agent-device "\^0\.21\.44", not an exact version/);
   });
 
   it('reports only the mis-pinned package, not its floor', () => {

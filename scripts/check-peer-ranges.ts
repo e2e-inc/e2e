@@ -64,11 +64,7 @@ function engineReleases(): EngineReleases | undefined {
     }
     return pins.get(version);
   };
-  const tagged = new Set(versions);
-  return {
-    release: (version) => (tagged.has(version) ? { tagged: true, agentDevice: pinOf(version) } : { tagged: false }),
-    releasedWith: (pin) => versions.filter((version) => !version.includes('-') && pinOf(version) === pin).toSorted(compareVersions),
-  };
+  return { versions: versions.filter((version) => !version.includes('-')).toSorted(compareVersions), pinOf };
 }
 
 const pins = agentDevicePins(packages.map(({ manifest }) => manifest), engineReleases());
