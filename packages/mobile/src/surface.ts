@@ -2107,7 +2107,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (secure === undefined) {
       throw new ConfigurationError('POLICY_DENIED', 'a secure field on screen has no bounds to mask, so the screenshot is withheld');
     }
-    const viewport = await this.viewportFor(projected.viewport, operation.signal, budget);
+    const viewport = secure.length > 0 ? await this.viewportFor(projected.viewport, operation.signal, budget) : undefined;
     const data = await this.rawScreenshot(operation.signal, {}, budget);
     const masked = redactSecure(data, secure, viewport);
     if (masked === 'turned') {
