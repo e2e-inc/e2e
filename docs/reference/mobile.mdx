@@ -218,7 +218,11 @@ moved. Raise it for slower transitions.
   unchanged. Opening or closing the keyboard also uses the remaining budget.
 - A screen swipe in a test waits out the remaining budget before scrolling.
 - So does a test's action at a point (`screen.tapAt`, `screen.doubleTapAt`,
-  `screen.swipe({ from, to })`): a point has no control to check for movement.
+  `tap({ position })`, `screen.swipe({ from, to })`, and a replayed `tap_at`):
+  a point has no control to check for movement, so consecutive point actions
+  wait between them even on a still screen.
+- The wait counts against the action's timeout. A timeout too short for the
+  rest of the budget fails with `OPERATION_TIMEOUT` and sends nothing.
 
 If the control changes during the wait, the action finds it again within its timeout before acting.
 

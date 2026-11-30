@@ -4614,6 +4614,7 @@ describe('deterministic actions', () => {
 
   it.each([
     ['tap', { kind: 'tap' }, 'interactions.press'],
+    ['doubleTap', { kind: 'doubleTap' }, 'interactions.press'],
     ['swipeTo', { kind: 'swipeTo', target: { x: 10, y: 300 } }, 'interactions.swipe'],
   ] as const)('waits out the remaining transition budget before a test %s at a point', async (_name, action, method) => {
     const h = harness({ transition: 120 });
@@ -4627,7 +4628,22 @@ describe('deterministic actions', () => {
     await h.engine.performAt!({ x: 10, y: 20 }, action, test());
 
     expect(Date.now() - tappedAt).toBe(120);
-    expect(h.fake.calls.filter((call) => call.method === method)).toHaveLength(action.kind === 'tap' ? 2 : 1);
+    expect(h.fake.calls.filter((call) => call.method === method)).toHaveLength(method === 'interactions.press' ? 2 : 1);
+  });
+
+  it('sends no point tap when its timeout covers only the rest of the transition', async () => {
+    const h = harness({ transition: 120 });
+    await openAttempt(h);
+    await sleep(150);
+    const about = await observed(h, 'About');
+    await h.engine.perform!(about.ref, { kind: 'tap' }, test());
+    const tappedAt = Date.now();
+    await sleep(30);
+
+    await expect(h.engine.performAt!({ x: 10, y: 20 }, { kind: 'tap' }, { ...test(), timeoutMs: 90 })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+
+    expect(Date.now() - tappedAt).toBe(120);
+    expect(h.fake.calls.filter((call) => call.method === 'interactions.press')).toHaveLength(1);
   });
 
   it('keeps agent-origin point actions immediate', async () => {
