@@ -239,6 +239,26 @@ test.describe('expect(electron) and the fixture\'s waits', () => {
     expect(await waiting).toMatchObject({ code: 'ASSERTION_FAILED', message: expect.stringContaining('observed: title "Secondary"') });
   });
 
+  test('reads the window that became active without waiting for the read of the one before', async ({ electron }) => {
+    await electron.evaluate(({ BrowserWindow }) => {
+      void new BrowserWindow({ show: false, title: 'Secondary' }).loadURL('data:text/html,<title>Secondary</title>');
+    });
+    const secondary = await electron.window({ title: 'Secondary' });
+    // The first window's title takes longer to read than the whole assertion may take.
+    await electron.activeWindow().evaluate(() => {
+      Object.defineProperty((globalThis as unknown as { document: object }).document, 'title', {
+        get: () => {
+          const until = Date.now() + 3000;
+          while (Date.now() < until);
+          return 'Slow Primary';
+        },
+      });
+    });
+    const waiting = expect(electron).toHaveTitle('Secondary', { timeout: 1500 });
+    await secondary.activate();
+    await waiting;
+  });
+
   test('fails on a dialog nothing answered, as any step does', async ({ electron }) => {
     await electron.activeWindow().evaluate(() => {
       setTimeout(() => (globalThis as unknown as { confirm(message: string): boolean }).confirm('Sure?'), 0);

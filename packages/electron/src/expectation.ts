@@ -22,6 +22,7 @@ import {
 } from '@e2e-dev/core/engine';
 import type { ElectronExpectation } from './fixtures.ts';
 import type { ElectronSurface } from './surface.ts';
+import type { AppWindow } from './windows.ts';
 
 /** One read of a poll: whether the condition holds (undefined: nothing to read yet), and what was seen. */
 interface Sample {
@@ -122,9 +123,16 @@ export class WindowConditions {
         const pattern = toTextPattern(expected, { exact: true });
         return this.poll(call('toHaveTitle'), `title ${describePattern(pattern)}`, async (deadline) => {
           const window = this.surface.shownWindow();
-          const title = await this.surface.currentTitle(window, this.context.operation(deadline.remaining()));
+          const switched = whenInactive(this.surface, window);
+          let title: string | undefined;
+          try {
+            // A slow read of a window that is no longer the active one is not waited for: the next poll reads the one that is.
+            title = await Promise.race([this.surface.currentTitle(window, this.context.operation(deadline.remaining())), switched.changed]);
+          } finally {
+            switched.stop();
+          }
           // Another window became the active one while this one answered: its title is not the one asked about.
-          if (!this.surface.isActiveWindow(window)) return { matches: undefined, observed: 'nothing: the active window changed' };
+          if (title === undefined || !this.surface.isActiveWindow(window)) return { matches: undefined, observed: 'nothing: the active window changed' };
           return { matches: matchesText(title, pattern), observed: `title ${JSON.stringify(title)}` };
         }, timeoutOf('toHaveTitle', options));
       },
@@ -147,6 +155,24 @@ export class WindowConditions {
       },
     };
   }
+}
+
+/** How often a read of one window checks that the window is still the active one. */
+const ACTIVE_CHECK_MS = 50;
+
+/**
+ * Resolves with undefined once `window` is no longer the active one, checked
+ * every `ACTIVE_CHECK_MS` until `stop` is called. Nothing tells the surface
+ * of the switch but its own reads, so it is sampled.
+ */
+function whenInactive(surface: ElectronSurface, window: AppWindow): { readonly changed: Promise<undefined>; stop(): void } {
+  let timer: NodeJS.Timeout | undefined;
+  const changed = new Promise<undefined>((resolve) => {
+    timer = setInterval(() => {
+      if (!surface.isActiveWindow(window)) resolve(undefined);
+    }, ACTIVE_CHECK_MS);
+  });
+  return { changed, stop: () => clearInterval(timer) };
 }
 
 /**
