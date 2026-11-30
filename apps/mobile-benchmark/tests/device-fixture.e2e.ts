@@ -118,6 +118,23 @@ test.describe('device fixture', () => {
     await expect(screen.getByTestId('inventory-header')).toBeHidden();
   });
 
+  // `app.open` with `relaunch` stops the running app and launches the app from
+  // the link, placing Login Form directly over the home list. Opening the link
+  // in the running app would stack Login Form over Control Inventory instead,
+  // so going back reveals which happened.
+  test('app.open with relaunch launches the app from the link whether running or stopped', async ({ app, device, screen }) => {
+    await app.open('/login-form', { relaunch: true });
+    await expect(screen.getByTestId('email-input')).toBeVisible({ timeout: 10_000 });
+
+    await app.back();
+    await expect(screen.getByLabel('Control Inventory. ', { exact: false })).toBeVisible();
+    await expect(screen.getByTestId('inventory-header')).toBeHidden();
+
+    await device.closeApp();
+    await app.open('/login-form', { relaunch: true });
+    await expect(screen.getByTestId('email-input')).toBeVisible({ timeout: 10_000 });
+  });
+
   test('isAppInstalled finds the app under test and no app that is absent', async ({ device }) => {
     expect(await device.isAppInstalled()).toBe(true);
     expect(await device.isAppInstalled(APP_ID)).toBe(true);

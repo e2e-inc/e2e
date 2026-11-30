@@ -8,6 +8,7 @@
   ],
   "fileApps": "yes",
   "fullPageScreenshots": "yes",
+  "linkRelaunch": true,
   "actions": [
     "scrollTo",
     "scrollToEdge"

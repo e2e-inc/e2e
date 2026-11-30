@@ -52,7 +52,7 @@ import {
   readPngSize,
   TestError,
 } from '@e2e-dev/core/engine';
-import { isAppNotRunning, isSnapshotPresentationFailure, isUnreadableCapture, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr } from './errors.ts';
+import { isAppNotRunning, isSnapshotPresentationFailure, isUnreadableCapture, isXctestRefusal, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr } from './errors.ts';
 import { pointerInteraction, DEFAULT_LONG_PRESS_MS, MAX_TAP_COUNT } from './actions.ts';
 import { resolveExpression } from './locate.ts';
 import { launchArgumentList, launchArgumentsForOpen } from './launch-arguments.ts';
@@ -134,6 +134,9 @@ export interface InstalledApp {
 
 /** Why nothing is pinned with `appPath` alone: the install is the suite's. */
 const UNINSTALLED_BUILD = "the build the target's `app.appPath` names installed first with `device.installApp()`";
+
+const XCTEST_RELAUNCH =
+  "`app.open(path, { relaunch: true })` cannot launch the app from a link on this iOS device. The app stopped and stays closed. Run on an iOS device that `xcrun devicectl list devices` lists.";
 
 /** How `device.openApp` launches an app. */
 export interface OpenAppOptions {
@@ -528,6 +531,7 @@ export interface BoundDevice {
   readonly session: string;
   readonly deviceId: string;
   readonly deviceName: string;
+  readonly iosSimulator: boolean;
 }
 
 export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform> {
@@ -730,7 +734,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.registeredSchemes.clear();
 
     const booted = await this.command('boot', (client) => client.devices.boot(bootRequest(this.selection())), info.signal);
-    this.bound = { session, deviceId: booted.id, deviceName: booted.device };
+    this.bound = { session, deviceId: booted.id, deviceName: booted.device, iosSimulator: booted.kind === 'simulator' };
 
     // A provider's lease lives on another machine, out of `xcrun`'s reach.
     // Without one, the client reaches the daemon in AGENT_DEVICE_DAEMON_BASE_URL
@@ -1042,10 +1046,100 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       );
     }
 
+    await this.approveLinkScheme('device.openLink', url, target, signal, input);
+
+    const result = await this.command(
+      'device.openLink',
+      (client) =>
+        // A link open is an input like a tap: past its budget the link may have opened, so it is never repeated.
+        input.send(() =>
+          client.apps.open({
+            ...this.selection(),
+            ...(target === undefined ? { app: url.href } : { app: target, url: url.href }),
+          }),
+        ),
+      signal,
+    );
+    this.launched(result.appBundleId ?? (target === undefined ? undefined : (result.appName ?? target)));
+  }
+
+  /**
+   * Stops the pinned app and launches the app from the link for `app.open(path,
+   * { relaunch: true })`. It refuses a device from a provider because a
+   * provider's driver can open the link in the running app instead (Revyl's
+   * driver launches the app and then sends `open_url`). On an iOS simulator,
+   * it refuses an http(s) link or launch arguments because agent-device
+   * launches the app first and then opens the link with `simctl openurl`.
+   */
+  async relaunchLink(url: URL, signal: AbortSignal, input: InputBudget): Promise<void> {
+    if (this.device?.leaseId !== undefined) {
+      throw unsupported("`app.open(path, { relaunch: true })` cannot launch the app from a link on a device from a provider. Call `app.open()` and then `device.openLink(url)` instead.");
+    }
+
+    const app = this.pinnedApp;
+
+    if (app === undefined) {
+      throw unsupported(`launching the app from a link needs the target's \`app.bundleId\`, or ${UNINSTALLED_BUILD}`);
+    }
+
+    const { iosSimulator } = this.boundDevice;
+
+    if (iosSimulator && (url.protocol === 'http:' || url.protocol === 'https:')) {
+      throw unsupported("`app.open(path, { relaunch: true })` cannot launch the app from an `http(s)` link on an iOS simulator. Set `app.linkBase` to the app's custom scheme, pass an absolute custom-scheme link, or call `device.openLink(url)` to open the `http(s)` link in the running app.");
+    }
+
+    const launchArgs = launchArgumentList(this.options.platform, this.app.launchArgumentValues ?? this.app.launchArguments);
+
+    if (iosSimulator && launchArgs !== undefined) {
+      throw unsupported("`app.open(path, { relaunch: true })` cannot launch the app from a link with `app.launchArguments` on an iOS simulator. Remove `app.launchArguments` from the target, or call `app.open()` and then `device.openLink(url)`.");
+    }
+
+    const permissions = configuredPermissions(this.app);
+
+    if (permissions !== undefined) {
+      await this.presetPermissions(app, permissions, signal);
+    }
+
+    await this.approveLinkScheme('app.open', url, app, signal, input);
+
+    const result = await this.command(
+      'app.open',
+      (client) =>
+        input.send(() =>
+          client.apps.open({
+            ...this.selection(),
+            app,
+            url: url.href,
+            relaunch: true,
+            ...(launchArgs === undefined ? {} : { launchArgs: [...launchArgs] }),
+          }),
+        ),
+      signal,
+    ).catch((error: unknown) => {
+      // FIXME: agent-device does not tell the engine which backend drives a
+      // physical iOS device before the call, so the engine cannot refuse XCTest
+      // up front. Instead, it rewrites the error after agent-device stops the
+      // app to note that the app stays closed and explain what to do.
+      if (isXctestRefusal(error)) {
+        throw new EngineError('UNSUPPORTED_CAPABILITY', XCTEST_RELAUNCH, { retryable: false, cause: error });
+      }
+
+      throw error;
+    });
+
+    this.launched(result.appBundleId ?? result.appName ?? app);
+  }
+
+  /**
+   * Saves iOS's choice to open the link's custom scheme in `app` on a local
+   * simulator before the link is sent, as tapping Open in its "Open in
+   * <App>?" prompt would, so the prompt does not stop the link.
+   */
+  private async approveLinkScheme(command: string, url: URL, app: string | undefined, signal: AbortSignal, input: InputBudget): Promise<void> {
     const scheme = url.protocol.slice(0, -1);
     const simulator = this.localSimulator;
     // agent-device trims the app name before it resolves it.
-    const appId = target?.trim();
+    const appId = app?.trim();
 
     // agent-device takes an app name with a dot for a bundle id, and looks any other name up.
     if (
@@ -1103,7 +1197,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       try {
         let schemes = this.registeredSchemes.get(appId);
         if (schemes === undefined) {
-          schemes = await runCommand(`device.openLink: reading the link schemes ${appId} registers`, () => input.read(readSchemes), signal, this.where);
+          schemes = await runCommand(`${command}: reading the link schemes ${appId} registers`, () => input.read(readSchemes), signal, this.where);
           this.registeredSchemes.set(appId, schemes);
         }
 
@@ -1112,7 +1206,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           // A write for another app that fails or is cancelled may have replaced the old approval.
           this.approvedSchemes.delete(scheme);
           await runCommand(
-            `device.openLink: approving ${scheme} links for ${appId}`,
+            `${command}: approving ${scheme} links for ${appId}`,
             // Within the operation's budget, so a write that hangs fails the operation before the link is sent.
             () => input.read((approveSignal) => this.xcrun(args, approveSignal)),
             signal,
@@ -1125,7 +1219,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         // before, so a failed read or write does not fail the open: an app
         // that is not installed fails it with agent-device's own error.
         // Cancellation and the operation's timeout end the open here. The
-        // timeout is not left to the send below: its timer can fire a
+        // timeout is not left to the send after it: its timer can fire a
         // millisecond before `Date.now()` reaches the deadline, and the send
         // would then see budget left and open the link after the timeout.
         if (signal.aborted || (error instanceof EngineError && error.code === 'OPERATION_TIMEOUT')) {
@@ -1133,20 +1227,6 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         }
       }
     }
-
-    const result = await this.command(
-      'device.openLink',
-      (client) =>
-        // A link open is an input like a tap: past its budget the link may have opened, so it is never repeated.
-        input.send(() =>
-          client.apps.open({
-            ...this.selection(),
-            ...(target === undefined ? { app: url.href } : { app: target, url: url.href }),
-          }),
-        ),
-      signal,
-    );
-    this.launched(result.appBundleId ?? (target === undefined ? undefined : (result.appName ?? target)));
   }
 
   /**
