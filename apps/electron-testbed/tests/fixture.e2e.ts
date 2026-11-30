@@ -193,6 +193,31 @@ test.describe('expect(electron) and the fixture\'s waits', () => {
     await expect(electron).toHaveTitle('Inspector');
   });
 
+  test('waits for the OS window\'s title when the main process answers late', async ({ electron }) => {
+    await electron.evaluate(({ BrowserWindow }) => {
+      const untitled = new BrowserWindow({ show: false, title: 'Inspector' });
+      untitled.on('page-title-updated', (event) => event.preventDefault());
+      const getTitle = untitled.getTitle.bind(untitled);
+      let slow = false;
+      (globalThis as unknown as { slowTitleOnce: () => void }).slowTitleOnce = () => {
+        slow = true;
+      };
+      untitled.getTitle = () => {
+        if (slow) {
+          slow = false;
+          const until = Date.now() + 1500;
+          while (Date.now() < until);
+        }
+        return getTitle();
+      };
+      void untitled.loadURL('data:text/html,<h1>No title</h1>');
+    });
+    await (await electron.window({ title: 'Inspector' })).activate();
+    await electron.evaluate(() => (globalThis as unknown as { slowTitleOnce: () => void }).slowTitleOnce());
+    // The main process answers after a second and a half: until then the window has no title to compare, not an empty one.
+    expect(await failure(expect(electron).not.toHaveTitle('Inspector', { timeout: 3000 }))).toMatchObject({ code: 'ASSERTION_FAILED', message: expect.stringContaining('observed: title "Inspector"') });
+  });
+
   test('reads the title of the window that is active when the read answers', async ({ electron }) => {
     await electron.evaluate(({ BrowserWindow }) => {
       void new BrowserWindow({ show: false, title: 'Secondary' }).loadURL('data:text/html,<title>Secondary</title>');

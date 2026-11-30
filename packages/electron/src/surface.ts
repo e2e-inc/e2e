@@ -544,7 +544,8 @@ export class ElectronSurface {
     const { page } = window;
     const read = async (): Promise<string> => {
       const document = await page.title();
-      return document !== '' ? document : ((await this.app.windowTitle(page)) ?? '');
+      // The OS title is read within the operation too: a main process that answers late has said nothing, not ''.
+      return document !== '' ? document : await this.app.answeredWindowTitle(page);
     };
     return await withBudget(operation, 'window title', async (budget) => {
       for (;;) {
