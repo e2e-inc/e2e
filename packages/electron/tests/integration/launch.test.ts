@@ -530,6 +530,40 @@ describe('downloads', () => {
     expect(readFileSync(path.join(downloads, 'notes.txt'), 'utf8')).toBe('the app\'s own');
   });
 
+  it.skipIf(process.platform === 'win32')('numbers a download whose name the app took for one still downloading, with no file of that name on disk', async () => {
+    const launched = appWith(`let first = true;
+      app.whenReady().then(() => {
+        require('electron').session.defaultSession.on('will-download', (_event, item) => {
+          // The app saves its first download itself, under the name it suggests.
+          if (first) item.setSavePath(require('node:path').join(app.getPath('downloads'), item.getFilename()));
+          first = false;
+        });
+        const server = require('node:http').createServer((request, response) => {
+          if (request.url === '/') return response.end('<title>Loaded</title>');
+          response.setHeader('Content-Disposition', 'attachment; filename="report.txt"');
+          if (request.url === '/now') return response.end('now');
+          // The first download never finishes: Chromium starts a download once it has a kilobyte of the body.
+          response.write(' '.repeat(2048));
+        });
+        server.listen(0, '127.0.0.1', () => new BrowserWindow({ show: false }).loadURL('http://127.0.0.1:' + server.address().port + '/'));
+      });`);
+    await launched.launch();
+    const origin = new URL(launched.windows.require().page.url()).origin;
+    const downloads = path.join(launched.directory, 'data', 'Downloads');
+    const download = (route: string): Promise<unknown> => launched.app.evaluate(({ BrowserWindow }, url) => BrowserWindow.getAllWindows()[0]?.webContents.downloadURL(url), `${origin}${route}`);
+    const placed = async (): Promise<string[][]> => (await launched.app.downloads()).map(({ path: saved, state }) => [path.basename(saved), state]);
+    await download('/held');
+    await expect.poll(placed).toEqual([['report.txt', 'progressing']]);
+    // Chromium writes the file as soon as the app names it, so it is removed: only the name the app took is left to number around.
+    rmSync(path.join(downloads, 'report.txt'));
+    await download('/now');
+    await expect.poll(placed).toEqual([
+      ['report.txt', 'progressing'],
+      ['report (1).txt', 'completed'],
+    ]);
+    expect(readFileSync(path.join(downloads, 'report (1).txt'), 'utf8')).toBe('now');
+  });
+
   it.skipIf(process.platform === 'win32')('gives a download the name of one the app saved in a folder of its own', async () => {
     const launched = appWith(`let first = true;
       app.whenReady().then(() => {
