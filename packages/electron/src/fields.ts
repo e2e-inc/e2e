@@ -333,7 +333,7 @@ function domRoleOf(facts: DomFacts): string | undefined {
   const explicit = explicitRoleOf(facts.attributes);
   if (explicit !== undefined) return explicit;
   if (isEditingHost(facts)) return 'textbox';
-  if (facts.nodeName === 'TD' || facts.nodeName === 'TH') return facts.cellRole;
+  if (facts.nodeName === 'TD' || facts.nodeName === 'TH') return facts.cellRole?.();
   if (facts.nodeName === 'A' && !('href' in facts.attributes)) return undefined;
   return TAG_WIDGET_ROLES[facts.nodeName];
 }

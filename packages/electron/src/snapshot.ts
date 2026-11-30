@@ -119,9 +119,10 @@ export interface DomFacts {
    * A `td`'s or `th`'s role from its table, as the web engine's `tagRole`
    * reads it: `gridcell` in a grid's or treegrid's table, else `cell`;
    * `rowheader` or `columnheader`, or none for a lone header in a table of
-   * one row. Absent on any other element.
+   * one row. Absent on any other element. Worked out only when asked: only
+   * an element the accessibility tree leaves out needs it.
    */
-  readonly cellRole?: string;
+  readonly cellRole?: () => string | undefined;
 }
 
 /** A password input: it reports no value and no text, and a screenshot paints it over. */
@@ -364,7 +365,6 @@ export class DomSnapshot {
       const box = bounds.get(index);
       const editable = this.attributesAt(index)['contenteditable'];
       const editor = editable === undefined || editable.toLowerCase() === 'false' ? undefined : [...this.subtree(index)].map((at) => this.sourceText(at) ?? '').join('');
-      const cellRole = this.cellRoleOf(index, withText);
       this.facts.set(backendNodeId, {
         index,
         nodeName: this.nameAt(index),
@@ -381,7 +381,7 @@ export class DomSnapshot {
         ...(selected === undefined ? {} : { selectValue: selected }),
         ...(option === undefined ? {} : { optionValue: option }),
         ...(box === undefined ? {} : { bounds: box }),
-        ...(cellRole === undefined ? {} : { cellRole }),
+        ...(this.nameAt(index) === 'TD' || this.nameAt(index) === 'TH' ? { cellRole: () => this.cellRoleOf(index, withText) } : {}),
       });
     });
   }
@@ -389,7 +389,6 @@ export class DomSnapshot {
   /** See `DomFacts.cellRole`; undefined for a header with no role. `withText` holds the nodes whose text is not blank. */
   private cellRoleOf(index: number, withText: ReadonlySet<number>): string | undefined {
     const name = this.nameAt(index);
-    if (name !== 'TD' && name !== 'TH') return undefined;
     let table = -1;
     for (const at of this.ancestorsInTree(index)) {
       if (this.nameAt(at) === 'TABLE') {
