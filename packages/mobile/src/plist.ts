@@ -76,9 +76,9 @@ function parseBinaryPlist(buf: Buffer): PlistValue | undefined {
     return { length, dataPos: pos + 1 + byteCount };
   };
 
-  // The bytes at one offset are decoded once, however many references or offset-table entries name them, so the
-  // work stays linear in the file's size. A reference back into the object being decoded makes the whole file
-  // malformed: dropping the value would leave a partial dictionary that reads as valid.
+  // The bytes at one offset are decoded once, however many references or offset-table entries name them, so
+  // shared references cannot multiply the work with nesting depth. A reference back into the object being decoded
+  // makes the whole file malformed: dropping the value would leave a partial dictionary that reads as valid.
   const decoded = new Map<number, PlistValue | undefined>();
   let cyclic = false;
   const decode = (index: number): PlistValue | undefined => {
