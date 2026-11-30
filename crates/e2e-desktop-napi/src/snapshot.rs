@@ -529,9 +529,7 @@ impl Walk {
                 }
             };
             let children = if count == 0 { Vec::new() } else { element.elements("AXChildren", MAX_CHILDREN).unwrap_or_default() };
-            // Fewer children than the count: the list changed between the two reads, or the second failed. That hole is
-            // not where every read of the window stops, so the read is incomplete rather than cut at a limit.
-            if children.len() < count.min(MAX_CHILDREN) {
+            if fetched_short(count, children.len()) {
                 self.lose();
             }
             return (children, count);
@@ -857,11 +855,29 @@ pub fn snapshot(request: Request) -> Outcome<RawSnapshot> {
     })
 }
 
+/// Whether a large list gave fewer rows than it counted, of the `MAX_CHILDREN` a read takes: the list changed between
+/// the two calls, or the fetch failed. That hole is not where every read of the window stops, so the read is incomplete
+/// (retried) rather than cut at a limit (refused at once).
+fn fetched_short(count: usize, fetched: usize) -> bool {
+    fetched < count.min(MAX_CHILDREN)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{content_name, expanded, inner_clip, level_of, missed, outside, selected, shown_value};
+    use super::{MAX_CHILDREN, content_name, expanded, fetched_short, inner_clip, level_of, missed, outside, selected, shown_value};
     use crate::ax;
     use crate::windows::Rect;
+
+    #[test]
+    fn marks_a_list_that_gave_fewer_rows_than_it_counted() {
+        assert!(!fetched_short(0, 0));
+        assert!(!fetched_short(3, 3));
+        // Rows went away between the count and the fetch, or the fetch failed: the read is incomplete, not cut at a limit.
+        assert!(fetched_short(3, 2));
+        assert!(fetched_short(3, 0));
+        // A list longer than a read takes is cut at the budget, which every read of it reaches the same way.
+        assert!(!fetched_short(MAX_CHILDREN + 5, MAX_CHILDREN));
+    }
 
     #[test]
     fn names_a_row_from_the_text_inside_it() {
