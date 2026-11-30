@@ -24,9 +24,10 @@ export function parsePlist(data: Buffer): PlistValue | undefined {
       return parseXmlPlist(text);
     }
     return undefined;
-  } catch {
-    // A file nested past the call stack's depth throws a RangeError from the recursion: it is malformed, not a doctor failure.
-    return undefined;
+  } catch (error) {
+    // A file nested past the call stack's depth, or one whose offsets point past its end, throws a RangeError: it is malformed, not a doctor failure.
+    if (error instanceof RangeError) return undefined;
+    throw error;
   }
 }
 
