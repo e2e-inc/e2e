@@ -138,39 +138,54 @@ const AUTO_TOOL_CHOICE = new WeakMap<object, { model: boolean; readonly options:
 /** Whether earlier steps learned that `model` needs `auto` under `providerOptions`. */
 export function prefersAutoToolChoice(model: object, providerOptions: unknown): boolean {
   const memory = AUTO_TOOL_CHOICE.get(model);
-  return memory !== undefined && (memory.model || memory.options.has(providerOptionsScope(providerOptions)));
+  if (memory === undefined) return false;
+  if (memory.model) return true;
+  const scope = providerOptionsScope(providerOptions);
+  return scope !== undefined && memory.options.has(scope);
 }
 
-/** Records that `model` rejected or downgraded forced tool choice, for the model or under `providerOptions`. */
+/**
+ * Records that `model` rejected or downgraded forced tool choice, for the
+ * model or under `providerOptions`. Options with no JSON form are not
+ * remembered, so later steps with them ask for the forced choice again.
+ */
 export function rememberAutoToolChoice(
   model: object,
   providerOptions: unknown,
   refusal: ForcedToolChoiceRefusal,
 ): void {
+  const scope = refusal === 'options' ? providerOptionsScope(providerOptions) : undefined;
+  if (refusal === 'options' && scope === undefined) return;
   let memory = AUTO_TOOL_CHOICE.get(model);
   if (memory === undefined) {
     memory = { model: false, options: new Set() };
     AUTO_TOOL_CHOICE.set(model, memory);
   }
   if (refusal === 'model') memory.model = true;
-  else memory.options.add(providerOptionsScope(providerOptions));
+  else if (scope !== undefined) memory.options.add(scope);
 }
 
 /**
  * Stable scope key for `providerOptions`: their canonical JSON, or `''`, which
- * no JSON text equals, when there are none. `providerOptions` are JSON values
- * by type, so serializing them cannot fail.
+ * no JSON text equals, when there are none. Option values are typed
+ * `unknown`, so the key is built from their JSON form (`toJSON` applied), and
+ * options with no JSON form (a `bigint`, a cycle) have no key (`undefined`).
  */
-function providerOptionsScope(value: unknown): string {
-  return value === undefined ? '' : JSON.stringify(canonicalize(value));
+function providerOptionsScope(value: unknown): string | undefined {
+  if (value === undefined) return '';
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(value);
+  } catch {
+    return undefined;
+  }
+  return json === undefined ? undefined : JSON.stringify(sortKeys(JSON.parse(json)));
 }
 
-/** Recursively sorts plain-object keys and drops `undefined` properties for deterministic JSON hashing. */
-function canonicalize(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonicalize);
+/** Recursively sorts the keys of a parsed JSON value, so equal options give equal text. */
+function sortKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortKeys);
   if (typeof value !== 'object' || value === null) return value;
-  const entries = Object.entries(value as Record<string, unknown>)
-    .filter(([, entry]) => entry !== undefined)
-    .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  return Object.fromEntries(entries.map(([key, entry]) => [key, canonicalize(entry)]));
+  const entries = Object.entries(value as Record<string, unknown>).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return Object.fromEntries(entries.map(([key, entry]) => [key, sortKeys(entry)]));
 }

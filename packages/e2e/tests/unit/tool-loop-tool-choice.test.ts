@@ -1,6 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { forcedToolChoiceRefusal, isForcedToolCallSkipped } from '@e2e-dev/core/lib/agent/model/tool-choice';
+import {
+  forcedToolChoiceRefusal,
+  isForcedToolCallSkipped,
+  prefersAutoToolChoice,
+  rememberAutoToolChoice,
+} from '@e2e-dev/core/lib/agent/model/tool-choice';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
 import { defineEngine } from '@e2e-dev/core/lib/engine/index';
@@ -170,6 +175,54 @@ describe('tool loop forced tool choice', () => {
     });
 
     await expect(fixtures.agent.act('default-thinking step')).resolves.toMatchObject({ summary: 'done' });
+    await expect(fixtures.agent.act('lean step', { agent: 'lean' })).resolves.toMatchObject({ summary: 'done' });
+
+    expect(loopCalls.map((call) => call.toolChoice)).toEqual(['required', 'auto', 'tool:complete_step']);
+  });
+
+  it('remembers a refusal under providerOptions whose own fields hold a bigint that toJSON writes as text', async () => {
+    /** A 64-bit id: its own field is a bigint, its JSON form a decimal string. */
+    const requestId = Object.assign(Object.create({ toJSON: () => '10' }) as object, { value: 10n });
+    const model = installFakeLoopModel(({ toolChoice }) => {
+      if (toolChoice !== 'auto') {
+        throw Object.assign(new Error('Thinking may not be enabled when tool_choice forces tool use.'), {
+          statusCode: 400,
+        });
+      }
+      return [conclude];
+    });
+    const { fixtures } = runtime({
+      agents: { default: { model, providerOptions: { anthropic: { thinking: { type: 'enabled' } }, tracing: { requestId } } } },
+    });
+
+    await expect(fixtures.agent.act('first')).resolves.toMatchObject({ summary: 'done' });
+    await expect(fixtures.agent.act('second')).resolves.toMatchObject({ summary: 'done' });
+
+    expect(loopCalls.map((call) => call.toolChoice)).toEqual(['required', 'auto', 'auto']);
+  });
+
+  it('scopes a refusal by the JSON form of providerOptions, toJSON applied', async () => {
+    /** A setting whose own fields are equal for every type: only its `toJSON` tells them apart. */
+    const thinking = (type: string) => ({
+      anthropic: { thinking: Object.assign(Object.create({ toJSON: () => ({ type }) }) as object, { id: 1 }) },
+    });
+    const model = installFakeLoopModel(({ toolChoice, providerOptions }) => {
+      const manualThinking = JSON.stringify(providerOptions).includes('"enabled"');
+      if (manualThinking && toolChoice !== 'auto') {
+        throw Object.assign(new Error('Thinking may not be enabled when tool_choice forces tool use.'), {
+          statusCode: 400,
+        });
+      }
+      return [conclude];
+    });
+    const { fixtures } = runtime({
+      agents: {
+        default: { model, providerOptions: thinking('enabled') },
+        lean: { model, maxModelCalls: 1, providerOptions: thinking('disabled') },
+      },
+    });
+
+    await expect(fixtures.agent.act('deep step')).resolves.toMatchObject({ summary: 'done' });
     await expect(fixtures.agent.act('lean step', { agent: 'lean' })).resolves.toMatchObject({ summary: 'done' });
 
     expect(loopCalls.map((call) => call.toolChoice)).toEqual(['required', 'auto', 'tool:complete_step']);
@@ -477,5 +530,18 @@ describe('isForcedToolCallSkipped', () => {
     expect(isForcedToolCallSkipped(violation('content-filter'))).toBe(false);
     expect(isForcedToolCallSkipped(Object.assign(new Error('x'), { finishReason: 'stop' }))).toBe(false);
     expect(isForcedToolCallSkipped(undefined)).toBe(false);
+  });
+});
+
+describe('rememberAutoToolChoice', () => {
+  it('skips providerOptions with no JSON form, which an executor can pass, instead of throwing', () => {
+    const model = {};
+    const traced = { tracing: { requestId: 10n } };
+
+    expect(() => rememberAutoToolChoice(model, traced, 'options')).not.toThrow();
+    expect(prefersAutoToolChoice(model, traced)).toBe(false);
+
+    rememberAutoToolChoice(model, traced, 'model');
+    expect(prefersAutoToolChoice(model, traced)).toBe(true);
   });
 });
