@@ -18,6 +18,9 @@ import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
+/** A maintainer has not accepted the PR's issue or direction; nothing in the PR clears it. */
+const DECISION_LABEL = 'needs:maintainer-decision';
+
 type Verdict = 'READY' | 'WAITING' | 'ACTION' | 'CLOSED';
 
 /** A CheckRun carries `status`; a legacy StatusContext carries only `state`. */
@@ -39,6 +42,7 @@ interface PullRequest {
   headRefOid: string;
   baseRefName: string;
   isDraft: boolean;
+  labels: { name: string }[];
   mergeable: string;
   commits: { committedDate: string }[];
   statusCheckRollup?: Check[] | null;
@@ -163,6 +167,7 @@ export function summarize({ pr, threads, comments, reviews = [], viewer, now = D
   const blockers: string[] = [];
   if (pr.mergeable === 'CONFLICTING') blockers.push('conflict');
   if (pr.isDraft) blockers.push('draft');
+  if (pr.labels.some(({ name }) => name === DECISION_LABEL)) blockers.push('maintainer-decision');
   if (failing.length > 0) blockers.push(`failing:${failing.map((check) => check.name).join(',')}`);
   if (open.length > 0) blockers.push(`threads:${open.length}`);
   if (unacknowledged.length > 0) blockers.push(`comments:${unacknowledged.length}`);
@@ -231,7 +236,7 @@ function fetchStatus(selector: string | null) {
       'view',
       ...(selector === null ? [] : [selector]),
       '--json',
-      'number,url,state,headRefOid,baseRefName,isDraft,mergeable,commits,statusCheckRollup',
+      'number,url,state,headRefOid,baseRefName,isDraft,labels,mergeable,commits,statusCheckRollup',
     ]),
   ) as PullRequest;
   const [owner, repo] = new URL(pr.url).pathname.split('/').slice(1, 3);
