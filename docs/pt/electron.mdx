@@ -1,18 +1,16 @@
 ---
 title: Electron
-description: "Faça testes end-to-end de um app Electron com @e2e-dev/electron, que inicia o app, controla cada janela pela árvore de acessibilidade do Chromium e roda código no processo principal."
+description: "Faça testes end-to-end de um app Electron com @e2e-dev/electron."
 ---
 
-`@e2e-dev/electron` testa apps Electron. Ele inicia o seu app, lê cada janela
-pela árvore de acessibilidade do Chromium, por meio do protocolo DevTools, e
-controla o app com entrada confiável. Os testes usam as mesmas APIs `agent`,
-`screen` e `expect` dos testes de todas as outras plataformas.
+`@e2e-dev/electron` inicia o seu app Electron e controla as janelas dele. Os
+testes usam as mesmas APIs `agent`, `screen` e `expect` de todas as outras
+plataformas.
 
 <Warning>
-  **O suporte a Electron é experimental.** As opções de `electron()`, a fixture
-  `electron` e o comportamento da engine podem mudar em qualquer release,
-  inclusive em uma release de patch, enquanto o suporte não for estável. Fixe
-  `@e2e-dev/electron` em uma versão exata no `package.json`, sem `^`, e leia as
+  **O suporte a Electron é experimental.** A API e o comportamento podem mudar
+  em qualquer release, inclusive em uma release de patch. Fixe
+  `@e2e-dev/electron` em uma versão exata e leia as
   [notas de release](https://github.com/e2e-inc/e2e/releases) antes de atualizar.
 </Warning>
 
@@ -40,20 +38,13 @@ escreve a configuração e um teste de exemplo para você.
 a partir do
 [exemplo do Electron](https://github.com/e2e-inc/e2e/tree/main/examples/with-electron).
 
-A engine inicia o pacote `electron` instalado no seu projeto. No Electron 45 ou
-mais recente, ela baixa o binário uma vez por execução, antes do primeiro
-teste. As execuções que compartilham um pacote `electron` esperam o download
-dele terminar, inclusive quando `ELECTRON_OVERRIDE_DIST_PATH` aponta para o
-diretório `dist` desse pacote. Um override que aponta para uma instalação
-separada pode começar na hora. Apps empacotados funcionam a partir do
-Electron 22. Rode `npx e2e doctor` para verificar sua configuração.
+A engine inicia o pacote `electron` instalado no seu projeto. Rode
+`npx e2e doctor` para verificar sua configuração.
 
 ## Aponte para o seu app
 
-Defina `app.appPath` como o diretório ou o script principal do seu app,
-relativo à raiz do projeto. `app.launchArguments` guarda as flags que toda
-inicialização recebe: as do seu app e as do Electron ou do Chromium, como
-`--lang=en-US`.
+Defina `app.appPath` como o diretório ou o script principal do seu app. Toda
+inicialização recebe as flags de `app.launchArguments`.
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
@@ -111,10 +102,9 @@ test('signs in and opens settings', async ({ app, screen, electron }) => {
 
 ## A fixture electron
 
-`electron` é o que um teste pede ao próprio app: iniciar o app com argumentos
-deste teste, encontrar janelas e alternar entre elas, rodar código no processo
-principal, enviar teclas, responder a diálogos, esperar downloads e fazer
-asserções sobre a janela. As seções abaixo mostram cada um desses usos. A
+A fixture `electron` controla o próprio app: a inicialização, as janelas, o
+processo principal, as teclas, os diálogos e os downloads. As seções abaixo
+mostram cada um. A
 [referência da engine Electron](/reference/electron#the-electron-fixture) lista
 cada membro com seus parâmetros, padrões e erros.
 
