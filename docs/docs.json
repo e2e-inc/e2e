@@ -171,13 +171,7 @@
             "group": "Guides",
             "icon": "book-open",
             "pages": [
-              "guides/agentmail"
-            ]
-          },
-          {
-            "group": "Deep dive",
-            "icon": "lightbulb",
-            "pages": [
+              "guides/agentmail",
               "security",
               "telemetry",
               "agent-steps",
