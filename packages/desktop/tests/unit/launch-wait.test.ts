@@ -32,6 +32,7 @@ function screen(): ProjectedScreen {
     cutShort: false,
     timedOut: false,
     rootUnread: false,
+    capped: false,
   };
 }
 
