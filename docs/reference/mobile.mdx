@@ -217,6 +217,8 @@ moved. Raise it for slower transitions.
 - An unmoved control is acted on at once only when keyboard visibility is
   unchanged. Opening or closing the keyboard also uses the remaining budget.
 - A screen swipe in a test waits out the remaining budget before scrolling.
+- So does a test's action at a point (`screen.tapAt`, `screen.doubleTapAt`,
+  `screen.swipe({ from, to })`): a point has no control to check for movement.
 
 If the control changes during the wait, the action finds it again within its timeout before acting.
 

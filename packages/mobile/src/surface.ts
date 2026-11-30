@@ -1807,10 +1807,14 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   /**
    * One pointer action at a screen point in logical pixels, the space every
    * node's bounds are in, with no element resolved behind it. `settle` waits
-   * for the UI to go quiet, as the node taps do.
+   * for the UI to go quiet, as the node taps do. A test's point has no control
+   * to check for movement, so it waits out the remaining transition budget,
+   * as a screen swipe does: the point may belong to a modal still sliding in.
    */
   async performAt(point: ViewportPoint, action: PointerAction, operation: OperationContext, input: InputBudget): Promise<void> {
-    const settle = operation.origin === 'test' ? {} : this.settleOptions;
+    const deterministic = operation.origin === 'test';
+    const settle = deterministic ? {} : this.settleOptions;
+    if (deterministic) await this.waitOutTransition(operation, input);
     const before = this.latestScreen;
     const label = `${action.kind} at point`;
     await this.command(label, (client) => pointerInteraction(client, point, action, settle, gestureStabilization(operation), input).catch(async (cause: unknown) => {
