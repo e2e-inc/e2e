@@ -857,6 +857,13 @@ describe('DesktopSurface: reading', () => {
     expect(idOf(final.root, 'To')).toBe(idOf(first.root, 'To'));
     expect(idOf(final.root, 'Send')).not.toBe(idOf(first.root, 'Send'));
   });
+
+  it('fails a locator at once on a window deeper than maxDepth, and reads again one the app answered in part', async () => {
+    const deep = await launched({ snapshot: [screen('w-mine', { name: 'Form', children_count: 40 })] }, { observe: false });
+    await expect(deep.surface.locate(testId('username'), operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/deeper than desktop\(\{ maxDepth \}\) reads/) });
+    const stalled = await launched({ snapshot: [screen('w-mine', { name: 'Form', subtree_truncated: true }, { complete: false })] }, { observe: false });
+    await expect(stalled.surface.locate(testId('username'), operation())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
+  });
 });
 
 describe('DesktopSurface: windows', () => {
@@ -1535,13 +1542,6 @@ describe('DesktopSurface: typing', () => {
     const physical = await launched({}, { options: { physicalInput: true } });
     await physical.surface.typeText('ada', { replace: false }, operation());
     expect(last(physical.fake, 'act')).toMatchObject({ action: 'type', physical: true });
-  });
-
-  it('fails a locator at once on a window deeper than maxDepth, and reads again one the app answered in part', async () => {
-    const deep = await launched({ snapshot: [screen('w-mine', { name: 'Form', children_count: 40 })] }, { observe: false });
-    await expect(deep.surface.locate(testId('username'), operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/deeper than desktop\(\{ maxDepth \}\) reads/) });
-    const stalled = await launched({ snapshot: [screen('w-mine', { name: 'Form', subtree_truncated: true }, { complete: false })] }, { observe: false });
-    await expect(stalled.surface.locate(testId('username'), operation())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
   });
 
   it('names the depth limit, not a missing focus or nothing to scroll, when the read stopped above the target', async () => {

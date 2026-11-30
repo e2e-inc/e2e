@@ -125,7 +125,6 @@ interface Attempt {
   readonly screen?: (snapshot: EngineSnapshot) => void;
 }
 
-/** A read that ran out of time, which proves nothing absent: a retryable `NODE_STALE` that says what it could not tell. */
 function notActionable(text: string): EngineError {
   return new EngineError('NOT_ACTIONABLE', text, { retryable: false });
 }
