@@ -1296,7 +1296,7 @@ seja mapeado para `combobox`.
 | Papel | iOS | Android |
 | --- | --- | --- |
 | `button` | `Button` | `Button`, `ImageButton`, `MaterialButton` |
-| `link` | `Link` | |
+| `link` | `Link` | O `role="link"` do React Native, veja abaixo |
 | `textbox` | `TextField`, `SearchField`, `TextView`, `SecureTextField` | `EditText`, `AutoCompleteTextView`, `TextInputEditText`, `SearchView` |
 | `combobox` | | `Spinner` |
 | `switch` | `Switch`, `Toggle` | `Switch`, `SwitchCompat`, `SwitchMaterial`, `ToggleButton` |
@@ -1333,6 +1333,15 @@ e `tool bar`. Os papéis `scrollbar` e `timer` que `scroll bar` e `timer` geram
 não são papéis de `getByRole`. No iOS, só um `Other` traz uma dessas descrições,
 e as palavras de estado depois do papel definem `checked` e `expanded`; só o que
 vem depois dessas palavras é o valor do nó.
+
+No Android, o `role="link"` do React Native, que o `Link` do expo-router
+define, é um `link`, e um link `Text` corresponde uma única vez. Antes do React
+Native 0.84, o Android nomeia um link `Text` pelo texto, mesmo quando um
+`accessibilityLabel` dá a esse link outro nome no iOS.
+
+O React Native escreve a descrição do Android no idioma do dispositivo, então,
+em um dispositivo cuja palavra para o papel não está entre essas descrições,
+como `Lien` em francês para `Link`, o nó mantém o papel do próprio tipo.
 
 `StaticText` e `Text` no iOS e `TextView` no Android são `text`, e uma
 `WebView` do Android é `document`. Nenhum dos dois é um papel de `getByRole`:
