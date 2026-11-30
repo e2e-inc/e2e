@@ -2206,4 +2206,4 @@ export type CacheReadResult =
 | Campo | Descrição |
 | --- | --- |
 | `CacheStore.write` | Salva um trace e retorna o tamanho dele, ou `undefined` quando não o escreve. |
-| `CacheStore.delete` | Opcional. Remove uma entrada, por melhor esforço. Chamado quando um fluxo reproduzido ou recém-gravado está envolvido em uma tentativa que falhou, para que a entrada seja gravada de novo na próxima rodada. Um armazenamento sem esse método fica desatualizado até a próxima escrita confirmada. |
+| `CacheStore.delete` | Opcional. Remove uma entrada, com o melhor esforço. Chamado quando um fluxo reproduzido ou recém-gravado está envolvido em uma tentativa que falhou, para que a entrada seja gravada de novo na próxima rodada. Um armazenamento sem esse método fica desatualizado até a próxima escrita confirmada. |

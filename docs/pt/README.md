@@ -410,5 +410,5 @@ translation moves or goes with it in the same change.
 | mutating (a tool or call) | que altera o estado |
 | file store (replay cache) | armazenamento em arquivos |
 | failure recap | resumo da falha |
-| best-effort | por melhor esforço |
+| best-effort | com o melhor esforço |
 | tool pack | pacote de ferramentas |
