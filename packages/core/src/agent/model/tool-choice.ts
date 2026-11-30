@@ -27,10 +27,27 @@ const FORCED_CHOICE_PATTERNS: readonly RegExp[] = [
 ];
 
 /**
+ * Refusals that name the model itself rather than the request's settings:
+ * the model refuses a forced choice whatever `providerOptions` say.
+ */
+const MODEL_WIDE_PATTERNS: readonly RegExp[] = [
+  /tool_choice.*not supported for this model/i, // Anthropic: Claude Fable 5.1
+  /only\W+auto\W+is supported for\W+tool_choice/i, // Meta Muse Spark
+];
+
+/**
+ * What a forced-tool-choice refusal depends on: the model itself (`model`),
+ * or what the request carried, such as manual extended thinking in
+ * `providerOptions` (`options`).
+ */
+export type ForcedToolChoiceRefusal = 'model' | 'options';
+
+/**
  * Whether a call warning says the provider sent `auto` in place of the
  * forced choice it was asked for. The AI SDK's Anthropic provider does this
- * itself for models it knows reject forced tool use (Claude Sonnet 5.5), so
- * the request succeeds and no refusal ever reaches the loop.
+ * itself for models it knows reject forced tool use (Claude Sonnet 5.5) and
+ * for manual extended thinking, so the request succeeds and no refusal ever
+ * reaches the loop. The warning does not say which of the two it was.
  */
 export function isForcedToolChoiceDowngraded(warning: { readonly type: string; readonly feature?: string }): boolean {
   return warning.type === 'unsupported' && warning.feature === 'toolChoice';
@@ -77,14 +94,15 @@ const MAX_CAUSE_DEPTH = 8;
 
 /**
  * Whether a provider failure says the model does not accept a forced tool
- * choice. Reads the message and the raw response body of the error and of
- * everything it wraps (`cause`, or the last attempt of a spent retry chain).
- * Only a 4xx counts: a gateway or proxy that fails for its own reasons while
- * quoting the request never reads as a model limitation.
+ * choice, and if so, what the refusal depends on. Reads the message and the
+ * raw response body of the error and of everything it wraps (`cause`, or the
+ * last attempt of a spent retry chain). Only a 4xx counts: a gateway or proxy
+ * that fails for its own reasons while quoting the request never reads as a
+ * model limitation. Returns `undefined` for any other failure.
  */
-export function isForcedToolChoiceRejected(error: unknown): boolean {
+export function forcedToolChoiceRefusal(error: unknown): ForcedToolChoiceRefusal | undefined {
   let current: unknown = error;
-  let matched = false;
+  let refusal: ForcedToolChoiceRefusal | undefined;
   for (let depth = 0; depth < MAX_CAUSE_DEPTH && current !== undefined && current !== null; depth += 1) {
     if (typeof current !== 'object') break;
     const record = current as {
@@ -96,43 +114,46 @@ export function isForcedToolChoiceRejected(error: unknown): boolean {
       lastError?: unknown;
     };
     const status = record.statusCode ?? record.status;
-    if (typeof status === 'number' && (status < 400 || status >= 500)) return false;
-    if (
-      !matched &&
-      [record.message, record.responseBody].some(
-        (text) => typeof text === 'string' && FORCED_CHOICE_PATTERNS.some((pattern) => pattern.test(text)),
-      )
-    ) {
-      matched = true;
+    if (typeof status === 'number' && (status < 400 || status >= 500)) return undefined;
+    for (const text of [record.message, record.responseBody]) {
+      if (typeof text !== 'string' || refusal === 'model') continue;
+      if (MODEL_WIDE_PATTERNS.some((pattern) => pattern.test(text))) refusal = 'model';
+      else if (FORCED_CHOICE_PATTERNS.some((pattern) => pattern.test(text))) refusal = 'options';
     }
     current = record.cause ?? record.lastError;
   }
-  return matched;
+  return refusal;
 }
 
 /**
- * The `providerOptions` sets, per model, under which the model refused or
- * downgraded a forced tool choice once. Steps with matching options start
- * with `auto`; steps with other options, or none, keep forced tool calls,
- * since a refusal can come from the options (manual extended thinking) and
- * a model can carry settings of its own (AI SDK `defaultSettingsMiddleware`)
+ * What each model refused or downgraded once. A refusal that names the model
+ * itself puts every later step on it in `auto`. Any other refusal or
+ * downgrade covers only steps with the same `providerOptions` (or none):
+ * a refusal can come from the options (manual extended thinking), and a
+ * model can carry settings of its own (AI SDK `defaultSettingsMiddleware`)
  * that a sibling agent's options turn off.
  */
-const AUTO_TOOL_CHOICE_SCOPES = new WeakMap<object, Set<string>>();
+const AUTO_TOOL_CHOICE = new WeakMap<object, { model: boolean; readonly options: Set<string> }>();
 
 /** Whether earlier steps learned that `model` needs `auto` under `providerOptions`. */
 export function prefersAutoToolChoice(model: object, providerOptions: unknown): boolean {
-  return AUTO_TOOL_CHOICE_SCOPES.get(model)?.has(providerOptionsScope(providerOptions)) === true;
+  const memory = AUTO_TOOL_CHOICE.get(model);
+  return memory !== undefined && (memory.model || memory.options.has(providerOptionsScope(providerOptions)));
 }
 
-/** Records that `model` rejected or downgraded forced tool choice under `providerOptions`. */
-export function rememberAutoToolChoice(model: object, providerOptions: unknown): void {
-  let scopes = AUTO_TOOL_CHOICE_SCOPES.get(model);
-  if (scopes === undefined) {
-    scopes = new Set();
-    AUTO_TOOL_CHOICE_SCOPES.set(model, scopes);
+/** Records that `model` rejected or downgraded forced tool choice, for the model or under `providerOptions`. */
+export function rememberAutoToolChoice(
+  model: object,
+  providerOptions: unknown,
+  refusal: ForcedToolChoiceRefusal,
+): void {
+  let memory = AUTO_TOOL_CHOICE.get(model);
+  if (memory === undefined) {
+    memory = { model: false, options: new Set() };
+    AUTO_TOOL_CHOICE.set(model, memory);
   }
-  scopes.add(providerOptionsScope(providerOptions));
+  if (refusal === 'model') memory.model = true;
+  else memory.options.add(providerOptionsScope(providerOptions));
 }
 
 /**

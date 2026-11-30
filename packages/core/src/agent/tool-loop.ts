@@ -22,12 +22,13 @@ import type { ProviderOptions } from '../types.ts';
 import { failureHint, isAbort, isModelRefusal, modelRefusalError, TRANSPORT_RETRIES, unservedModelError } from './model/sdk.ts';
 import { isContextOverflow } from './model/overflow.ts';
 import {
+  forcedToolChoiceRefusal,
   isForcedToolCallMismatched,
   isForcedToolCallSkipped,
   isForcedToolChoiceDowngraded,
-  isForcedToolChoiceRejected,
   prefersAutoToolChoice,
   rememberAutoToolChoice,
+  type ForcedToolChoiceRefusal,
 } from './model/tool-choice.ts';
 import { missingCredentialError, withMissingCredentialNamed } from './model/missing-credential.ts';
 import { withStallGuard } from './model/stall.ts';
@@ -633,22 +634,26 @@ class LoopRun {
    * the request changes. So is one whose reply had no
    * tool call under a forced choice: the SDK throws `ToolChoiceViolationError`
    * for it, which happens when the provider downgraded the choice to `auto`
-   * and the model answered in prose. Either way the model is remembered, so
-   * later steps start in that mode.
+   * and the model answered in prose. Either way the refusal is remembered:
+   * for the whole model when its message names the model, else for these
+   * `providerOptions`, so later steps that match start in that mode.
    */
   private freeToolChoiceRetry(cause: unknown, tracker: ModelCallTracker): ModelMessage[] | undefined {
     if (this.toolChoice === 'auto' || this.lastRequest === undefined) return undefined;
     if (this.context.signal.aborted || this.hardStop !== undefined) return undefined;
+    let refusal: ForcedToolChoiceRefusal;
     if (isForcedToolCallSkipped(cause)) {
       this.recordThrownTurn(tracker, [], skippedReplyText(cause.content));
       this.note(`turn ${String(this.turnsUsed)} answered without the forced tool call: retrying with auto`);
-    } else if (isForcedToolChoiceRejected(cause)) {
-      this.note(`the model rejected a forced tool choice before turn ${String(this.turnsUsed + 1)}: retrying with auto`);
+      refusal = 'options';
     } else {
-      return undefined;
+      const rejected = forcedToolChoiceRefusal(cause);
+      if (rejected === undefined) return undefined;
+      this.note(`the model rejected a forced tool choice before turn ${String(this.turnsUsed + 1)}: retrying with auto`);
+      refusal = rejected;
     }
     this.toolChoice = 'auto';
-    rememberAutoToolChoice(this.model, this.options.providerOptions ?? this.context.providerOptions);
+    rememberAutoToolChoice(this.model, this.options.providerOptions ?? this.context.providerOptions, refusal);
     this.turnOffset = this.turnsUsed;
     return this.lastRequest;
   }
@@ -657,13 +662,15 @@ class LoopRun {
    * A provider that downgraded a forced choice to `auto` on its own (a
    * `toolChoice` warning on a turn that otherwise succeeded) is treated like
    * one that refused it: the rest of the step asks with `auto` under the
-   * tool-calls-only rule, and the model is remembered, so later steps start
-   * in that mode.
+   * tool-calls-only rule. The downgrade is remembered for these
+   * `providerOptions`, since the warning does not say whether the model or
+   * the options caused it, so later steps with the same options start in
+   * that mode.
    */
   private noticeToolChoiceDowngrade(step: StepResult<ToolSet>): void {
     if (this.toolChoice === 'auto' || step.warnings?.some(isForcedToolChoiceDowngraded) !== true) return;
     this.toolChoice = 'auto';
-    rememberAutoToolChoice(this.model, this.options.providerOptions ?? this.context.providerOptions);
+    rememberAutoToolChoice(this.model, this.options.providerOptions ?? this.context.providerOptions, 'options');
     this.note(`the provider sent auto in place of a forced tool choice on turn ${String(this.turnsUsed)}: continuing with auto`);
   }
 

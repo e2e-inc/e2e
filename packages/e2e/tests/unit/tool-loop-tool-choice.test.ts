@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { isForcedToolCallSkipped, isForcedToolChoiceRejected } from '@e2e-dev/core/lib/agent/model/tool-choice';
+import { forcedToolChoiceRefusal, isForcedToolCallSkipped } from '@e2e-dev/core/lib/agent/model/tool-choice';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
 import { defineEngine } from '@e2e-dev/core/lib/engine/index';
@@ -173,6 +173,23 @@ describe('tool loop forced tool choice', () => {
     await expect(fixtures.agent.act('lean step', { agent: 'lean' })).resolves.toMatchObject({ summary: 'done' });
 
     expect(loopCalls.map((call) => call.toolChoice)).toEqual(['required', 'auto', 'tool:complete_step']);
+  });
+
+  it('remembers a refusal that names the model for agents with other providerOptions', async () => {
+    const model = installFakeLoopModel(refusingForcedChoice(() => [conclude]));
+    const { fixtures } = runtime({
+      agents: {
+        default: { model },
+        low: { model, providerOptions: { anthropic: { effort: 'low' } } },
+        high: { model, providerOptions: { anthropic: { effort: 'high' } } },
+      },
+    });
+
+    await fixtures.agent.act('low step', { agent: 'low' });
+    await fixtures.agent.act('high step', { agent: 'high' });
+    await fixtures.agent.act('default step');
+
+    expect(loopCalls.map((call) => call.toolChoice)).toEqual(['required', 'auto', 'auto', 'auto']);
   });
 
   it('remembers the refusal for later steps on the same model', async () => {
@@ -382,64 +399,64 @@ describe('tool loop forced conclusion answered with another tool', () => {
   });
 });
 
-describe('isForcedToolChoiceRejected', () => {
+describe('forcedToolChoiceRefusal', () => {
   it('reads the provider message through a gateway wrapper and a spent retry chain', () => {
-    expect(isForcedToolChoiceRejected(REJECTION)).toBe(true);
-    expect(isForcedToolChoiceRejected(new Error('wrapped', { cause: REJECTION }))).toBe(true);
-    expect(isForcedToolChoiceRejected({ message: 'retries spent', lastError: REJECTION })).toBe(true);
+    expect(forcedToolChoiceRefusal(REJECTION)).toBe('model');
+    expect(forcedToolChoiceRefusal(new Error('wrapped', { cause: REJECTION }))).toBe('model');
+    expect(forcedToolChoiceRefusal({ message: 'retries spent', lastError: REJECTION })).toBe('model');
     expect(
-      isForcedToolChoiceRejected({ statusCode: 400, message: 'Bad Request', responseBody: '{"error":{"message":"tool_choice is not supported"}}' }),
-    ).toBe(true);
+      forcedToolChoiceRefusal({ statusCode: 400, message: 'Bad Request', responseBody: '{"error":{"message":"tool_choice is not supported"}}' }),
+    ).toBe('options');
   });
 
   it("reads DeepSeek's refusal in thinking mode, its default", () => {
     expect(
-      isForcedToolChoiceRejected({
+      forcedToolChoiceRefusal({
         statusCode: 400,
         message: 'Bad Request',
         responseBody:
           '{"error":{"message":"Thinking mode does not support this tool_choice (request_id: 73b8c958)","type":"invalid_request_error","param":null,"code":"invalid_request_error"}}',
       }),
-    ).toBe(true);
+    ).toBe('options');
   });
 
   it("reads Meta Muse Spark's auto-only refusal, as the gateway and OpenCode Console forward it", () => {
     const message =
       'only `"auto"` is supported for `tool_choice`. `"none"`, `"required"`, and named function choices are not currently supported';
-    expect(isForcedToolChoiceRejected(Object.assign(new Error(message), { statusCode: 400 }))).toBe(true);
+    expect(forcedToolChoiceRefusal(Object.assign(new Error(message), { statusCode: 400 }))).toBe('model');
     expect(
-      isForcedToolChoiceRejected({ statusCode: 400, message: 'Bad Request', responseBody: JSON.stringify({ error: { message } }) }),
-    ).toBe(true);
+      forcedToolChoiceRefusal({ statusCode: 400, message: 'Bad Request', responseBody: JSON.stringify({ error: { message } }) }),
+    ).toBe('model');
     expect(
-      isForcedToolChoiceRejected(Object.assign(new Error('only auto is supported for tool_choice'), { statusCode: 400 })),
-    ).toBe(true);
+      forcedToolChoiceRefusal(Object.assign(new Error('only auto is supported for tool_choice'), { statusCode: 400 })),
+    ).toBe('model');
   });
 
   it("reads Anthropic's manual-thinking refusal across gateway wrappers and ignores 5xx RetryErrors or unrelated thinking 400s", () => {
     const message = 'Thinking may not be enabled when tool_choice forces tool use.';
-    expect(isForcedToolChoiceRejected(Object.assign(new Error(`${message} [gen_1]`), { statusCode: 400 }))).toBe(true);
-    expect(isForcedToolChoiceRejected(Object.assign(new Error(message.toLowerCase()), { statusCode: 400 }))).toBe(true);
+    expect(forcedToolChoiceRefusal(Object.assign(new Error(`${message} [gen_1]`), { statusCode: 400 }))).toBe('options');
+    expect(forcedToolChoiceRefusal(Object.assign(new Error(message.toLowerCase()), { statusCode: 400 }))).toBe('options');
     expect(
-      isForcedToolChoiceRejected({
+      forcedToolChoiceRefusal({
         name: 'AI_RetryError',
         message: `Failed after 6 attempts. Last error: ${message}`,
         lastError: Object.assign(new Error(message), { statusCode: 502 }),
       }),
-    ).toBe(false);
+    ).toBeUndefined();
     expect(
-      isForcedToolChoiceRejected(
+      forcedToolChoiceRefusal(
         Object.assign(new Error('thinking.budget_tokens: Input should be greater than or equal to 1024'), {
           statusCode: 400,
         }),
       ),
-    ).toBe(false);
+    ).toBeUndefined();
   });
 
   it('ignores server failures and unrelated messages that mention tools', () => {
-    expect(isForcedToolChoiceRejected(Object.assign(new Error('tool_choice is not supported'), { statusCode: 502 }))).toBe(false);
-    expect(isForcedToolChoiceRejected(new Error('tool_choice must name a defined tool'))).toBe(false);
-    expect(isForcedToolChoiceRejected(new Error('Rate limit reached'))).toBe(false);
-    expect(isForcedToolChoiceRejected(undefined)).toBe(false);
+    expect(forcedToolChoiceRefusal(Object.assign(new Error('tool_choice is not supported'), { statusCode: 502 }))).toBeUndefined();
+    expect(forcedToolChoiceRefusal(new Error('tool_choice must name a defined tool'))).toBeUndefined();
+    expect(forcedToolChoiceRefusal(new Error('Rate limit reached'))).toBeUndefined();
+    expect(forcedToolChoiceRefusal(undefined)).toBeUndefined();
   });
 });
 

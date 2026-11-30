@@ -172,8 +172,11 @@ Sonnet 5.5, and Fable 5.1 reject that request shape, DeepSeek's V4 models
 (`@ai-sdk/deepseek`) refuse it because they think by default, and Muse Spark
 models accept only `auto`. Claude also refuses forced tool use when manual
 extended thinking is enabled. In each case, e2e continues with `auto` and
-keeps the thinking settings. Later steps on that model with the same
-provider options start with `auto`.
+keeps the thinking settings. When the refusal says the model never takes a
+forced choice, as Fable 5.1 and Muse Spark do, every later step on that model
+starts with `auto`. Otherwise, later steps on that model with the same
+provider options start with `auto`, and agents with other provider options
+keep the forced tool call.
 </Accordion>
 
 <Accordion title="Claude Opus 5.5, Sonnet 5.5, and Fable 5.1">
