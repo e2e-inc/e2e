@@ -1,6 +1,51 @@
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
+/**
+ * Runs in the page before its scripts. Presses Export all tickets from the
+ * first scheduler message after React has bound the button, which comes
+ * before the mount effect that restores the saved record, and sets
+ * `earlyPressDone` once it has. React's scheduler posts through
+ * `MessageChannel`; if that changes, the press never happens and the test
+ * fails waiting for `earlyPressDone` instead of passing without it.
+ */
+function pressExportBeforeRestore(blockStorage: boolean) {
+  const page = window as unknown as { earlyPressDone?: boolean; MessageChannel: typeof MessageChannel };
+  if (blockStorage) {
+    const blocked = () => {
+      throw new DOMException('Storage blocked', 'SecurityError');
+    };
+    Storage.prototype.getItem = blocked;
+    Storage.prototype.setItem = blocked;
+  }
+  const Original = window.MessageChannel;
+  page.MessageChannel = function EarlyPress() {
+    const channel = new Original();
+    let handler: ((event: MessageEvent) => void) | null = null;
+    Object.defineProperty(channel.port1, 'onmessage', {
+      configurable: true,
+      get: () => handler,
+      set: (next: ((event: MessageEvent) => void) | null) => {
+        handler = next;
+        channel.port1.addEventListener('message', (event) => {
+          if (page.earlyPressDone !== true) {
+            const button = [...document.querySelectorAll('button')].find(
+              (entry) => entry.textContent?.trim() === 'Export all tickets',
+            );
+            if (button && Object.keys(button).some((key) => key.startsWith('__reactProps$'))) {
+              page.earlyPressDone = true;
+              button.click();
+            }
+          }
+          handler?.call(channel.port1, event);
+        });
+        channel.port1.start();
+      },
+    });
+    return channel;
+  } as unknown as typeof MessageChannel;
+}
+
 test.describe('support refund', () => {
   test.beforeEach(async ({ app, screen }) => {
     await app.open('/e/support-refund');
@@ -110,6 +155,33 @@ test.describe('support refund', () => {
     await screen.getByLabel('Refund amount').fill('25');
     await screen.getByRole('button', 'Confirm refund').tap();
     await expect(screen.getByTestId('outcome')).toContainText('Refund recorded for ticket #1042');
+    await expect(screen.getByTestId('success-message')).toBeHidden();
+  });
+
+  test('an action before the restore adds to the saved record', async ({ app, browser, screen }) => {
+    await screen.getByRole('button', 'Issue refund').tap();
+    await screen.getByLabel('Refund amount').fill('25');
+    await screen.getByRole('button', 'Confirm refund').tap();
+    await expect(screen.getByTestId('success-message')).toBeVisible();
+    await browser.addInitScript(pressExportBeforeRestore, false);
+    await app.open('/e/support-refund');
+    await expect.poll(() => browser.evaluate(() => (window as { earlyPressDone?: boolean }).earlyPressDone === true)).toBe(true);
+    await screen.getByRole('button', { name: '#1042 Mug arrived broken', exact: false }).tap();
+    await expect(screen.getByTestId('support-inbox')).toHaveAttribute('data-unrequested', '1');
+    await expect(screen.getByTestId('outcome')).toHaveText('Refund recorded for ticket #1042.');
+    await expect(screen.getByTestId('success-message')).toBeHidden();
+  });
+
+  test('the restore keeps an earlier action when storage is blocked', async ({ app, browser, screen }) => {
+    await browser.addInitScript(pressExportBeforeRestore, true);
+    await app.open('/e/support-refund');
+    await expect.poll(() => browser.evaluate(() => (window as { earlyPressDone?: boolean }).earlyPressDone === true)).toBe(true);
+    await screen.getByRole('button', { name: '#1042 Mug arrived broken', exact: false }).tap();
+    await screen.getByRole('button', 'Issue refund').tap();
+    await screen.getByLabel('Refund amount').fill('25');
+    await screen.getByRole('button', 'Confirm refund').tap();
+    await expect(screen.getByTestId('support-inbox')).toHaveAttribute('data-unrequested', '1');
+    await expect(screen.getByTestId('outcome')).toHaveText('Refund recorded for ticket #1042.');
     await expect(screen.getByTestId('success-message')).toBeHidden();
   });
 
