@@ -1277,7 +1277,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.generation = new Map(projected.index.map((entry) => [entry.id, this.bind(entry, projected)]));
     const viewport = await this.viewportFor(projected.viewport, operation.signal, budget);
     const location = screenLocation(raw.appBundleId ?? raw.appName ?? this.appIdentity, screenTitle(projected));
-    const capture = options?.pixels === true ? await this.capturePixels(operation, projected, viewport, { normalizeStatusBar: options.comparable === true }, budget) : undefined;
+    const capture = options?.pixels === true ? await this.capturePixels(operation, projected, raw.truncated === true, viewport, { normalizeStatusBar: options.comparable === true }, budget) : undefined;
     const keyboardVisible = measuredKeyboard(raw);
     return {
       root: screenRoot(projected.roots, viewport),
@@ -2104,7 +2104,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private async maskedScreenshot(operation: OperationContext, budget: InputBudget): Promise<{ data: Uint8Array; masked: number }> {
     // A screen still moving gets one more read and capture before the screenshot is refused.
     for (let capture = 1; ; capture += 1) {
-      const projected = this.project(await this.snapshotOrEmpty(operation, false, budget));
+      const raw = await this.snapshotOrEmpty(operation, false, budget);
+      const projected = this.project(raw);
       const secure = secureBounds(projected);
       if (secure === undefined) {
         throw new ConfigurationError('POLICY_DENIED', 'a secure field on screen has no bounds to mask, so the screenshot is withheld');
@@ -2112,8 +2113,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       const data = await this.rawScreenshot(operation.signal, {}, budget);
       // A read that fails after the capture fails the screenshot with its own error: the image it took is never written.
       const after = await this.securePlacement(operation, false, budget);
-      if (!samePlacement({ secure, viewport: projected.viewport }, after)) {
+      if (!samePlacement({ secure, viewport: projected.viewport, truncated: raw.truncated === true }, after)) {
         if (capture < SCREENSHOT_PLACEMENT_CAPTURES) continue;
+        if (raw.truncated === true || after.truncated) {
+          throw new ConfigurationError('POLICY_DENIED', 'the accessibility tree was cut short, so a secure field may be missing from it; screenshot withheld');
+        }
         throw new ConfigurationError('POLICY_DENIED', 'the screen changed while it was captured, so its secure fields cannot be placed; screenshot withheld');
       }
       const masked = redactSecure(data, secure, this.knownViewport);
@@ -2140,25 +2144,28 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       refsGeneration: raw.refsGeneration,
       keyboard: keyboardBand(raw.nodes ?? [], raw.keyboard, raw.viewport),
     });
-    return { secure: secureBounds(projected), viewport: projected.viewport };
+    return { secure: secureBounds(projected), viewport: projected.viewport, truncated: raw.truncated === true };
   }
 
   /**
    * Viewport pixels for an observation. Best-effort: a screenshot that cannot
    * be produced or redacted costs the observation its image, not the step,
    * unless the operation's budget ran out. A screen with a secure field that
-   * has no bounds to mask takes none and reports no regions masked, so the
+   * has no bounds to mask, or whose tree was cut short so a secure field may
+   * be missing from it, takes none and reports no regions masked, so the
    * harness knows the pixels were withheld.
    */
   private async capturePixels(
     operation: OperationContext,
     projected: ProjectedSnapshot,
+    truncated: boolean,
     viewport: ViewportSize,
     capture: ScreenshotCapture,
     budget: InputBudget,
   ): Promise<{ pixels?: ObservationPixels; masked: number } | undefined> {
     const secure = secureBounds(projected);
-    if (secure === undefined) return { masked: 0 };
+    // A cut tree may have left a secure field out, so nothing proves the masks cover every credential on screen.
+    if (secure === undefined || truncated) return { masked: 0 };
     let raw: Uint8Array;
     try {
       raw = await this.rawScreenshot(operation.signal, capture, budget);
@@ -2174,9 +2181,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       if (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') throw cause;
       return secure.length > 0 ? { masked: 0 } : undefined;
     }
-    if (!samePlacement({ secure, viewport: projected.viewport }, after)) {
-      // Only a secure field, seen in either read, makes the change a matter of masking.
-      return secure.length > 0 || after.secure === undefined || after.secure.length > 0 ? { masked: 0 } : undefined;
+    if (!samePlacement({ secure, viewport: projected.viewport, truncated }, after)) {
+      // Only a secure field, seen in either read or possibly left out of a cut one, makes the change a matter of masking.
+      return secure.length > 0 || after.truncated || after.secure === undefined || after.secure.length > 0 ? { masked: 0 } : undefined;
     }
     const redacted = redactSecure(raw, secure, viewport);
     if (redacted === undefined) return undefined;
@@ -2193,19 +2200,21 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
 /** How many screenshots an artifact takes before a screen that keeps moving its secure fields refuses it. */
 const SCREENSHOT_PLACEMENT_CAPTURES = 2;
 
-/** The secure fields of one read of the screen, and the screen size they were read on. */
+/** The secure fields of one read of the screen, the screen size they were read on, and whether the read was cut short. */
 interface SecurePlacement {
   readonly secure: readonly Rect[] | undefined;
   readonly viewport: ViewportSize | undefined;
+  readonly truncated: boolean;
 }
 
 /**
  * Whether two reads place the secure fields in the same spots on a screen
  * of the same size: only then do masks taken from the first cover a
- * screenshot taken between them. A read with an unbounded secure field
- * places nothing; a size only one read reports is not compared.
+ * screenshot taken between them. A read with an unbounded secure field, or
+ * one cut short, places nothing; a size only one read reports is not compared.
  */
 function samePlacement(before: SecurePlacement, after: SecurePlacement): boolean {
+  if (before.truncated || after.truncated) return false;
   const a = before.secure;
   const b = after.secure;
   if (a === undefined || b === undefined || a.length !== b.length) return false;

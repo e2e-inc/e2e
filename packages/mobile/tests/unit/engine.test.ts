@@ -1598,6 +1598,32 @@ describe('observation', () => {
       expect(existsSync(path.join(artifactsDir, 'screenshots', '001-unread.png'))).toBe(false);
     });
 
+    it('withholds the pixels when either read was cut short, since a secure field may be missing from it', async () => {
+      const cut = { ...screen(), truncated: true };
+      for (const reads of [[cut, screen()], [screen(), cut]]) {
+        const h = await bracketed(...reads);
+        const observed = await h.engine.observe!(operation(), { pixels: true });
+        expect(observed.pixels).toBeUndefined();
+        expect(observed.maskedRegionCount).toBe(0);
+      }
+    });
+
+    it('still ships the pixels of a sparse read, which agent-device did not cut', async () => {
+      const sparse = { ...screen(), snapshotQuality: { state: 'sparse' } };
+      const h = await bracketed(sparse);
+      const observed = await h.engine.observe!(operation(), { pixels: true });
+      expect(observed.truncated).toBe(true);
+      expect(observed.pixels).toBeDefined();
+    });
+
+    it('refuses a screenshot artifact of a screen whose tree keeps being cut short, and writes nothing', async () => {
+      const h = await bracketed({ ...screen(270), truncated: true });
+      const failure = await h.engine.artifacts!.screenshot('cut', operation()).then(() => undefined, (cause: unknown) => cause);
+      expect(failure).toMatchObject({ category: 'configuration', code: 'POLICY_DENIED' });
+      expect((failure as Error).message).toContain('cut short');
+      expect(existsSync(path.join(artifactsDir, 'screenshots', '001-cut.png'))).toBe(false);
+    });
+
     it('scales the masks to the screen the session knows when the app draws a smaller tree', async () => {
       // An app drawn a third of the screen's size (behind Notification Center) reports a 130-point tree.
       const shrunk = {
