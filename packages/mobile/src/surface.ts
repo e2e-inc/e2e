@@ -1771,7 +1771,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           throw unchanged(' before the device answered the last read', cause);
         }
         // A capture the app is still drawing says nothing about the toggle.
-        if (!isUnreadableCapture(cause) || budget.remainingMs() <= Date.now() - startedMs + CHECKED_MARGIN_MS) throw cause;
+        if (!isUnreadableCapture(cause) || budget.remainingMs() <= Date.now() - startedMs) throw cause;
         truncated = true;
       }
       const readMs = Date.now() - startedMs;
