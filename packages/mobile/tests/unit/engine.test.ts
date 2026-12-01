@@ -4198,6 +4198,22 @@ describe('snapshot generations', () => {
     expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: formatPinnedRef('@e4', 7) });
   });
 
+  it('acts on an observation with pixels through the read taken after its screenshot', async () => {
+    const h = harness();
+    h.fake.respond('capture.screenshot', (args) => {
+      writeFileSync((args as { path: string }).path, encodePng({ width: 195, height: 422, channels: 4, pixels: new Uint8Array(195 * 422 * 4).fill(255) }));
+      return { path: (args as { path: string }).path };
+    });
+    await openAttempt(h);
+    generations(h);
+    const op = operation();
+    const { root, pixels } = await h.engine.observe!(op, { pixels: true });
+    expect(pixels).toBeDefined();
+    await h.engine.perform!(named(root, 'About')!.ref, { kind: 'tap' }, op);
+    // Capture 7 is the observation's read, 8 the one after its screenshot: only 8 is admitted.
+    expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: formatPinnedRef('@e4', 8) });
+  });
+
   it('drags between nodes located in separate captures from the newest one', async () => {
     const h = harness({ transition: 0 });
     await openAttempt(h);

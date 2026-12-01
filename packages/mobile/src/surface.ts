@@ -1277,7 +1277,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.generation = new Map(projected.index.map((entry) => [entry.id, this.bind(entry, projected)]));
     const viewport = await this.viewportFor(projected.viewport, operation.signal, budget);
     const location = screenLocation(raw.appBundleId ?? raw.appName ?? this.appIdentity, screenTitle(projected));
-    const capture = options?.pixels === true ? await this.capturePixels(operation, projected, raw.truncated === true, viewport, { normalizeStatusBar: options.comparable === true }, budget) : undefined;
+    const capture = options?.pixels === true
+      ? await this.capturePixels(operation, projected, raw.truncated === true, viewport, { normalizeStatusBar: options.comparable === true }, budget, (screen) => this.rebindTo(screen))
+      : undefined;
     const keyboardVisible = measuredKeyboard(raw);
     return {
       root: screenRoot(projected.roots, viewport),
@@ -1419,6 +1421,22 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       throw new EngineError('NODE_STALE', `node ${entry.id} changed since it was located; re-resolve`, { retryable: true });
     }
     return this.bind(found, latest);
+  }
+
+  /**
+   * Moves the observation's bindings onto a later read of the screen, the one
+   * a pixel capture takes after its screenshot: agent-device admits refs from
+   * its newest capture only. A node no longer where it was keeps its old
+   * binding, which agent-device then refuses as stale.
+   */
+  private rebindTo(screen: ProjectedScreen): void {
+    this.latestScreen = screen;
+    this.generation = new Map(
+      [...this.generation].map(([id, binding]) => {
+        const found = this.samePlace(binding, screen.index);
+        return [id, found === undefined ? binding : { ...this.bind(found, screen), id }];
+      }),
+    );
   }
 
   /** The node a binding stands for in a snapshot, when it is still where it was. */
@@ -2136,7 +2154,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * without minting the session's ids or replacing the screen it last
    * observed, so the observation the check belongs to keeps its own.
    */
-  private async securePlacement(operation: OperationContext, interactiveOnly: boolean, budget: InputBudget): Promise<SecurePlacement> {
+  private async securePlacement(operation: OperationContext, interactiveOnly: boolean, budget: InputBudget): Promise<SecurePlacement & { readonly screen: ProjectedScreen }> {
     const raw = await this.snapshotOrEmpty(operation, interactiveOnly, budget);
     const projected = projectSnapshot(raw.nodes ?? [], {
       mintId: () => 'placement',
@@ -2144,7 +2162,12 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       refsGeneration: raw.refsGeneration,
       keyboard: keyboardBand(raw.nodes ?? [], raw.keyboard, raw.viewport),
     });
-    return { secure: secureBounds(projected), viewport: projected.viewport, truncated: raw.truncated === true };
+    return {
+      secure: secureBounds(projected),
+      viewport: projected.viewport,
+      truncated: raw.truncated === true,
+      screen: { ...projected, keyboardVisible: keyboardShowing(raw), originUnknown: raw.warnings?.includes(ORIGIN_WARNING) === true },
+    };
   }
 
   /**
@@ -2153,7 +2176,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * unless the operation's budget ran out. A screen with a secure field that
    * has no bounds to mask, or whose tree was cut short so a secure field may
    * be missing from it, takes none and reports no regions masked, so the
-   * harness knows the pixels were withheld.
+   * harness knows the pixels were withheld. `reread` gets the screen read
+   * after the screenshot, which is agent-device's newest capture.
    */
   private async capturePixels(
     operation: OperationContext,
@@ -2162,6 +2186,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     viewport: ViewportSize,
     capture: ScreenshotCapture,
     budget: InputBudget,
+    reread: (screen: ProjectedScreen) => void,
   ): Promise<{ pixels?: ObservationPixels; masked: number } | undefined> {
     const secure = secureBounds(projected);
     // A cut tree may have left a secure field out, so nothing proves the masks cover every credential on screen.
@@ -2174,13 +2199,15 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       return undefined;
     }
     // The snapshot and the screenshot are two device calls: read again, and withhold the image when a secure field moved, came, or went between them.
-    let after: SecurePlacement;
+    let after: SecurePlacement & { readonly screen: ProjectedScreen };
     try {
       after = await this.securePlacement(operation, this.interactiveSnapshots, budget);
     } catch (cause) {
       if (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') throw cause;
       return secure.length > 0 ? { masked: 0 } : undefined;
     }
+    // The read after the screenshot is agent-device's newest capture, so the observation's refs move onto it.
+    reread(after.screen);
     if (!samePlacement({ secure, viewport: projected.viewport, truncated }, after)) {
       // Only a secure field, seen in either read or possibly left out of a cut one, makes the change a matter of masking.
       return secure.length > 0 || after.truncated || after.secure === undefined || after.secure.length > 0 ? { masked: 0 } : undefined;
