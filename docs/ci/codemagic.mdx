@@ -115,8 +115,10 @@ definitions:
         set -o pipefail
         cd e2e
         mkdir -p .e2e
+        # Sample only: list your own test files here, or drop $FILES below to run the whole suite.
         FILES="tests/sign-in.e2e.ts tests/order.e2e.ts"
-        # The agent test runs when there is a key to run it live, or a recording to replay.
+        # Sample only: the agent test runs with AI_GATEWAY_API_KEY or a committed recording for this
+        # platform. For another model provider, check its key variable here instead.
         if [ -n "${AI_GATEWAY_API_KEY:-}" ] || grep -qs '"targetId": "ios"' .e2e/cache/*.json; then
           FILES="$FILES tests/agent.e2e.ts"
         fi
@@ -160,13 +162,16 @@ definitions:
         set -o pipefail
         cd e2e
         mkdir -p .e2e
+        # Sample only: list your own test files here, or drop $FILES below to run the whole suite.
         FILES="tests/sign-in.e2e.ts tests/order.e2e.ts"
-        # The agent test runs when there is a key to run it live, or a recording to replay.
+        # Sample only: the agent test runs with AI_GATEWAY_API_KEY or a committed recording for this
+        # platform. For another model provider, check its key variable here instead.
         if [ -n "${AI_GATEWAY_API_KEY:-}" ] || grep -qs '"targetId": "android"' .e2e/cache/*.json; then
           FILES="$FILES tests/agent.e2e.ts"
         fi
         npx e2e run --target android --reporter list,junit $FILES 2>&1 | tee .e2e/run.log
       test_report: e2e/.e2e/junit.xml
+
 workflows:
   e2e-ios:
     name: e2e iOS
@@ -260,6 +265,8 @@ you add under **Developer Portal**. The workflow refers to both by name.
 This is the sample's `release-ios` workflow with its signing and publishing
 blocks switched on. It reuses the steps defined above, so the tests that
 gate a release are the ones that run on every push.
+Only let people you trust push `v*` tags, because a tag starts a build that
+holds your signing and publishing credentials.
 
 ```yaml title="codemagic.yaml" expandable
 workflows:
