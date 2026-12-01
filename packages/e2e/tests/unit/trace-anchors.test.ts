@@ -522,6 +522,18 @@ describe('deltaMismatch', () => {
     expect(holds([{ role: 'alert', text: '2026年11月15日に期限切れ' }], [due('a', '期限切れ')])).toBe(false);
   });
 
+  it('tells a changed dotted version apart, in a recorded anchor and in an alert, while a changed date still matches', () => {
+    const saved = node('s', { role: 'status', text: 'Saved' });
+    const release = (version: string) => node('r', { text: `Release ${version} deployed` });
+    const recorded = [...describeDelta(nodes([heading]), nodes([heading, saved, release('v1.2026.11.15')]), false).appeared];
+    expect(holds(recorded, [saved, release('v1.2026.11.15')])).toBe(true);
+    expect(holds(recorded, [saved, release('v1.2026.11.16')])).toBe(false);
+    const alert = (id: string, text: string) => node(id, { role: 'alert', text });
+    expect(holds([{ role: 'alert', text: 'Driver 2024.10.1.3 installed' }], [alert('a', 'Driver 2024.10.2.3 installed')])).toBe(false);
+    expect(holds([{ role: 'alert', text: 'Build 15.11.2026.3 failed' }], [alert('a', 'Build 16.11.2026.3 failed')])).toBe(false);
+    expect(holds([{ role: 'alert', text: 'Due 15.11.2026' }], [alert('a', 'Due 16.11.2026')])).toBe(true);
+  });
+
   it('skips a date with an ordinal suffix as volatile when the step has a stable result', () => {
     const before = nodes([heading]);
     const after = nodes([heading, node('s', { role: 'status', text: 'Task created' }), node('d', { text: 'Due October 26th' })]);
@@ -547,7 +559,7 @@ describe('deltaMismatch', () => {
     }
     const counts = nodes([heading, node('s', { role: 'status', text: 'Task created' }), node('m', { text: '3月' }), node('v', { text: 'v1.2.2026' })]);
     expect(describeDelta(before, counts, false).appeared).toEqual([{ role: 'status', text: 'Task created' }, { text: '3月' }, { text: 'v1.2.2026' }]);
-    for (const text of ['Ref 2026/11/155', 'Ref 15.11.20261', 'Ref 123月15日', 'Ref 123時30分']) {
+    for (const text of ['Ref 2026/11/155', 'Ref 15.11.20261', 'Ref 123月15日', 'Ref 123時30分', 'Release v1.2026.11.15 deployed', 'Driver 2024.10.1.3', 'Build 15.11.2026.3']) {
       const after = nodes([heading, node('s', { role: 'status', text: 'Task created' }), node('r', { text })]);
       expect(describeDelta(before, after, false).appeared, text).toHaveLength(2);
     }
