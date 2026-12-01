@@ -517,8 +517,33 @@ describe('replayTrace: bare-point drags', () => {
         dragsFrom: { x: 100, y: 50 },
       },
       {
-        label: 'stops when the source group grows to three and drops back to two',
-        looks: [[card, twin], [card, twin, third], [moved, twin, lane]],
+        label: 'stops when the source group grows to three',
+        looks: [[card, twin], [card, twin, third]],
+        stops: 'target-ambiguous',
+      },
+      {
+        label: 'stops when a unique source gains a look-alike under the recorded point and moves away while the destination loads',
+        looks: [[card], [at(card, 700), twinInPlace, lane]],
+        stops: 'target-ambiguous',
+      },
+      {
+        label: 'stops on the look that look-alike shows, before the destination does',
+        looks: [[card], [at(card, 700), twinInPlace]],
+        stops: 'target-ambiguous',
+      },
+      {
+        label: 'stops when a unique source gains a look-alike anywhere while the destination loads, as nothing tells the two apart',
+        looks: [[card], [card, twin, lane]],
+        stops: 'target-ambiguous',
+      },
+      {
+        label: 'stops when the source group grows to three with the newcomer under the recorded point',
+        looks: [[card, twin], [at(card, 700), twin, as(card, 'new'), lane]],
+        stops: 'target-ambiguous',
+      },
+      {
+        label: 'stops when a visible drop target gains a look-alike under its recorded point while the source loads',
+        looks: [[hidden(card), lane], [card, at(lane, 900), as(lane, 'other')]],
         stops: 'target-ambiguous',
       },
       {

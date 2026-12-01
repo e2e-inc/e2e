@@ -510,22 +510,19 @@ interface Ends {
  * before its point can be placed (mounted hidden, with no box yet, or
  * outside the viewport) is still loading, whichever look it turns up on,
  * and is waited for like one that is not listed. An endpoint its point picks
- * out of look-alikes can wait for the other end. If its group loses a candidate
- * during the wait, or it is re-found where its point
- * cannot be placed, the drag stops.
+ * out of look-alikes, or that is unique, can wait for the other end. If its
+ * group gains or loses a candidate during the wait, or it is re-found where
+ * its point cannot be placed, the drag stops.
  *
  * That guard is a count of the endpoint's visible look-alikes, compared with
  * the look before, as the `twinLeft` refusal is a count: an engine may
- * renumber its nodes between looks, so nothing else tells them apart. It
- * stops on purpose when the group grows and drops back (2, 3, 2) and when
- * a twin stays listed but goes hidden: a control left, and it may have been
- * the source. It cannot see a source and a twin that swap places at the
- * same count; the recorded point then picks the twin, as it does among
- * look-alikes on a single look (`placeWithin`). Nor does it stop when the
- * group grows and stays grown: a same-named control that mounts under the
- * recorded point while the drag waits, beside a unique visible end or a
- * group of look-alikes, is picked by the point on the last look the same
- * way.
+ * renumber its nodes between looks, so nothing else tells them apart. A
+ * control that joins the group may sit under the recorded point, where the
+ * point would pick it; one that leaves may have been the end. So it stops on
+ * purpose when a look-alike mounts anywhere on screen, and when a twin stays
+ * listed but goes hidden. It cannot see a source and a twin that swap places
+ * at the same count; the recorded point then picks the twin, as it does among
+ * look-alikes on a single look (`placeWithin`).
  * Returns the last look judged; nothing when no look could be read.
  */
 async function relocateEnds(
@@ -588,20 +585,27 @@ async function relocateEnds(
 function pointGroupGuard(descriptor: TraceTargetDescriptor | undefined, places: ((relocated: Relocated) => boolean) | undefined) {
   let countGroup: ReturnType<typeof relocationGroupCounter>;
   let previousCount = 0;
+  let placeable: (node: RedactedNode | undefined) => boolean = () => false;
   return (screen: SemanticScreen, end: Relocated | undefined, unplaced: boolean, waiting: boolean): boolean => {
-    if (countGroup === undefined && waiting && descriptor !== undefined && descriptor.position === undefined
-      && end?.kind === 'failed' && end.failure === 'target-ambiguous' && places?.(end)) {
-      countGroup = relocationGroupCounter(descriptor, screen.nodes);
-    }
-    if (countGroup === undefined) return false;
-    const count = countGroup(screen.nodes, (node) => {
+    placeable = (node) => {
       const box = visibleBox(node);
       if (box === undefined) return false;
       // The first whole pixel inside the box must still be available in this viewport.
       const first = { x: Math.ceil(box.x), y: Math.ceil(box.y) };
       return containsPoint(box, clampToViewport(first, screen.viewport));
-    });
-    const lost = unplaced || count < previousCount;
+    };
+    // A unique end found while the other loads counts too: a look-alike that joins it is the same risk as one that joins a group.
+    const picked = end?.kind === 'found' || (end?.kind === 'failed' && end.failure === 'target-ambiguous');
+    if (countGroup === undefined && waiting && descriptor !== undefined && descriptor.position === undefined
+      && picked && places?.(end)) {
+      countGroup = relocationGroupCounter(descriptor, screen.nodes);
+      if (countGroup === undefined) return false;
+      previousCount = countGroup(screen.nodes, placeable);
+      return unplaced;
+    }
+    if (countGroup === undefined) return false;
+    const count = countGroup(screen.nodes, placeable);
+    const lost = unplaced || count !== previousCount;
     previousCount = count;
     return lost;
   };
