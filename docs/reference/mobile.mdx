@@ -819,7 +819,7 @@ await expect(screen.getByText('Order #42')).toBeVisible();
 | `POLICY_DENIED` | A `file:`, `data:`, `javascript:`, `view-source:`, `blob:`, or `filesystem:` link. |
 | `INVALID_ARGUMENT` | No app on iOS. |
 | `INVALID_ARGUMENT` | A string that does not parse as an absolute URL. The message names no part of the input, which may carry a magic-link token in its query, path, or userinfo. |
-| `TEST_SETUP_FAILED` | A launch agent-device attempts for the link's app (a web link on iOS, a link bound to an app on Android) reports that app as not installed. A custom scheme on iOS launches nothing: agent-device hands the URL to the OS, which routes it to whichever installed app handles the scheme, so a missing app is not reported there. A link bound to a missing dotted package or bundle id is `ENGINE_FAILURE`, on Android or iOS. |
+| `TEST_SETUP_FAILED` | A launch agent-device attempts for the link's app (a web link on iOS, a link bound to an app on Android) reports that app as not installed. A custom scheme on iOS is handed to the OS rather than launched as the named app: the OS routes it to whichever installed app handles the scheme, so a missing app is not reported there. A link bound to a missing dotted package or bundle id is `ENGINE_FAILURE`, on Android or iOS. |
 
 #### `closeApp`
 
