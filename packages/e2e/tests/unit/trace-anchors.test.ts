@@ -559,7 +559,7 @@ describe('deltaMismatch', () => {
     }
     const counts = nodes([heading, node('s', { role: 'status', text: 'Task created' }), node('m', { text: '3月' }), node('v', { text: 'v1.2.2026' })]);
     expect(describeDelta(before, counts, false).appeared).toEqual([{ role: 'status', text: 'Task created' }, { text: '3月' }, { text: 'v1.2.2026' }]);
-    for (const text of ['Ref 2026/11/155', 'Ref 15.11.20261', 'Ref 123月15日', 'Ref 123時30分', 'Release v1.2026.11.15 deployed', 'Driver 2024.10.1.3', 'Build 15.11.2026.3']) {
+    for (const text of ['Ref 2026/11/155', 'Ref 15.11.20261', 'Ref 123月15日', 'Ref 123時30分', 'Release v1.2026.11.15 deployed', 'Driver 2024.10.1.3', 'Build 15.11.2026.3', 'Path 2024/10/1/3', 'Ref 2026/11/15abc']) {
       const after = nodes([heading, node('s', { role: 'status', text: 'Task created' }), node('r', { text })]);
       expect(describeDelta(before, after, false).appeared, text).toHaveLength(2);
     }
