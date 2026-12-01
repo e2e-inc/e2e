@@ -1424,19 +1424,22 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /**
-   * Moves the observation's bindings onto a later read of the screen, the one
-   * a pixel capture takes after its screenshot: agent-device admits refs from
-   * its newest capture only. A node no longer where it was keeps its old
-   * binding, which agent-device then refuses as stale.
+   * Moves the observation's and the locator's bindings onto a later read of
+   * the screen, the one a pixel capture takes after its screenshot:
+   * agent-device admits refs from its newest capture only. A node no longer
+   * where it was, or whose input facts changed (secure, disabled, hidden,
+   * purpose), keeps its old binding, which agent-device then refuses as
+   * stale, so a change between the reads is never carried onto the new one.
    */
   private rebindTo(screen: ProjectedScreen): void {
     this.latestScreen = screen;
-    this.generation = new Map(
-      [...this.generation].map(([id, binding]) => {
-        const found = this.samePlace(binding, screen.index);
-        return [id, found === undefined ? binding : { ...this.bind(found, screen), id }];
-      }),
-    );
+    const moved = (binding: NodeBinding): NodeBinding => {
+      const found = this.samePlace(binding, screen.index);
+      if (found === undefined || !sameInputFacts(binding.node, found.node)) return binding;
+      return { ...this.bind(found, screen), id: binding.id };
+    };
+    this.generation = new Map([...this.generation].map(([id, binding]) => [id, moved(binding)]));
+    for (const [id, binding] of this.located) this.located.set(id, moved(binding));
   }
 
   /** The node a binding stands for in a snapshot, when it is still where it was. */
@@ -1551,11 +1554,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const raw = await this.snapshotOrEmpty(operation, false, budget);
     const projected = this.project(raw);
     const found = this.refind(entry, projected.index);
-    if (input && (isTruncated(raw) || found === undefined ||
-      entry.node.inputPurpose !== found.node.inputPurpose ||
-      entry.node.states?.disabled !== found.node.states?.disabled ||
-      entry.node.states?.secure !== found.node.states?.secure ||
-      entry.node.states?.hidden !== found.node.states?.hidden)) {
+    if (input && (isTruncated(raw) || found === undefined || !sameInputFacts(entry.node, found.node))) {
       throw new EngineError('NODE_STALE', `input node ${entry.id} changed before mutation; observe and authorize it again`, { retryable: true });
     }
     if (found === undefined) {
@@ -2232,6 +2231,14 @@ interface SecurePlacement {
   readonly secure: readonly Rect[] | undefined;
   readonly viewport: ViewportSize | undefined;
   readonly truncated: boolean;
+}
+
+/** Whether a node read again keeps the facts an input action is authorized on. */
+function sameInputFacts(before: SemanticNode, after: SemanticNode): boolean {
+  return before.inputPurpose === after.inputPurpose &&
+    before.states?.disabled === after.states?.disabled &&
+    before.states?.secure === after.states?.secure &&
+    before.states?.hidden === after.states?.hidden;
 }
 
 /**

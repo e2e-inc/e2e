@@ -4214,6 +4214,25 @@ describe('snapshot generations', () => {
     expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: formatPinnedRef('@e4', 8) });
   });
 
+  it('moves located refs onto the read after a pixel screenshot, but never a node whose input facts changed', async () => {
+    const h = harness({ transition: 0 });
+    h.fake.respond('capture.screenshot', (args) => {
+      writeFileSync((args as { path: string }).path, encodePng({ width: 195, height: 422, channels: 4, pixels: new Uint8Array(195 * 422 * 4).fill(255) }));
+      return { path: (args as { path: string }).path };
+    });
+    await openAttempt(h);
+    const captures = () => h.fake.methods().filter((method) => method === 'capture.snapshot').length;
+    // Two locates, the observation's read, then the read after its screenshot, which turns Back disabled.
+    generations(h, () => (captures() >= 4 ? SETTINGS_NODES.map((node) => (node.label === 'Back' ? { ...node, enabled: false } : node)) : SETTINGS_NODES));
+    const step: OperationContext = { ...operation(), origin: 'test' };
+    const [about] = await h.engine.locate!(testIdQuery('ABOUT'), step);
+    const [back] = await h.engine.locate!(testIdQuery('BackButton'), step);
+    await h.engine.observe!(step, { pixels: true });
+    await h.engine.perform!(about!.ref, { kind: 'tap' }, step);
+    expect(h.fake.lastArgs('interactions.press')).toEqual({ ref: formatPinnedRef('@e4', 10) });
+    await expect(h.engine.perform!(back!.ref, { kind: 'tap' }, step)).rejects.toMatchObject({ code: 'NODE_STALE' });
+  });
+
   it('drags between nodes located in separate captures from the newest one', async () => {
     const h = harness({ transition: 0 });
     await openAttempt(h);
