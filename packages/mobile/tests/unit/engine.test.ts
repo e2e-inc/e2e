@@ -1515,7 +1515,7 @@ describe('observation', () => {
     });
 
     /** An open attempt whose reads of the screen take the next screen in line, or fail with the next error; the last one stays. */
-    async function bracketed(...screens: (ReturnType<typeof screen> | { nodes: object[] } | Error)[]) {
+    async function bracketed(...screens: (ReturnType<typeof screen> | { nodes: object[]; truncated?: boolean; snapshotQuality?: object } | Error)[]) {
       const h = harness();
       h.fake.respond('capture.screenshot', (args) => {
         writeFileSync((args as { path: string }).path, png);
@@ -1602,18 +1602,18 @@ describe('observation', () => {
       const cut = { ...screen(), truncated: true };
       for (const reads of [[cut, screen()], [screen(), cut]]) {
         const h = await bracketed(...reads);
-        const observed = await h.engine.observe!(operation(), { pixels: true });
-        expect(observed.pixels).toBeUndefined();
-        expect(observed.maskedRegionCount).toBe(0);
+        const shot = await h.engine.observe!(operation(), { pixels: true });
+        expect(shot.pixels).toBeUndefined();
+        expect(shot.maskedRegionCount).toBe(0);
       }
     });
 
     it('still ships the pixels of a sparse read, which agent-device did not cut', async () => {
       const sparse = { ...screen(), snapshotQuality: { state: 'sparse' } };
       const h = await bracketed(sparse);
-      const observed = await h.engine.observe!(operation(), { pixels: true });
-      expect(observed.truncated).toBe(true);
-      expect(observed.pixels).toBeDefined();
+      const shot = await h.engine.observe!(operation(), { pixels: true });
+      expect(shot.truncated).toBe(true);
+      expect(shot.pixels).toBeDefined();
     });
 
     it('refuses a screenshot artifact of a screen whose tree keeps being cut short, and writes nothing', async () => {
