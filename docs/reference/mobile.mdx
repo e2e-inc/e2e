@@ -1209,9 +1209,10 @@ added, or gone) or report different screen sizes, the observation goes
 without pixels, and `app.screenshot()` tries once more, then fails with
 `POLICY_DENIED` if they still differ. Only the two reads are compared, so a
 field that moves and returns between them goes unnoticed. A read that
-agent-device cut short (`truncated`) may leave a secure field out, so a
-screen read that way also goes without pixels, and `app.screenshot()` fails
-with `POLICY_DENIED`; a read that is only sparse keeps them. When the second
+agent-device cut short (`truncated`) may leave a secure field out, so it
+counts as a change: the observation goes without pixels, and
+`app.screenshot()` fails with `POLICY_DENIED` only when its retry is cut
+short too. A read that is only sparse keeps its pixels. When the second
 read fails, the observation goes without pixels and continues, unless the
 read timed out, which fails the observation the way a timed-out screenshot
 does; `app.screenshot()` fails with the device's error and writes nothing.

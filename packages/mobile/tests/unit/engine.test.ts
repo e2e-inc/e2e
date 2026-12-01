@@ -1610,6 +1610,7 @@ describe('observation', () => {
 
     it('still ships the pixels of a sparse read, which agent-device did not cut', async () => {
       const sparse = { ...screen(), snapshotQuality: { state: 'sparse' } };
+      autoAdvanceTimers();
       const h = await bracketed(sparse);
       const shot = await h.engine.observe!(operation(), { pixels: true });
       expect(shot.truncated).toBe(true);
