@@ -261,6 +261,17 @@ describe('replayTrace: bare-point taps', () => {
     expect(host.calls).not.toContain('tapAt');
   });
 
+  it('hands off when the pixel placed in the look-alike the point picks also lies in a sibling that overlaps it', async () => {
+    // (300, 60) lies only in the left map; its middle, x 260, lies in the right one too.
+    const left: SemanticNode = { ref: { id: 'a', revision: 'r1' }, role: 'img', name: 'Map', rect: { x: 120, y: 0, width: 280, height: 200 } };
+    const right: SemanticNode = { ref: { id: 'b', revision: 'r1' }, role: 'img', name: 'Map', rect: { x: 240, y: 0, width: 200, height: 50 } };
+    const within = { target: { role: 'img', name: 'Map' }, fx: 0.5, fy: 0.1 };
+    const host = makeHost({ nodes: [left, right] });
+    const outcome = await replayTrace(host, trace([{ ...pin, within }]));
+    expect(outcome).toMatchObject({ completed: false, executed: 0, stopReason: 'target-ambiguous' });
+    expect(host.calls).not.toContain('tapAt');
+  });
+
   it('hands off among look-alikes when the point settles nothing or the viewport changed', async () => {
     const left: SemanticNode = { ref: { id: 'a', revision: 'r1' }, role: 'img', name: 'Map', rect: { x: 0, y: 0, width: 200, height: 200 } };
     const right: SemanticNode = { ref: { id: 'b', revision: 'r1' }, role: 'img', name: 'Map', rect: { x: 200, y: 0, width: 200, height: 200 } };
@@ -539,6 +550,11 @@ describe('replayTrace: bare-point drags', () => {
       {
         label: 'stops when the source group grows to three with the newcomer under the recorded point',
         looks: [[card, twin], [at(card, 700), twin, as(card, 'new'), lane]],
+        stops: 'target-ambiguous',
+      },
+      {
+        label: 'stops when the dispatched pixel lands where a sibling look-alike overlaps the source the point picks',
+        looks: [[card, twin], [at(card, 60), at(twin, 150), lane]],
         stops: 'target-ambiguous',
       },
       {

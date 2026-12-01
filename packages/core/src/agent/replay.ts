@@ -760,7 +760,17 @@ function placeWithin(
   const containing = relocated.candidates
     .map((id) => visibleBox(nodes.get(id)))
     .filter((box): box is Box => box !== undefined && containsPoint(box, planned.point));
-  if (containing.length === 1) return inside(containing[0]!, viewport);
+  if (containing.length === 1) {
+    const picked = containing[0]!;
+    const at = inside(picked, viewport);
+    if (at === undefined) return undefined;
+    // The pixel sent must land in the picked look-alike alone, or in one nested inside it: a sibling that overlaps it there may be on top.
+    const kept = clampToViewport(at, viewport);
+    const overlapped = relocated.candidates
+      .map((id) => visibleBox(nodes.get(id)))
+      .some((box) => box !== undefined && box !== picked && containsPoint(box, kept) && !containsBox(picked, box));
+    return overlapped ? undefined : at;
+  }
   // Several look-alikes hold the point and nest: a host view and the view
   // inside it, a group inside a group, an anonymous container among its
   // kind. Whichever of them is the recorded node, the recorded point on a
