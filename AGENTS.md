@@ -962,8 +962,8 @@ trees, on both platforms, without a device.
   the newest Node 22, 24, and 26 and on the `engines.node` floors (22.22.3,
   24.8.0), as twelve jobs per version (eight
   `vitest --shard`s of e2e's own suite, then the packages in four groups,
-  the last of them every package no other names; each job runs one of the
-  root `test:*` scripts that `pnpm test` runs in turn), the CLI on Bun 1.4.3 and the
+  the last of them every package no other names; each job runs one or two of
+  the root `test:*` scripts that `pnpm test` runs in turn), the CLI on Bun 1.4.3 and the
   latest Bun, `scripts/install-smoke.ts`, a fresh install of the packed
   packages with pnpm 11 and 12, and `crates` and `native` on `blacksmith-6vcpu-macos-26`
   (the desktop driver's `cargo fmt --check`, clippy, and `cargo test`, then a

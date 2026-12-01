@@ -185,9 +185,9 @@ jobs:
         uses: ./.github/actions/chromium
         with:
           only-shell: false
-      # Each leg runs one of the root `test:*` scripts, which `pnpm test`
-      # runs one after another, so the legs and `pnpm test` name the same
-      # packages. `runner n/8` is a shard of e2e's suite: its integration
+      # Each leg runs one or two of the root `test:*` scripts, which
+      # `pnpm test` runs one after another, so the legs and `pnpm test` name
+      # the same packages. `runner n/8` is a shard of e2e's suite: its integration
       # tests are six of the seven minutes, three files at a time
       # (vitest.config.ts), so more machines is what shortens them. Vitest
       # shards whole files, and one file of the desktop engine takes two and
