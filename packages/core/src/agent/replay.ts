@@ -510,18 +510,20 @@ interface Ends {
  * before its point can be placed (mounted hidden, with no box yet, or
  * outside the viewport) is still loading, whichever look it turns up on,
  * and is waited for like one that is not listed. An endpoint its point picks
- * out of look-alikes, or that is unique, can wait for the other end. If its
- * group gains or loses a candidate during the wait, or it is re-found where
- * its point cannot be placed, the drag stops.
+ * out of look-alikes, or that is found alone, can wait for the other end.
  *
- * That guard is a count of the endpoint's visible look-alikes, compared with
- * the look before, as the `twinLeft` refusal is a count: an engine may
- * renumber its nodes between looks, so nothing else tells them apart. A
- * control that joins the group may sit under the recorded point, where the
- * point would pick it; one that leaves may have been the end. So it stops on
- * purpose when a look-alike mounts anywhere on screen, and when a twin stays
- * listed but goes hidden. It cannot see a source and a twin that swap places
- * at the same count; the recorded point then picks the twin, as it does among
+ * Nothing tells two same-named controls apart across looks: an engine may
+ * renumber its nodes, so the guard (`pointGroupGuard`) works by counts, as the
+ * `twinLeft` refusal does. An end found alone stops the drag once a look-alike
+ * is listed beside it, shown or not, since the newcomer may sit under the
+ * recorded point; it may leave and come back meanwhile, as a unique control
+ * may on a single look. A group the point picks from stops the drag when it
+ * gains or loses a visible candidate, or when the end is re-found where its
+ * point cannot be placed: a control that joins may be the one under the
+ * point, and one that leaves may have been the end. So it stops on purpose
+ * when a look-alike mounts anywhere on screen, and when a twin stays listed
+ * but goes hidden. It cannot see a source and a twin that swap places at the
+ * same count; the recorded point then picks the twin, as it does among
  * look-alikes on a single look (`placeWithin`).
  * Returns the last look judged; nothing when no look could be read.
  */
@@ -581,29 +583,36 @@ async function relocateEnds(
   return settled ?? latest;
 }
 
-/** Once a point distinguishes twins, a later look must still contain the group it picked from. */
+/**
+ * Once a point distinguishes twins, a later look must still contain the group
+ * it picked from, no larger and no smaller. An end found alone must stay
+ * alone: it may leave and come back while the other end loads, as a unique
+ * control does on a single look, but a look-alike listed beside it may be the
+ * one under the recorded point.
+ */
 function pointGroupGuard(descriptor: TraceTargetDescriptor | undefined, places: ((relocated: Relocated) => boolean) | undefined) {
   let countGroup: ReturnType<typeof relocationGroupCounter>;
   let previousCount = 0;
-  let placeable: (node: RedactedNode | undefined) => boolean = () => false;
+  let startedAlone = false;
   return (screen: SemanticScreen, end: Relocated | undefined, unplaced: boolean, waiting: boolean): boolean => {
-    placeable = (node) => {
+    const placeable = (node: RedactedNode | undefined): boolean => {
       const box = visibleBox(node);
       if (box === undefined) return false;
       // The first whole pixel inside the box must still be available in this viewport.
       const first = { x: Math.ceil(box.x), y: Math.ceil(box.y) };
       return containsPoint(box, clampToViewport(first, screen.viewport));
     };
-    // A unique end found while the other loads counts too: a look-alike that joins it is the same risk as one that joins a group.
-    const picked = end?.kind === 'found' || (end?.kind === 'failed' && end.failure === 'target-ambiguous');
-    if (countGroup === undefined && waiting && descriptor !== undefined && descriptor.position === undefined
-      && picked && places?.(end)) {
+    if (countGroup === undefined) {
+      const picked = end?.kind === 'found' || (end?.kind === 'failed' && end.failure === 'target-ambiguous');
+      if (!waiting || descriptor === undefined || descriptor.position !== undefined || !picked || !places?.(end)) return false;
       countGroup = relocationGroupCounter(descriptor, screen.nodes);
       if (countGroup === undefined) return false;
+      startedAlone = end?.kind === 'found';
       previousCount = countGroup(screen.nodes, placeable);
-      return unplaced;
+      return false;
     }
-    if (countGroup === undefined) return false;
+    // Any look-alike listed beside it, shown or not, may have taken its place; a twin refusal keeps looking for the recorded test id.
+    if (startedAlone) return end?.kind === 'failed' && end.failure === 'target-ambiguous' && end.twinLeft !== true;
     const count = countGroup(screen.nodes, placeable);
     const lost = unplaced || count !== previousCount;
     previousCount = count;

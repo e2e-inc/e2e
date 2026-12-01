@@ -563,6 +563,31 @@ describe('replayTrace: bare-point drags', () => {
         stops: 'target-ambiguous',
       },
       {
+        label: 'stops when a unique source goes hidden and a look-alike shows under the recorded point',
+        looks: [[card], [hidden(card), twinInPlace, lane]],
+        stops: 'target-ambiguous',
+      },
+      {
+        label: 'keeps waiting for a unique source that leaves for a look while the destination loads',
+        looks: [[card], [], [card, lane]],
+        dragsFrom: { x: 100, y: 50 },
+      },
+      {
+        label: 'keeps waiting for a unique source that is hidden for a look while the destination loads',
+        looks: [[card], [hidden(card)], [card, lane]],
+        dragsFrom: { x: 100, y: 50 },
+      },
+      {
+        label: 'keeps waiting for a unique source that scrolls out of view for a look while the destination loads',
+        looks: [[card], [at(card, 1300)], [card, lane]],
+        dragsFrom: { x: 100, y: 50 },
+      },
+      {
+        label: 'keeps waiting for a unique drop target that leaves for a look while the source loads',
+        looks: [[hidden(card), lane], [hidden(card)], [card, lane]],
+        dragsFrom: { x: 100, y: 50 },
+      },
+      {
         label: 'stops when a twin stays listed but goes hidden',
         looks: [[card, twin], [moved, hidden(twin), lane]],
         stops: 'target-ambiguous',

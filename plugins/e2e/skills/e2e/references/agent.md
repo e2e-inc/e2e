@@ -240,8 +240,8 @@ takes over from the current screen when the app no longer matches.
   and runs live every run.
 - A cached tap, hover, or drag at a point recorded inside a control waits
   until the point lands inside that control on screen, and a drag that
-  waits for one end stops if a control named like the other end appears on
-  screen or leaves it meanwhile.
+  waits for one end stops if a control named like the other end appears
+  meanwhile, or leaves while the recorded point has to pick between them.
 - While you fix a test, keep the cache on so confirmed goals replay (topic
   `debugging`, "Rerunning a test while you fix it"). Use `--no-cache` to
   rule out a stale replay (topic `debugging`, "Tools") and for one live run

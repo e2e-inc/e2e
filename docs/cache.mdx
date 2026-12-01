@@ -141,7 +141,8 @@ model calls:
    if a match is ambiguous. A tap, hover, or drag at a point recorded inside
    a control waits until the point lands inside that control on screen, and
    a drag that waits for one end stops if a control named like the other
-   end appears on screen or leaves it meanwhile.
+   end appears meanwhile, or leaves while the recorded point has to pick
+   between them.
 3. **Check the end state** (final route plus the controls that appeared,
    disappeared, or changed state).
 4. **Finish with zero model calls**, or hand off to the live agent with a
