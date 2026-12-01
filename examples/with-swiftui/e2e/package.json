@@ -5,8 +5,7 @@
   "scripts": {
     "build:macos": "xcodebuild build -project ../HelloApp.xcodeproj -scheme HelloApp -configuration Debug -destination 'generic/platform=macOS' -derivedDataPath ../build -quiet",
     "test:e2e:ios": "e2e run --target ios",
-    "pretest:e2e:macos": "npm run build:macos",
-    "test:e2e:macos": "e2e run --target macos --headed"
+    "test:e2e:macos": "npm run build:macos && e2e run --target macos --headed"
   },
   "devDependencies": {
     "@e2e-dev/desktop": "0.1.0",
