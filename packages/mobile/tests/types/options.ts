@@ -6,6 +6,9 @@ import type { DeviceLease, DeviceProvider, DeviceRequest, DeviceSession, MobileO
 ({ platform: 'ios', settle: 200, transition: 500, snapshot: 'interactive' }) satisfies MobileOptions;
 // `false` skips the settle wait, and a value read from the environment needs no conditional spread.
 ({ platform: 'ios', settle: false, device: process.env['E2E_DEVICE'] }) satisfies MobileOptions;
+({ platform: 'ios', keepSessionsOpen: true }) satisfies MobileOptions;
+// A switch read from the environment is the config's comparison, not the engine's.
+({ platform: 'ios', keepSessionsOpen: process.env['NO_RESET'] === 'true' }) satisfies MobileOptions;
 
 const farm = {
   name: 'farm',
@@ -27,6 +30,8 @@ const farm = {
 ({ platform: 'ios', settle: true }) satisfies MobileOptions;
 // @ts-expect-error the transition budget is a number of milliseconds.
 ({ platform: 'ios', transition: '500ms' }) satisfies MobileOptions;
+// @ts-expect-error keepSessionsOpen is a boolean; a raw environment string is not.
+({ platform: 'ios', keepSessionsOpen: process.env['NO_RESET'] }) satisfies MobileOptions;
 // @ts-expect-error a device is a name, a pool of names, or a provider; a lease is none of those.
 ({ platform: 'ios', device: { id: 'lease-1', daemon: { baseUrl: 'http://10.0.0.7:4700' } } }) satisfies MobileOptions;
 // @ts-expect-error a provider releases what it leased.
