@@ -773,11 +773,14 @@ function placeWithin(
     const picked = containing[0]!;
     const at = inside(picked, viewport);
     if (at === undefined) return undefined;
-    // The pixel sent must land in the picked look-alike alone, or in one nested inside it: a sibling that overlaps it there may be on top.
+    // The pixel sent must land in the picked look-alike alone. Another one
+    // there may be drawn on top, even one whose box lies inside the picked
+    // box: the tree carries no ancestry to call it a child. In an unchanged
+    // layout the pixel is the recorded point, which lies in no other box.
     const kept = clampToViewport(at, viewport);
     const overlapped = relocated.candidates
       .map((id) => visibleBox(nodes.get(id)))
-      .some((box) => box !== undefined && box !== picked && containsPoint(box, kept) && !containsBox(picked, box));
+      .some((box) => box !== undefined && box !== picked && containsPoint(box, kept));
     return overlapped ? undefined : at;
   }
   // Several look-alikes hold the point and nest: a host view and the view
