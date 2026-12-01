@@ -2334,7 +2334,28 @@ describe('perform', () => {
     await expect(h.engine.perform!(toggle.ref, { kind: 'check' }, { ...operation(), origin: 'test', timeoutMs: 400 })).rejects.toMatchObject({
       code: 'NOT_ACTIONABLE',
       message: expect.stringContaining('its checked state did not change'),
+      cause: expect.any(Error),
     });
+  });
+
+  it('reads a toggle that was renamed but stayed off as unchanged, not as already replaced', async () => {
+    const h = harness();
+    let pressed = false;
+    const rows = () =>
+      SETTINGS_NODES.map((node) =>
+        node.label === 'Airplane Mode' && pressed ? { ...node, label: 'Airplane Mode (connecting)' } : node,
+      );
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, nodes: rows() }));
+    h.fake.respond('interactions.press', () => {
+      pressed = true;
+    });
+    await openAttempt(h);
+    const toggle = await observed(h, 'Airplane Mode');
+    await expect(h.engine.perform!(toggle.ref, { kind: 'check' }, { ...operation(), timeoutMs: 500 })).rejects.toMatchObject({
+      code: 'NOT_ACTIONABLE',
+      message: expect.stringContaining('its checked state did not change'),
+    });
+    expect(h.fake.methods().filter((method) => method === 'capture.snapshot').length).toBeGreaterThan(2);
   });
 
   it('passes a toggle whose label spells its state when the stale read comes first', async () => {

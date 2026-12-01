@@ -1739,8 +1739,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    */
   private async confirmChecked(entry: NodeBinding, wanted: boolean, operation: OperationContext, budget: InputBudget): Promise<void> {
     const verb = wanted ? 'check' : 'uncheck';
-    const unchanged = (detail = ''): EngineError =>
-      notActionable(`${verb} tapped node ${entry.id} but its checked state did not change${detail}`);
+    const unchanged = (detail = '', cause?: unknown): EngineError => {
+      const error = notActionable(`${verb} tapped node ${entry.id} but its checked state did not change${detail}`);
+      return cause === undefined ? error : new EngineError(error.code, error.message, { retryable: false, cause });
+    };
     let seen = false;
     for (;;) {
       const startedMs = Date.now();
@@ -1751,25 +1753,25 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         const index = this.project(raw).index;
         truncated = isTruncated(raw);
         // A toggle whose label spells its state is a new name after the tap:
-        // the same role and test id in the same place, already as wanted. It
+        // the same role and test id in the same place, whatever its state. It
         // goes first, so a sibling toggle that still carries the old label
-        // cannot be mistaken for the control.
+        // cannot be mistaken for the control, and a renamed toggle that did
+        // not change is read as unchanged, not as replaced.
         found =
           index.find(
             (candidate) =>
               candidate.node.role === entry.node.role &&
               candidate.node.testId === entry.node.testId &&
-              sameRect(candidate.node.rect, entry.node.rect) &&
-              candidate.node.states?.checked === wanted,
+              sameRect(candidate.node.rect, entry.node.rect),
           ) ?? this.refind(entry, index);
       } catch (cause) {
         if (operation.signal.aborted) throw cause;
         // A read the deadline cut off is a toggle that did not change in time.
         if (cause instanceof EngineError && (cause.code === 'ACTION_MAY_HAVE_COMMITTED' || cause.code === 'OPERATION_TIMEOUT')) {
-          throw unchanged(' before the device answered the last read');
+          throw unchanged(' before the device answered the last read', cause);
         }
         // A capture the app is still drawing says nothing about the toggle.
-        if (!isUnreadableCapture(cause) || budget.remainingMs() < Date.now() - startedMs) throw cause;
+        if (!isUnreadableCapture(cause) || budget.remainingMs() <= Date.now() - startedMs + CHECKED_MARGIN_MS) throw cause;
         truncated = true;
       }
       const readMs = Date.now() - startedMs;
@@ -1781,10 +1783,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       }
       if (found !== undefined) seen = true;
       if (found?.node.states?.checked === wanted) return;
-      // Sleep only as long as one more read of this length still fits, with a
-      // margin for timer jitter, so the last poll is a short one, not none.
-      const sleepMs = Math.min(CHECKED_POLL_MS, budget.remainingMs() - readMs - CHECKED_MARGIN_MS);
-      if (sleepMs <= 0) throw unchanged();
+      // Read again while a read this long still fits; the margin for timer
+      // jitter only shortens the pause, so the last poll is a short one.
+      const remainingMs = budget.remainingMs();
+      if (remainingMs <= readMs) throw unchanged();
+      const sleepMs = Math.max(1, Math.min(CHECKED_POLL_MS, remainingMs - readMs - CHECKED_MARGIN_MS));
       await sleep(sleepMs, operation.signal);
       if (operation.signal.aborted) throw new EngineError('CANCELLED', `${verb} cancelled`, { retryable: false });
     }
