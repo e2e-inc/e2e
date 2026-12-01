@@ -1748,6 +1748,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       const startedMs = Date.now();
       let found: ProjectedNode | undefined;
       let truncated = false;
+      let unreadable: unknown;
       try {
         const raw = await this.snapshot(operation.signal, false, budget);
         const index = this.project(raw).index;
@@ -1771,10 +1772,14 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           throw unchanged(' before the device answered the last read', cause);
         }
         // A capture the app is still drawing says nothing about the toggle.
-        if (!isUnreadableCapture(cause) || budget.remainingMs() <= Date.now() - startedMs) throw cause;
+        if (!isUnreadableCapture(cause)) throw cause;
+        unreadable = cause;
         truncated = true;
       }
+      // One measurement decides both the unreadable-capture bound and the stop rule.
       const readMs = Date.now() - startedMs;
+      const remainingMs = budget.remainingMs();
+      if (unreadable !== undefined && remainingMs <= readMs) throw unreadable;
       // A truncated or sparse capture may simply omit the control, so a miss
       // there says nothing about replacement: read again.
       if (found === undefined && !truncated) {
@@ -1785,7 +1790,6 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       if (found?.node.states?.checked === wanted) return;
       // Read again while a read this long still fits; the margin for timer
       // jitter only shortens the pause, so the last poll is a short one.
-      const remainingMs = budget.remainingMs();
       if (remainingMs <= readMs) throw unchanged();
       const sleepMs = Math.max(1, Math.min(CHECKED_POLL_MS, remainingMs - readMs - CHECKED_MARGIN_MS));
       await sleep(sleepMs, operation.signal);

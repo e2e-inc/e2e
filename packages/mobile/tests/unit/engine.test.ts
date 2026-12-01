@@ -2195,6 +2195,7 @@ describe('perform', () => {
   });
 
   it('reads once more in the last stretch of the budget, so a toggle that flips late still counts as checked', async () => {
+    autoAdvanceTimers();
     const h = harness();
     const airplane = toggling(SETTINGS_NODES, { '@e6': [6] });
     let pressed = false;
@@ -2334,7 +2335,7 @@ describe('perform', () => {
     await expect(h.engine.perform!(toggle.ref, { kind: 'check' }, { ...operation(), origin: 'test', timeoutMs: 400 })).rejects.toMatchObject({
       code: 'NOT_ACTIONABLE',
       message: expect.stringContaining('its checked state did not change'),
-      cause: expect.any(Error),
+      cause: expect.objectContaining({ code: 'ACTION_MAY_HAVE_COMMITTED' }),
     });
   });
 
@@ -2376,6 +2377,48 @@ describe('perform', () => {
     const toggle = await observed(h, 'Airplane Mode');
     await expect(h.engine.perform!(toggle.ref, { kind: 'check' }, operation())).resolves.toBeUndefined();
     expect(reads).toBe(2);
+  });
+
+  /** A device whose first capture after the tap takes `readMs` and is unreadable, then answers at once; the toggle is on by then. */
+  async function unreadableAfterSlowRead(readMs: number, timeoutMs: number): Promise<{ result: Promise<void>; reads: () => number }> {
+    autoAdvanceTimers();
+    const h = harness();
+    const airplane = toggling(SETTINGS_NODES, { '@e6': [6] });
+    let pressed = false;
+    let reads = 0;
+    h.fake.respond('capture.snapshot', async () => {
+      if (!pressed) return { ...SETTINGS_SNAPSHOT, nodes: airplane.nodes() };
+      reads += 1;
+      if (reads > 1) return { ...SETTINGS_SNAPSHOT, nodes: airplane.nodes() };
+      await sleep(readMs);
+      throw new AppError('COMMAND_FAILED', 'Android snapshot helper returned insufficient foreground app content', {
+        androidSnapshotHelperFailureReason: 'content-poor-app-window',
+      });
+    });
+    h.fake.respond('interactions.press', (args) => {
+      pressed = true;
+      airplane.press(args);
+    });
+    await openAttempt(h);
+    const toggle = await observed(h, 'Airplane Mode');
+    return { result: h.engine.perform!(toggle.ref, { kind: 'check' }, { ...operation(), timeoutMs }), reads: () => reads };
+  }
+
+  it('rethrows an unreadable capture that used the rest of the budget, not as an unchanged toggle', async () => {
+    const run = await unreadableAfterSlowRead(200, 400);
+    const outcome = await run.result.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(outcome).toMatchObject({ message: expect.stringContaining('insufficient foreground app content') });
+    expect(outcome).not.toMatchObject({ code: 'NOT_ACTIONABLE' });
+    expect(run.reads()).toBe(1);
+  });
+
+  it('reads again after an unreadable capture while a read as long as it still fits, with less than a margin to spare', async () => {
+    const run = await unreadableAfterSlowRead(200, 425);
+    await expect(run.result).resolves.toBeUndefined();
+    expect(run.reads()).toBe(2);
   });
 
   it('keeps reading when the first capture after the tap is still unreadable', async () => {
