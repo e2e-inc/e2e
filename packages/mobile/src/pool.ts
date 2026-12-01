@@ -345,16 +345,25 @@ export class DevicePool {
    * closes and source release run concurrently under the hook's cleanup
    * budget, so a hung close does not delay lease release. A `launch()`
    * host's session that stays open fails the hook: no later host or run
-   * shares its name, so nothing would take its device back.
+   * shares its name, so nothing would take its device back. With the
+   * `keepSessionsOpen` option no session is closed and none counts as
+   * failing to close: the hook logs each kept session and how to release
+   * it, and the source is still released.
    */
   async finish(info: EngineFinishInfo): Promise<void> {
     const sessions = [...(this.warmed.get(info.targetName) ?? [])];
     this.warmed.delete(info.targetName);
     // A released lease's daemon must not serve a later init, and an engine reused across hosts must not pile up their bindings.
     this.bound.delete(info.targetName);
-    const open = new Map<string, string>(sessions.map(([session]) => [session, 'the close did not finish in time']));
+    const keep = this.options.keepSessionsOpen === true;
+    if (keep && sessions.length > 0) {
+      const names = sessions.map(([session]) => `"${session}"`).join(', ');
+      info.log(`keepSessionsOpen: agent-device session ${names} stays open with the app in the foreground; release it with \`agent-device close --session <name>\``);
+    }
+    // A session kept on purpose is not a failed close: only the ones this finish tries to close can stay open.
+    const open = new Map<string, string>(keep ? [] : sessions.map(([session]) => [session, 'the close did not finish in time']));
     const closing = withinCleanupBudget(
-      Promise.all(sessions.map(async ([session, client]) => {
+      Promise.all((keep ? [] : sessions).map(async ([session, client]) => {
         try {
           await client.sessions.close();
           open.delete(session);

@@ -88,6 +88,7 @@ The app under test is the target's `app`, not an engine option; see
 | [`settle`](#settle) | `number \| false` | `150` |
 | [`transition`](#transition) | `number` | `500` |
 | [`videoTouches`](#videotouches) | `boolean` | `true` |
+| [`keepSessionsOpen`](#keepsessionsopen) | `boolean` | `false` |
 
 Every optional value also accepts `undefined`, so values read straight from
 `process.env` need no conditional spread.
@@ -97,7 +98,7 @@ Every optional value also accepts `undefined`, so values read straight from
 | `INVALID_CONFIG` | An empty `device` list, a blank `device` name, or a blank or non-string list entry. |
 | `INVALID_CONFIG` | A `device` value that is neither a string, a list, nor a valid provider: a provider without a non-empty `name`, without `acquire()` or `release()`, or with a `record` that is not a function. |
 | `INVALID_CONFIG` | `platform` is missing or not `'ios'` or `'android'`; the match is case-sensitive. |
-| `INVALID_CONFIG` | A provided `snapshot` value is not `'full'` or `'interactive'`, or a provided `videoTouches` value is not a boolean. |
+| `INVALID_CONFIG` | A provided `snapshot` value is not `'full'` or `'interactive'`, or a provided `videoTouches` or `keepSessionsOpen` value is not a boolean. |
 | `INVALID_CONFIG` | An option `mobile()` does not take, such as `mobile({ app })` and the other old app options. The message names the nearest known option for a likely typo, or lists every option. |
 | `INVALID_CONFIG` | `settle` or `transition` is not a non-negative integer of milliseconds (`settle` may also be `false`). |
 
@@ -246,6 +247,48 @@ Whether a video recording draws agent-device's touch indicator where a test
 tapped. `false` records the plain screen and skips the pass that draws the
 indicator once the recording stops. On a hosted daemon such as Expo
 Simulators' that pass can outlast the attempt's `cleanupTimeout`.
+
+#### `keepSessionsOpen`
+
+```ts
+readonly keepSessionsOpen?: boolean | undefined;
+```
+
+```ts
+mobile({ platform: 'ios', keepSessionsOpen: true }); // default: false
+```
+
+Whether the run leaves its agent-device sessions open when it ends, with the
+app in the foreground for the next run. This is what Appium's `appium:noReset`
+did. To turn it on from the environment, read a variable of your choice in the
+config:
+
+```ts
+mobile({ platform: 'ios', keepSessionsOpen: process.env.NO_RESET === 'true' });
+```
+
+- It never clears app data. A test that needs a clean app calls
+  `app.clearState()`.
+- A kept session is not a failed close, so a [`launch()`](/reference/core)
+  host's finish does not fail on it. The run logs each kept session:
+  `keepSessionsOpen: agent-device session "e2e-ios-0" stays open with the app in the foreground`.
+- A kept session holds its device: another agent-device session cannot claim
+  it. The next run on the same [`session`](#session) name resumes it. To
+  release it, run `agent-device close --session <name>`, or run once with
+  `keepSessionsOpen` off.
+- A screen recording the attempt could not stop is still stopped. Closing
+  the session would have ended it.
+- A `device.closeApp()` in a test still ends the session.
+
+<Note>
+Kept sessions don't survive on a hosted device. A
+[device provider](#device-option) still releases its leases at the end of the
+run and returns each device to the service. For providers built on
+`@e2e-dev/mobile/lease`, the release also stops the slot's agent-device
+daemon, which ends every session on it. The next run gets another lease,
+which may be on another device. The option keeps sessions open only on local
+simulators, emulators, and connected devices.
+</Note>
 
 #### The app under test
 
