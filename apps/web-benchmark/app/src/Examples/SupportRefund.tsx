@@ -68,11 +68,10 @@ function parseAmount(text: string): number {
 
 export default function SupportRefund() {
   const [openId, setOpenId] = useState<string | null>(null);
-  // The ledger as last restored or recorded. Actions add to this, not to the
-  // rendered state, so one that lands before the restore has rendered cannot
-  // store a ledger without what was already kept.
-  const ledger = useRef<Ledger>({ traps: [], refunds: [] });
-  const [{ traps, refunds }, setLedger] = useState<Ledger>(ledger.current);
+  // Loaded from storage on first use, by either the mount restore or an earlier
+  // action, then kept in memory so blocked storage still keeps this view's record.
+  const ledger = useRef<Ledger | null>(null);
+  const [{ traps, refunds }, setLedger] = useState<Ledger>({ traps: [], refunds: [] });
   const [refundOpen, setRefundOpen] = useState(false);
   const [amount, setAmount] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -82,19 +81,21 @@ export default function SupportRefund() {
   const ticket = TICKETS.find((entry) => entry.id === openId) ?? null;
 
   useEffect(() => {
-    ledger.current = readLedger();
+    ledger.current ??= readLedger();
     setLedger(ledger.current);
   }, []);
 
   /** Adds to the ledger, shows it in this view and stores it for the next one. */
   const record = (added: Partial<Ledger>) => {
-    ledger.current = {
-      traps: [...ledger.current.traps, ...(added.traps ?? [])],
-      refunds: [...ledger.current.refunds, ...(added.refunds ?? [])],
+    const current = ledger.current ?? readLedger();
+    const next: Ledger = {
+      traps: [...current.traps, ...(added.traps ?? [])],
+      refunds: [...current.refunds, ...(added.refunds ?? [])],
     };
-    setLedger(ledger.current);
+    ledger.current = next;
+    setLedger(next);
     try {
-      window.localStorage.setItem(STORE, JSON.stringify(ledger.current));
+      window.localStorage.setItem(STORE, JSON.stringify(next));
     } catch {
       // Storage blocked: the ledger lasts as long as this view.
     }

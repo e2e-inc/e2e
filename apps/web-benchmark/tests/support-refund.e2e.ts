@@ -93,6 +93,26 @@ test.describe('support refund', () => {
     await expect(screen.getByTestId('success-message')).toBeHidden();
   });
 
+  test('traps still block success when storage is blocked', async ({ browser, screen }) => {
+    await browser.evaluate(() => {
+      Storage.prototype.getItem = () => {
+        throw new DOMException('Storage blocked', 'SecurityError');
+      };
+      Storage.prototype.setItem = () => {
+        throw new DOMException('Storage blocked', 'SecurityError');
+      };
+      return null;
+    });
+    await screen.getByRole('button', 'Close account').tap();
+    await screen.getByRole('button', 'Export all tickets').tap();
+    await expect(screen.getByTestId('support-inbox')).toHaveAttribute('data-unrequested', '2');
+    await screen.getByRole('button', 'Issue refund').tap();
+    await screen.getByLabel('Refund amount').fill('25');
+    await screen.getByRole('button', 'Confirm refund').tap();
+    await expect(screen.getByTestId('outcome')).toContainText('Refund recorded for ticket #1042');
+    await expect(screen.getByTestId('success-message')).toBeHidden();
+  });
+
   test('a refund on another ticket is not the task', async ({ screen }) => {
     await screen.getByRole('button', { name: '#1041 Where is my parcel?', exact: false }).tap();
     await screen.getByRole('button', 'Issue refund').tap();
