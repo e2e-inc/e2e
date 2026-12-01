@@ -79,4 +79,5 @@ The bundled fonts use the [SIL Open Font License](HelloApp/Fonts/OFL.txt).
 Last checked on 2026-12-01 with e2e 0.26.0, @e2e-dev/mobile 0.13.0,
 @e2e-dev/desktop 0.1.0, and Xcode 27.2, on an iOS 27.2 simulator and on
 macOS 26.6. `npx e2e doctor`, the locator tests, and the agent tests passed on
-both.
+both. On macOS, the agent tests failed in about 1 of 4 runs, timing out or
+unable to read the window.
