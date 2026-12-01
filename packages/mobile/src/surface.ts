@@ -1412,12 +1412,12 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     };
   }
 
-  /** The same control in the newest capture: the binding itself when it came from that capture, else found there again where it was. */
+  /** The same control in the newest capture: the binding itself when it came from that capture, else found there again where it was, with the same input facts. */
   private current(entry: NodeBinding): NodeBinding {
     const latest = this.latestScreen;
     if (latest === undefined || entry.refsGeneration === latest.refsGeneration) return entry;
     const found = this.samePlace(entry, latest.index);
-    if (found === undefined) {
+    if (found === undefined || !sameInputFacts(entry.node, found.node)) {
       throw new EngineError('NODE_STALE', `node ${entry.id} changed since it was located; re-resolve`, { retryable: true });
     }
     return this.bind(found, latest);

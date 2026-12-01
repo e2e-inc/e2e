@@ -4231,6 +4231,8 @@ describe('snapshot generations', () => {
     await h.engine.perform!(about!.ref, { kind: 'tap' }, step);
     expect(h.fake.lastArgs('interactions.press')).toEqual({ ref: formatPinnedRef('@e4', 10) });
     await expect(h.engine.perform!(back!.ref, { kind: 'tap' }, step)).rejects.toMatchObject({ code: 'NODE_STALE' });
+    await expect(h.engine.perform!(about!.ref, { kind: 'dragTo', target: back!.ref }, step)).rejects.toMatchObject({ code: 'NODE_STALE' });
+    expect(h.fake.methods()).not.toContain('interactions.drag');
   });
 
   it('drags between nodes located in separate captures from the newest one', async () => {
