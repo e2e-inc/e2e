@@ -766,6 +766,12 @@ describe('replayTrace: bare-point drags', () => {
         waitsOut: true,
       },
       {
+        label: 'keeps looking for a source recorded by test ID that was found alone, after it leaves beside a twin without one',
+        source: { ...primary, twinsWithoutTestId: true },
+        looks: [[withTestId(card, 'card-primary'), twin], [twin], [withTestId(card, 'card-primary'), twin, lane]],
+        dragsFrom: { x: 100, y: 50 },
+      },
+      {
         label: 'keeps looking for a hidden drop target recorded by test ID after it leaves beside a twin without one',
         destination: { testId: 'lane-done', twinsWithoutTestId: true },
         looks: [[card, hidden(withTestId(lane, 'lane-done')), at(as(lane, 'other'), 800)], [card, at(as(lane, 'other'), 800)], [card, withTestId(lane, 'lane-done'), at(as(lane, 'other'), 800)]],
