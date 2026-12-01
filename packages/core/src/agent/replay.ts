@@ -766,9 +766,8 @@ function placeWithin(
   if (relocated.failure !== 'target-ambiguous' || relocated.twinLeft === true || relocated.screen === undefined) return undefined;
   const { viewport, nodes } = relocated.screen;
   if (viewport.width !== planned.viewport.width || viewport.height !== planned.viewport.height) return undefined;
-  const containing = relocated.candidates
-    .map((id) => visibleBox(nodes.get(id)))
-    .filter((box): box is Box => box !== undefined && containsPoint(box, planned.point));
+  const boxes = relocated.candidates.map((id) => visibleBox(nodes.get(id)));
+  const containing = boxes.filter((box): box is Box => box !== undefined && containsPoint(box, planned.point));
   if (containing.length === 1) {
     const picked = containing[0]!;
     const at = inside(picked, viewport);
@@ -778,9 +777,9 @@ function placeWithin(
     // box: the tree carries no ancestry to call it a child. In an unchanged
     // layout the pixel is the recorded point, which lies in no other box.
     const kept = clampToViewport(at, viewport);
-    const overlapped = relocated.candidates
-      .map((id) => visibleBox(nodes.get(id)))
-      .some((box) => box !== undefined && box !== picked && containsPoint(box, kept));
+    // The picked box comes from this same list, so it is skipped whether or
+    // not the box lookup copies a node's rect.
+    const overlapped = boxes.some((box) => box !== undefined && box !== picked && containsPoint(box, kept));
     return overlapped ? undefined : at;
   }
   // Several look-alikes hold the point and nest: a host view and the view
