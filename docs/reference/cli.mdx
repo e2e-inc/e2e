@@ -266,8 +266,7 @@ bunx e2e init --yes --ci gitlab
   runs every target; with the mobile, the Electron, or the desktop engine,
   there's no pipeline.
 - The web job runs every target that isn't iOS, Android, Electron, or macOS,
-  targets on a custom engine included, and all of them when the config has
-  none of those.
+  and all of them when the config has none of those.
 - An Electron target gets no job, since it needs a display, and `init` says
   so. See [Run in CI on Linux](/electron#run-in-ci-on-linux).
 - A macOS target gets no job either, and `init` says so: it needs a Mac

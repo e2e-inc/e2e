@@ -372,7 +372,7 @@ targets: [
 
 | Option | Type | Default |
 | --- | --- | --- |
-| [`name`](#name) | `string` | the engine's platform |
+| [`name`](#name) | `string` | the platform |
 | [`engine`](#engine) | `EngineHandle` | required |
 | [`app`](#the-app-under-test) | `TargetApp` | - |
 | [`trace`](#trace) | `RecordingMode` | the config's `trace` |
@@ -391,7 +391,7 @@ The full declaration is [`Target`](#target).
 The id `--target`, reports, sessions, and artifact paths use.
 
 ```ts
-name: 'chromium', // default: the engine's platform
+name: 'chromium', // default: the platform
 ```
 
 - ASCII letters, digits, `_`, `-`, and `.`, not only dots (`.` and `..` are
@@ -401,15 +401,13 @@ name: 'chromium', // default: the engine's platform
 #### `engine`
 
 The engine driving the surface: `web(...)`, `mobile(...)`, or any
-`defineEngine` handle. Required.
+`defineEngine` handle.
 
 ```ts
 engine: web({ browser: 'firefox' }),
 ```
 
-- Each target uses the platform its engine declares.
-- A target without an engine or with a `platform` key fails with
-  `INVALID_CONFIG`.
+Each target uses the platform its engine declares.
 
 ### The app under test
 

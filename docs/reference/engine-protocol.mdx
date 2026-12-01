@@ -118,10 +118,6 @@ The factory form receives the `initializationOptions` the client sent. See
 [Serve a TypeScript engine](#serve-a-typescript-engine) for a server and its
 config, and for what to keep off stdout.
 
-The server fails `initialize` when the factory returns no `defineEngine`
-handle, or when the engine declares another `spiVersion` or no `platform`, as
-a handle built with an older copy of the package can.
-
 ### `describeEngine`
 
 Returns the manifest `serveEngine` announces for an engine handle: its
