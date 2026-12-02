@@ -81,10 +81,10 @@ tests without a browser, use a target with an engine that drives nothing:
 import type { E2EConfig } from 'e2e';
 import { defineEngine } from 'e2e/engine';
 
-const api = defineEngine({ name: 'empty', version: '1.0.0', spiVersion: 1, platform: 'api' });
+const empty = defineEngine({ name: 'empty', version: '1.0.0', spiVersion: 1, platform: 'none' });
 
 export default {
-  targets: [{ engine: api }],
+  targets: [{ name: 'api', engine: empty }],
 } satisfies E2EConfig;
 ```
 
