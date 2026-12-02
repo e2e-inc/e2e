@@ -65,8 +65,8 @@ export interface ResolvedElectronOptions {
  * would also collide between workers).
  */
 export function ownedArgument(argument: string, platform: NodeJS.Platform = process.platform): string | undefined {
-  // Chromium also reads `/` as a switch prefix on Windows; elsewhere `/...` is a path.
-  const trimmed = platform === 'win32' ? argument.trim().replace(/^\//, '-') : argument.trim();
+  // On Windows Chromium also reads `/` as a switch prefix and trims U+0085 (NEXT LINE), which `trim()` keeps; elsewhere `/...` is a path.
+  const trimmed = platform === 'win32' ? argument.replace(/^[\s\u0085]+|[\s\u0085]+$/g, '').replace(/^\//, '-') : argument.trim();
   if (/^--?user-data-dir(?:=|$)/i.test(trimmed)) return 'must not set --user-data-dir: the engine gives every attempt an empty one of its own';
   const port = /^--?(inspect(?:-(?:brk(?:-node)?|port|publish-uid))?|debug-port|remote-debugging-port|remote-debugging-pipe)(?:=|$)/i.exec(trimmed);
   if (port !== null) return `must not set --${port[1]!.toLowerCase()}: the engine opens the inspector and the DevTools pipe it drives the app through itself`;

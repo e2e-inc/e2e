@@ -144,6 +144,11 @@ describe('checkLaunchOptions', () => {
       expect(ownedArgument(flag, 'win32'), flag).toMatch(/must not set --/);
       expect(ownedArgument(flag, 'linux'), flag).toBeUndefined();
     }
+    // Chromium trims U+0085 (NEXT LINE) from an argument on Windows, which `trim()` keeps; elsewhere such an argument is no switch.
+    for (const flag of ['\u0085--user-data-dir=C:\\elsewhere', ' \u0085 /INSPECT \u0085\t', '--inspect\u0085']) {
+      expect(ownedArgument(flag, 'win32'), JSON.stringify(flag)).toMatch(/must not set --/);
+      expect(ownedArgument(flag, 'linux'), JSON.stringify(flag)).toBeUndefined();
+    }
     expect(() => checkLaunchOptions({ env: { '': '1' } }, root)).toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT', message: expect.stringMatching(/empty variable name/) }));
     expect(() => checkLaunchOptions({ env: { 'NODE_OPTIONS=--inspect': '1' } }, root)).toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT', message: expect.stringMatching(/variable name containing "="/) }));
   });
