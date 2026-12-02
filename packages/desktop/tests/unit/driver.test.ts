@@ -55,7 +55,9 @@ describe('translate', () => {
     expect(translate(failed('APP_UNRESPONSIVE', 'not_delivered'), 'snapshot', false)).toMatchObject({ code: 'ENGINE_FAILURE' });
     expect(translate(failed('ACTION_NOT_SUPPORTED', 'not_delivered'), 'click', true)).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     expect(translate(failed('POLICY_DENIED', 'not_delivered'), 'press', true)).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
-    expect(translate(failed('WINDOW_NOT_FOUND', 'not_delivered'), 'snapshot', false)).toMatchObject({ code: 'INVALID_STATE', message: expect.stringMatching(/app\.open\(\)/) });
+    expect(translate(failed('APP_NOT_FOUND', 'not_delivered'), 'snapshot', false)).toMatchObject({ code: 'INVALID_STATE', message: expect.stringMatching(/app\.open\(\)/) });
+    // The app runs on: a window that closed is no app to open again.
+    expect(translate(failed('WINDOW_NOT_FOUND', 'not_delivered'), 'press', true)).toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.not.stringMatching(/app\.open\(\)/) });
     expect(translate(failed('ACTION_FAILED', 'not_delivered'), 'click', true)).toMatchObject({ code: 'NOT_ACTIONABLE' });
     expect(translate(failed('TIMEOUT', 'not_delivered'), 'click', true)).toMatchObject({ code: 'NOT_ACTIONABLE' });
     expect(translate(failed('TIMEOUT', 'not_delivered'), 'snapshot', false)).toMatchObject({ code: 'OPERATION_TIMEOUT' });
@@ -125,7 +127,7 @@ describe('loadNativeDriver', () => {
       const driver = loadNativeDriver();
       expect(driver.version).toBe('checkout build');
       expect(typeof driver.status().accessibility).toBe('boolean');
-      // The loader casts the addon to the interface unchecked: a renamed export would fail only on a real app.
+      // The loader casts the addon to the types its build wrote (`native.ts`): one built from other sources would fail only on a real app.
       for (const name of NATIVE_FUNCTIONS) expect(typeof driver[name], name).toBe('function');
       // Input ids come from the addon, which every worker thread of the process shares with its cancel marks.
       const first = driver.inputId();
