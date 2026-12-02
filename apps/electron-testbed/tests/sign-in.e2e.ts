@@ -388,8 +388,9 @@ test.describe('windows', () => {
     // The test's own mistake, which fails the test, not the run's configuration.
     expect(await electron.window(null as never).then(() => undefined, (error: unknown) => error)).toMatchObject({ code: 'INVALID_ARGUMENT', category: 'test' });
     expect(await electron.waitForWindow(5 as never).then(() => undefined, (error: unknown) => error)).toMatchObject({ code: 'INVALID_ARGUMENT', category: 'test' });
-    // A title that is no string or RegExp matches nothing rather than every window.
+    // A title or url that is no string or RegExp matches nothing rather than every window.
     expect(await electron.window({ title: 123 as never }).then(() => undefined, (error: unknown) => error)).toMatchObject({ code: 'INVALID_ARGUMENT', category: 'test' });
+    expect(await electron.window({ url: 123 as never }).then(() => undefined, (error: unknown) => error)).toMatchObject({ code: 'INVALID_ARGUMENT', category: 'test' });
     // Refused as well when the value cannot be printed, as the step is named.
     expect(await electron.window({ title: { toString: null } as never }).then(() => undefined, (error: unknown) => error)).toMatchObject({ code: 'INVALID_ARGUMENT', category: 'test' });
     // A RegExp made in another realm is one too.
