@@ -291,6 +291,43 @@ describe('held input shared across windows', () => {
     expect(first.events[0]).toMatchObject({ type: 'mouseMoved', button: 'right', buttons: 2 });
   });
 
+  it('restores the last button after a rejected press of a button another window still holds', async () => {
+    const first = recorder();
+    const one = new PageTarget('1', first.target.session, 'file:///1.html');
+    const closed = { send: () => Promise.reject(new Error('Target closed')) } as unknown as Session;
+    const doomed = new PageTarget('doomed', closed, 'file:///doomed.html', one);
+    await one.mouse.down('left');
+    await one.mouse.down('right');
+    await expect(doomed.mouse.down('left')).rejects.toThrow('Target closed');
+    first.events.length = 0;
+    await one.mouse.move(5, 5);
+    expect(first.events[0]).toMatchObject({ type: 'mouseMoved', button: 'right', buttons: 3 });
+  });
+
+  it('keeps a newer press of the same button, and a newer release, when an older press rejects', async () => {
+    const rejectPending: (() => void)[] = [];
+    const pendingSession = {
+      send: () => new Promise<object>((_resolve, reject) => void rejectPending.push(() => reject(new Error('Target closed')))),
+    } as unknown as Session;
+    for (const later of ['press', 'release'] as const) {
+      const first = recorder();
+      const one = new PageTarget('1', first.target.session, 'file:///1.html');
+      const three = new PageTarget('3', recorder().target.session, 'file:///3.html', one);
+      const doomed = new PageTarget('doomed', pendingSession, 'file:///doomed.html', one);
+      // A rollback here would put `right` back as the last button: it is still held.
+      await one.mouse.down(later === 'press' ? 'right' : 'left');
+      await one.mouse.down('right');
+      const stale = doomed.mouse.down('middle').catch(() => 'rejected');
+      if (later === 'press') await three.mouse.down('left');
+      else await one.mouse.up('left');
+      for (const reject of rejectPending.splice(0)) reject();
+      expect(await stale).toBe('rejected');
+      first.events.length = 0;
+      await one.mouse.move(5, 5);
+      expect(first.events[0], later).toMatchObject(later === 'press' ? { type: 'mouseMoved', button: 'left', buttons: 3 } : { type: 'mouseMoved', button: 'none', buttons: 2 });
+    }
+  });
+
   it('commits a release on a closing window at once, keeping a newer press\'s button', async () => {
     const first = recorder();
     const one = new PageTarget('1', first.target.session, 'file:///1.html');

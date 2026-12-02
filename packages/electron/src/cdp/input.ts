@@ -69,7 +69,25 @@ export class HeldInput {
   readonly modifiers = new Map<Modifier, Set<InputTarget>>();
   readonly keys = new Map<string, Set<InputTarget>>();
   readonly buttons = new Map<MouseButton, Set<InputTarget>>();
-  lastButton: MouseButton | 'none' = 'none';
+  #lastButton: MouseButton | 'none' = 'none';
+  #writes = 0;
+
+  /** The button of the newest press, or `none` after a release. */
+  get lastButton(): MouseButton | 'none' {
+    return this.#lastButton;
+  }
+
+  /** Sets the last button and returns the write's number, which a failed press compares to undo only its own write. */
+  setLastButton(button: MouseButton | 'none'): number {
+    this.#lastButton = button;
+    this.#writes += 1;
+    return this.#writes;
+  }
+
+  /** Whether no write came after the one numbered `write`. */
+  isLastWrite(write: number): boolean {
+    return this.#writes === write;
+  }
 }
 
 export class Keyboard {
@@ -264,7 +282,7 @@ export class Mouse {
     this.localButtons.clear();
     this.localLastButton = 'none';
     for (const button of this.shared.buttons.keys()) removeOwner(this.shared.buttons, button, this.target);
-    if (this.shared.lastButton !== 'none' && !this.shared.buttons.has(this.shared.lastButton)) this.shared.lastButton = 'none';
+    if (this.shared.lastButton !== 'none' && !this.shared.buttons.has(this.shared.lastButton)) this.shared.setLastButton('none');
   }
 
   private heldButtons(): ReadonlySet<MouseButton> {
@@ -292,12 +310,13 @@ export class Mouse {
     const previousLocalLast = this.localLastButton;
     const hadShared = this.shared.buttons.get(button)?.has(this.target) === true;
     const previousSharedLast = this.shared.lastButton;
+    let write = 0;
     if (local) {
       this.localButtons.add(button);
       this.localLastButton = button;
     } else {
       addOwner(this.shared.buttons, button, this.target);
-      this.shared.lastButton = button;
+      write = this.shared.setLastButton(button);
     }
     try {
       await this.target.session.send('Input.dispatchMouseEvent', {
@@ -315,9 +334,9 @@ export class Mouse {
         this.localLastButton = previousLocalLast;
       } else {
         if (!hadShared) removeOwner(this.shared.buttons, button, this.target);
-        // Only this press's own write is rolled back, and only to a button still held: a newer press in another window keeps its button.
-        if (this.shared.lastButton === button && !this.shared.buttons.has(button)) {
-          this.shared.lastButton = previousSharedLast !== 'none' && this.shared.buttons.has(previousSharedLast) ? previousSharedLast : 'none';
+        // Only this press's own write is rolled back, and only to a button still held: a later press or release keeps its own.
+        if (this.shared.isLastWrite(write)) {
+          this.shared.setLastButton(previousSharedLast !== 'none' && this.shared.buttons.has(previousSharedLast) ? previousSharedLast : 'none');
         }
       }
       throw error;
@@ -335,7 +354,7 @@ export class Mouse {
       this.localLastButton = 'none';
     }
     this.shared.buttons.delete(button);
-    this.shared.lastButton = 'none';
+    this.shared.setLastButton('none');
     await this.target.session.send('Input.dispatchMouseEvent', {
       type: 'mouseReleased',
       button,
