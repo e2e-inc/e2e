@@ -1807,7 +1807,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    */
   private async pressKey(client: AgentDeviceClient, entry: NodeBinding, key: string, settle: SettleOptions, input: InputBudget): Promise<unknown> {
     const sent = this.softKey(key);
-    const field = typesIntoNode(entry.node);
+    const field = typesIntoNode(entry);
     // Only a text field is focused before the key goes out, and a tap on a
     // disabled or read-only one leaves focus where it was, so Backspace on
     // any of them would delete from whichever field kept focus.

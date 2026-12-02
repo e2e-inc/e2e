@@ -2150,6 +2150,42 @@ describe('perform', () => {
     expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['interactions.press', 'interactions.type']);
   });
 
+  it.each([
+    ['filled', { value: 'Grace' }, []],
+    ['empty, over its placeholder', {}, [{ ref: 'e3', index: 2, parentIndex: 1, depth: 2, type: 'StaticText', label: 'Ada Lovelace' }]],
+  ] as const)('taps an unclassified iOS field that fill takes, %s, before Backspace and Enter', async (_name, field, inside) => {
+    const h = harness();
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'Application' },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'Other', label: 'Account', ...field },
+        ...inside,
+      ],
+    }));
+    await openAttempt(h);
+    const account = await observed(h, 'Account');
+    for (const key of ['Backspace', 'Enter']) {
+      const before = h.fake.calls.length;
+      await h.engine.perform!(account.ref, { kind: 'press', key }, operation());
+      expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['interactions.press', key === 'Enter' ? 'command.keyboard' : 'interactions.type']);
+    }
+  });
+
+  it('refuses Backspace on an unclassified iOS element that fill refuses, without tapping it', async () => {
+    const h = harness();
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'Application' },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'Other', label: 'Account' },
+      ],
+    }));
+    await openAttempt(h);
+    const account = await observed(h, 'Account');
+    const before = h.fake.calls.length;
+    await expect(h.engine.perform!(account.ref, { kind: 'press', key: 'Backspace' }, operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual([]);
+  });
+
   it('refuses Backspace on a picker combobox, which takes no text, without tapping it', async () => {
     const h = harness();
     h.fake.respond('capture.snapshot', () => ({

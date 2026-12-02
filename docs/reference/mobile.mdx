@@ -1124,10 +1124,11 @@ await device.keyboard.press('Backspace');
 await device.keyboard.press('Enter');
 ```
 
-`locator.press` takes the same keys on a listed field. It taps a text field
-first when the field has no focus. It refuses `Backspace` on a control that
-is not an enabled, editable text field, since the delete would land in
-whichever field kept focus.
+`locator.press` takes the same keys on a listed field. It taps the field
+first when the field has no focus, for any field `fill` types into except a
+picker `combobox`. It refuses `Backspace` on any other control and on a
+disabled or read-only field, since the delete would land in whichever field
+kept focus.
 
 | Throws | When |
 | --- | --- |

@@ -207,12 +207,13 @@ export function softKey(key: string): SoftKey {
 }
 
 /**
- * Whether a press focuses this node before its key goes out: a text field
- * (`textbox`, `searchbox`, or a `combobox` the platform says takes text).
- * Anything else, a picker included, is pressed where focus already is.
+ * Whether a press focuses this node before its key goes out: a node `fill`
+ * also types into (`takesText`, an unclassified iOS field included), except
+ * a `combobox` the platform does not say takes text, which is a picker.
+ * Anything else is pressed where focus already is.
  */
-export function typesIntoNode(node: SemanticNode): boolean {
-  return node.role === 'textbox' || node.role === 'searchbox' || (node.role === 'combobox' && node.states?.readonly === false);
+export function typesIntoNode(field: { readonly node: SemanticNode; readonly takesText: boolean }): boolean {
+  return field.takesText && (field.node.role !== 'combobox' || field.node.states?.readonly === false);
 }
 
 /** A node's role, with the state that kept a press from reaching its text. */
