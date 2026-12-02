@@ -571,10 +571,13 @@ async function relocateEnds(
     const destinationLostIdentity = destination !== undefined && destination.position === undefined
       && waitingForBox.has(destination) && !refused.has(destination)
       && to?.relocated.kind === 'failed' && to.relocated.failure === 'target-ambiguous';
+    // A listed source still loading does not hold the drag past a drop target no wait can settle, as an unlisted one does.
+    const destinationUnsettled = from === STILL_LOADING && to !== undefined && !to.wait
+      && to.relocated.kind === 'failed' && places?.destination(to.relocated) !== true;
     const waitingForDestination = from?.relocated.kind === 'failed' && to?.wait === true
       && places?.source(from.relocated) === true && !places.destination(to.relocated);
     const wait = from?.relocated.kind === 'failed' ? from.wait || waitingForDestination : to?.wait === true;
-    if (destinationLostIdentity
+    if (destinationLostIdentity || destinationUnsettled
       || guardSource(screen, from?.relocated, from === STILL_LOADING, wait)
       || guardDestination(screen, to?.relocated, to === STILL_LOADING, wait)) {
       return { screen, ends: [undefined, undefined], refused: true };

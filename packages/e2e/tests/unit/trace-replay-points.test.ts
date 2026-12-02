@@ -814,6 +814,17 @@ describe('replayTrace: bare-point drags', () => {
         dragsFrom: { x: 100, y: 50 },
       },
       {
+        label: 'stops when a listed source without a place waits on a drop point two overlapping look-alikes leave unsettled',
+        looks: [[hidden(card), lane, at(as(lane, 'other'), 500)]],
+        laterLook: [card, at(as(lane, 'other'), 900)],
+        stops: 'target-ambiguous',
+      },
+      {
+        label: 'still waits for an unlisted source whatever the drop targets show, as main does',
+        looks: [[lane, at(as(lane, 'other'), 500)], [card, lane]],
+        dragsFrom: { x: 100, y: 50 },
+      },
+      {
         label: 'never drags from a control that took the place of a source found by test ID while the drop target loads',
         source: primary,
         looks: [[withTestId(card, 'card-primary'), hidden(lane)], [twinInPlace, lane]],

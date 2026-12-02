@@ -142,7 +142,9 @@ model calls:
    a control waits until the point lands inside that control on screen, and
    a drag that waits for one end stops if a control named like the other
    end appears meanwhile, or leaves while the recorded point has to pick
-   between them.
+   between them. While it waits for a control it found by test ID, it never
+   falls back to a same-named control without that ID, and a drag whose drop
+   point is ambiguous stops even while its source is still loading.
 3. **Check the end state** (final route plus the controls that appeared,
    disappeared, or changed state).
 4. **Finish with zero model calls**, or hand off to the live agent with a
