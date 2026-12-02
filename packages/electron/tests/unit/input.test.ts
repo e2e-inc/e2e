@@ -395,4 +395,33 @@ describe('held input shared across windows', () => {
     await one.mouse.move(7, 7);
     expect(first.events[0]).toMatchObject({ type: 'mouseMoved', button: 'none', buttons: 0 });
   });
+
+  it('sends a first press for a key whose only holder closed or whose press was rejected, and a repeat for one another window still holds', async () => {
+    const first = recorder();
+    const one = new PageTarget('1', first.target.session, 'file:///1.html');
+    const closing = new PageTarget('2', recorder().target.session, 'file:///2.html', one);
+    const rejecting = new PageTarget('3', { send: () => Promise.reject(new Error('Target closed')) } as unknown as Session, 'file:///3.html', one);
+    await one.keyboard.down('z');
+    await closing.keyboard.down('z');
+    await closing.keyboard.down('x');
+    closing.emit('close');
+    await expect(rejecting.keyboard.down('z')).rejects.toThrow('Target closed');
+    await expect(rejecting.keyboard.down('y')).rejects.toThrow('Target closed');
+    first.events.length = 0;
+    for (const key of ['x', 'y', 'z']) await one.keyboard.down(key);
+    expect(first.events).toMatchObject([
+      { key: 'x', autoRepeat: false },
+      { key: 'y', autoRepeat: false },
+      { key: 'z', autoRepeat: true },
+    ]);
+  });
+
+  it('names a gesture\'s own button on its window\'s moves while the test holds another', async () => {
+    const { target, events } = recorder();
+    const page = new PageTarget('1', target.session, 'file:///1.html');
+    await page.mouse.down('right');
+    await page.mouse.down('left', 1, { local: true });
+    await page.mouse.move(5, 5);
+    expect(events.at(-1)).toMatchObject({ type: 'mouseMoved', button: 'left', buttons: 3 });
+  });
 });
