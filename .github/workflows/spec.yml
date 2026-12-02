@@ -172,6 +172,9 @@ jobs:
       - uses: ./.github/actions/node
         with:
           node-version: ${{ matrix.node }}
+          # A major alone resolves to the runner's cached release, which can
+          # sit below the patch floor in engines.node (22.22.3).
+          check-latest: true
           cache: pnpm
       - uses: ./.github/actions/workspace-install
         with:

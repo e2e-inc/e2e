@@ -8,16 +8,16 @@ description: >-
 # cache: two requests a job, four with `check-latest`. Every workflow token
 # of the repository shares 1,000 requests an hour, and one `spec` run alone
 # used 270, so a busy hour ran dry and failed every job that needs the API.
-# Here the version is resolved from nodejs.org and the install is restored
-# from the Actions cache, neither of which counts against that budget, so
-# setup-node finds the exact version in the tool cache and asks for nothing.
-# A job that misses the cache installs without the token: setup-node then
-# reads the manifest anonymously, and downloads from nodejs.org when GitHub
-# refuses that.
+# Without the token setup-node reads the manifest anonymously, against the
+# runner's own allowance, and downloads from nodejs.org when GitHub refuses
+# that.
 inputs:
   node-version:
-    description: A major (`26`) for its newest release, or an exact version (`24.8.0`).
+    description: The version to install, as setup-node's `node-version` input.
     required: true
+  check-latest:
+    description: Take the newest release that matches, as setup-node's `check-latest` input.
+    default: 'false'
   cache:
     description: Package manager whose store setup-node caches, as its `cache` input.
     default: ''
@@ -25,49 +25,9 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Resolve the Node.js version
-      id: resolve
-      shell: bash
-      env:
-        SPEC: ${{ inputs.node-version }}
-      run: |
-        set -euo pipefail
-        latest=false
-        if [[ "$SPEC" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-          version="$SPEC"
-        elif [[ "$SPEC" =~ ^[0-9]+$ ]]; then
-          version="$(curl -fsSL --retry 3 --retry-all-errors --max-time 20 https://nodejs.org/dist/index.json \
-            | grep -oE "\"version\":\"v$SPEC\.[0-9]+\.[0-9]+\"" \
-            | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' \
-            | sort -t. -k2,2n -k3,3n \
-            | tail -n 1 || true)"
-          if [ -z "$version" ]; then
-            echo "::warning::nodejs.org named no release of Node.js $SPEC, leaving the choice to setup-node"
-            version="$SPEC"
-            # A bare major would otherwise take whatever release the runner
-            # has cached, which can sit below the floor in engines.node.
-            latest=true
-          fi
-        else
-          echo "::error::node-version must be a major or an exact version, got '$SPEC'"
-          exit 1
-        fi
-        echo "Node.js $SPEC is $version"
-        echo "version=$version" >> "$GITHUB_OUTPUT"
-        echo "latest=$latest" >> "$GITHUB_OUTPUT"
-        echo "arch=$(tr '[:upper:]' '[:lower:]' <<< "$RUNNER_ARCH")" >> "$GITHUB_OUTPUT"
-    # The marker file next to the directory is what tells setup-node the
-    # install is complete.
-    - name: Cache the Node.js install
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: |
-          ${{ runner.tool_cache }}/node/${{ steps.resolve.outputs.version }}/${{ steps.resolve.outputs.arch }}
-          ${{ runner.tool_cache }}/node/${{ steps.resolve.outputs.version }}/${{ steps.resolve.outputs.arch }}.complete
-        key: node-${{ steps.resolve.outputs.version }}-${{ runner.os }}-${{ steps.resolve.outputs.arch }}
     - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       with:
-        node-version: ${{ steps.resolve.outputs.version }}
-        check-latest: ${{ steps.resolve.outputs.latest }}
+        node-version: ${{ inputs.node-version }}
+        check-latest: ${{ inputs.check-latest }}
         cache: ${{ inputs.cache }}
         token: ''
