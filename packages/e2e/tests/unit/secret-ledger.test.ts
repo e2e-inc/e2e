@@ -609,45 +609,75 @@ describe('StreamRedactor', () => {
   });
 
   describe('a known marker already in the stream', () => {
-    // `>Zab` matches `>zab` across the end of `<secret:a>` and the start of `b`, which `redact` never reads.
+    /** What `text` streams to when it arrives in two writes, cut after `split` characters. */
+    const streamed = (registered: SecretLedger, text: string, split: number): string => {
+      const stream = new StreamRedactor(registered);
+      return stream.push(text.slice(0, split)) + stream.push(text.slice(split)) + stream.flush();
+    };
+
+    // `>Zabcd` matches `>zabcd` across the end of `<secret:a>` and the start of `b`, which `redact` never reads.
     it('keeps the cut out of a marker a value starting with > runs into', () => {
-      const registered = new SecretLedger([['a', '>Zab'], ['b', 'zabcdefgh1']]);
+      const registered = new SecretLedger([['a', '>Zabcd'], ['b', 'zabcdefgh1']]);
+      const text = '<secret:a>zabcdefgh1 (end)';
       const stream = new StreamRedactor(registered);
-      const text = '<secret:a>zabcdefgh1';
-      expect(stream.push(text) + stream.flush()).toBe('<secret:a><secret:b>');
-      expect(registered.redact(text)).toBe('<secret:a><secret:b>');
+      expect(stream.push(text) + stream.flush()).toBe('<secret:a><secret:b> (end)');
+      expect(registered.redact(text)).toBe('<secret:a><secret:b> (end)');
     });
 
-    it('keeps the cut out of a marker whose name holds characters a marker name usually does not', () => {
-      const registered = new SecretLedger([['api key', '>Zab'], ['b', 'zabcdefgh1']]);
-      const stream = new StreamRedactor(registered);
-      const text = '<secret:api key>zabcdefgh1';
-      expect(stream.push(text) + stream.flush()).toBe('<secret:api key><secret:b>');
+    it('lets a finished line through at once when a name holds a line break but no marker can run into the line', () => {
+      const stream = new StreamRedactor(new SecretLedger([['team\nname', '0123456789']]));
+      expect(stream.push('READY\n')).toBe('READY\n');
     });
 
-    it('keeps the cut out of a known marker that a longer marker starting inside it would also match', () => {
-      // `<secret:a>q>` (name `a>q`) starts inside `<secret:x<secret:a>`, which `redact` picks first.
-      const registered = new SecretLedger([['x<secret:a', 'outerpass'], ['a>q', 'unusedpass'], ['b', 'q>abcdefgh1']]);
-      const text = `<secret:x<secret:a>q>abcdefgh1${' '.repeat(registered.maxFormLength - 11)}`;
-      const stream = new StreamRedactor(registered);
-      expect(stream.push(text) + stream.flush()).toBe(registered.redact(text));
-      expect(registered.redact(text)).toContain('<secret:x<secret:a><secret:b>');
+    // Each shape streams wrong on main at some split; every split must redact to what the whole text does.
+    it.each([
+      {
+        shape: 'a name with spaces, longer than the held tail, before a value starting with >',
+        entries: [['api key with long name', '>Zabcd'], ['c', 'zabcdefgh1']],
+        text: 'xxxxx <secret:api key with long name>zabcdefgh1 tail tail',
+      },
+      {
+        shape: 'a marker starting inside a complete one redact picks first',
+        entries: [['x<secret:a', 'outerpass'], [`a>${'q'.repeat(30)}`, 'unusedpass'], ['b', 'q>Zab1x']],
+        text: `<secret:x<secret:a>${'q'.repeat(30)}>Zab1x tail tail tail`,
+      },
+      {
+        shape: 'a longer marker starting where a complete shorter one does',
+        entries: [['a', 'abcdef1'], [`a>${'Q'.repeat(20)}`, 'abcdefghijk2'], ['c', 'QQ>Xyz'], ['d', 'Xyzsecret9']],
+        text: `<secret:a>${'Q'.repeat(20)}>Xyzsecret9 tail tail tail`,
+      },
+      {
+        shape: 'an unfinished marker around a complete one',
+        entries: [['s', 'AAAAAA'], ['a', 'xxxxxx'], ['AAAAAA<secret:a>z', 'yyyyyy']],
+        text: 'qqq<secret:AAAAAA<secret:a>z>qqq',
+      },
+      {
+        shape: 'a name holding a line break',
+        entries: [['line\nbreak', '>Zabcd'], ['b', 'zabcdefgh1']],
+        text: 'pad\n<secret:line\nbreak>zabcdefgh1 tail',
+      },
+    ])('redacts every two-write split like the whole text: $shape', ({ entries, text }) => {
+      const registered = new SecretLedger(entries.map(([name, value]) => [name!, value!] as const));
+      for (let split = 1; split < text.length; split += 1) {
+        expect(streamed(registered, text, split), `split at ${split}`).toBe(registered.redact(text));
+      }
     });
 
     it.each([
       ['a', 'b'],
-      ['api key', 'clé<1>'],
+      ['api key with long name', 'clé<1>'],
       ['line\nbreak', 'b'],
+      ['x<secret:a', `a>${'q'.repeat(30)}`],
     ])('redacts any chunking of text with markers named %j and %j in it to what the whole text redacts to', (a, b) => {
-      const registered = new SecretLedger([[a, '>Zab'], [b, 'zabcdefgh1']]);
-      const parts = [`<secret:${a}>`, `<secret:${b}>`, '>Zab', 'zabcdefgh1', '>', '<', 'z', 'ab', ' ', '\n', '<secret:'];
+      const registered = new SecretLedger([[a, '>Zabcd'], [b, 'zabcdefgh1']]);
+      const parts = [`<secret:${a}>`, `<secret:${b}>`, `<secret:${a}`, `<secret:${b}`, '>Zabcd', 'zabcdefgh1', '>', '<', 'z', 'ab', ' ', '\n', '<secret:'];
       const random = seeded(1423);
       for (let run = 0; run < 500; run += 1) {
         const text = Array.from({ length: 1 + Math.floor(random() * 12) }, () => parts[Math.floor(random() * parts.length)]).join('');
         const stream = new StreamRedactor(registered);
         let out = '';
         for (let at = 0; at < text.length;) {
-          const size = 1 + Math.floor(random() * 16);
+          const size = 1 + Math.floor(random() * 24);
           out += stream.push(text.slice(at, at + size));
           at += size;
         }
