@@ -84,6 +84,7 @@ export async function ownedRun<T extends RunOutcome>(
         interrupt.dispose();
       }
     });
+    telemetry.applyConfig(outcome.config);
     telemetry.record(runCompletedEvent(outcome.report, { command, flags: [], config: outcome.config }));
     // The caller's result never waits on the network; the send has its own deadline.
     void telemetry.flush();

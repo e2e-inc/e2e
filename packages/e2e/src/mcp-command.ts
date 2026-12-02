@@ -8,12 +8,15 @@
  */
 
 import { Writable } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
 import { isAbandonedRejection } from '@e2e-dev/core/lib/internal/abandoned';
 import { errorMessage, exitCodeForCategory, classifyError } from '@e2e-dev/core/lib/internal/errors';
 import { onBun } from './internal/runtime.ts';
 import { McpOutput } from './mcp/output.ts';
 import { serveMcp, type ServeOptions } from './mcp/server.ts';
-import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
+import { processSecrets, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
+import { discoverConfig } from './config/load.ts';
+import { loadProjectConfig } from './mcp/config.ts';
 import { warnOfNodeDebug } from './run/node-debug.ts';
 import { claimStrayRejection } from './run/standalone-test.ts';
 import { claimRunCodeStray } from './session-tools/code-strays.ts';
@@ -83,6 +86,33 @@ export function sessionTelemetry(telemetry: Telemetry): NonNullable<ServeOptions
   };
 }
 
+/** How long the exit waits on the project config for its `telemetry` key. */
+const EXIT_CONFIG_READ_MS = 2_000;
+
+/**
+ * Reads the project config's `telemetry` before the server's session event
+ * goes out at exit: sessions load the config only when an agent opens one,
+ * so a server that never opened one has not seen it. Read at exit, not at
+ * startup, so a config that is slow or broken never holds up the handshake.
+ * Held and redacted like a session's load; a config that does not load in
+ * time leaves telemetry as it is.
+ */
+export async function readProjectTelemetry(
+  project: { readonly cwd: string; readonly config: string | undefined },
+  output: Pick<McpOutput, 'withholdDuring'>,
+  telemetry: Telemetry,
+): Promise<void> {
+  if (!telemetry.enabled) return;
+  const read = output.withholdDuring(async () => {
+    const { configPath } = discoverConfig(project.cwd, project.config);
+    if (configPath === undefined) return;
+    const config = await loadProjectConfig(configPath, process.env, 'mcp-exit');
+    registerStaticSecrets(config.allSecrets);
+    telemetry.applyConfig(config);
+  });
+  await Promise.race([read.catch(() => undefined), delay(EXIT_CONFIG_READ_MS, undefined, { ref: false })]);
+}
+
 /** Runs the server until the client disconnects or a signal arrives; returns the exit code. */
 export async function mcp(version: string, options: McpCommandOptions, telemetry: Telemetry): Promise<number> {
   const { protocol, output } = claimStdio();
@@ -134,6 +164,7 @@ export async function mcp(version: string, options: McpCommandOptions, telemetry
       signal: stop.signal,
       onSessionEnd: sessionTelemetry(telemetry),
     });
+    await readProjectTelemetry({ cwd: process.cwd(), config: options.config }, output, telemetry);
     return crashed ? 1 : code;
   } catch (cause) {
     const error = classifyError(cause);
