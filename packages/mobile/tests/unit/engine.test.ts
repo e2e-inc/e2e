@@ -2320,6 +2320,26 @@ describe('perform', () => {
     expect(h.fake.methods().filter((method) => method === 'interactions.press')).toHaveLength(1);
   });
 
+  it('follows a toggle that reads the new label while another toggle already shows it', async () => {
+    const h = harness();
+    const row = (ref: string, index: number, label: string, y: number) => ({
+      ref, index, parentIndex: 0, depth: 1, type: 'switch', label, value: label === 'On' ? '1' : '0', rect: { x: 0, y, width: 390, height: 44 },
+    });
+    const base = SETTINGS_NODES.filter((node) => node.label !== 'Airplane Mode');
+    let pressed = false;
+    h.fake.respond('capture.snapshot', () => ({
+      ...SETTINGS_SNAPSHOT,
+      nodes: [...base, row('@e6', 6, pressed ? 'On' : 'Off', 170), row('@e7', 7, 'On', 400), row('@e8', 8, 'Off', 700)],
+    }));
+    h.fake.respond('interactions.press', () => {
+      pressed = true;
+    });
+    await openAttempt(h);
+    const { root } = await h.engine.observe!(operation());
+    const first = [...walk(root)].find((node) => node.role === 'switch')!;
+    await expect(h.engine.perform!(first.ref, { kind: 'check' }, { ...operation(), timeoutMs: 1_000 })).resolves.toBeUndefined();
+  });
+
   it('does not read a sibling that moved into the tapped switch\'s bounds as the control', async () => {
     const base = SETTINGS_NODES.filter((node) => node.label !== 'Airplane Mode');
     const row = (ref: string, index: number, label: string, y: number, on: boolean) => ({

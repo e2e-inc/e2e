@@ -286,13 +286,17 @@ function sameRect(a: Rect | undefined, b: Rect | undefined): boolean {
 
 /**
  * Whether a node was a different control before the tap: one with its role,
- * name and text stood at other bounds then, and none stood at these.
+ * name and text stood at other bounds then, none stood at these, and none
+ * stands at those old bounds now, so it left its place. A sibling that still
+ * stands where it did (another toggle already showing the new label) is not
+ * a mover.
  */
-function movedIn(candidate: ProjectedNode, before: readonly ProjectedNode[]): boolean {
-  const alike = before.filter(
-    (node) => node.node.role === candidate.node.role && node.node.name === candidate.node.name && node.node.text === candidate.node.text,
-  );
-  return alike.length > 0 && !alike.some((node) => sameRect(node.node.rect, candidate.node.rect));
+function movedIn(candidate: ProjectedNode, before: readonly ProjectedNode[], now: readonly ProjectedNode[]): boolean {
+  const same = (a: ProjectedNode, b: ProjectedNode): boolean =>
+    a.node.role === b.node.role && a.node.name === b.node.name && a.node.text === b.node.text;
+  const alike = before.filter((node) => same(node, candidate));
+  if (alike.length === 0 || alike.some((node) => sameRect(node.node.rect, candidate.node.rect))) return false;
+  return alike.some((node) => !now.some((current) => same(current, node) && sameRect(current.node.rect, node.node.rect)));
 }
 
 const MAX_LOCATED_REFS = 2048;
@@ -1779,7 +1783,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
               candidate.node.role === entry.node.role &&
               candidate.node.testId === entry.node.testId &&
               sameRect(candidate.node.rect, entry.node.rect) &&
-              !movedIn(candidate, before),
+              !movedIn(candidate, before, index),
           ) ?? this.refind(entry, index);
       } catch (cause) {
         if (operation.signal.aborted) throw cause;
