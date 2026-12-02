@@ -32,10 +32,11 @@ runs:
         SPEC: ${{ inputs.node-version }}
       run: |
         set -euo pipefail
+        latest=false
         if [[ "$SPEC" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
           version="$SPEC"
         elif [[ "$SPEC" =~ ^[0-9]+$ ]]; then
-          version="$(curl -fsSL --retry 5 --retry-all-errors https://nodejs.org/dist/index.json \
+          version="$(curl -fsSL --retry 3 --retry-all-errors --max-time 20 https://nodejs.org/dist/index.json \
             | grep -oE "\"version\":\"v$SPEC\.[0-9]+\.[0-9]+\"" \
             | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' \
             | sort -t. -k2,2n -k3,3n \
@@ -43,6 +44,9 @@ runs:
           if [ -z "$version" ]; then
             echo "::warning::nodejs.org named no release of Node.js $SPEC, leaving the choice to setup-node"
             version="$SPEC"
+            # A bare major would otherwise take whatever release the runner
+            # has cached, which can sit below the floor in engines.node.
+            latest=true
           fi
         else
           echo "::error::node-version must be a major or an exact version, got '$SPEC'"
@@ -50,6 +54,7 @@ runs:
         fi
         echo "Node.js $SPEC is $version"
         echo "version=$version" >> "$GITHUB_OUTPUT"
+        echo "latest=$latest" >> "$GITHUB_OUTPUT"
         echo "arch=$(tr '[:upper:]' '[:lower:]' <<< "$RUNNER_ARCH")" >> "$GITHUB_OUTPUT"
     # The marker file next to the directory is what tells setup-node the
     # install is complete.
@@ -63,5 +68,6 @@ runs:
     - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       with:
         node-version: ${{ steps.resolve.outputs.version }}
+        check-latest: ${{ steps.resolve.outputs.latest }}
         cache: ${{ inputs.cache }}
         token: ''
