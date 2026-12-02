@@ -100,9 +100,6 @@ const SESSION_CONTROL_SET: ReadonlySet<string> = new Set(SESSION_CONTROLS);
 
 const FIXTURE_NAME_PATTERN = /^[a-z][A-Za-z0-9]*$/;
 
-/** Why an engine without a platform is refused, by `defineEngine` and by `describeEngine` for a handle an older copy of the package made. */
-export const PLATFORM_REQUIRED = 'platform must be a non-empty string: the platform label the engine drives, such as web, ios, or android';
-
 function invalid(name: string, detail: string): ConfigurationError {
   return new ConfigurationError('INVALID_CONFIG', `engine "${name}": ${detail}`);
 }
@@ -233,7 +230,7 @@ export function defineEngine<
     );
   }
   if (typeof spec.platform !== 'string' || spec.platform.trim() === '') {
-    throw invalid(name, PLATFORM_REQUIRED);
+    throw invalid(name, 'platform must be a non-empty string: the platform label the engine drives, such as web, ios, or android');
   }
   // A literal's unknown key is a misspelling or a misplaced tool; a class
   // instance's own fields are its state, so only literals are checked.

@@ -341,9 +341,8 @@ describe('configTargets', () => {
       null,
       { name: 'unknown' },
       { name: 'plain', engine: { platform: 'web' } },
-      // A platform on the target, or a handle from an older copy with none, is refused by e2e run too.
+      // A platform on the target is refused by e2e run too.
       { name: 'mixed', platform: 'web', engine: stubEngine('ios') },
-      { name: 'older', engine: { ...stubEngine('web'), platform: undefined } },
     ] } as never)).toEqual([{ name: 'web', platform: 'web' }, { name: 'iphone', platform: 'ios' }, { name: 'api', platform: 'custom' }]);
     expect(configTargets({} as never)).toEqual([]);
   });

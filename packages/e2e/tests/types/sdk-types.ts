@@ -1335,9 +1335,6 @@ defineEngine<{}, 'ios'>({ name: 'tv', version: '1.0.0', spiVersion: 1, platform:
 defineEngine<{}, string, 'worker'>({ name: 'tv', version: '1.0.0', spiVersion: 1, platform: 'tv' });
 // @ts-expect-error every engine declares the platform it drives
 defineEngine({ name: 'tv', version: '1.0.0', spiVersion: 1 });
-// A handle typed by an older copy of the package, whose platform is optional, is still a target's engine.
-declare const olderHandle: Omit<EngineHandle, 'platform'> & { readonly platform?: string };
-({ targets: [{ engine: olderHandle }] }) satisfies E2EConfig;
 // @ts-expect-error a protocol manifest declares the platform too
 void ({ name: 'tv', version: '1.0.0', spiVersion: 1, methods: ['engine/observe'] } satisfies EngineManifest);
 

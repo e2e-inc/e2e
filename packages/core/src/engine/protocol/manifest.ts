@@ -10,7 +10,6 @@ import { isDeepStrictEqual } from 'node:util';
 import { ConfigurationError } from '../../internal/errors.ts';
 import { obj } from '../../internal/objects.ts';
 import type { EngineHandle } from '../index.ts';
-import { PLATFORM_REQUIRED } from '../manifest.ts';
 import { ENGINE_METHODS, METHODS, SERVED_METHODS, engineMember, type EngineManifest, type EngineMethod } from './protocol.ts';
 
 /**
@@ -19,16 +18,11 @@ import { ENGINE_METHODS, METHODS, SERVED_METHODS, engineMember, type EngineManif
  * answer, and the attempt hooks the server always answers.
  */
 export function describeEngine(engine: EngineHandle): EngineManifest {
-  const { platform } = engine;
-  // A handle an older copy of the package made may declare none.
-  if (typeof platform !== 'string' || platform.trim() === '') {
-    throw new ConfigurationError('INVALID_CONFIG', `engine "${engine.name}": ${PLATFORM_REQUIRED}`);
-  }
   return obj({
     name: engine.name,
     version: engine.version,
     spiVersion: engine.spiVersion,
-    platform,
+    platform: engine.platform,
     workers: engine.workers,
     methods: ENGINE_METHODS.filter((method) => SERVED_METHODS.has(method) || engineMember(engine, METHODS[method].member) !== undefined),
     actions: engine.actions,

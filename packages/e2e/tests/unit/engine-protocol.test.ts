@@ -566,16 +566,6 @@ describe('engine protocol', () => {
     await remote.dispose!(cleanup);
   });
 
-  it('refuses to serve a handle from an older copy that declares no platform, naming the engine', async () => {
-    const local = defineEngine(toy());
-    const platformless = { ...local, platform: undefined } as never;
-    const remote = connectEngine({ manifest: describeEngine(local), transport: loopbackTransport(platformless) });
-    await expect(remote.init!(initInfo())).rejects.toMatchObject({
-      code: 'INVALID_CONFIG',
-      message: expect.stringContaining('engine "toy": platform must be a non-empty string'),
-    });
-  });
-
   it('refuses a server whose manifest differs from the declared one', async () => {
     const local = defineEngine(toy({ version: '2.0.0' }));
     const remote = connectEngine({ manifest: { ...describeEngine(local), version: '1.0.0' }, transport: loopbackTransport(local) });

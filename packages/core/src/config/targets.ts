@@ -97,9 +97,7 @@ export function resolveTargets(
         `${where} engine must be an engine handle, got ${got}; call the engine's factory: web() from @e2e-dev/web, mobile({ platform }) from @e2e-dev/mobile, or your own defineEngine(...)`,
       );
     }
-    // Served before the name settles: the client's platform is checked, where a handle from an older copy may have none.
-    const engine = protocolEngine(target.engine);
-    const { platform } = engine;
+    const { platform } = target.engine;
     const name = targetName(target, platform);
     if (typeof name !== 'string' || !TARGET_NAME_PATTERN.test(name)) {
       const source = target.name === undefined ? " (defaulted from the engine's platform)" : '';
@@ -117,6 +115,7 @@ export function resolveTargets(
     }
     seen.add(name);
     if (target.name === undefined) defaulted.add(name);
+    const engine = protocolEngine(target.engine);
     const declaredApp = checkTargetApp(name, engine, target.app);
     return {
       name,

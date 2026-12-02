@@ -286,11 +286,8 @@ export function configTargets(config: E2EConfig): CiTarget[] {
     if (!isRecord(target) || Object.keys(target).some((key) => !TARGET_KEYS.has(key))) return [];
     const { engine } = target;
     if (!isEngineHandle(engine)) return [];
-    // A handle an older copy of the package made may declare none.
-    const platform = engine.platform;
-    if (typeof platform !== 'string' || platform.trim() === '') return [];
-    const name = targetName(target, platform);
-    return typeof name === 'string' ? [{ name, platform }] : [];
+    const name = targetName(target, engine.platform);
+    return typeof name === 'string' ? [{ name, platform: engine.platform }] : [];
   });
 }
 

@@ -465,13 +465,6 @@ describe('resolveConfig', () => {
     expect(resolve({ targets: [{ name: 'phone', engine: ios }] }).targets[0]).toMatchObject({ name: 'phone', platform: 'ios' });
   });
 
-  it('refuses an unnamed target on a handle from an older copy that declares no platform, naming the engine', () => {
-    const older = { ...stubEngine('web'), platform: undefined } as never;
-    expect(() => resolve({ targets: [{ engine: older }] })).toThrow(
-      'engine "stub": platform must be a non-empty string: the platform label the engine drives, such as web, ios, or android',
-    );
-  });
-
   it('points the config e2e init --engine none wrote, a platform and no engine, at an engine that carries the platform', () => {
     expect(() => resolve({ targets: [{ name: 'default', platform: 'custom' }] } as never)).toThrow(
       `target "default" needs an engine, and the engine sets the platform. For tests that do not drive a UI, use engine: defineEngine({ name: 'stub', version: '1.0.0', spiVersion: 1, platform: "custom" }) from e2e/engine`,
