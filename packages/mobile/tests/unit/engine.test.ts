@@ -2153,7 +2153,7 @@ describe('perform', () => {
   it.each([
     ['filled', { value: 'Grace' }, []],
     ['empty, over its placeholder', {}, [{ ref: 'e3', index: 2, parentIndex: 1, depth: 2, type: 'StaticText', label: 'Ada Lovelace' }]],
-  ] as const)('taps an unclassified iOS field that fill takes, %s, before Backspace and Enter', async (_name, field, inside) => {
+  ] as const)('taps an unclassified iOS element that fill takes, %s, before Enter, and refuses Backspace on it', async (_name, field, inside) => {
     const h = harness();
     h.fake.respond('capture.snapshot', () => ({
       nodes: [
@@ -2164,11 +2164,16 @@ describe('perform', () => {
     }));
     await openAttempt(h);
     const account = await observed(h, 'Account');
-    for (const key of ['Backspace', 'Enter']) {
-      const before = h.fake.calls.length;
-      await h.engine.perform!(account.ref, { kind: 'press', key }, operation());
-      expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['interactions.press', key === 'Enter' ? 'command.keyboard' : 'interactions.type']);
-    }
+    let before = h.fake.calls.length;
+    await h.engine.perform!(account.ref, { kind: 'press', key: 'Enter' }, operation());
+    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['interactions.press', 'command.keyboard']);
+    // It may be a container of text, where a tap leaves focus in another field.
+    before = h.fake.calls.length;
+    await expect(h.engine.perform!(account.ref, { kind: 'press', key: 'Backspace' }, operation())).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: expect.stringContaining('use fill() or clear()'),
+    });
+    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual([]);
   });
 
   it('refuses Backspace on an unclassified iOS element that fill refuses, without tapping it', async () => {

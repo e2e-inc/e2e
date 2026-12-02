@@ -66,7 +66,7 @@ import {
   type ProjectedNode,
   type ProjectedSnapshot,
 } from './nodes.ts';
-import { describeField, keyboardDragStart, keyboardShownIn, sendSoftKey, softKey, typesIntoNode, type KeyboardUnknown, type SoftKey } from './keyboard.ts';
+import { deletesFromNode, describeField, keyboardDragStart, keyboardShownIn, sendSoftKey, softKey, typesIntoNode, type KeyboardUnknown, type SoftKey } from './keyboard.ts';
 import { DEVICE_PERMISSIONS, type AgentDeviceClient, type ClientFactory, type DevicePermission, type LaunchPermissions, type MobileOptions, type MobilePlatform, type PermissionState } from './options.ts';
 import { maskPng } from './png.ts';
 import { above, clipTo, dragToEdge, EDGE_DIRECTION, regionSignature } from './scroll-to.ts';
@@ -1808,11 +1808,12 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private async pressKey(client: AgentDeviceClient, entry: NodeBinding, key: string, settle: SettleOptions, input: InputBudget): Promise<unknown> {
     const sent = this.softKey(key);
     const field = typesIntoNode(entry);
-    // Only a text field is focused before the key goes out, and a tap on a
-    // disabled or read-only one leaves focus where it was, so Backspace on
-    // any of them would delete from whichever field kept focus.
-    if (sent.kind === 'delete' && (!field || entry.node.states?.disabled === true || entry.node.states?.readonly === true)) {
-      throw unsupported(`agent-device can only press Backspace on an enabled, editable field; node ${entry.id} is ${describeField(entry.node)}`);
+    // A tap on anything but a field, and on a disabled or read-only one,
+    // leaves focus where it was, so Backspace on it would delete from
+    // whichever field kept focus.
+    if (sent.kind === 'delete' && (!deletesFromNode(entry.node) || entry.node.states?.disabled === true || entry.node.states?.readonly === true)) {
+      const instead = field && entry.node.role === 'other' ? '; an unclassified element may hold text without being a field, so use fill() or clear() on it' : '';
+      throw unsupported(`agent-device can only press Backspace on an enabled, editable field; node ${entry.id} is ${describeField(entry.node)}${instead}`);
     }
     // A key reaches the field through the soft keyboard, which is up only
     // while the field holds focus.
