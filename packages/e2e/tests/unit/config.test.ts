@@ -467,7 +467,7 @@ describe('resolveConfig', () => {
 
   it('points the config e2e init --engine none wrote, a platform and no engine, at an engine that carries the platform', () => {
     expect(() => resolve({ targets: [{ name: 'default', platform: 'custom' }] } as never)).toThrow(
-      `target "default" needs an engine, and the engine sets the platform. For tests that do not drive a UI, use engine: defineEngine({ name: 'stub', version: '1.0.0', spiVersion: 1, platform: "custom" }) from e2e/engine`,
+      `target "default" needs an engine, and the engine sets the platform. For tests that do not drive a UI, use engine: defineEngine({ name: 'empty', version: '1.0.0', spiVersion: 1, platform: "custom" }) from e2e/engine`,
     );
   });
 
