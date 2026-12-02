@@ -267,8 +267,8 @@ describe('quit', () => {
     const { app, windows, launch } = appWith(`app.whenReady().then(() => { ${LOADED}; });`);
     await launch();
     await app.evaluate(({ app: main }) => void setTimeout(() => main.exit(4), 20), undefined);
-    // The engine notices once the exit is whole: on Windows after taskkill, which gets five seconds, and on every
-    // platform after the app's stderr closes, which gets half a second more. The default second is under that.
+    // The engine reports the app gone once its process has ended, and on Windows a process that called `app.exit()`
+    // takes its time to: half a second on a CI runner, and over a second on a busy one. The default second is under that.
     await expect.poll(() => app.running, { timeout: 10_000 }).toBe(false);
     expect(windows.open()).toEqual([]);
     expect(app.notRunning().message).toMatch(/quit on its own with exit code 4/);
