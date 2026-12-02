@@ -2,19 +2,21 @@ import { execFileSync } from 'node:child_process';
 
 const [suite, serial] = process.argv.slice(2);
 let readinessDeadline;
-// The keyguard service reports secure=true until it connects, which took up to about five seconds
+// The keyguard service reports secure=true until it connects, which took up to about 15 seconds
 // on a loaded local emulator; a healthy CI run finishes the whole script in under five.
 const SETTLE_MS = 30000;
 // Counted from the first dismissal, so a slow settle never leaves the dismissal without time.
 const DISMISS_MS = 10000;
 const REDISMISS_MS = 1000;
+// Each setup call before the keyguard checks; one took 4.6 seconds on a loaded local emulator.
+const SETUP_CALL_MS = 15000;
 if (!['deterministic', 'agentic'].includes(suite) || !/^emulator-\d+$/.test(serial ?? '')) {
   throw new Error('Expected deterministic or agentic and an explicit emulator-<port> serial');
 }
 
 /** Runs only against the CI emulator, never adb's default device. */
 function shell(...args) {
-  const remaining = readinessDeadline === undefined ? 5000 : readinessDeadline - Date.now();
+  const remaining = readinessDeadline === undefined ? SETUP_CALL_MS : readinessDeadline - Date.now();
   if (remaining <= 0) throw new Error('Emulator readiness exceeded its budget');
   const output = execFileSync('adb', ['-s', serial, 'shell', ...args], { encoding: 'utf8', timeout: remaining });
   if (readinessDeadline !== undefined && Date.now() >= readinessDeadline) {

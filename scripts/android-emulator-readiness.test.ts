@@ -32,14 +32,16 @@ if (command === 'shell locksettings set-disabled false') { state.swipe = true; s
 if (command === 'shell wm dismiss-keyguard') {
   state.dismissals++;
   // 'dropped' is the API 36 emulator under load: the first request is lost and only a second one dismisses.
-  if (!['locked', 'secured'].includes(process.env.MODE) && (process.env.MODE !== 'dropped' || state.dismissals > 1)) state.showing = false;
+  // 'slow-dropped' also settles late and loses the first two requests.
+  const dropped = process.env.MODE === 'dropped' ? 1 : process.env.MODE === 'slow-dropped' ? 2 : 0;
+  if (!['locked', 'secured'].includes(process.env.MODE) && state.dismissals > dropped) state.showing = false;
 }
 if (command === 'shell dumpsys window policy') {
   if (process.env.MODE === 'adb-failure') process.exit(1);
   state.reads++;
   if (state.dismissals > 0) state.readsAfterDismissal++;
   const secure = process.env.MODE === 'secure' || (process.env.MODE === 'settling' && state.reads < 3)
-    || (process.env.MODE === 'slow-settling' && state.reads < 50)
+    || (['slow-settling', 'slow-dropped'].includes(process.env.MODE) && state.reads < 50)
     || (process.env.MODE === 'secured' && state.dismissals > 0);
   // 'waking' hides the keyguard at once but keeps the screen off for the next 15 reads.
   const screen = process.env.MODE === 'waking' && state.readsAfterDismissal <= 15 ? 'SCREEN_STATE_OFF' : 'SCREEN_STATE_ON';
@@ -65,7 +67,7 @@ const execFileSync = child.execFileSync;
 child.execFileSync = (file, args, options) => {
   const command = args.slice(3).join(' ');
   const nth = seen[command] = (seen[command] ?? 0) + 1;
-  fs.appendFileSync(process.env.TIMES, now + ' ' + command + '\\n');
+  fs.appendFileSync(process.env.TIMES, now + ' ' + options.timeout + ' ' + command + '\\n');
   try { return execFileSync(file, args, { ...options, timeout: undefined }); }
   finally { const list = costs[command] ?? [50]; now += list[Math.min(nth, list.length) - 1]; }
 };
@@ -76,8 +78,12 @@ require('node:module').syncBuiltinESMExports();
     cwd: join(root, 'apps/mobile-benchmark'), encoding: 'utf8', timeout: 15000,
     env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, STATE: state, CALLS: calls, TIMES: times, MODE: mode, COSTS: JSON.stringify(costs), NODE_OPTIONS: `--require ${clock}` },
   });
-  const dismissedAt = readFileSync(times, 'utf8').split('\n').filter((line) => line.endsWith(' wm dismiss-keyguard')).map((line) => Number(line.split(' ')[0]));
-  return { result, state: JSON.parse(readFileSync(state, 'utf8')), calls: readFileSync(calls, 'utf8'), dismissedAt };
+  const timed = readFileSync(times, 'utf8').trim().split('\n').filter(Boolean).map((line) => {
+    const [at, timeout, ...words] = line.split(' ');
+    return { at: Number(at), timeout: Number(timeout), command: words.join(' ') };
+  });
+  const dismissedAt = timed.filter((call) => call.command === 'wm dismiss-keyguard').map((call) => call.at);
+  return { result, state: JSON.parse(readFileSync(state, 'utf8')), calls: readFileSync(calls, 'utf8'), dismissedAt, timed };
 }
 
 test('workflow dismisses the keyguard raised by enabling Swipe before starting the suite', (t) => {
@@ -130,6 +136,22 @@ test('preparation asks again when the emulator drops its first dismissal', (t) =
   assert.equal(dismissedAt.length, 2);
   assert.ok(dismissedAt[1]! - dismissedAt[0]! >= 1000, `requests at ${dismissedAt.join(', ')}`);
   assert.match(result.stdout, /suite-started/);
+});
+
+test('preparation asks as often as needed after a late settle', (t) => {
+  const { result, state, dismissedAt } = run(t, 'slow-dropped');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(state.showing, false, 'the suite must not start behind keyguard');
+  assert.equal(dismissedAt.length, 3);
+  assert.match(result.stdout, /suite-started/);
+});
+
+test('preparation gives each setup call fifteen seconds', (t) => {
+  const { result, timed } = run(t);
+  assert.equal(result.status, 0, result.stderr);
+  const setup = timed.filter((call) => !['dumpsys window policy', 'wm dismiss-keyguard'].includes(call.command));
+  assert.deepEqual(setup.map((call) => call.command), ['svc power stayon true', 'locksettings set-disabled false', 'input keyevent KEYCODE_WAKEUP']);
+  assert.ok(setup.every((call) => call.timeout === 15000), JSON.stringify(setup));
 });
 
 test('preparation waits for the screen without asking again once the keyguard is hidden', (t) => {
