@@ -1,8 +1,11 @@
 import { EventEmitter } from 'node:events';
-import type { OperationContext } from '@e2e-dev/core/engine';
+import { stepTimeout, TestError, withTimeout, type EngineFixtureContext, type FixtureOperation, type OperationContext } from '@e2e-dev/core/engine';
 import { describe, expect, it, vi } from 'vitest';
+import { createElectronFixture } from '../../src/electron.ts';
 import type { PageTarget } from '../../src/page.ts';
 import { inDocument } from '../../src/locate.ts';
+import type { WindowMatcher } from '../../src/fixtures.ts';
+import type { ElectronSurface } from '../../src/surface.ts';
 import { nodeId, Windows, type AppWindow } from '../../src/windows.ts';
 
 /** The part of a page target the registry reads: its URL, whether it closed, and its close event. */
@@ -185,6 +188,57 @@ describe('Windows', () => {
     windows.clear();
     expect(windows.open()).toEqual([]);
     expect(windows.current()).toBeUndefined();
+  });
+});
+
+/**
+ * A fixture context that runs each declared method under the timeout it
+ * declares, as the harness does (`FixtureOperation.timeout`): the action
+ * timeout by default, the one a function returns, none of its own for false.
+ */
+function timedContext(actionMs: number): EngineFixtureContext {
+  const signal = new AbortController().signal;
+  return {
+    timeouts: { test: 30_000, action: actionMs, assertion: actionMs },
+    signal,
+    operation: (timeoutMs?: number) => ({ signal, timeoutMs: timeoutMs ?? actionMs, runId: 'run', attemptId: 'attempt', origin: 'test' }) as OperationContext,
+    expectable: <T extends object>(target: T) => target,
+    fixture<T extends object>(name: string, surface: T, operations: Record<string, FixtureOperation>): T {
+      for (const [key, operation] of Object.entries(operations)) {
+        const method: unknown = Reflect.get(surface, key);
+        if (typeof method !== 'function' || operation.kind === undefined) continue;
+        Reflect.set(surface, key, (...args: unknown[]) => {
+          const declared = typeof operation.timeout === 'function' ? operation.timeout(...args) : operation.timeout;
+          const pending = method.apply(surface, args) as Promise<unknown>;
+          if (declared === false) return pending;
+          const ms = stepTimeout(declared, `${name}.${key}`) ?? actionMs;
+          return withTimeout(pending, ms, () => new TestError('ACTION_FAILED', `${name}.${key} exceeded its timeout of ${ms}ms`));
+        });
+      }
+      return surface;
+    },
+  } as unknown as EngineFixtureContext;
+}
+
+describe('electron.window', () => {
+  it('names the open windows when a window turns busy as the lookup ends', async () => {
+    // On a fake clock, so the last title read ends exactly at the operation's end.
+    vi.useFakeTimers();
+    try {
+      const windows = new Windows();
+      open(windows).page.titleAnswer = Promise.resolve('Sign In');
+      const { page } = open(windows, 'file:///app/settings.html');
+      const started = Date.now();
+      // Answers until the lookup's wait ends, then never: the last read starts there and runs to the operation's end.
+      page.title = () => (Date.now() - started < 900 ? Promise.resolve('Preferences') : new Promise<string>(() => undefined));
+      const surface = { findWindow: (which: WindowMatcher, operation: OperationContext) => windows.find(which, () => Promise.resolve(undefined), operation) } as unknown as ElectronSurface;
+      const electron = createElectronFixture(surface, timedContext(5_000));
+      const missed = expect(electron.window({ title: 'Settings' }, { timeout: 1000 })).rejects.toThrow('no window matches title Settings; open: "Sign In", ""');
+      await vi.advanceTimersByTimeAsync(5_000);
+      await missed;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
