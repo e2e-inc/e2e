@@ -575,10 +575,12 @@ async function collectDownloads(
       const remote = surface.remoteDownloads();
       if (remote !== undefined) await saveDownloadsTo(surface.requirePage(), remote.dir, currentOperation.signal);
       requireOpen();
-      // Raced so a hook that settles quietly on cancellation cannot let a cancelled wait run its trigger.
+      // A plain await: the signal check below stops the trigger after a hook that settles
+      // quietly on cancellation, and surface.guard races the same signal, so a hook that
+      // never settles still ends the wait on time.
       let before: unknown;
       if (remote !== undefined) {
-        before = await raceAbort(() => remote.before(currentOperation.signal), currentOperation.signal, 'download');
+        before = await remote.before(currentOperation.signal);
         // A tab that closed while the hook ran switches the active page only once its queued change runs.
         await raceAbort(() => surface.tabsSettled(), currentOperation.signal, 'download');
       }
