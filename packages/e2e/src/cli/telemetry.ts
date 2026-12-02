@@ -3,11 +3,13 @@
 import picocolors from 'picocolors';
 import { optionalBoolean } from '@e2e-dev/core/lib/config/validate';
 import { classifyError, errorMessage, exitCodeForCategory } from '@e2e-dev/core/lib/internal/errors';
-import { redactError } from '@e2e-dev/core/lib/run/secrecy';
+import { resolveAvailableSecrets } from '@e2e-dev/core/lib/config/resolve';
+import { redactError, registerProviderKeys, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import { failureLine } from '../report/format.ts';
 import { discoverConfig, loadConfigModule } from '../config/load.ts';
 import type { Telemetry, TelemetryDisabledBy } from '../telemetry/telemetry.ts';
 import { DOCS_URL } from './docs-url.ts';
+import { claimRunnerOutput } from './run-output.ts';
 
 export type TelemetryAction = 'status' | 'enable' | 'disable';
 
@@ -68,11 +70,16 @@ export async function telemetry(action: TelemetryAction, instance: Telemetry, op
 /**
  * The `telemetry` key of the project config, the nearest one or `config`;
  * undefined where there is none. Throws what loading it throws, and
- * `INVALID_CONFIG` for a value that is not a boolean.
+ * `INVALID_CONFIG` for a value that is not a boolean. What the config prints
+ * while it loads is held until its secrets are known, as on `e2e run`.
  */
 async function projectTelemetry(cwd: string, config: string | undefined): Promise<boolean | undefined> {
   const { configPath } = discoverConfig(cwd, config);
   if (configPath === undefined) return undefined;
-  const raw = await loadConfigModule(configPath);
-  return optionalBoolean(raw.telemetry, 'telemetry') ?? true;
+  registerProviderKeys(process.env);
+  return claimRunnerOutput().withholdDuring(async () => {
+    const raw = await loadConfigModule(configPath);
+    registerStaticSecrets(resolveAvailableSecrets(raw, process.env));
+    return optionalBoolean(raw.telemetry, 'telemetry') ?? true;
+  });
 }
