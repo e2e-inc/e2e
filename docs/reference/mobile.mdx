@@ -258,37 +258,33 @@ readonly keepSessionsOpen?: boolean | undefined;
 mobile({ platform: 'ios', keepSessionsOpen: true }); // default: false
 ```
 
-Whether the run leaves its agent-device sessions open when it ends, with the
-app in the foreground for the next run. This is what Appium's `appium:noReset`
-did. To turn it on from the environment, read a variable of your choice in the
-config:
+Whether the run leaves its agent-device sessions open when it ends. Closing a
+session ends the app, so a kept session leaves the app running in the
+foreground, and the next run under the same [`session`](#session) name resumes
+it. Appium's `appium:noReset: true` left the app running the same way.
 
-```ts
-mobile({ platform: 'ios', keepSessionsOpen: process.env.NO_RESET === 'true' });
-```
+The option only decides whether sessions close. e2e never clears app data
+either way; a test that needs a clean app calls `app.clearState()`.
 
-- It never clears app data. A test that needs a clean app calls
-  `app.clearState()`.
-- A kept session is not a failed close, so a [`launch()`](/reference/core)
-  host's finish does not fail on it. The run logs each kept session:
+| Sessions | With `keepSessionsOpen: true` |
+| --- | --- |
+| `e2e run` on a local simulator, emulator, or connected device | Kept |
+| A [`launch()`](/reference/core) host with a `session` name | Kept |
+| A `launch()` host without `session` | Closed. Its session name carries the host's id, so no later host could resume it and its device would stay held |
+| A [device provider](#device-option)'s devices | Closed, then released to the service |
+
+- The run logs each kept session:
   `keepSessionsOpen: agent-device session "e2e-ios-0" stays open with the app in the foreground`.
-- A kept session holds its device: another agent-device session cannot claim
-  it. The next run on the same [`session`](#session) name resumes it. To
-  release it, run `agent-device close --session <name>`, or run once with
-  `keepSessionsOpen` off.
-- A screen recording the attempt could not stop is still stopped. Closing
-  the session would have ended it.
+- A kept session holds its device: another agent-device session can't claim
+  it. To release it, run `agent-device close --session <name>`, or run once
+  with `keepSessionsOpen` off.
+- A worker that e2e replaces after a failing file leaves its session open
+  too, so the retry and the tests after it start from the app process the
+  failed test left.
+- A screen recording that the attempt couldn't stop is stopped when the
+  worker shuts down. If that stop fails as well, the session is closed,
+  because nothing else would end the recording.
 - A `device.closeApp()` in a test still ends the session.
-
-<Note>
-Kept sessions don't survive on a hosted device. A
-[device provider](#device-option) still releases its leases at the end of the
-run and returns each device to the service. For providers built on
-`@e2e-dev/mobile/lease`, the release also stops the slot's agent-device
-daemon, which ends every session on it. The next run gets another lease,
-which may be on another device. The option keeps sessions open only on local
-simulators, emulators, and connected devices.
-</Note>
 
 #### The app under test
 

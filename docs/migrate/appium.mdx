@@ -51,7 +51,7 @@ For a migration that spans several sessions, the [`migrate-to-e2e` skill](/migra
 | `appium:processArguments`, `appium:optionalIntentArguments` | `app.launchArguments`, a list of strings or an object of argument name to value |
 | `appium:permissions` | `app.permissions: { camera: 'grant' }`. Each [`DevicePermission`](/reference/mobile#device-fixture) name takes `grant`, `deny`, or `reset` |
 | `appium:autoGrantPermissions` (Android) | `app.permissions: 'all'`, which grants every runtime permission the app declares |
-| `appium:noReset` | Nothing to set for `true`. For `false`, call `app.clearState()`. See [Port `appium:noReset`](#port-appiumnoreset) |
+| `appium:noReset` | `true` is the default, so nothing clears the app's data. For `false`, see [Port `appium:noReset`](#port-appiumnoreset) |
 | `appium:fullReset` | `device.installApp(path, { reinstall: true })` |
 | `appium:newCommandTimeout`, WebDriverAgent timeouts | Not needed. Actions use `actionTimeout`, assertions `assertionTimeout`, and tests `timeout` |
 | `bstack:options`, `lt:options` | A device provider: [`browserstack()`](/integrations/browserstack) or [`testmu()`](/integrations/testmu) |
@@ -91,33 +91,18 @@ export default {
 
 ### Port `appium:noReset`
 
-In Appium, `appium:noReset` decides whether the driver resets the app around a
-session. It defaults to `false`, so the driver clears the app's data or
-reinstalls it, depending on the driver. `true` keeps the installed app and its
-data. e2e never resets the app on its own, so every test starts from the state
-the last one left behind.
+e2e never resets the app on its own, so every test starts from the state the
+last one left on that device. That is `appium:noReset: true`. Appium's default
+is `false`, where the driver clears the app's data or reinstalls it.
 
 | Appium | e2e |
 | --- | --- |
-| `appium:noReset: false`, Appium's default | Call `app.clearState()` in `test.beforeEach` |
-| `appium:noReset: true` | Nothing to set. The app's data stays between tests and runs |
-| `appium:noReset: true`, with the app left open after the run | [`keepSessionsOpen: true`](/reference/mobile#keepsessionsopen) on `mobile()`. Local devices only: a hosted device is released at the end of the run |
+| `appium:noReset: false`, Appium's default | Call `app.clearState()` in `test.beforeEach`. On a physical iPhone, which can't clear state, call `device.installApp(path, { reinstall: true })` |
+| `appium:noReset: true` | Nothing to set. The data stays for as long as the run gets the same device. A hosted device goes back to its provider when the run ends |
+| `appium:noReset: true`, with the app left running after the run | [`keepSessionsOpen: true`](/reference/mobile#keepsessionsopen) on `mobile()`, on local devices only |
 
-These Appium capabilities:
-
-```json title="Appium capabilities"
-{
-  "platformName": "Android",
-  "appium:automationName": "UiAutomator2",
-  "appium:app": "/path/to/app.apk",
-  "appium:noReset": true
-}
-```
-
-become the `android` target in the config above, with `appPath` pointing at
-the `.apk`. `noReset` itself needs no setting. To also keep the app open for the
-next run, add `keepSessionsOpen`. Here a `NO_RESET` variable switches it, as
-Appium suites in CI often do:
+Appium suites often switch `noReset` from the environment. Do the same in the
+config:
 
 ```ts
 engine: mobile({ platform: 'android', keepSessionsOpen: process.env.NO_RESET === 'true' }),

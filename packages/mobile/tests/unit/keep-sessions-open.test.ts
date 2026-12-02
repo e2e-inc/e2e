@@ -131,8 +131,9 @@ describe('keepSessionsOpen', () => {
     await boot(h, TARGET);
     await h.engine.dispose!(cleanup());
     // A provider's `release()` need not end the session, so the engine does not leave one behind on a returned device.
-    expect(await finish(h, runInfo)).toEqual([]);
-    expect(closes(h).length).toBeGreaterThanOrEqual(1);
+    expect(closes(h)).toHaveLength(1);
+    expect(await finish(h, runInfo)).toEqual(['toy-cloud: released 1 device(s)']);
+    expect(closes(h)).toHaveLength(2);
     expect(released).toEqual(['lease-0']);
   });
 });

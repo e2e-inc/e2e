@@ -132,13 +132,13 @@ export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform>
    */
   readonly videoTouches?: boolean | undefined;
   /**
-   * Whether the run leaves its agent-device sessions open when it ends, with
-   * the app in the foreground for the next run, as Appium's `appium:noReset`
-   * did. Default `false`. A kept session is not a failed close: the run logs
-   * each one and how to release it (`agent-device close --session <name>`).
-   * It never clears app data; a test that wants a clean app calls
-   * `app.clearState()`. A device provider still releases its leases at the
-   * end of the run, so a hosted device keeps nothing.
+   * Whether the run leaves its agent-device sessions open when it ends, so
+   * the app keeps running in the foreground and the next run under the same
+   * `session` name resumes it. Default `false`. The run logs each kept
+   * session; release one with `agent-device close --session <name>`. A
+   * device provider's sessions still close, and so does a `launch()` host's
+   * without a `session` name: nothing would resume either. It never clears
+   * app data; a test that wants a clean app calls `app.clearState()`.
    */
   readonly keepSessionsOpen?: boolean | undefined;
 }
