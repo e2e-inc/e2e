@@ -183,6 +183,48 @@ describe('replayTrace: bare-point taps', () => {
     });
   });
 
+  describe('a target found by test id without a place, beside a same-named control without one', () => {
+    // No twins were recorded: the same-named control did not exist when the step was recorded.
+    const main: SemanticNode = { ref: { id: 'm', revision: 'r1' }, role: 'img', name: 'Map', testId: 'map-main', rect: { x: 200, y: 0, width: 200, height: 120 } };
+    const { rect: _rect, ...boxless } = main;
+    const gone: SemanticNode = { ...main, states: { hidden: true } };
+    const away: SemanticNode = { ...main, rect: { x: 200, y: 900, width: 200, height: 120 } };
+    const other: SemanticNode = { ref: { id: 'o', revision: 'r1' }, role: 'img', name: 'Map', rect: { x: 800, y: 0, width: 200, height: 120 } };
+    const within = { target: { role: 'img', name: 'Map', testId: 'map-main' }, fx: 0.5, fy: 0.5 };
+    const play = async (verb: 'tapAt' | 'hoverAt', looks: readonly (readonly SemanticNode[])[]) => {
+      const points: unknown[] = [];
+      const host = makeHost({ onAction: (name, detail) => void (name === verb && points.push(detail)) });
+      host.capture = async () => screen(looks[Math.min(host.looks.length, looks.length) - 1]!);
+      return { outcome: await replayTrace(host, trace([{ ...pin, name: verb, within }])), points, host };
+    };
+
+    it.each([
+      { verb: 'tapAt', label: 'with no box', first: boxless },
+      { verb: 'hoverAt', label: 'with no box', first: boxless },
+      { verb: 'tapAt', label: 'hidden with its box', first: gone },
+      { verb: 'tapAt', label: 'out of view', first: away },
+    ] as const)('$verb never acts on the other control once the test id leaves (found $label)', async ({ verb, first }) => {
+      const { outcome, points, host } = await play(verb, [[first, other], [other]]);
+      expect(outcome).toMatchObject({ completed: false, executed: 0, stopReason: 'target-ambiguous' });
+      expect(points).toEqual([]);
+      // It keeps looking for the test id until the wait runs out.
+      expect(host.looks.length).toBeGreaterThan(3);
+    });
+
+    it('acts on it when the test id comes back with a box', async () => {
+      const { outcome, points } = await play('tapAt', [[boxless, other], [other], [main, other]]);
+      expect(outcome).toMatchObject({ completed: true, executed: 1 });
+      expect(points).toEqual([{ x: 300, y: 60 }]);
+    });
+
+    it('still taps a same-named control no look showed the test id beside, once it has a box', async () => {
+      const { rect: _box, ...unboxed } = other;
+      const { outcome, points } = await play('tapAt', [[unboxed], [other]]);
+      expect(outcome).toMatchObject({ completed: true, executed: 1 });
+      expect(points).toEqual([{ x: 900, y: 60 }]);
+    });
+  });
+
   it('never places the point from an earlier look once the node turns up hidden', async () => {
     // Recorded as the first of two maps. Three show at first, the point inside the first; then two are left and the first is hidden.
     const within = { target: { role: 'img', name: 'Map', position: { index: 0, of: 2 } }, fx: 0.5, fy: 0.5 };
@@ -770,6 +812,20 @@ describe('replayTrace: bare-point drags', () => {
         source: { ...primary, twinsWithoutTestId: true },
         looks: [[withTestId(card, 'card-primary'), twin], [twin], [withTestId(card, 'card-primary'), twin, lane]],
         dragsFrom: { x: 100, y: 50 },
+      },
+      {
+        label: 'never drags from a control that took the place of a source found by test ID while the drop target loads',
+        source: primary,
+        looks: [[withTestId(card, 'card-primary'), hidden(lane)], [twinInPlace, lane]],
+        stops: 'target-ambiguous',
+        waitsOut: true,
+      },
+      {
+        label: 'never drops on a look-alike once a drop target found by test ID without a place leaves',
+        destination: { testId: 'lane-done' },
+        looks: [[card, hidden(withTestId(lane, 'lane-done')), at(as(lane, 'other'), 800)], [card, at(as(lane, 'other'), 800)]],
+        stops: 'target-ambiguous',
+        waitsOut: true,
       },
       {
         label: 'keeps looking for a hidden drop target recorded by test ID after it leaves beside a twin without one',
