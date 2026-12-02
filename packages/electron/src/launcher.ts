@@ -4,7 +4,6 @@
  * what it wrote to stderr, and the kill that takes its whole process tree.
  */
 
-import { writeSync } from 'node:fs';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import type { Readable, Writable } from 'node:stream';
 import { Connection, pipeTransport } from './cdp/connection.ts';
@@ -113,30 +112,22 @@ export class ElectronProcess {
     this.exited = new Promise((resolve) => {
       const done = (exit: ProcessExit): void => {
         if (this.exit !== undefined) return;
-        const killing = performance.now();
         // A helper the app started can outlive it, holding the pipes open: the whole group goes, and the pipes with it.
         this.killGroup();
-        writeSync(2, `[quit-timing] kill-group-done at=${performance.now().toFixed(0)} took=${(performance.now() - killing).toFixed(0)}\n`);
         this.exit = exit;
         running.delete(this);
         this.browser.close();
         // What the app wrote last is still on its way: its stderr is read to the end, which the killed group cannot hold off.
         const { stderr } = this.child;
-        let reported = false;
-        const finish = (how: string): void => {
-          if (!reported) writeSync(2, `[quit-timing] exited-resolved at=${performance.now().toFixed(0)} how=${how}\n`);
-          reported = true;
+        const finish = (): void => {
           stderr?.destroy();
           resolve(exit);
         };
-        if (stderr === null || stderr.readableEnded || stderr.destroyed) return finish('stderr-already-ended');
-        stderr.once('close', () => finish('stderr-closed'));
-        setTimeout(() => finish('drain-timer'), STDERR_DRAIN_MS).unref();
+        if (stderr === null || stderr.readableEnded || stderr.destroyed) return finish();
+        stderr.once('close', finish);
+        setTimeout(finish, STDERR_DRAIN_MS).unref();
       };
-      this.child.once('exit', (code, signal) => {
-        writeSync(2, `[quit-timing] exit-event at=${performance.now().toFixed(0)} code=${String(code)}\n`);
-        done({ code, signal });
-      });
+      this.child.once('exit', (code, signal) => done({ code, signal }));
       this.child.once('error', (error) => {
         this.spawnError = error;
         done({ code: null, signal: null });
@@ -154,10 +145,7 @@ export class ElectronProcess {
             this.inspectorSeen = true;
             resolve(address);
           }
-          if (INSPECTOR_WAITING.test(line)) {
-            writeSync(2, `[quit-timing] inspector-waiting at=${performance.now().toFixed(0)}\n`);
-            for (const handler of this.waitingHandlers) handler();
-          }
+          if (INSPECTOR_WAITING.test(line)) for (const handler of this.waitingHandlers) handler();
           if (line.trim() === '' || INSPECTOR_NOISE.test(line)) continue;
           this.stderr.push(line.trim());
           if (this.stderr.length > STDERR_LINES) this.stderr.shift();

@@ -5,7 +5,7 @@
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { Transformer } from '@napi-rs/image';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -272,17 +272,6 @@ describe('quit', () => {
     await expect.poll(() => app.running, { timeout: 10_000 }).toBe(false);
     expect(windows.open()).toEqual([]);
     expect(app.notRunning().message).toMatch(/quit on its own with exit code 4/);
-  });
-
-  // Temporary: times each part of the engine's notice on the CI runners. Removed before this pull request is ready.
-  it.each(Array.from({ length: 30 }, (_, index) => index))('quit timing %i', async (index) => {
-    const { app, launch } = appWith(`app.whenReady().then(() => { ${LOADED}; });`);
-    await launch();
-    await app.evaluate(({ app: main }) => void setTimeout(() => main.exit(4), 20), undefined);
-    const scheduled = performance.now();
-    writeSync(2, `[quit-timing] run=${index} platform=${process.platform} exit-scheduled at=${scheduled.toFixed(0)}\n`);
-    await expect.poll(() => app.running, { timeout: 10_000, interval: 5 }).toBe(false);
-    writeSync(2, `[quit-timing] run=${index} noticed at=${performance.now().toFixed(0)} after=${(performance.now() - scheduled).toFixed(0)}\n`);
   });
 
   it('closes one window past its beforeunload guard', async () => {
