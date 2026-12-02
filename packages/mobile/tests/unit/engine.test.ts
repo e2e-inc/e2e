@@ -2191,6 +2191,21 @@ describe('perform', () => {
     expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual([]);
   });
 
+  it('presses Enter on a picker combobox where focus already is, without tapping it open', async () => {
+    const h = harness();
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'Application' },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.Spinner', label: 'Country', value: 'Poland' },
+      ],
+    }));
+    await openAttempt(h);
+    const country = await observed(h, 'Country');
+    const before = h.fake.calls.length;
+    await h.engine.perform!(country.ref, { kind: 'press', key: 'Enter' }, operation());
+    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['command.keyboard']);
+  });
+
   it('refuses Backspace on a picker combobox, which takes no text, without tapping it', async () => {
     const h = harness();
     h.fake.respond('capture.snapshot', () => ({
