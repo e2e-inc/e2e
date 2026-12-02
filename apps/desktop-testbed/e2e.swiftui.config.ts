@@ -8,7 +8,7 @@ import base from './e2e.config.ts';
  * menu, a lazy 200-row list, tabs, a window with no focusable control).
  * `pnpm build:app` builds it beside the sign-in form; `pnpm test:swiftui`
  * runs this suite into `.e2e/swiftui`, and `pnpm test:all` runs it after the
- * default one, in the background like it.
+ * default one. Both drive the app in the background, with no physical input.
  */
 export default {
   ...base,

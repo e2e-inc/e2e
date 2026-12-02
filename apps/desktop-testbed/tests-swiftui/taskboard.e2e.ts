@@ -38,7 +38,7 @@ test.describe('TaskBoard (SwiftUI)', () => {
   });
 
   test('checks a toggle and steps a stepper as the first action in a fresh sheet', async ({ screen }) => {
-    // The first press inside a SwiftUI sheet answers with an error although it lands: judged by the state it led to.
+    // The first press inside a SwiftUI sheet answers with an error although it lands: the driver judges it by the state it led to, so the check passes.
     await screen.getByRole('button', 'New Task').tap();
     const flagged = screen.getByTestId('new-flagged');
     await flagged.check();

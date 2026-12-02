@@ -228,7 +228,7 @@ export class AppProcess {
    * user can look for a copy by hand, unless `reportMissing` is false, as
    * before a new launch.
    */
-  async quitNow(signal: AbortSignal, timeoutMs: number, reportMissing = true): Promise<void> {
+  private async quitNow(signal: AbortSignal, timeoutMs: number, reportMissing = true): Promise<void> {
     const deadline = Date.now() + timeoutMs;
     const pending = this.pending;
     if (this.pid === undefined && pending !== undefined) {
