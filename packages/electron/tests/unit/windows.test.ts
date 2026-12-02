@@ -195,6 +195,8 @@ describe('Windows', () => {
  * A fixture context that runs each declared method under the timeout it
  * declares, as the harness does (`FixtureOperation.timeout`): the action
  * timeout by default, the one a function returns, none of its own for false.
+ * A copy of `FixtureRecorder.run` in core's `src/run/fixture-recording.ts`,
+ * which an engine's tests cannot import: keep the two in step.
  */
 function timedContext(actionMs: number): EngineFixtureContext {
   const signal = new AbortController().signal;
