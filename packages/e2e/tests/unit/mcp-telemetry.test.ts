@@ -113,23 +113,25 @@ describe('e2e mcp telemetry', () => {
     stdin.end();
     await served;
     const printed: string[] = [];
-    await readProjectTelemetry({ cwd, config: undefined }, new McpOutput((text) => printed.push(text) > 0, processSecrets), telemetry);
+    await readProjectTelemetry({ cwd, config: undefined, loaded: new Set() }, new McpOutput((text) => printed.push(text) > 0, processSecrets), telemetry);
     await telemetry.flush();
     expect(telemetry.disabledBy).toBe('config');
     expect(events()).toEqual([]);
     expect(printed).toEqual([]);
   });
 
-  it('does not load the config again at exit when a session already did', async () => {
+  it('does not load the server config again at exit when a session already did', async () => {
     const cwd = tempDir();
     const marker = path.join(cwd, 'loaded');
     writeFileSync(path.join(cwd, 'e2e.config.mjs'), `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, '');\nexport default { targets: [] };\n`);
     const { telemetry, stdin, served } = await servedWithTelemetry(cwd);
     stdin.end();
     await served;
-    telemetry.applyConfig({ telemetry: true });
-    await readProjectTelemetry({ cwd, config: undefined }, new McpOutput(() => true, processSecrets), telemetry);
+    await readProjectTelemetry({ cwd, config: undefined, loaded: new Set([path.join(cwd, 'e2e.config.mjs')]) }, new McpOutput(() => true, processSecrets), telemetry);
     expect(existsSync(marker)).toBe(false);
+    // Another project's config a session loaded does not stand in for the server's own.
+    await readProjectTelemetry({ cwd, config: undefined, loaded: new Set([path.join(tempDir(), 'e2e.config.mjs')]) }, new McpOutput(() => true, processSecrets), telemetry);
+    expect(existsSync(marker)).toBe(true);
   });
 
   it('leaves telemetry on at exit where the config does not load', async () => {
@@ -138,7 +140,7 @@ describe('e2e mcp telemetry', () => {
     const { telemetry, stdin, served, events } = await servedWithTelemetry(cwd);
     stdin.end();
     await served;
-    await readProjectTelemetry({ cwd, config: undefined }, new McpOutput(() => true, processSecrets), telemetry);
+    await readProjectTelemetry({ cwd, config: undefined, loaded: new Set() }, new McpOutput(() => true, processSecrets), telemetry);
     await telemetry.flush();
     expect(events().map((event) => event.event)).toEqual(['e2e_cli_session']);
   });

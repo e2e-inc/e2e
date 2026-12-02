@@ -144,14 +144,14 @@ function importFresh(absolutePath: string, cacheKey: string, graph: boolean | st
 }
 
 /** Every listener `onConfigLoaded` registered, told each config this process loads. */
-const loadedListeners = new Set<(config: E2EConfig) => void>();
+const loadedListeners = new Set<(config: E2EConfig, configPath: string) => void>();
 
 /**
- * Tells `listener` the raw export of every config this process loads from
- * now on, whichever command loads it: the CLI turns telemetry off this way
+ * Tells `listener` the raw export and path of every config this process
+ * loads from now on, whichever command loads it: the CLI turns telemetry off this way
  * for a config that says `telemetry: false`. Returns the unsubscribe.
  */
-export function onConfigLoaded(listener: (config: E2EConfig) => void): () => void {
+export function onConfigLoaded(listener: (config: E2EConfig, configPath: string) => void): () => void {
   loadedListeners.add(listener);
   return () => void loadedListeners.delete(listener);
 }
@@ -193,6 +193,6 @@ export async function loadConfigModule(configPath: string, options: ConfigLoadOp
     );
   }
   const config = defaultExport as E2EConfig;
-  for (const listener of loadedListeners) listener(config);
+  for (const listener of loadedListeners) listener(config, configPath);
   return config;
 }

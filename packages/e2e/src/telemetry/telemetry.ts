@@ -95,8 +95,6 @@ export class Telemetry {
   private readonly checkout: boolean;
   /** Set once a loaded project config says `telemetry: false`; never cleared. */
   private configDisabled = false;
-  /** Whether a loaded config has been applied, whatever its `telemetry` said. */
-  private configRead = false;
   /** The fleet or CI vendor that stands in for the machine; undefined when the preferences file is the identity. */
   private readonly statedId: string | undefined;
   /** The store once `store()` opened it, whether or not the file could exist. */
@@ -157,14 +155,8 @@ export class Telemetry {
    */
   applyConfig(config: { readonly telemetry: boolean } | undefined): void {
     if (config === undefined) return;
-    this.configRead = true;
     if (config.telemetry) this.printNotice();
     else this.configDisabled = true;
-  }
-
-  /** Whether the invocation has applied a loaded config yet. */
-  get hasReadConfig(): boolean {
-    return this.configRead;
   }
 
   /**
