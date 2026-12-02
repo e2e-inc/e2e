@@ -41,7 +41,7 @@ if (command === 'shell dumpsys window policy') {
   state.reads++;
   if (state.dismissals > 0) state.readsAfterDismissal++;
   const secure = process.env.MODE === 'secure' || (process.env.MODE === 'settling' && state.reads < 3)
-    || (['slow-settling', 'slow-dropped'].includes(process.env.MODE) && state.reads < 50)
+    || (['slow-settling', 'slow-dropped'].includes(process.env.MODE) && state.reads < 4)
     || (process.env.MODE === 'secured' && state.dismissals > 0);
   // 'waking' hides the keyguard at once but keeps the screen off for the next 15 reads.
   const screen = process.env.MODE === 'waking' && state.readsAfterDismissal <= 15 ? 'SCREEN_STATE_OFF' : 'SCREEN_STATE_ON';
@@ -75,7 +75,7 @@ require('node:module').syncBuiltinESMExports();
 `);
   const command = prep!.replaceAll('${{ matrix.suite }}', suite).replace('emulator-5554', mode === 'physical' ? 'physical-device' : 'emulator-5554');
   const result = spawnSync('sh', ['-c', `${command} && printf suite-started`], {
-    cwd: join(root, 'apps/mobile-benchmark'), encoding: 'utf8', timeout: 15000,
+    cwd: join(root, 'apps/mobile-benchmark'), encoding: 'utf8', timeout: 60000,
     env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, STATE: state, CALLS: calls, TIMES: times, MODE: mode, COSTS: JSON.stringify(costs), NODE_OPTIONS: `--require ${clock}` },
   });
   const timed = readFileSync(times, 'utf8').trim().split('\n').filter(Boolean).map((line) => {
@@ -138,10 +138,16 @@ test('preparation asks again when the emulator drops its first dismissal', (t) =
   assert.match(result.stdout, /suite-started/);
 });
 
+// Every fake adb call starts a real process, so a slow settle is three long secure reads, not many
+// short ones: the first non-secure read comes about 7.8 seconds in.
+const lateSettle = [2500, 2500, 2500];
+
 test('preparation asks as often as needed after a late settle', (t) => {
-  const { result, state, dismissedAt } = run(t, 'slow-dropped');
+  // Reads of 400 ms after the settle keep three requests to about seven polls.
+  const { result, state, dismissedAt } = run(t, 'slow-dropped', 'deterministic', { 'dumpsys window policy': [...lateSettle, 400] });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(state.showing, false, 'the suite must not start behind keyguard');
+  assert.ok(dismissedAt[0]! > 5000, `requests at ${dismissedAt.join(', ')}`);
   assert.equal(dismissedAt.length, 3);
   assert.match(result.stdout, /suite-started/);
 });
@@ -192,10 +198,10 @@ test('preparation observes non-secure state before its single dismissal', (t) =>
 });
 
 test('preparation waits past five seconds for a keyguard service that connects late', (t) => {
-  // Each read and wait moves the fake clock 150 ms, so 50 secure reads span about seven and a half seconds.
-  const { result, calls } = run(t, 'slow-settling');
+  const { result, dismissedAt } = run(t, 'slow-settling', 'deterministic', { 'dumpsys window policy': [...lateSettle, 50] });
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(calls.split('wm dismiss-keyguard').length - 1, 1);
+  assert.ok(dismissedAt[0]! > 5000, `requests at ${dismissedAt.join(', ')}`);
+  assert.equal(dismissedAt.length, 1);
   assert.match(result.stdout, /suite-started/);
 });
 
