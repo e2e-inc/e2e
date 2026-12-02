@@ -226,9 +226,12 @@ export class Telemetry {
   private printNotice(): void {
     if (!this.noticeDue) return;
     this.noticeDue = false;
-    if (this.statedId !== undefined || !this.enabled) return;
+    if (this.statedId !== undefined) return;
     const store: TelemetryStore | undefined = this.store();
-    if (store === undefined || store.wasNotified(NOTICE_VERSION)) return;
+    if (store === undefined) return;
+    // Marking writes the whole file: an opt-out another terminal saved since `open` must survive it.
+    store.reload();
+    if (!this.enabled || store.wasNotified(NOTICE_VERSION)) return;
     store.markNotified(NOTICE_VERSION, timestamp());
     this.write(noticeText());
   }

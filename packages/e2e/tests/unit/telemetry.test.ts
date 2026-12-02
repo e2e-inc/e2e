@@ -321,6 +321,19 @@ describe('Telemetry', () => {
     expect(running.sent.calls).toEqual([]);
   });
 
+  it('keeps an opt-out another process saved before the notice was due, and prints no notice', async () => {
+    const configDir = tempDir();
+    const running = create({ configDir });
+    running.telemetry.notice();
+    running.telemetry.session('run', []);
+    expect(create({ configDir }).telemetry.setEnabled(false)).toBe(preferencesPath(configDir));
+    running.telemetry.applyConfig({ telemetry: true });
+    await running.telemetry.flush();
+    expect(running.output).toEqual([]);
+    expect(running.sent.calls).toEqual([]);
+    expect(JSON.parse(readFileSync(preferencesPath(configDir), 'utf8'))).toMatchObject({ enabled: false });
+  });
+
   it('drops a batch when a config turns telemetry off while the project lookup runs', async () => {
     let lookedUp: (id: string) => void = () => undefined;
     const { telemetry, sent } = create({ projectId: () => new Promise((resolve) => (lookedUp = resolve)) });
