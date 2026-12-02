@@ -1366,7 +1366,7 @@ describe('e2e telemetry', () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'e2e-cli-telemetry-config-'));
     try {
       const off = path.join(dir, 'e2e.config.mjs');
-      writeFileSync(off, "export default { telemetry: false, targets: [{ name: 'web', platform: 'web' }] };\n");
+      writeFileSync(off, `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { telemetry: false, targets: [{ name: 'web', engine: defineEngine({ name: 'stub', version: '1.0.0', spiVersion: 1, platform: 'web' }) }] };\n`);
       await invoke('doctor', '--config', off, '--json');
       expect(written(stderrSpy)).not.toContain('e2e collects anonymous usage telemetry');
       expect(printedEvents()).toEqual([]);
