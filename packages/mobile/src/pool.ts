@@ -102,7 +102,7 @@ interface BootedDevice {
  * Every booted device of the platform no other agent-device session holds, as
  * many as the run has slots; with none booted, one slot that boots a shut-down
  * simulator or emulator agent-device picks. A device held by one of this
- * target's own slot sessions stays in the pool.
+ * target's own slot sessions stays in the pool, bound to that session.
  */
 class BootedDevices implements DeviceSource {
   constructor(
@@ -114,7 +114,19 @@ class BootedDevices implements DeviceSource {
   async bind(info: EnginePrepareInfo): Promise<readonly SlotBinding[]> {
     const booted = await this.inventory(info, info.signal);
     const held = this.held(booted, info, new Set());
-    const chosen = booted.filter((device) => !held.includes(device)).slice(0, info.slots);
+    const free = booted.filter((device) => !held.includes(device));
+    const unclaimed = free.filter((device) => device.claimedBy === undefined);
+    const chosen: BootedDevice[] = [];
+    const bindings: SlotBinding[] = [];
+    for (let slot = 0; slot < info.slots; slot++) {
+      // A device a slot's own session still holds, as `keepSessionsOpen` leaves it, stays with that session: agent-device
+      // would refuse it to another slot's. A slot that takes a lower number keeps its session name with it.
+      const session = this.session(info, slot);
+      const device = free.find((candidate) => candidate.claimedBy === session) ?? unclaimed.shift();
+      if (device === undefined) continue;
+      bindings.push(obj({ deviceId: device.id, session: bindings.length === slot ? undefined : session }));
+      chosen.push(device);
+    }
     const heldBy = held.map((device) => `${device.name} by session "${device.claimedBy}"`).join(', ');
     if (chosen.length === 0 && held.length > 0) {
       throw new EngineError(
@@ -129,7 +141,7 @@ class BootedDevices implements DeviceSource {
     }
     const skipped = held.length === 0 ? '' : `, skipping ${held.length} held by another agent-device session (${heldBy})`;
     info.log(`${booted.length} booted ${this.platform} device(s)${skipped}; driving ${chosen.length}: ${chosen.map((device) => device.name).join(', ')}`);
-    return chosen.map((device) => ({ deviceId: device.id }));
+    return bindings;
   }
 
   /**

@@ -94,6 +94,23 @@ describe('keepSessionsOpen', () => {
     expect(await finish(h, runInfo)).toEqual([]);
   });
 
+  it('binds each kept session to the device it still holds, whatever order the inventory lists them in', async () => {
+    const device = (id: string, session?: string) => ({ platform: 'ios', id, name: id, booted: true, ...(session === undefined ? {} : { claimedBy: { session } }) });
+    const bound = async (inventory: readonly object[], slots: number): Promise<unknown> => {
+      const h = harness({ device: undefined, keepSessionsOpen: true });
+      h.fake.respond('devices.list', () => inventory);
+      const result = await h.prepare({ ...runInfo, slots });
+      return JSON.parse(Object.values((result as { env: Record<string, string> }).env)[0]!);
+    };
+    // The last run kept slot 0 on A and slot 1 on B; this inventory lists B first.
+    const kept = [device('B', 'e2e-ios-1'), device('C'), device('A', 'e2e-ios-0')];
+    expect(await bound(kept, 3)).toEqual([{ deviceId: 'A' }, { deviceId: 'B' }, { deviceId: 'C' }]);
+    // A slot with no device left drops out, and the kept session behind it moves down under its own name.
+    expect(await bound([device('B', 'e2e-ios-1')], 2)).toEqual([{ deviceId: 'B', session: 'e2e-ios-1' }]);
+    // With nothing kept, slots take the free devices in inventory order, as before.
+    expect(await bound([device('B'), device('A')], 2)).toEqual([{ deviceId: 'B' }, { deviceId: 'A' }]);
+  });
+
   it('keeps a launch() host\'s session only under a `session` name a later host shares', async () => {
     // An unnamed host's session carries its random id: kept, its device would stay held with nothing to resume it.
     const unnamed = discovering({ keepSessionsOpen: true });
