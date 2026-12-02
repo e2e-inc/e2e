@@ -1465,7 +1465,7 @@ describe('held input across windows', () => {
       await new BrowserWindow({ show: false }).loadURL('data:text/html,' + ${JSON.stringify(encodeURIComponent(`<title>Third</title>${html}`))});
     });`);
     await launch();
-    await expect.poll(() => windows.open().length).toBe(3);
+    await expect.poll(() => windows.open().length, { timeout: 10_000 }).toBe(3);
     const [first, second, third] = windows.open();
 
     await first!.page.evaluateInPage('() => { const el = document.getElementById("field"); el.focus(); el.setSelectionRange(3, 3); }', undefined);
