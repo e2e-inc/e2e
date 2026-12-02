@@ -289,7 +289,9 @@ function sameRect(a: Rect | undefined, b: Rect | undefined): boolean {
  * name and text stood at other bounds then, none stood at these, and none
  * stands at those old bounds now, so it left its place. A sibling that still
  * stands where it did (another toggle already showing the new label) is not
- * a mover.
+ * a mover. Two toggles that swap places within one tap, with the same role,
+ * name and text, cannot be told from a label change in place: the tree holds
+ * no identity beyond a test id, which the caller already matches.
  */
 function movedIn(candidate: ProjectedNode, before: readonly ProjectedNode[], now: readonly ProjectedNode[]): boolean {
   const same = (a: ProjectedNode, b: ProjectedNode): boolean =>
