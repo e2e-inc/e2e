@@ -230,6 +230,10 @@ class TreeProjector {
         const index = this.snapshot.element(backend)?.index;
         if (!node.ignored && index !== undefined && node.properties?.some((entry) => entry.name === 'modal' && entry.value.value === true) === true) dialogs.push(index);
       }
+      // A dialog showModal() opened that Chromium does not call modal (`aria-modal="false"`, `role="menu"`) blocks the
+      // page all the same, but nothing says which elements hold it: blocking without one would place <body> with the
+      // script's source and the dialog's text, so nothing is placed for the dialog, as before.
+      if (dialogs.length === 0) blocking.clear();
       const holdsDialog = new Set(dialogs.flatMap((index) => [...this.snapshot.ancestors(index)]));
       const inDialog = new Set(dialogs.flatMap((index) => [...this.snapshot.subtree(index)]));
       /** Whether the element hides itself or sits under one that does; a page that hides nothing is not walked. */

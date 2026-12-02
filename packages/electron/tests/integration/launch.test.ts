@@ -833,6 +833,25 @@ describe('a modal dialog', () => {
     expect(nodes.filter((node) => node.text?.includes('Required') === true)).toEqual([]);
     expect(nodes.filter((node) => node.text?.includes('only-in-script') === true)).toEqual([]);
   });
+
+  it.each([
+    ['aria-modal="false"', 'aria-modal="false"'],
+    ['role="menu"', 'role="menu"'],
+  ])('that Chromium does not call modal (%s) leaves no container to answer with the DOM text', async (_label, attributes) => {
+    // showModal() still blocks the page, but the dialog's node carries no `modal: true`, so no dialog is found to
+    // exempt the elements that hold it: blocking everything would place <body> with the script's source.
+    const page = `<body><button>Behind modal</button><dialog id="modal" ${attributes}><p>In modal</p></dialog><script>document.getElementById('modal').showModal(); // only-in-script</script></body>`;
+    const { windows, launch } = appWith(`app.whenReady().then(() => new BrowserWindow({ show: false }).loadURL('data:text/html,' + ${JSON.stringify(encodeURIComponent(page))}));`);
+    await launch();
+    const window = windows.require();
+    const nodes: SemanticNode[] = [];
+    const walk = (node: SemanticNode): void => {
+      nodes.push(node);
+      for (const child of node.children ?? []) walk(child);
+    };
+    walk(projectRead(await readWindow(new DevTools(), window), 'node', { testIdAttribute: 'data-testid', open: [window] }).root);
+    expect(nodes.filter((node) => node.text?.includes('only-in-script') === true)).toEqual([]);
+  });
 });
 
 describe('node boxes', () => {
