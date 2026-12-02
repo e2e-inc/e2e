@@ -177,6 +177,9 @@ export interface SemanticNode {
   /**
    * Boolean states the platform reports. `pressed` is a toggle button's
    * pressed state; `secure` marks a field whose value is never observed.
+   * `expanded` is present only on a node that can expand or collapse:
+   * absent means the node cannot, not that it is collapsed, so a role
+   * query's `expanded: false` skips it, as Playwright's role selector does.
    * `readonly` is present only on a node that has a read-only state, as
    * Playwright's `getReadonly` decides on the web (an input, textarea, or
    * select by its `readonly` attribute, an element whose ARIA role takes

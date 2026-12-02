@@ -53,6 +53,7 @@ describe('locator expressions over a device snapshot', () => {
     expect(combos({ expanded: false })).toEqual(['Size']);
     expect(combos({ expanded: true })).toEqual(['Color']);
     expect(combos({})).toEqual(['Size', 'Color', 'Store']);
+    expect(combos({ pressed: false })).toEqual(['Size', 'Color', 'Store']);
   });
 
   it('drops hidden nodes from any query kind when it says visible', () => {
