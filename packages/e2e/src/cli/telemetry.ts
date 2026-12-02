@@ -3,6 +3,7 @@
 import picocolors from 'picocolors';
 import { optionalBoolean } from '@e2e-dev/core/lib/config/validate';
 import { classifyError, errorMessage, exitCodeForCategory } from '@e2e-dev/core/lib/internal/errors';
+import { redactError } from '@e2e-dev/core/lib/run/secrecy';
 import { failureLine } from '../report/format.ts';
 import { discoverConfig, loadConfigModule } from '../config/load.ts';
 import type { Telemetry, TelemetryDisabledBy } from '../telemetry/telemetry.ts';
@@ -41,7 +42,7 @@ export async function telemetry(action: TelemetryAction, instance: Telemetry, op
       process.stderr.write(failureLine(error));
       return exitCodeForCategory(error.category);
     }
-    process.stderr.write(`the project config did not load, so the status leaves it out: ${errorMessage(cause)}\n`);
+    process.stderr.write(`the project config did not load, so the status leaves it out: ${redactError(errorMessage(cause))}\n`);
   }
   if (action !== 'status') {
     const enable = action === 'enable';

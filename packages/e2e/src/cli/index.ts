@@ -23,7 +23,7 @@ import { bounded, failureLine } from '../report/format.ts';
 import type { RecordingMode } from '@e2e-dev/core/lib/types';
 import type { BuiltinReporter } from '../run-types.ts';
 import { isRecordingMode, legacyTraceSpelling, RECORDING_MODES } from '@e2e-dev/core/lib/internal/recording-modes';
-import { discoverConfig, onConfigLoaded } from '../config/load.ts';
+import { discoverConfig } from '../config/load.ts';
 import { isCiMode } from '@e2e-dev/core/lib/config/resolve';
 import { runsFromCheckout } from '../telemetry/checkout.ts';
 import { initCompletedEvent, runCompletedEvent, upgradeCompletedEvent, USAGE_ERROR_CODE } from '../telemetry/events.ts';
@@ -1244,7 +1244,7 @@ export async function main(argv: readonly string[]): Promise<void> {
   const checkout = runsFromCheckout(import.meta.url);
   const telemetry = new Telemetry({ version, checkout });
   // Any command that loads the project config honors its `telemetry: false`: run, explore, mcp, list, doctor, cache, ...
-  const stopFollowingConfigs = onConfigLoaded((config) => telemetry.applyConfig({ telemetry: config.telemetry !== false }));
+  const stopFollowingConfigs = telemetry.followConfigs();
   const updateCheck = new UpdateCheck({ version, checkout });
   const program = createProgram(version, telemetry, updateCheck);
   try {

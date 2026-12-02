@@ -75,6 +75,7 @@ export async function ownedRun<T extends RunOutcome>(
       cwd: path.resolve(caller.cwd ?? process.cwd()),
     });
     telemetry.notice();
+    const stopFollowingConfigs = telemetry.followConfigs();
     const onEvent = caller.onEvent === undefined ? undefined : AsyncResource.bind(caller.onEvent);
     const outcome = await withProcessOutput(processSecrets, async (processOutput) => {
       const interrupt = ownedInterrupt(caller.interruptSignal);
@@ -83,7 +84,8 @@ export async function ownedRun<T extends RunOutcome>(
       } finally {
         interrupt.dispose();
       }
-    });
+    }).finally(stopFollowingConfigs);
+    // A config passed as a value is never loaded from a file, so no listener saw it.
     telemetry.applyConfig(outcome.config);
     telemetry.record(runCompletedEvent(outcome.report, { command, flags: [], config: outcome.config }));
     // The caller's result never waits on the network; the send has its own deadline.

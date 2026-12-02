@@ -33,6 +33,7 @@ import picocolors from 'picocolors';
 import { DOCS_URL } from '../cli/docs-url.ts';
 import { envFlag } from '@e2e-dev/core/lib/internal/env';
 import { timestamp } from '@e2e-dev/core/lib/internal/ids';
+import { onConfigLoaded } from '../config/load.ts';
 import { collectEnvironment, statedIdentity } from './environment.ts';
 import { cliSessionEvent, type TelemetryEvent } from './events.ts';
 import { postBatch, type PostHogEvent } from './posthog.ts';
@@ -94,6 +95,8 @@ export class Telemetry {
   private readonly checkout: boolean;
   /** Set once a loaded project config says `telemetry: false`; never cleared. */
   private configDisabled = false;
+  /** Whether a loaded config has been applied, whatever its `telemetry` said. */
+  private configRead = false;
   /** The fleet or CI vendor that stands in for the machine; undefined when the preferences file is the identity. */
   private readonly statedId: string | undefined;
   /** The store once `store()` opened it, whether or not the file could exist. */
@@ -116,7 +119,12 @@ export class Telemetry {
     this.cwd = options.cwd ?? process.cwd();
     this.configDir = options.configDir ?? telemetryConfigDir(this.env);
     this.fetchImpl = options.fetch ?? fetch;
-    this.write = options.write ?? ((text) => void process.stderr.write(text));
+    // The writer as it is now, before a run or `e2e mcp` takes over stderr:
+    // they hold what is printed while a config loads and drop it when the
+    // load fails, and the notice, printed as a config loads, would be lost
+    // while recorded as shown. What this writes holds no secret to redact.
+    const stderr = process.stderr.write.bind(process.stderr);
+    this.write = options.write ?? ((text) => void stderr(text));
     this.projectId = options.projectId ?? anonymousProjectId;
     this.checkout = options.checkout ?? false;
     this.statedId = statedIdentity(this.env);
@@ -144,13 +152,29 @@ export class Telemetry {
    * Honors the `telemetry` key of a config the command loaded: `false` turns
    * telemetry off for the rest of the invocation, what is queued included.
    * A config that leaves it on prints the notice `notice()` asked for, now
-   * that nothing can still turn it off. Undefined, for a config that did not
+   * that the project's choice is known. Undefined, for a config that did not
    * load, changes nothing.
    */
   applyConfig(config: { readonly telemetry: boolean } | undefined): void {
     if (config === undefined) return;
+    this.configRead = true;
     if (config.telemetry) this.printNotice();
     else this.configDisabled = true;
+  }
+
+  /** Whether the invocation has applied a loaded config yet. */
+  get hasReadConfig(): boolean {
+    return this.configRead;
+  }
+
+  /**
+   * Applies every config this process loads until the returned stop is
+   * called, whichever command loads it, before it is resolved: a config that
+   * then fails to resolve still turns telemetry off. A `telemetry` that is
+   * not a boolean, which resolution rejects, counts as unset.
+   */
+  followConfigs(): () => void {
+    return onConfigLoaded((config) => this.applyConfig({ telemetry: config.telemetry !== false }));
   }
 
   get enabled(): boolean {
@@ -299,6 +323,8 @@ export class Telemetry {
     this.printNotice();
     const deadline = AbortSignal.timeout(maxWaitMs);
     const project = await Promise.race([this.project, aborted(deadline)]);
+    // A config may have turned telemetry off while the project lookup ran.
+    if (!this.enabled) return;
     const environment = collectEnvironment({ env: this.env, cwd: this.cwd, version: this.version });
     // The debug output and the request body are the same objects, so what
     // `E2E_TELEMETRY_DEBUG` shows is what would have been sent, key for key.

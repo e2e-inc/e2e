@@ -92,7 +92,7 @@ const EXIT_CONFIG_READ_MS = 2_000;
 /**
  * Reads the project config's `telemetry` before the server's session event
  * goes out at exit: sessions load the config only when an agent opens one,
- * so a server that never opened one has not seen it. Read at exit, not at
+ * so a server whose sessions loaded none has not seen it. Read at exit, not at
  * startup, so a config that is slow or broken never holds up the handshake.
  * Held and redacted like a session's load; a config that does not load in
  * time leaves telemetry as it is.
@@ -102,7 +102,7 @@ export async function readProjectTelemetry(
   output: Pick<McpOutput, 'withholdDuring'>,
   telemetry: Telemetry,
 ): Promise<void> {
-  if (!telemetry.enabled) return;
+  if (!telemetry.enabled || telemetry.hasReadConfig) return;
   const read = output.withholdDuring(async () => {
     const { configPath } = discoverConfig(project.cwd, project.config);
     if (configPath === undefined) return;

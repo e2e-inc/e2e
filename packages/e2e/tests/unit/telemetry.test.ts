@@ -321,6 +321,17 @@ describe('Telemetry', () => {
     expect(running.sent.calls).toEqual([]);
   });
 
+  it('drops a batch when a config turns telemetry off while the project lookup runs', async () => {
+    let lookedUp: (id: string) => void = () => undefined;
+    const { telemetry, sent } = create({ projectId: () => new Promise((resolve) => (lookedUp = resolve)) });
+    telemetry.session('run', []);
+    const flushed = telemetry.flush();
+    telemetry.applyConfig({ telemetry: false });
+    lookedUp('project');
+    await flushed;
+    expect(sent.calls).toEqual([]);
+  });
+
   it('prints the notice as soon as a loaded config leaves telemetry on, before anything is sent', () => {
     const { telemetry, output, configDir } = create();
     telemetry.notice();

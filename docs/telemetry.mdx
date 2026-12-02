@@ -227,8 +227,9 @@ CI runs count as the CI vendor, not as a machine, with no preferences file
 and no notice. A coding agent that sets `CI` in its shell, with no CI vendor
 around it, counts as the machine it runs on.
 
-In CI, only the environment variables turn telemetry off. Set
-`E2E_TELEMETRY_DISABLED: '1'` in the job's `env`.
+In CI, the environment variables and the config turn telemetry off. Set
+`E2E_TELEMETRY_DISABLED: '1'` in the job's `env`, or
+[`telemetry: false`](/reference/config#telemetry) in the config.
 
 ## In a fleet
 

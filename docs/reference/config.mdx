@@ -346,8 +346,9 @@ machine and in CI.
 telemetry: false, // default: true
 ```
 
-- Every command that loads the config reads it: `run`, `explore`, `mcp`,
-  `list`, `doctor`, `cache`, and `run()` and `explore()` from `e2e/runner`.
+- Every command that loads the config reads it, such as `run`, `explore`,
+  `mcp`, `list`, `doctor`, `cache`, `report`, and `run()` and `explore()` from
+  `e2e/runner`.
   That command sends nothing and prints no telemetry notice. `e2e mcp` also
   reads it at exit when no session loaded the config.
 - Commands that don't load the config, such as `upgrade` and `guide`, don't

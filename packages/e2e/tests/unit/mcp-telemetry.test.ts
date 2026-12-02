@@ -5,12 +5,11 @@
  * stream carries nothing but protocol.
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { onConfigLoaded } from '../../src/config/load.ts';
 import { readProjectTelemetry, sessionTelemetry } from '../../src/mcp-command.ts';
 import { McpOutput } from '../../src/mcp/output.ts';
 import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
@@ -97,8 +96,7 @@ describe('e2e mcp telemetry', () => {
     writeFileSync(path.join(cwd, 'e2e.config.mjs'), "export default { telemetry: false, targets: [{ name: 'web', platform: 'web' }] };\n");
     const { telemetry, stdin, served, send, answered, events } = await servedWithTelemetry(cwd);
     // As the CLI's `main` does for every command.
-    const stop = onConfigLoaded((config) => telemetry.applyConfig({ telemetry: config.telemetry !== false }));
-    onTestFinished(stop);
+    onTestFinished(telemetry.followConfigs());
     send({ id: 2, method: 'tools/call', params: { name: 'open_session', arguments: { target: 'nowhere' } } });
     await answered(2);
     stdin.end();
@@ -120,6 +118,18 @@ describe('e2e mcp telemetry', () => {
     expect(telemetry.disabledBy).toBe('config');
     expect(events()).toEqual([]);
     expect(printed).toEqual([]);
+  });
+
+  it('does not load the config again at exit when a session already did', async () => {
+    const cwd = tempDir();
+    const marker = path.join(cwd, 'loaded');
+    writeFileSync(path.join(cwd, 'e2e.config.mjs'), `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, '');\nexport default { targets: [] };\n`);
+    const { telemetry, stdin, served } = await servedWithTelemetry(cwd);
+    stdin.end();
+    await served;
+    telemetry.applyConfig({ telemetry: true });
+    await readProjectTelemetry({ cwd, config: undefined }, new McpOutput(() => true, processSecrets), telemetry);
+    expect(existsSync(marker)).toBe(false);
   });
 
   it('leaves telemetry on at exit where the config does not load', async () => {
