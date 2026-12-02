@@ -261,10 +261,12 @@ mobile({ platform: 'ios', keepSessionsOpen: true }); // default: false
 Whether the run leaves its agent-device sessions open when it ends. Closing a
 session ends the app, so a kept session leaves the app running in the
 foreground, and the next run under the same [`session`](#session) name resumes
-it. Appium's `appium:noReset: true` left the app running the same way.
+it.
 
 The option only decides whether sessions close. e2e never clears app data
-either way; a test that needs a clean app calls `app.clearState()`.
+either way; a test that needs a clean app calls `app.clearState()`. For how
+both map to Appium's `appium:noReset`, see
+[Port `appium:noReset`](/migrate/appium#port-appiumnoreset).
 
 | Sessions | With `keepSessionsOpen: true` |
 | --- | --- |
