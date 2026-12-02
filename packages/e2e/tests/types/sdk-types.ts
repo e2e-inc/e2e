@@ -508,13 +508,7 @@ filterCandidate.fn;
 // @ts-expect-error a candidate is read-only
 filterCandidate.tags.push('smoke');
 filterCandidate.setupFile satisfies string | undefined;
-// A filter says it judges a `--since-last-run` change with a boolean.
-({ name: 'areas', sinceLastRun: true, filter: () => ({ exclude: {} }) }) satisfies TestFilter;
-// @ts-expect-error sinceLastRun is a boolean
-({ name: 'areas', sinceLastRun: 'yes', filter: () => ({ exclude: {} }) }) satisfies TestFilter;
 declare const filterContext: TestFilterContext;
-// `head` is set only by `--since-last-run`.
-void (filterContext.changes.head satisfies string | undefined);
 // @ts-expect-error the change is read-only
 filterContext.changes.files.push('src/a.ts');
 filterContext.configFile satisfies string | undefined;
@@ -1734,15 +1728,11 @@ report.run.filters?.[0]?.outcome satisfies 'failed' | 'timed-out' | undefined;
 ({ cause: 'todo', reason: 'todo' }) satisfies NonNullable<Report['run']['results'][number]['skip']>;
 // @ts-expect-error only a filtered skip names the test filter that left the test out
 ({ cause: 'explicit', reason: 'not on CI', filter: 'jev' }) satisfies NonNullable<Report['run']['results'][number]['skip']>;
-// The change the filters judged is counts only, never a file list: base and files together once git measured it, else why no filter ran; since marks a --since-last-run run.
+// The change the filters judged is counts only, never a file list: base and files together once git measured it, else why no filter ran.
 report.run.changes satisfies
-  | { base: string; files: number; skipped?: string | undefined; since?: 'last-run' | undefined }
-  | { skipped: string; base?: undefined; files?: undefined; since?: 'last-run' | undefined }
+  | { base: string; files: number; skipped?: string | undefined }
+  | { skipped: string; base?: undefined; files?: undefined }
   | undefined;
-// A reporter written before --since-last-run still reads a base beside a file count.
-if (report.run.changes?.files !== undefined) report.run.changes.base satisfies string;
-// @ts-expect-error a measured change names what it is measured from, since the last run too
-({ since: 'last-run', files: 1 }) satisfies NonNullable<Report['run']['changes']>;
 // @ts-expect-error a change git never measured has no file count
 ({ files: 0, skipped: '--last-failed' }) satisfies NonNullable<Report['run']['changes']>;
 // A filter deciding what runs is a setup step named by the filter's name.
@@ -1880,12 +1870,12 @@ void run({
   onEvent: (event) => { event satisfies RunEvent; },
 } satisfies RunOptions);
 void run({ config: 'e2e.config.ts' });
-void run({ changedSince: 'origin/main' } satisfies RunOptions);
-// @ts-expect-error changedSince is a git ref
-void run({ changedSince: true });
 void run({ sinceLastRun: true } satisfies RunOptions);
 // @ts-expect-error sinceLastRun is a boolean
 void run({ sinceLastRun: 'origin/main' });
+void run({ changedSince: 'origin/main' } satisfies RunOptions);
+// @ts-expect-error changedSince is a git ref
+void run({ changedSince: true });
 void (runResult.exitCode satisfies RunExitCode);
 void (runResult.status satisfies RunStatus);
 void (runResult.report satisfies Report);
@@ -1946,8 +1936,8 @@ void list({
   grep: [/^plain$/], grepInvert: [/other/], lastFailed: false, shard: { index: 1, total: 2 }, passWithNoTests: true,
   output: 'out', env: {}, targets: ['web'], changedSince: 'origin/main',
 } satisfies ListOptions);
-void list({ sinceLastRun: true } satisfies ListOptions);
 void list({ config: { targets } });
+void list({ sinceLastRun: true } satisfies ListOptions);
 void isE2EError(new ConfigurationError('NO_TESTS', 'none'));
 // @ts-expect-error grep is an array of RegExp, not strings
 void list({ grep: ['plain'] });

@@ -167,16 +167,14 @@ function filterLine(record: ReportFilter, counts: ReadonlyMap<string, number>): 
 
 /**
  * What the test filters judged (`12 files changed since abc1234`), or why
- * no filter ran. Nothing for a run without `--changed-since` or
- * `--since-last-run`.
+ * no filter ran. Nothing for a run without `--changed-since`.
  */
 function changesLine(changes: ReportChanges | undefined): string | undefined {
   if (changes === undefined) return undefined;
+  // Checking `base` first narrows the union, so `files` and `base` are known below.
+  if (changes.base === undefined) return `**Filters** none ran: ${cell(changes.skipped)}`;
   if (changes.skipped !== undefined) return `**Filters** none ran: ${cell(changes.skipped)}`;
-  // Without `skipped` the change has a base; the check tells the compiler so.
-  if (changes.base === undefined) return undefined;
-  // A tree no ref names says nothing to a reader, so a `--since-last-run` change names no base.
-  return `**Change** ${plural(changes.files, 'file')} changed since ${changes.since === 'last-run' ? 'the last run' : code(shortCommit(changes.base))}`;
+  return `**Change** ${plural(changes.files, 'file')} changed since ${code(shortCommit(changes.base))}`;
 }
 
 /**

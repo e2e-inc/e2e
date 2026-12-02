@@ -104,26 +104,23 @@ export interface ReportMerge {
 
 /**
  * The change a run's test filters judged, by counts only, or why no filter
- * ran: `base` and `files` once git measured a change, `skipped` alone when
- * no filter ran before it did. `since` marks a `--since-last-run` run.
+ * ran: `base` and `files` once git measured the change, `skipped` alone
+ * when no filter ran before git was asked.
  */
 export type ReportChanges =
   | {
-      /** What the change is measured from: the merge base, or with `since` the git tree of the tracked files as the judged tests last passed against them. */
+      /** The merge base the change is measured from. */
       base: string;
       /** How many files changed since `base`; 0 when there is no change. */
       files: number;
-      /** Why no filter ran, such as `no files changed since abc1234`, or with `since`: `the config file changed`, `the config has no filters`, or `no filter declares sinceLastRun`; omitted when they ran. */
+      /** Why no filter ran, such as `no files changed since abc1234`; omitted when they ran. */
       skipped?: string | undefined;
-      /** `last-run` when `--since-last-run` measured the change; omitted for `--changed-since`. */
-      since?: 'last-run' | undefined;
     }
   | {
-      /** Why no filter ran before git measured a change: `--last-failed`, `no tests to judge`, or with `since` why there is no record, no test to judge, no change, or no tree left in git to measure from. */
+      /** Why no filter ran before git was asked: `--last-failed` or `no tests to judge`. */
       skipped: string;
       base?: undefined;
       files?: undefined;
-      since?: 'last-run' | undefined;
     };
 
 /** Why a filter left nothing out without answering: it threw or answered with something other than `{ exclude, relevance?, note? }`, or ran past 5 minutes. */

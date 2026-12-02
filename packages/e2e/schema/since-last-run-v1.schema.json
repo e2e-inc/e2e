@@ -32,8 +32,7 @@
         "additionalProperties": false,
         "required": [
           "testId",
-          "tree",
-          "tracked"
+          "tree"
         ],
         "properties": {
           "testId": {
@@ -42,12 +41,7 @@
             "minLength": 1
           },
           "tree": {
-            "description": "The git tree of the working tree the test last passed against, or was last judged unaffected up to: every tracked and untracked file git does not ignore, without the output and cache directories.",
-            "type": "string",
-            "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
-          },
-          "tracked": {
-            "description": "The git tree of the tracked files alone in that working tree: what a test filter diffs.",
+            "description": "The git tree of the working tree the test last passed against: every tracked and untracked file git does not ignore, without the output and cache directories.",
             "type": "string",
             "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
           }

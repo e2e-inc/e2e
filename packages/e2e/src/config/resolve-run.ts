@@ -178,9 +178,6 @@ function resolveReporter(entry: unknown, label: string): BuiltinReporter | Repor
 
 const MAX_FILTER_NAME = 256;
 
-/** The name the report and `e2e list` give what left a test out because no file changed since it last passed (`--since-last-run`); a run with the flag refuses a config with a filter of that name. */
-export const SINCE_LAST_RUN_FILTER = 'since-last-run';
-
 /**
  * Resolves `filters`: a list of test filters, each checked structurally,
  * never with `instanceof`, since the config may import another copy of
@@ -200,7 +197,7 @@ function resolveTestFilters(raw: E2EConfig['filters']): readonly TestFilter[] {
       throw new ConfigurationError('INVALID_CONFIG', `${label} is ${value.name ? `the function ${value.name}` : 'a function'}; call it, such as filters: [decisionFilter({ model })]`);
     }
     if (!isTestFilter(value)) {
-      throw new ConfigurationError('INVALID_CONFIG', `${label} must be a TestFilter: { name, filter(tests, context), sinceLastRun?: boolean }`);
+      throw new ConfigurationError('INVALID_CONFIG', `${label} must be a TestFilter: { name, filter(tests, context) }`);
     }
     const { name } = value;
     if (!TARGET_NAME_PATTERN.test(name)) {
@@ -223,8 +220,8 @@ function resolveTestFilters(raw: E2EConfig['filters']): readonly TestFilter[] {
 /** Structural test filter check: a string name and a `filter` function. */
 function isTestFilter(value: unknown): value is TestFilter {
   if (typeof value !== 'object' || value === null) return false;
-  const { name, filter, sinceLastRun } = value as { name?: unknown; filter?: unknown; sinceLastRun?: unknown };
-  return typeof name === 'string' && typeof filter === 'function' && (sinceLastRun === undefined || typeof sinceLastRun === 'boolean');
+  const { name, filter } = value as { name?: unknown; filter?: unknown };
+  return typeof name === 'string' && typeof filter === 'function';
 }
 
 /** Structural reporter check: a non-empty name, `interactive` a boolean when present, and at least one hook, each a function when present. */

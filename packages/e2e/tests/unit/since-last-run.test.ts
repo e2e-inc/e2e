@@ -1,8 +1,8 @@
 /**
  * What `--since-last-run` records and measures, in real throwaway git
  * repositories: the working tree as a tree object that leaves the checkout's
- * index alone, every way there is no record to measure from, how a selection
- * splits by the tree each test last passed against, and what a run's report
+ * index alone, every way there is no record to measure from, which tests
+ * have passed against the working tree as it is, and what a run's report
  * settles for the next.
  */
 
@@ -16,7 +16,7 @@ import { resultId } from '@e2e-dev/core/lib/internal/ids';
 import type { TestTargetPair } from '../../src/collect/select.ts';
 import type { Report1Document } from '../../src/report/build.ts';
 import type { TestFilterCandidate } from '../../src/run-types.ts';
-import { measureSinceLastRun, planSinceLastRun, recordSinceLastRun, type SettledTests, type SinceLastRun } from '../../src/run/since-last-run.ts';
+import { measureSinceLastRun, recordSinceLastRun, unchangedSinceLastRun, type SettledTests, type SinceLastRun } from '../../src/run/since-last-run.ts';
 import { commitFiles, initRepo, runGit, useTempDirs } from '../helpers/git-repo.ts';
 
 const tempDir = useTempDirs();
@@ -60,12 +60,10 @@ describe('measureSinceLastRun', () => {
     const status = runGit(dir, 'status', '--porcelain');
 
     const measured = await measure(dir);
-    expect(measured).toEqual({ root: realpathSync(dir), tree: measured.tree, tracked: measured.tracked, configDigest: DIGEST, configFile: 'e2e.config.ts', settled: new Map(), missing: 'no run has recorded the working tree yet' });
+    expect(measured).toEqual({ tree: measured.tree, configDigest: DIGEST, configFile: 'e2e.config.ts', settled: new Map(), missing: 'no run has recorded the working tree yet' });
     // Nothing under the output, not even what a commit holds there.
     expect(filesIn(dir, measured.tree)).toEqual(['.gitignore', 'src/app.ts', 'staged.ts', 'untracked.ts']);
-    // The tracked tree holds what the index knows, as the working tree has it, and no untracked file.
-    expect(filesIn(dir, measured.tracked)).toEqual(['.gitignore', 'src/app.ts', 'staged.ts']);
-    for (const tree of [measured.tree, measured.tracked]) expect(runGit(dir, 'show', `${tree}:src/app.ts`)).toBe('two');
+    expect(runGit(dir, 'show', `${measured.tree}:src/app.ts`)).toBe('two');
     expect(runGit(dir, 'status', '--porcelain')).toBe(status);
   });
 
@@ -100,7 +98,6 @@ describe('measureSinceLastRun', () => {
     writeFileSync(path.join(project, '.e2e', 'cache', 'entry.json'), '{}\n');
     writeFileSync(path.join(dir, 'shared.ts'), 'shared\n');
     const first = await measure(project);
-    expect(first.root).toBe(realpathSync(dir));
     expect(filesIn(dir, first.tree)).toEqual(['apps/web/page.ts', 'shared.ts']);
 
     writeFileSync(path.join(dir, 'shared.ts'), 'edited\n');
@@ -121,8 +118,8 @@ describe('measureSinceLastRun', () => {
   it('reads the record a run wrote, and has none when the file is missing or is not one', async () => {
     const dir = tempDir();
     initRepo(dir);
-    const { tree, tracked } = await measure(dir);
-    const entry = { testId: 'test', tree, tracked };
+    const { tree } = await measure(dir);
+    const entry = { testId: 'test', tree };
     const record = { schemaVersion: 'since-last-run-1', configDigest: DIGEST, configFile: 'e2e.config.ts', settled: { result: entry } };
     writeRecord(dir, JSON.stringify(record));
     expect(await measure(dir)).toMatchObject({ settled: new Map([['result', entry]]), missing: undefined });
@@ -140,7 +137,7 @@ describe('measureSinceLastRun', () => {
       JSON.stringify({ ...record, configDigest: undefined }),
       JSON.stringify({ ...record, settled: ['result'] }),
       JSON.stringify({ ...record, settled: { result: { ...entry, tree: '--help' } } }),
-      JSON.stringify({ ...record, settled: { result: { testId: 'test', tree } } }),
+      JSON.stringify({ ...record, settled: { result: { testId: 'test' } } }),
       JSON.stringify({ ...record, settled: { result: 'test' } }),
       // As strict as the schema: a digest that is not one, an empty test id, a key the schema does not name.
       JSON.stringify({ ...record, configDigest: 'main' }),
@@ -198,111 +195,50 @@ describe('measureSinceLastRun', () => {
 });
 
 const idOf = (testId: string, target = 'web') => resultId(testId, target, 'default');
-type Trees = Pick<SinceLastRun, 'tree' | 'tracked'>;
 
-/** A record settling each `[testId, trees]`, or `[testId, trees, target]`, as agent `default`, on `web` unless given. */
-function settledOf(...entries: readonly (readonly [string, Trees, string?])[]): SettledTests {
-  return new Map(entries.map(([testId, { tree, tracked }, target]) => [idOf(testId, target), { testId, tree, tracked }]));
+/** A record settling each `[testId, tree]`, or `[testId, tree, target]`, as agent `default`, on `web` unless given. */
+function settledOf(...entries: readonly (readonly [string, string, string?])[]): SettledTests {
+  return new Map(entries.map(([testId, tree, target]) => [idOf(testId, target), { testId, tree }]));
 }
 
 const candidate = (id: string): TestFilterCandidate => ({ id, file: 'tests/a.e2e.ts', titlePath: [id], tags: [] });
 const pair = (id: string, target = 'web', disposition = 'run'): TestTargetPair => ({ test: { id, kind: 'test' }, target: { name: target }, agent: 'default', disposition }) as unknown as TestTargetPair;
-const idsOf = (tests: readonly TestFilterCandidate[]) => tests.map((test) => test.id);
 
-describe('planSinceLastRun', () => {
-  /** A repository measured at three states of `src/app.ts`: `older`, then `old`, then `now`, the working tree as it is. */
-  async function threeTrees() {
-    const dir = tempDir();
-    initRepo(dir);
-    const states: SinceLastRun[] = [];
-    for (const content of ['older\n', 'old\n', 'now\n']) {
-      commitFiles(dir, { 'src/app.ts': content });
-      states.push(await measure(dir));
-    }
-    const [older, old, now] = states as [SinceLastRun, SinceLastRun, SinceLastRun];
-    const plan = async (ids: readonly string[], pairs: readonly TestTargetPair[], settled: SettledTests) => {
-      const { unchanged, judged, changes, owed } = await planSinceLastRun(ids.map(candidate), pairs, { ...now, settled, missing: undefined }, live());
-      return { unchanged: idsOf(unchanged), judged: idsOf(judged), base: changes?.base, owed };
-    };
-    return { older, old, now, plan };
-  }
+describe('unchangedSinceLastRun', () => {
+  const NOW = 'c'.repeat(40);
+  const OLD = 'a'.repeat(40);
+  const unchanged = (ids: readonly string[], pairs: readonly TestTargetPair[], settled: SettledTests) =>
+    unchangedSinceLastRun(ids.map(candidate), pairs, { tree: NOW, configDigest: DIGEST, configFile: 'e2e.config.ts', settled, missing: undefined }).map((test) => test.id);
 
-  it('leaves out what passed against the working tree, judges what shares the commonest other tree, and owes the rest a run', async () => {
-    const { older, old, now, plan } = await threeTrees();
-    const ids = ['same', 'old-1', 'old-2', 'older', 'new'];
-    expect(await plan(ids, ids.map((id) => pair(id)), settledOf(['same', now], ['old-1', old], ['old-2', old], ['older', older]))).toEqual({ unchanged: ['same'], judged: ['old-1', 'old-2'], base: old.tracked, owed: 2 });
-    // As common as each other: the first tree by code point.
-    const first = [old, older].toSorted((a, b) => (a.tree < b.tree ? -1 : 1))[0]!;
-    expect(await plan(['old', 'older'], [pair('old'), pair('older')], settledOf(['old', old], ['older', older]))).toEqual({ unchanged: [], judged: [first === old ? 'old' : 'older'], base: first.tracked, owed: 1 });
-    expect(await plan(['same'], [pair('same')], settledOf(['same', now]))).toEqual({ unchanged: ['same'], judged: [], base: undefined, owed: 0 });
+  it('leaves out only what passed against the working tree as it is: not a test on another tree, and not one the record does not hold', () => {
+    const ids = ['same', 'old', 'new'];
+    expect(unchanged(ids, ids.map((id) => pair(id)), settledOf(['same', NOW], ['old', OLD]))).toEqual(['same']);
+    expect(unchanged(ids, ids.map((id) => pair(id)), new Map())).toEqual([]);
   });
 
-  it('counts a test by a tree only when every target it runs on settled it against that tree', async () => {
-    const { old, now, plan } = await threeTrees();
+  it('counts a test only when every target it runs on settled it against the working tree', () => {
     const pairs = [pair('both'), pair('both', 'mobile'), pair('one'), pair('one', 'mobile'), pair('split'), pair('split', 'mobile'), pair('skipped'), pair('skipped', 'mobile', 'skip')];
-    const settled = settledOf(['both', old], ['both', old, 'mobile'], ['one', old], ['split', old], ['split', now, 'mobile'], ['skipped', old]);
+    const settled = settledOf(['both', NOW], ['both', NOW, 'mobile'], ['one', NOW], ['split', NOW], ['split', OLD, 'mobile'], ['skipped', NOW]);
     // A target the selection does not run the test on has no say.
-    expect(await plan(['both', 'one', 'split', 'skipped'], pairs, settled)).toEqual({ unchanged: [], judged: ['both', 'skipped'], base: old.tracked, owed: 2 });
-  });
-
-  it('hands the filters the change since the tree the judged tests share: every file that differs, and the tracked trees to diff', async () => {
-    const dir = tempDir();
-    initRepo(dir);
-    commitFiles(dir, { 'src/app.ts': 'one\n', 'src/gone.ts': 'gone\n' });
-    writeFileSync(path.join(dir, 'notes.txt'), 'untracked before and after\n');
-    writeFileSync(path.join(dir, 'local.ts'), 'untracked, then edited\n');
-    const first = await measure(dir);
-
-    writeFileSync(path.join(dir, 'src', 'app.ts'), 'two\n');
-    runGit(dir, 'commit', '--quiet', '--all', '-m', 'two');
-    rmSync(path.join(dir, 'src', 'gone.ts'));
-    writeFileSync(path.join(dir, 'added.ts'), 'new\n');
-    writeFileSync(path.join(dir, 'local.ts'), 'edited\n');
-    const second = await measure(dir);
-    const settled = settledOf(['a', first], ['b', second]);
-    const plan = await planSinceLastRun(['a', 'b', 'c'].map(candidate), ['a', 'b', 'c'].map((id) => pair(id)), { ...second, settled, missing: undefined }, live());
-    expect({ ...plan, unchanged: idsOf(plan.unchanged), judged: idsOf(plan.judged) }).toEqual({
-      unchanged: ['b'],
-      judged: ['a'],
-      owed: 1,
-      pruned: 0,
-      changes: { base: first.tracked, head: second.tracked, root: realpathSync(dir), files: ['added.ts', 'local.ts', 'src/app.ts', 'src/gone.ts'] },
-    });
-    expect(Object.isFrozen(plan.changes) && Object.isFrozen(plan.changes?.files)).toBe(true);
-    // The trees a filter diffs hold no file that is untracked.
-    expect(runGit(dir, 'diff', '--name-only', first.tracked, second.tracked).split('\n')).toEqual(['src/app.ts', 'src/gone.ts']);
-  });
-
-  it('owes a run to the tests whose tree git no longer holds, a commit among them, and asks git for nothing when no test is judged', async () => {
-    const dir = tempDir();
-    const commit = initRepo(dir);
-    const measured = await measure(dir);
-    const plan = (tree: string) => planSinceLastRun([candidate('a')], [pair('a')], { ...measured, settled: settledOf(['a', { tree, tracked: tree }]), missing: undefined }, live());
-    expect(await plan('b'.repeat(40))).toEqual({ unchanged: [], judged: [], changes: undefined, owed: 1, pruned: 1 });
-    expect(await plan(commit)).toMatchObject({ judged: [expect.objectContaining({ id: 'a' })], owed: 0 });
-    expect(await plan(runGit(dir, 'hash-object', '-w', 'file.txt'))).toMatchObject({ judged: [], owed: 1, pruned: 1 });
-    const aborted = new AbortController();
-    aborted.abort();
-    expect(await planSinceLastRun([candidate('a')], [pair('a')], { ...measured, settled: new Map(), missing: 'none' }, aborted.signal)).toEqual({ unchanged: [], judged: [], changes: undefined, owed: 1, pruned: 0 });
-    await expect(planSinceLastRun([candidate('a')], [pair('a')], { ...measured, settled: settledOf(['a', { tree: commit, tracked: commit }]), missing: undefined }, aborted.signal)).rejects.toMatchObject({ code: 'INTERRUPTED' });
+    expect(unchanged(['both', 'one', 'split', 'skipped'], pairs, settled)).toEqual(['both', 'skipped']);
   });
 });
 
 describe('recordSinceLastRun', () => {
-  const HEAD = { tree: 'c'.repeat(40), tracked: 'd'.repeat(40) };
-  const OLD = { tree: 'a'.repeat(40), tracked: 'b'.repeat(40) };
+  const HEAD = 'c'.repeat(40);
+  const OLD = 'a'.repeat(40);
   type Row = Record<string, unknown>;
   interface Written {
     readonly schemaVersion: string;
     readonly configDigest: string;
-    readonly settled: Record<string, { readonly testId: string; readonly tree: string; readonly tracked: string }>;
+    readonly settled: Record<string, { readonly testId: string; readonly tree: string }>;
   }
   /** A report whose results each name a test by `id`, on `web` as agent `default`, selected, unless a result says otherwise. */
   function report(results: readonly Row[], errors: readonly Row[] = []): Report1Document {
     const rows = results.map((result) => ({ testId: result['id'], kind: 'test', titlePath: [result['id']], file: 'tests/a.e2e.ts', targetId: 'web', agent: 'default', selected: true, attempts: [], ...result }));
     return { schemaVersion: 'report-1', run: { results: rows, errors, serialGroups: [] } } as unknown as Report1Document;
   }
-  const measured = (settled?: SettledTests): SinceLastRun => ({ root: '/repo', ...HEAD, configDigest: DIGEST, configFile: 'e2e.config.ts', settled: settled ?? new Map(), missing: settled === undefined ? 'none' : undefined });
+  const measured = (settled?: SettledTests): SinceLastRun => ({ tree: HEAD, configDigest: DIGEST, configFile: 'e2e.config.ts', settled: settled ?? new Map(), missing: settled === undefined ? 'none' : undefined });
   /** A run that owes nothing its report does not say. */
   const NOTHING_MORE = { pairs: [], failedSkips: new Set<string>() };
   const leftOut = (id: string, skip: Row): Row => ({ id, status: 'skipped', selected: false, skip });
@@ -327,20 +263,20 @@ describe('recordSinceLastRun', () => {
       { id: 'setup', kind: 'setup', status: 'passed' },
     ];
     const ids = results.map((result) => result.id);
-    expect(await after(undefined, results, ids)).toEqual({ passed: HEAD.tree, flaky: HEAD.tree, skipped: HEAD.tree });
+    expect(await after(undefined, results, ids)).toEqual({ passed: HEAD, flaky: HEAD, skipped: HEAD });
     // One that was settled and did not pass now is settled no more.
-    expect(await after(settledOf(...ids.map((id) => [id, OLD] as const)), results, ids)).toEqual({ passed: HEAD.tree, flaky: HEAD.tree, skipped: HEAD.tree, setup: OLD.tree });
+    expect(await after(settledOf(...ids.map((id) => [id, OLD] as const)), results, ids)).toEqual({ passed: HEAD, flaky: HEAD, skipped: HEAD, setup: OLD });
   });
 
-  it('moves a settled test a filter left out to the working tree, and keeps the tree of one the run did not select', async () => {
-    const before = settledOf(['judged', OLD], ['grepped', OLD], ['absent', OLD], ['other-target', OLD, 'mobile'], ['deleted', OLD]);
+  it('keeps the tree of a test the run did not select, and drops one collection no longer finds', async () => {
+    const before = settledOf(['unchanged', HEAD], ['grepped', OLD], ['absent', OLD], ['other-target', OLD, 'mobile'], ['deleted', OLD]);
     const results = [
-      leftOut('judged', { cause: 'filtered', filter: 'decision', reason: '3% likely affected' }),
+      leftOut('unchanged', { cause: 'filtered', filter: 'since-last-run', reason: 'no file changed since the test last passed' }),
       leftOut('grepped', { cause: 'filtered', reason: 'title does not match --grep' }),
-      // A filter's word settles nothing that was not settled: the run never saw it pass.
-      leftOut('unsettled', { cause: 'filtered', filter: 'decision', reason: '3% likely affected' }),
+      // Left out without ever being seen to pass: settled by nothing.
+      leftOut('unsettled', { cause: 'filtered', reason: 'title does not match --grep' }),
     ];
-    expect(await after(before, results, ['judged', 'grepped', 'absent', 'other-target', 'unsettled'])).toEqual({ judged: HEAD.tree, grepped: OLD.tree, absent: OLD.tree, 'other-target[mobile]': OLD.tree });
+    expect(await after(before, results, ['unchanged', 'grepped', 'absent', 'other-target', 'unsettled'])).toEqual({ unchanged: HEAD, grepped: OLD, absent: OLD, 'other-target[mobile]': OLD });
   });
 
   it('settles no test a repeat failed, a failed hook covers, or its platform no longer runs', async () => {
@@ -353,7 +289,7 @@ describe('recordSinceLastRun', () => {
     ];
     const hook = { phase: 'afterAll', scope: { file: 'tests/a.e2e.ts', targetId: 'web', titlePath: [] } };
     const ids = ['repeated', 'hooked', 'elsewhere', 'off-platform'];
-    expect(await after(settledOf(...ids.map((id) => [id, OLD] as const)), results, ids, [hook])).toEqual({ elsewhere: HEAD.tree });
+    expect(await after(settledOf(...ids.map((id) => [id, OLD] as const)), results, ids, [hook])).toEqual({ elsewhere: HEAD });
   });
 
 
@@ -372,11 +308,11 @@ describe('recordSinceLastRun', () => {
     const consumer = (id: string, session?: string): TestTargetPair => ({ test: { id, kind: 'test', sessions: [] }, target: { name: 'web' }, agent: 'default', disposition: 'run', options: { session } }) as unknown as TestTargetPair;
     const pairs = [setup('seed', ['seeded']), setup('clean', ['other']), consumer('consumer', 'seeded'), consumer('other-session', 'other'), consumer('plain')];
     const ids = results.map((result) => result.id);
-    expect(await after(undefined, results, ids, [hook], { pairs, failedSkips: new Set([idOf('skipped-after-failure')]) })).toEqual({ 'other-session': HEAD.tree, plain: HEAD.tree, skipped: HEAD.tree });
+    expect(await after(undefined, results, ids, [hook], { pairs, failedSkips: new Set([idOf('skipped-after-failure')]) })).toEqual({ 'other-session': HEAD, plain: HEAD, skipped: HEAD });
 
     // A run without the flag takes the same tests out of a record.
     const recordPath = path.join(tempDir(), 'since-last-run.json');
-    writeFileSync(recordPath, JSON.stringify({ schemaVersion: 'since-last-run-1', configDigest: DIGEST, settled: Object.fromEntries(ids.map((id) => [idOf(id), { testId: id, ...OLD }])) }));
+    writeFileSync(recordPath, JSON.stringify({ schemaVersion: 'since-last-run-1', configDigest: DIGEST, settled: Object.fromEntries(ids.map((id) => [idOf(id), { testId: id, tree: OLD }])) }));
     await recordSinceLastRun(recordPath, undefined, report(results, [hook]), new Set(), { pairs, failedSkips: new Set([idOf('skipped-after-failure')]) });
     expect(Object.values(read(recordPath).settled).map((entry) => entry.testId).toSorted()).toEqual(['other-session', 'plain', 'skipped']);
   });
@@ -387,11 +323,11 @@ describe('recordSinceLastRun', () => {
     const before = settledOf(...ids.map((id) => [id, OLD] as const), ['unselected', OLD]);
     // A rejection nothing awaited names no test: every test the run selected is owed a run, and one it did not select keeps its tree.
     const stray = { code: 'UNHANDLED_REJECTION' };
-    expect(await after(before, passed, [...ids, 'unselected'], [stray])).toEqual({ unselected: OLD.tree });
+    expect(await after(before, passed, [...ids, 'unselected'], [stray])).toEqual({ unselected: OLD });
     // A failed hook is placed by its scope, so it owes only the test it covers: `b`, moved to the hook's file.
     const hook = { phase: 'afterAll', scope: { file: 'tests/b.e2e.ts', targetId: 'web', titlePath: [] } };
     const scoped = passed.map((result) => (result.id === 'b' ? { ...result, file: 'tests/b.e2e.ts' } : result));
-    expect(await after(before, scoped, [...ids, 'unselected'], [hook])).toEqual({ a: HEAD.tree, skipped: HEAD.tree, unselected: OLD.tree });
+    expect(await after(before, scoped, [...ids, 'unselected'], [hook])).toEqual({ a: HEAD, skipped: HEAD, unselected: OLD });
 
     const cleanup = (state: string) => [{ cleanup: state }];
     const results = [
@@ -408,7 +344,7 @@ describe('recordSinceLastRun', () => {
 
     // A run without the flag takes the same tests out of a record.
     const unflagged = path.join(tempDir(), 'since-last-run.json');
-    writeFileSync(unflagged, JSON.stringify({ schemaVersion: 'since-last-run-1', configDigest: DIGEST, settled: Object.fromEntries([...ids, 'unselected'].map((id) => [idOf(id), { testId: id, ...OLD }])) }));
+    writeFileSync(unflagged, JSON.stringify({ schemaVersion: 'since-last-run-1', configDigest: DIGEST, settled: Object.fromEntries([...ids, 'unselected'].map((id) => [idOf(id), { testId: id, tree: OLD }])) }));
     await recordSinceLastRun(unflagged, undefined, report(passed, [stray]), new Set(), NOTHING_MORE);
     expect(Object.values(read(unflagged).settled).map((entry) => entry.testId)).toEqual(['unselected']);
   });
@@ -431,24 +367,24 @@ describe('recordSinceLastRun', () => {
     ];
     const ids = ['consumer', 'plain', 'unreported', 'filtered'];
     const before = settledOf(...ids.map((id) => [id, OLD] as const));
-    expect(await after(before, results, ids, [], { pairs, failedSkips: new Set() })).toEqual({ plain: HEAD.tree, filtered: OLD.tree });
+    expect(await after(before, results, ids, [], { pairs, failedSkips: new Set() })).toEqual({ plain: HEAD, filtered: OLD });
 
     // An engine that failed to prepare left no result: a plain run still takes the tests it selected out of the record.
     const recordPath = path.join(tempDir(), 'since-last-run.json');
-    writeFileSync(recordPath, JSON.stringify({ schemaVersion: 'since-last-run-1', configDigest: DIGEST, settled: Object.fromEntries(ids.map((id) => [idOf(id), { testId: id, ...OLD }])) }));
+    writeFileSync(recordPath, JSON.stringify({ schemaVersion: 'since-last-run-1', configDigest: DIGEST, settled: Object.fromEntries(ids.map((id) => [idOf(id), { testId: id, tree: OLD }])) }));
     await recordSinceLastRun(recordPath, undefined, report([], [{ code: 'ENGINE_FAILURE' }]), new Set(), { pairs, failedSkips: new Set() });
     expect(Object.values(read(recordPath).settled).map((entry) => entry.testId)).toEqual(['filtered']);
 
     // The time limit is carried by the results it cut or never reached: the tests that passed before it stay settled.
     const cut = [{ id: 'a', status: 'passed' }, { id: 'b', status: 'interrupted' }, { id: 'c', status: 'skipped', skip: { cause: 'time-limit', reason: 'stopped' } }];
-    expect(await after(undefined, cut, ['a', 'b', 'c'], [{ code: 'RUN_TIMEOUT' }])).toEqual({ a: HEAD.tree });
+    expect(await after(undefined, cut, ['a', 'b', 'c'], [{ code: 'RUN_TIMEOUT' }])).toEqual({ a: HEAD });
   });
 
   it('writes what a run with the flag settled, sorted by result id, as the since-last-run-1 document the schema describes', async () => {
     const recordPath = path.join(tempDir(), 'out', 'since-last-run.json');
     await recordSinceLastRun(recordPath, measured(), report([{ id: 'b', status: 'passed' }, { id: 'a', status: 'passed' }]), new Set(['a', 'b']), NOTHING_MORE);
     const written = read(recordPath);
-    expect(written).toEqual({ schemaVersion: 'since-last-run-1', configDigest: DIGEST, configFile: 'e2e.config.ts', settled: { [idOf('a')]: { testId: 'a', ...HEAD }, [idOf('b')]: { testId: 'b', ...HEAD } } });
+    expect(written).toEqual({ schemaVersion: 'since-last-run-1', configDigest: DIGEST, configFile: 'e2e.config.ts', settled: { [idOf('a')]: { testId: 'a', tree: HEAD }, [idOf('b')]: { testId: 'b', tree: HEAD } } });
     expect(Object.keys(written.settled)).toEqual([idOf('a'), idOf('b')].toSorted());
     const schema = JSON.parse(readFileSync(path.join(import.meta.dirname, '..', '..', 'schema', 'since-last-run-v1.schema.json'), 'utf8')) as Record<string, unknown>;
     expect(new Ajv2020({ strict: false }).compile(schema)(written)).toBe(true);
@@ -456,7 +392,7 @@ describe('recordSinceLastRun', () => {
 
   it('takes the tests a run without the flag saw fail or did not reach out of the record, and settles none it saw pass', async () => {
     const recordPath = path.join(tempDir(), 'since-last-run.json');
-    const settled = Object.fromEntries(['a', 'b', 'c'].map((id) => [idOf(id), { testId: id, ...OLD }]));
+    const settled = Object.fromEntries(['a', 'b', 'c'].map((id) => [idOf(id), { testId: id, tree: OLD }]));
     writeFileSync(recordPath, JSON.stringify({ schemaVersion: 'since-last-run-1', configDigest: DIGEST, settled }));
     const results = [{ id: 'a', status: 'failed' }, { id: 'b', status: 'passed' }, { id: 'c', status: 'skipped', skip: { cause: 'failure-limit', reason: 'stopped' } }, { id: 'd', status: 'passed' }];
     await recordSinceLastRun(recordPath, undefined, report(results), new Set(), NOTHING_MORE);

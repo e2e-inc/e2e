@@ -294,7 +294,7 @@ a config that loads a key and then fails may quote it.
 | `NO_TESTS` | The selection is empty and `passWithNoTests` is not set. A `ConfigurationError`. When the test filters leave nothing to run, `list` resolves instead, with every pair `filtered` or `skip`. |
 | `UNKNOWN_TARGET` | A name in `targets` is not a configured target. |
 | `INVALID_CHANGED_SINCE` | `changedSince` is empty or starts with `-`, or the test filters run and it names a ref git can't measure a change from. |
-| `SINCE_LAST_RUN_UNAVAILABLE` | `sinceLastRun` is set and git could not record the working tree or measure the change: no git repository, no git, a file `git add` refused, or no answer in time. |
+| `SINCE_LAST_RUN_UNAVAILABLE` | `sinceLastRun` is set and git could not record the working tree: no git repository, no git, a file `git add` refused, or no answer in time. |
 | The codes `run` records | The config is missing, the loader refused it, or collection failed. |
 
 #### `openHost`

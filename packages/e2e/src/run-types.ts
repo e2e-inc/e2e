@@ -157,16 +157,6 @@ export interface TestFilter {
   readonly name: string;
   /** Decides which of `tests` to leave out; every test the result does not name runs. */
   readonly filter: (tests: readonly TestFilterCandidate[], context: TestFilterContext) => TestFilterResult | Promise<TestFilterResult>;
-  /**
-   * `true` when the filter judges the change of a `--since-last-run` run as
-   * it is handed: from `changes.files`, and when it diffs, from
-   * `changes.base` to `changes.head`, never to `HEAD` or the working tree.
-   * Such a run does not call a filter without it, and runs the tests it
-   * would have judged: a diff to `HEAD` there misses the edits not
-   * committed, and the tests it left out would not be judged against them
-   * again.
-   */
-  readonly sinceLastRun?: boolean | undefined;
 }
 
 /** One test a filter may leave out: what names it, never its body. */
@@ -183,25 +173,10 @@ export interface TestFilterCandidate {
   readonly setupFile?: string;
 }
 
-/** What a run's test filters judge: every file that differs from the base. */
+/** What a run's test filters judge: every file that differs from the base commit. */
 export interface TestFilterChanges {
-  /**
-   * What the change is measured from, as `git diff` takes it: with
-   * `--changed-since`, the commit that is the merge base of the base ref and
-   * HEAD; with `--since-last-run`, the tree of the tracked files in the
-   * working tree the tests the filter is given last passed against.
-   */
+  /** The commit the change is measured from: the merge base of the base ref and HEAD. */
   readonly base: string;
-  /**
-   * With `--since-last-run`, the tree of the tracked files as the run found
-   * them in the working tree: `git diff base head` is the change to tracked
-   * files, edits not committed yet included, which a diff to `HEAD` misses.
-   * `files` also lists a changed file that is untracked, which `head` does
-   * not hold; `base` holds no file that was untracked then. A filter that
-   * diffs must diff `base` to `head` when it is set.
-   * Absent with `--changed-since`, where the change runs to the working tree.
-   */
-  readonly head?: string | undefined;
   /** Absolute path of the git repository root, spelled as on disk like `projectRoot`; `files` are relative to it. */
   readonly root: string;
   /**
@@ -270,7 +245,7 @@ export interface E2EConfig<Services = Readonly<Record<string, unknown>>> extends
    * `<output>/summary.md`, and `ctrf` `<output>/ctrf.json`. `--reporter` replaces the built-ins only.
    */
   reporters?: readonly (BuiltinReporter | Reporter)[];
-  /** Test filters, in order, run with `--changed-since` or `--since-last-run`: each judges the tests the one before it kept. */
+  /** Test filters, in order, run with `--changed-since`: each judges the tests the one before it kept. */
   filters?: readonly TestFilter[];
   /**
    * Dependencies of the app under test, keyed by name and defined with

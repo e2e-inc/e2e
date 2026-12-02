@@ -144,12 +144,11 @@ export interface RunOptions {
    */
   changedSince?: string | undefined;
   /**
-   * Runs the configured `filters` on what the working tree gained since the
-   * last run with this option (`--since-last-run`), read from the
-   * `since-last-run.json` this run will overwrite: a test that has passed
-   * since runs only when a filter keeps it, and not at all when no file
-   * changed. Not with `changedSince`. A project outside a git repository is
-   * `SINCE_LAST_RUN_UNAVAILABLE`.
+   * Leaves out every test that has passed against the working tree as it
+   * is (`--since-last-run`), read from the `since-last-run.json` this run
+   * will overwrite: after any file change every test runs again. No
+   * configured filter is called. Not with `changedSince`. A project outside
+   * a git repository is `SINCE_LAST_RUN_UNAVAILABLE`.
    */
   sinceLastRun?: boolean | undefined;
   targetIds?: readonly string[] | undefined;
@@ -415,8 +414,9 @@ export interface ListResult {
  * selection failures throw the same classified error `run` records; the
  * public `list` on `e2e/runner` redacts it and drops its cause. Each
  * call imports the test files again, so a later call sees an edit. With
- * `changedSince` or `sinceLastRun`, the configured test filters then judge the selection,
- * which may call a model: a pair one left out is `filtered`, with its
+ * `changedSince`, the configured test filters then judge the selection,
+ * which may call a model; with `sinceLastRun`, the tests that passed
+ * against the working tree as it is are left out: a pair one left out is `filtered`, with its
  * `filter` and `reason`, and a selection they leave empty resolves.
  */
 export async function list(options: ListOptions = {}): Promise<ListResult> {
@@ -677,7 +677,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   // among them, and the files it could not collect: what a rerun can still
   // carry when the report lists no row.
   let rerunCollection: RerunCollection = { testIds: new Set(), uncollectedFiles: new Set() };
-  // What `--since-last-run` measured, once the filters decided on it: the
+  // What `--since-last-run` measured, once it selected: the
   // run's results then settle the record the next such run measures from.
   let sinceLastRun: SinceLastRun | undefined;
   // What each test filter decided, once they ran, and the change they judged.

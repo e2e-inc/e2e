@@ -103,9 +103,9 @@ export async function repositoryRoot(cwd: string, signal: AbortSignal): Promise<
   return root;
 }
 
-/** Every file that differs between `base` and `head`, or between `base` and the tracked files of the working tree without `head`, both paths of a rename, as git prints them. */
-export async function filesChanged(root: string, base: string, signal: AbortSignal, head?: string): Promise<string[]> {
-  const diff = await gitOutput(root, ['diff', '--name-only', '--no-renames', '--no-ext-diff', '-z', base, ...(head === undefined ? [] : [head]), '--'], signal);
+/** Every tracked file of the working tree that differs from `base`, both paths of a rename, as git prints them. */
+export async function filesChanged(root: string, base: string, signal: AbortSignal): Promise<string[]> {
+  const diff = await gitOutput(root, ['diff', '--name-only', '--no-renames', '--no-ext-diff', '-z', base, '--'], signal);
   return diff.split('\0').filter((file) => file !== '');
 }
 

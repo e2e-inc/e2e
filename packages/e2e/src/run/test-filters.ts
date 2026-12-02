@@ -3,7 +3,7 @@
 import path from 'node:path';
 import type { Collection } from '../collect/collect.ts';
 import { select, type Selection, type SelectionFilters, type TestExclusion, type TestTargetPair } from '../collect/select.ts';
-import { SINCE_LAST_RUN_FILTER, type ResolvedRunConfig } from '../config/resolve-run.ts';
+import type { ResolvedRunConfig } from '../config/resolve-run.ts';
 import { describeValue } from '@e2e-dev/core/lib/config/validate';
 import { leaveWorkBehind } from '@e2e-dev/core/lib/internal/abandoned';
 import { ConfigurationError, E2EError, errorMessage } from '@e2e-dev/core/lib/internal/errors';
@@ -17,7 +17,7 @@ import { plural } from '../report/markdown-text.ts';
 import { leftOutTests } from '../report/left-out.ts';
 import type { TestFilter, TestFilterCandidate, TestFilterChanges, TestFilterContext } from '../run-types.ts';
 import { findChanges, validateChangedSince } from './changes.ts';
-import { measureSinceLastRun, planSinceLastRun, type SinceLastRun } from './since-last-run.ts';
+import { measureSinceLastRun, unchangedSinceLastRun, type SinceLastRun } from './since-last-run.ts';
 import { staticOutputLedger } from '@e2e-dev/core/lib/run/secrecy';
 import { relevanceBand } from './units.ts';
 
@@ -152,6 +152,9 @@ const NO_FILTERS = 'warning: --changed-since: the config has no filters, so ever
 /** What a `--last-failed` rerun says of the filters it does not call. */
 const LAST_FAILED = '--last-failed: the tests the last run owes run without filters';
 
+/** The name the report and `e2e list` give what left a test out for having passed against the working tree as it is (`--since-last-run`). No configured filter runs beside it, so one may share the name. */
+const SINCE_LAST_RUN_FILTER = 'since-last-run';
+
 /** Why `since-last-run` left a test out. */
 const UNCHANGED = 'no file changed since the test last passed';
 
@@ -180,12 +183,8 @@ function repoConfigFile(configPath: string, root: string): string | undefined {
  */
 export async function filterSelection(first: Selection, options: FilterSelectionOptions): Promise<FilteredSelection> {
   if (options.since.kind === 'ref') return filterSinceRef(first, options, options.since.ref);
-  // Refused here and not in the config, which a run without the flag still takes with such a filter.
-  if (options.config.filters.some((filter) => filter.name === SINCE_LAST_RUN_FILTER)) {
-    throw new ConfigurationError('INVALID_CONFIG', `--since-last-run reports the tests it leaves out under the filter name ${JSON.stringify(SINCE_LAST_RUN_FILTER)}, which a filter in the config has; rename that filter`);
-  }
   const measured = await measureSinceLastRun(options.config, options.signal);
-  return { ...(await filterSinceLastRun(first, options, measured)), sinceLastRun: measured };
+  return { ...filterSinceLastRun(first, options, measured), sinceLastRun: measured };
 }
 
 /** `first` as it stands, for `changes.skipped`, said as `message` or `<why>, so no filter ran`. */
@@ -217,67 +216,31 @@ async function filterSinceRef(first: Selection, options: FilterSelectionOptions,
 }
 
 /**
- * `--since-last-run`: the tests `first` runs are planned from what
- * `measured` found (`planSinceLastRun`). One that passed against the working
- * tree as it is, is left out by `since-last-run` itself; the configured
- * filters judge the ones the plan hands them; every other test runs
- * unasked. On a `--last-failed` rerun, or with no test to leave out or
- * judge, as without a record, `first` stands. Without a filter in the
- * config that declares `sinceLastRun`, a judged test runs: one that does not
- * is not called, and a warning names it.
+ * `--since-last-run`: a test `first` runs that has passed against the
+ * working tree as `measured` found it is left out, by `since-last-run`
+ * itself; every other test runs. No configured filter is called: the record
+ * says a file changed, not which tests the change can reach. On a
+ * `--last-failed` rerun, or with no test to leave out, as without a record,
+ * `first` stands. The report gets no `run.changes`, since no change is
+ * measured.
  */
-async function filterSinceLastRun(first: Selection, options: FilterSelectionOptions, measured: SinceLastRun): Promise<FilteredSelection> {
-  const { config, selectionFilters, signal, notice } = options;
-  if (selectionFilters.lastFailed !== undefined) return keepFirst(first, notice, { since: 'last-run', skipped: '--last-failed' }, LAST_FAILED);
+function filterSinceLastRun(first: Selection, options: FilterSelectionOptions, measured: SinceLastRun): FilteredSelection {
+  const { selectionFilters, notice } = options;
+  const stands = (message: string): FilteredSelection => {
+    notice(message);
+    return { selection: first, records: [], changes: undefined, relevance: NO_RELEVANCE };
+  };
+  if (selectionFilters.lastFailed !== undefined) return stands('--last-failed: the tests the last run owes run, whatever has passed since');
+  if (measured.missing !== undefined) return stands(`--since-last-run: ${measured.missing}, so every test runs`);
   const candidates = filterCandidates(first);
-  const { unchanged, judged, changes, owed, pruned } = await planSinceLastRun(candidates, first.pairs, measured, signal);
-  const gone = pruned === 0 ? undefined : `git no longer holds the working tree ${plural(pruned, 'test')} last passed against`;
-  if (unchanged.length === 0 && judged.length === 0) {
-    if (measured.missing !== undefined) return keepFirst(first, notice, { since: 'last-run', skipped: measured.missing }, `--since-last-run: ${measured.missing}, so every test runs`);
-    return keepFirst(first, notice, { since: 'last-run', skipped: gone ?? 'no test to leave out or judge' });
-  }
-  const unasked = owed === 0 ? '' : `; ${owed === 1 ? '1 test runs' : `${owed} tests run`} unasked`;
+  const unchanged = unchangedSinceLastRun(candidates, first.pairs, measured);
+  if (unchanged.length === 0) return stands('--since-last-run: no selected test has passed against the working tree as it is, so they all run');
   // Counted against every test the selection runs, so its line says what it kept beside what it left out.
-  const leftOut: AppliedTestFilters = {
+  return decided(options, {
     excluded: new Map(unchanged.map((test) => [test.id, { filter: SINCE_LAST_RUN_FILTER, reason: UNCHANGED }])),
     relevance: NO_RELEVANCE,
-    decisions: unchanged.length === 0 ? [] : [{ name: SINCE_LAST_RUN_FILTER, candidates: candidates.length }],
-  };
-  if (changes === undefined) {
-    // A pruned tree is a change nothing measured: it leads the notice and is why no filter ran.
-    if (gone !== undefined) {
-      notice(`${gone}, so the change since is not measured${unasked}`);
-      return decided(options, leftOut, { since: 'last-run', skipped: gone });
-    }
-    notice(`no files changed since the last run${unasked}`);
-    return decided(options, leftOut, { since: 'last-run', skipped: 'no files changed since the last run' });
-  }
-  // The tracked tree the judged tests last passed against: what the filters got as `changes.base`.
-  const counts = { since: 'last-run', base: changes.base, files: changes.files.length } as const;
-  const changed = `${plural(changes.files.length, 'file')} changed since the last run`;
-  const run = judged.length === 1 ? '1 test runs' : `${judged.length} tests run`;
-  // An edit to the config can change what every test does, and a filter that goes by paths may not know the file.
-  const configFile = config.configPath === undefined ? undefined : repoConfigFile(config.configPath, changes.root);
-  if (configFile !== undefined && changes.files.includes(configFile)) {
-    notice(`${changed}, the config file among them, so ${run}${unasked}`);
-    return decided(options, leftOut, { ...counts, skipped: 'the config file changed' });
-  }
-  if (config.filters.length === 0) {
-    notice(`${changed} and the config has no filters, so ${run}${unasked}`);
-    return decided(options, leftOut, { ...counts, skipped: 'the config has no filters' });
-  }
-  // Fail closed: a filter that has not said it reads the change as handed may diff to HEAD and miss the edits not committed.
-  const filters = config.filters.filter((filter) => filter.sinceLastRun === true);
-  for (const filter of config.filters) {
-    if (filter.sinceLastRun !== true) notice(`warning: ${filter.name} does not declare sinceLastRun: true, so --since-last-run does not call it and it leaves nothing out`);
-  }
-  if (filters.length === 0) {
-    notice(`${changed} and no filter judges a --since-last-run change, so ${run}${unasked}`);
-    return decided(options, leftOut, { ...counts, skipped: 'no filter declares sinceLastRun' });
-  }
-  notice(`judging ${changed}${unasked}`);
-  const applied = await applyTestFilters(filters, judged, filterScope(options, changes));
-  return decided(options, { excluded: new Map([...leftOut.excluded, ...applied.excluded]), relevance: applied.relevance, decisions: [...leftOut.decisions, ...applied.decisions] }, counts);
+    decisions: [{ name: SINCE_LAST_RUN_FILTER, candidates: candidates.length }],
+  });
 }
 
 /** What `applyTestFilters` hands each filter of `options.config` judging `changes`. */
@@ -298,7 +261,7 @@ function filterScope(options: FilterSelectionOptions, changes: TestFilterChanges
 }
 
 /** The selection `applied` leaves, with the report's records of it, saying what each filter decided. */
-function decided(options: FilterSelectionOptions, applied: AppliedTestFilters, changes: ReportChanges): FilteredSelection {
+function decided(options: FilterSelectionOptions, applied: AppliedTestFilters, changes?: ReportChanges): FilteredSelection {
   const { config, collection, selectionFilters, notice } = options;
   const selection = select(collection, config, { ...selectionFilters, excluded: applied.excluded }, { passWithNoTests: true });
   const records = filterRecords(applied.decisions, selection);
