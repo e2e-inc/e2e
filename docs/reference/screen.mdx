@@ -68,8 +68,9 @@ options after it. The object form, `{ name: 'Save' }`, is the same query.
 The options are [`RoleOptions`](#types): `pressed` is the pressed state of
 a toggle button, and `level` is a heading level, 1 through 6.
 `expanded: false` matches a collapsed node, such as a closed menu button;
-a node that cannot expand has no expanded state and matches neither
-`expanded: true` nor `expanded: false`, though
+a node with no reported expanded state, because it cannot expand or its
+platform does not say (an Android spinner on the mobile engine), matches
+neither `expanded: true` nor `expanded: false`, though
 [`.not.toBeExpanded()`](/reference/expect#tobechecked-tobeselected-and-tobeexpanded)
 passes on it. A missing `checked`, `disabled`, `selected`, or `pressed`
 state counts as `false`.
