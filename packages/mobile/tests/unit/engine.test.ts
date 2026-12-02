@@ -2320,6 +2320,31 @@ describe('perform', () => {
     expect(h.fake.methods().filter((method) => method === 'interactions.press')).toHaveLength(1);
   });
 
+  it('does not read a sibling that moved into the tapped switch\'s bounds as the control', async () => {
+    const base = SETTINGS_NODES.filter((node) => node.label !== 'Airplane Mode');
+    const row = (ref: string, index: number, label: string, y: number, on: boolean) => ({
+      ref, index, parentIndex: 0, depth: 1, type: 'switch', label, value: on ? '1' : '0', rect: { x: 0, y, width: 390, height: 44 },
+    });
+    // The first row's tap removes it and lifts the rows below it one slot; or
+    // it checks it and the app moves it below its unchecked sibling.
+    const layouts = {
+      removed: [row('@e7', 7, 'Bluetooth', 170, false), row('@e8', 8, 'Cellular', 214, false)],
+      reordered: [row('@e7', 7, 'Bluetooth', 170, false), row('@e6', 6, 'Wi-Fi', 214, true)],
+    };
+    for (const [name, after] of Object.entries(layouts)) {
+      const h = harness();
+      let pressed = false;
+      const first = [row('@e6', 6, 'Wi-Fi', 170, false), row('@e7', 7, 'Bluetooth', 214, false), row('@e8', 8, 'Cellular', 258, false)];
+      h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, nodes: [...base, ...(pressed ? after : first)] }));
+      h.fake.respond('interactions.press', () => {
+        pressed = true;
+      });
+      await openAttempt(h);
+      const toggle = await observed(h, 'Wi-Fi');
+      await expect(h.engine.perform!(toggle.ref, { kind: 'check' }, { ...operation(), timeoutMs: 1_000 }), name).resolves.toBeUndefined();
+    }
+  });
+
   it('fails a read the deadline cuts off after the tap as an unchanged toggle', async () => {
     const h = harness({ transition: 0 });
     let pressed = false;

@@ -284,6 +284,17 @@ function sameRect(a: Rect | undefined, b: Rect | undefined): boolean {
   return Math.abs(a.x - b.x) < 1 && Math.abs(a.y - b.y) < 1 && Math.abs(a.width - b.width) < 1 && Math.abs(a.height - b.height) < 1;
 }
 
+/**
+ * Whether a node was a different control before the tap: one with its role,
+ * name and text stood at other bounds then, and none stood at these.
+ */
+function movedIn(candidate: ProjectedNode, before: readonly ProjectedNode[]): boolean {
+  const alike = before.filter(
+    (node) => node.node.role === candidate.node.role && node.node.name === candidate.node.name && node.node.text === candidate.node.text,
+  );
+  return alike.length > 0 && !alike.some((node) => sameRect(node.node.rect, candidate.node.rect));
+}
+
 const MAX_LOCATED_REFS = 2048;
 
 interface Attempt {
@@ -1758,12 +1769,17 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         // goes first, so a sibling toggle that still carries the old label
         // cannot be mistaken for the control, and a renamed toggle that did
         // not change is read as unchanged, not as replaced.
+        // A sibling that moved into those bounds (the tapped row left, or
+        // the rows reordered) is not the control: it was another control
+        // before the tap.
+        const before = this.screenBeforeAction?.index ?? [];
         found =
           index.find(
             (candidate) =>
               candidate.node.role === entry.node.role &&
               candidate.node.testId === entry.node.testId &&
-              sameRect(candidate.node.rect, entry.node.rect),
+              sameRect(candidate.node.rect, entry.node.rect) &&
+              !movedIn(candidate, before),
           ) ?? this.refind(entry, index);
       } catch (cause) {
         if (operation.signal.aborted) throw cause;
