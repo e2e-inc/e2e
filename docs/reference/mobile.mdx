@@ -278,8 +278,8 @@ both map to Appium's `appium:noReset`, see
 - The run logs each kept session:
   `keepSessionsOpen: agent-device session "e2e-ios-0" stays open with the app in the foreground`.
 - A kept session holds its device: another agent-device session can't claim
-  it. To release it, run `agent-device close --session <name>`, or run once
-  with `keepSessionsOpen` off.
+  it. To release it, run `agent-device close --session <name>`. A run with
+  `keepSessionsOpen` off also closes the sessions it uses, one per worker.
 - A worker that e2e replaces after a failing file leaves its session open
   too, so the retry and the tests after it start from the app process the
   failed test left.
