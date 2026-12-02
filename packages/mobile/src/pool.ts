@@ -251,7 +251,12 @@ export class DevicePool {
    * any device by name or id, and a provider's leases have none to name.
    */
   get selectsDevice(): boolean {
-    return !(this.source instanceof LeasedDevices);
+    return !this.leased;
+  }
+
+  /** Whether a device provider leases the devices, in every process. */
+  private get leased(): boolean {
+    return this.source instanceof LeasedDevices;
   }
 
   /**
@@ -262,6 +267,18 @@ export class DevicePool {
   session(owner: SessionOwner, slot: number): string {
     const host = owner.hostId === undefined ? '' : `-${owner.hostId}`;
     return `${this.options.session ?? `e2e-${owner.targetName}${host}`}-${slot}`;
+  }
+
+  /**
+   * Whether `keepSessionsOpen` leaves an owner's sessions open. Only a
+   * session a later run finds again is kept: a hosted device goes back to
+   * its provider, whose `release()` need not end the session, and an unnamed
+   * `launch()` host's session carries an id no later host shares, so its
+   * device would stay held.
+   */
+  keepsSessions(owner: SessionOwner): boolean {
+    if (this.options.keepSessionsOpen !== true || this.leased) return false;
+    return owner.hostId === undefined || this.options.session !== undefined;
   }
 
   /** The session a worker slot warms and resumes under: the one its binding kept after a dropped slot, else the slot's own. */
@@ -345,20 +362,21 @@ export class DevicePool {
    * closes and source release run concurrently under the hook's cleanup
    * budget, so a hung close does not delay lease release. A `launch()`
    * host's session that stays open fails the hook: no later host or run
-   * shares its name, so nothing would take its device back. With the
-   * `keepSessionsOpen` option no session is closed and none counts as
+   * shares its name, so nothing would take its device back. Where
+   * `keepSessionsOpen` applies no session is closed and none counts as
    * failing to close: the hook logs each kept session and how to release
-   * it, and the source is still released.
+   * it.
    */
   async finish(info: EngineFinishInfo): Promise<void> {
     const sessions = [...(this.warmed.get(info.targetName) ?? [])];
     this.warmed.delete(info.targetName);
     // A released lease's daemon must not serve a later init, and an engine reused across hosts must not pile up their bindings.
     this.bound.delete(info.targetName);
-    const keep = this.options.keepSessionsOpen === true;
-    if (keep && sessions.length > 0) {
+    const keep = this.keepsSessions(info);
+    if (sessions.length > 0) {
       const names = sessions.map(([session]) => `"${session}"`).join(', ');
-      info.log(`keepSessionsOpen: agent-device session ${names} stays open with the app in the foreground; release it with \`agent-device close --session <name>\``);
+      if (keep) info.log(`keepSessionsOpen: agent-device session ${names} stays open with the app in the foreground; release it with \`agent-device close --session <name>\``);
+      else if (this.options.keepSessionsOpen === true && !this.leased) info.log(`keepSessionsOpen: agent-device session ${names} is closed, since no later \`launch()\` host shares its name; set \`session\` to keep it`);
     }
     // A session kept on purpose is not a failed close: only the ones this finish tries to close can stay open.
     const open = new Map<string, string>(keep ? [] : sessions.map(([session]) => [session, 'the close did not finish in time']));

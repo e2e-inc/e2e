@@ -488,11 +488,10 @@ function hideTouches(videoTouches: MobileOptions['videoTouches']): boolean {
 }
 
 /** Validates the `keepSessionsOpen` option: a boolean, or `undefined` for the default `false`. */
-function keepsSessionsOpen(keepSessionsOpen: MobileOptions['keepSessionsOpen']): boolean {
+function assertKeepSessionsOpen(keepSessionsOpen: MobileOptions['keepSessionsOpen']): void {
   if (keepSessionsOpen !== undefined && typeof keepSessionsOpen !== 'boolean') {
     throw new ConfigurationError('INVALID_CONFIG', `mobile: \`keepSessionsOpen\` must be true or false, got ${JSON.stringify(keepSessionsOpen)}`);
   }
-  return keepSessionsOpen === true;
 }
 
 /** Calls one of the harness's trace hooks; a hook that throws, or one an older harness lacks, never fails the device's work. */
@@ -561,8 +560,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private readonly transitionMs: number;
   /** Whether snapshots keep interactive nodes only, from the `snapshot` option. */
   private readonly interactiveSnapshots: boolean;
-  /** Whether dispose leaves the session open, from the `keepSessionsOpen` option. */
-  private readonly keepSessionsOpen: boolean;
+  /** Whether dispose leaves this worker's session open: the `keepSessionsOpen` option, where the pool applies it. */
+  private keepsSession = false;
   /** Whether recordings hide the touch overlay, from the `videoTouches` option. */
   private readonly hideTouches: boolean;
   /**
@@ -580,7 +579,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     private readonly createClient: ClientFactory,
   ) {
     rejectUnknownKeys('mobile()', options, MOBILE_OPTION_KEYS);
-    this.keepSessionsOpen = keepsSessionsOpen(options.keepSessionsOpen);
+    assertKeepSessionsOpen(options.keepSessionsOpen);
     this.pool = new DevicePool(options, createClient);
     this.settleOptions = settleOptions(options.settle);
     this.transitionMs = transitionMs(options.transition);
@@ -692,6 +691,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.app = info.app;
     const binding = this.pool.binding(info, info.workerSlot, info.env);
     this.device = binding;
+    this.keepsSession = this.pool.keepsSessions(info);
     const session = this.pool.slotSession(info, info.workerSlot, binding);
     const label = deviceLabel(binding);
     this.where = `session ${session}${label === undefined ? '' : ` on ${label}`}`;
@@ -884,18 +884,21 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.installedApp = undefined;
     this.knownViewport = undefined;
     let closing: Promise<void> | undefined;
-    const keep = this.keepSessionsOpen;
+    const keep = this.keepsSession;
     const selection = this.selection();
     const close = (): void => {
       if (client === undefined) return;
       const settled = (): void => {
         if (recording?.kind === 'screen' && this.recording === recording) this.recording = undefined;
       };
-      // keepSessionsOpen leaves the session open and the app in the foreground. Closing is what would have ended a
-      // screen recording endAttempt could not stop, so that recording alone is stopped.
-      closing ??= keep
-        ? (recording?.kind === 'screen' ? client.recording.record({ ...selection, action: 'stop' }).then(settled) : Promise.resolve()).catch(() => undefined)
-        : client.sessions.close().then(settled).catch(() => undefined);
+      const end = (): Promise<void> => client.sessions.close().then(settled);
+      const stop = async (): Promise<void> => {
+        if (recording?.kind === 'screen') await client.recording.record({ ...selection, action: 'stop' }).then(settled);
+      };
+      // A kept session stays open with the app in the foreground. Closing is what would have ended a screen recording
+      // endAttempt could not stop, so that recording alone is stopped. When the stop fails again the session is closed
+      // after all: nothing else would end the recording.
+      closing ??= (keep ? stop().catch(end) : end()).catch(() => undefined);
     };
     const reuse = context.reuseSignal;
     reuse?.addEventListener('abort', close, { once: true });
