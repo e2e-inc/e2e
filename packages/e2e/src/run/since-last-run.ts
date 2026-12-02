@@ -125,9 +125,9 @@ async function recordWorkingTree(root: string, written: readonly string[], signa
     await copyIndex(index, env.GIT_INDEX_FILE);
     const repository = onDiskPath(root);
     const leftOut = written.map(onDiskPath).filter((directory) => isStrictlyInside(repository, directory)).map((directory) => path.relative(repository, directory).split(path.sep).join('/'));
-    // Git skips a directory it ignores by itself, and refuses one named in a pathspec, an excluding one too.
+    // Git skips a directory it ignores by itself, and refuses one named in a pathspec, an excluding one too. `--no-index`: a tracked file inside makes the directory no less ignored to `git add`.
     const excluded = await Promise.all(
-      leftOut.map(async (directory) => ((await runGit(root, ['check-ignore', '--quiet', '--', directory], { signal })).exitCode === 0 ? [] : [`:(exclude,literal)${directory}`])),
+      leftOut.map(async (directory) => ((await runGit(root, ['check-ignore', '--no-index', '--quiet', '--', directory], { signal })).exitCode === 0 ? [] : [`:(exclude,literal)${directory}`])),
     );
     const everything = ['--', '.', ...excluded.flat()];
     const writeTree = async (): Promise<string> => {

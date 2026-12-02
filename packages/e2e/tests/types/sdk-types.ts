@@ -1734,14 +1734,15 @@ report.run.filters?.[0]?.outcome satisfies 'failed' | 'timed-out' | undefined;
 ({ cause: 'todo', reason: 'todo' }) satisfies NonNullable<Report['run']['results'][number]['skip']>;
 // @ts-expect-error only a filtered skip names the test filter that left the test out
 ({ cause: 'explicit', reason: 'not on CI', filter: 'jev' }) satisfies NonNullable<Report['run']['results'][number]['skip']>;
-// The change the filters judged is counts only, never a file list: base and files together once git measured it since a ref, since and files once it measured it since the last run, else why no filter ran.
+// The change the filters judged is counts only, never a file list: base and files together once git measured it, else why no filter ran; since marks a --since-last-run run.
 report.run.changes satisfies
-  | { base: string; files: number; skipped?: string | undefined; since?: undefined }
-  | { since: 'last-run'; files: number; skipped?: string | undefined; base?: undefined }
-  | { skipped: string; base?: undefined; files?: undefined; since?: undefined }
+  | { base: string; files: number; skipped?: string | undefined; since?: 'last-run' | undefined }
+  | { skipped: string; base?: undefined; files?: undefined; since?: 'last-run' | undefined }
   | undefined;
-// @ts-expect-error a change measured since the last run names no base
-({ since: 'last-run', files: 1, base: 'a'.repeat(40) }) satisfies NonNullable<Report['run']['changes']>;
+// A reporter written before --since-last-run still reads a base beside a file count.
+if (report.run.changes?.files !== undefined) report.run.changes.base satisfies string;
+// @ts-expect-error a measured change names what it is measured from, since the last run too
+({ since: 'last-run', files: 1 }) satisfies NonNullable<Report['run']['changes']>;
 // @ts-expect-error a change git never measured has no file count
 ({ files: 0, skipped: '--last-failed' }) satisfies NonNullable<Report['run']['changes']>;
 // A filter deciding what runs is a setup step named by the filter's name.

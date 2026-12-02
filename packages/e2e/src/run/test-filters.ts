@@ -180,6 +180,10 @@ function repoConfigFile(configPath: string, root: string): string | undefined {
  */
 export async function filterSelection(first: Selection, options: FilterSelectionOptions): Promise<FilteredSelection> {
   if (options.since.kind === 'ref') return filterSinceRef(first, options, options.since.ref);
+  // Refused here and not in the config, which a run without the flag still takes with such a filter.
+  if (options.config.filters.some((filter) => filter.name === SINCE_LAST_RUN_FILTER)) {
+    throw new ConfigurationError('INVALID_CONFIG', `--since-last-run reports the tests it leaves out under the filter name ${JSON.stringify(SINCE_LAST_RUN_FILTER)}, which a filter in the config has; rename that filter`);
+  }
   const measured = await measureSinceLastRun(options.config, options.signal);
   return { ...(await filterSinceLastRun(first, options, measured)), sinceLastRun: measured };
 }
@@ -224,16 +228,15 @@ async function filterSinceRef(first: Selection, options: FilterSelectionOptions,
  */
 async function filterSinceLastRun(first: Selection, options: FilterSelectionOptions, measured: SinceLastRun): Promise<FilteredSelection> {
   const { config, selectionFilters, signal, notice } = options;
-  if (selectionFilters.lastFailed !== undefined) return keepFirst(first, notice, { skipped: '--last-failed' }, LAST_FAILED);
+  if (selectionFilters.lastFailed !== undefined) return keepFirst(first, notice, { since: 'last-run', skipped: '--last-failed' }, LAST_FAILED);
   const candidates = filterCandidates(first);
   const { unchanged, judged, changes, owed, pruned } = await planSinceLastRun(candidates, first.pairs, measured, signal);
   const gone = pruned === 0 ? undefined : `git no longer holds the working tree ${plural(pruned, 'test')} last passed against`;
   if (unchanged.length === 0 && judged.length === 0) {
-    if (measured.missing !== undefined) return keepFirst(first, notice, { skipped: measured.missing }, `--since-last-run: ${measured.missing}, so every test runs`);
-    return keepFirst(first, notice, { skipped: gone ?? 'no test to leave out or judge' });
+    if (measured.missing !== undefined) return keepFirst(first, notice, { since: 'last-run', skipped: measured.missing }, `--since-last-run: ${measured.missing}, so every test runs`);
+    return keepFirst(first, notice, { since: 'last-run', skipped: gone ?? 'no test to leave out or judge' });
   }
   const unasked = owed === 0 ? '' : `; ${owed === 1 ? '1 test runs' : `${owed} tests run`} unasked`;
-  const counts = { since: 'last-run', files: changes?.files.length ?? 0 } as const;
   // Counted against every test the selection runs, so its line says what it kept beside what it left out.
   const leftOut: AppliedTestFilters = {
     excluded: new Map(unchanged.map((test) => [test.id, { filter: SINCE_LAST_RUN_FILTER, reason: UNCHANGED }])),
@@ -244,13 +247,21 @@ async function filterSinceLastRun(first: Selection, options: FilterSelectionOpti
     // A pruned tree is a change nothing measured: it leads the notice and is why no filter ran.
     if (gone !== undefined) {
       notice(`${gone}, so the change since is not measured${unasked}`);
-      return decided(options, leftOut, { ...counts, skipped: gone });
+      return decided(options, leftOut, { since: 'last-run', skipped: gone });
     }
     notice(`no files changed since the last run${unasked}`);
-    return decided(options, leftOut, counts);
+    return decided(options, leftOut, { since: 'last-run', skipped: 'no files changed since the last run' });
   }
+  // The tracked tree the judged tests last passed against: what the filters got as `changes.base`.
+  const counts = { since: 'last-run', base: changes.base, files: changes.files.length } as const;
   const changed = `${plural(changes.files.length, 'file')} changed since the last run`;
   const run = judged.length === 1 ? '1 test runs' : `${judged.length} tests run`;
+  // An edit to the config can change what every test does, and a filter that goes by paths may not know the file.
+  const configFile = config.configPath === undefined ? undefined : repoConfigFile(config.configPath, changes.root);
+  if (configFile !== undefined && changes.files.includes(configFile)) {
+    notice(`${changed}, the config file among them, so ${run}${unasked}`);
+    return decided(options, leftOut, { ...counts, skipped: 'the config file changed' });
+  }
   if (config.filters.length === 0) {
     notice(`${changed} and the config has no filters, so ${run}${unasked}`);
     return decided(options, leftOut, { ...counts, skipped: 'the config has no filters' });

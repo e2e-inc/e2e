@@ -173,9 +173,10 @@ function filterLine(record: ReportFilter, counts: ReadonlyMap<string, number>): 
 function changesLine(changes: ReportChanges | undefined): string | undefined {
   if (changes === undefined) return undefined;
   if (changes.skipped !== undefined) return `**Filters** none ran: ${cell(changes.skipped)}`;
-  if (changes.since === 'last-run') return `**Change** ${plural(changes.files, 'file')} changed since the last run`;
-  // Without `skipped` or `since` the change has a base; the check tells the compiler so.
-  return changes.base === undefined ? undefined : `**Change** ${plural(changes.files, 'file')} changed since ${code(shortCommit(changes.base))}`;
+  // Without `skipped` the change has a base; the check tells the compiler so.
+  if (changes.base === undefined) return undefined;
+  // A tree no ref names says nothing to a reader, so a `--since-last-run` change names no base.
+  return `**Change** ${plural(changes.files, 'file')} changed since ${changes.since === 'last-run' ? 'the last run' : code(shortCommit(changes.base))}`;
 }
 
 /**

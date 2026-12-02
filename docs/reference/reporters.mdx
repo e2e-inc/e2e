@@ -561,11 +561,14 @@ does not carry them.
 - Once the filters have decided, `run.changes` holds the change they
   judged, by counts: `base` (the merge base), `files`, and `skipped` (why
   no filter ran, such as `no files changed since abc1234`). With
-  `--since-last-run` it holds `since` (`last-run`) and `files` in place of
-  `base`. It is present when filters are configured and
+  `--since-last-run` it also holds `since` (`last-run`), and `base` is the
+  git tree of the tracked files as the judged tests last passed against
+  them. It is present when filters are configured and
   the run passed `--changed-since`, or when it passed `--since-last-run`, except under `e2e explore`, on
   `--watch` reruns, and when the run ends before the filters decide. On
-  `--last-failed`, or with no tests to judge, it holds `skipped` alone.
+  `--last-failed`, or with no tests to judge, it holds `skipped` alone, and
+  so it does with `--since-last-run` when nothing changed or nothing was
+  measured, beside `since`.
 - A failure while the filters decide, such as `INVALID_CHANGED_SINCE` for a
   ref that names no commit, is in `run.errors` with `phase` `filter`. A
   malformed `changedSince` has `phase` `config`.

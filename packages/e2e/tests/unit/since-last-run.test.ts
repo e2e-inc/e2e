@@ -74,10 +74,12 @@ describe('measureSinceLastRun', () => {
     initRepo(dir);
     const file = path.join(dir, 'src', 'app.ts');
     const second = () => Math.floor(statSync(file).mtimeMs / 1000);
-    // Until the file is committed and edited within one second: only then are its size and time what the index holds.
+    // Until the file is staged and edited within one second: only then are its size and time what the index holds. One git call a try, so a loaded machine still fits a try in a second.
+    commitFiles(dir, { 'src/app.ts': 'export const version = 0;\n' });
     let sameSecond = false;
     for (let version = 1; version < 100 && !sameSecond; version += 2) {
-      commitFiles(dir, { 'src/app.ts': `export const version = ${version % 9};\n` });
+      writeFileSync(file, `export const version = ${version % 9};\n`);
+      runGit(dir, 'add', 'src/app.ts');
       const committed = second();
       writeFileSync(file, `export const version = ${(version + 1) % 9};\n`);
       sameSecond = second() === committed;

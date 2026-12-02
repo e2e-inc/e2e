@@ -104,35 +104,26 @@ export interface ReportMerge {
 
 /**
  * The change a run's test filters judged, by counts only, or why no filter
- * ran: `base` and `files` once git measured the change since a ref, `since`
- * and `files` once it measured the change since the last run, `skipped`
- * alone when no filter ran before either.
+ * ran: `base` and `files` once git measured a change, `skipped` alone when
+ * no filter ran before it did. `since` marks a `--since-last-run` run.
  */
 export type ReportChanges =
   | {
-      /** The merge base the change is measured from. */
+      /** What the change is measured from: the merge base, or with `since` the git tree of the tracked files as the judged tests last passed against them. */
       base: string;
       /** How many files changed since `base`; 0 when there is no change. */
       files: number;
-      /** Why no filter ran, such as `no files changed since abc1234`; omitted when they ran. */
+      /** Why no filter ran, such as `no files changed since abc1234`, or with `since`: `the config file changed`, `the config has no filters`, or `no filter declares sinceLastRun`; omitted when they ran. */
       skipped?: string | undefined;
-      since?: undefined;
+      /** `last-run` when `--since-last-run` measured the change; omitted for `--changed-since`. */
+      since?: 'last-run' | undefined;
     }
   | {
-      /** `--since-last-run` measured the change, from the working tree the judged tests last passed against. */
-      since: 'last-run';
-      /** How many files changed since then; 0 when no test was judged. */
-      files: number;
-      /** Why no configured filter ran: `the config has no filters`, `no filter declares sinceLastRun`, or that git no longer holds the working tree some tests last passed against; omitted when they ran or nothing changed. */
-      skipped?: string | undefined;
-      base?: undefined;
-    }
-  | {
-      /** Why no filter ran before git measured a change: `--last-failed`, `no tests to judge`, or with `--since-last-run` why there is no record or no test to judge. */
+      /** Why no filter ran before git measured a change: `--last-failed`, `no tests to judge`, or with `since` why there is no record, no test to judge, no change, or no tree left in git to measure from. */
       skipped: string;
       base?: undefined;
       files?: undefined;
-      since?: undefined;
+      since?: 'last-run' | undefined;
     };
 
 /** Why a filter left nothing out without answering: it threw or answered with something other than `{ exclude, relevance?, note? }`, or ran past 5 minutes. */

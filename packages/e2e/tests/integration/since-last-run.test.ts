@@ -159,7 +159,7 @@ describe('--since-last-run', () => {
     expect(first.outcome.exitCode).toBe(0);
     expect(executed(first.report)).toEqual(['alpha', 'beta', 'gamma']);
     expect(first.notices).toEqual(['--since-last-run: no run has recorded the working tree yet, so every test runs']);
-    expect(first.report.run.changes).toEqual({ skipped: 'no run has recorded the working tree yet' });
+    expect(first.report.run.changes).toEqual({ since: 'last-run', skipped: 'no run has recorded the working tree yet' });
     expect(calls).toEqual([]);
     const recorded = recordOf(project, first.report);
     expect(Object.keys(recorded)).toEqual(['alpha', 'beta', 'gamma']);
@@ -174,7 +174,7 @@ describe('--since-last-run', () => {
     expect(second.outcome.exitCode).toBe(0);
     expect(executed(second.report)).toEqual([]);
     expect(second.notices).toEqual(['no files changed since the last run', 'since-last-run left out all 3 tests']);
-    expect(second.report.run.changes).toEqual({ files: 0, since: 'last-run' });
+    expect(second.report.run.changes).toEqual({ since: 'last-run', skipped: 'no files changed since the last run' });
     expect(second.report.run.filters).toEqual([{ name: 'since-last-run', candidates: 3, excluded: 3 }]);
     expect(second.report.run.results.map((result) => result.skip)).toEqual(
       Array.from({ length: 3 }, () => ({ cause: 'filtered', filter: 'since-last-run', reason: 'no file changed since the test last passed' })),
@@ -209,7 +209,8 @@ describe('--since-last-run', () => {
     expect(calls[0]!.context.changes).toEqual(changes);
     expect(runGit(project.dir, 'diff', '--name-status', before, after)).toBe('M\tsrc/app.ts\nA\tsrc/new.ts');
     expect(runGit(project.dir, 'diff', '--name-status', changes.base, changes.head)).toBe('M\tsrc/app.ts');
-    expect(second.report.run.changes).toEqual({ files: 2, since: 'last-run' });
+    // The base is the tracked tree the filters were handed, so a reporter that reads `base` beside `files` still finds one.
+    expect(second.report.run.changes).toEqual({ base: trackedBefore, files: 2, since: 'last-run' });
     expect(second.report.run.filters).toEqual([{ name: 'areas', candidates: 3, excluded: 2 }]);
     expect(renderMarkdownReport(second.report)).toContain('**Change** 2 files changed since the last run');
     assertValidReport(second.report);
@@ -386,7 +387,7 @@ describe('--since-last-run', () => {
     const gone = await run(project);
     expect(executed(gone.report)).toEqual(['alpha', 'beta', 'gamma']);
     expect(gone.notices).toEqual(['git no longer holds the working tree 3 tests last passed against, so no filter ran']);
-    expect(gone.report.run.changes).toEqual({ skipped: 'git no longer holds the working tree 3 tests last passed against' });
+    expect(gone.report.run.changes).toEqual({ since: 'last-run', skipped: 'git no longer holds the working tree 3 tests last passed against' });
     expect(recordOf(project, first.report)).toEqual(Object.fromEntries(Object.values(record.settled).map((entry) => [entry.testId.split('::').at(-1), entry.tree])));
 
     writeFileSync(file, '{');
@@ -483,6 +484,37 @@ describe('--since-last-run', () => {
     const third = flagged();
     expect(third.output).toContain('3 passed');
     expect(third.exitCode).toBe(0);
+  });
+
+  it('records the working tree when the ignored output directory holds a tracked file', () => {
+    const project = fixture({ ...THREE_TESTS, 'e2e.config.ts': CLI_CONFIG, '.gitignore': '.e2e/\n' });
+    mkdirSync(path.join(project.dir, '.e2e'), { recursive: true });
+    writeFileSync(path.join(project.dir, '.e2e', '.gitkeep'), '');
+    runGit(project.dir, 'add', '--force', '.e2e/.gitkeep');
+    runGit(project.dir, 'commit', '--quiet', '-m', 'keep the output directory');
+    const flagged = () => cli(project, ['run', '--since-last-run', '--reporter', 'list']);
+    // Git does not call a directory ignored while the index holds a file in it, yet refuses it in a pathspec.
+    expect(flagged().output).toContain('3 passed');
+    const second = flagged();
+    expect(second.output).toContain('since-last-run left out all 3 tests');
+    expect(second.exitCode).toBe(0);
+  });
+
+  it('runs every test that passed before an edit to the config file, whatever the filters would say', () => {
+    // A filter that goes by paths and knows no config file: it leaves out every test it is asked about.
+    const config = CLI_CONFIG.replace("  cache: 'off',", "  cache: 'off',\n  filters: [{ name: 'paths', sinceLastRun: true, filter: (tests) => ({ exclude: Object.fromEntries(tests.map((test) => [test.id, 'no test path changed'])) }) }],");
+    const project = fixture({ ...THREE_TESTS, 'e2e.config.ts': config });
+    const flagged = () => cli(project, ['run', '--since-last-run', '--reporter', 'list']);
+    expect(flagged().output).toContain('3 passed');
+    edit(project, 'src/app.ts', 'export const version = 2;\n');
+    expect(flagged().output).toContain('paths left out all 3 tests');
+    // An edit the config digest does not cover, so the record is still this config's.
+    edit(project, 'e2e.config.ts', config.replace('workers: 1,', 'workers: 1,\n  failOnSkippedFailure: true,'));
+    const edited = flagged();
+    expect(edited.output).toContain('1 file changed since the last run, the config file among them, so 3 tests run');
+    expect(edited.output).toContain('3 passed');
+    expect(edited.exitCode).toBe(0);
+    expect((JSON.parse(readFileSync(path.join(project.dir, '.e2e', 'report.json'), 'utf8')) as Report1Document).run.changes).toMatchObject({ since: 'last-run', files: 1, skipped: 'the config file changed' });
   });
 
   it('still fails once nothing changed, when the run failed for the cleanup of a setup that passed', () => {
@@ -604,7 +636,7 @@ export default {
       'warning: old does not declare sinceLastRun: true, so --since-last-run does not call it and it leaves nothing out',
       '1 file changed since the last run and no filter judges a --since-last-run change, so 3 tests run',
     ]);
-    expect(alone.report.run.changes).toEqual({ since: 'last-run', files: 1, skipped: 'no filter declares sinceLastRun' });
+    expect(alone.report.run.changes).toEqual({ since: 'last-run', base: expect.stringMatching(/^[a-f0-9]{40}$/u), files: 1, skipped: 'no filter declares sinceLastRun' });
     assertValidReport(alone.report);
 
     // Beside a filter that declares it, only that one is called.
@@ -634,7 +666,7 @@ export default {
       'git no longer holds the working tree 1 test last passed against, so the change since is not measured; 1 test runs unasked',
       'since-last-run kept 1 of 3 tests, left out 2',
     ]);
-    expect(second.report.run.changes).toEqual({ since: 'last-run', files: 0, skipped: 'git no longer holds the working tree 1 test last passed against' });
+    expect(second.report.run.changes).toEqual({ since: 'last-run', skipped: 'git no longer holds the working tree 1 test last passed against' });
     assertValidReport(second.report);
     treeOf(recordOf(project, first.report));
   });
@@ -706,10 +738,18 @@ export default {
     expect(existsSync(path.join(project.dir, '.e2e', 'since-last-run.json'))).toBe(false);
   });
 
-  it('refuses a filter named since-last-run', async () => {
+  it('refuses a filter named since-last-run, in a run with the flag only', async () => {
     const project = fixture();
-    const { outcome } = await run(project, { filters: [{ name: 'since-last-run', filter: () => ({ exclude: {} }) }] });
-    expect(outcome.report.run.errors.map((error) => error.message)).toEqual(['filter name "since-last-run" is taken: --since-last-run reports the tests it leaves out under it']);
+    const filters = [{ name: 'since-last-run', filter: () => ({ exclude: {} }) }];
+    const { outcome } = await run(project, { filters });
+    expect(outcome.exitCode).toBe(2);
+    expect(outcome.report.run.errors.map((error) => [error.code, error.message])).toEqual([
+      ['INVALID_CONFIG', '--since-last-run reports the tests it leaves out under the filter name "since-last-run", which a filter in the config has; rename that filter'],
+    ]);
+    // A config that had such a filter before the flag existed runs as it did.
+    const plain = await run(project, { filters }, { sinceLastRun: false });
+    expect(plain.report.run.errors).toEqual([]);
+    expect(executed(plain.report)).toEqual(['alpha', 'beta', 'gamma']);
   });
 
   it('runs through the CLI: e2e run --since-last-run twice, then e2e list', () => {

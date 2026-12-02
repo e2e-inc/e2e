@@ -866,10 +866,16 @@ passed against, whatever ref the checkout is on:
   prunes them: the contents of an untracked file that git does not ignore
   are among them.
 - Without a record, with a file that is not one, or with the record of
-  another config (another config file, or an edit to this one), every test
-  runs.
+  another config, every test runs. Another config is another config file,
+  or one whose config digest (`run.configDigest` in the report) differs,
+  which not every option changes.
 - A test whose tree is the working tree as it is, is left out, by a filter
-  named `since-last-run`. A run left with no test passes.
+  named `since-last-run`. A run left with no test passes. A config with a
+  filter of that name is `INVALID_CONFIG` under the flag.
+- When the config file is among the changed files, no filter is called and
+  the tests the filters would have judged run. A file the config imports
+  is a change like any other, and so is a config passed to `run()` as an
+  object.
 - The configured filters judge the other tests in the record against the
   change since their tree. `changes.files` lists every file that differs,
   and `changes.base` and `changes.head` are trees of the tracked files
