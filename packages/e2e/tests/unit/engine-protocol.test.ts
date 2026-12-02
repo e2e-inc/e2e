@@ -1026,7 +1026,7 @@ describe('engine protocol against a server written from the messages alone', () 
     const asked: unknown[] = [];
     const png = Buffer.from('png bytes').toString('base64');
     const { transport } = handWritten([...methods], {
-      initialize: async () => ({ protocolVersion: 1, manifest: { name: 'hand', version: '1', spiVersion: 1, methods, fullPageScreenshots: true } }),
+      initialize: async () => ({ protocolVersion: 1, manifest: { name: 'hand', version: '1', spiVersion: 1, platform: 'web', methods, fullPageScreenshots: true } }),
       'artifacts/screenshot': async (params) => {
         asked.push((params as { options?: unknown }).options);
         return { data: png, mediaType: 'image/png' };
@@ -1040,7 +1040,7 @@ describe('engine protocol against a server written from the messages alone', () 
         };
       },
     });
-    const remote = connectEngine({ manifest: { name: 'hand', version: '1', spiVersion: 1, methods: [...methods], fullPageScreenshots: true }, transport });
+    const remote = connectEngine({ manifest: { name: 'hand', version: '1', spiVersion: 1, platform: 'web', methods: [...methods], fullPageScreenshots: true }, transport });
     expect(remote.fullPageScreenshots).toBe(true);
     const artifactsDir = mkdtempSync(path.join(tmpdir(), 'e2e-protocol-'));
     await remote.init!(initInfo());

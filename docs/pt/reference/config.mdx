@@ -1911,8 +1911,7 @@ export interface E2EConfig<Services = Readonly<Record<string, unknown>>> {
 ```ts
 export interface Target<Services = Readonly<Record<string, unknown>>> {
   name?: string;
-  platform?: string;
-  engine?: EngineHandle;
+  engine: EngineHandle;
   app?: TargetApp<Services>;
   trace?: RecordingMode;
   video?: RecordingMode;

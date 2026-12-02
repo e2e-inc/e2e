@@ -1809,10 +1809,8 @@ export interface E2EConfig<Services = Readonly<Record<string, unknown>>> {
 export interface Target<Services = Readonly<Record<string, unknown>>> {
   /** Label in reports and for `--target`; defaults to the platform. */
   name?: string;
-  /** Platform label; inherited from the engine when omitted. */
-  platform?: string;
   /** The engine driving the surface. */
-  engine?: EngineHandle;
+  engine: EngineHandle;
   /** The app under test: what it is, where it is served, and the command that starts it. */
   app?: TargetApp<Services>;
   /** Which tests on this target keep a trace page, in place of the config's `trace`. */
