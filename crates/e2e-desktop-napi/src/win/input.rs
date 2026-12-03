@@ -8,14 +8,14 @@ use crate::failure::{Failure, Outcome, codes};
 use crate::runs::TypingRun;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetDoubleClickTime, GetKeyboardLayout, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
     KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
     MOUSEEVENTF_RIGHTUP, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_HOME,
     VK_INSERT, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VkKeyScanExW,
 };
-use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SetCursorPos, WM_CHAR, WM_KEYDOWN, WM_KEYUP};
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, PostMessageW, SetCursorPos, WM_CHAR, WM_KEYDOWN, WM_KEYUP};
 
 /// A modifier of a combo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -381,21 +381,34 @@ pub fn move_to(x: f64, y: f64) -> Outcome<()> {
     send(&[mouse(MOUSEEVENTF_MOVE)])
 }
 
-/// Clicks at the pointer's place: once, twice within the double-click time, or with the secondary button. A hover
-/// clicks nothing. The second click of a double tap goes only once `again` passes, as the first did: the window under
-/// the pointer or the run may have changed in between; it fails as delivered, since the first click went.
-pub fn click(kind: Pointer, again: &dyn Fn() -> Outcome<()>) -> Outcome<()> {
-    let (down, up) = if kind == Pointer::SecondaryTap { (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP) } else { (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP) };
-    match kind {
-        Pointer::Hover => Ok(()),
-        Pointer::DoubleTap => {
-            send(&[mouse(down), mouse(up)])?;
-            sleep(Duration::from_millis(u64::from(unsafe { GetDoubleClickTime() }).min(500) / 5));
-            again().map_err(Failure::delivered)?;
-            send(&[mouse(down), mouse(up)]).map_err(Failure::delivered)
-        }
-        _ => send(&[mouse(down), mouse(up)]),
+/// Fails, sending nothing, unless the real pointer is still at a point on screen, in physical pixels: a click goes
+/// wherever the pointer is, and the user may have moved it.
+pub fn cursor_at(x: f64, y: f64) -> Outcome<()> {
+    let mut at = POINT::default();
+    unsafe { GetCursorPos(&mut at) }.map_err(|error| Failure::refused(codes::ACTION_FAILED, format!("the pointer could not be read: {}", error.message())))?;
+    if (at.x, at.y) == (x.round() as i32, y.round() as i32) {
+        Ok(())
+    } else {
+        Err(Failure::refused(codes::ACTION_FAILED, "the pointer moved away from the point"))
     }
+}
+
+/// Clicks at the pointer's place: once, twice within the double-click time, or with the secondary button. A hover
+/// clicks nothing. Each click goes only once `ready` passes: the window under the pointer, the pointer, or the run may
+/// have changed since the last check. The second click of a double tap fails as delivered, since the first went.
+pub fn click(kind: Pointer, ready: &dyn Fn() -> Outcome<()>) -> Outcome<()> {
+    let (down, up) = if kind == Pointer::SecondaryTap { (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP) } else { (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP) };
+    if kind == Pointer::Hover {
+        return Ok(());
+    }
+    ready()?;
+    send(&[mouse(down), mouse(up)])?;
+    if kind == Pointer::DoubleTap {
+        sleep(Duration::from_millis(u64::from(unsafe { GetDoubleClickTime() }).min(500) / 5));
+        ready().map_err(Failure::delivered)?;
+        send(&[mouse(down), mouse(up)]).map_err(Failure::delivered)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

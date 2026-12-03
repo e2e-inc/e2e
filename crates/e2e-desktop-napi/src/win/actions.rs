@@ -1049,7 +1049,9 @@ fn point(x: f64, y: f64, kind: Pointer, guard: &Guard, target: Option<PointTarge
         }
         None => None,
     };
-    // The point must still be the target window's, and the run still going, when each click goes.
+    // The point must still be the target window's, and the run still going, when the pointer moves there; and, when
+    // each click goes, the pointer still there, since the user may have moved it. The move reached the app, so a
+    // click that fails after it fails as delivered.
     let still = || -> Outcome<()> {
         if let Some((target, hwnd)) = &target {
             covered(x, y, kind, target, *hwnd)?;
@@ -1058,11 +1060,14 @@ fn point(x: f64, y: f64, kind: Pointer, guard: &Guard, target: Option<PointTarge
     };
     still()?;
     input::move_to(x, y)?;
-    if kind == Pointer::Hover {
-        return Ok(());
-    }
-    guard.go("point").map_err(Failure::delivered)?;
-    input::click(kind, &still)
+    let ready = || -> Outcome<()> {
+        if let Some((target, hwnd)) = &target {
+            covered(x, y, kind, target, *hwnd)?;
+        }
+        input::cursor_at(x, y)?;
+        guard.go("point")
+    };
+    input::click(kind, &ready).map_err(Failure::delivered)
 }
 
 /// Fails, sending nothing, unless the window under a point is the target's: the window itself, one it owns, or a popup
