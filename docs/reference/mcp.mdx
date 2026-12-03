@@ -211,13 +211,15 @@ turn of the agent's conversation:
   or selected, or holds such a node, stays listed. A run of controls
   (buttons, text boxes, menu items, and similar) folds only past 60, so a
   keypad stays whole.
-- The listing stops at 250 lines or 24,000 characters.
+- The listing stops at 250 lines or 24,000 characters. A node past that
+  point is left out, focused or not.
 
 The header then says how many nodes it shows (`1639 nodes, 123 shown`). A
 screen within those limits that folding would not make shorter is listed
 whole.
-Folded nodes keep their ids, action results report their changes, and
-`run_code` reads them (`allTextContents()`, `count()`, `screen.tree()`).
+Folded nodes keep their ids, action results report their changes,
+[`locate`](#locate) finds them, and `run_code` reads them
+(`allTextContents()`, `count()`, `screen.tree()`).
 
 - A link's `href` is its path when it is on the app URL's origin, else
   origin and path.
