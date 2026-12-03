@@ -43,13 +43,14 @@ export default {
 } satisfies E2EConfig;
 ```
 
-Without `video`, the report still shows the error, the steps, and the
-screenshot at the failure. See [`video`](/reference/config#video) for the
+Without `video`, or on an engine that can't record, the report still shows
+the error, the steps, and the screenshot at the failure. See [`video`](/reference/config#video) for the
 other recording modes.
 
 ## Open the report
 
-Each run writes `.e2e/report.html` and prints its path under the summary:
+Once a run writes its report, e2e writes `.e2e/report.html` beside it and
+prints its path under the summary:
 
 ```text
       Tests  1 failed | 3 passed | 1 flaky (5)
@@ -86,13 +87,14 @@ Select a test to open its page.
   the failed attempt's evidence.
 - **Error.** The failure with what was expected and what the app showed.
   **copy prompt** copies it for a coding agent, with the steps and the paths
-  of the trace page, screenshot, and video.
+  of whichever of the trace page, screenshot, and video exist.
 - **Video.** Each step links to its moment in the recording.
 - **Steps.** Expand a step to see the test code around it.
 - **At failure.** The screenshot and the screen tree the failed step saw.
 
-Each test also has a Markdown [trace page](/debugging#open-the-trace-page)
-with the same evidence, for an agent to read.
+By default, a failed or flaky test also gets a Markdown
+[trace page](/debugging#open-the-trace-page) with the same evidence, for an
+agent to read.
 
 ## Share it from CI
 
@@ -122,7 +124,7 @@ before you share the artifact or an embedded page. See
 
 To share one file instead, set `htmlReporter({ media: 'embed' })`. The page
 then holds the screenshots and videos itself, so it grows with every
-recording. `media: 'none'` leaves them out for a small, text-only page.
+recording. A video a hosted browser or device service keeps stays a link. `media: 'none'` leaves them out for a small, text-only page.
 [`htmlReporter()`](/reference/reporters#htmlreporter) lists every option.
 
 ## Next
