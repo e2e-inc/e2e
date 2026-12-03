@@ -76,7 +76,7 @@ require('node:module').syncBuiltinESMExports();
   const command = prep!.replaceAll('${{ matrix.suite }}', suite).replace('emulator-5554', mode === 'physical' ? 'physical-device' : 'emulator-5554');
   const result = spawnSync('sh', ['-c', `${command} && printf suite-started`], {
     cwd: join(root, 'apps/mobile-benchmark'), encoding: 'utf8', timeout: 60000,
-    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, STATE: state, CALLS: calls, TIMES: times, MODE: mode, COSTS: JSON.stringify(costs), NODE_OPTIONS: `--require ${clock}` },
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, STATE: state, CALLS: calls, TIMES: times, MODE: mode, COSTS: JSON.stringify(costs), NODE_OPTIONS: `--require ${JSON.stringify(clock)}` },
   });
   const timed = readFileSync(times, 'utf8').trim().split('\n').filter(Boolean).map((line) => {
     const [at, timeout, ...words] = line.split(' ');
