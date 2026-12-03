@@ -180,7 +180,9 @@ fn string(element: &IUIAutomationElement, property: UIA_PROPERTY_ID) -> Option<S
     label(uia::cached(element, property).text().map(str::to_owned))
 }
 
-/// Reads one element's cached properties.
+/// Reads one element's cached properties. A property of a control pattern is read only where the element offers the
+/// pattern: for one it does not, UI Automation answers the property's default (a range value of 0, an empty value),
+/// which would read as the control's own.
 fn read(element: &IUIAutomationElement) -> Read {
     let control_type = UIA_CONTROLTYPE_ID(uia::cached(element, UIA_ControlTypePropertyId).int().unwrap_or(0));
     let heading = uia::cached(element, UIA_HeadingLevelPropertyId).int().and_then(roles::heading_level);
@@ -188,6 +190,12 @@ fn read(element: &IUIAutomationElement) -> Read {
     let role = roles::role(control_type, &Traits { selects: selection, heading });
     let bounds = unsafe { element.CachedBoundingRectangle() }.ok().map(Rect::from_rect).filter(|rect| rect.width > 0.0 || rect.height > 0.0);
     let native = unsafe { element.CachedNativeWindowHandle() }.ok().filter(|hwnd| !hwnd.is_invalid());
+    let toggle = flag(element, UIA_IsTogglePatternAvailablePropertyId);
+    let value_pattern = flag(element, UIA_IsValuePatternAvailablePropertyId);
+    let range = flag(element, UIA_IsRangeValuePatternAvailablePropertyId);
+    let expand = flag(element, UIA_IsExpandCollapsePatternAvailablePropertyId);
+    let selection_item = flag(element, UIA_IsSelectionItemPatternAvailablePropertyId);
+    let scroll = flag(element, UIA_IsScrollPatternAvailablePropertyId);
     Read {
         role,
         name: string(element, UIA_NamePropertyId),
@@ -203,23 +211,23 @@ fn read(element: &IUIAutomationElement) -> Read {
         password: flag(element, UIA_IsPasswordPropertyId),
         native,
         invoke: flag(element, UIA_IsInvokePatternAvailablePropertyId),
-        toggle: flag(element, UIA_IsTogglePatternAvailablePropertyId),
-        value_pattern: flag(element, UIA_IsValuePatternAvailablePropertyId),
-        range: flag(element, UIA_IsRangeValuePatternAvailablePropertyId),
-        expand: flag(element, UIA_IsExpandCollapsePatternAvailablePropertyId),
-        selection_item: flag(element, UIA_IsSelectionItemPatternAvailablePropertyId),
+        toggle,
+        value_pattern,
+        range,
+        expand,
+        selection_item,
         selection,
-        scroll: flag(element, UIA_IsScrollPatternAvailablePropertyId),
+        scroll,
         scroll_item: flag(element, UIA_IsScrollItemPatternAvailablePropertyId),
-        value: uia::cached(element, UIA_ValueValuePropertyId).text().map(str::to_owned),
-        value_read_only: flag(element, UIA_ValueIsReadOnlyPropertyId),
-        range_value: uia::cached(element, UIA_RangeValueValuePropertyId).number(),
-        range_read_only: flag(element, UIA_RangeValueIsReadOnlyPropertyId),
-        toggle_state: uia::cached(element, UIA_ToggleToggleStatePropertyId).int(),
-        expand_state: uia::cached(element, UIA_ExpandCollapseExpandCollapseStatePropertyId).int(),
-        selected: flag(element, UIA_SelectionItemIsSelectedPropertyId),
-        vertical: flag(element, UIA_ScrollVerticallyScrollablePropertyId),
-        horizontal: flag(element, UIA_ScrollHorizontallyScrollablePropertyId),
+        value: if value_pattern { uia::cached(element, UIA_ValueValuePropertyId).text().map(str::to_owned) } else { None },
+        value_read_only: value_pattern && flag(element, UIA_ValueIsReadOnlyPropertyId),
+        range_value: if range { uia::cached(element, UIA_RangeValueValuePropertyId).number() } else { None },
+        range_read_only: range && flag(element, UIA_RangeValueIsReadOnlyPropertyId),
+        toggle_state: if toggle { uia::cached(element, UIA_ToggleToggleStatePropertyId).int() } else { None },
+        expand_state: if expand { uia::cached(element, UIA_ExpandCollapseExpandCollapseStatePropertyId).int() } else { None },
+        selected: selection_item && flag(element, UIA_SelectionItemIsSelectedPropertyId),
+        vertical: scroll && flag(element, UIA_ScrollVerticallyScrollablePropertyId),
+        horizontal: scroll && flag(element, UIA_ScrollHorizontallyScrollablePropertyId),
     }
 }
 
