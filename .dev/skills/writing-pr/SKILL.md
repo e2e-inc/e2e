@@ -19,11 +19,7 @@ in a fold.
 A crowded body does not get read. The budget is at most 180 words a reader
 sees: everything outside code blocks and `<details>` folds, tables and fold
 labels included. The template's section headings and checklist are not
-counted. Count before posting:
-
-```bash
-node .dev/skills/writing-pr/scripts/count.mjs <body file>
-```
+counted, and neither is a summary a review bot appended to the body.
 
 - One line per bullet, three visible bullets per section at most. A cap is a
   ceiling, not a target: one bullet is normal.
@@ -203,8 +199,8 @@ This applies to every push, whichever skill or task produced it.
 
 1. `body=$(mktemp) && gh pr view --json body -q .body > "$body"`. No PR for
    the branch means nothing to do. A review bot may have appended its own
-   summary between `auto-generated comment` markers: leave it where it is,
-   the counter skips it.
+   summary at the end, between `auto-generated comment` markers: leave it
+   where it is.
 2. Read each section against `git diff <previous head>..HEAD` and fix what
    the push made untrue: the reason, a behavior change, a trade-off, a
    `path:line`, any output, benchmark, or recording the push could have
@@ -212,7 +208,7 @@ This applies to every push, whichever skill or task produced it.
 3. Edit in place. A line replaces a line. Never append a paragraph, an
    "Updates" section, or a note about a review round. A body that grows
    with every push is how it becomes unreadable.
-4. Count again, then run the
+4. Check the 180 words again, then run the
    [unslop](../../../.claude/skills/unslop/SKILL.md) pass on what you
    changed.
 5. `gh pr edit <pr> --body-file "$body"`, with `--attach` for new media,

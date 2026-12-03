@@ -93,7 +93,7 @@ prompt yourself, and say so in the handoff.
   `## Trade-offs` when you weighed a real alternative or took on a cost. Before opening:
   - every change a user or caller meets is under `## What`, visible or in
     its fold, and the body claims nothing the diff does not do
-  - `node .dev/skills/writing-pr/scripts/count.mjs <body file>` passes
+  - at most 180 visible words, three bullets per section
   - the [unslop](../../../.claude/skills/unslop/SKILL.md) pass on the title
     and body
 - For an e2e team member, the title ends with the Linear ticket id so the

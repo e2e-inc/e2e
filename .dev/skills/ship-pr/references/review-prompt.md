@@ -36,9 +36,9 @@ did not write it. Assume it has bugs and find them.
    show, a claim the diff does not back, a `## Verified` bullet the diff
    could not have produced, a cost or a dropped alternative missing from
    `## Trade-offs`, or a `## Why` a newcomer to this code could not follow
-   is an `important` finding. So is a body that fails
-   `node .dev/skills/writing-pr/scripts/count.mjs <body file>` or lists
-   internals nobody has to decide on.
+   is an `important` finding. So is a body over 180 visible words
+   (outside code blocks and `<details>` folds) or one that lists internals
+   nobody has to decide on.
 
 Report only findings you can defend with a concrete scenario. For each:
 `file:line`, severity (`critical` = wrong behavior, security, or a contract

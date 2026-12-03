@@ -90,7 +90,6 @@ before the diff, so it follows the template:
   has not seen this code.
 - `## What`: new or changed API as a code sample, then what behaves
   differently for existing users, one line each.
-- `## Trade-offs`: optional, what you chose over what, and what it costs.
 - `## How it works`: one sentence with a `file:line` for a small fix, a
   `<details>` fold for more.
 - `## Verified`: what you saw when you ran it, in up to three bullets, with
