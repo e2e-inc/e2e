@@ -215,14 +215,18 @@ app: {
   unless an `inheritEnv` name or prefix matches them.
 - Output is discarded unless `log` names a file under an ignored directory
   such as `.e2e/logs/`; without it a server dying on boot is invisible.
-- A `url` answering before the spawn is `APP_ALREADY_RUNNING`;
-  `command.reuseExisting: true` attaches to a running dev server (CI ignores
-  it).
+- A `readyUrl` answering the preflight probe is `APP_ALREADY_RUNNING`
+  unless local reuse is enabled. On a fixed port, set
+  `command.reuseExisting: true` to attach to a running dev server outside CI.
 - `executable` resolves on `PATH`, never through a shell; name the server
   itself, not a wrapper script.
-- `url: 'http://127.0.0.1:0'` (never `localhost:0`) takes a free port; the
-  command receives it as `{port}` in `args`, `env`, and `readyUrl`. Tests
-  read the URL from `app.baseUrl`.
+- `url: 'http://127.0.0.1:0'` takes a free port and holds it until spawn.
+  The command must take that port through `{port}` in `args` or `env`;
+  `readyUrl` can use `{port}` too. The runner skips the preflight probe only
+  if the readiness URL's hostname and effective port match the held ones. It
+  probes any other readiness URL before spawn, including `localhost` when the
+  app uses `127.0.0.1`, freeing the held port first when the URL names it.
+  Tests read the URL from `app.baseUrl`. Use a literal loopback address for port `0`.
 
 For an app started elsewhere, point `app.url` at it, literally or via
 `process.env.APP_URL ?? 'http://localhost:3000'`; the runner reads no

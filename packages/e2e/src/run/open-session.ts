@@ -88,8 +88,9 @@ async function openHostWorker<Fixtures extends object>(options: OpenHostOptions)
     warnOfNodeDebug();
     const loaded = await loadHostConfig(cwd, options.config, env);
     registerStaticSecrets(loaded.allSecrets);
-    const { config, target } = await allocateTargetPorts(loaded, selectTarget(loaded, options.target, 'pass `target` to openHost'));
     const signal = options.signal ?? NEVER_ABORTS;
+    using allocation = await allocateTargetPorts(loaded, selectTarget(loaded, options.target, 'pass `target` to openHost'), signal);
+    const { config, target, reservations } = allocation;
     const notice = (message: string): void => options.onNotice?.('service', processSecrets.redact(message));
 
     // Services start before the app command, since its `env` function reads
@@ -101,10 +102,11 @@ async function openHostWorker<Fixtures extends object>(options: OpenHostOptions)
     }, config);
 
     const host = await openStandaloneHost({
-      config, target, headed: options.headed ?? false, env, signal,
+      config, target, headed: options.headed ?? false, env, signal, reservations,
       services: copyServiceValues(services.wire, services.call),
       ...(options.onNotice === undefined ? {} : { notice: options.onNotice }),
     }).catch(async (cause: unknown) => {
+      allocation.release();
       await services.stop((failure) => notice(`cleanup after a failed start: ${errorMessage(failure)}`));
 
       throw cause;

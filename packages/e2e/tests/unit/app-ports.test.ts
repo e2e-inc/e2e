@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import net from 'node:net';
+import { describe, expect, it, vi } from 'vitest';
 import { engineAppInfo } from '@e2e-dev/core/lib/config/app';
 import { assignPorts, type PortAssignments } from '@e2e-dev/core/lib/config/resolve';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
@@ -8,6 +9,16 @@ import { allocateAppPorts, allocateTargetPorts } from '../../src/run/app-ports.t
 import { snapshot } from '../helpers/snapshot.ts';
 
 const ROOT = '/tmp/e2e-app-ports';
+
+/** Tries to bind a port and closes the listener if it succeeds. */
+async function bind(port: number): Promise<void> {
+  const server = net.createServer();
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', resolve);
+  });
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+}
 
 /** Resolves one web target per declaration, named after its key, then assigns `ports`. */
 function configOf(apps: Readonly<Record<string, TargetApp>>, ports: PortAssignments = {}) {
@@ -113,7 +124,8 @@ describe('allocateAppPorts', () => {
       none: {},
     };
     const config = configOf(declared);
-    const allocated = await allocateAppPorts(config);
+    using allocation = await allocateAppPorts(config);
+    const allocated = allocation.config;
     const [a, b, fixed, none] = allocated.targets.map((target) => target.app);
     const portA = allocated.ports['a']!;
     const portB = allocated.ports['b']!;
@@ -128,18 +140,62 @@ describe('allocateAppPorts', () => {
     expect(none!.base).toBeUndefined();
     expect(allocated.configDigest).toBe(config.configDigest);
     // Nothing left to assign: the config passes through untouched.
-    expect(await allocateAppPorts(allocated)).toBe(allocated);
+    using again = await allocateAppPorts(allocated);
+    expect(again.config).toBe(allocated);
+    expect(again.reservations.size).toBe(0);
     // A worker handed the same ports resolves the same URLs.
     expect(configOf(declared, allocated.ports).targets.map((target) => target.app)).toEqual(allocated.targets.map((target) => target.app));
+    await expect(bind(portA)).rejects.toMatchObject({ code: 'EADDRINUSE' });
+    await expect(bind(portB)).rejects.toMatchObject({ code: 'EADDRINUSE' });
+    allocation.reservations.get('a')!.release();
+    await bind(portA);
+    await expect(bind(portB)).rejects.toMatchObject({ code: 'EADDRINUSE' });
+    allocation.release();
+    await bind(portB);
   });
 
   it('allocates one target alone when a session opens it', async () => {
     const start = { executable: 'pnpm', args: ['dev'] };
     const config = configOf({ a: { url: 'http://127.0.0.1:0', command: start }, b: { url: 'http://127.0.0.1:0', command: start } });
-    const allocated = await allocateTargetPorts(config, config.targets[1]!);
+    const controller = new AbortController();
+    using allocated = await allocateTargetPorts(config, config.targets[1]!, controller.signal);
     expect(Object.keys(allocated.config.ports)).toEqual(['b']);
     expect(allocated.config.targets[0]!.app.portRequest?.port).toBeUndefined();
     expect(allocated.target.app.base?.origin).toBe(`http://127.0.0.1:${allocated.config.ports['b']}`);
     expect(allocated.config.targets[1]).toBe(allocated.target);
+    const port = allocated.config.ports['b']!;
+    await expect(bind(port)).rejects.toMatchObject({ code: 'EADDRINUSE' });
+    controller.abort();
+    await bind(port);
+  });
+
+  it('releases earlier reservations when a later bind fails', async () => {
+    const app = { url: 'http://127.0.0.1:0', command: { executable: 'pnpm' } };
+    const first = net.createServer();
+    const second = net.createServer();
+    vi.spyOn(first, 'listen').mockImplementationOnce((...args: unknown[]) => {
+      const listening = args.at(-1);
+      if (typeof listening === 'function') queueMicrotask(() => listening());
+      return first;
+    });
+    vi.spyOn(first, 'address').mockReturnValue({ address: '127.0.0.1', family: 'IPv4', port: 4321 });
+    vi.spyOn(first, 'listening', 'get').mockReturnValue(true);
+    const close = vi.spyOn(first, 'close').mockImplementation((callback) => {
+      callback?.();
+      return first;
+    });
+    vi.spyOn(second, 'listen').mockImplementationOnce(() => {
+      queueMicrotask(() => second.emit('error', new Error('bind failed')));
+      return second;
+    });
+    const createServer = vi.spyOn(net, 'createServer').mockReturnValueOnce(first).mockReturnValueOnce(second);
+    try {
+      await expect(allocateAppPorts(configOf({ a: app, b: app }))).rejects.toMatchObject({
+        code: 'INVALID_APP_URL', message: expect.stringContaining('target "b"'),
+      });
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      createServer.mockRestore();
+    }
   });
 });

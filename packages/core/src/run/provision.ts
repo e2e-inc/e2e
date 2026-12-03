@@ -17,7 +17,7 @@ import { portOf } from '../internal/urls.ts';
 import { isRetryMode, pairRecording, recordsOnSomeAttempt, type RecordingKind, type ResolvedRecording } from '../internal/recording-modes.ts';
 import type { RecordingMode } from '../types.ts';
 import { declaredCommands } from './declared-processes.ts';
-import { DEFAULT_STARTUP_TIMEOUT_MS, ManagedProcess, type AppProcesses, type ManagedProcessHooks } from './managed-process.ts';
+import { DEFAULT_STARTUP_TIMEOUT_MS, ManagedProcess, type AppProcesses, type ManagedProcessHooks, type PortReservation } from './managed-process.ts';
 import { UNSHARED, type ProcessPool } from './process-pool.ts';
 
 /** What grading reads of one test-target pair a run selected. */
@@ -263,15 +263,16 @@ export class PreparedEngines {
 }
 
 /** The hooks the app commands report through; a run narrates each as a setup step. */
-export interface ProcessHooks extends Omit<ManagedProcessHooks, 'unexpectedExit'> {
+export interface ProcessHooks extends Omit<ManagedProcessHooks, 'unexpectedExit' | 'assignedPort' | 'reservations'> {
   /** An owned app command exited; every declaring target depends on it. */
   readonly commandExited?: (targetNames: readonly string[], cause: InfrastructureError) => void;
 }
 
-/** The values `env` functions read, and the pool that starts or shares each app command. */
+/** The values `env` functions read, the process pool, and any ports held for app commands. */
 type DeclaredProcessOptions = {
   readonly services?: Readonly<Record<string, unknown>> | undefined;
   readonly pool?: ProcessPool | undefined;
+  readonly reservations?: ReadonlyMap<string, PortReservation> | undefined;
 };
 
 /**
@@ -289,7 +290,7 @@ export async function startDeclaredProcesses(
   hooks: ProcessHooks,
   signal: AbortSignal,
   debug: DebugTrace,
-  { services = {}, pool = UNSHARED }: DeclaredProcessOptions = {},
+  { services = {}, pool = UNSHARED, reservations }: DeclaredProcessOptions = {},
 ): Promise<AppProcesses> {
   const held: AppProcesses[] = [];
   const processes: AppProcesses = {
@@ -312,7 +313,7 @@ export async function startDeclaredProcesses(
   }
 
   try {
-    for (const { label, command, readyUrl, key, targetNames } of declaredCommands(targets, envs)) {
+    for (const { label, command, readyUrl, assignedPort, key, targetNames } of declaredCommands(targets, envs)) {
       if (signal.aborted) {
         return processes;
       }
@@ -320,6 +321,13 @@ export async function startDeclaredProcesses(
       const start = async (scope: AbortSignal): Promise<AppProcesses> => {
         const app = new ManagedProcess(label, command, projectRoot, { readyUrl }, {
           ...hooks,
+          ...(assignedPort === undefined ? {} : { assignedPort }),
+          ...(reservations === undefined ? {} : {
+            reservations: targetNames.flatMap((name) => {
+              const reservation = reservations.get(name);
+              return reservation === undefined ? [] : [reservation];
+            }),
+          }),
           ready: (readyLabel, url, durationMs, reused) => {
             // A process the runner didn't start keeps the environment it was
             // started with, so the variables the env function returned never

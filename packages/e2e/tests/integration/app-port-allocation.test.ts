@@ -1,7 +1,9 @@
+import { execFileSync } from 'node:child_process';
 import { readFileSync, rmSync } from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { web } from '@e2e-dev/web';
 import type { E2EConfig } from '../../src/index.ts';
 import type { RunEvent, SetupStep } from '../../src/run/events.ts';
@@ -64,6 +66,15 @@ function targets(names: readonly string[]): NonNullable<E2EConfig['targets']> {
   return names.map((name) => ({ name, engine: web(), app: DECLARATION })) as unknown as NonNullable<
     E2EConfig['targets']
   >;
+}
+
+/** Returns the bind error code, or an empty string if a new process can bind. */
+function bindResult(port: number): string {
+  return execFileSync(process.execPath, ['-e', `
+    const server = require('node:net').createServer();
+    server.once('error', (error) => process.stdout.write(error.code));
+    server.listen(${port}, '127.0.0.1', () => server.close());
+  `], { encoding: 'utf8' });
 }
 
 /**
@@ -140,15 +151,58 @@ describe('app port allocation', () => {
   );
 
   it(
-    'gives two targets asking for port 0 a distinct port and a server each',
+    'holds the second target port through preparation and starts both servers',
     async () => {
       project = createProject(FILES);
       const names = ['first', 'second'];
-      const outcome = await runExisting(project, { appUrl: DECLARATION.url, config: { targets: targets(names) } });
+      const engine = web();
+      let secondPortResult: string | undefined;
+      const competingEngine: typeof engine = {
+        ...engine,
+        /** Attempts to claim the second port before either app command starts. */
+        async prepare(info) {
+          const port = Number(new URL(info.app.origin!).port);
+          secondPortResult = bindResult(port);
+          return engine.prepare?.(info);
+        },
+      };
+      const configured = [
+        { name: 'first', engine: web(), app: DECLARATION },
+        { name: 'second', engine: competingEngine, app: DECLARATION },
+      ] as unknown as NonNullable<E2EConfig['targets']>;
+      const outcome = await runExisting(project, { appUrl: DECLARATION.url, config: { targets: configured } });
       expectAllocatedRun(outcome, urlsPath, names);
+      expect(secondPortResult).toBe('EADDRINUSE');
     },
     120_000,
   );
+
+  it('frees the excluded target port as soon as --target has selected the run targets', async () => {
+    project = createProject(FILES);
+    const address = vi.spyOn(net.Server.prototype, 'address');
+    let excludedPortResult: string | undefined;
+    try {
+      const outcome = await runExisting(project, {
+        appUrl: DECLARATION.url,
+        config: { targets: targets(['selected', 'excluded']) },
+        runOptions: {
+          targetIds: ['selected'],
+          onEvent(event) {
+            if (event.type !== 'run-started') return;
+            const excluded = address.mock.results[1]?.value;
+            if (excluded !== null && typeof excluded === 'object') excludedPortResult = bindResult(excluded.port);
+          },
+        },
+      });
+      expect(excludedPortResult).toBe('');
+      // The report lists every configured target, so check the run itself rather than expectAllocatedRun's target list.
+      expect(outcome.report.run.errors).toEqual([]);
+      expect(outcome.exitCode).toBe(0);
+      expect(outcome.results.filter((result) => result.test.title === TITLE).map((result) => [result.target.name, result.status])).toEqual([['selected', 'passed']]);
+    } finally {
+      address.mockRestore();
+    }
+  }, 120_000);
 
   it(
     'carries the assigned port to a worker process, which resolves the same config',

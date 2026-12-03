@@ -441,7 +441,10 @@ export class SessionHost {
     // for the opened target alone, so another target's URL cannot fail the open.
     // An engine session has one target, whatever `--target` names in a config.
     const named = 'file' in source ? (options.target ?? this.options.defaultTarget) : undefined;
-    const { config, target } = await allocateTargetPorts(loaded, selectTarget(loaded, named, 'pass target to open_session, or start e2e mcp --target <name>'));
+    // Until the session is live, the request and the server's shutdown can abort the open.
+    const opening = AbortSignal.any([this.shutdown.signal, ...(request === undefined ? [] : [request])]);
+    using allocation = await allocateTargetPorts(loaded, selectTarget(loaded, named, 'pass target to open_session, or start e2e mcp --target <name>'), opening);
+    const { config, target, reservations } = allocation;
     usage.resolved(target.platform, target.engine);
     this.sessions.claimEngine(id, target.name, target.engine);
     // Selected before anything boots: a name that selects no test, or several, costs no engine.
@@ -454,8 +457,6 @@ export class SessionHost {
     const test = options.test === undefined ? undefined : await selectStandaloneTest(config, target, options.test, graph);
     const ttlMs = this.options.ttlMs ?? SESSION_TTL_MS;
     const abort = new AbortController();
-    // Until the session is live, the request and the server's shutdown can abort the open.
-    const opening = AbortSignal.any([this.shutdown.signal, ...(request === undefined ? [] : [request])]);
     const cancel = (): void => abort.abort();
     if (opening.aborted) cancel();
     else opening.addEventListener('abort', cancel, { once: true });
@@ -496,10 +497,12 @@ export class SessionHost {
         signal: abort.signal,
         timeoutMs: ttlMs + CLOSE_GRACE_MS,
         processes: this.apps,
+        reservations,
         services: copyServiceValues(services.wire, services.call),
         notice: (scope, message) => this.log('info', `${scope}: ${message}`),
         ...(test === undefined ? {} : { test, agent: test.pair.agent }),
       });
+      allocation.release();
       attemptToClose = attempt;
       // A device has no URL for the first screen to navigate to, so its
       // pinned app launches here, as a test's `app.open()` launches it, or
@@ -577,6 +580,7 @@ export class SessionHost {
       this.touch(live);
       return text;
     } catch (cause) {
+      allocation.release();
       opening.removeEventListener('abort', cancel);
 
       const closed = await this.closeAttempt(attemptToClose, services, abort, async () => {

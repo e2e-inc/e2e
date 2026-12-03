@@ -8,39 +8,52 @@
 import net from 'node:net';
 import { assignPorts, type ResolvedConfig, type ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
 import { ConfigurationError, errorMessage } from '@e2e-dev/core/lib/internal/errors';
+import type { PortReservation } from '@e2e-dev/core/lib/run/managed-process';
+
+interface AllocatedPorts<Config> extends Disposable {
+  readonly config: Config;
+  readonly reservations: ReadonlyMap<string, PortReservation>;
+  /** Releases every port still held by this allocation. */
+  release(): void;
+}
 
 /**
  * The config with a free port assigned to every target whose URL asked for
- * one and has none yet; the same config when none did. Every port is held
- * until all are chosen, so two targets never receive the same one. A
+ * one and has none yet; the same config when none did. The owning process
+ * holds each port until its command spawns or the allocation is released. A
  * loopback host this machine cannot bind is a bad app URL, reported before
  * anything starts.
  */
-export async function allocateAppPorts<Config extends ResolvedConfig>(config: Config): Promise<Config> {
-  return allocatePorts(config, config.targets);
+export async function allocateAppPorts<Config extends ResolvedConfig>(config: Config, signal?: AbortSignal): Promise<AllocatedPorts<Config>> {
+  return allocatePorts(config, config.targets, signal);
 }
 
 /**
  * A port for one target alone, for a session that opens it and must not
  * fail on another target's URL. Returns the config and the target as it now reads.
  */
-export async function allocateTargetPorts<Config extends ResolvedConfig>(config: Config, target: ResolvedTarget): Promise<{ config: Config; target: ResolvedTarget }> {
-  const allocated = await allocatePorts(config, [target]);
-  return { config: allocated, target: allocated.targets.find((candidate) => candidate.name === target.name)! };
+export async function allocateTargetPorts<Config extends ResolvedConfig>(config: Config, target: ResolvedTarget, signal?: AbortSignal): Promise<AllocatedPorts<Config> & { target: ResolvedTarget }> {
+  const allocated = await allocatePorts(config, [target], signal);
+  return { ...allocated, target: allocated.config.targets.find((candidate) => candidate.name === target.name)! };
 }
 
-async function allocatePorts<Config extends ResolvedConfig>(config: Config, among: readonly ResolvedTarget[]): Promise<Config> {
+/** Assigns the requested ports and owns their listeners until launch or cancellation. */
+async function allocatePorts<Config extends ResolvedConfig>(config: Config, among: readonly ResolvedTarget[], signal?: AbortSignal): Promise<AllocatedPorts<Config>> {
   const pending = among.filter((target) => target.app.portRequest !== undefined && !Object.hasOwn(config.ports, target.name));
-  if (pending.length === 0) return config;
-
-  const reserved: net.Server[] = [];
+  const reservations = new Map<string, PortReservation>();
+  /** Closes the listening sockets synchronously and forgets the abort listener. */
+  const release = (): void => {
+    signal?.removeEventListener('abort', release);
+    for (const reservation of reservations.values()) reservation.release();
+    reservations.clear();
+  };
   const ports: Record<string, number> = { ...config.ports };
   try {
     for (const { name, app } of pending) {
       const host = app.portRequest!.host;
-      let server: net.Server;
+      let reservation: PortReservation;
       try {
-        server = await reserve(host);
+        reservation = await reserve(host);
       } catch (cause) {
         throw new ConfigurationError(
           'INVALID_APP_URL',
@@ -48,33 +61,43 @@ async function allocatePorts<Config extends ResolvedConfig>(config: Config, amon
           { cause },
         );
       }
-      reserved.push(server);
-      ports[name] = portOf(server);
+      reservations.set(name, reservation);
+      ports[name] = reservation.port;
     }
-  } finally {
-    await Promise.all(reserved.map(release));
+    const assigned = pending.length === 0 ? config : assignPorts(config, ports);
+    if (signal?.aborted === true) release();
+    else if (reservations.size > 0) signal?.addEventListener('abort', release, { once: true });
+    return { config: assigned, reservations, release, [Symbol.dispose]: release };
+  } catch (cause) {
+    release();
+    throw cause;
   }
-  return assignPorts(config, ports);
 }
 
-/** Binds an ephemeral port on `host` and keeps it until released. */
-function reserve(host: string): Promise<net.Server> {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
+/** Holds an ephemeral port on `host` and resets incoming connections to avoid TIME_WAIT on release. */
+async function reserve(host: string): Promise<PortReservation> {
+  const server = net.createServer((socket) => {
+    if (typeof socket.resetAndDestroy === 'function') socket.resetAndDestroy();
+    else socket.destroy();
+  }).unref();
+  await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     // A URL spells an IPv6 host in brackets; the socket API wants it bare.
-    server.listen(0, host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host, () => resolve(server));
+    server.listen({ port: 0, host: host.startsWith('[') ? host.slice(1, -1) : host, exclusive: true }, resolve);
   });
-}
-
-function portOf(server: net.Server): number {
   const address = server.address();
   if (address === null || typeof address === 'string') {
+    server.close();
     throw new Error('a listening TCP server has an address with a port');
   }
-  return address.port;
-}
-
-function release(server: net.Server): Promise<void> {
-  return new Promise((resolve) => server.close(() => resolve()));
+  return {
+    host,
+    port: address.port,
+    /** Whether the reservation still owns its listening socket. */
+    get held() { return server.listening; },
+    /** Frees the listening port before spawn, even if a socket is closing. */
+    release() {
+      if (server.listening) server.close();
+    },
+  };
 }

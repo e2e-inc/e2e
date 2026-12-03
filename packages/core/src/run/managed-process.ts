@@ -132,6 +132,29 @@ async function answers(url: string, timeoutMs: number, signal?: AbortSignal): Pr
   }
 }
 
+/** A TCP listener held in the process that will spawn an app command. */
+export interface PortReservation {
+  readonly host: string;
+  readonly port: number;
+  readonly held: boolean;
+  /** Synchronously frees the listening port. Safe to call more than once. */
+  release(): void;
+}
+
+/** The readiness URL's hostname and effective port, or `undefined` when it does not parse. */
+function probeEndpoint(readyUrl: string): { hostname: string; port: number } | undefined {
+  const url = URL.parse(readyUrl);
+  if (url === null) return undefined;
+  return { hostname: url.hostname, port: url.port === '' ? (url.protocol === 'https:' ? 443 : 80) : Number(url.port) };
+}
+
+/** A readiness probe at the reserved host and port would hit our own listener. */
+function holdsEndpoint(readyUrl: string, reservations: readonly PortReservation[]): boolean {
+  const endpoint = probeEndpoint(readyUrl);
+  if (endpoint === undefined) return false;
+  return reservations.some((reservation) => reservation.held && reservation.host === endpoint.hostname && reservation.port === endpoint.port);
+}
+
 /**
  * What the runner tells a managed process about the run: whether CI mode is
  * active (where `reuseExisting` is ignored), the environment the run resolves
@@ -143,6 +166,10 @@ export interface ManagedProcessHooks {
   readonly ci?: boolean;
   readonly env?: NodeJS.ProcessEnv;
   readonly notice?: (message: string) => void;
+  /** The port e2e picked for an app declared with port 0. */
+  readonly assignedPort?: number;
+  /** Ports held until this command spawns, including those of targets sharing it. */
+  readonly reservations?: readonly PortReservation[];
   /** `url` is the one the readiness probe polls; undefined for a command that is ready when it exits. */
   readonly starting?: (label: string, url: string | undefined) => void;
   /** `reused` when the process attached to one already serving the URL instead of spawning. */
@@ -187,13 +214,14 @@ export class ManagedProcess {
    * takes the process down with it. The caller reads the signal to learn the
    * run was interrupted.
    *
-   * A readiness URL that already answers before the spawn belongs to a
-   * process this run did not start, and HTTP readiness cannot tell which
-   * process answered later. So the preflight probe decides up front: with
+   * A readiness URL that already answers before spawn is served by another
+   * process, which may be a service of this run. HTTP readiness cannot tell
+   * which process answered later. So the preflight probe decides up front: with
    * `reuseExisting` (outside CI) nothing is spawned and `stop` leaves the
    * process alone; otherwise the launch fails with `APP_ALREADY_RUNNING`
    * rather than letting the old server pass as the new command's readiness.
    * The probe spends from the same `startupTimeout` budget as the wait.
+   * An endpoint whose port we still hold is probed only after spawn.
    */
   async start(signal?: AbortSignal): Promise<void> {
     // A function, not a narrowed local: the signal flips while `launch` awaits.
@@ -215,11 +243,16 @@ export class ManagedProcess {
     const readyUrl = 'readyUrl' in this.readiness ? this.readiness.readyUrl : undefined;
     const startupTimeout = this.command.startupTimeout ?? DEFAULT_STARTUP_TIMEOUT_MS;
     const deadline = Date.now() + startupTimeout;
-    if (readyUrl !== undefined) {
+    const { assignedPort, reservations = [] } = this.hooks;
+    if (readyUrl !== undefined && (assignedPort === undefined || !holdsEndpoint(readyUrl, reservations))) {
       const reuse = this.command.reuseExisting === true && this.hooks.ci !== true;
       if (this.command.reuseExisting === true && !reuse) {
         this.hooks.notice?.(`${this.label}: reuseExisting is ignored in CI, starting the command`);
       }
+      // Another name for the held port (`localhost`, another loopback address)
+      // must reach whatever else serves it, not be accepted and reset by ours.
+      const probePort = probeEndpoint(readyUrl)?.port;
+      for (const reservation of reservations) if (reservation.port === probePort) reservation.release();
       if (await answers(readyUrl, Math.min(READY_PROBE_TIMEOUT_MS, startupTimeout), signal)) {
         if (reuse) {
           this.reusedExisting = true;
@@ -228,11 +261,13 @@ export class ManagedProcess {
         }
         throw new InfrastructureError(
           'APP_ALREADY_RUNNING',
-          `${readyUrl} already answered before ${this.label} started; ${
-            this.hooks.ci === true
-              ? 'stop that process (reuseExisting is ignored in CI)'
-              : 'stop that process or set reuseExisting: true'
-          }`,
+          assignedPort !== undefined
+            ? `${readyUrl} answered before ${this.label} started. Another process or a service of this run is serving it. e2e picked app port ${assignedPort} for this target.`
+            : `${readyUrl} already answered before ${this.label} started; ${
+                this.hooks.ci === true
+                  ? 'stop that process (reuseExisting is ignored in CI)'
+                  : 'stop that process or set reuseExisting: true'
+              }`,
         );
       }
       if (aborted()) return;
@@ -249,6 +284,7 @@ export class ManagedProcess {
     const logOffset = logFd === undefined ? undefined : fs.fstatSync(logFd).size;
     let child: ChildProcess;
     try {
+      for (const reservation of reservations) reservation.release();
       child = spawn(this.command.executable, [...(this.command.args ?? [])], {
         cwd: path.resolve(this.projectRoot, this.command.cwd ?? '.'),
         env,

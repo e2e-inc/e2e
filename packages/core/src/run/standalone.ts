@@ -16,6 +16,7 @@ import type { AppProcesses } from './managed-process.ts';
 import { outputLayout } from './output.ts';
 import type { ProcessPool } from './process-pool.ts';
 import { PreparedEngines, recordingNotices, startDeclaredProcesses, validateEngine } from './provision.ts';
+import type { PortReservation } from './managed-process.ts';
 import { processSecrets } from './secrecy.ts';
 import { SessionStore } from './sessions.ts';
 import {
@@ -31,6 +32,7 @@ export interface StandaloneHostOptions {
   readonly env: NodeJS.ProcessEnv;
   readonly signal: AbortSignal;
   readonly processes?: ProcessPool | undefined;
+  readonly reservations?: ReadonlyMap<string, PortReservation> | undefined;
   /**
    * Service values passed to `app.command.env` as `services` and exposed by
    * the `services` fixture. Empty unless set.
@@ -161,7 +163,9 @@ export async function openWorker<Sessions extends EngineSessions, Extra>(
     });
     const hooks = { ci: config.ci, env: options.env, notice: (message: string) => notice('app', message) };
 
-    processes = await startDeclaredProcesses([target], config.projectRoot, hooks, signal, debug, { services: options.services, pool: options.processes });
+    processes = await startDeclaredProcesses([target], config.projectRoot, hooks, signal, debug, {
+      services: options.services, pool: options.processes, reservations: options.reservations,
+    });
 
     if (signal.aborted) {
       throw new InfrastructureError('CANCELLED', `opening a host on target "${target.name}" was cancelled`);

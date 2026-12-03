@@ -551,12 +551,18 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   const reserveStdoutFor = (reporters: readonly Reporter[]): void => {
     if (reporters.some((reporter) => builtinId(reporter) === 'json')) processOutput?.reserveStdout();
   };
+  let allocation: Awaited<ReturnType<typeof allocateAppPorts<ResolvedRunConfig>>> | undefined;
+  /** Releases reservations even when the run exits before entering its execution body. */
+  const releaseAppPorts = (): void => allocation?.release();
+  using appPorts = { [Symbol.dispose]: releaseAppPorts, release: releaseAppPorts };
   const loadConfig = async (): Promise<ResolvedRunConfig> => {
     const config = await loadRunConfig(options, cwd, env, cli, graph);
     // Before what the config printed while it loaded is released.
     reserveStdoutFor(config.reporters);
     registerStaticSecrets(config.allSecrets);
-    return allocateAppPorts(config);
+    const signals = [options.interruptSignal, options.forceSignal].filter((signal) => signal !== undefined);
+    allocation = await allocateAppPorts(config, AbortSignal.any(signals));
+    return allocation.config;
   };
   const loaded = await debug
     .time('config.load', () => (processOutput === undefined ? loadConfig() : processOutput.withholdDuring(loadConfig)))
@@ -937,6 +943,10 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   // Settled once, before the header: the header names what --target
   // selected, and an unknown --target fails the run once it begins.
   const selected = selectRunTargets(config.targets, options.targetIds, options.device);
+  const selectedNames = new Set(selected.targets?.map((target) => target.name));
+  for (const [name, reservation] of allocation?.reservations ?? []) {
+    if (!selectedNames.has(name)) reservation.release();
+  }
   emit({
     type: 'run-started',
     runId,
@@ -1195,8 +1205,11 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     }
 
     processes = hasWork
-      ? await startDeclaredProcesses(targets, config.projectRoot, processHooks, interrupted, debug, { services: copyServiceValues(services.wire, services.call) })
+      ? await startDeclaredProcesses(targets, config.projectRoot, processHooks, interrupted, debug, {
+          services: copyServiceValues(services.wire, services.call), reservations: allocation?.reservations,
+        })
       : undefined;
+    appPorts.release();
 
     // A run cancelled while the app was starting runs no test: the interrupt
     // alone decides the outcome.
@@ -1360,6 +1373,8 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       await executeRun();
     } catch (cause) {
       recordFailure(cause);
+    } finally {
+      appPorts.release();
     }
     for (const result of pendingNonRun) recordResult(result);
     // Engines finish first: every worker is gone, and what `prepare` leased
