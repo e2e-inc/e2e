@@ -22,7 +22,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, SetActiveWind
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GWL_STYLE, GetDlgCtrlID, GetLastActivePopup, GetParent, GetScrollInfo, GetWindowLongW, IsChild, IsIconic, MSG, PM_NOREMOVE, PeekMessageW,
     PostMessageW, SB_ENDSCROLL, SB_HORZ, SB_THUMBPOSITION, SB_VERT, SC_CLOSE, SCROLLINFO, SIF_ALL, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW,
-    SetForegroundWindow, ShowWindow, WM_COMMAND, WM_CONTEXTMENU, WM_HSCROLL, WM_SYSCOMMAND, WM_VSCROLL, WS_SYSMENU, WindowFromPoint,
+    SetForegroundWindow, ShowWindow, WM_COMMAND, WM_CONTEXTMENU, WM_GETTEXT, WM_GETTEXTLENGTH, WM_HSCROLL, WM_SYSCOMMAND, WM_VSCROLL, WS_SYSMENU,
+    WindowFromPoint,
 };
 use windows::core::{BSTR, Interface, PCWSTR};
 
@@ -639,30 +640,21 @@ fn ask(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> Option<isize> 
     (sent.0 != 0).then_some(result as isize)
 }
 
-/// The longest option text read, in UTF-16 units: the buffer for it is allocated before `CB_GETLBTEXT`, which takes no
-/// size, so a longer option is not read at all.
-const MAX_OPTION_UNITS: usize = 32 * 1024;
-
-/// The text of a Win32 combo box's option. `CB_GETLBTEXT` takes no buffer size: it writes the option's whole text,
-/// which the app may change after `CB_GETLBTEXTLEN` measured it. The buffer has room to spare for text that grew in
-/// between (twice the measured length and 1024 more units), and a read longer than measured is refused, so the text
-/// compared is always the one measured.
-fn combo_option(combo: HWND, index: usize) -> Option<String> {
-    const CB_GETLBTEXT: u32 = 0x0148;
-    const CB_GETLBTEXTLEN: u32 = 0x0149;
-    let length = ask(combo, CB_GETLBTEXTLEN, index, 0).filter(|length| (0..=MAX_OPTION_UNITS as isize).contains(length))? as usize;
-    // The text, its NUL, and room for text that grew.
-    let mut buffer = vec![0u16; length * 2 + 1024 + 1];
-    let read = ask(combo, CB_GETLBTEXT, index, buffer.as_mut_ptr() as isize)?;
-    let read = usize::try_from(read).ok().filter(|read| *read <= length)?;
-    Some(String::from_utf16_lossy(&buffer[..read]))
+/// The text a Win32 combo box shows for its selection, read with `WM_GETTEXT`, whose buffer size Windows holds the copy
+/// to: an option's own text (`CB_GETLBTEXT`) is copied whole into a buffer of a size it is never told.
+fn shown_text(combo: HWND) -> Option<String> {
+    let length = usize::try_from(ask(combo, WM_GETTEXTLENGTH, 0, 0)?).ok()?;
+    let mut buffer = vec![0u16; length + 1];
+    let read = usize::try_from(ask(combo, WM_GETTEXT, buffer.len(), buffer.as_mut_ptr() as isize)?).ok()?;
+    Some(String::from_utf16_lossy(&buffer[..read.min(length)]))
 }
 
-/// Chooses an option of a Win32 combo box as the user does from its drop-down list, without opening it: the combo box
-/// finds the option whose text is `option` exactly (its own search ignores case, so each match is read back), selects
-/// it, and its parent is told, as the combo box tells it after a pick (`CBN_SELENDOK`, then `CBN_SELCHANGE`), which is
-/// what the app acts on. A list that shows its options only while open offers UI Automation no item to select, and
-/// its Value pattern picks the first option that starts with the text, so neither is used.
+/// Chooses an option of a Win32 combo box as the user does from its drop-down list, without opening it. The combo box
+/// finds the options whose text is `option` (its own search ignores case), and each is selected in turn
+/// (`CB_SETCURSEL`, which tells no one) until the combo box shows exactly `option`; with none, the selection it had is
+/// put back. The parent is then told, as the combo box tells it after a pick (`CBN_SELENDOK`, then `CBN_SELCHANGE`),
+/// which is what the app acts on. A list that shows its options only while open offers UI Automation no item to
+/// select, and its Value pattern picks the first option that starts with the text, so neither is used.
 fn select_in_combo(combo: HWND, option: &str, guard: &Guard) -> Outcome<()> {
     const CB_GETCOUNT: u32 = 0x0146;
     const CB_GETCURSEL: u32 = 0x0147;
@@ -672,35 +664,41 @@ fn select_in_combo(combo: HWND, option: &str, guard: &Guard) -> Outcome<()> {
     const CBN_SELENDOK: usize = 9;
     let unanswered =
         || Failure::refused(codes::APP_UNRESPONSIVE, "select: the combo box did not answer").with_details(serde_json::json!({ "retryable": true }));
+    let missing = || Failure::refused(codes::ELEMENT_NOT_FOUND, format!("the control has no option \"{option}\""));
     let wanted = option.trim();
     let text = super::text_arg(wanted, "select")?;
     let count = ask(combo, CB_GETCOUNT, 0, 0).ok_or_else(unanswered)?.max(0) as usize;
-    let mut index = None;
     // Each search starts after the last match and wraps to the top, so it ends once it comes back to the first.
+    let mut matches = Vec::new();
     let mut after = usize::MAX;
-    let mut first = None;
     for _ in 0..count {
         let found = ask(combo, CB_FINDSTRINGEXACT, after, text.as_ptr() as isize).ok_or_else(unanswered)?;
-        if found < 0 || first == Some(found) {
+        if found < 0 || matches.first() == Some(&(found as usize)) {
             break;
         }
-        first.get_or_insert(found);
-        if combo_option(combo, found as usize).as_deref().map(str::trim) == Some(wanted) {
-            index = Some(found as usize);
-            break;
-        }
+        matches.push(found as usize);
         after = found as usize;
     }
-    let Some(index) = index else {
-        return Err(Failure::refused(codes::ELEMENT_NOT_FOUND, format!("the control has no option \"{option}\"")));
-    };
-    if ask(combo, CB_GETCURSEL, 0, 0) == Some(index as isize) {
+    if matches.is_empty() {
+        return Err(missing());
+    }
+    let selected = ask(combo, CB_GETCURSEL, 0, 0).ok_or_else(unanswered)?;
+    if usize::try_from(selected).is_ok_and(|selected| matches.contains(&selected)) && shown_text(combo).as_deref().map(str::trim) == Some(wanted) {
         return Ok(());
     }
     guard.go("select")?;
-    if ask(combo, CB_SETCURSEL, index, 0) != Some(index as isize) {
-        return Err(Failure::unconfirmed(codes::ACTION_FAILED, format!("select: the combo box did not take the option \"{option}\"")));
+    let mut chosen = None;
+    for index in matches {
+        if ask(combo, CB_SETCURSEL, index, 0) == Some(index as isize) && shown_text(combo).as_deref().map(str::trim) == Some(wanted) {
+            chosen = Some(index);
+            break;
+        }
     }
+    let Some(index) = chosen else {
+        // Only a different case matched; `CB_SETCURSEL` told no one, so the selection it had goes back unheard.
+        ask(combo, CB_SETCURSEL, selected as usize, 0);
+        return Err(missing());
+    };
     if let Ok(owner) = unsafe { GetParent(combo) } {
         let id = unsafe { GetDlgCtrlID(combo) } as usize & 0xFFFF;
         for code in [CBN_SELENDOK, CBN_SELCHANGE] {
