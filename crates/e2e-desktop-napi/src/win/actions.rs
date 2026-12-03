@@ -6,7 +6,6 @@
 //! (`failure::Delivery`).
 
 use super::input::{self, Combo, Pointer, Route};
-use super::process::Process;
 use super::uia::{self, Element, UIA_E_TIMEOUT};
 use super::window_list::{self, Rect};
 use crate::failure::{Failure, Outcome, codes};
@@ -17,7 +16,7 @@ use std::sync::{Arc, mpsc};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
-use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId, PROCESS_QUERY_INFORMATION, PROCESS_SYNCHRONIZE, WaitForInputIdle};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, SetActiveWindow, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -73,7 +72,7 @@ const EFFECT_WAIT: Duration = Duration::from_millis(1_500);
 /// How often it is looked for.
 const POLL: Duration = Duration::from_millis(30);
 
-/// How long an app is given to handle the keys posted to it.
+/// How long an app is given to answer a message sent to it.
 const IDLE_WAIT_MS: u32 = 1_000;
 
 /// One action's run: its cancel mark and deadline, which every input it sends checks first.
@@ -419,7 +418,9 @@ fn choose(element: &Element, item: &IUIAutomationSelectionItemPattern) -> window
 }
 
 /// A context menu asked of a control's own window, as a right click or the Menu key asks for it, at the control's
-/// center. A control with no window of its own (WPF, UWP) takes it only through the real pointer.
+/// center. A control with no window of its own (WPF, UWP) takes it only through the real pointer. The request is
+/// posted: when this returns it waits in the app's queue, and the menu shows once the app handles it, which the
+/// engine's reads poll for.
 fn right_click(entry: &Entry, guard: &Guard) -> Outcome<()> {
     let element = &entry.element;
     let hwnd = element
@@ -442,7 +443,6 @@ fn right_click(entry: &Entry, guard: &Guard) -> Outcome<()> {
         let failure = Failure::refused(codes::ACTION_FAILED, format!("right click: {}", error.message()));
         if activated { failure.delivered() } else { failure }
     })?;
-    settle(entry.pid);
     Ok(())
 }
 
@@ -848,7 +848,8 @@ fn holds_focus(element: &Element) -> bool {
 }
 
 /// Types text into a control: it is focused first, then each key goes to the control's window (or the window that
-/// holds its thread's focus), or with physical input through the real keyboard into the window brought forward.
+/// holds its thread's focus), or with physical input through the real keyboard into the window brought forward. Either
+/// way the keys are queued for the app when this returns, not yet handled; the engine's reads poll for the text.
 fn type_into(entry: &Entry, text: &str, physical: bool, guard: &Guard) -> Outcome<()> {
     let element = &entry.element;
     require_enabled(element, "type")?;
@@ -877,16 +878,7 @@ fn type_into(entry: &Entry, text: &str, physical: bool, guard: &Guard) -> Outcom
             Err(Failure::refused(codes::ACTION_FAILED, "type: the control lost the keyboard focus"))
         }
     };
-    let typed = input::type_text(text, route, &guard.run, guard.deadline, &still);
-    settle(entry.pid);
-    typed.map_err(|failure| if focused_now { failure.delivered() } else { failure })
-}
-
-/// Waits, up to `IDLE_WAIT_MS`, until the app has handled the input posted to it and waits for more.
-fn settle(pid: i32) {
-    if let Some(process) = Process::open(pid, PROCESS_QUERY_INFORMATION | PROCESS_SYNCHRONIZE) {
-        unsafe { WaitForInputIdle(process.0, IDLE_WAIT_MS) };
-    }
+    input::type_text(text, route, &guard.run, guard.deadline, &still).map_err(|failure| if focused_now { failure.delivered() } else { failure })
 }
 
 /// Checks that a key combo can be pressed on this keyboard layout, and sends nothing.
@@ -898,6 +890,8 @@ pub fn check_combo(combo: &str) -> Outcome<()> {
 /// app handles in the background, and so is a capital letter; any other combo with a modifier needs the keyboard's own
 /// state, so it goes through the real keyboard, into the window brought forward with physical input, else only while
 /// the window is already in front. `focused_ref` names a control that must still hold the focus when the key goes.
+/// The key is queued for the app when this returns, not yet handled; the engine's reads poll for its effect, as they
+/// do on macOS, where events posted to an app are handled later too.
 pub fn press(pid: i32, window: u32, combo: &str, physical: bool, focused_ref: Option<&str>, input_id: Option<u32>, deadline: Instant) -> Outcome<()> {
     let guard = Guard::new(input_id, deadline);
     let combo: Combo = input::parse_combo(combo)?;
@@ -928,7 +922,6 @@ pub fn press(pid: i32, window: u32, combo: &str, physical: bool, focused_ref: Op
         let target = window_list::focus_window(window_list::owner_thread(hwnd)).filter(|focus| window_list::root(*focus) == hwnd).unwrap_or(hwnd);
         input::post_key(target, &combo)?;
     }
-    settle(pid);
     Ok(())
 }
 
