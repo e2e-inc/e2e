@@ -791,8 +791,11 @@ fn type_into(entry: &Entry, text: &str, physical: bool, guard: &Guard) -> Outcom
         let target = element.native_window().or_else(|| window_list::focus_window(window_list::owner_thread(window))).unwrap_or(window);
         Route::Window(target)
     };
+    // Physical keys go to whatever app is in front, so each key goes only while the window is still in front.
     let still = || -> Outcome<()> {
-        if holds_focus(element) || (!physical && element.native_window().is_none()) {
+        if physical && !in_front(window) {
+            Err(Failure::refused(codes::ACTION_FAILED, "type: another window came to the front"))
+        } else if holds_focus(element) {
             Ok(())
         } else {
             Err(Failure::refused(codes::ACTION_FAILED, "type: the control lost the keyboard focus"))
@@ -829,12 +832,14 @@ pub fn press(pid: i32, window: u32, combo: &str, physical: bool, focused_ref: Op
             return Err(Failure::refused(codes::ACTION_FAILED, "press: the control no longer holds the keyboard focus"));
         }
     }
-    let foreground = window_list::foreground().map(window_list::root_owner);
-    let physically = physical || (combo.held() && foreground == Some(window_list::root_owner(hwnd)));
+    let physically = physical || (combo.held() && in_front(hwnd));
     if physically {
         guard.go("press")?;
         if physical {
             bring_forward(hwnd)?;
+        }
+        if !in_front(hwnd) {
+            return Err(Failure::refused(codes::ACTION_FAILED, "press: another window came to the front"));
         }
         input::press_physical(&combo)?;
     } else if combo.held() {
@@ -849,6 +854,11 @@ pub fn press(pid: i32, window: u32, combo: &str, physical: bool, focused_ref: Op
     }
     settle(pid);
     Ok(())
+}
+
+/// Whether the window, or a window of its app it owns or is owned by, is the one in front, the one physical keys go to.
+fn in_front(hwnd: HWND) -> bool {
+    window_list::foreground().is_some_and(|foreground| window_list::root_owner(foreground) == window_list::root_owner(hwnd))
 }
 
 /// Brings a window forward and makes it the one keys go to, or fails sending nothing that reached the app.
