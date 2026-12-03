@@ -395,6 +395,7 @@ fn pointer_on(entry: &Entry, kind: Pointer, guard: &Guard) -> Outcome<()> {
 /// Sets a text field's whole text through the Value pattern.
 fn set_text(element: &Element, text: &str, guard: &Guard, what: &str) -> Outcome<()> {
     require_enabled(element, what)?;
+    let wide = super::text_arg(text, what)?;
     let value: IUIAutomationValuePattern =
         pattern(element, UIA_ValuePatternId).ok_or_else(|| Failure::refused(codes::ACTION_NOT_SUPPORTED, format!("{what}: the control holds no text")))?;
     if unsafe { value.CurrentIsReadOnly() }.is_ok_and(|read_only| read_only.as_bool()) {
@@ -413,7 +414,6 @@ fn set_text(element: &Element, text: &str, guard: &Guard, what: &str) -> Outcome
                 // Focusing waits for the app, which may outlast a cancel or the deadline.
                 guard.go(what).map_err(|failure| if focused { failure.delivered() } else { failure })?;
             }
-            let wide = super::wide(text);
             unsafe { legacy.SetValue(PCWSTR(wide.as_ptr())) }.map_err(|error| uia::failed(&error, what))
         }
         None => unsafe { value.SetValue(&BSTR::from(text)) }.map_err(|error| uia::failed(&error, what)),
@@ -603,7 +603,7 @@ fn select_in_combo(combo: HWND, option: &str, guard: &Guard) -> Outcome<()> {
     let unanswered =
         || Failure::refused(codes::APP_UNRESPONSIVE, "select: the combo box did not answer").with_details(serde_json::json!({ "retryable": true }));
     let wanted = option.trim();
-    let text = super::wide(wanted);
+    let text = super::text_arg(wanted, "select")?;
     let count = ask(combo, CB_GETCOUNT, 0, 0).ok_or_else(unanswered)?.max(0) as usize;
     let mut index = None;
     // Each search starts after the last match and wraps to the top, so it ends once it comes back to the first.

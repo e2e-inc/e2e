@@ -38,6 +38,18 @@ pub(crate) fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// A caller's text as a `PCWSTR` argument, which ends at its first NUL: text with a NUL of its own is refused, not cut
+/// short there.
+pub(crate) fn text_arg(text: &str, what: &str) -> crate::failure::Outcome<Vec<u16>> {
+    if text.contains('\0') {
+        return Err(crate::failure::Failure::refused(
+            crate::failure::codes::INVALID_ARGS,
+            format!("{what}: the text holds a NUL character, which Windows reads as its end"),
+        ));
+    }
+    Ok(wide(text))
+}
+
 /// The text of a UTF-16 buffer up to its first NUL.
 pub(crate) fn from_wide(buffer: &[u16]) -> String {
     let end = buffer.iter().position(|unit| *unit == 0).unwrap_or(buffer.len());

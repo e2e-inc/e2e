@@ -167,7 +167,7 @@ pub fn launch(request: LaunchRequest) -> Outcome<Launched> {
     };
     let label = executable.display().to_string();
     let before = process::running_image(&label);
-    let mut command = wide(&command_line(&executable, &request.arguments));
+    let mut command = super::text_arg(&command_line(&executable, &request.arguments), "launch")?;
     let block = environment_block(&request.environment, &request.token);
     let application = wide(&label);
     let directory = executable.parent().map(|parent| wide(&parent.to_string_lossy()));
