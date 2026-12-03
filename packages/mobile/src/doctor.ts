@@ -38,7 +38,7 @@ export async function mobileDoctor(options: MobileOptions, createClient: ClientF
   if (devices === undefined) return [{ id: 'device', status: 'skip', message: `devices and the build come from the "${(device as DeviceProvider).name}" provider` }];
   const targetApp = info.app.appPath === undefined ? info.app.bundleId : undefined;
   const client = createClient(session);
-  const build = await buildCheck(options, devices, client, info);
+  const build = await buildCheck(options, devices, client, session, info);
   const checks: EngineDoctorCheck[] = [...build];
   const reported = new Set<string>();
   for (const name of devices) {
@@ -80,6 +80,7 @@ type IosTargetKind = 'simulator' | 'device' | 'unknown';
 async function classifyIosTarget(
   devices: readonly (string | undefined)[],
   client: AgentDeviceClient,
+  session: string,
   signal: AbortSignal,
 ): Promise<IosTargetKind> {
   const configured = devices.filter((name): name is string => name !== undefined);
@@ -108,11 +109,16 @@ async function classifyIosTarget(
   }
   const booted = entries.filter((entry) => entry.platform === 'ios' && entry.booted === true);
   if (booted.length === 0) return 'simulator';
-  const free = booted.filter((entry) => typeof entry.claimedBy?.session !== 'string');
+  const free = booted.filter((entry) => typeof entry.claimedBy?.session !== 'string' || isOwnSlotSession(session, entry.claimedBy.session));
   if (free.length === 0) return 'unknown';
   if (free.every((entry) => entry.kind === 'simulator')) return 'simulator';
   if (free.every((entry) => entry.kind === 'device')) return 'device';
   return 'unknown';
+}
+
+function isOwnSlotSession(slot0Session: string, claimedSession: string): boolean {
+  const prefix = slot0Session.replace(/-\d+$/, '');
+  return claimedSession === slot0Session || (claimedSession.startsWith(`${prefix}-`) && /^\d+$/.test(claimedSession.slice(prefix.length + 1)));
 }
 
 function normalizeDeviceName(name: string): string {
@@ -138,6 +144,7 @@ async function buildCheck(
   options: MobileOptions,
   devices: readonly (string | undefined)[],
   client: AgentDeviceClient,
+  session: string,
   info: EngineDoctorInfo,
 ): Promise<readonly EngineDoctorCheck[]> {
   const { appPath } = info.app;
@@ -165,7 +172,7 @@ async function buildCheck(
   const platforms = Array.isArray(rawPlatforms) ? rawPlatforms.filter((entry): entry is string => typeof entry === 'string') : undefined;
   // iPhoneSimulator, AppleTVSimulator, XRSimulator: any simulator platform is a simulator build.
   if (platforms !== undefined && !platforms.some((platform) => platform.endsWith('Simulator'))) {
-    const targetKind = await classifyIosTarget(devices, client, info.signal);
+    const targetKind = await classifyIosTarget(devices, client, session, info.signal);
     if (targetKind === 'simulator') {
       const sdk = platforms.map((platform) => SIMULATOR_SDK[platform]).find((entry) => entry !== undefined) ?? 'iphonesimulator';
       const detail = platforms.length > 0
@@ -188,23 +195,24 @@ async function buildCheck(
   const bundleName = typeof plist.CFBundleName === 'string' && plist.CFBundleName.length > 0
     ? plist.CFBundleName
     : undefined;
-  if (info.app.bundleId !== undefined) {
-    if (info.app.bundleId.includes('.')) {
-      if (bundleId !== undefined && bundleId !== info.app.bundleId) {
+  const targetBundleId = info.app.bundleId?.trim();
+  if (targetBundleId !== undefined && targetBundleId.length > 0) {
+    if (targetBundleId.includes('.')) {
+      if (bundleId !== undefined && bundleId !== targetBundleId) {
         return [{
           id: 'app-path',
           status: 'fail',
-          message: `app.appPath ${resolved} has CFBundleIdentifier ${bundleId}, but app.bundleId is ${info.app.bundleId}`,
+          message: `app.appPath ${resolved} has CFBundleIdentifier ${bundleId}, but app.bundleId is ${targetBundleId}`,
         }];
       }
     } else {
       const appName = displayName ?? bundleName;
-      if (appName !== undefined && appName.toLowerCase() !== info.app.bundleId.toLowerCase()) {
+      if (appName !== undefined && appName.toLowerCase() !== targetBundleId.toLowerCase()) {
         const label = displayName !== undefined ? 'CFBundleDisplayName' : 'CFBundleName';
         return [{
           id: 'app-path',
           status: 'fail',
-          message: `app.appPath ${resolved} has ${label} ${appName}, but app.bundleId is ${info.app.bundleId}`,
+          message: `app.appPath ${resolved} has ${label} ${appName}, but app.bundleId is ${targetBundleId}`,
         }];
       }
     }

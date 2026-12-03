@@ -78,10 +78,18 @@ function parseBinaryPlist(buf: Buffer): PlistValue | undefined {
 
   // The bytes at one offset are decoded once, however many references or offset-table entries name them, so
   // shared references cannot multiply the work with nesting depth. A reference back into the object being decoded
-  // makes the whole file malformed: dropping the value would leave a partial dictionary that reads as valid.
+  // or work exceeding an input-relative budget (from overlapping object offsets) makes the whole file malformed.
   const decoded = new Map<number, PlistValue | undefined>();
+  const maxWork = Math.max(1024, offsetTableOffset * 4);
+  let work = 0;
   let cyclic = false;
+  let budgetExceeded = false;
   const decode = (index: number): PlistValue | undefined => {
+    if (cyclic || budgetExceeded) return undefined;
+    if (++work > maxWork) {
+      budgetExceeded = true;
+      return undefined;
+    }
     const offset = readOffset(index);
     if (offset === undefined) return undefined;
     if (visited.has(offset)) {
@@ -182,7 +190,7 @@ function parseBinaryPlist(buf: Buffer): PlistValue | undefined {
   };
 
   const root = decode(topObject);
-  return cyclic ? undefined : root;
+  return cyclic || budgetExceeded ? undefined : root;
 }
 
 function isValidIntSize(size: number): boolean {

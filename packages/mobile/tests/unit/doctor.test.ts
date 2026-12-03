@@ -265,6 +265,13 @@ describe('doctor', () => {
       { platform: 'ios', id: SIMULATOR_UDID, name: 'iPhone 17', kind: 'simulator', booted: true, claimedBy: { session: 'other-run' } },
     ]);
     expect((await allClaimed.engine.doctor!(info(allClaimed, dir)))[0]).toEqual({ id: 'app-path', status: 'pass', message: appDir });
+
+    const ownClaimedDevice = doctorHarness({ appPath: 'Mixed.app', bundleId: 'com.example.app' });
+    ownClaimedDevice.fake.respond('devices.list', () => [
+      { platform: 'ios', id: SIMULATOR_UDID, name: 'iPhone 17', kind: 'simulator', booted: true },
+      { platform: 'ios', id: '00008110-001A2B3C4D5E6F70', name: 'iPhone 15', kind: 'device', booted: true, claimedBy: { session: 'e2e-ios-simulator-0' } },
+    ]);
+    expect((await ownClaimedDevice.engine.doctor!(info(ownClaimedDevice, dir)))[0]).toEqual({ id: 'app-path', status: 'pass', message: appDir });
   });
 
   it('passes a plist nested past the parser stack as malformed instead of failing doctor', async () => {
@@ -324,7 +331,7 @@ describe('doctor', () => {
 </plist>`;
     const appDir = writeAppBundle(dir, 'SwiftUI.app', withDisplayPlist);
 
-    const byDisplayName = doctorHarness({ appPath: 'SwiftUI.app', bundleId: 'with-swiftui' });
+    const byDisplayName = doctorHarness({ appPath: 'SwiftUI.app', bundleId: '  with-swiftui  ' });
     expect((await byDisplayName.engine.doctor!(info(byDisplayName, dir)))[0]).toEqual({
       id: 'app-path',
       status: 'pass',
@@ -396,8 +403,7 @@ describe('doctor', () => {
   });
 
   it('decodes a binary plist whose containers share one child once per object, not once per reference', () => {
-    // Each array holds its successor twice: decoded per reference this is 2^24 visits, seconds of work, so a
-    // regression fails the time bound below instead of hanging the synchronous parse.
+    // Each array holds its successor twice: decoded per reference this is 2^24 visits; object identity at each level proves the decode cache is used.
     const depth = 24;
     const objects = Array.from({ length: depth }, (_, i) => Buffer.from([0xa2, i + 1, i + 1]));
     objects.push(Buffer.from([0x51, 0x78]));
@@ -415,7 +421,11 @@ describe('doctor', () => {
     trailer.writeBigUInt64BE(BigInt(position), 24);
     const bplist = Buffer.concat([Buffer.from('bplist00', 'ascii'), ...objects, Buffer.from(offsets), trailer]);
     let value: unknown = parsePlist(bplist);
-    for (let i = 0; i < depth; i += 1) value = (value as unknown[])[1];
+    for (let i = 0; i < depth; i += 1) {
+      const level = value as unknown[];
+      expect(level[0]).toBe(level[1]);
+      value = level[1];
+    }
     expect(value).toBe('x');
   });
 
@@ -458,8 +468,38 @@ describe('doctor', () => {
   it('parses a large XML plist in time linear in its size', () => {
     const entries = Array.from({ length: 32_000 }, (_, i) => `<key>k${i}</key><string>value ${i}</string>`).join('');
     const xml = Buffer.from(`<plist version="1.0"><dict>${entries}</dict></plist>`);
+    const started = performance.now();
     const parsed = parsePlist(xml) as Record<string, unknown>;
+    expect(performance.now() - started).toBeLessThan(10_000);
     expect(parsed.k31999).toBe('value 31999');
+  });
+
+  it('rejects a binary plist whose overlapping container offsets exceed the decode work budget', () => {
+    // 80 overlapping 14-item array headers (0xae = 14 items; 0xae = 174 is also a valid ref to leaf).
+    const headerCount = 80;
+    const refCount = 14;
+    const leaf = Buffer.from([0x51, 0x78]);
+    const topRefs = Array.from({ length: headerCount }, (_, i) => i + 1);
+    const top = Buffer.concat([Buffer.from([0xaf, 0x10, headerCount]), Buffer.from(topRefs)]);
+    const overlappingHeaders = Buffer.alloc(headerCount, 0xae);
+    const sharedRefs = Buffer.alloc(refCount, 0xae);
+    const body = Buffer.concat([top, overlappingHeaders, sharedRefs, leaf]);
+    const leafOffset = 8 + top.length + overlappingHeaders.length + sharedRefs.length;
+    const offsets = [
+      8,
+      ...Array.from({ length: headerCount }, (_, i) => 8 + top.length + i),
+      ...Array.from({ length: 175 - headerCount }, () => leafOffset),
+    ];
+    const table = Buffer.alloc(offsets.length * 2);
+    offsets.forEach((offset, i) => table.writeUInt16BE(offset, i * 2));
+    const trailer = Buffer.alloc(32);
+    trailer[6] = 2;
+    trailer[7] = 1;
+    trailer.writeBigUInt64BE(BigInt(offsets.length), 8);
+    trailer.writeBigUInt64BE(0n, 16);
+    trailer.writeBigUInt64BE(BigInt(8 + body.length), 24);
+    const bplist = Buffer.concat([Buffer.from('bplist00', 'ascii'), body, table, trailer]);
+    expect(parsePlist(bplist)).toBeUndefined();
   });
 
   it('reads a CDATA section in an XML plist as literal text', () => {
