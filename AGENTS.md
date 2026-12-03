@@ -1102,9 +1102,9 @@ trees, on both platforms, without a device.
   Windows (`node scripts/native/build-native.ts desktop --target
   x86_64-pc-windows-msvc --out packages/desktop/npm/win32-x64`, after the
   version step) into `packages/desktop/npm/win32-x64` with its `.build.json`
-  before `canary:publish`; otherwise that package's `prepublishOnly` refuses
-  it, the publish exits non-zero after the others, and
-  `node scripts/restore-peer-ranges.ts` must be run by hand. In
+  before `canary:publish`, which checks every platform package's addon
+  (`check-native.ts desktop --all`) and publishes nothing when one is
+  missing or stale. In
   `release.yml`, a macOS `native` job builds the Mac drivers and loads both
   builds the same way, and a `native-windows` job builds and loads the
   Windows one, before they upload them; the release
