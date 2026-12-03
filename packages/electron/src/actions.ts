@@ -39,7 +39,6 @@ const RELEASE_MARGIN_MS = 100;
 const SWIPE_TO_MS = 300;
 
 /** Why a directory is refused to a file input that takes files only. */
-const NO_DIRECTORY = 'the file input takes no directory: it has no webkitdirectory attribute; pass the files themselves';
 
 /** The time between two moves of a paced drag: one frame at 60 Hz. */
 const FRAME_MS = 16;
@@ -392,9 +391,21 @@ async function attachFiles(step: Step, count: number, attach: (backendNodeId: nu
   await waitReady(step, 'checkFileInput');
   const takes = await step.devtools.callOn(step.window.page, step.backendNodeId, 'takesFiles', count);
   if (!takes.ok) throw new TestError('INVALID_ARGUMENT', `setInputFiles: ${takes.reason}`);
-  if (directory && !(await step.devtools.callOn(step.window.page, step.backendNodeId, 'takesDirectory'))) throw new TestError('INVALID_ARGUMENT', `setInputFiles: ${NO_DIRECTORY}`);
+  await checkFolderUpload(step, step.backendNodeId, count, directory);
   if (count === 0) await step.budget.send(() => step.devtools.callOn(step.window.page, step.backendNodeId, 'clearFiles', true));
   else await step.budget.send(() => attach(step.backendNodeId, true));
+}
+
+/**
+ * Refuses a directory to a file input without webkitdirectory, and files to
+ * one with it, as Playwright does: such an input lets the user pick a folder
+ * only. Clearing the input passes either way.
+ */
+async function checkFolderUpload(step: Step, backendNodeId: number, count: number, directory: boolean): Promise<void> {
+  if (count === 0) return;
+  const folders = await step.devtools.callOn(step.window.page, backendNodeId, 'takesDirectory');
+  if (directory && !folders) throw new TestError('INVALID_ARGUMENT', 'setInputFiles: the file input takes no directory: it has no webkitdirectory attribute; pass the files themselves');
+  if (!directory && folders) throw new TestError('INVALID_ARGUMENT', 'setInputFiles: the file input takes a directory: it has a webkitdirectory attribute; pass the path of one directory');
 }
 
 /**
@@ -415,7 +426,7 @@ async function chooseFiles(step: Step, count: number, attach: (backendNodeId: nu
     const { backendNodeId, mode } = await withTimeout(chooser, Math.max(1, step.deadline.remaining()), () => notActionable('the element is not a file input, and clicking it opened no file chooser'));
     if (backendNodeId === undefined) throw notActionable('the file chooser the element opened belongs to no input in the window');
     if (count > 1 && mode !== 'selectMultiple') throw new TestError('INVALID_ARGUMENT', `setInputFiles: the file chooser takes one file, not ${count}`);
-    if (directory && !(await step.devtools.callOn(step.window.page, backendNodeId, 'takesDirectory'))) throw new TestError('INVALID_ARGUMENT', `setInputFiles: ${NO_DIRECTORY}`);
+    await checkFolderUpload(step, backendNodeId, count, directory);
     if (count === 0) await step.budget.send(() => step.devtools.callOn(step.window.page, backendNodeId, 'clearFiles', false));
     else await step.budget.send(() => attach(backendNodeId, false));
   } finally {

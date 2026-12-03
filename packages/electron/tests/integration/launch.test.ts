@@ -1295,7 +1295,7 @@ describe('setInputFiles', () => {
     expect(await windows.require().page.title()).not.toBe('changed');
   });
 
-  it('gives a directory, the files under it, to an input with webkitdirectory, and refuses it to one without', async () => {
+  it('gives a directory, the files under it, to an input with webkitdirectory, and refuses it to one without, and files to one with it', async () => {
     const folder = mkdtempSync(path.join(tmpdir(), 'e2e-electron-folder-'));
     directories.push(folder);
     mkdirSync(path.join(folder, 'sub'));
@@ -1305,7 +1305,8 @@ describe('setInputFiles', () => {
     const page = `<body>
       <input type="file" webkitdirectory data-testid="folder" onchange="${listed}">
       <input type="file" data-testid="plain" onchange="document.title = 'plain'">
-      <button onclick="const picker = document.createElement('input'); picker.type = 'file'; picker.webkitdirectory = true; picker.onchange = function () { ${listed} }; picker.click()">Pick folder</button></body>`;
+      <button onclick="const picker = document.createElement('input'); picker.type = 'file'; picker.webkitdirectory = true; picker.onchange = function () { ${listed} }; picker.click()">Pick folder</button>
+      <button onclick="const picker = document.createElement('input'); picker.type = 'file'; picker.onchange = () => { document.title = 'picked'; }; picker.click()">Pick files</button></body>`;
     const { surface, windows, operation, named } = await surfaceOn(page);
     const byTestId = async (value: string): Promise<SemanticNode> => (await surface.locate({ kind: 'query', query: { kind: 'testId', value: { kind: 'string', value, exact: true } } }, operation))[0]!;
     const base = path.basename(folder);
@@ -1317,8 +1318,13 @@ describe('setInputFiles', () => {
     await surface.perform((await named('button', 'Pick folder')).ref, { kind: 'setInputFiles', paths: [folder] }, operation);
     await expect.poll(() => windows.require().page.title()).toBe(uploaded);
     await expect(surface.perform((await byTestId('plain')).ref, { kind: 'setInputFiles', paths: [folder] }, operation)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringMatching(/takes no directory/) });
+    await expect(surface.perform((await named('button', 'Pick files')).ref, { kind: 'setInputFiles', paths: [folder] }, operation)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringMatching(/takes no directory/) });
     // A directory beside another path is no folder upload.
     await expect(surface.perform((await byTestId('folder')).ref, { kind: 'setInputFiles', paths: [folder, path.join(folder, 'a.txt')] }, operation)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringMatching(/one directory alone/) });
+    // An input with webkitdirectory lets the user pick a folder only: a file, from disk or from memory, is refused.
+    await expect(surface.perform((await byTestId('folder')).ref, { kind: 'setInputFiles', paths: [path.join(folder, 'a.txt')] }, operation)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringMatching(/takes a directory/) });
+    await expect(surface.perform((await byTestId('folder')).ref, note, operation)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringMatching(/takes a directory/) });
+    await expect(surface.perform((await named('button', 'Pick folder')).ref, { kind: 'setInputFiles', paths: [path.join(folder, 'a.txt')] }, operation)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringMatching(/takes a directory/) });
     expect(await windows.require().page.title()).toBe(uploaded);
   });
 

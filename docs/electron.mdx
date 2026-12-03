@@ -278,7 +278,7 @@ step, or the test when its last step opened it.
 `setInputFiles` attaches files by path, resolved from the project root, or
 from memory. Call it on a file `<input>` or on a button that opens a file
 chooser, and pass `[]` to clear an input. An input with `webkitdirectory`
-takes one directory and gets the files under it:
+takes one directory, never files, and gets the files under it:
 
 ```ts
 await screen.getByTestId('attachment').setInputFiles('fixtures/report.csv');
