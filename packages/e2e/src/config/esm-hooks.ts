@@ -94,10 +94,10 @@ interface FreshnessState {
    */
   readonly atWork: AsyncLocalStorage<string>;
   /**
-   * Every fresh-load key (`e2e`) and fresh-graph name (`e2e-graph`) the
-   * loader wrote into a module URL in this process. A parameter in a
-   * module's URL is the loader's when its decoded name and value match one
-   * of these, however another resolver moved or re-encoded it; any other
+   * Every fresh-load key (`e2e`) the loader wrote into a module URL in this
+   * process. An `e2e` parameter in a module's URL is the loader's when its
+   * decoded value is one of these (an `e2e-graph` one, when it is in
+   * `graphs`), however another resolver moved or re-encoded it; any other
    * `e2e` or `e2e-graph` parameter is one the user wrote.
    */
   readonly keys: Set<string>;
