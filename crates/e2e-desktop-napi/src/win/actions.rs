@@ -373,6 +373,8 @@ fn right_click(entry: &Entry, guard: &Guard) -> Outcome<()> {
         && in_app(window, guard.deadline, |window| unsafe {
             let _ = SetActiveWindow(window);
         });
+    // Activation waits for the app, which may outlast a cancel or the deadline.
+    guard.go("right click").map_err(|failure| if activated { failure.delivered() } else { failure })?;
     let point = ((y as i32 as u32 & 0xFFFF) << 16) | (x as i32 as u32 & 0xFFFF);
     unsafe { PostMessageW(Some(hwnd), WM_CONTEXTMENU, WPARAM(hwnd.0 as usize), LPARAM(point as i32 as isize)) }.map_err(|error| {
         let failure = Failure::refused(codes::ACTION_FAILED, format!("right click: {}", error.message()));
@@ -405,9 +407,11 @@ fn set_text(element: &Element, text: &str, guard: &Guard, what: &str) -> Outcome
     match legacy {
         Some(legacy) => {
             if let Some(hwnd) = element.native_window() {
-                in_app(hwnd, guard.deadline, |hwnd| unsafe {
+                let focused = in_app(hwnd, guard.deadline, |hwnd| unsafe {
                     let _ = SetFocus(Some(hwnd));
                 });
+                // Focusing waits for the app, which may outlast a cancel or the deadline.
+                guard.go(what).map_err(|failure| if focused { failure.delivered() } else { failure })?;
             }
             let wide = super::wide(text);
             unsafe { legacy.SetValue(PCWSTR(wide.as_ptr())) }.map_err(|error| uia::failed(&error, what))
@@ -452,8 +456,8 @@ fn check(element: &Element, on: bool, guard: &Guard) -> Outcome<()> {
             }
             if attempt == 0 {
                 guard.go("check")?;
-            } else if guard.run.cancelled() {
-                return Err(Failure::unconfirmed(codes::TIMEOUT, "check: the action was cancelled before the box showed its state"));
+            } else if guard.run.cancelled() || Instant::now() >= guard.deadline {
+                return Err(Failure::unconfirmed(codes::TIMEOUT, "check: the action was cancelled or ran out of time before the box showed its state"));
             }
             press().map_err(|error| if attempt == 0 { uia::failed(&error, "check") } else { uia::failed(&error, "check").delivered() })?;
             let before = state;
