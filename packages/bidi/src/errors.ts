@@ -25,9 +25,11 @@ export function lostFocus(): EngineError {
 /**
  * Failures that mean the node, or the document it was in, is gone: the
  * engine's own "detached" from a page call, and what each browser answers
- * for a call a navigation overtook.
+ * for a call a navigation overtook. Firefox's script module can also fail
+ * reading the result of a call whose document was just replaced, with
+ * "right-hand side of 'in' should be an object, got null".
  */
-const GONE = /Node is detached|no longer in the document|Execution context was destroyed|Cannot find context with specified id|Inspected target navigated|AbortError|Actor '.*' destroyed|was destroyed before|navigated away|DiscardedBrowsingContext|no such node|stale element|detached while handling/i;
+const GONE = /Node is detached|no longer in the document|Execution context was destroyed|Cannot find context with specified id|Inspected target navigated|AbortError|Actor '.*' destroyed|was destroyed before|navigated away|DiscardedBrowsingContext|no such node|stale element|detached while handling|right-hand side of 'in' should be an object, got null/i;
 /** Failures that mean the tab, or the whole browser, closed. */
 const CLOSED = /browser connection closed|no such frame|Browsing context .* not found|Target closed|No target with given id|Session with given id not found/i;
 
