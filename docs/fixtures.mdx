@@ -205,7 +205,9 @@ runtime handles these reloads differently:
 - On Node.js, keep fixture registration synchronous. A top-level `await` in
   the fixture module or one of its dependencies can cause another setup on
   reload while the earlier instance is still active. Await asynchronous
-  setup inside the fixture function.
+  setup inside the fixture function. A reload keeps the fixture's value, not
+  the module's variables, so pass shared state to tests through the fixture
+  value.
 - On Node.js, ES module imports with different URL queries or fragments each
   get their own fixture instance. If an older version of e2e in the same
   process registered the module loader first, worker fixtures go by file

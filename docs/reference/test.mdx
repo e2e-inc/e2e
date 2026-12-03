@@ -1179,7 +1179,10 @@ export const test = base.extend<{}, { database: Database }>({
   when the module reloads after a failure or to register hooks. A top-level
   `await` in the fixture module or one of its dependencies can cause another
   setup on reload while the earlier instance is still active. Await
-  asynchronous setup inside the fixture function.
+  asynchronous setup inside the fixture function. Only the fixture's value is
+  kept, not the module's variables: a module that registers hooks is
+  evaluated again for each test file that imports it, so pass shared state to
+  tests through the fixture value.
 - A worker fixture that names another worker fixture gets a separate instance
   for each `test` that overrides that fixture with `extend`, directly or
   through a fixture in between. A `client` built from `account` is set up
@@ -1191,9 +1194,7 @@ export const test = base.extend<{}, { database: Database }>({
   in the same process registered the module loader first, worker fixtures go
   by file path, and those imports can share one instance. The same holds for
   a fixture declared with `test.extend` from an older version of e2e, 0.25.0
-  or later, whichever version registered the loader. Module variables start
-  over on each reload, so pass shared state to tests through the fixture
-  value.
+  or later, whichever version registered the loader.
 - On Node.js, another module `resolve` hook that changes a module's URL
   differently from one load to the next can set the fixture up again while
   the earlier instance is still active. Each worker fixture that names it is
