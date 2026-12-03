@@ -17,7 +17,7 @@ use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, GetUserObjectInformationW, OpenInputDesktop, UOI_NAME,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic, IsWindow, PW_RENDERFULLCONTENT};
+use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsHungAppWindow, IsIconic, IsWindow, PW_RENDERFULLCONTENT};
 
 /// Whether the session is locked: the desktop that takes input is the sign-in screen's, not the user's. `None` when
 /// that cannot be told.
@@ -137,6 +137,12 @@ pub fn screenshot(window: u32, path: &str, deadline: Instant) -> Outcome<f64> {
     }
     if Instant::now() >= deadline {
         return Err(Failure::timeout("the capture"));
+    }
+    // `PrintWindow` waits for the window to draw itself, with no time limit: a window Windows already reads as not
+    // responding is not asked.
+    if unsafe { IsHungAppWindow(hwnd) }.as_bool() {
+        return Err(Failure::refused(codes::APP_UNRESPONSIVE, "the window is not responding, so it cannot draw itself for a capture")
+            .with_details(serde_json::json!({ "retryable": true })));
     }
     let capture = print(hwnd, outer.width as i32, outer.height as i32)?;
     let (width, height, rgba) = cut(&capture, outer, frame).ok_or_else(|| {
