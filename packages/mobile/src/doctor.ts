@@ -92,21 +92,31 @@ async function classifyIosTarget(
   }
   if (!Array.isArray(inventory)) return 'unknown';
   const entries = inventory.filter(
-    (entry): entry is { id?: unknown; name?: unknown; kind?: unknown; platform?: unknown; booted?: unknown } =>
+    (entry): entry is { id?: unknown; name?: unknown; kind?: unknown; platform?: unknown; booted?: unknown; claimedBy?: { session?: unknown } } =>
       typeof entry === 'object' && entry !== null,
   );
-  // One simulator in the pool is enough: the build has to install there too.
-  const kindOf = (selected: readonly { kind?: unknown }[]): IosTargetKind => {
-    if (selected.some((entry) => entry.kind === 'simulator')) return 'simulator';
-    if (selected.length > 0 && selected.every((entry) => entry.kind === 'device')) return 'device';
-    return 'unknown';
-  };
   if (configured.length > 0) {
-    const matched = configured.map((target) => entries.find((entry) => entry.id === target || entry.name === target));
-    return matched.every((entry) => entry !== undefined) ? kindOf(matched as { kind?: unknown }[]) : 'unknown';
+    const matched = configured.map((target) => {
+      const normalized = normalizeDeviceName(target);
+      return entries.find((entry) => entry.id === target || (typeof entry.name === 'string' && normalizeDeviceName(entry.name) === normalized));
+    });
+    if (!matched.every((entry) => entry !== undefined)) return 'unknown';
+    // One simulator in the configured pool is enough: the build has to install there too.
+    if (matched.some((entry) => entry.kind === 'simulator')) return 'simulator';
+    if (matched.every((entry) => entry.kind === 'device')) return 'device';
+    return 'unknown';
   }
   const booted = entries.filter((entry) => entry.platform === 'ios' && entry.booted === true);
-  return booted.length === 0 ? 'simulator' : kindOf(booted);
+  if (booted.length === 0) return 'simulator';
+  const free = booted.filter((entry) => typeof entry.claimedBy?.session !== 'string');
+  if (free.length === 0) return 'unknown';
+  if (free.every((entry) => entry.kind === 'simulator')) return 'simulator';
+  if (free.every((entry) => entry.kind === 'device')) return 'device';
+  return 'unknown';
+}
+
+function normalizeDeviceName(name: string): string {
+  return name.trim().toLowerCase().replace(/[\s_]+/g, ' ');
 }
 
 /**
@@ -138,7 +148,7 @@ async function buildCheck(
   } catch {
     return [{ id: 'app-path', status: 'fail', message: `app.appPath ${resolved} does not exist; build the app or fix the path` }];
   }
-  if (options.platform !== 'ios' || !resolved.endsWith('.app')) {
+  if (options.platform !== 'ios' || !resolved.toLowerCase().endsWith('.app')) {
     return [{ id: 'app-path', status: 'pass', message: resolved }];
   }
 
@@ -178,14 +188,26 @@ async function buildCheck(
   const bundleName = typeof plist.CFBundleName === 'string' && plist.CFBundleName.length > 0
     ? plist.CFBundleName
     : undefined;
-  const appIdentifiers = [bundleId, displayName, bundleName].filter((id): id is string => id !== undefined);
-  if (info.app.bundleId !== undefined && appIdentifiers.length > 0 && !appIdentifiers.includes(info.app.bundleId)) {
-    const reported = bundleId !== undefined ? `CFBundleIdentifier ${bundleId}` : `bundle name ${displayName ?? bundleName}`;
-    return [{
-      id: 'app-path',
-      status: 'fail',
-      message: `app.appPath ${resolved} has ${reported}, but app.bundleId is ${info.app.bundleId}`,
-    }];
+  if (info.app.bundleId !== undefined) {
+    if (info.app.bundleId.includes('.')) {
+      if (bundleId !== undefined && bundleId !== info.app.bundleId) {
+        return [{
+          id: 'app-path',
+          status: 'fail',
+          message: `app.appPath ${resolved} has CFBundleIdentifier ${bundleId}, but app.bundleId is ${info.app.bundleId}`,
+        }];
+      }
+    } else {
+      const appName = displayName ?? bundleName;
+      if (appName !== undefined && appName.toLowerCase() !== info.app.bundleId.toLowerCase()) {
+        const label = displayName !== undefined ? 'CFBundleDisplayName' : 'CFBundleName';
+        return [{
+          id: 'app-path',
+          status: 'fail',
+          message: `app.appPath ${resolved} has ${label} ${appName}, but app.bundleId is ${info.app.bundleId}`,
+        }];
+      }
+    }
   }
 
   return [{ id: 'app-path', status: 'pass', message: resolved }];
