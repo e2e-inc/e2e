@@ -53,11 +53,12 @@ interface ListedNode {
   readonly children: ListedNode[];
 }
 
-/** What `foldListing` returns: the text to show, and how many of the listing's nodes it shows. */
+/** What `foldListing` returns: the text to show, how many of the listing's nodes it shows, and whether the cap cut it. */
 export interface FoldedListing {
   readonly text: string;
   readonly shown: number;
   readonly total: number;
+  readonly capped: boolean;
 }
 
 /**
@@ -159,5 +160,5 @@ export function foldListing(text: string): FoldedListing {
   const listed = out.slice(0, kept);
   const lines = listed.map((entry) => entry.line);
   if (kept < out.length) lines.push(capLine(out.length - kept));
-  return { text: [...lines, ...notes].join('\n'), shown: listed.filter((entry) => entry.node).length, total };
+  return { text: [...lines, ...notes].join('\n'), shown: listed.filter((entry) => entry.node).length, total, capped: kept < out.length };
 }

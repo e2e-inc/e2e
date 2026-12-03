@@ -26,12 +26,13 @@ describe('foldListing', () => {
       ].join('\n'),
       shown: 19,
       total: 45,
+      capped: false,
     });
   });
 
   it('keeps a run of controls, such as a keypad or a soft keyboard, whole up to 60, and folds a longer one', () => {
     const keypad = ['#w1 window "Calc"', ...keys(60)].join('\n');
-    expect(foldListing(keypad)).toEqual({ text: keypad, shown: 61, total: 61 });
+    expect(foldListing(keypad)).toEqual({ text: keypad, shown: 61, total: 61, capped: false });
     const long = foldListing(['#w1 window "Calc"', ...keys(61)].join('\n'));
     expect(long.text.split('\n')).toContain(' … 53 more buttons like these (53 lines folded)');
     expect(long.shown).toBe(9);
@@ -56,6 +57,7 @@ describe('foldListing', () => {
       text: ['#w2 window "New"', ' #b1 button "Open"', '… 41 hidden nodes (scrolled out or collapsed)'].join('\n'),
       shown: 2,
       total: 43,
+      capped: false,
     });
   });
 
@@ -119,6 +121,15 @@ describe('ScreenPresenter with fold', () => {
     expect(text).toContain('Current screen (revision b2, 43 nodes, 19 shown):');
     expect(text).toContain('  … 12 more rows like these (24 lines folded)');
     expect(text.endsWith(`\n${more}`)).toBe(true);
+  });
+
+  it('never shows a screen over the cap whole, though its folded listing and note are no shorter', () => {
+    const short = ['#w1 window', ...Array.from({ length: 259 }, (_, index) => ` #${String(index)} ${index % 2 === 0 ? 'group' : 'region'}`)];
+    // A note as long as the one MCP gives makes the folded text the longer one.
+    const text = new ScreenPresenter({ fold: { more: 'n'.repeat(200) } }).initial(screen('b1', short));
+    expect(text.length).toBeGreaterThan(`Current screen (revision b1, 260 nodes):\n${short.join('\n')}`.length);
+    expect(text.split('\n')[0]).toBe('Current screen (revision b1, 260 nodes, 249 shown):');
+    expect(text).toContain('\n… 11 more lines not shown.\n');
   });
 
   it('leaves a presenter made without fold listing every node', () => {
