@@ -252,6 +252,24 @@ async function leftChecked(control: Step): Promise<boolean | null> {
   }
 }
 
+/**
+ * The checked state of the control that the label the step clicked names
+ * now, when the label is still in the page and names a control other than
+ * `gone`, the one that left. Null when the step's node is the control itself,
+ * the label left too, or it names no control with a checked state.
+ */
+async function checkedNamedNow(step: Step, gone: Step): Promise<boolean | null> {
+  if (gone.backendNodeId === step.backendNodeId) return null;
+  try {
+    const backendNodeId = await step.devtools.followLabel(step.window.page, step.backendNodeId);
+    if (backendNodeId === step.backendNodeId || backendNodeId === gone.backendNodeId) return null;
+    return await readChecked({ ...step, backendNodeId });
+  } catch (cause) {
+    if (isGone(cause)) return null;
+    throw cause;
+  }
+}
+
 async function setChecked(step: Step, want: boolean): Promise<void> {
   const { devtools, window } = step;
   const kind = want ? 'check' : 'uncheck';
@@ -279,12 +297,20 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
       try {
         state = await readChecked(control);
       } catch (cause) {
-        // The control left the page before its state was read. Leaving says nothing either way: a todo list removes
-        // a row once its box is checked, and an app can answer the click with a "Saved" in the box's place, but it can
-        // also cancel the click and render an unchecked copy, under a label that stays or one that goes with it. A
-        // native box is read as it left the page; a custom control, whose state no detached node keeps, is taken to
-        // have done its work. One that goes away after it was read unchanged did not take the click.
-        if (!read && isGone(cause)) {
+        // The control left the page before its state was read. A label that stays and names a new control now, as an
+        // app that renders the box again does, is followed again and that control read, as Playwright reads the
+        // label's control after the click. Otherwise leaving says nothing either way: a todo list removes a row once
+        // its box is checked, and an app can answer the click with a "Saved" in the box's place, but it can also
+        // cancel the click and render an unchecked copy along with its label. A native box is read as it left the
+        // page; a custom control, whose state no detached node keeps, is taken to have done its work. One that goes
+        // away after it was read unchanged did not take the click.
+        if (!isGone(cause)) throw cause;
+        const renamed = await checkedNamedNow(step, control);
+        if (renamed !== null) {
+          if (renamed === want) return true;
+          throw notActionable(`clicking the element did not ${kind} it: the control its label names now is ${want ? 'unchecked' : 'checked'}`);
+        }
+        if (!read) {
           if ((await leftChecked(control)) !== !want) return true;
           throw notActionable(`clicking the element did not ${kind} it: ${control.backendNodeId === step.backendNodeId ? 'it' : 'the control its label names'} left the page ${want ? 'unchecked' : 'checked'}`);
         }
