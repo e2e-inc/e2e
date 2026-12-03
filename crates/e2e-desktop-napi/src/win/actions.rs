@@ -530,7 +530,9 @@ fn select(element: &Element, option: &str, guard: &Guard) -> Outcome<()> {
         unsafe { expand.Expand() }.map_err(|error| uia::refused(&error, "select"))?;
         opened = true;
         until(guard.deadline, || find_option(element, option).is_ok_and(|found| found.is_some()));
-        item = find_option(element, option)?;
+        item = find_option(element, option).inspect_err(|_| {
+            let _ = unsafe { expand.Collapse() };
+        })?;
     }
     let close = |expand: &Option<IUIAutomationExpandCollapsePattern>| {
         if let (true, Some(expand)) = (opened, expand) {
