@@ -201,23 +201,15 @@ A fresh observation, one node per line as `#id role "name" ...`, with the
 current path and revision. Takes no arguments.
 
 A large screen is folded, so that a long list does not fill every later
-turn of the agent's conversation:
+turn of the agent's conversation. Nodes the app reports hidden (scrolled out
+or collapsed), and long runs of like siblings such as table rows, become one
+line each that starts with `…` and counts them:
+`… 94 more rows like these (380 lines folded)`. A folded run keeps a focused
+or selected node listed, and a run of controls folds only when it is far
+longer, so a keypad stays whole. A very long listing ends with a line that
+counts the lines left out. The header then says how many nodes it shows
+(`1639 nodes, 123 shown`).
 
-- A node the app reports hidden (scrolled out or collapsed) is counted, not
-  listed: `… 340 hidden nodes (scrolled out or collapsed)`.
-- A run of more than 12 adjacent siblings with the same role, or with no
-  role, keeps its first 6 and its last 2:
-  `… 94 more rows like these (380 lines folded)`. A member that is focused
-  or selected, or holds such a node, stays listed, unless more than three
-  nodes on the screen carry that state. A run of controls
-  (buttons, text boxes, menu items, and similar) folds only past 60, so a
-  keypad stays whole.
-- The listing stops at 250 lines or 24,000 characters. A node past that
-  point is left out, focused or not.
-
-The header then says how many nodes it shows (`1639 nodes, 123 shown`). A
-screen within those limits that folding would not make shorter is listed
-whole.
 Folded nodes keep their ids, action results report their changes,
 [`locate`](#locate) finds them, and `run_code` reads them
 (`allTextContents()`, `count()`, `screen.tree()`).
