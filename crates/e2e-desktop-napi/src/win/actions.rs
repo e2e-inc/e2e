@@ -885,14 +885,15 @@ fn type_into(entry: &Entry, text: &str, physical: bool, guard: &Guard) -> Outcom
         let target = element.native_window().or_else(|| window_list::focus_window(window_list::owner_thread(window))).unwrap_or(window);
         Route::Window(target)
     };
-    // Physical keys go to whatever app is in front, so each key goes only while the window is still in front.
+    // Physical keys go to whatever app is in front, so each key goes only while the window is still in front. The focus
+    // read can wait on UI Automation, so the front window is read after it.
     let still = || -> Outcome<()> {
-        if physical && !in_front(window) {
-            Err(Failure::refused(codes::ACTION_FAILED, "type: another window came to the front"))
-        } else if holds_focus(element) {
-            Ok(())
-        } else {
+        if !holds_focus(element) {
             Err(Failure::refused(codes::ACTION_FAILED, "type: the control lost the keyboard focus"))
+        } else if physical && !in_front(window) {
+            Err(Failure::refused(codes::ACTION_FAILED, "type: another window came to the front"))
+        } else {
+            Ok(())
         }
     };
     input::type_text(text, route, &guard.run, guard.deadline, &still).map_err(|failure| if focused_now { failure.delivered() } else { failure })
@@ -928,15 +929,15 @@ pub fn press(pid: i32, window: u32, combo: &str, physical: bool, focused_ref: Op
             bring_forward(hwnd)?;
         }
         let after = |failure: Failure| if moved { failure.delivered() } else { failure };
-        // Activation takes time, and the app's handler may move its focus: the run and the focus are checked again
-        // right before the keys go.
-        guard.go("press").map_err(after)?;
+        // Activation takes time, and the app's handler may move its focus: the focus, the front window, and the run are
+        // checked again right before the keys go, the run last, since the focus read can wait on UI Automation.
         if focused.as_ref().is_some_and(|entry| !holds_focus(&entry.element)) {
             return Err(after(lost_focus()));
         }
         if !in_front(hwnd) {
             return Err(after(Failure::refused(codes::ACTION_FAILED, "press: another window came to the front")));
         }
+        guard.go("press").map_err(after)?;
         input::press_physical(&combo).map_err(after)?;
     } else if combo.held() {
         return Err(Failure::refused(
