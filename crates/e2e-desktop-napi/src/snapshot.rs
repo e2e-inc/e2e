@@ -515,7 +515,7 @@ impl Walk {
         if roles::takes_text(role) && ((secure && value_settable) || self.settable(element, "AXSelectedText")) {
             push(&mut out, "TypeText");
         }
-        if can_expand(role, self.settable(element, "AXExpanded"), self.settable(element, "AXDisclosing"), has("AXPress")) {
+        if roles::expandable(role) && can_expand(role, self.settable(element, "AXExpanded"), self.settable(element, "AXDisclosing"), has("AXPress")) {
             push(&mut out, "Expand");
             push(&mut out, "Collapse");
         }
