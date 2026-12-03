@@ -40,21 +40,22 @@ pub struct Shared<T>(pub T);
 unsafe impl<T: windows::core::Interface> Send for Shared<T> {}
 unsafe impl<T: windows::core::Interface> Sync for Shared<T> {}
 
-/// The UI Automation client, created once for the process.
+/// The UI Automation client, created once for the process. A creation that failed is not kept: the next call tries
+/// again. Two threads that both find none may both create one; the first kept is the one every caller gets.
 pub fn automation() -> Result<IUIAutomation, Failure> {
-    static CLIENT: OnceLock<Option<Shared<IUIAutomation>>> = OnceLock::new();
-    let client = CLIENT.get_or_init(|| {
-        let created: windows::core::Result<IUIAutomation> = unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) };
-        let client = created.ok()?;
-        if let Ok(timed) = client.cast::<IUIAutomation2>() {
-            unsafe {
-                let _ = timed.SetConnectionTimeout(CONNECTION_TIMEOUT_MS);
-                let _ = timed.SetTransactionTimeout(TRANSACTION_TIMEOUT_MS);
-            }
+    static CLIENT: OnceLock<Shared<IUIAutomation>> = OnceLock::new();
+    if let Some(shared) = CLIENT.get() {
+        return Ok(shared.0.clone());
+    }
+    let created: windows::core::Result<IUIAutomation> = unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) };
+    let created = created.map_err(|error| Failure::refused(codes::INTERNAL, format!("UI Automation could not be started: {}", error.message())))?;
+    if let Ok(timed) = created.cast::<IUIAutomation2>() {
+        unsafe {
+            let _ = timed.SetConnectionTimeout(CONNECTION_TIMEOUT_MS);
+            let _ = timed.SetTransactionTimeout(TRANSACTION_TIMEOUT_MS);
         }
-        Some(Shared(client))
-    });
-    client.as_ref().map(|shared| shared.0.clone()).ok_or_else(|| Failure::refused(codes::INTERNAL, "UI Automation could not be started"))
+    }
+    Ok(CLIENT.get_or_init(|| Shared(created)).0.clone())
 }
 
 /// One element a snapshot read, which a ref names until its control goes.
