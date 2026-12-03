@@ -43,6 +43,8 @@ interface Compiled {
   readonly maxMarkerLength: number;
   /** Whether a value can match across a line break, holding one or inner whitespace one stands for: the one case an unfinished line cannot be cut from the line before it. */
   readonly spansLines: boolean;
+  /** Whether a value holds a line feed, the one `INSPECT_LINE_BREAK` stands for: only then does an occurrence reach across the indentation of a continued string. */
+  readonly continuesStrings: boolean;
   /** Whether a known name holds a line break, so its marker runs across one: a secret's name is not limited to name characters. */
   readonly namesSpanLines: boolean;
 }
@@ -81,6 +83,7 @@ function compile(values: readonly (readonly [string, string])[], wholeOnly: Read
       maxFormLength: 0,
       maxMarkerLength: 0,
       spansLines: false,
+      continuesStrings: false,
       namesSpanLines: false,
     };
   }
@@ -152,6 +155,7 @@ function compile(values: readonly (readonly [string, string])[], wholeOnly: Read
     maxFormLength: Math.max(...patterns.map(({ maxLength }) => maxLength)),
     maxMarkerLength: Math.max(...markers.map((marker) => marker.length)),
     spansLines: entries.some(([, value]) => value.includes('\n') || /\s/.test(value.trim())),
+    continuesStrings: entries.some(([, value]) => value.includes('\n')),
     namesSpanLines: entries.some(([name]) => name.includes('\n')),
   };
 }
@@ -859,18 +863,18 @@ export class SecretLedger {
    * The marker moves come first: the other way round the cut could land
    * inside an occurrence holding a `<`. Occurrences never overlap, so each
    * move is one, and what is held stays under twice `maxFormLength` plus a
-   * marker, and the indentation of a continued string past what `heldFrom`
-   * counts of it. No occurrence holds a line break unless a value spans lines, so
+   * marker, and with a value that holds a line feed, the indentation of a
+   * continued string past what `heldFrom` counts of it. No occurrence holds a line break unless a value spans lines, so
    * none runs across a cut that follows one: a stream of finished lines is
    * searched once, by `redact`.
    */
   holdFrom(text: string): number {
-    const { pattern, knownMarkers, markers, spansLines, namesSpanLines, maxFormLength, maxMarkerLength } = this.compile();
+    const { pattern, knownMarkers, markers, spansLines, continuesStrings, namesSpanLines, maxFormLength, maxMarkerLength } = this.compile();
     if (pattern === undefined || knownMarkers === undefined) return text.length;
     let lineStart = spansLines ? 0 : text.lastIndexOf('\n') + 1;
     const openBeforeLine = namesSpanLines && lineStart > 0 ? text.lastIndexOf('<', lineStart - 1) : -1;
     if (openBeforeLine !== -1 && lineStart - openBeforeLine < maxMarkerLength) lineStart = 0;
-    let cut = Math.max(lineStart, spansLines ? heldFrom(text, maxFormLength - 1) : text.length - (maxFormLength - 1));
+    let cut = Math.max(lineStart, continuesStrings ? heldFrom(text, maxFormLength - 1) : text.length - (maxFormLength - 1));
     // No known marker runs across `lineStart`, so scanning from it picks the ones `redact` picks. Start and end pairs, flat.
     let spans: readonly number[] = NO_SPANS;
     if (text.includes(MARKER_OPEN, lineStart)) {
