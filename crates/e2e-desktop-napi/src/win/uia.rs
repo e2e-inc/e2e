@@ -37,8 +37,8 @@ pub struct Shared<T>(pub T);
 
 // SAFETY: the pointers are only used from threads in the multithreaded apartment (`prepare_thread`), where COM objects
 // are free-threaded; UI Automation's client objects are.
-unsafe impl<T> Send for Shared<T> {}
-unsafe impl<T> Sync for Shared<T> {}
+unsafe impl<T: windows::core::Interface> Send for Shared<T> {}
+unsafe impl<T: windows::core::Interface> Sync for Shared<T> {}
 
 /// The UI Automation client, created once for the process.
 pub fn automation() -> Result<IUIAutomation, Failure> {
