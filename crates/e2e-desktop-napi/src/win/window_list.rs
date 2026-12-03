@@ -269,8 +269,7 @@ fn popup_home(popup: HWND, windows: &[HWND]) -> Option<HWND> {
 /// Whether a transient popup shows over `window`, as a snapshot assigns it (`popups`): it is read as part of that
 /// window and of no other.
 pub fn popup_of(popup: HWND, window: HWND) -> bool {
-    let windows: Vec<HWND> = top_level(owner_pid(popup)).into_iter().filter(|hwnd| listed(*hwnd)).collect();
-    transient(popup) && popup_home(popup, &windows) == Some(window)
+    transient(popup) && popups(owner_pid(popup), window).contains(&popup)
 }
 
 /// The transient popups of `pid` on screen that show over `window`: the menus, drop-down lists, and tooltips it shows,
