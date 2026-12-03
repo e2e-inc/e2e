@@ -757,7 +757,9 @@ describe('select', () => {
       test('most', { targets: names.slice(1) }, noop);
     });
     const selection = select(col, config({ targets: names.map((name) => ({ name, engine: WEB_ENGINE })) }));
-    expect(Buffer.byteLength(selection.pairs[0]!.skip!.reason)).toBeLessThanOrEqual(8192);
+    const reason = selection.pairs[0]!.skip!.reason;
+    expect(reason.startsWith(`test declares targets [${names[1]}, ${names[2]}`)).toBe(true);
+    expect(Buffer.byteLength(reason)).toBe(8192);
   });
 
   it('rejects a targets option naming a target the config does not declare', async () => {
