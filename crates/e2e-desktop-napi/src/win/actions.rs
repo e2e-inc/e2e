@@ -641,9 +641,11 @@ fn ask(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> Option<isize> 
 }
 
 /// The text a Win32 combo box shows for its selection, read with `WM_GETTEXT`, whose buffer size Windows holds the copy
-/// to: an option's own text (`CB_GETLBTEXT`) is copied whole into a buffer of a size it is never told.
+/// to: an option's own text (`CB_GETLBTEXT`) is copied whole into a buffer of a size it is never told. `None` when the
+/// combo box did not answer, or claims more text than any option holds.
 fn shown_text(combo: HWND) -> Option<String> {
-    let length = usize::try_from(ask(combo, WM_GETTEXTLENGTH, 0, 0)?).ok()?;
+    const MAX_TEXT_UNITS: usize = 1 << 20;
+    let length = usize::try_from(ask(combo, WM_GETTEXTLENGTH, 0, 0)?).ok().filter(|length| *length <= MAX_TEXT_UNITS)?;
     let mut buffer = vec![0u16; length + 1];
     let read = usize::try_from(ask(combo, WM_GETTEXT, buffer.len(), buffer.as_mut_ptr() as isize)?).ok()?;
     Some(String::from_utf16_lossy(&buffer[..read.min(length)]))
