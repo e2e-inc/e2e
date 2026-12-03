@@ -145,9 +145,7 @@ pub fn screenshot(window: u32, path: &str, deadline: Instant) -> Outcome<f64> {
             .with_details(serde_json::json!({ "retryable": true })));
     }
     let capture = print(hwnd, outer.width as i32, outer.height as i32)?;
-    let (width, height, rgba) = cut(&capture, outer, frame).ok_or_else(|| {
-        Failure::refused(codes::ACTION_FAILED, "the window moved while it was captured").with_details(serde_json::json!({ "retryable": true }))
-    })?;
+    let (width, height, rgba) = cut(&capture, outer, frame).ok_or_else(|| Failure::refused(codes::ACTION_FAILED, "the window moved while it was captured"))?;
     write_png(path, width, height, &rgba)?;
     Ok(1.0)
 }
@@ -175,7 +173,7 @@ mod tests {
         let pixels: Vec<u8> = (0..12u8).flat_map(|index| [index, 0, 0, 0]).collect();
         let capture = Capture { width: 4, height: 3, pixels };
         let outer = Rect { x: 10.0, y: 20.0, width: 4.0, height: 3.0 };
-        // The frame starts one pixel left of and above the capture, and ends past its right edge.
+        // The frame starts one pixel left of and above the capture.
         let frame = Rect { x: 9.0, y: 19.0, width: 3.0, height: 3.0 };
         let (width, height, rgba) = cut(&capture, outer, frame).expect("the two overlap");
         assert_eq!((width, height), (2, 2));
