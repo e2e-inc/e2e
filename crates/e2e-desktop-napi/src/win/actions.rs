@@ -371,6 +371,9 @@ fn select_all(element: &Element, guard: &Guard) -> Outcome<()> {
 /// first when its items are listed only while it is open, and closed again after.
 fn select(element: &Element, option: &str, guard: &Guard) -> Outcome<()> {
     require_enabled(element, "select")?;
+    if let Some(combo) = element.native_window().filter(|hwnd| win32_combo(*hwnd)) {
+        return select_in_combo(combo, option, guard);
+    }
     let expand = pattern::<IUIAutomationExpandCollapsePattern>(element, UIA_ExpandCollapsePatternId);
     let mut opened = false;
     let mut item = find_option(element, option)?;
@@ -412,11 +415,86 @@ fn select(element: &Element, option: &str, guard: &Guard) -> Outcome<()> {
     outcome
 }
 
+/// Whether a window is a Win32 combo box that keeps its options' text, which its own messages find and choose: one
+/// drawn by its app with no text of its own (`CBS_OWNERDRAW*` without `CBS_HASSTRINGS`) is chosen through UI Automation.
+fn win32_combo(hwnd: HWND) -> bool {
+    const CBS_OWNERDRAW: u32 = 0x0030;
+    const CBS_HASSTRINGS: u32 = 0x0200;
+    let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) as u32 };
+    window_list::class_name(hwnd).to_ascii_lowercase().contains("combobox") && (style & CBS_OWNERDRAW == 0 || style & CBS_HASSTRINGS != 0)
+}
+
 /// Sends a message to a control of another app and waits for its answer, or `None` when the app did not answer.
 fn ask(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> Option<isize> {
     let mut result = 0usize;
     let sent = unsafe { SendMessageTimeoutW(hwnd, message, WPARAM(wparam), LPARAM(lparam), SMTO_ABORTIFHUNG, IDLE_WAIT_MS, Some(&mut result)) };
     (sent.0 != 0).then_some(result as isize)
+}
+
+/// The text of a Win32 combo box's option.
+fn combo_option(combo: HWND, index: usize) -> Option<String> {
+    const CB_GETLBTEXT: u32 = 0x0148;
+    const CB_GETLBTEXTLEN: u32 = 0x0149;
+    let length = ask(combo, CB_GETLBTEXTLEN, index, 0).filter(|length| *length >= 0)? as usize;
+    let mut buffer = vec![0u16; length + 1];
+    let read = ask(combo, CB_GETLBTEXT, index, buffer.as_mut_ptr() as isize).filter(|read| *read >= 0)? as usize;
+    Some(String::from_utf16_lossy(&buffer[..read.min(length)]))
+}
+
+/// Chooses an option of a Win32 combo box as the user does from its drop-down list, without opening it: the combo box
+/// finds the option whose text is `option` exactly (its own search ignores case, so each match is read back), selects
+/// it, and its parent is told, as the combo box tells it after a pick (`CBN_SELENDOK`, then `CBN_SELCHANGE`), which is
+/// what the app acts on. A list that shows its options only while open offers UI Automation no item to select, and
+/// its Value pattern picks the first option that starts with the text, so neither is used.
+fn select_in_combo(combo: HWND, option: &str, guard: &Guard) -> Outcome<()> {
+    const CB_GETCOUNT: u32 = 0x0146;
+    const CB_GETCURSEL: u32 = 0x0147;
+    const CB_SETCURSEL: u32 = 0x014E;
+    const CB_FINDSTRINGEXACT: u32 = 0x0158;
+    const CBN_SELCHANGE: usize = 1;
+    const CBN_SELENDOK: usize = 9;
+    let unanswered =
+        || Failure::refused(codes::APP_UNRESPONSIVE, "select: the combo box did not answer").with_details(serde_json::json!({ "retryable": true }));
+    let wanted = option.trim();
+    let text = super::wide(wanted);
+    let count = ask(combo, CB_GETCOUNT, 0, 0).ok_or_else(unanswered)?.max(0) as usize;
+    let mut index = None;
+    // Each search starts after the last match and wraps to the top, so it ends once it comes back to the first.
+    let mut after = usize::MAX;
+    let mut first = None;
+    for _ in 0..count {
+        let found = ask(combo, CB_FINDSTRINGEXACT, after, text.as_ptr() as isize).ok_or_else(unanswered)?;
+        if found < 0 || first == Some(found) {
+            break;
+        }
+        first.get_or_insert(found);
+        if combo_option(combo, found as usize).as_deref().map(str::trim) == Some(wanted) {
+            index = Some(found as usize);
+            break;
+        }
+        after = found as usize;
+    }
+    let Some(index) = index else {
+        return Err(Failure::refused(codes::ELEMENT_NOT_FOUND, format!("the control has no option \"{option}\"")));
+    };
+    if ask(combo, CB_GETCURSEL, 0, 0) == Some(index as isize) {
+        return Ok(());
+    }
+    guard.go("select")?;
+    if ask(combo, CB_SETCURSEL, index, 0) != Some(index as isize) {
+        return Err(Failure::unconfirmed(codes::ACTION_FAILED, format!("select: the combo box did not take the option \"{option}\"")));
+    }
+    if let Ok(owner) = unsafe { GetParent(combo) } {
+        let id = unsafe { GetDlgCtrlID(combo) } as usize & 0xFFFF;
+        for code in [CBN_SELENDOK, CBN_SELCHANGE] {
+            ask(owner, WM_COMMAND, (code << 16) | id, combo.0 as isize);
+        }
+    }
+    if ask(combo, CB_GETCURSEL, 0, 0) == Some(index as isize) {
+        Ok(())
+    } else {
+        Err(Failure::unconfirmed(codes::ACTION_FAILED, format!("select: the combo box shows another option than \"{option}\"")))
+    }
 }
 
 /// The element that holds another in the control view.

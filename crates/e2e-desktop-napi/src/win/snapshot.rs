@@ -487,6 +487,7 @@ impl Walk {
             (true, Some(bounds), None) => Some(bounds),
             _ => clip,
         };
+        let mut read_children = false;
         if role == "scrollbar" {
             // A scroll bar's arrows and thumb are its parts, not controls of their own.
         } else if level >= self.max_depth {
@@ -499,6 +500,7 @@ impl Walk {
             self.timed_out = true;
             node.subtree_truncated = true;
         } else {
+            read_children = true;
             let children = self.children(element);
             if children.len() >= MAX_CHILDREN {
                 node.subtree_truncated = true;
@@ -519,6 +521,12 @@ impl Walk {
                     node.children.push(child);
                 }
             }
+        }
+        // An editable combo box holds a text field; one that only lists its choices (a Win32 drop-down list) has none,
+        // though its Value pattern may still take a write, which picks no choice the app hears of.
+        if role == "combobox" && read_children && node.available_actions.contains(&"SetValue") && !node.children.iter().any(|child| child.role == "textfield") {
+            node.available_actions.retain(|action| !matches!(*action, "SetValue" | "TypeText"));
+            node.states.push("readonly");
         }
         if node.name.is_none() && named_by_content(role) {
             let mut texts = Vec::new();
