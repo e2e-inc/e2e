@@ -132,13 +132,16 @@ describe('a strict failure message', () => {
     failsWith(() => e2eExpect(set).toBeInstanceOf(Order), 'expected Set(1) { 1 } to be an instance of Order');
   });
 
-  it('prints a Map subclass and a Map of another realm like a Map, errors without stacks', () => {
+  it('prints a Map subclass, and a Map or a Set of another realm, like its own, errors without stacks', () => {
     class Registry extends Map<string, unknown> {}
     const registry = new Registry([['a', new TypeError('boom')]]);
     failsWith(() => e2eExpect(registry).toBeInstanceOf(Order), "expected Registry(1) [Map] { 'a' => [TypeError: boom] } to be an instance of Order");
     const foreign = runInNewContext('new Set([1])') as Set<unknown>;
     foreign.add(e2eExpect.any(Number));
     vexpect(thrownBy(() => e2eExpect(foreign).toBeInstanceOf(Order)).message).toContain('{ 1, Any<Number> }');
+    const foreignMap = runInNewContext('new Map()') as Map<string, unknown>;
+    foreignMap.set('a', new TypeError('boom'));
+    vexpect(thrownBy(() => e2eExpect(foreignMap).toBeInstanceOf(Order)).message).toContain("{ 'a' => [TypeError: boom] }");
   });
 
   it('keeps the assertion when a Symbol.toStringTag getter throws', () => {
