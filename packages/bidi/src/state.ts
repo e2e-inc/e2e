@@ -1,0 +1,161 @@
+/**
+ * Saved sessions: what a setup test's `session.save` keeps of the attempt
+ * and an ordinary test's restore puts back. The snapshot holds the user
+ * context's cookies, `httpOnly` ones included, and the `localStorage` of
+ * every origin an open tab shows. Restoring replaces the attempt's whole
+ * user context, never merges into it. The harness owns the snapshot once
+ * `capture` returns; nothing here keeps, logs, or prints it.
+ */
+
+import { EngineError, type EngineState } from '@e2e-dev/core/engine';
+import type { Network, Storage } from 'webdriver-bidi-protocol';
+import type { BidiConnection } from './protocol/connection.ts';
+
+const STATE_FORMAT = 'e2e-bidi-storage';
+const STATE_VERSION = 1;
+
+/** The snapshot's data. */
+interface StoredState {
+  readonly cookies: readonly Storage.PartialCookie[];
+  readonly origins: readonly { readonly origin: string; readonly localStorage: readonly (readonly [string, string])[] }[];
+}
+
+/** Captures the user context's cookies and the `localStorage` of each origin the `contexts` show. */
+export async function captureState(connection: BidiConnection, userContext: string, contexts: readonly string[]): Promise<EngineState> {
+  const { cookies } = await connection.send('storage.getCookies', { partition: { type: 'storageKey', userContext } });
+  const origins = new Map<string, (readonly [string, string])[]>();
+  for (const context of contexts) {
+    const read = await readLocalStorage(connection, context).catch(() => undefined);
+    // An opaque origin (about:blank, data:) keeps no storage a restore could put back.
+    if (read === undefined || !/^https?:\/\//.test(read.origin) || origins.has(read.origin)) continue;
+    origins.set(read.origin, read.entries);
+  }
+  const data: StoredState = {
+    cookies: cookies.map((cookie) => ({
+      name: cookie.name,
+      value: cookie.value,
+      domain: cookie.domain,
+      path: cookie.path,
+      httpOnly: cookie.httpOnly,
+      secure: cookie.secure,
+      sameSite: cookie.sameSite,
+      ...(cookie.expiry === undefined ? {} : { expiry: cookie.expiry }),
+    })),
+    origins: [...origins].map(([origin, localStorage]) => ({ origin, localStorage })),
+  };
+  return { format: STATE_FORMAT, version: STATE_VERSION, data };
+}
+
+/** The data of a snapshot this engine wrote, or `INVALID_STATE` for any other, without echoing its contents. */
+export function readState(state: EngineState): StoredState {
+  if (state.format !== STATE_FORMAT || state.version !== STATE_VERSION) {
+    throw new EngineError('INVALID_STATE', `unsupported state format ${state.format}@${String(state.version)}`, { retryable: false });
+  }
+  if (!isStoredState(state.data)) throw new EngineError('INVALID_STATE', 'the saved session is not a bidi storage snapshot', { retryable: false });
+  return state.data;
+}
+
+/** What the browser needs to seed one origin's storage: a tab of the user context to load it in, and a way to close that tab. */
+export interface SeedTabs {
+  open(): Promise<string>;
+  close(context: string): Promise<void>;
+}
+
+/**
+ * Puts a snapshot into a fresh user context: its cookies, then each origin's
+ * `localStorage`, written from a page of that origin in a tab opened for it.
+ * The engine answers that page's request itself with an empty document, so
+ * the app's server never sees it; a browser that cannot intercept loads the
+ * origin's root from the app instead.
+ */
+export async function restoreState(connection: BidiConnection, userContext: string, data: StoredState, tabs: SeedTabs): Promise<void> {
+  const partition = { type: 'storageKey', userContext } as const;
+  for (const cookie of data.cookies) await connection.send('storage.setCookie', { partition, cookie });
+  for (const { origin, localStorage } of data.origins) {
+    if (localStorage.length === 0) continue;
+    const context = await tabs.open();
+    try {
+      await loadBlank(connection, context, `${origin}/`);
+      const answer = await connection.send('script.callFunction', {
+        functionDeclaration: '(entries) => { localStorage.clear(); for (const [key, value] of entries) localStorage.setItem(key, value); }',
+        target: { context },
+        arguments: [{ type: 'array', value: localStorage.map(([key, value]) => ({ type: 'array', value: [{ type: 'string', value: key }, { type: 'string', value }] })) }],
+        awaitPromise: false,
+        resultOwnership: 'none',
+      });
+      if (answer.type === 'exception') throw new EngineError('INVALID_STATE', `the saved session's storage could not be written for ${origin}`, { retryable: false });
+    } finally {
+      await tabs.close(context);
+    }
+  }
+}
+
+/** Loads `url` in `context` as an empty document the engine serves, or from the network when interception is not available. */
+async function loadBlank(connection: BidiConnection, context: string, url: string): Promise<void> {
+  let intercept: string | undefined;
+  let subscription: string | undefined;
+  const stop = connection.on('network.beforeRequestSent', (event) => {
+    if (event.context !== context || !event.isBlocked) return;
+    void connection
+      .send('network.provideResponse', {
+        request: event.request.request,
+        statusCode: 200,
+        reasonPhrase: 'OK',
+        headers: [{ name: 'content-type', value: { type: 'string', value: 'text/html; charset=utf-8' } }],
+        body: { type: 'string', value: '<!doctype html><title></title>' },
+      })
+      .catch(() => undefined);
+  });
+  try {
+    try {
+      const subscribed = await connection.send('session.subscribe', { events: ['network.beforeRequestSent'], contexts: [context] });
+      subscription = (subscribed as { subscription?: string }).subscription;
+      ({ intercept } = await connection.send('network.addIntercept', { phases: ['beforeRequestSent'], contexts: [context], urlPatterns: [{ type: 'string', pattern: url }] }));
+    } catch {
+      // No interception here: the page comes from the app's server.
+    }
+    await connection.send('browsingContext.navigate', { context, url, wait: 'complete' });
+  } finally {
+    stop();
+    if (intercept !== undefined) await connection.send('network.removeIntercept', { intercept }).catch(() => undefined);
+    if (subscription !== undefined) await connection.send('session.unsubscribe', { subscriptions: [subscription] }).catch(() => undefined);
+  }
+}
+
+/** The origin a context shows and its `localStorage` entries. */
+async function readLocalStorage(connection: BidiConnection, context: string): Promise<{ readonly origin: string; readonly entries: (readonly [string, string])[] } | undefined> {
+  const answer = await connection.send('script.callFunction', {
+    functionDeclaration: '() => { const entries = []; for (let index = 0; index < localStorage.length; index += 1) { const key = localStorage.key(index); entries.push([key, localStorage.getItem(key) ?? ""]); } return [location.origin, entries]; }',
+    target: { context },
+    awaitPromise: false,
+    resultOwnership: 'none',
+  });
+  if (answer.type !== 'success' || answer.result.type !== 'array') return undefined;
+  const [origin, entries] = answer.result.value ?? [];
+  if (origin?.type !== 'string' || entries?.type !== 'array') return undefined;
+  const pairs: (readonly [string, string])[] = [];
+  for (const entry of entries.value ?? []) {
+    if (entry.type !== 'array') continue;
+    const [key, value] = entry.value ?? [];
+    if (key?.type === 'string' && value?.type === 'string') pairs.push([key.value, value.value]);
+  }
+  return { origin: origin.value, entries: pairs };
+}
+
+function isStoredState(value: unknown): value is StoredState {
+  if (typeof value !== 'object' || value === null) return false;
+  const { cookies, origins } = value as { cookies?: unknown; origins?: unknown };
+  if (!Array.isArray(cookies) || !Array.isArray(origins)) return false;
+  const isBytes = (bytes: unknown): bytes is Network.BytesValue =>
+    typeof bytes === 'object' && bytes !== null && ((bytes as { type?: unknown }).type === 'string' || (bytes as { type?: unknown }).type === 'base64') && typeof (bytes as { value?: unknown }).value === 'string';
+  const cookieOk = (cookie: unknown): boolean =>
+    typeof cookie === 'object' && cookie !== null && typeof (cookie as { name?: unknown }).name === 'string' && typeof (cookie as { domain?: unknown }).domain === 'string' && isBytes((cookie as { value?: unknown }).value);
+  const originOk = (entry: unknown): boolean =>
+    typeof entry === 'object' &&
+    entry !== null &&
+    typeof (entry as { origin?: unknown }).origin === 'string' &&
+    /^https?:\/\//.test((entry as { origin: string }).origin) &&
+    Array.isArray((entry as { localStorage?: unknown }).localStorage) &&
+    (entry as { localStorage: unknown[] }).localStorage.every((pair) => Array.isArray(pair) && pair.length === 2 && typeof pair[0] === 'string' && typeof pair[1] === 'string');
+  return cookies.every(cookieOk) && origins.every(originOk);
+}

@@ -1,0 +1,116 @@
+/**
+ * Native dialogs of one attempt (alert, confirm, prompt, beforeunload), as
+ * the web engine routes them: the newest handler a test registered answers
+ * each one, and a dialog with none is dismissed and fails the next step, so
+ * a page never hangs on one a test did not expect.
+ */
+
+import { EngineError, isE2EError } from '@e2e-dev/core/engine';
+
+/** A native dialog as a test's handler sees it. */
+export interface Dialog {
+  /** The native dialog kind, independent of its message. */
+  readonly type: 'alert' | 'confirm' | 'prompt' | 'beforeunload';
+  /** The dialog's text. */
+  readonly message: string;
+  /** The text a prompt shows in its field before anyone types; empty for the other kinds. */
+  readonly defaultValue: string;
+  /** Accepts the dialog once, with `text` in a prompt's field. */
+  accept(text?: string): Promise<void>;
+  /** Dismisses the dialog once. */
+  dismiss(): Promise<void>;
+}
+
+/** What answers dialogs: always accept, always dismiss, or a function that decides. */
+export type DialogHandler = 'accept' | 'dismiss' | ((dialog: Dialog) => void | Promise<void>);
+
+/** One dialog the browser opened, and how to answer it. */
+export interface OpenedDialog {
+  readonly type: Dialog['type'];
+  readonly message: string;
+  readonly defaultValue: string;
+  answer(accept: boolean, text?: string): Promise<void>;
+}
+
+export class DialogRouter {
+  private handlers: { readonly handler: DialogHandler }[] = [];
+  private failure: Error | undefined;
+  private readonly running = new Set<Promise<void>>();
+
+  /** Registers a handler (the newest wins) and returns its unsubscribe. */
+  add(handler: DialogHandler): () => void {
+    const registration = { handler };
+    this.handlers.push(registration);
+    return () => {
+      this.handlers = this.handlers.filter((entry) => entry !== registration);
+    };
+  }
+
+  /** The failure a dialog left for the next step, taken once. */
+  take(): Error | undefined {
+    const failure = this.failure;
+    this.failure = undefined;
+    return failure;
+  }
+
+  /** Resolves once every handler running now has returned. */
+  async settled(): Promise<void> {
+    while (this.running.size > 0) await Promise.allSettled(this.running);
+  }
+
+  /** Forgets every handler and failure: a new attempt starts with none. */
+  reset(): void {
+    this.handlers = [];
+    this.failure = undefined;
+  }
+
+  /** Routes one dialog to the newest handler. */
+  dispatch(dialog: OpenedDialog): void {
+    const work = this.route(dialog).finally(() => this.running.delete(work));
+    this.running.add(work);
+  }
+
+  private latch(error: Error): void {
+    this.failure ??= error;
+  }
+
+  private async route(dialog: OpenedDialog): Promise<void> {
+    const handler = this.handlers.at(-1)?.handler;
+    if (handler === undefined) {
+      this.latch(new EngineError('INVALID_STATE', `unhandled ${dialog.type} dialog: ${dialog.message}`, { retryable: false }));
+      await dialog.answer(false).catch(() => undefined);
+      return;
+    }
+    let decided = false;
+    let answered = false;
+    const shown: Dialog = {
+      type: dialog.type,
+      message: dialog.message,
+      defaultValue: dialog.defaultValue,
+      accept: async (text) => {
+        decided = true;
+        await dialog.answer(true, text);
+        answered = true;
+      },
+      dismiss: async () => {
+        decided = true;
+        await dialog.answer(false);
+        answered = true;
+      },
+    };
+    try {
+      if (handler === 'accept') await dialog.answer(true);
+      else if (handler === 'dismiss') await dialog.answer(false);
+      else {
+        await handler(shown);
+        if (!decided) {
+          await dialog.answer(false).catch(() => undefined);
+          this.latch(new EngineError('INVALID_STATE', `dialog handler returned without calling accept or dismiss for ${dialog.type} dialog: ${dialog.message}`, { retryable: false }));
+        }
+      }
+    } catch (cause) {
+      this.latch(isE2EError(cause) || cause instanceof EngineError ? cause : new EngineError('ENGINE_FAILURE', `dialog handler failed: ${cause instanceof Error ? cause.message : String(cause)}`, { retryable: false, cause }));
+      if (!answered) await dialog.answer(false).catch(() => undefined);
+    }
+  }
+}

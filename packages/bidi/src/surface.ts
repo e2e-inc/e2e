@@ -1,0 +1,858 @@
+/**
+ * The BiDi surface: one browser per worker, launched in `init`; one user
+ * context per attempt, made in `startAttempt` and removed in `endAttempt`,
+ * so every test starts with no cookies, storage, or tabs of an earlier one.
+ * Its tabs are the attempt's top-level browsing contexts, in the order they
+ * opened; `screen` reads and acts on the one shown.
+ *
+ * Everything goes through the engine contract of `@e2e-dev/core/engine` and
+ * WebDriver BiDi itself: the engine starts the browser and speaks the
+ * protocol with no automation library between.
+ */
+
+import path from 'node:path';
+import {
+  Deadline,
+  EngineError,
+  pollCondition,
+  sleep,
+  TestError,
+  validateComputedStyleProperties,
+  withTimeout,
+  type ComputedStyleProperty,
+  type ComputedStyleValues,
+  type EngineAppInfo,
+  type EngineAttemptContext,
+  type EngineCleanupContext,
+  type EngineDoctorCheck,
+  type EngineDoctorInfo,
+  type EngineInitInfo,
+  type EngineObserveOptions,
+  type EnginePrepareInfo,
+  type EngineScreenshotOptions,
+  type EngineSnapshot,
+  type EngineState,
+  type LocatorAction,
+  type LocatorExpression,
+  type NodeRef,
+  type OperationContext,
+  type PointerAction,
+  type SemanticNode,
+  type ViewportIntersection,
+  type ViewportPoint,
+  type ViewportSize,
+} from '@e2e-dev/core/engine';
+import { performAtPoint, performOnNode, pressKey, scrollTabTo, swipeTab, typeText, type ActionContext } from './actions.ts';
+import { Budget, answerWithin, withBudget } from './budget.ts';
+import { screenshotFile, screenshotName, withPixels } from './capture.ts';
+import { DialogRouter, type DialogHandler } from './dialogs.ts';
+import type { LocalValue } from './evaluation.ts';
+import { closedTab, invalidState, notActionable, stale } from './errors.ts';
+import { describeBrowser, ensureBrowser, installedExecutable, pinnedVersion } from './install/index.ts';
+import { launchBrowser, type LaunchedBrowser } from './launch/launch.ts';
+import { CLOSED_SHADOW_PRELOAD } from './page-lib.ts';
+import { locateInTab, observeTab, type ReadContext } from './read.ts';
+import { captureState, readState, restoreState } from './state.ts';
+import type { ResolvedBidiOptions } from './options.ts';
+import { ROOT_ID, Tab, type NodeHome } from './tab.ts';
+
+/** How long launching the browser and opening its session may take. */
+const LAUNCH_TIMEOUT_MS = 60_000;
+/** How long the read that hands the trace an action's screen may take. */
+const TRACE_READ_MS = 1_000;
+
+/** The events the surface follows, for every user context. */
+const EVENTS: [string, ...string[]] = [
+  'browsingContext.contextCreated',
+  'browsingContext.contextDestroyed',
+  'browsingContext.userPromptOpened',
+  'browsingContext.navigationStarted',
+  'browsingContext.load',
+  'log.entryAdded',
+];
+
+/** Navigation failures that mean nothing listens where the app should be, in the words the runner's hint reads. */
+const UNREACHABLE: readonly [RegExp, string][] = [
+  [/NS_ERROR_CONNECTION_REFUSED/, 'ERR_CONNECTION_REFUSED'],
+  [/NS_ERROR_UNKNOWN_HOST/, 'ERR_NAME_NOT_RESOLVED'],
+  [/NS_ERROR_NET_TIMEOUT/, 'ERR_CONNECTION_TIMED_OUT'],
+];
+
+export class BidiSurface {
+  private projectRoot = process.cwd();
+  private appInfo: EngineAppInfo = {};
+  private browser: LaunchedBrowser | undefined;
+  private attempt: EngineAttemptContext | undefined;
+  private userContext: string | undefined;
+  private tabList: Tab[] = [];
+  private shown: Tab | undefined;
+  /**
+   * How many tabs the engine is creating itself. The created event can come
+   * before `browsingContext.create` answers, so while one is pending the
+   * events wait in `heldCreations` and are judged once it answered.
+   */
+  private creating = 0;
+  private heldCreations: { readonly context: string; readonly url: string; readonly userContext: string | undefined }[] = [];
+  /** Tabs the engine opened for itself (a restore's storage seeding): never the attempt's. */
+  private readonly ownContexts = new Set<string>();
+  private readonly dialogs = new DialogRouter();
+  private nextId = 1;
+  private artifactCounter = 0;
+  private viewport: ViewportSize;
+  private stopListening: (() => void)[] = [];
+  /** How `init` launched the browser, so an attempt can launch it again when it went away. */
+  private relaunch: ((signal: AbortSignal) => Promise<LaunchedBrowser>) | undefined;
+
+  constructor(private readonly options: ResolvedBidiOptions) {
+    this.viewport = options.viewport;
+  }
+
+  // --- run and worker lifecycle ---
+
+  async prepare(info: EnginePrepareInfo): Promise<void> {
+    if (this.options.executablePath !== undefined) return;
+    await ensureBrowser(this.options.browser, { env: info.env, log: info.log, signal: info.signal });
+  }
+
+  doctor(info: EngineDoctorInfo): Promise<readonly EngineDoctorCheck[]> {
+    if (this.options.executablePath !== undefined) {
+      const executable = path.resolve(info.projectRoot, this.options.executablePath);
+      return Promise.resolve([{ id: 'browser', status: 'pass', message: `${this.options.browser} at ${executable}` }]);
+    }
+    const found = describeBrowser(this.options.browser, info.env);
+    return Promise.resolve([{ id: 'browser', status: found.status, message: found.message }]);
+  }
+
+  async init(info: EngineInitInfo): Promise<void> {
+    this.projectRoot = info.projectRoot;
+    this.appInfo = info.app;
+    const executable =
+      this.options.executablePath !== undefined
+        ? path.resolve(info.projectRoot, this.options.executablePath)
+        : (installedExecutable(this.options.browser, info.env) ?? (await ensureBrowser(this.options.browser, { env: info.env, log: info.log, signal: info.signal })));
+    const launch = (signal: AbortSignal): Promise<LaunchedBrowser> =>
+      launchBrowser({
+        browser: this.options.browser,
+        executable,
+        headed: info.headed,
+        args: this.options.args,
+        env: info.env,
+        timeoutMs: LAUNCH_TIMEOUT_MS,
+        signal,
+      });
+    this.relaunch = launch;
+    const browser = await this.start(() => launch(info.signal));
+    if (this.options.executablePath === undefined && !browser.version.startsWith(pinnedVersion(this.options.browser).split('.')[0]!)) {
+      info.log(`${this.options.browser} reports version ${browser.version}`);
+    }
+  }
+
+  /** Launches the browser and follows its events. */
+  private async start(launch: () => Promise<LaunchedBrowser>): Promise<LaunchedBrowser> {
+    const browser = await launch();
+    this.browser = browser;
+    try {
+      await this.follow(browser);
+    } catch (cause) {
+      await browser.close();
+      this.browser = undefined;
+      throw cause;
+    }
+    return browser;
+  }
+
+  /** A browser that went away (it crashed, or its connection closed) is launched again for the next attempt; the attempt it took down failed with it. */
+  private async ensureRunning(): Promise<void> {
+    const browser = this.browser;
+    if (browser === undefined || browser.running || this.relaunch === undefined) return;
+    for (const stop of this.stopListening) stop();
+    this.stopListening = [];
+    await browser.close();
+    this.browser = undefined;
+    const relaunch = this.relaunch;
+    // The run's init signal is spent by now; the launch has its own timeout, and this bounds it as a whole.
+    await this.start(() => relaunch(AbortSignal.timeout(LAUNCH_TIMEOUT_MS * 2)));
+  }
+
+  async dispose(context: EngineCleanupContext): Promise<void> {
+    await this.endAttempt(context);
+    for (const stop of this.stopListening) stop();
+    this.stopListening = [];
+    const browser = this.browser;
+    this.browser = undefined;
+    await browser?.close();
+  }
+
+  /** Subscribes to the events the surface follows and routes them. */
+  private async follow(browser: LaunchedBrowser): Promise<void> {
+    const { connection } = browser;
+    await connection.send('session.subscribe', { events: EVENTS });
+    // A file chooser a control opens, which `setInputFiles` waits for; a browser without the event leaves such controls unsupported.
+    await connection.send('session.subscribe', { events: ['input.fileDialogOpened'] }).catch(() => undefined);
+    this.stopListening.push(
+      connection.on('browsingContext.contextCreated', (info) => {
+        if (info.parent !== null && info.parent !== undefined) return;
+        const created = { context: info.context, url: info.url, userContext: info.userContext };
+        if (this.creating > 0) this.heldCreations.push(created);
+        else this.adoptPopup(created);
+      }),
+      connection.on('browsingContext.contextDestroyed', (info) => {
+        const index = this.tabList.findIndex((tab) => tab.context === info.context);
+        if (index < 0) return;
+        const [tab] = this.tabList.splice(index, 1);
+        if (tab === undefined) return;
+        tab.closed = true;
+        tab.forget();
+        if (this.shown === tab) this.shown = this.tabList[Math.max(0, index - 1)] ?? this.tabList[0];
+      }),
+      connection.on('browsingContext.userPromptOpened', (info) => {
+        if (this.topLevelOf(info.context) === undefined) return;
+        this.dialogs.dispatch({
+          type: info.type,
+          message: info.message,
+          defaultValue: info.defaultValue ?? '',
+          answer: async (accept, text) => {
+            await connection.send('browsingContext.handleUserPrompt', { context: info.context, accept, ...(text === undefined ? {} : { userText: text }) });
+          },
+        });
+      }),
+      connection.on('log.entryAdded', (entry) => {
+        if (this.attempt === undefined || this.topLevelOf(entry.source.context ?? '') === undefined) return;
+        const level = entry.level === 'error' ? 'error' : entry.level === 'warn' ? 'warning' : 'info';
+        this.attempt.appLog({ source: entry.type === 'javascript' ? 'error' : 'console', level, text: entry.text ?? '' });
+      }),
+    );
+  }
+
+  /** A top-level context nothing of the engine's created: a tab the app opened (window.open, a link with a target), the attempt's, shown only when asked. */
+  private adoptPopup(info: { readonly context: string; readonly url: string; readonly userContext: string | undefined }): void {
+    if (info.userContext !== this.userContext || this.ownContexts.has(info.context)) return;
+    if (this.tabList.some((tab) => tab.context === info.context)) return;
+    const tab = new Tab(this.connection(), info.context);
+    this.tabList.push(tab);
+    void this.sizeTab(tab).catch(() => undefined);
+    this.attempt?.navigation(`the app opened a new tab${info.url === '' || info.url === 'about:blank' ? '' : ` at ${info.url}`}`);
+  }
+
+  /** Creates a top-level context in the attempt's user context, holding the created events until it answered so it is not taken for a popup. */
+  private async createContext(background: boolean): Promise<string> {
+    if (this.userContext === undefined) throw invalidState('a tab is opened inside a test: no attempt is running');
+    this.creating += 1;
+    let context: string | undefined;
+    try {
+      ({ context } = await this.connection().send('browsingContext.create', { type: 'tab', userContext: this.userContext, background }));
+      this.ownContexts.add(context);
+      return context;
+    } finally {
+      this.creating -= 1;
+      if (this.creating === 0) {
+        const held = this.heldCreations;
+        this.heldCreations = [];
+        for (const info of held) this.adoptPopup(info);
+      }
+    }
+  }
+
+  /** The attempt's tab a browsing context belongs to, its own or a frame's. */
+  private topLevelOf(context: string): Tab | undefined {
+    return this.tabList.find((tab) => tab.context === context || tab.owns(context)) ?? this.tabList.find((tab) => tab.context === context);
+  }
+
+  private connection(): LaunchedBrowser['connection'] {
+    if (this.browser === undefined) throw invalidState('the bidi engine was not initialized');
+    if (!this.browser.running) throw new EngineError('INVALID_STATE', `the browser is no longer running${this.browser.lostReason === undefined ? '' : `: ${this.browser.lostReason}`}`, { retryable: false });
+    return this.browser.connection;
+  }
+
+  async startAttempt(context: EngineAttemptContext): Promise<void> {
+    await this.ensureRunning();
+    this.attempt = context;
+    this.artifactCounter = 0;
+    this.dialogs.reset();
+    this.viewport = this.options.viewport;
+    await this.openUserContext();
+    if (this.browser !== undefined) context.environment({ browser: `${this.browser.name} ${this.browser.version}` });
+  }
+
+  async endAttempt(context: EngineCleanupContext): Promise<void> {
+    const userContext = this.userContext;
+    this.userContext = undefined;
+    for (const tab of this.tabList) {
+      tab.closed = true;
+      tab.forget();
+    }
+    this.tabList = [];
+    this.shown = undefined;
+    this.attempt = undefined;
+    this.dialogs.reset();
+    if (userContext !== undefined && this.browser?.running === true) {
+      const closing = this.browser.connection.send('browser.removeUserContext', { userContext });
+      await withTimeout(closing, Math.max(1, context.timeoutMs), () => new Error('removing the user context timed out')).catch(() => undefined);
+    }
+  }
+
+  /** A dialog the test's last step opened has no next step to fail: the attempt fails with it, as a step would. */
+  async settleAttempt(context: EngineCleanupContext): Promise<void> {
+    await answerWithin(this.dialogs.settled(), context.timeoutMs);
+    this.failOnDialog();
+  }
+
+  /** Makes the attempt's user context, with the preload script, and its first tab. */
+  private async openUserContext(): Promise<void> {
+    const connection = this.connection();
+    const { userContext } = await connection.send('browser.createUserContext', {});
+    this.userContext = userContext;
+    await connection.send('script.addPreloadScript', { functionDeclaration: CLOSED_SHADOW_PRELOAD, userContexts: [userContext] });
+    this.shown = await this.newTab();
+  }
+
+  /** Opens a blank tab in the attempt's user context. */
+  private async newTab(): Promise<Tab> {
+    const context = await this.createContext(false);
+    const tab = new Tab(this.connection(), context);
+    this.tabList.push(tab);
+    await this.sizeTab(tab);
+    return tab;
+  }
+
+  private async sizeTab(tab: Tab): Promise<void> {
+    await this.connection().send('browsingContext.setViewport', { context: tab.context, viewport: { width: this.viewport.width, height: this.viewport.height } });
+  }
+
+  // --- the app ---
+
+  /** `app.open(url)`: the shown tab navigates there and the step ends once it loaded. */
+  async open(url: string, operation: OperationContext): Promise<void> {
+    this.failOnDialog();
+    const tab = this.requireTab();
+    await withBudget(operation, 'navigation', (budget) =>
+      tab.exclusive(async () => {
+        try {
+          await budget.send(() => this.connection().send('browsingContext.navigate', { context: tab.context, url, wait: 'complete' }));
+        } catch (cause) {
+          throw unreachable(cause);
+        }
+        tab.keyboard.reset();
+        tab.mouse.reset();
+      }),
+    );
+  }
+
+  /** `app.back()`: the shown tab's previous history entry, once it loaded. */
+  async back(operation: OperationContext): Promise<void> {
+    this.failOnDialog();
+    const tab = this.requireTab();
+    await withBudget(operation, 'back', (budget) =>
+      tab.exclusive(async () => {
+        const before = await tab.call('metrics').then(() => tab.connection.send('browsingContext.getTree', { root: tab.context, maxDepth: 0 }));
+        const from = before.contexts[0]?.url;
+        await budget.send(() => this.connection().send('browsingContext.traverseHistory', { context: tab.context, delta: -1 })).catch((cause: unknown) => {
+          if (cause instanceof Error && /no such history entry/i.test(cause.message)) throw notActionable('the tab has no page to go back to');
+          throw cause;
+        });
+        await pollCondition({
+          deadline: budget.waits,
+          signal: operation.signal,
+          negated: false,
+          evaluate: async () => {
+            const { contexts } = await tab.connection.send('browsingContext.getTree', { root: tab.context, maxDepth: 0 });
+            if (contexts[0]?.url === from) return false;
+            return (await tab.call('readyState').catch(() => 'loading')) === 'complete';
+          },
+          onTimeout: () => new EngineError('OPERATION_TIMEOUT', 'the tab did not show its previous page in time', { retryable: false }),
+        });
+      }),
+    );
+  }
+
+  /** `app.restart()`: closes every tab of the attempt and opens a blank one, keeping cookies and storage. */
+  async restart(operation: OperationContext): Promise<void> {
+    this.failOnDialog();
+    await withBudget(operation, 'app.restart', async () => {
+      const old = [...this.tabList];
+      this.shown = await this.newTab();
+      for (const tab of old) await this.closeContext(tab);
+    });
+  }
+
+  /** `app.clearState()`: a fresh user context, with nothing of the attempt's cookies, storage, or tabs. */
+  async reset(operation: OperationContext): Promise<void> {
+    this.failOnDialog();
+    await withBudget(operation, 'app.clearState', () => this.replaceUserContext());
+  }
+
+  /** Removes the attempt's user context with its tabs and opens a fresh one in its place. */
+  private async replaceUserContext(): Promise<void> {
+    const old = this.userContext;
+    for (const tab of this.tabList) {
+      tab.closed = true;
+      tab.forget();
+    }
+    this.tabList = [];
+    this.shown = undefined;
+    this.ownContexts.clear();
+    this.userContext = undefined;
+    if (old !== undefined) await this.connection().send('browser.removeUserContext', { userContext: old }).catch(() => undefined);
+    await this.openUserContext();
+  }
+
+  /** `resize`: the viewport of the shown tab and of every tab opened after it. */
+  async resize(size: ViewportSize, operation: OperationContext): Promise<void> {
+    this.viewport = size;
+    await withBudget(operation, 'resize', async () => {
+      for (const tab of this.tabList) await this.sizeTab(tab);
+    });
+  }
+
+  private async closeContext(tab: Tab): Promise<void> {
+    tab.closed = true;
+    tab.forget();
+    this.tabList = this.tabList.filter((each) => each !== tab);
+    await this.connection()
+      .send('browsingContext.close', { context: tab.context, promptUnload: false })
+      .catch((cause: unknown) => {
+        if (!closedTab(cause)) throw cause;
+      });
+  }
+
+  // --- saved sessions ---
+
+  /** `session.save`: the attempt's cookies and the storage of the origins its tabs show. */
+  async captureState(operation: OperationContext): Promise<EngineState> {
+    const userContext = this.requireUserContext();
+    return await withBudget(operation, 'state capture', () => captureState(this.connection(), userContext, this.tabList.filter((tab) => !tab.closed).map((tab) => tab.context)));
+  }
+
+  /** A restored session: a fresh user context with the snapshot's cookies and storage, replacing everything of the attempt's. */
+  async restoreState(state: EngineState, operation: OperationContext): Promise<void> {
+    const data = readState(state);
+    await withBudget(operation, 'state restore', async () => {
+      await this.replaceUserContext();
+      const userContext = this.requireUserContext();
+      await restoreState(this.connection(), userContext, data, {
+        open: () => this.createContext(true),
+        close: async (context) => {
+          await this.connection()
+            .send('browsingContext.close', { context, promptUnload: false })
+            .catch(() => undefined);
+          this.ownContexts.delete(context);
+        },
+      });
+    });
+  }
+
+  // --- reading ---
+
+  private readContext(): ReadContext {
+    return {
+      testIdAttribute: this.options.testIdAttribute,
+      site: this.appInfo.site,
+      reserveIds: (count) => {
+        const first = this.nextId;
+        this.nextId += count;
+        return first;
+      },
+    };
+  }
+
+  private tabsFact(tab: Tab): EngineSnapshot['tabs'] {
+    const active = this.tabList.indexOf(tab);
+    return this.tabList.length > 1 && active >= 0 ? { count: this.tabList.length, active } : undefined;
+  }
+
+  async observe(operation: OperationContext, options?: EngineObserveOptions): Promise<EngineSnapshot> {
+    return await withBudget(operation, 'observe', async (budget) => {
+      const tab = this.shown;
+      if (tab === undefined || tab.closed) return { root: { ref: { id: ROOT_ID, revision: '' }, role: 'document' }, viewport: this.viewport };
+      const snapshot = await observeTab(tab, this.readContext(), Date.now() + budget.deadline.remaining(), this.tabsFact(tab));
+      return options?.pixels === true ? await withPixels(tab, snapshot, options.fullPage === true) : snapshot;
+    });
+  }
+
+  async locate(expression: LocatorExpression, operation: OperationContext): Promise<readonly SemanticNode[]> {
+    this.failOnDialog();
+    return await withBudget(operation, 'locate', async (budget) => {
+      const tab = this.shown;
+      if (tab === undefined || tab.closed) return [];
+      const { nodes, screen } = await locateInTab(tab, this.readContext(), expression, Date.now() + budget.deadline.remaining());
+      const sink = this.attempt?.screen;
+      if (sink !== undefined) {
+        try {
+          sink(screen);
+        } catch {
+          // The trace is evidence; a sink that throws never fails the step.
+        }
+      }
+      return nodes;
+    });
+  }
+
+  /** Hands the trace the screen an action left: bounded to a second, and never failing the action. */
+  private async traceScreen(tab: Tab): Promise<void> {
+    const sink = this.attempt?.screen;
+    if (sink === undefined || tab.closed) return;
+    try {
+      const snapshot = await answerWithin(observeTab(tab, this.readContext(), Date.now() + TRACE_READ_MS), TRACE_READ_MS);
+      if (snapshot !== undefined) sink(snapshot);
+    } catch {
+      // The trace is evidence; a read that fails or a sink that throws never fails the step.
+    }
+  }
+
+  // --- acting ---
+
+  private actions(): ActionContext {
+    return { projectRoot: this.projectRoot, home: (ref) => this.home(ref) };
+  }
+
+  /** Where a node of the attempt lives; stale when no tab of the attempt has it. */
+  private home(ref: { readonly id: string }): NodeHome {
+    if (ref.id === ROOT_ID) return this.requireTab().home(ROOT_ID);
+    const tab = this.tabList.find((each) => each.owns(ref.id));
+    if (tab === undefined) throw stale(`node ${ref.id} is in no open tab`);
+    return tab.home(ref.id);
+  }
+
+  /** Fails the step that follows a dialog nothing answered, or whose handler failed. */
+  failOnDialog(): void {
+    const unhandled = this.dialogs.take();
+    if (unhandled !== undefined) throw unhandled;
+  }
+
+  private requireTab(): Tab {
+    this.failOnDialog();
+    const tab = this.shown;
+    if (tab === undefined || tab.closed) throw invalidState('no tab is open');
+    return tab;
+  }
+
+  /**
+   * Every action goes through here: its input within the operation's budget,
+   * one gesture at a time per tab, then time for the UI to settle when an
+   * agent acts, then the screen it left for the trace.
+   */
+  private async act(operation: OperationContext, label: string, tab: Tab, input: (budget: Budget) => Promise<void>): Promise<void> {
+    await withBudget(operation, label, (budget) => tab.exclusive(() => input(budget)));
+    if (operation.origin === 'agent' && this.options.settleMs > 0) await sleep(Math.min(this.options.settleMs, operation.timeoutMs), operation.signal);
+    await this.traceScreen(tab);
+  }
+
+  async perform(ref: NodeRef, action: LocatorAction, operation: OperationContext): Promise<void> {
+    this.failOnDialog();
+    if (ref.id === ROOT_ID) {
+      const tab = this.requireTab();
+      if (action.kind === 'scrollIntoView') return;
+      if (action.kind === 'swipe') return await this.act(operation, 'swipe', tab, (budget) => swipeTab(tab, action, budget));
+      if (action.kind === 'scrollTo') return await this.act(operation, 'scrollTo', tab, (budget) => scrollTabTo(tab, action.edge, budget));
+      throw notActionable(`the page takes swipe, scrollTo, and scrollIntoView only, not ${action.kind}; act on a node`);
+    }
+    const home = this.home(ref);
+    await this.act(operation, action.kind, home.tab, (budget) => performOnNode(this.actions(), home, action, budget));
+  }
+
+  async performAt(point: ViewportPoint, action: PointerAction, operation: OperationContext): Promise<void> {
+    const tab = this.requireTab();
+    await this.act(operation, action.kind, tab, (budget) => performAtPoint(tab, point, action, budget));
+  }
+
+  async typeText(text: string, options: { readonly replace: boolean }, operation: OperationContext): Promise<void> {
+    const tab = this.requireTab();
+    await this.act(operation, 'keyboard.type', tab, (budget) => typeText(tab, text, options.replace, budget));
+  }
+
+  async pressKey(key: string, operation: OperationContext): Promise<void> {
+    const tab = this.requireTab();
+    await this.act(operation, 'keyboard.press', tab, (budget) => pressKey(tab, key, budget));
+  }
+
+  /** The fixture's keyboard and mouse: input to the shown tab, taking its turn after the gestures before it. */
+  async input(label: string, send: (tab: Tab, budget: Budget) => Promise<void>, operation: OperationContext): Promise<void> {
+    const tab = this.requireTab();
+    await this.act(operation, label, tab, (budget) => send(tab, budget));
+  }
+
+  // --- reads of one node ---
+
+  async readStyle(ref: NodeRef, properties: readonly ComputedStyleProperty[], operation: OperationContext): Promise<ComputedStyleValues> {
+    const requested = validateComputedStyleProperties(properties);
+    const home = this.home(ref);
+    return await withBudget(operation, 'read computed style', () => home.tab.op(home, 'readStyle', requested) as Promise<ComputedStyleValues>);
+  }
+
+  async viewportIntersection(ref: NodeRef, operation: OperationContext): Promise<ViewportIntersection> {
+    const home = this.home(ref);
+    return await withBudget(operation, 'measure viewport intersection', () => home.tab.op(home, 'viewportIntersection'));
+  }
+
+  // --- tabs ---
+
+  async switchTab(index: number, operation: OperationContext): Promise<void> {
+    const tab = this.tabList[index];
+    if (tab === undefined) throw new TestError('ACTION_FAILED', `there is no tab ${index}; ${this.tabList.length} tab(s) are open`);
+    await withBudget(operation, 'switch tab', async () => {
+      await this.connection().send('browsingContext.activate', { context: tab.context }).catch(() => undefined);
+      this.shown = tab;
+    });
+  }
+
+  async closeTab(index: number, operation: OperationContext): Promise<void> {
+    const tab = this.tabList[index];
+    if (tab === undefined) throw new TestError('ACTION_FAILED', `there is no tab ${index}; ${this.tabList.length} tab(s) are open`);
+    if (this.tabList.length === 1) throw new TestError('ACTION_FAILED', 'the last open tab cannot be closed');
+    await withBudget(operation, 'close tab', async () => {
+      const position = this.tabList.indexOf(tab);
+      await this.closeContext(tab);
+      if (this.shown === tab) this.shown = this.tabList[Math.max(0, position - 1)];
+    });
+  }
+
+  /** The attempt's open tabs, in the order they opened. */
+  openTabs(): readonly Tab[] {
+    return this.tabList;
+  }
+
+  /** The tab `screen` reads. */
+  shownTab(): Tab {
+    return this.requireTab();
+  }
+
+  /** Shows one of the attempt's tabs. */
+  async showTab(tab: Tab, operation: OperationContext): Promise<void> {
+    const index = this.tabList.indexOf(tab);
+    if (index < 0) throw new TestError('ACTION_FAILED', 'the tab has closed');
+    await this.switchTab(index, operation);
+  }
+
+  /** Opens a blank tab and shows it. */
+  async openTab(operation: OperationContext): Promise<Tab> {
+    return await withBudget(operation, 'new tab', async () => {
+      const tab = await this.newTab();
+      this.shown = tab;
+      return tab;
+    });
+  }
+
+  /** Closes one tab, any one: the shown one next is the one before it. */
+  async closeOne(tab: Tab, operation: OperationContext): Promise<void> {
+    if (tab.closed) return;
+    const position = this.tabList.indexOf(tab);
+    await withBudget(operation, 'close tab', async () => {
+      await this.closeContext(tab);
+      if (this.shown === tab) this.shown = this.tabList[Math.max(0, position - 1)] ?? this.tabList[0];
+    });
+  }
+
+  /** Runs `trigger` and waits for a tab the app opens, then shows it. */
+  async waitForPopup(trigger: () => Promise<void>, operation: OperationContext): Promise<Tab> {
+    const before = new Set(this.tabList);
+    const deadline = new Deadline(operation.timeoutMs);
+    await trigger();
+    let opened: Tab | undefined;
+    await pollCondition({
+      deadline,
+      signal: operation.signal,
+      negated: false,
+      evaluate: () => {
+        opened = this.tabList.find((tab) => !before.has(tab));
+        return Promise.resolve(opened !== undefined);
+      },
+      onTimeout: () => new TestError('ACTION_FAILED', `no tab opened within ${operation.timeoutMs}ms`),
+    });
+    if (opened === undefined) throw invalidState('the tab was lost');
+    this.shown = opened;
+    return opened;
+  }
+
+  // --- what the fixture asks ---
+
+  /** The browser's name and version. */
+  identity(): { readonly name: string; readonly version: string } {
+    if (this.browser === undefined) throw invalidState('the bidi engine was not initialized');
+    return { name: this.browser.name, version: this.browser.version };
+  }
+
+  /** The URL a tab shows, as the browser reports it. */
+  async urlOf(tab: Tab): Promise<string> {
+    const { contexts } = await this.connection().send('browsingContext.getTree', { root: tab.context, maxDepth: 0 });
+    return contexts[0]?.url ?? '';
+  }
+
+  /** `browser.goto()`: the tab navigates to `url` and the step ends once the page loaded (`complete`) or its DOM is parsed (`interactive`). */
+  async navigate(tab: Tab, url: string, wait: 'complete' | 'interactive', operation: OperationContext): Promise<void> {
+    this.failOnDialog();
+    await withBudget(operation, 'browser.goto', (budget) =>
+      tab.exclusive(async () => {
+        try {
+          await budget.send(() => this.connection().send('browsingContext.navigate', { context: tab.context, url, wait }));
+        } catch (cause) {
+          throw unreachable(cause);
+        }
+        tab.keyboard.reset();
+        tab.mouse.reset();
+      }),
+    );
+  }
+
+  /** The title of the tab's document. */
+  async titleOf(tab: Tab, operation: OperationContext): Promise<string> {
+    return await withBudget(operation, 'title', async (budget) => {
+      const answer = await budget.send(() =>
+        this.connection().send('script.evaluate', { expression: 'document.title', target: { context: tab.context }, awaitPromise: false, resultOwnership: 'none' }),
+      );
+      return answer.type === 'success' && answer.result.type === 'string' ? answer.result.value : '';
+    });
+  }
+
+  /** The URL the tab shows, within the operation's budget. */
+  async currentUrl(tab: Tab, operation: OperationContext): Promise<string> {
+    return await withBudget(operation, 'url', () => this.urlOf(tab));
+  }
+
+  /** `browser.reload()`: the tab's document loaded again. */
+  async reload(tab: Tab, operation: OperationContext): Promise<void> {
+    this.failOnDialog();
+    await withBudget(operation, 'browser.reload', (budget) => tab.exclusive(() => budget.send(() => this.connection().send('browsingContext.reload', { context: tab.context, wait: 'complete' }))));
+  }
+
+  /** `browser.forward()`: the tab's next history entry. */
+  async traverse(tab: Tab, delta: number, operation: OperationContext): Promise<void> {
+    this.failOnDialog();
+    await withBudget(operation, delta < 0 ? 'browser.back' : 'browser.forward', (budget) =>
+      tab.exclusive(async () => {
+        await budget.send(() => this.connection().send('browsingContext.traverseHistory', { context: tab.context, delta }));
+        await pollCondition({
+          deadline: budget.waits,
+          signal: operation.signal,
+          negated: false,
+          evaluate: async () => (await tab.call('readyState').catch(() => 'loading')) === 'complete',
+          onTimeout: () => new EngineError('OPERATION_TIMEOUT', 'the tab did not load the page in time', { retryable: false }),
+        });
+      }),
+    );
+  }
+
+  /**
+   * Runs test code in the tab's page behind the boundary of
+   * `evaluationDeclaration` and answers the JSON text it resolved to, which
+   * `decodeEvaluation` reads.
+   */
+  async evaluate(tab: Tab, declaration: string, arg: LocalValue, operation: OperationContext): Promise<string> {
+    this.failOnDialog();
+    return await withBudget(operation, 'browser.evaluate', async (budget) => {
+      const answer = await budget.send(() =>
+        this.connection().send('script.callFunction', {
+          functionDeclaration: declaration,
+          target: { context: tab.context },
+          arguments: [arg],
+          awaitPromise: true,
+          resultOwnership: 'none',
+          userActivation: true,
+        }),
+      );
+      if (answer.type === 'exception') throw new TestError('EVALUATE_FAILED', `browser.evaluate: ${answer.exceptionDetails.text}`);
+      const { result } = answer;
+      if (result.type !== 'string') throw new TestError('EVALUATE_FAILED', 'page evaluation returned an unreadable result');
+      return result.value;
+    });
+  }
+
+  /** The attempt's cookies, as the browser stores them for its user context. */
+  async cookies(operation: OperationContext): Promise<readonly BrowserCookie[]> {
+    const userContext = this.requireUserContext();
+    return await withBudget(operation, 'browser.cookies', async () => {
+      const { cookies } = await this.connection().send('storage.getCookies', { partition: { type: 'storageKey', userContext } });
+      return cookies.map((cookie) => ({
+        name: cookie.name,
+        value: cookie.value.type === 'string' ? cookie.value.value : Buffer.from(cookie.value.value, 'base64').toString('utf8'),
+        domain: cookie.domain,
+        path: cookie.path,
+        httpOnly: cookie.httpOnly,
+        secure: cookie.secure,
+        sameSite: cookie.sameSite === 'strict' ? 'Strict' : cookie.sameSite === 'lax' ? 'Lax' : 'None',
+        ...(cookie.expiry === undefined ? {} : { expires: cookie.expiry }),
+      }));
+    });
+  }
+
+  /** Sets cookies in the attempt's user context. */
+  async setCookies(cookies: readonly BrowserCookie[], operation: OperationContext): Promise<void> {
+    const userContext = this.requireUserContext();
+    await withBudget(operation, 'browser.setCookies', async () => {
+      for (const cookie of cookies) {
+        await this.connection().send('storage.setCookie', {
+          partition: { type: 'storageKey', userContext },
+          cookie: {
+            name: cookie.name,
+            value: { type: 'string', value: cookie.value },
+            domain: cookie.domain,
+            ...(cookie.path === undefined ? {} : { path: cookie.path }),
+            ...(cookie.httpOnly === undefined ? {} : { httpOnly: cookie.httpOnly }),
+            ...(cookie.secure === undefined ? {} : { secure: cookie.secure }),
+            ...(cookie.sameSite === undefined ? {} : { sameSite: cookie.sameSite === 'Strict' ? 'strict' : cookie.sameSite === 'Lax' ? 'lax' : 'none' }),
+            ...(cookie.expires === undefined ? {} : { expiry: Math.round(cookie.expires) }),
+          },
+        });
+      }
+    });
+  }
+
+  /** Deletes cookies of the attempt's user context: every one, or those listed. */
+  async clearCookies(only: readonly BrowserCookie[] | undefined, operation: OperationContext): Promise<void> {
+    const userContext = this.requireUserContext();
+    await withBudget(operation, 'browser.clearCookies', async () => {
+      const partition = { type: 'storageKey', userContext } as const;
+      if (only === undefined) {
+        await this.connection().send('storage.deleteCookies', { partition });
+        return;
+      }
+      for (const cookie of only) {
+        await this.connection().send('storage.deleteCookies', { partition, filter: { name: cookie.name, domain: cookie.domain, ...(cookie.path === undefined ? {} : { path: cookie.path }) } });
+      }
+    });
+  }
+
+  private requireUserContext(): string {
+    if (this.userContext === undefined) throw invalidState('the browser is used inside a test: no attempt is running');
+    return this.userContext;
+  }
+
+  /** `browser.onDialog()`: answers the page's dialogs from now on, until what it returns is called. */
+  onDialog(handler: DialogHandler): () => void {
+    return this.dialogs.add(handler);
+  }
+
+  // --- pixels ---
+
+  async screenshot(label: string | undefined, operation: OperationContext, options?: EngineScreenshotOptions): Promise<string> {
+    const tab = this.requireTab();
+    const attempt = this.attempt;
+    if (attempt === undefined) throw invalidState('a screenshot is taken inside a test');
+    return await withBudget(operation, 'screenshot', async () => {
+      this.artifactCounter += 1;
+      return await screenshotFile(tab, attempt.artifactsDir, screenshotName(this.artifactCounter, label), options);
+    });
+  }
+}
+
+/** A cookie, as the fixture reads and writes it. */
+export interface BrowserCookie {
+  readonly name: string;
+  readonly value: string;
+  readonly domain: string;
+  readonly path?: string;
+  /** Seconds since the epoch; absent for a session cookie. */
+  readonly expires?: number;
+  readonly httpOnly?: boolean;
+  readonly secure?: boolean;
+  readonly sameSite?: 'Strict' | 'Lax' | 'None';
+}
+
+/** A navigation failure with the browser's words for nothing listening said the way the runner's hint reads them. */
+function unreachable(cause: unknown): unknown {
+  if (!(cause instanceof Error)) return cause;
+  for (const [pattern, word] of UNREACHABLE) {
+    if (pattern.test(cause.message)) return new EngineError('ENGINE_FAILURE', `navigation failed: ${word} (${cause.message.split('\n')[0]})`, { retryable: false, cause });
+  }
+  return cause;
+}
+
