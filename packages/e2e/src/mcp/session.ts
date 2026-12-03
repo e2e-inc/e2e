@@ -835,7 +835,7 @@ export class SessionHost {
         session: z.string().min(1).optional().describe(SESSION_ARGUMENT),
       }).strict(),
       readOnly: false,
-      openWorld: false,
+      openWorld: true,
       call: async (args) => textResult(await this.close('closed by the agent', args.session)),
     });
   }
