@@ -26,6 +26,30 @@ export interface EngineReleases {
   pinOf(version: string): string | undefined;
 }
 
+/**
+ * The engine's releases from its `@e2e-dev/mobile@<version>` tags, read
+ * through `git` (which answers undefined when the command fails); undefined
+ * in a checkout without them.
+ */
+export function engineReleases(git: (...args: string[]) => string | undefined): EngineReleases | undefined {
+  const prefix = `${ENGINE}@`;
+  // Only the tags HEAD contains: a release fetched from a newer main is not one this branch's floors can admit.
+  const listed = git('tag', '--merged', 'HEAD', '--list', `${prefix}*`);
+  // A git that cannot run is not a checkout without tags: the floors would go unchecked with only a note.
+  if (listed === undefined) throw new Error(`check-peer-ranges: git could not list the ${prefix} tags, so the agent-device floors cannot be checked`);
+  const versions = listed.split('\n').map((tag) => tag.trim()).filter((tag) => tag.startsWith(prefix)).map((tag) => tag.slice(prefix.length));
+  if (versions.length === 0) return undefined;
+  const pins = new Map<string, string | undefined>();
+  const pinOf = (version: string): string | undefined => {
+    if (!pins.has(version)) {
+      const manifest = git('show', `${prefix}${version}:packages/mobile/package.json`);
+      pins.set(version, manifest === undefined ? undefined : (JSON.parse(manifest) as { dependencies?: Record<string, string> }).dependencies?.['agent-device']);
+    }
+    return pins.get(version);
+  };
+  return { versions: versions.filter((version) => !version.includes('-')).toSorted(compareVersions), pinOf };
+}
+
 /** Whether `name` is agent-device or one of its device-cloud plugins. */
 function isAgentDevicePackage(name: string): boolean {
   return name === 'agent-device' || name.startsWith('@agent-device/');
@@ -35,7 +59,7 @@ function isAgentDevicePackage(name: string): boolean {
 const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
 /** Compares two `major.minor.patch` versions, ignoring any prerelease. */
-export function compareVersions(a: string, b: string): number {
+function compareVersions(a: string, b: string): number {
   const parts = (version: string) => version.split(/[.-]/).slice(0, 3).map(Number);
   const [x, y] = [parts(a), parts(b)];
   for (let index = 0; index < 3; index += 1) {
@@ -80,7 +104,10 @@ export function agentDevicePins(manifests: readonly PackageManifest[], releases:
     problems.push(`${ENGINE} depends on agent-device ${JSON.stringify(version)}, not an exact version; a lease compares the installed copy with it and fails`);
   }
   const current = engine.version ?? '0.0.0';
-  const floors = releases === undefined ? undefined : floorRule(releases, version, current);
+  const newest = releases?.versions.at(-1);
+  // The release being cut is the one right after the newest tag. A current version further ahead means releases went untagged here, and it may be one of them, on another pin.
+  const stale = newest !== undefined && compareVersions(current, newest) > 0 && !nextReleases(newest).includes(current);
+  const floors = releases === undefined || stale ? undefined : floorRule(releases, version, current);
   for (const manifest of manifests) {
     // npm installs an optional dependency over a same-named regular one, so it is the one held to the pin.
     const drivers = Object.entries({ ...manifest.dependencies, ...manifest.optionalDependencies }).filter(([name]) => isAgentDevicePackage(name));
@@ -104,6 +131,7 @@ export function agentDevicePins(manifests: readonly PackageManifest[], releases:
     if (problem !== undefined) problems.push(`${manifest.name} peers on ${ENGINE} ${JSON.stringify(range)}, but ${problem}`);
   }
   if (releases === undefined) notes.push(`${ENGINE} floors not checked: this checkout has no ${ENGINE}@ tags (git fetch --tags)`);
+  else if (stale) notes.push(`${ENGINE} floors not checked: the ${ENGINE}@ tags stop at ${newest}, releases before ${current} (git fetch --tags)`);
   return { version, pinned: pinned.toSorted(), problems, notes };
 }
 
@@ -126,11 +154,13 @@ function floorRule(releases: EngineReleases, pin: string, current: string): (flo
     const lastOffPin = offPin.findLast(below);
     // A suggestion stays in the floor's major, or the range it produces would not have the wide shape.
     const valid = (release: string) =>
-      below(release) && Number(release.split('.')[0]) === Number(floor.split('.')[0]) && (lastOffPin === undefined || compareVersions(release, lastOffPin) > 0);
+      Number(release.split('.')[0]) === Number(floor.split('.')[0]) && (lastOffPin === undefined || compareVersions(release, lastOffPin) > 0);
     // The lowest floor that admits only releases on the pin: the first tag past the last one on another pin, else the release being cut.
     const candidates = currentTagged ? nextReleases(current) : [current];
     const lowest = tagged.find(valid) ?? candidates.find(valid) ?? candidates[0];
-    const fix = `set it to >=${lowest}, the first ${ENGINE} release on agent-device ${pin}`;
+    // An untagged current version is read as the release being cut, which a checkout missing only its tag cannot tell apart.
+    const unlessReleased = currentTagged ? '' : ` (if ${current} is already released, git fetch --tags first)`;
+    const fix = `set it to >=${lowest}, the first ${ENGINE} release on agent-device ${pin}${unlessReleased}`;
     const admitted = offPin.find((release) => compareVersions(release, floor) >= 0 && below(release));
     if (admitted !== undefined) {
       return `${ENGINE} ${admitted}, which that range admits, pins agent-device ${JSON.stringify(releases.pinOf(admitted))}, not ${JSON.stringify(pin)}: ${fix}`;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { agentDevicePins, type EngineReleases } from './agent-device-pins.ts';
+import { agentDevicePins, engineReleases, type EngineReleases } from './agent-device-pins.ts';
 import type { PackageManifest } from './public-packages.ts';
 
 const engine: PackageManifest = { name: '@e2e-dev/mobile', version: '0.12.9', dependencies: { 'agent-device': '0.21.44' } };
@@ -198,6 +198,18 @@ describe('agentDevicePins', () => {
     assert.equal(notes.length, 1);
   });
 
+  it('skips the floors when the tags stop releases before the current version', () => {
+    const ahead = { ...engine, version: '0.13.1' };
+    const { problems, notes } = agentDevicePins([ahead, provider('@e2e-dev/e2b', 'agent-device', '0.21.44', '0.12.6')], history);
+    assert.deepEqual(problems, []);
+    assert.match(notes[0]!, /tags stop at 0\.12\.9, releases before 0\.13\.1 \(git fetch --tags\)/);
+  });
+
+  it('says to fetch tags before trusting an untagged current version as the floor', () => {
+    const { problems } = agentDevicePins([{ ...engine, version: '0.12.10' }, provider('@e2e-dev/limrun', 'agent-device', '0.21.44', '0.12.9')], history);
+    assert.match(problems[0]!, /if 0\.12\.10 is already released, git fetch --tags first/);
+  });
+
   it('reports a missing engine pin instead of passing', () => {
     const { problems } = agentDevicePins([{ name: '@e2e-dev/mobile' }], history);
     assert.equal(problems.length, 1);
@@ -207,5 +219,37 @@ describe('agentDevicePins', () => {
     const { problems, pinned } = agentDevicePins([engine, { name: '@e2e-dev/web', dependencies: { 'playwright-core': '1.65.1' } }], history);
     assert.deepEqual(problems, []);
     assert.deepEqual(pinned, ['@e2e-dev/mobile']);
+  });
+});
+
+describe('engineReleases', () => {
+  /** A git that knows `tags` and the engine manifest each one holds. */
+  function git(tags: Record<string, string | undefined>, calls: string[][] = []): (...args: string[]) => string | undefined {
+    return (...args) => {
+      calls.push(args);
+      if (args[0] === 'tag') return `${Object.keys(tags).join('\n')}\n`;
+      const pin = tags[args[1]!.split(':')[0]!];
+      return pin === undefined ? undefined : JSON.stringify({ dependencies: { 'agent-device': pin } });
+    };
+  }
+
+  it('lists the stable releases HEAD contains, oldest first, with the agent-device each pinned', () => {
+    const calls: string[][] = [];
+    const listed = engineReleases(
+      git({ '@e2e-dev/mobile@0.12.10': '0.21.44', '@e2e-dev/mobile@0.13.0-canary.1': '0.21.45', '@e2e-dev/mobile@0.12.9': '0.21.42', '@e2e-dev/mobile@0.2.0': undefined }, calls),
+    );
+    assert.deepEqual(calls[0], ['tag', '--merged', 'HEAD', '--list', '@e2e-dev/mobile@*']);
+    assert.deepEqual(listed?.versions, ['0.2.0', '0.12.9', '0.12.10']);
+    assert.equal(listed?.pinOf('0.12.10'), '0.21.44');
+    assert.equal(listed?.pinOf('0.2.0'), undefined);
+    assert.deepEqual(calls.at(-2), ['show', '@e2e-dev/mobile@0.12.10:packages/mobile/package.json']);
+  });
+
+  it('is undefined in a checkout without engine tags', () => {
+    assert.equal(engineReleases(git({})), undefined);
+  });
+
+  it('throws when git cannot list the tags', () => {
+    assert.throws(() => engineReleases(() => undefined), /could not list/);
   });
 });

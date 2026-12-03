@@ -21,7 +21,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { relative } from 'node:path';
-import { agentDevicePins, compareVersions, type EngineReleases } from './agent-device-pins.ts';
+import { agentDevicePins, engineReleases } from './agent-device-pins.ts';
 import { REPO_ROOT, isWidePeerRange, publicPackages, siblingPeers } from './public-packages.ts';
 
 const packages = publicPackages();
@@ -48,26 +48,7 @@ function git(...args: string[]): string | undefined {
   }
 }
 
-/** The engine's releases from its `@e2e-dev/mobile@<version>` tags; undefined in a checkout without them. */
-function engineReleases(): EngineReleases | undefined {
-  const prefix = '@e2e-dev/mobile@';
-  const listed = git('tag', '--list', `${prefix}*`);
-  // A git that cannot run is not a checkout without tags: the floors would go unchecked with only a note.
-  if (listed === undefined) throw new Error(`check-peer-ranges: git could not list the ${prefix} tags, so the agent-device floors cannot be checked`);
-  const versions = listed.split('\n').map((tag) => tag.trim()).filter((tag) => tag.startsWith(prefix)).map((tag) => tag.slice(prefix.length));
-  if (versions.length === 0) return undefined;
-  const pins = new Map<string, string | undefined>();
-  const pinOf = (version: string): string | undefined => {
-    if (!pins.has(version)) {
-      const manifest = git('show', `${prefix}${version}:packages/mobile/package.json`);
-      pins.set(version, manifest === undefined ? undefined : (JSON.parse(manifest) as { dependencies?: Record<string, string> }).dependencies?.['agent-device']);
-    }
-    return pins.get(version);
-  };
-  return { versions: versions.filter((version) => !version.includes('-')).toSorted(compareVersions), pinOf };
-}
-
-const pins = agentDevicePins(packages.map(({ manifest }) => manifest), engineReleases());
+const pins = agentDevicePins(packages.map(({ manifest }) => manifest), engineReleases(git));
 problems.push(...pins.problems);
 for (const note of pins.notes) process.stderr.write(`${note}\n`);
 
