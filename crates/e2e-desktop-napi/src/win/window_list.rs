@@ -242,18 +242,39 @@ pub fn closed(pid: i32, id: u32) -> bool {
     !super::process::alive(pid) || !unsafe { IsWindow(Some(hwnd)) }.as_bool() || owner_pid(hwnd) != pid || !listed(hwnd)
 }
 
-/// The transient popups of `pid` on screen that belong to `window`: the menus, drop-down lists, and tooltips it shows,
-/// front to back. A menu Windows draws for the app is owned by no window, so one of the app's own is taken as the
-/// active window's.
+/// Whether a point lies inside a rectangle.
+fn contains(rect: Rect, (x, y): (f64, f64)) -> bool {
+    x >= rect.x && y >= rect.y && x < rect.x + rect.width && y < rect.y + rect.height
+}
+
+/// The window of the app a popup shows over, among `windows` (front to back). Its owner when the popup shows over it;
+/// else the frontmost window it shows over, as a framework that owns every popup by the app's active window (Windows
+/// Forms) shows a context menu over another window; else, over none, its owner or its thread's active window. A
+/// popup's top-left corner is where it was opened (a context menu's click, the bottom of a drop-down's box), and its
+/// center stands in for a popup moved to fit the screen.
+fn popup_home(popup: HWND, windows: &[HWND]) -> Option<HWND> {
+    let owner = Some(root_owner(popup)).filter(|owner| *owner != popup && windows.contains(owner));
+    let rect = frame(popup)?;
+    let anchors = [(rect.x + 1.0, rect.y + 1.0), rect.center()];
+    let over = |window: &HWND| frame(*window).is_some_and(|shown| anchors.iter().any(|anchor| contains(shown, *anchor)));
+    if let Some(owner) = owner.filter(over) {
+        return Some(owner);
+    }
+    if let Some(front) = windows.iter().find(|window| over(window)) {
+        return Some(*front);
+    }
+    owner.or_else(|| active_window(owner_thread(popup)).filter(|active| windows.contains(active)))
+}
+
+/// The transient popups of `pid` on screen that show over `window`: the menus, drop-down lists, and tooltips it shows,
+/// front to back. A shadow Windows draws under a menu is no popup of its own.
 pub fn popups(pid: i32, window: HWND) -> Vec<HWND> {
-    let active = active_window(owner_thread(window));
-    top_level(pid)
-        .into_iter()
+    let all = top_level(pid);
+    let windows: Vec<HWND> = all.iter().copied().filter(|hwnd| listed(*hwnd)).collect();
+    all.into_iter()
         .filter(|hwnd| *hwnd != window && unsafe { IsWindowVisible(*hwnd) }.as_bool() && transient(*hwnd) && !cloaked(*hwnd))
-        .filter(|hwnd| {
-            let owner = root_owner(*hwnd);
-            owner == window || ((owner == *hwnd || owner.is_invalid()) && active.is_none_or(|active| active == window))
-        })
+        .filter(|hwnd| class_name(*hwnd) != "SysShadow")
         .filter(|hwnd| frame(*hwnd).is_some_and(|rect| rect.width >= 1.0 && rect.height >= 1.0))
+        .filter(|hwnd| popup_home(*hwnd, &windows) == Some(window))
         .collect()
 }

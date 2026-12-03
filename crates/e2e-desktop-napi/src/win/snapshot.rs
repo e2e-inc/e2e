@@ -4,7 +4,8 @@
 //! or the deadline stops it. Each level is one request to the app, which
 //! answers every property the driver reads of its children at once (a
 //! cache request). The menus and drop-down lists the window shows are
-//! popups of their own on Windows; they are read as children of the window.
+//! popups of their own on Windows; each is read as a child of the window it
+//! shows over (`window_list::popups`).
 
 use super::roles::{self, Traits};
 use super::uia::{self, Element};
@@ -344,6 +345,8 @@ struct Walk {
     /// The control of the app's thread that holds its keyboard focus, which Windows keeps while the app is in the
     /// background: a Win32 control is its own window.
     focus: Option<HWND>,
+    /// The top-level window being read: the window, then each popup over it.
+    top: HWND,
     cache: IUIAutomationCacheRequest,
     condition: IUIAutomationCondition,
     refs: Vec<(String, Entry)>,
@@ -400,6 +403,11 @@ impl Walk {
         self.nodes += 1;
         let read = read(element);
         if !root && read.role == "titlebar" {
+            return None;
+        }
+        // UI Automation lists a window's owned windows (a dialog, a menu) among its children. Each is read where it
+        // belongs: a dialog as a window of its own, a popup over the window it shows on (`window_list::popups`).
+        if !root && read.native.is_some_and(|native| native != self.top && window_list::root(native) == native) {
             return None;
         }
         let role = if root { "window" } else { read.role };
@@ -585,6 +593,7 @@ pub fn snapshot(request: Request) -> Outcome<RawSnapshot> {
         interactive: request.interactive,
         deadline: request.deadline,
         focus: window_list::focus_window(window_list::owner_thread(hwnd)),
+        top: hwnd,
         cache,
         condition,
         refs: Vec::new(),
@@ -618,6 +627,7 @@ pub fn snapshot(request: Request) -> Outcome<RawSnapshot> {
                 tree.subtree_truncated = true;
                 break;
             }
+            walk.top = popup;
             match unsafe { automation.ElementFromHandleBuildCache(popup, &walk.cache) } {
                 Ok(element) => {
                     if let Some(node) = walk.node(&element, 1, false, None) {
