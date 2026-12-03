@@ -16,8 +16,9 @@ try {
   process.exit(2);
 }
 
-// A review bot appends its own summary to the body between these markers. The author did not write it.
-const BOT_BLOCK = /<!-- This is an auto-generated comment[\s\S]*?<!-- end of auto-generated comment[^>]*-->/g;
+// A review bot appends its own summary at the end of the body, between these
+// markers. The author did not write it. Anywhere else the markers hide nothing.
+const BOT_BLOCK = /<!-- This is an auto-generated comment[^>]*-->(?:(?!<!-- end of auto-generated comment)[\s\S])*<!-- end of auto-generated comment[^>]*-->\s*$/;
 
 const lines = source.replace(BOT_BLOCK, '').split(/\r?\n/);
 
