@@ -26,13 +26,13 @@ describe('foldListing', () => {
       ].join('\n'),
       shown: 19,
       total: 45,
-      capped: false,
+      overLimit: false,
     });
   });
 
   it('keeps a run of controls, such as a keypad or a soft keyboard, whole up to 60, and folds a longer one', () => {
     const keypad = ['#w1 window "Calc"', ...keys(60)].join('\n');
-    expect(foldListing(keypad)).toEqual({ text: keypad, shown: 61, total: 61, capped: false });
+    expect(foldListing(keypad)).toEqual({ text: keypad, shown: 61, total: 61, overLimit: false });
     const long = foldListing(['#w1 window "Calc"', ...keys(61)].join('\n'));
     expect(long.text.split('\n')).toContain(' … 53 more buttons like these (53 lines folded)');
     expect(long.shown).toBe(9);
@@ -57,7 +57,7 @@ describe('foldListing', () => {
       text: ['#w2 window "New"', ' #b1 button "Open"', '… 41 hidden nodes (scrolled out or collapsed)'].join('\n'),
       shown: 2,
       total: 43,
-      capped: false,
+      overLimit: false,
     });
   });
 
@@ -130,6 +130,15 @@ describe('ScreenPresenter with fold', () => {
     expect(text.length).toBeGreaterThan(`Current screen (revision b1, 260 nodes):\n${short.join('\n')}`.length);
     expect(text.split('\n')[0]).toBe('Current screen (revision b1, 260 nodes, 249 shown):');
     expect(text).toContain('\n… 11 more lines not shown.\n');
+  });
+
+  it('never shows a screen over the cap whole, though folding brings it under the cap and its fold line and note are no shorter', () => {
+    const short = ['#w1 window', ...Array.from({ length: 240 }, (_, index) => ` #${String(index)} ${index % 2 === 0 ? 'group' : 'region'}`), ...Array.from({ length: 14 }, (_, index) => ` #t${String(index)} row`)];
+    const text = new ScreenPresenter({ fold: { more: 'n'.repeat(200) } }).initial(screen('b1', short));
+    expect(text.length).toBeGreaterThan(`Current screen (revision b1, 255 nodes):\n${short.join('\n')}`.length);
+    expect(text.split('\n')[0]).toBe('Current screen (revision b1, 255 nodes, 249 shown):');
+    expect(text).toContain('\n … 6 more rows like these (6 lines folded)\n');
+    expect(text).not.toContain('not shown');
   });
 
   it('leaves a presenter made without fold listing every node', () => {

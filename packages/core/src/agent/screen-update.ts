@@ -215,8 +215,9 @@ export class ScreenPresenter {
    * One whole screen, headed so the elision can find it later: every node,
    * or folded when the presenter folds, with how many nodes it shows and how
    * to read the rest. A screen whose folded listing and note would be no
-   * shorter (a hidden splitter on a small screen) goes out whole, unless the
-   * cap cut it: a screen over the cap never goes out whole.
+   * shorter (a hidden splitter on a small screen) goes out whole, unless it
+   * passes the limits the folded listing keeps to: such a screen never goes
+   * out whole.
    */
   private full(observation: ExecutorObservation): string {
     const whole = `${CURRENT_SCREEN}${describeScreen(observation)}):\n${observation.text}`;
@@ -224,7 +225,7 @@ export class ScreenPresenter {
     const folded = foldListing(observation.text);
     if (folded.shown === folded.total) return whole;
     const shown = `${CURRENT_SCREEN}${describeScreen(observation)}, ${String(folded.shown)} shown):\n${folded.text}\n${this.fold.more}`;
-    return folded.capped || shown.length < whole.length ? shown : whole;
+    return folded.overLimit || shown.length < whole.length ? shown : whole;
   }
 
   /**
