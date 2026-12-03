@@ -211,8 +211,7 @@ describe('MCP attachments to held tests', { timeout: 60_000 }, () => {
     const held = await pause(dir);
     const { client } = await mcp(dir);
     const opened = await openSession(client, { attach: held.id });
-    expect(opened.text).toMatch(/\nCurrent screen \(revision \S+, path \/checkout, \d+ nodes(?:, \d+ shown)?\):\n[\s\S]*\nAction results report changes against this screen; call \{tool: "observe"\} lists it again\.$/);
-    expect(opened.text).toContain('button "Submit"');
+    expect(opened.text).toMatch(/\nCurrent screen \(revision \S+, path \/checkout, \d+ nodes(?:, \d+ shown)?\):\n[\s\S]*button "Submit"[\s\S]*\nAction results report changes against this screen; call \{tool: "observe"\} lists it again\.$/);
     expect((await invoke(client, 'call', { tool: 'observe' })).text).toContain('button "Submit"');
 
     const detail = await invoke(client, 'tools', { session: opened.session, tool: 'tap' });

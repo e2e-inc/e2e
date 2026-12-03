@@ -140,7 +140,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     const device = host(() => fake, { app: { bundleId: 'com.example.greeter' } });
     const text = await device.open({});
     expect(text).toContain('App: com.example.greeter, launched fresh.');
-    expect(text).toMatch(/\n\nCurrent screen \(revision \S+, path \/, \d+ nodes(?:, \d+ shown)?\):\n[\s\S]*\nAction results report changes against this screen; call \{tool: "observe"\} lists it again\.$/);
+    expect(text).toMatch(/\n\nCurrent screen \(revision \S+, path \/, \d+ nodes(?:, \d+ shown)?\):\n[\s\S]*button "Greet"[\s\S]*\nAction results report changes against this screen; call \{tool: "observe"\} lists it again\.$/);
     const methods = fake.operations.map((operation) => operation.method);
     expect(methods.indexOf('session.restart')).toBeGreaterThan(-1);
     expect(methods.indexOf('session.restart')).toBeLessThan(methods.indexOf('observe'));

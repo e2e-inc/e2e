@@ -317,8 +317,8 @@ describe('e2e mcp', { timeout: 120_000 }, () => {
     expect(missing.text).toContain('0 nodes match');
     expect(missing.text).toContain('LOCATOR_NOT_FOUND');
 
-    const observed = await call('observe');
-    const tapped = await call('tap', { target: nodeId(observed.text, /button "Increment"/) });
+    // The first action takes its target from the opening, with no observe before it.
+    const tapped = await call('tap', { target: nodeId(opened.text, /button "Increment"/) });
     expect(tapped.isError, tapped.text).toBe(false);
     // An action reports what changed on screen, as it does for the testing agent.
     expect(tapped.text).toMatch(/^Tapped #n\d+\.\nTest line: await screen\.getByRole\("button", "Increment"\)\.tap\(\);\n\nScreen changes since revision/);
@@ -355,7 +355,8 @@ describe('e2e mcp', { timeout: 120_000 }, () => {
     expect(stale.isError).toBe(true);
     expect(stale.text).toMatch(/^tap #n9999 failed: LOCATOR_NOT_FOUND: node #n9999 is not on the current screen/);
     expect(stale.text).not.toContain('Tapped');
-    expect(stale.text).toContain('re-observe');
+    // The page's late button may land while the tap re-observes, so the screen is a diff or unchanged.
+    expect(stale.text).toMatch(/\n\n(?:Screen unchanged since revision b\d+ \(re-observed as revision b\d+|Screen changes since revision b\d+ \(now revision b\d+)/);
 
     const before = await call('screenshot');
     expect(before.isError, before.text).toBe(false);
