@@ -136,7 +136,7 @@ export async function performAtPoint(tab: Tab, point: ViewportPoint, action: Poi
     case 'dragTo':
       return drag(budget, tab, at, () => Promise.resolve(whole(action.target)), undefined, true);
     case 'swipeTo':
-      return drag(budget, tab, at, () => Promise.resolve(whole(action.target)), action.durationMs ?? SWIPE_TO_MS);
+      return drag(budget, tab, at, () => Promise.resolve(whole(action.target)), action.durationMs ?? SWIPE_TO_MS, true);
     case 'swipe': {
       const metrics = await tab.call('metrics');
       return swipe(budget, tab, at, metrics, action);
@@ -508,8 +508,9 @@ async function longPress(budget: Budget, tab: Tab, at: ViewportPoint, durationMs
  * is down, through a move in between so drag handlers see motion before the
  * drop. With `html`, a drag that starts on a `draggable` element is an HTML
  * drag instead: the page fires its drag events, since the protocol's pointer
- * input starts no HTML drag in Chromium. Those events are not trusted, so an
- * app that checks `isTrusted` on them ignores the drop.
+ * input starts no HTML drag in Chromium, nor in Firefox for a paced swipe.
+ * Those events are not trusted, so an app that checks `isTrusted` on them
+ * ignores the drop.
  */
 async function drag(budget: Budget, tab: Tab, from: ViewportPoint, target: () => Promise<ViewportPoint>, durationMs?: number, html = false): Promise<void> {
   const { mouse } = tab;
