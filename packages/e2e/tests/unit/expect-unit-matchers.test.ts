@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm';
 import { describe, expect as vexpect, it } from 'vitest';
 import { z } from 'zod';
 import { publishAttempt } from '@e2e-dev/core/lib/expect/attempt';
@@ -109,9 +110,9 @@ describe('a strict failure message', () => {
 
   it('keeps a symbol key beside an asymmetric matcher, and does not call a getter', () => {
     const key = Symbol('key');
-    failsWith(
-      () => e2eExpect({ a: 1, [key]: 1 }).toStrictEqual({ a: e2eExpect.any(Number), [key]: 2 }),
-      'expected { a: 1, Symbol(key): 1 } to strictly equal { a: Any<Number>, Symbol(key): 2 }',
+    // Node 22 prints a symbol key in brackets, later versions without.
+    vexpect(thrownBy(() => e2eExpect({ a: 1, [key]: 1 }).toStrictEqual({ a: e2eExpect.any(Number), [key]: 2 })).message).toMatch(
+      /^expected \{ a: 1, \[?Symbol\(key\)\]?: 1 \} to strictly equal \{ a: Any<Number>, \[?Symbol\(key\)\]?: 2 \}$/,
     );
     const lazy = {
       get body(): never {
@@ -152,6 +153,43 @@ describe('an error in a failure message', () => {
       },
     });
     failsWith(() => e2eExpect<unknown>(error).toBeUndefined(), 'expected [Error: fail] {"body":"[Getter]"} to be undefined');
+  });
+
+  it('does not call a getter of its class either: message, name, or constructor', () => {
+    const boom = (): never => {
+      throw new Error('getter boom');
+    };
+    class Weird extends Error {
+      override get message(): string {
+        return boom();
+      }
+    }
+    failsWith(() => e2eExpect<unknown>(new Weird()).toBeUndefined(), 'expected [Weird: [Getter]] to be undefined');
+    class Unnamed extends Error {
+      static override get name(): string {
+        return boom();
+      }
+      override get name(): string {
+        return boom();
+      }
+    }
+    failsWith(() => e2eExpect<unknown>(new Unnamed('fail')).toBeUndefined(), 'expected [Error: fail] to be undefined');
+    const detached = Object.defineProperty(new Error('fail'), 'constructor', { get: boom });
+    failsWith(() => e2eExpect<unknown>(detached).toBeUndefined(), 'expected [Error: fail] to be undefined');
+  });
+
+  it('prints the cause, which is not enumerable', () => {
+    failsWith(
+      () => e2eExpect<unknown>(new Error('outer', { cause: new TypeError('inner') })).toBe(1),
+      'expected [Error: outer] {"cause":"[TypeError: inner]"} to be 1',
+    );
+  });
+
+  it('reads an error of another realm as an error', () => {
+    const foreign: unknown = runInNewContext('new TypeError("boom")');
+    vexpect(foreign instanceof Error).toBe(false);
+    failsWith(() => e2eExpect(foreign).toBe(1), 'expected [TypeError: boom] to be 1');
+    failsWith(() => e2eExpect({ foreign }).toStrictEqual({}), 'expected { foreign: [TypeError: boom] } to strictly equal {}');
   });
 
   it('reads by its class and message, with the own properties equality compares', () => {
@@ -300,6 +338,57 @@ describe('toThrow', () => {
     );
   });
 
+  it('a cause that is not an error compares by toEqual rules, and null is no cause', () => {
+    const throwing = (cause: unknown) => (): never => {
+      throw new Error('o', { cause });
+    };
+    e2eExpect(throwing(401)).toThrow(new Error('o', { cause: 401 }));
+    e2eExpect(throwing(401)).not.toThrow(new Error('o', { cause: '401' }));
+    e2eExpect(throwing({ a: 1, b: 2 })).toThrow(new Error('o', { cause: { b: 2, a: 1 } }));
+    e2eExpect(throwing({ a: 1 })).not.toThrow(new Error('o', { cause: { a: 2 } }));
+    e2eExpect(throwing(null)).toThrow(new Error('o'));
+    e2eExpect(throwing(undefined)).toThrow(new Error('o', { cause: null }));
+    e2eExpect(() => {
+      throw 'o';
+    }).toThrow(new Error('o'));
+    e2eExpect(() => {
+      throw 'o';
+    }).not.toThrow(new Error('o', { cause: 1 }));
+    const looped = (): Error => {
+      const error = new Error('o');
+      error.cause = error;
+      return error;
+    };
+    e2eExpect(() => {
+      throw looped();
+    }).toThrow(looped());
+  });
+
+  it('a failure on the cause alone shows both causes', () => {
+    const refused = (): never => {
+      throw new TypeError('fetch failed', { cause: new Error('connect ECONNREFUSED') });
+    };
+    failsWith(
+      () => e2eExpect(refused).toThrow(new TypeError('fetch failed')),
+      'expected the function to throw an error with the message "fetch failed", but it threw [TypeError: fetch failed] {"cause":"[Error: connect ECONNREFUSED]"}',
+    );
+    failsWith(
+      () => e2eExpect(refused).toThrow(new TypeError('fetch failed', { cause: new Error('timeout') })),
+      'expected the function to throw an error with the message "fetch failed" and the cause [Error: timeout], but it threw [TypeError: fetch failed] {"cause":"[Error: connect ECONNREFUSED]"}',
+    );
+  });
+
+  it('lets test.skip() inside the function skip the test', async () => {
+    const skip = { [Symbol.for('e2e.runtimeSkip.v1')]: true, reason: 'feature unavailable' };
+    const skipping = (): never => {
+      throw skip;
+    };
+    vexpect(() => e2eExpect(skipping).toThrow()).toThrow(vexpect.objectContaining({ reason: 'feature unavailable' }));
+    vexpect(() => e2eExpect(skipping).not.toThrow()).toThrow(vexpect.objectContaining({ reason: 'feature unavailable' }));
+    await vexpect(e2eExpect(Promise.reject(skip)).rejects.toThrow()).rejects.toBe(skip);
+    await vexpect(e2eExpect(Promise.reject<number>(skip)).resolves.toBe(1)).rejects.toBe(skip);
+  });
+
   it('an asymmetric matcher is asked about the thrown value', () => {
     const coded = (): never => {
       throw Object.assign(new Error('no'), { code: 'E_DECLINED' });
@@ -320,12 +409,21 @@ describe('toThrow', () => {
     vexpect(calls).toBe(1);
   });
 
-  it('points an async function at rejects, and leaves no unhandled rejection behind', async () => {
-    failsWith(
-      () => e2eExpect(async () => declined()).toThrow(),
-      'expected the function to throw, but it returned a promise; for an async function use `await expect(promise).rejects.toThrow()`',
-    );
-    await new Promise((resolve) => setTimeout(resolve, 5));
+  it('points an async function at rejects, and leaves no unhandled rejection behind, negated too', async () => {
+    const unhandled: unknown[] = [];
+    const listen = (reason: unknown): void => void unhandled.push(reason);
+    process.on('unhandledRejection', listen);
+    try {
+      failsWith(
+        () => e2eExpect(async () => declined()).toThrow(),
+        'expected the function to throw, but it returned a promise; for an async function use `await expect(promise).rejects.toThrow()`',
+      );
+      e2eExpect(async () => declined()).not.toThrow();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      vexpect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', listen);
+    }
   });
 
   it('refuses a value that is not a function, and an expectation of no known kind', () => {
@@ -413,6 +511,15 @@ describe('resolves', () => {
     );
   });
 
+  it('toThrow takes a resolved error of another realm', async () => {
+    const foreign: unknown = runInNewContext('new Error("boom")');
+    await e2eExpect(Promise.resolve(foreign)).resolves.toThrow('boom');
+    await rejectsWith(
+      e2eExpect(Promise.resolve(foreign)).resolves.not.toThrow(),
+      'expected the promise not to resolve with an error, but it resolved with [Error: boom]',
+    );
+  });
+
   it('toThrow reads any other resolved value as nothing thrown, as in Jest', async () => {
     await e2eExpect(Promise.resolve(5)).resolves.not.toThrow();
     await rejectsWith(e2eExpect(Promise.resolve(5)).resolves.toThrow(), 'expected the promise to resolve with an error, but it resolved with 5');
@@ -496,6 +603,17 @@ describe('resolves and rejects inside a test', () => {
     );
     vexpect(error?.stack).toContain('expect-unit-matchers.test.ts');
     vexpect(await pending.then(() => undefined, (cause: unknown) => cause)).toMatchObject({ code: 'CANCELLED' });
+  });
+
+  it('ends with the poll read that started it, so a caught poll timeout leaves nothing unawaited', async () => {
+    const scope = new PollScope('the test body');
+    const never = new Promise<number>(() => undefined);
+    const polled = runInPollScope(scope, () => e2eExpect.poll(() => e2eExpect(never).resolves.toBe(1), { timeout: 30 }).toBeUndefined());
+    vexpect((await rejectionOf(polled)).code).toBe('ASSERTION_FAILED');
+    const passed = runInPollScope(scope, () => e2eExpect(async () => e2eExpect(never).rejects.toThrow()).toPass({ timeout: 30 }));
+    vexpect((await rejectionOf(passed)).code).toBe('ASSERTION_FAILED');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    vexpect(scope.close()).toBeUndefined();
   });
 
   it('expect.soft keeps a promised failure and resolves', async () => {

@@ -16,23 +16,45 @@ function describeMatcher(matcher: AsymmetricMatcher): string {
   return `${matcher.toString()} ${format(sample)}`;
 }
 
+/** An error of this realm or another: `instanceof` misses one made in a `node:vm` context. */
+export function isError(value: unknown): value is Error {
+  return value instanceof Error || types.isNativeError(value);
+}
+
+const GETTER = '[Getter]';
+
+/** `holder[key]` read down the prototype chain without calling a getter, which reads as `getter`. */
+function dataProperty(holder: unknown, key: string, getter?: string): unknown {
+  for (let current = holder; typeof current === 'object' || typeof current === 'function'; current = Object.getPrototypeOf(current)) {
+    if (current === null) break;
+    const descriptor = Object.getOwnPropertyDescriptor(current, key);
+    if (descriptor !== undefined) return 'value' in descriptor ? descriptor.value : getter;
+  }
+  return undefined;
+}
+
 /**
  * `[TypeError: boom]`, the way an uncaught error opens; a subclass that kept
  * the name `Error` reads by its class. Own properties follow, since equality
- * compares them: `[HttpError: failed] {"status":404}`. A getter is not
- * called: it may throw, and the failure to report is the matcher's.
+ * compares them, and the `cause`, which `toThrow` compares:
+ * `[HttpError: failed] {"status":404}`. A getter is not called, on the error
+ * or its class: it may throw, and the failure to report is the matcher's.
  */
 function describeError(error: Error, open: Set<Error>): string {
   // Each level is formatted apart from the one above, so no JSON pass sees an error that holds itself.
   if (open.has(error)) return '[Circular]';
-  const className: unknown = (error.constructor as { name?: unknown } | undefined)?.name;
-  const name = error.name === 'Error' && typeof className === 'string' && className !== '' ? className : error.name;
-  const head = `[${error.message === '' ? name : `${name}: ${error.message}`}]`;
+  const text = (value: unknown, fallback: string): string => (typeof value === 'string' ? value : fallback);
+  const className = text(dataProperty(dataProperty(error, 'constructor'), 'name'), '');
+  const ownName = text(dataProperty(error, 'name'), 'Error');
+  const name = ownName === 'Error' && className !== '' ? className : ownName;
+  const message = text(dataProperty(error, 'message', GETTER), '');
+  const head = `[${message === '' ? name : `${name}: ${message}`}]`;
   const own: Record<string, unknown> = {};
-  for (const key of Object.keys(error)) {
+  // `cause` is an own property that is not enumerable.
+  for (const key of new Set([...Object.keys(error), ...(Object.hasOwn(error, 'cause') ? ['cause'] : [])])) {
     if (key === 'name' || key === 'message') continue;
     const descriptor = Object.getOwnPropertyDescriptor(error, key);
-    own[key] = descriptor !== undefined && 'value' in descriptor ? descriptor.value : '[Getter]';
+    own[key] = descriptor !== undefined && 'value' in descriptor ? descriptor.value : GETTER;
   }
   if (Object.keys(own).length === 0) return head;
   open.add(error);
@@ -55,12 +77,12 @@ function formatWithin(value: unknown, open: Set<Error>): string {
   if (typeof value === 'symbol') return value.toString();
   if (isAsymmetric(value)) return describeMatcher(value);
   if (value instanceof RegExp) return String(value);
-  if (value instanceof Error) return describeError(value, open);
+  if (isError(value)) return describeError(value, open);
   try {
     const json = JSON.stringify(value, (_key, nested: unknown) => {
       if (isAsymmetric(nested)) return describeMatcher(nested);
       // An Error has no enumerable properties, so it would print as {}.
-      return nested instanceof Error ? describeError(nested, open) : nested;
+      return isError(nested) ? describeError(nested, open) : nested;
     });
     if (json !== undefined) return json;
   } catch {
@@ -84,7 +106,7 @@ function inspectsAs(text: () => string): object {
 function forInspect(value: unknown, seen: Map<object, unknown>): unknown {
   if (typeof value !== 'object' || value === null) return value;
   if (isAsymmetric(value)) return inspectsAs(() => describeMatcher(value));
-  if (value instanceof Error) return inspectsAs(() => format(value));
+  if (isError(value)) return inspectsAs(() => format(value));
   const known = seen.get(value);
   if (known !== undefined) return known;
   const prototype: unknown = Object.getPrototypeOf(value);
@@ -120,7 +142,8 @@ function forInspect(value: unknown, seen: Map<object, unknown>): unknown {
  * A value with what `toStrictEqual` compares and JSON drops: class names,
  * `undefined` properties, and array holes. `Order { id: 1, note: undefined }`.
  * No string is cut: the runner redacts the message after this, and half a
- * secret is no longer a match.
+ * secret is no longer a match. A string reads as `util.inspect` escapes it,
+ * which the secret ledger knows as a spelling.
  */
 export function formatStrict(value: unknown): string {
   return inspect(forInspect(value, new Map()), {

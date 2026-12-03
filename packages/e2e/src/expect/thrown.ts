@@ -1,6 +1,6 @@
 /** What `toThrow` compares: a thrown value or a rejection against the caller's expectation. */
 
-import { isAsymmetric } from '@vitest/expect';
+import { equals, isAsymmetric, iterableEquality } from '@vitest/expect';
 import { TestError } from '@e2e-dev/core/lib/internal/errors';
 import { testPattern } from '@e2e-dev/core/lib/internal/regexp';
 import type { ThrowExpectation } from '@e2e-dev/core/lib/types';
@@ -13,19 +13,28 @@ function messageOf(value: unknown): string {
   return typeof value === 'object' && value !== null ? format(value) : String(value);
 }
 
+/** A value with a string `message`: an error, or what stands in for one. */
+function hasMessage(value: unknown): value is { readonly message: string; readonly cause?: unknown } {
+  return typeof value === 'object' && value !== null && typeof (value as { message?: unknown }).message === 'string';
+}
+
 /**
- * The messages down an error's `cause` chain, so two errors with the same
- * message and different causes differ. A cause may be any value.
+ * Whether two errors have the same message and the same `cause` chain. A
+ * cause may be any value: one with a message is compared the way the error
+ * is, any other by `toEqual` rules, so `401` is not `'401'`. A `null` or
+ * `undefined` cause is no cause.
  */
-function causeChain(error: unknown): string[] {
-  const messages: string[] = [];
+function sameError(wanted: unknown, got: unknown): boolean {
   const seen = new Set<unknown>();
-  for (let current = error; !seen.has(current); current = (current as { cause?: unknown }).cause) {
-    seen.add(current);
-    messages.push(messageOf(current));
-    if (typeof current !== 'object' || current === null || (current as { cause?: unknown }).cause === undefined) break;
+  for (;;) {
+    if (!hasMessage(wanted) || !hasMessage(got)) return equals(wanted, got, [iterableEquality]);
+    if (wanted.message !== got.message) return false;
+    // A chain that came back to itself has been compared.
+    if (seen.has(wanted)) return true;
+    seen.add(wanted);
+    if (wanted.cause == null || got.cause == null) return wanted.cause == null && got.cause == null;
+    [wanted, got] = [wanted.cause, got.cause];
   }
-  return messages;
 }
 
 /** `value instanceof expected`, with a value that is not a class refused by the matcher's name. */
@@ -53,8 +62,9 @@ export function describeExpected(expected: ThrowExpectation | undefined): string
   if (expected instanceof RegExp) return ` an error with a message matching ${format(expected)}`;
   if (typeof expected === 'function') return ` an instance of ${expected.name || 'the class'}`;
   if (isAsymmetric(expected)) return ` a value matching ${format(expected)}`;
-  if (typeof expected === 'object' && expected !== null && typeof (expected as { message?: unknown }).message === 'string') {
-    return ` an error with the message ${format((expected as { message: string }).message)}`;
+  if (hasMessage(expected)) {
+    const cause = expected.cause == null ? '' : ` and the cause ${format(expected.cause)}`;
+    return ` an error with the message ${format(expected.message)}${cause}`;
   }
   throw new TestError(
     'INVALID_ARGUMENT',
@@ -65,7 +75,7 @@ export function describeExpected(expected: ThrowExpectation | undefined): string
 /**
  * Jest's rules: a string is a substring of the message, a RegExp tests it, a
  * class is `instanceof`, and an error must have the same message and the
- * same messages down its `cause` chain.
+ * same `cause` chain. A thrown value that is not an error is read by its text.
  */
 export function matchesThrown(thrown: unknown, expected: ThrowExpectation | undefined): boolean {
   if (expected === undefined) return true;
@@ -74,6 +84,5 @@ export function matchesThrown(thrown: unknown, expected: ThrowExpectation | unde
   if (expected instanceof RegExp) return testPattern(expected.source, expected.flags, messageOf(thrown));
   if (typeof expected === 'function') return isInstance('toThrow', thrown, expected);
   if (isAsymmetric(expected)) return expected.asymmetricMatch(thrown);
-  const [wanted, got] = [causeChain(expected), causeChain(thrown)];
-  return wanted.length === got.length && wanted.every((message, index) => message === got[index]);
+  return sameError(expected, hasMessage(thrown) ? thrown : { message: messageOf(thrown) });
 }

@@ -12,7 +12,8 @@ import { runningSuiteHook } from '@e2e-dev/core/lib/internal/test-timeout';
 import { toTextPattern } from '@e2e-dev/core/lib/internal/text';
 import { printableUrl } from '@e2e-dev/core/lib/internal/urls';
 import type { Class, NegatedPromisedValueExpectation, NegatedValueExpectation, PassOptions, PromisedValueExpectation, PropertyPath, StandardSchemaV1, ThrowExpectation, ValueExpectation, ValueMatcherName, WebResponse } from '@e2e-dev/core/lib/types';
-import { format, formatStrict } from './format.ts';
+import { isRuntimeSkip } from '../internal/skip.ts';
+import { format, formatStrict, isError } from './format.ts';
 import { isCloseTo, validDigits } from './close-to.ts';
 import { withMessage } from './heading.ts';
 import { checkOptions, retry, track } from './retry.ts';
@@ -258,7 +259,7 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
     const actual = this.actual as unknown;
     const settledBy = typeof actual === 'function' && this.settledBy === 'resolves' ? undefined : this.settledBy;
     let outcome: { readonly thrown: unknown } | { readonly returned: unknown };
-    if (settledBy === 'rejects' || (settledBy === 'resolves' && actual instanceof Error)) {
+    if (settledBy === 'rejects' || (settledBy === 'resolves' && isError(actual))) {
       outcome = { thrown: actual };
     } else if (settledBy === 'resolves') {
       outcome = { returned: actual };
@@ -267,9 +268,13 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
       try {
         outcome = { returned: (actual as () => unknown)() };
       } catch (thrown) {
+        // `test.skip()` inside the function skips the test; it is not an error the function threw.
+        if (isRuntimeSkip(thrown)) throw thrown;
         outcome = { thrown };
       }
     }
+    // The assertion consumed the call, so a promise it returned has no other reader: its rejection must not surface as an unhandled error, whether the check passes or fails.
+    if ('returned' in outcome && types.isPromise(outcome.returned)) outcome.returned.catch(() => undefined);
     const not = this.negated ? 'not ' : '';
     const claims = {
       rejects: `expected the promise ${not}to reject${wanted === '' ? '' : ' with'}${wanted}`,
@@ -281,8 +286,6 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
       if (settledBy === 'resolves') return `it resolved with ${format(actual)}`;
       if ('thrown' in outcome) return `it threw ${format(outcome.thrown)}`;
       if (!types.isPromise(outcome.returned)) return 'it did not throw';
-      // The failure below already reports the call; its rejection must not surface as a second, unhandled error.
-      outcome.returned.catch(() => undefined);
       return 'it returned a promise; for an async function use `await expect(promise).rejects.toThrow()`';
     };
     const failure = (): string => `${claims[settledBy ?? 'call']}, but ${got()}`;
@@ -489,6 +492,8 @@ async function settled(
     (error: unknown) => ({ error }),
   );
   const outcome = await (signal === undefined ? settling : withAbort(settling, signal, cancelledError));
+  // A promise that rejected with `test.skip()` skips the test, as the call would.
+  if ('error' in outcome && isRuntimeSkip(outcome.error)) throw outcome.error;
   if (kind === 'resolves') {
     if ('value' in outcome) return { settledWith: outcome.value };
     // No `cause`: a report takes its source line from the cause's stack, and the line to show is this call's.

@@ -694,7 +694,7 @@ expect(() => parsePrice('abc')).toThrow(new Error('abc is not a price'));
 | `string` | Its message contains the text |
 | `RegExp` | Its message matches |
 | class | It is an instance, by `instanceof` |
-| error | Its message is the same, and so is each message down its `cause` chain. A cause that is not an error counts too |
+| error | Its message is the same, and so is its `cause` chain. A cause that is not an error is compared by `toEqual` rules. A `null` or `undefined` cause is no cause |
 | [asymmetric matcher](#asymmetric-matchers) | The matcher accepts it |
 
 - The message of a thrown value that has no string `message` is the value
@@ -705,7 +705,8 @@ expect(() => parsePrice('abc')).toThrow(new Error('abc is not a price'));
 - An async function does not throw, it returns a promise that rejects. So
   `toThrow` fails on it, and the failure says to use
   [`rejects`](#resolves-and-rejects). `not.toThrow()` passes on it, as in
-  Jest, and leaves the rejection unhandled, which fails the test.
+  Jest, whether the promise rejects or not.
+- `test.skip()` called inside the function skips the test.
 
 #### `resolves` and `rejects`
 

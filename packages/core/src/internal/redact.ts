@@ -453,13 +453,16 @@ const NAMED_REFERENCES: Readonly<Record<string, readonly string[]>> = {
  * of those once more inside a quoted JSON string (a JSON request body inside
  * a HAR field); as an HTML character reference, named, decimal, zero-padded
  * decimal, or hex; and percent-encoded, with `+` for a space; and a double
- * quote doubled, as CSV writes it inside a quoted field. Hex digits are
- * spelled in lower case; the pattern's `i` flag matches them in upper too. A
- * letter or digit has one spelling: no serializer rewrites those.
+ * quote doubled, as CSV writes it inside a quoted field. Also as Node's
+ * `util.inspect` writes it, which is how `console.log` and an assertion
+ * message print a string inside a value: `\'` for a single quote and `\xNN`
+ * for a control character, each once more inside a quoted JSON string. Hex
+ * digits are spelled in lower case; the pattern's `i` flag matches them in
+ * upper too. A letter or digit has one spelling: no serializer rewrites those.
  */
 function spellings(ch: string): string[] {
   if (/^[A-Za-z0-9]$/.test(ch)) return [ch];
-  const inJson = [JSON.stringify(ch).slice(1, -1), unicodeEscape(ch), ...(ch === '/' ? ['\\/'] : [])];
+  const inJson = [JSON.stringify(ch).slice(1, -1), unicodeEscape(ch), ...(ch === '/' ? ['\\/'] : []), ...inspectEscape(ch)];
   const codePoint = ch.codePointAt(0) ?? 0;
   const decimal = String(codePoint);
   return [
@@ -476,6 +479,14 @@ function spellings(ch: string): string[] {
       ...(ch === '"' ? ['""'] : []),
     ]),
   ];
+}
+
+/** The escapes of `util.inspect` that JSON does not share: `\'`, and `\xNN` for a C0 or C1 control character. */
+function inspectEscape(ch: string): string[] {
+  if (ch === "'") return ["\\'"];
+  const code = ch.charCodeAt(0);
+  const control = ch.length === 1 && (code < 0x20 || (code >= 0x7f && code <= 0x9f));
+  return control ? [`\\x${code.toString(16).padStart(2, '0')}`] : [];
 }
 
 /** `\uXXXX` per UTF-16 code unit. */

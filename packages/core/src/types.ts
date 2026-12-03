@@ -1418,7 +1418,7 @@ export type Class = abstract new (...args: never[]) => unknown;
 /** A property path for `toHaveProperty`: dotted (`'user.address.city'`) or one key per element (`['user', 'address', 'city']`). */
 export type PropertyPath = string | readonly (string | number)[];
 
-/** What `toThrow` checks the thrown value against: a message substring, a message pattern, a class, or an error with the same message. */
+/** What `toThrow` checks the thrown value against: a message substring, a message pattern, a class, or an error with the same message and `cause` chain. */
 export type ThrowExpectation = string | RegExp | Class | Error | AsymmetricMatcher;
 
 /**

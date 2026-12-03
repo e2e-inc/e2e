@@ -1,5 +1,6 @@
 /** The attempt secret ledger: live registration and rotation-safe redaction. */
 
+import { inspect } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { SecretLedger, StreamRedactor } from '@e2e-dev/core/lib/internal/redact';
 import { redactResult, textResult } from '../../src/session-tools/tools.ts';
@@ -70,6 +71,16 @@ describe('encoded forms', () => {
     expect(quoted.redact('it&#039;s &lt;ok&gt;')).toBe('<secret:quoted>');
     expect(quoted.redact('it&#x27;s &#x3c;ok&#x3E;')).toBe('<secret:quoted>');
     expect(quoted.redact('it&apos;s &lt;ok&gt;')).toBe('<secret:quoted>');
+  });
+
+  it('redacts a value as util.inspect prints it, once and inside a JSON string', () => {
+    for (const secret of ['pa\'ss"wo`rd123', 'abc\x07defgh', 'abc\x7fdef\x9fgh', 'tab\tand\vfeed']) {
+      const password = new SecretLedger([['pw', secret]]);
+      const printed = inspect({ pw: secret, [secret]: 1 });
+      expect(printed).not.toContain(secret);
+      expect(password.redact(printed)).toBe("{ pw: '<secret:pw>', '<secret:pw>': 1 }");
+      expect(password.redact(JSON.stringify({ message: printed }))).not.toMatch(/pa|abc|tab/);
+    }
   });
 
   it('redacts \\uXXXX JSON escapes in either hex case, once and twice quoted', () => {
