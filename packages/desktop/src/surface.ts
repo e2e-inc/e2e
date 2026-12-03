@@ -1036,10 +1036,11 @@ export class DesktopSurface {
 
   /**
    * Selects all the text of the focused field. Through accessibility first:
-   * Cmd+A sent to an app in the background goes to its menu bar, not the
+   * Cmd+A sent to a Mac app in the background goes to its menu bar, not the
    * field, and selects nothing, so the delete after it would remove one
-   * character. A field whose selection cannot be set gets the key only with
-   * `physicalInput`, through the real keyboard; without it, nothing is sent.
+   * character; Windows takes Ctrl+A from the real keyboard only. A field whose
+   * selection cannot be set gets the key only with `physicalInput`, through
+   * the real keyboard; without it, nothing is sent.
    */
   private async selectAll(focused: NodeBinding, window: string, operation: OperationContext): Promise<void> {
     try {
@@ -1047,9 +1048,9 @@ export class DesktopSurface {
     } catch (cause) {
       if (!(cause instanceof DriverFailure && cause.notDelivered && cause.code === 'ACTION_NOT_SUPPORTED')) throw translate(cause, 'select all', true);
       if (!this.options.physicalInput) {
-        throw notActionable("the focused field's text cannot be selected through accessibility, and Cmd+A sent to an app in the background selects nothing; use fill(), or set desktop({ physicalInput: true })");
+        throw notActionable("the focused field's text cannot be selected through accessibility, and Select All sent to an app in the background selects nothing; use fill(), or set desktop({ physicalInput: true })");
       }
-      await this.sendKey('cmd+a', window, 'select all', operation, focused.ref);
+      await this.sendKey(toCombo('ControlOrMeta+a', this.platform), window, 'select all', operation, focused.ref);
     }
   }
 

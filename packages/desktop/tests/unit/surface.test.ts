@@ -1582,8 +1582,12 @@ describe('DesktopSurface: typing', () => {
     await keys.surface.typeText('ada', { replace: true }, operation());
     expect(inputs(keys.fake)).toEqual(['selectAll', 'press cmd+a', 'press backspace', 'type']);
     const background = await launched(refused());
-    await expect(background.surface.typeText('ada', { replace: true }, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/Cmd\+A/) });
+    await expect(background.surface.typeText('ada', { replace: true }, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/Select All/) });
     expect(inputs(background.fake)).toEqual(['selectAll']);
+    // On Windows the select-all key is Control+A: the driver reads cmd as the Windows key.
+    const windows = await launched(refused(), { options: { physicalInput: true }, platform: 'windows', env: {} });
+    await windows.surface.typeText('ada', { replace: true }, operation());
+    expect(inputs(windows.fake)).toEqual(['selectAll', 'press ctrl+a', 'press backspace', 'type']);
   });
 
   it('sends nothing when the control with keyboard focus takes no text, so no select-all or delete reaches a list or button', async () => {
