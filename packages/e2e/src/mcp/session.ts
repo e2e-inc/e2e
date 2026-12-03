@@ -567,7 +567,9 @@ export class SessionHost {
       // The code frame reads the test file as it is on disk, so the text passes the session's ledger like a tool result.
       const outcome = test === undefined || ran === undefined ? undefined : attempt.agentRuntime.redact(describeTestOutcome(test, ran, config.projectRoot));
       // The screen a test stopped on is the one to show; only a fresh session opens the app URL.
-      const text = this.openingText(live, config, await this.firstScreen(live, outcome === undefined, options.path), outcome);
+      // The listing passes the session's ledger like an observe result, as a held test's opening does.
+      const firstScreen = attempt.agentRuntime.redact(await this.firstScreen(live, outcome === undefined, options.path));
+      const text = this.openingText(live, config, firstScreen, outcome);
       // A first screen that came back despite the cancel must not become a live session nobody asked for.
       if (abort.signal.aborted) throw new InfrastructureError('CANCELLED', `opening session ${id} was cancelled`);
       opening.removeEventListener('abort', cancel);
