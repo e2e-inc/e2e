@@ -362,21 +362,36 @@ impl Walk {
         Instant::now() >= self.deadline
     }
 
-    /// The children of an element in the control view, each with its properties read, and whether the read missed some.
-    fn children(&mut self, element: &IUIAutomationElement) -> Vec<IUIAutomationElement> {
-        match unsafe { element.FindAllBuildCache(TreeScope_Children, &self.condition, &self.cache) } {
-            Ok(array) => {
-                let length = unsafe { array.Length() }.unwrap_or(0).max(0) as usize;
-                (0..length.min(MAX_CHILDREN)).filter_map(|index| unsafe { array.GetElement(index as i32) }.ok()).collect()
-            }
+    /// The children of an element in the control view, each with its properties read, and whether every one was read.
+    /// A child gone since the list was made is nothing a later read would find; any other miss leaves a hole.
+    fn children(&mut self, element: &IUIAutomationElement) -> (Vec<IUIAutomationElement>, bool) {
+        let array = match unsafe { element.FindAllBuildCache(TreeScope_Children, &self.condition, &self.cache) } {
+            Ok(array) => array,
             Err(error) => {
-                // Gone since its parent listed it: nothing a later read would find. Anything else leaves a hole.
                 if !uia::gone(error.code()) {
                     self.complete = false;
                 }
-                Vec::new()
+                return (Vec::new(), false);
             }
+        };
+        let Ok(length) = (unsafe { array.Length() }) else {
+            self.complete = false;
+            return (Vec::new(), false);
+        };
+        let mut whole = true;
+        let children = (0..(length.max(0) as usize).min(MAX_CHILDREN))
+            .filter_map(|index| match unsafe { array.GetElement(index as i32) } {
+                Ok(child) => Some(child),
+                Err(error) => {
+                    whole &= uia::gone(error.code());
+                    None
+                }
+            })
+            .collect();
+        if !whole {
+            self.complete = false;
         }
+        (children, whole)
     }
 
     /// How many children an element has, for a node the depth limit stops at.
@@ -508,8 +523,8 @@ impl Walk {
             self.timed_out = true;
             node.subtree_truncated = true;
         } else {
-            read_children = true;
-            let children = self.children(element);
+            let (children, whole) = self.children(element);
+            read_children = whole;
             if children.len() >= MAX_CHILDREN {
                 node.subtree_truncated = true;
             }
@@ -531,8 +546,14 @@ impl Walk {
             }
         }
         // An editable combo box holds a text field; one that only lists its choices (a Win32 drop-down list) has none,
-        // though its Value pattern may still take a write, which picks no choice the app hears of.
-        if role == "combobox" && read_children && node.available_actions.contains(&"SetValue") && !node.children.iter().any(|child| child.role == "textfield") {
+        // though its Value pattern may still take a write, which picks no choice the app hears of. Only a whole read of
+        // its children says it has none.
+        if role == "combobox"
+            && read_children
+            && !node.subtree_truncated
+            && node.available_actions.contains(&"SetValue")
+            && !node.children.iter().any(|child| child.role == "textfield")
+        {
             node.available_actions.retain(|action| !matches!(*action, "SetValue" | "TypeText"));
             node.states.push("readonly");
         }
