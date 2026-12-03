@@ -160,7 +160,6 @@ export function toolSignature(name: string, tool: ToolSet[string]): string {
   return args.length === 0 ? name : `${name} {${args.join(', ')}}`;
 }
 
-/** Explains why a name cannot be called on this target. */
 /**
  * The catalog tool `call` and `tools` name, or undefined. An own-property
  * lookup: a name the tool object inherits (`constructor`, `toString`) is no tool.
@@ -169,6 +168,7 @@ export function catalogTool(catalog: { readonly tools: ToolSet }, name: string):
   return Object.hasOwn(catalog.tools, name) ? catalog.tools[name] : undefined;
 }
 
+/** Explains why a name cannot be called on this target. */
 export function unavailableSessionTool(target: string, catalog: { readonly tools: ToolSet }, name: string): ConfigurationError {
   if (GRAMMAR_TOOL_NAMES.has(name)) {
     return new ConfigurationError(
