@@ -96,7 +96,7 @@ export function track<T>(label: string, work: (signal?: AbortSignal) => Promise<
 }
 
 /** `signals` as one; none when there is none. */
-function anySignal(signals: readonly (AbortSignal | undefined)[]): AbortSignal | undefined {
+export function anySignal(signals: readonly (AbortSignal | undefined)[]): AbortSignal | undefined {
   const set = signals.filter((signal) => signal !== undefined);
   return set.length > 1 ? AbortSignal.any(set) : set[0];
 }

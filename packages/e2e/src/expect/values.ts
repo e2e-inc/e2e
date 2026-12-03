@@ -16,7 +16,7 @@ import { isRuntimeSkip } from '../internal/skip.ts';
 import { format, formatStrict, isError } from './format.ts';
 import { isCloseTo, validDigits } from './close-to.ts';
 import { withMessage } from './heading.ts';
-import { checkOptions, retry, track } from './retry.ts';
+import { anySignal, checkOptions, retry, track } from './retry.ts';
 import { describeExpected, isInstance, matchesThrown } from './thrown.ts';
 
 function fail(message: string): never {
@@ -434,12 +434,16 @@ function lookup(value: unknown, keys: readonly (string | number)[]): { present: 
 }
 
 function isCollection(value: unknown): value is Iterable<unknown> {
-  return typeof value === 'object' && value !== null && Symbol.iterator in value;
+  return typeof value === 'object' && value !== null && typeof (value as { [Symbol.iterator]?: unknown })[Symbol.iterator] === 'function';
 }
 
 /** Whether an item of the collection equals `expected` by `toEqual` rules. */
 function hasEqualItem(collection: Iterable<unknown>, expected: unknown): boolean {
-  return [...collection].some((item) => equals(item, expected, [iterableEquality]));
+  // Stops at the first match: a generator may never end.
+  for (const item of collection) {
+    if (equals(item, expected, [iterableEquality])) return true;
+  }
+  return false;
 }
 
 /** `satisfies` keeps this list equal to the ValueExpectation matcher set. */
@@ -484,10 +488,13 @@ async function settled(
   message: string | undefined,
   signal: AbortSignal | undefined,
 ): Promise<{ readonly settledWith: unknown }> {
-  if (typeof (actual as { then?: unknown } | null | undefined)?.then !== 'function') {
+  // Read once: a `then` getter may answer differently the second time.
+  const then: unknown = (actual as { then?: unknown } | null | undefined)?.then;
+  if (typeof then !== 'function') {
     throw new TestError('INVALID_ARGUMENT', `expect(...).${kind} requires a promise, got ${format(actual)}`);
   }
-  const settling = Promise.resolve(actual as PromiseLike<unknown>).then(
+  const adopted = new Promise<unknown>((resolve, reject) => void Reflect.apply(then, actual, [resolve, reject]));
+  const settling = adopted.then(
     (value) => ({ value }),
     (error: unknown) => ({ error }),
   );
@@ -518,7 +525,9 @@ function promised<T>(
     VALUE_MATCHER_NAMES.map((name) => [
       name,
       (...args: unknown[]) =>
-        track(`expect(...).${kind}.${negated ? 'not.' : ''}${name}(...)`, async (signal) => {
+        track(`expect(...).${kind}.${negated ? 'not.' : ''}${name}(...)`, async (trackSignal) => {
+          // The phase's own signal too: a phase cut short must not run the matcher on a promise that settles after.
+          const signal = anySignal([trackSignal, (currentAttempt() ?? runningSuiteHook())?.budget.signal]);
           const { settledWith } = await settled(actual, kind, message, signal);
           const expectation = new ValueExpectationImpl(settledWith, negated, message, kind);
           return (expectation[name] as ValueMatcher).apply(expectation, args);

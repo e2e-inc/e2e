@@ -49,7 +49,8 @@ function describeError(error: Error, open: Set<Error>): string {
   const name = ownName === 'Error' && className !== '' ? className : ownName;
   const message = text(dataProperty(error, 'message', GETTER), '');
   const head = `[${message === '' ? name : `${name}: ${message}`}]`;
-  const own: Record<string, unknown> = {};
+  // No prototype: an own property named `__proto__` is kept as one.
+  const own = Object.create(null) as Record<string, unknown>;
   // `cause` is an own property that is not enumerable.
   for (const key of new Set([...Object.keys(error), ...(Object.hasOwn(error, 'cause') ? ['cause'] : [])])) {
     if (key === 'name' || key === 'message') continue;
@@ -76,7 +77,7 @@ function formatWithin(value: unknown, open: Set<Error>): string {
   if (typeof value === 'function') return `[Function ${value.name || 'anonymous'}]`;
   if (typeof value === 'symbol') return value.toString();
   if (isAsymmetric(value)) return describeMatcher(value);
-  if (value instanceof RegExp) return String(value);
+  if (types.isRegExp(value)) return String(value);
   if (isError(value)) return describeError(value, open);
   try {
     const json = JSON.stringify(value, (_key, nested: unknown) => {
@@ -113,13 +114,14 @@ function forInspect(value: unknown, seen: Map<object, unknown>): unknown {
   if (prototype === Map.prototype) {
     const copy = new Map<unknown, unknown>();
     seen.set(value, copy);
-    for (const [key, nested] of value as Map<unknown, unknown>) copy.set(forInspect(key, seen), forInspect(nested, seen));
+    // The built-in walk: an iterator the value overrides may throw, and the failure to report is the matcher's.
+    Map.prototype.forEach.call(value, (nested: unknown, key: unknown) => copy.set(forInspect(key, seen), forInspect(nested, seen)));
     return copy;
   }
   if (prototype === Set.prototype) {
     const copy = new Set<unknown>();
     seen.set(value, copy);
-    for (const nested of value as Set<unknown>) copy.add(forInspect(nested, seen));
+    Set.prototype.forEach.call(value, (nested: unknown) => copy.add(forInspect(nested, seen)));
     return copy;
   }
   // A copy made from the prototype has no internal slots and no private fields, so only an object without them is copied.

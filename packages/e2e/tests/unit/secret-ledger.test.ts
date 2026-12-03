@@ -83,6 +83,18 @@ describe('encoded forms', () => {
     }
   });
 
+  it('redacts a long multi-line value that util.inspect continues over lines, at any depth', () => {
+    const pem = `-----BEGIN PRIVATE KEY-----\n${'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC'.repeat(3)}\n${'x'.repeat(70)}\n-----END PRIVATE KEY-----`;
+    const key = new SecretLedger([['key', pem]]);
+    for (const value of [{ pem }, { deep: { deeper: [{ pem }] } }, [`'${pem}`], [`'"${pem}`]]) {
+      const printed = inspect(value, { depth: 8 });
+      expect(printed).toContain(' +\n');
+      const redacted = key.redact(printed);
+      expect(redacted).toContain('<secret:key>');
+      expect(redacted).not.toMatch(/BEGIN|MIIE|xxxx|END/);
+    }
+  });
+
   it('redacts \\uXXXX JSON escapes in either hex case, once and twice quoted', () => {
     const quoted = new SecretLedger([['quoted', "it's <ok>"]]);
     expect(quoted.redact('{"v":"it\\u0027s \\u003cok\\u003E"}')).toBe('{"v":"<secret:quoted>"}');

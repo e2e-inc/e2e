@@ -699,7 +699,8 @@ expect(() => parsePrice('abc')).toThrow(new Error('abc is not a price'));
 
 - The message of a thrown value that has no string `message` is the value
   as text, so `toThrow('boom')` matches `throw 'boom'`.
-- An error argument is compared by message only. Its class is not compared.
+- An error argument is compared by its message and `cause` chain. Its class
+  is not compared.
 - A value that is not a function fails as `ASSERTION_FAILED`, negated too.
   Any other argument is `INVALID_ARGUMENT`.
 - An async function does not throw, it returns a promise that rejects. So
@@ -1262,7 +1263,7 @@ export interface ValueExpectation<T> {
   toBeInstanceOf(expected: Class): void;
   toThrow(expected?: ThrowExpectation): void;
   toMatchSchema<Schema extends StandardSchemaV1>(schema: Schema): StandardSchemaV1.InferOutput<Schema>;
-  toBeOK(...valueIsNotAResponse: [T] extends [WebResponse] ? [] : [never]): void;
+  toBeOK(...valueIsNotAResponse: [unknown] extends [T] ? [] : [T] extends [WebResponse] ? [] : [never]): void;
 }
 
 export type ValueMatcherName = Exclude<keyof ValueExpectation<unknown>, 'not' | 'resolves' | 'rejects'>;

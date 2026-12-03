@@ -1895,6 +1895,8 @@ test('request', async ({ request }) => {
   expect.soft(maybe).toBeOK();
   // @ts-expect-error a response or undefined is not a response, polled too
   void expect.poll(() => maybe).toBeOK();
+  // A rejection is unknown, so the check is left to the run.
+  void (expect(Promise.reject(created)).rejects.toBeOK() satisfies Promise<void>);
   void (expect(created).toBeOK() satisfies void);
   void (expect(created).not.toBeOK() satisfies void);
   void (expect.soft(created).toBeOK() satisfies void);

@@ -216,10 +216,23 @@ function valuePattern(value: string): Pattern {
  */
 function whitespaceRun(run: string): Pattern {
   const spelled = [...new Set([' ', ...run])].flatMap(spellings).filter((spelling) => !/^\s$/.test(spelling));
-  const one = alternation([{ source: '\\s', maxLength: 1 }, ...distinct(spelled).map(exact)]);
+  const one = alternation([{ source: '\\s', maxLength: 1 }, ...distinct(spelled).map(exact), ...(run.includes('\n') ? [INSPECT_LINE_BREAK] : [])]);
   const count = [...run].length;
   return { source: `${one.source}{1,${count}}`, maxLength: one.maxLength * count };
 }
+
+/** The deepest indentation of a continued string that `INSPECT_LINE_BREAK` matches: 64 levels of nesting. */
+const INSPECT_INDENT_LIMIT = 130;
+/**
+ * A line feed as `util.inspect` writes it in a long string inside a value
+ * (`console.log` of an object that holds a PEM key): the string is cut after
+ * each one and continued on the next line, `'first\n' +` then `'second'`
+ * under the value's indentation, in whichever quote the string is printed.
+ */
+const INSPECT_LINE_BREAK: Pattern = {
+  source: `\\\\n['"\`] \\+\\n {0,${INSPECT_INDENT_LIMIT}}['"\`]`,
+  maxLength: '\\n\' +\n\''.length + INSPECT_INDENT_LIMIT,
+};
 
 /** The most characters `characterPatterns` keeps; one past that is built on every use. */
 const CHARACTER_CACHE_LIMIT = 4096;
@@ -246,7 +259,7 @@ function character(ch: string): Pattern {
   const expanded = forms
     .filter((form) => [...form].length > 1)
     .map((form) => concat([...form].map((part) => alternation(distinct(spellings(part)).map(exact)))));
-  const pattern = alternation([...distinct(single).map(exact), ...expanded]);
+  const pattern = alternation([...distinct(single).map(exact), ...expanded, ...(ch === '\n' ? [INSPECT_LINE_BREAK] : [])]);
   if (characterPatterns.size < CHARACTER_CACHE_LIMIT) characterPatterns.set(ch, pattern);
   return pattern;
 }

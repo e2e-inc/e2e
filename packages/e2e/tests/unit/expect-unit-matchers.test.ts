@@ -122,6 +122,16 @@ describe('a strict failure message', () => {
     failsWith(() => e2eExpect(lazy).toBeInstanceOf(Order), 'expected { body: [Getter] } to be an instance of Order');
   });
 
+  it('does not call an iterator a Map or a Set overrides', () => {
+    const boom = (): never => {
+      throw new Error('iterator boom');
+    };
+    const map = Object.defineProperty(new Map([['a', 1]]), Symbol.iterator, { value: boom });
+    const set = Object.defineProperty(new Set([1]), Symbol.iterator, { value: boom });
+    failsWith(() => e2eExpect(map).toBeInstanceOf(Order), "expected Map(1) { 'a' => 1 } to be an instance of Order");
+    failsWith(() => e2eExpect(set).toBeInstanceOf(Order), 'expected Set(1) { 1 } to be an instance of Order');
+  });
+
   it('prints a value that holds itself', () => {
     const order: { id: number; self?: unknown } = { id: 1 };
     order.self = order;
@@ -178,6 +188,11 @@ describe('an error in a failure message', () => {
     failsWith(() => e2eExpect<unknown>(detached).toBeUndefined(), 'expected [Error: fail] to be undefined');
   });
 
+  it('keeps an own property named __proto__', () => {
+    const error = Object.defineProperty(new Error('fail'), '__proto__', { value: 1, enumerable: true });
+    failsWith(() => e2eExpect<unknown>(error).toBe(1), 'expected [Error: fail] {"__proto__":1} to be 1');
+  });
+
   it('prints the cause, which is not enumerable', () => {
     failsWith(
       () => e2eExpect<unknown>(new Error('outer', { cause: new TypeError('inner') })).toBe(1),
@@ -217,6 +232,16 @@ describe('toContainEqual', () => {
       () => e2eExpect([{ sku: 'a' }]).not.toContainEqual({ sku: 'a' }),
       'expected [{"sku":"a"}] not to contain an item equal to {"sku":"a"}',
     );
+  });
+
+  it('stops at the first match, and refuses an iterator that is not callable', () => {
+    function* forever(): Generator<{ sku: string }> {
+      yield { sku: 'a' };
+      for (;;) yield { sku: 'b' };
+    }
+    e2eExpect(forever()).toContainEqual({ sku: 'a' });
+    e2eExpect(forever()).toContain({ sku: 'a' });
+    failsWith(() => e2eExpect({ [Symbol.iterator]: 1 }).toContainEqual(1), 'toContainEqual requires a collection, got {}');
   });
 
   it('refuses a value that is not a collection, negated too', () => {
@@ -364,6 +389,36 @@ describe('toThrow', () => {
     }).toThrow(looped());
   });
 
+  it('a cause that is a plain object with a message compares whole, and a loop is not a finite chain', () => {
+    const throwing = (cause: unknown) => (): never => {
+      throw new Error('o', { cause });
+    };
+    e2eExpect(throwing({ message: 'declined', status: 401 })).not.toThrow(new Error('o', { cause: { message: 'declined', status: 503 } }));
+    e2eExpect(throwing({ message: 'declined', status: 401 })).toThrow(new Error('o', { cause: { status: 401, message: 'declined' } }));
+    const looped = new Error('o');
+    looped.cause = looped;
+    e2eExpect(throwing(new Error('o'))).not.toThrow(looped);
+  });
+
+  it('takes a RegExp of another realm', () => {
+    const foreign = runInNewContext('/declined/') as RegExp;
+    vexpect(foreign instanceof RegExp).toBe(false);
+    e2eExpect(declined).toThrow(foreign);
+    failsWith(
+      () => e2eExpect(declined).toThrow(runInNewContext('/expired/') as RegExp),
+      'expected the function to throw an error with a message matching /expired/, but it threw [PaymentError: card declined]',
+    );
+  });
+
+  it('refuses an argument that is no class before the call, so when nothing throws too', () => {
+    const arrow = (): void => undefined;
+    for (const run of [() => e2eExpect(() => 1).not.toThrow(arrow as never), () => e2eExpect(() => 1).toThrow(arrow as never)]) {
+      const error = thrownBy(run);
+      vexpect(error.code).toBe('INVALID_ARGUMENT');
+      vexpect(error.message).toBe('toThrow takes a class, got [Function arrow]');
+    }
+  });
+
   it('a failure on the cause alone shows both causes', () => {
     const refused = (): never => {
       throw new TypeError('fetch failed', { cause: new Error('connect ECONNREFUSED') });
@@ -495,11 +550,46 @@ describe('resolves', () => {
   });
 
   it('fails on a rejection, at the line of the call and not where the rejection was made', async () => {
-    const error = await rejectionOf(e2eExpect(Promise.reject<number>(new Error('boom')), 'the order').resolves.toBe(1));
+    const rejected = Promise.reject<number>(new Error('boom'));
+    const callLine = Number(new Error().stack?.split('\n')[1]?.match(/:(\d+):\d+\)?$/)?.[1]) + 1;
+    const error = await e2eExpect(rejected, 'the order').resolves.toBe(1).then(() => vexpect.fail('expected a failure'), (cause: TestError) => cause);
     vexpect(error.code).toBe('ASSERTION_FAILED');
     vexpect(error.message).toBe('the order: expected the promise to resolve, but it rejected with [Error: boom]');
     vexpect(error.cause).toBeUndefined();
-    vexpect(serializeError(error, { projectRoot: import.meta.dirname }).source?.file).toBe('expect-unit-matchers.test.ts');
+    vexpect(serializeError(error, { projectRoot: import.meta.dirname }).source).toMatchObject({ file: 'expect-unit-matchers.test.ts', line: callLine });
+  });
+
+  it('reads the then of a thenable once', async () => {
+    let reads = 0;
+    const thenable = {
+      // oxlint-disable-next-line unicorn/no-thenable -- a thenable that is not a Promise is the case under test
+      get then(): unknown {
+        reads += 1;
+        return reads === 1 ? (resolve: (value: number) => void) => resolve(3) : undefined;
+      },
+    };
+    await e2eExpect(thenable).resolves.toBe(3 as never);
+    vexpect(reads).toBe(1);
+  });
+
+  it('ends with the phase budget, and does not run the matcher on a promise that settles after', async () => {
+    const end = new AbortController();
+    const cut = new AbortController();
+    publishAttempt(
+      { attemptId: 'attempt', owner: 'suite', testKind: 'test', assertionTimeout: 5000, budget: new AttemptBudget(cut.signal, new Deadline(10_000)), soft: new SoftFailures() },
+      end.signal,
+    );
+    try {
+      let settle: (value: () => void) => void = () => undefined;
+      let called = false;
+      const pending = e2eExpect(new Promise<() => void>((resolve) => (settle = resolve))).resolves.toThrow();
+      cut.abort();
+      settle(() => void (called = true));
+      vexpect(await pending.then(() => undefined, (cause: unknown) => cause)).toMatchObject({ code: 'CANCELLED' });
+      vexpect(called).toBe(false);
+    } finally {
+      end.abort();
+    }
   });
 
   it('toThrow takes an error the promise resolved with, as in Jest, and calls a function', async () => {
