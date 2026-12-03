@@ -172,9 +172,14 @@ test('preparation waits for the screen without asking again once the keyguard is
 
 test('preparation gives the dismissal its own budget when non-secure state arrives late', (t) => {
   // Non-secure state arrives 100 ms before the settle budget ends, and the request takes 300 ms.
-  const { result, dismissedAt } = run(t, 'normal', 'deterministic', { 'dumpsys window policy': [29900, 50], 'wm dismiss-keyguard': [300] });
+  const { result, dismissedAt, timed } = run(t, 'normal', 'deterministic', { 'dumpsys window policy': [29900, 50], 'wm dismiss-keyguard': [300] });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(dismissedAt.length, 1);
+  // Each readiness call is bounded by what is left of its budget, so a hung adb cannot outlive it.
+  const reads = timed.filter((call) => call.command === 'dumpsys window policy');
+  assert.equal(reads[0]!.timeout, 30000);
+  assert.equal(timed.find((call) => call.command === 'wm dismiss-keyguard')!.timeout, 10000);
+  assert.equal(reads[1]!.timeout, 9700);
   assert.match(result.stdout, /suite-started/);
 });
 
