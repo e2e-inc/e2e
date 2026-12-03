@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId, PROCESS_QUERY_INFORMATION, PROCESS_SYNCHRONIZE, WaitForInputIdle};
 use windows::Win32::UI::Accessibility::*;
-use windows::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, SetActiveWindow, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GWL_STYLE, GetDlgCtrlID, GetLastActivePopup, GetParent, GetWindowLongW, IsChild, IsIconic, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW,
     SC_CLOSE, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW, SetForegroundWindow, ShowWindow, WM_COMMAND, WM_CONTEXTMENU, WM_SYSCOMMAND, WS_SYSMENU,
@@ -201,14 +201,15 @@ fn focus(element: &Element, guard: &Guard, what: &str) -> Outcome<()> {
     }
 }
 
-/// Runs `SetFocus` on a window of another app as that app's own thread would, without making its window the foreground
-/// one. UI Automation's `SetFocus` brings the control's window to the front first, which takes the foreground window
-/// and the keyboard from the app the user has in front. Windows' `SetFocus` acts on the calling thread's input state
-/// only, so a thread of its own shares the app's input state for the call (`AttachThreadInput`): the window becomes the
-/// active one of its app, and the foreground window and the keyboard stay where they were. The call waits for the app
-/// to handle its focus messages, so it is waited for as long as a press is (`INVOKE_WAIT`), and an app still busy then
-/// is left to finish; the caller checks the effect. False when the app's input state cannot be shared (an app that runs
-/// as administrator refuses it), and nothing was sent.
+/// Runs a focus or activation call (`SetFocus`, `SetActiveWindow`) on a window of another app as that app's own thread
+/// would, without making its window the foreground one. UI Automation's `SetFocus` brings the control's window to the
+/// front first, which takes the foreground window and the keyboard from the app the user has in front. Windows' focus
+/// and activation calls act on the calling thread's input state only, so a thread of its own shares the app's input
+/// state for the call (`AttachThreadInput`): the window becomes the active one of its app, and the foreground window
+/// and the keyboard stay where they were. The call waits for the app to handle its focus messages, so it is waited for
+/// as long as a press is (`INVOKE_WAIT`), and an app still busy then is left to finish; the caller checks the effect.
+/// False when the app's input state cannot be shared (an app that runs as administrator refuses it), and nothing was
+/// sent.
 fn in_app(hwnd: HWND, deadline: Instant, call: fn(HWND)) -> bool {
     let theirs = window_list::owner_thread(hwnd);
     if theirs == 0 {
@@ -309,9 +310,19 @@ fn right_click(entry: &Entry, guard: &Guard) -> Outcome<()> {
         .ok_or_else(|| Failure::refused(codes::ACTION_NOT_SUPPORTED, "the control has no window of its own to ask for its context menu"))?;
     let (x, y) = bounds(element).map(|rect| rect.center()).ok_or_else(|| Failure::refused(codes::ACTION_FAILED, "the control has no place on screen"))?;
     guard.go("right click")?;
+    // A right click activates the window it lands in, and an app opens its menu from its active window (Windows Forms
+    // owns a context menu by it, and one opened with none is no popup of the window). The window is made the active one
+    // of its app, which leaves it behind the window in front.
+    let window = window_list::root(hwnd);
+    let activated = window_list::active_window(window_list::owner_thread(window)) != Some(window)
+        && in_app(window, guard.deadline, |window| unsafe {
+            let _ = SetActiveWindow(window);
+        });
     let point = ((y as i32 as u32 & 0xFFFF) << 16) | (x as i32 as u32 & 0xFFFF);
-    unsafe { PostMessageW(Some(hwnd), WM_CONTEXTMENU, WPARAM(hwnd.0 as usize), LPARAM(point as i32 as isize)) }
-        .map_err(|error| Failure::refused(codes::ACTION_FAILED, format!("right click: {}", error.message())))?;
+    unsafe { PostMessageW(Some(hwnd), WM_CONTEXTMENU, WPARAM(hwnd.0 as usize), LPARAM(point as i32 as isize)) }.map_err(|error| {
+        let failure = Failure::refused(codes::ACTION_FAILED, format!("right click: {}", error.message()));
+        if activated { failure.delivered() } else { failure }
+    })?;
     settle(entry.pid);
     Ok(())
 }
