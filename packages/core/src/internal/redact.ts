@@ -241,10 +241,28 @@ function inspectLineBreak(inJson: boolean): Pattern {
  * (`console.log` of an object that holds a PEM key): the string is cut after
  * each one and continued on the next line, `'first\n' +` then `'second'`
  * under the value's indentation, in whichever quote the string is printed.
- * The indentation has no limit, so the pattern sets none. A stream holds
- * text back by `maxLength`, which counts `INSPECT_INDENT_HELD` spaces of it.
+ * The indentation has no limit, so the pattern sets none. `maxLength` counts
+ * `INSPECT_INDENT_HELD` spaces of it, and `heldFrom` counts a longer run in
+ * a stream the same way.
  */
 const INSPECT_LINE_BREAK: Pattern = alternation([inspectLineBreak(false), inspectLineBreak(true)]);
+
+/**
+ * Where the last `budget` characters of `text` start, with a run of spaces
+ * counted as at most `INSPECT_INDENT_HELD`, the way `maxLength` counts a
+ * continued string's indentation: what a stream holds back then reaches
+ * across an indentation of any depth.
+ */
+function heldFrom(text: string, budget: number): number {
+  let index = text.length;
+  let spaces = 0;
+  while (index > 0 && budget > 0) {
+    index -= 1;
+    spaces = text[index] === ' ' ? spaces + 1 : 0;
+    if (spaces <= INSPECT_INDENT_HELD) budget -= 1;
+  }
+  return index;
+}
 
 /** The most characters `characterPatterns` keeps; one past that is built on every use. */
 const CHARACTER_CACHE_LIMIT = 4096;
@@ -836,7 +854,7 @@ export class SecretLedger {
     let lineStart = spansLines ? 0 : text.lastIndexOf('\n') + 1;
     const openBeforeLine = namesSpanLines && lineStart > 0 ? text.lastIndexOf('<', lineStart - 1) : -1;
     if (openBeforeLine !== -1 && lineStart - openBeforeLine < maxMarkerLength) lineStart = 0;
-    let cut = Math.max(lineStart, text.length - (maxFormLength - 1));
+    let cut = Math.max(lineStart, spansLines ? heldFrom(text, maxFormLength - 1) : text.length - (maxFormLength - 1));
     // No known marker runs across `lineStart`, so scanning from it picks the ones `redact` picks. Start and end pairs, flat.
     let spans: readonly number[] = NO_SPANS;
     if (text.includes(MARKER_OPEN, lineStart)) {

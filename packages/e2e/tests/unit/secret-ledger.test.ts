@@ -101,6 +101,16 @@ describe('encoded forms', () => {
     const deep = inspect(nested, { depth: Infinity });
     expect(deep).toMatch(/ \+\n {140,}'/);
     expect(key.redact(deep)).not.toMatch(/BEGIN|MIIE|xxxx|END/);
+    // Written a few characters at a time, a stream releases nothing of it either.
+    let wide: unknown = { pem };
+    for (let level = 0; level < 400; level += 1) wide = { wide };
+    const written = `before ${inspect(wide, { depth: Infinity })} after`;
+    for (const size of [1, 7, 4096]) {
+      const stream = new StreamRedactor(key);
+      let out = '';
+      for (let at = 0; at < written.length; at += size) out += stream.push(written.slice(at, at + size));
+      expect(out + stream.flush()).toBe(key.redact(written));
+    }
   });
 
   it('redacts \\uXXXX JSON escapes in either hex case, once and twice quoted', () => {

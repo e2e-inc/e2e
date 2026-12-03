@@ -5,7 +5,7 @@ import { arrayBufferEquality, equals, iterableEquality, sparseArrayEquality, sub
 import { DEFAULT_PASS_OPTIONS } from '@e2e-dev/core/lib/config/validate';
 import { currentAttempt } from '@e2e-dev/core/lib/expect/attempt';
 import { errorMessage, TestError } from '@e2e-dev/core/lib/internal/errors';
-import { cancelledError, withAbort } from '@e2e-dev/core/lib/internal/time';
+import { abortError, cancelledError, withAbort } from '@e2e-dev/core/lib/internal/time';
 import { testPattern } from '@e2e-dev/core/lib/internal/regexp';
 import { describeIssue, requireStandardSchema } from '@e2e-dev/core/lib/internal/standard-schema';
 import { runningSuiteHook } from '@e2e-dev/core/lib/internal/test-timeout';
@@ -494,6 +494,8 @@ async function settled(
   message: string | undefined,
   signal: AbortSignal | undefined,
 ): Promise<{ readonly settledWith: unknown }> {
+  // A matcher started after its phase ended or its poll read was cut starts nothing: `then` may begin work.
+  if (signal?.aborted === true) throw abortError(signal, cancelledError);
   // Read once: a `then` getter may answer differently the second time.
   const then: unknown = (actual as { then?: unknown } | null | undefined)?.then;
   if (typeof then !== 'function') {

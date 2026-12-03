@@ -48,7 +48,8 @@ function describeError(error: Error, open: Set<Error>): string {
   const ownName = text(dataProperty(error, 'name'), 'Error');
   const name = ownName === 'Error' && className !== '' ? className : ownName;
   const message = text(dataProperty(error, 'message', GETTER), '');
-  const head = `[${message === '' ? name : `${name}: ${message}`}]`;
+  // On one line, a line break as JSON spells it: text added after a raw one (a soft failure's indentation) would cut a secret that spans it in two.
+  const head = `[${message === '' ? name : `${name}: ${message}`}]`.replace(/[\r\n]/g, (ch) => (ch === '\n' ? '\\n' : '\\r'));
   // No prototype: an own property named `__proto__` is kept as one.
   const own = Object.create(null) as Record<string, unknown>;
   // `cause` is an own property that is not enumerable.
@@ -81,6 +82,7 @@ function formatWithin(value: unknown, open: Set<Error>): string {
   if (isError(value)) return describeError(value, open);
   try {
     const json = JSON.stringify(value, (_key, nested: unknown) => {
+      if (typeof nested === 'bigint') return `${nested}n`;
       if (isAsymmetric(nested)) return describeMatcher(nested);
       // An Error has no enumerable properties, so it would print as {}.
       return isError(nested) ? describeError(nested, open) : nested;
@@ -89,7 +91,12 @@ function formatWithin(value: unknown, open: Set<Error>): string {
   } catch {
     // fall through
   }
-  return String(value);
+  try {
+    return String(value);
+  } catch {
+    // no conversion to text: an object without a prototype, or one whose `toString` throws
+    return '[object Object]';
+  }
 }
 
 /** An object that inspects as `text`. */

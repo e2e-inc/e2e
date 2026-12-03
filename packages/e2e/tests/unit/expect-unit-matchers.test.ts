@@ -215,6 +215,14 @@ describe('an error in a failure message', () => {
     failsWith(() => e2eExpect<unknown>(error).toBe(1), 'expected [Error: fail] {"__proto__":1} to be 1');
   });
 
+  it('prints a value JSON cannot write, and a message on one line', () => {
+    failsWith(() => e2eExpect<unknown>(new Error('outer', { cause: 1n })).toBeUndefined(), 'expected [Error: outer] {"cause":"1n"} to be undefined');
+    const looped: { self?: unknown } = {};
+    looped.self = looped;
+    failsWith(() => e2eExpect<unknown>(Object.assign(new Error('fail'), { looped })).toBeUndefined(), 'expected [Error: fail] [object Object] to be undefined');
+    failsWith(() => e2eExpect<unknown>(new Error('first\r\nsecond')).toBeUndefined(), 'expected [Error: first\\r\\nsecond] to be undefined');
+  });
+
   it('prints the cause, which is not enumerable', () => {
     failsWith(
       () => e2eExpect<unknown>(new Error('outer', { cause: new TypeError('inner') })).toBe(1),
@@ -595,6 +603,22 @@ describe('resolves', () => {
     vexpect(error.message).toBe('the order: expected the promise to resolve, but it rejected with [Error: boom]');
     vexpect(error.cause).toBeUndefined();
     vexpect(serializeError(error, { projectRoot: import.meta.dirname }).source).toMatchObject({ file: 'expect-unit-matchers.test.ts', line: callLine });
+  });
+
+  it('does not read then once its phase has ended', async () => {
+    const scope = new PollScope('the test body');
+    scope.close();
+    let reads = 0;
+    const lazy = {
+      // oxlint-disable-next-line unicorn/no-thenable -- a thenable that is not a Promise is the case under test
+      get then(): unknown {
+        reads += 1;
+        return (resolve: (value: number) => void) => resolve(1);
+      },
+    };
+    const late = runInPollScope(scope, () => e2eExpect(lazy).resolves.toBe(1 as never));
+    vexpect(await late.then(() => undefined, (cause: unknown) => cause)).toMatchObject({ code: 'CANCELLED' });
+    vexpect(reads).toBe(0);
   });
 
   it('reads the then of a thenable once', async () => {
