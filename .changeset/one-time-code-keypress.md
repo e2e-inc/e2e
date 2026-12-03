@@ -1,0 +1,5 @@
+---
+'@e2e-dev/core': patch
+---
+
+A single character sent with `press` or `pressKey` in an agent step is judged as typed text when the step is recorded, so a one-time code sent one key per box is a run-time gap instead of a recording that presses the last run's digits.

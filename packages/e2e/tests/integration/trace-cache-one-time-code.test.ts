@@ -4,7 +4,8 @@
  * run records the step as gaps from its first box on, and the second hands
  * the whole code to the executor without typing the last run's digits. The
  * same holds when each digit is typed into the focused box (`typeText`, which
- * names no field) on a screen that listed a one-time-code field, and on boxes
+ * names no field) on a screen that listed a one-time-code field, when each
+ * digit is a key sent with `press` or `pressKey`, and on boxes
  * that declare no purpose, where the pieces typed in a row join into the code
  * the page showed.
  */
@@ -104,6 +105,36 @@ function enterBetweenExecutor(record: CodeRecord): StepExecutor {
   };
 }
 
+/**
+ * Reads the code off the page and sends it one key per box: `press` on each
+ * box, or a tap on it and `pressKey` into the focused box. No model.
+ */
+function keyCodeExecutor(via: 'press' | 'pressKey'): (record: CodeRecord) => StepExecutor {
+  return (record) => ({
+    name: `${via}-code-executor`,
+    version: 'test',
+    async runStep(context: StepExecutorContext) {
+      record.calls += 1;
+      let observation = await context.observe();
+      record.sawIncorrect ||= observation.text.includes('Incorrect code');
+      const code = /Your code is (\d{6})/.exec(observation.text)?.[1];
+      if (code === undefined) return { status: 'failed' as const, summary: 'no code on the page' };
+      for (const [index, digit] of [...code].entries()) {
+        const box = { id: nodeIdFor(observation.text, new RegExp(`textbox "Digit ${String(index + 1)}"`)) };
+        if (via === 'press') {
+          await context.actions.press(box, digit);
+        } else {
+          await context.actions.tap(box);
+          await context.actions.pressKey(digit);
+        }
+      }
+      observation = await context.observe();
+      if (!observation.text.includes('Code verified')) return { status: 'failed' as const, summary: 'the code was not accepted' };
+      return { status: 'passed' as const, summary: 'typed the code' };
+    },
+  });
+}
+
 /** Reads the code off the page and types it one digit per box, as a model does. No model. */
 function codeExecutor(record: CodeRecord): StepExecutor {
   return {
@@ -173,6 +204,56 @@ describe('trace cache: a one-time code typed one digit per box', () => {
     expect(records.at(-1)!.sawIncorrect).toBe(false);
     const step = resultByTitle(second, 'confirms with the code').attempts.at(-1)!.steps.find((s) => s.api === 'agent.act')!;
     expect(step.cache).toMatchObject({ mode: 'missed', reason: 'gap', totalActions: 6 });
+  }, 240_000);
+});
+
+describe('trace cache: a one-time code sent one key per box', () => {
+  let app: FixtureApp;
+  const projects: FixtureProject[] = [];
+  const records: CodeRecord[] = [];
+
+  const options = (executor: (record: CodeRecord) => StepExecutor) => {
+    const record: CodeRecord = { calls: 0, sawIncorrect: false };
+    records.push(record);
+    return {
+      appUrl: app.url,
+      config: {
+        tests: 'tests/**/*.e2e.ts',
+        reporters: ['json'] as const,
+        agents: { default: { executor: executor(record) } },
+        cache: 'read-write' as const,
+      },
+    };
+  };
+
+  beforeAll(async () => {
+    app = await startFixtureApp();
+  }, 60_000);
+
+  afterAll(async () => {
+    for (const project of projects) project.cleanup();
+    await app?.close();
+  });
+
+  it.each([
+    ['press', 'missed', 0],
+    ['pressKey', 'agent-concluded', 1],
+  ] as const)('records each digit sent with %s as a gap and never presses the last run\'s code', async (via, mode, replayedActions) => {
+    const project = createProject({ 'tests/code.e2e.ts': CODE_SUITE });
+    projects.push(project);
+    const first = await runExisting(project, options(keyCodeExecutor(via)));
+    expect(first.exitCode).toBe(0);
+    const { actions } = readEntries(project)[0]!.entry.payload;
+    // A printable key is typed text: no digit replays as a key of its own.
+    expect(actions.filter((action) => action.name === 'press' || action.name === 'pressKey')).toEqual([]);
+    expect(actions.filter((action) => action.name === 'tool')).toHaveLength(6);
+
+    const second = await runExisting(project, options(keyCodeExecutor(via)));
+    expect(second.exitCode).toBe(0);
+    expect(records.at(-1)!.calls).toBe(1);
+    expect(records.at(-1)!.sawIncorrect).toBe(false);
+    const step = resultByTitle(second, 'confirms with the code').attempts.at(-1)!.steps.find((s) => s.api === 'agent.act')!;
+    expect(step.cache).toMatchObject({ reason: 'gap', derived: 'minted-token', mode, replayedActions });
   }, 240_000);
 });
 
@@ -277,6 +358,7 @@ describe('trace cache: a code typed across boxes that declare no purpose', () =>
   it.each([
     ['one digit per box', '/one-time-code-plain', codeExecutor],
     ['three and three, with Tab and the focused box', '/one-time-code-plain?parts=2', halvesExecutor],
+    ['one key per box with press', '/one-time-code-plain', keyCodeExecutor('press')],
   ])('records %s as one gap from the first piece and never types the last run\'s code', async (_split, pathname, executor) => {
     const project = projectFor(suiteOn(pathname));
     const first = await runExisting(project, options(executor));

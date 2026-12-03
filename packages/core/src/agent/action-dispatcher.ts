@@ -10,7 +10,7 @@
  * and queue as `runTool`.
  */
 
-import { isKeyModifier, KEY_MODIFIERS, type KeyModifier } from '../engine/contract.ts';
+import { isKeyModifier, KEY_MODIFIERS, parseKey, type KeyModifier } from '../engine/contract.ts';
 import type { LocatorAction, LocatorActionKind, SemanticNode, ViewportPoint, ViewportSize } from '../engine/surface.ts';
 import { asEngineError, TestError } from '../internal/errors.ts';
 import { requireKey } from '../internal/keys.ts';
@@ -108,6 +108,20 @@ interface TypedValue {
 function keepsTypedRun(action: RecordableAction): boolean {
   if (action.name === 'tap' || action.name === 'tapAt') return true;
   return (action.name === 'press' || action.name === 'pressKey') && action.key === 'Tab';
+}
+
+/**
+ * The text an action types, or undefined for one that types none: a `type`
+ * or `typeText` value, or the character a `press` or `pressKey` of one bare
+ * printable key types. A code sent one key per box is typed text, judged
+ * like `type` so it cannot replay as last run's keys; a named key or a
+ * chord (`Enter`, `Control+a`) types nothing.
+ */
+function typedInput(action: RecordableAction): { readonly value: string } | undefined {
+  if (action.name === 'type' || action.name === 'typeText') return { value: action.value };
+  if (action.name !== 'press' && action.name !== 'pressKey') return undefined;
+  const parsed = parseKey(action.key);
+  return parsed?.key.kind === 'char' && parsed.modifiers.length === 0 ? { value: parsed.key.char } : undefined;
 }
 
 /** The engine action each node verb performs; also the name its engine event carries. */
@@ -808,19 +822,20 @@ export class ActionDispatcher {
     // than typing a value the app may not issue again. A value a replay
     // types is the recording's own data and stays: an app that kept the last
     // run's value shows it on the first screen, and no model chose it.
-    if (!this.accounting.replayingTrace && (action.name === 'type' || action.name === 'typeText')) {
-      const derived = derivedReason(action.value, this.options.instruction, this.options.params, {
+    const typed = this.accounting.replayingTrace ? undefined : typedInput(action);
+    if (typed !== undefined) {
+      const derived = derivedReason(typed.value, this.options.instruction, this.options.params, {
         shown: this.feed.shownText(),
         pixels: this.feed.pixelsShown,
-        // `typeText` names no field: in a step whose screens listed a one-time-code field, its value may be that code.
-        ...(action.name === 'type'
+        // Typing at the focus names no field: in a step whose screens listed a one-time-code field, its value may be that code.
+        ...('node' in action
           ? { inputPurpose: action.node.inputPurpose }
           : this.feed.oneTimeCodeShown ? { inputPurpose: 'one-time-code' as const } : {}),
       });
       const index = trace.recordedCount;
       if (derived === undefined) trace.record(action);
       else trace.recordDerivedGap(derived);
-      this.joinTyped(trace, index, action.value);
+      this.joinTyped(trace, index, typed.value);
       return;
     }
     if (!keepsTypedRun(action)) this.typedRun = [];

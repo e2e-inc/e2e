@@ -246,7 +246,8 @@ agent handles them instead:
 - calling a mutating [project tool](/tools),
 - typing a value the agent read off the screen (like a freshly generated
   one-time code or token), worked out from the current date, or read from a
-  screenshot.
+  screenshot. A single character sent with `press` or `pressKey` counts as
+  typed text.
 
 Values passed in the instruction or `params` (as well as values composed by
 the agent) replay normally. In a one-time-code field, or the focused field
