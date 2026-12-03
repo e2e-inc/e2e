@@ -44,8 +44,10 @@ export type RelocationResult =
   | { readonly kind: 'failed'; readonly failure: 'target-not-found' }
   /**
    * Several nodes share the matched identity; a caller with other evidence (a recorded point) may still tell them apart.
-   * `twinLeft` marks one named match refused because the recording saw twins of it: it is as likely one of them, so no
-   * other evidence settles it. A replay that looks again keeps the mark on later looks of that relocation.
+   * `twinLeft` marks named matches refused as twins of the recorded node: one match where the recording saw twins of it,
+   * or one or more once the test id an earlier look found the node by is gone. Each is as likely a twin, so no other
+   * evidence settles it and no candidate may be picked. A replay that looks again keeps the mark on later looks of that
+   * relocation.
    */
   | { readonly kind: 'failed'; readonly failure: 'target-ambiguous'; readonly candidates: readonly string[]; readonly twinLeft?: true };
 
