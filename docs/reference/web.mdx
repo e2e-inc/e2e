@@ -236,11 +236,9 @@ The remote browser:
   `about:blank`, not a second tab beside it. A page opened later, such as
   the one `app.restart` opens, is a new tab.
 
-For a standalone check with one attempt, pass the URL of a dedicated
-hosted Chromium as `ATTEMPT_CDP_URL`. Use the complete browser WebSocket
-URL, including any access path or query, and keep it in a secret. The
-[Cloudbrowser quickstart](https://cloudbrowser.tv/docs#connect) shows how
-to create a CDP URL and keep the browser ready for a connection.
+For a standalone check with one attempt, read a dedicated browser-level
+WebSocket URL from a secret and return it from both endpoint resolvers.
+Keep any access path and query string in the secret.
 
 ```ts
 const endpoint = process.env.ATTEMPT_CDP_URL;
