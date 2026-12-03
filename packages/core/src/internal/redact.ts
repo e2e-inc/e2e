@@ -859,7 +859,8 @@ export class SecretLedger {
    * The marker moves come first: the other way round the cut could land
    * inside an occurrence holding a `<`. Occurrences never overlap, so each
    * move is one, and what is held stays under twice `maxFormLength` plus a
-   * marker. No occurrence holds a line break unless a value spans lines, so
+   * marker, and the indentation of a continued string past what `heldFrom`
+   * counts of it. No occurrence holds a line break unless a value spans lines, so
    * none runs across a cut that follows one: a stream of finished lines is
    * searched once, by `redact`.
    */
