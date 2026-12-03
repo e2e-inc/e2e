@@ -101,7 +101,9 @@ const refusals: Record<string, { error: RegExp; dismissals: number | 'repeated';
   locked: { error: /did not dismiss with the screen on|readiness exceeded its budget/, dismissals: 'repeated', costs: { 'dumpsys window policy': [200] } },
   // Reads of a second each keep the 30-second settle budget to about 30 adb runs.
   secure: { error: /did not report non-secure state|readiness exceeded its budget/, dismissals: 0, costs: { 'dumpsys window policy': [1000] } },
-  secured: { error: /became secure during dismissal/, dismissals: 1 },
+  // The secure read returns more than a second after the request, when a repeat would be due: the
+  // script must stop on it, not ask again first.
+  secured: { error: /became secure during dismissal/, dismissals: 1, costs: { 'dumpsys window policy': [50, 1200] } },
   unknown: { error: /Cannot verify emulator keyguard state/, dismissals: 0 },
   ambiguous: { error: /Cannot verify emulator keyguard state/, dismissals: 0 },
   'adb-failure': { error: /Command failed/, dismissals: 0 },
