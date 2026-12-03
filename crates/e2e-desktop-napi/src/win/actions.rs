@@ -639,14 +639,23 @@ fn ask(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> Option<isize> 
     (sent.0 != 0).then_some(result as isize)
 }
 
-/// The text of a Win32 combo box's option.
+/// The longest option text read, in UTF-16 units: the buffer for it is allocated before `CB_GETLBTEXT`, which takes no
+/// size, so a longer option is not read at all.
+const MAX_OPTION_UNITS: usize = 32 * 1024;
+
+/// The text of a Win32 combo box's option. `CB_GETLBTEXT` takes no buffer size: it writes the option's whole text,
+/// which the app may change after `CB_GETLBTEXTLEN` measured it. The buffer has room to spare for text that grew in
+/// between (twice the measured length and 1024 more units), and a read longer than measured is refused, so the text
+/// compared is always the one measured.
 fn combo_option(combo: HWND, index: usize) -> Option<String> {
     const CB_GETLBTEXT: u32 = 0x0148;
     const CB_GETLBTEXTLEN: u32 = 0x0149;
-    let length = ask(combo, CB_GETLBTEXTLEN, index, 0).filter(|length| *length >= 0)? as usize;
-    let mut buffer = vec![0u16; length + 1];
-    let read = ask(combo, CB_GETLBTEXT, index, buffer.as_mut_ptr() as isize).filter(|read| *read >= 0)? as usize;
-    Some(String::from_utf16_lossy(&buffer[..read.min(length)]))
+    let length = ask(combo, CB_GETLBTEXTLEN, index, 0).filter(|length| (0..=MAX_OPTION_UNITS as isize).contains(length))? as usize;
+    // The text, its NUL, and room for text that grew.
+    let mut buffer = vec![0u16; length * 2 + 1024 + 1];
+    let read = ask(combo, CB_GETLBTEXT, index, buffer.as_mut_ptr() as isize)?;
+    let read = usize::try_from(read).ok().filter(|read| *read <= length)?;
+    Some(String::from_utf16_lossy(&buffer[..read]))
 }
 
 /// Chooses an option of a Win32 combo box as the user does from its drop-down list, without opening it: the combo box
