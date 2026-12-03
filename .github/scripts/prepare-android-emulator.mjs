@@ -58,9 +58,10 @@ readinessDeadline = Date.now() + DISMISS_MS;
 let dismissedAt = Date.now();
 shell('wm', 'dismiss-keyguard');
 
-// Dismissal is asynchronous, and a loaded API 36 emulator can drop the request: the keyguard
-// then stays up, non-secure, until asked again. Ask again every REDISMISS_MS while it still shows
-// and is known to be non-secure; never enter credentials.
+// Dismissal is asynchronous. On a loaded API 36 emulator Android can handle the request while the
+// lock screen is still coming up and never finish it: the keyguard then stays up, non-secure,
+// until asked again. Ask again every REDISMISS_MS while it still shows and is known to be
+// non-secure; never enter credentials.
 while (true) {
   state = keyguard();
   if (state.secure !== 'false') throw new Error('Emulator keyguard became secure during dismissal');
