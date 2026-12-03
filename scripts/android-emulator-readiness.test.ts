@@ -98,7 +98,9 @@ test('workflow dismisses the keyguard raised by enabling Swipe before starting t
 });
 
 const refusals: Record<string, { error: RegExp; dismissals: number | 'repeated'; costs?: Record<string, number[]> }> = {
-  locked: { error: /did not dismiss with the screen on|readiness exceeded its budget/, dismissals: 'repeated', costs: { 'dumpsys window policy': [200] } },
+  // Every repeat takes 500 ms: the second between requests counts from the start of a request, so a
+  // slow request does not push the next one back.
+  locked: { error: /did not dismiss with the screen on|readiness exceeded its budget/, dismissals: 'repeated', costs: { 'dumpsys window policy': [200], 'wm dismiss-keyguard': [50, 500] } },
   // Reads of a second each keep the 30-second settle budget to about 30 adb runs.
   secure: { error: /did not report non-secure state|readiness exceeded its budget/, dismissals: 0, costs: { 'dumpsys window policy': [1000] } },
   // The secure read returns more than a second after the request, when a repeat would be due: the

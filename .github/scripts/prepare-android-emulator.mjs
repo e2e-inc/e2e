@@ -67,8 +67,8 @@ while (true) {
   if (state.showing === 'false' && state.screenState === 'SCREEN_STATE_ON') break;
   if (Date.now() >= readinessDeadline) throw new Error('Emulator keyguard did not dismiss with the screen on');
   if (state.showing === 'true' && Date.now() - dismissedAt >= REDISMISS_MS) {
-    shell('wm', 'dismiss-keyguard');
     dismissedAt = Date.now();
+    shell('wm', 'dismiss-keyguard');
   }
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
 }
