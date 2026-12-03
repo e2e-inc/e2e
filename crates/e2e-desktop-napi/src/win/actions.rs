@@ -442,22 +442,32 @@ fn check(element: &Element, on: bool, guard: &Guard) -> Outcome<()> {
             Some(legacy) => unsafe { legacy.DoDefaultAction() },
             None => unsafe { toggle.Toggle() },
         };
-        let mut sent = false;
-        for _ in 0..3 {
-            let state =
-                unsafe { toggle.CurrentToggleState() }.map_err(|error| if sent { uia::failed(&error, "check") } else { uia::refused(&error, "check") })?;
+        let read = || unsafe { toggle.CurrentToggleState() }.ok();
+        let mut state = unsafe { toggle.CurrentToggleState() }.map_err(|error| uia::refused(&error, "check"))?;
+        // A press moves the box one state on (a three-state box passes through its mixed state), so it takes up to
+        // three; each waits for the box to show its new state, and a press that changed nothing ends it.
+        for attempt in 0..3 {
             if state == wanted {
                 return Ok(());
             }
-            if sent {
-                if guard.run.cancelled() {
-                    return Err(Failure::unconfirmed(codes::TIMEOUT, "check: the action was cancelled before the box showed its state"));
-                }
-            } else {
+            if attempt == 0 {
                 guard.go("check")?;
+            } else if guard.run.cancelled() {
+                return Err(Failure::unconfirmed(codes::TIMEOUT, "check: the action was cancelled before the box showed its state"));
             }
-            press().map_err(|error| if sent { uia::failed(&error, "check").delivered() } else { uia::failed(&error, "check") })?;
-            sent = true;
+            press().map_err(|error| if attempt == 0 { uia::failed(&error, "check") } else { uia::failed(&error, "check").delivered() })?;
+            let before = state;
+            let mut now = None;
+            if !until(guard.deadline, || {
+                now = read();
+                now.is_some_and(|now| now != before)
+            }) {
+                return Err(Failure::unconfirmed(codes::ACTION_FAILED, "check: the box did not change its state when pressed"));
+            }
+            state = now.unwrap_or(before);
+        }
+        if state == wanted {
+            return Ok(());
         }
         return Err(Failure::unconfirmed(codes::ACTION_FAILED, "the box did not take the state asked for"));
     }
