@@ -231,7 +231,7 @@ const STRICT_STOP_HINT = 'The cache could not replay this step whole, and a stri
 function cacheTag(step: Step): { label: string; hint: string } | undefined {
   if (step.cache === undefined) return undefined;
   if (step.cache.mode === 'missed' && step.error !== undefined && STRICT_STOP_CODES.has(step.error.code)) {
-    return { label: 'not replayed', hint: STRICT_STOP_HINT };
+    return { label: step.cache.replayedActions > 0 ? 'replay stopped' : 'not replayed', hint: STRICT_STOP_HINT };
   }
   return { label: CACHE_LABEL[step.cache.mode], hint: CACHE_HINT[step.cache.mode] };
 }

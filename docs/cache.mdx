@@ -346,7 +346,8 @@ CI=1 bunx e2e run --strict-cache
 | Has a `gap` or is `truncated` ([Limits and gaps](#limits-and-gaps)) | Fails with `REPLAY_MISSING`. |
 
 Both failures exit 2 without a retry, and strict mode never writes or
-deletes cache files. `--strict-cache` with the cache off is a config error.
+deletes cache files. Only the built-in file store can tell a changed cache
+key apart: with a custom `cache.store`, that step fails as missing. `--strict-cache` with the cache off is a config error.
 
 To record a missing step or refresh a stale one:
 
