@@ -147,8 +147,8 @@ fn unclaimed(executable: &str, before: &[i32]) -> Failure {
 }
 
 /// Starts a new process of the app, with exactly the environment given and the launch token, in the background unless
-/// `activate`, and answers it once it waits for input. One that exits at once handed the launch on: the process that
-/// carries the token, and shows a window, is the app.
+/// `activate`, and answers it once it waits for input. One that exits at once, or a console program, may hand the launch
+/// on: the process that carries the token, and shows a window, is the app.
 pub fn launch(request: LaunchRequest) -> Outcome<Launched> {
     let started = request.asked;
     let run = TypingRun::start(request.input_id);
@@ -213,21 +213,33 @@ pub fn launch(request: LaunchRequest) -> Outcome<Launched> {
     let process = Process(information.hProcess);
     let pid = information.dwProcessId as i32;
     let claim_until = (Instant::now() + request.claim).min(started + request.timeout);
-    // Ready once its first thread waits for input; a program with no window answers at once.
+    // Ready once its first thread waits for input. `WaitForInputIdle` answers at once, with no wait, for a program
+    // with no window of its own (a console program), which may be a launcher that starts the app and exits.
     let wait = claim_until.saturating_duration_since(Instant::now()).as_millis().min(u128::from(u32::MAX)) as u32;
-    unsafe { WaitForInputIdle(process.0, wait) };
-    if process.running() {
+    let idle = unsafe { WaitForInputIdle(process.0, wait) } == 0;
+    if idle && process.running() {
         return Ok(launched(pid, &executable, before));
     }
-    // It exited: a launcher, or an app that hands the launch to its running copy. Its own children carry the token.
+    // It exited, or waits for no input: a launcher, or an app that hands the launch to its running copy, whose own
+    // children carry the token. The first process to show a window is the app, the one started ahead of a carrier;
+    // once the search's time is up with no window, the app is the process started while it runs, else the first carrier.
     loop {
+        let running = process.running();
+        if running && window_list::list(pid).is_ok_and(|windows| !windows.is_empty()) {
+            return Ok(launched(pid, &executable, before));
+        }
         let carriers: Vec<i32> = process::carrying(&request.token).unwrap_or_default().into_iter().filter(|carrier| *carrier != pid).collect();
-        let windowed = carriers.iter().copied().find(|carrier| window_list::list(*carrier).is_ok_and(|windows| !windows.is_empty()));
-        if let Some(claimed) = windowed.or_else(|| if Instant::now() >= claim_until { carriers.first().copied() } else { None }) {
-            return Ok(launched(claimed, &executable, before));
+        if let Some(windowed) = carriers.iter().copied().find(|carrier| window_list::list(*carrier).is_ok_and(|windows| !windows.is_empty())) {
+            return Ok(launched(windowed, &executable, before));
         }
         if Instant::now() >= claim_until {
-            return Err(unclaimed(&label, &before));
+            if process.running() {
+                return Ok(launched(pid, &executable, before));
+            }
+            return match carriers.first() {
+                Some(first) => Ok(launched(*first, &executable, before)),
+                None => Err(unclaimed(&label, &before)),
+            };
         }
         sleep(Duration::from_millis(50));
     }
