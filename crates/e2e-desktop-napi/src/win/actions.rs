@@ -1073,6 +1073,10 @@ fn point(x: f64, y: f64, kind: Pointer, guard: &Guard, target: Option<PointTarge
 /// Fails, sending nothing, unless the window under a point is the target's: the window itself, one it owns, or a popup
 /// that shows over it; and, for a point on content with no ref, unless no control is under it.
 fn covered(x: f64, y: f64, kind: Pointer, target: &PointTarget, hwnd: HWND) -> Outcome<()> {
+    // UI Automation can wait on the app, so the window under the point is read after it.
+    if target.content && kind != Pointer::Hover && control_at(x, y) {
+        return Err(Failure::refused(codes::ACTION_FAILED, "a control is now under the point"));
+    }
     let under = unsafe { WindowFromPoint(POINT { x: x.round() as i32, y: y.round() as i32 }) };
     let root = window_list::root(under);
     // A popup of the app takes the click only when it shows over this window, as the snapshot the point came from
@@ -1080,9 +1084,6 @@ fn covered(x: f64, y: f64, kind: Pointer, target: &PointTarget, hwnd: HWND) -> O
     let ours = root == hwnd || window_list::root_owner(root) == hwnd || (window_list::owner_pid(root) == target.pid && window_list::popup_of(root, hwnd));
     if !ours {
         return Err(Failure::refused(codes::ACTION_FAILED, "another window is over the point"));
-    }
-    if target.content && kind != Pointer::Hover && control_at(x, y) {
-        return Err(Failure::refused(codes::ACTION_FAILED, "a control is now under the point"));
     }
     Ok(())
 }
