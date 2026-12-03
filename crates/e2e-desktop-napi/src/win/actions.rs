@@ -1028,7 +1028,9 @@ fn point(x: f64, y: f64, kind: Pointer, guard: &Guard, target: Option<PointTarge
         bring_forward(hwnd)?;
         let under = unsafe { WindowFromPoint(POINT { x: x.round() as i32, y: y.round() as i32 }) };
         let root = window_list::root(under);
-        let ours = root == hwnd || window_list::root_owner(root) == hwnd || (window_list::owner_pid(root) == target.pid && window_list::transient(root));
+        // A popup of the app takes the click only when it shows over this window, as the snapshot the point came from
+        // read it: one over another window of the app is no part of this one.
+        let ours = root == hwnd || window_list::root_owner(root) == hwnd || (window_list::owner_pid(root) == target.pid && window_list::popup_of(root, hwnd));
         if !ours {
             return Err(Failure::refused(codes::ACTION_FAILED, "another window is over the point"));
         }

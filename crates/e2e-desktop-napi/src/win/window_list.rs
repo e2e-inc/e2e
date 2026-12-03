@@ -266,6 +266,13 @@ fn popup_home(popup: HWND, windows: &[HWND]) -> Option<HWND> {
     owner.or_else(|| active_window(owner_thread(popup)).filter(|active| windows.contains(active)))
 }
 
+/// Whether a transient popup shows over `window`, as a snapshot assigns it (`popups`): it is read as part of that
+/// window and of no other.
+pub fn popup_of(popup: HWND, window: HWND) -> bool {
+    let windows: Vec<HWND> = top_level(owner_pid(popup)).into_iter().filter(|hwnd| listed(*hwnd)).collect();
+    transient(popup) && popup_home(popup, &windows) == Some(window)
+}
+
 /// The transient popups of `pid` on screen that show over `window`: the menus, drop-down lists, and tooltips it shows,
 /// front to back. A shadow Windows draws under a menu is no popup of its own.
 pub fn popups(pid: i32, window: HWND) -> Vec<HWND> {
