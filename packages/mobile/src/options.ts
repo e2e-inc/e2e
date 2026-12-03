@@ -124,12 +124,13 @@ export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform>
    */
   readonly transition?: number | undefined;
   /**
-   * Whether a video recording draws agent-device's touch indicator where a
-   * test tapped. Default `false`, which records the plain screen. `true` adds
-   * a pass that draws the indicator while the recording stops, for every
-   * recorded attempt, including one whose video `retain-on-failure` then
-   * discards. That pass counts against the attempt's `cleanupTimeout` and can
-   * outlast it on a slow host.
+   * Whether a video the engine records through agent-device draws its touch
+   * indicator where a test tapped. Default `false`, which records the plain
+   * screen. `true` adds a pass that draws the indicator while the recording
+   * stops, for every attempt recorded this way, including one whose video
+   * `retain-on-failure` then discards. That pass counts against the attempt's
+   * `cleanupTimeout` and can outlast it on a slow host. A device provider's
+   * own recording ignores this option.
    */
   readonly videoTouches?: boolean | undefined;
 }

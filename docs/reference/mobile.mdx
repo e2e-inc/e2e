@@ -242,11 +242,12 @@ readonly videoTouches?: boolean | undefined;
 mobile({ platform: 'ios', videoTouches: true }); // default: false
 ```
 
-Whether a video recording draws agent-device's touch indicator where a test
-tapped. `true` adds a pass that draws the indicator while the recording
-stops. It runs for every recorded attempt, including one whose video
-[`retain-on-failure`](/reference/config#video) then discards, and counts
-against the attempt's `cleanupTimeout`.
+Whether a video the engine records through agent-device draws its touch
+indicator where a test tapped. `true` adds a pass that draws the indicator
+while the recording stops. It runs for every attempt recorded this way,
+including one whose video [`retain-on-failure`](/reference/config#video)
+then discards, and counts against the attempt's `cleanupTimeout`. A device
+provider's own recording ignores this option.
 
 #### The app under test
 

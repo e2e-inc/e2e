@@ -453,7 +453,8 @@ test('the sheet slides up', { video: 'off' }, async ({ app, screen }) => {
 
 Start it after `app.open()`. A recording started after `device.closeApp()`
 ends the device session when it stops, so open the app again after it.
-Taps show when [`videoTouches`](/reference/mobile#videotouches) is `true`.
+Taps show when [`videoTouches`](/reference/mobile#videotouches) is `true`,
+except in a device provider's own recording.
 
 ## Several devices
 
