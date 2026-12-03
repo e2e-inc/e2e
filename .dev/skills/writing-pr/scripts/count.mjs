@@ -38,13 +38,17 @@ for (const line of lines) {
     continue;
   }
 
-  // A fold that renders open is visible, so it counts.
   // A tag named in inline code is text, not a fold.
   const tags = line.replace(/`[^`]*`/g, '');
-  const opened = (tags.match(/<details\b(?![^>]*\bopen\b)[^>]*>/gi) ?? []).length;
+  // A fold that renders open is visible, so it counts, unless a collapsed one holds it.
+  const collapsed = (tags.match(/<details\b(?![^>]*\bopen\b)[^>]*>/gi) ?? []).length;
   const closed = (tags.match(/<\/details>/gi) ?? []).length;
-  if (folds > 0 || opened > 0) {
-    folds = Math.max(0, folds + opened - closed);
+  if (folds > 0) {
+    folds = Math.max(0, folds + (tags.match(/<details\b[^>]*>/gi) ?? []).length - closed);
+    continue;
+  }
+  if (collapsed > 0) {
+    folds = Math.max(0, collapsed - closed);
     continue;
   }
 

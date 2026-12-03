@@ -17,7 +17,8 @@ in a fold.
 ## Fewest words
 
 A crowded body does not get read. The budget is at most 180 words a reader sees:
-everything outside code blocks and `<details>` folds, tables included.
+everything outside code blocks and `<details>` folds, tables included. The
+template's section headings and checklist are not counted.
 Count before posting:
 
 ```bash
@@ -158,7 +159,9 @@ Required on every PR.
   you ran: a unit test that mocks the driver does not prove the driver.
 - A `<details><summary>Commands and output</summary>` fold with the exact
   commands, exit codes, and output as fenced `text` blocks, exact enough
-  that a reviewer or a CI job can run them again.
+  that a reviewer or a CI job can run them again. Its first line names the
+  commit the evidence came from (`At 3f2a9c1:`), so a later push that did
+  not touch the behavior does not make it look stale.
 - The evidence the change calls for:
 
 | The PR | Evidence | How |
@@ -273,6 +276,8 @@ Not run: Windows file events, no Windows machine.
 | ![two runs](./main.gif) | ![one run](./branch.gif) |
 
 <details><summary>Commands and output</summary>
+
+At 3f2a9c1:
 
 ```text
 $ e2e run tests/todos.e2e.ts --watch
