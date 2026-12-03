@@ -119,6 +119,16 @@ See [Authentication](/authentication).
 - An HTML drag starts in the page: the drag events it fires aren't trusted,
   so an app that checks `event.isTrusted` on them ignores the drop
 
+### On Firefox
+
+Firefox handles input the way it does for a person, so a test written on
+Chromium can see a different result there:
+
+- `<input type="month">` and `type="week"` are plain text fields.
+- After a tap opens a `<select>`, the next tap closes its list and reaches
+  nothing else.
+- A key pressed while Alt is held still types its character.
+
 ## Next
 
 <CardGroup cols={2}>
