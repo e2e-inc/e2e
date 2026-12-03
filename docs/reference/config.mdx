@@ -475,8 +475,8 @@ target. A target with `app` needs an [engine](#engine).
   mobile target is not supported yet.
 - A `desktop()` target needs `app.bundleId` or `app.appPath` and refuses
   `app.url` and `app.permissions`. With both, it launches the `appPath`
-  build, which `bundleId` must name: its bundle id on macOS, its file name on
-  Windows.
+  build, which `bundleId` must name: its bundle id on macOS, its executable
+  name on Windows (with or without `.exe`, in any case).
 - `app.linkBase` needs an engine that opens links, such as `mobile()`.
 - An unknown key in `app` or `app.command` fails with a did-you-mean.
 

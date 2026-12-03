@@ -282,7 +282,7 @@ pub struct PressOptions {
     pub timeout_ms: f64,
 }
 
-/// Checks that a key combo can be pressed on this Mac's keyboard layout, the way `press` reads it, and sends nothing: a
+/// Checks that a key combo can be pressed on this computer's keyboard layout, the way `press` reads it, and sends nothing: a
 /// caller that moves focus first can refuse a combo the layout cannot type before anything changed.
 #[napi(ts_return_type = "Promise<Envelope<unknown>>")]
 pub async fn check_combo(combo: String) -> Value {

@@ -255,7 +255,7 @@ test('quits and reopens', async ({ app, desktop, screen }) => {
 
 | Member | Returns |
 | --- | --- |
-| [`platform`](#platform) | `'macos'` |
+| [`platform`](#platform) | `'macos' \| 'windows'` |
 | [`windows`](#windows) | `Promise<readonly DesktopWindow[]>` |
 | [`waitForWindow`](#waitforwindow) | `Promise<DesktopWindow>` |
 | [`window`](#window) | `Promise<DesktopWindow>` |
@@ -655,7 +655,7 @@ Each `DesktopOptions` member is declared in its
 [fixture](#the-desktop-fixture) entry.
 
 ```ts
-export type DesktopPlatform = 'macos';
+export type DesktopPlatform = 'macos' | 'windows';
 
 export interface DesktopWindow {
   title(): Promise<string>;

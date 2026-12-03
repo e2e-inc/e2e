@@ -42,8 +42,9 @@ impl Modifier {
 pub struct Combo {
     pub modifiers: Vec<Modifier>,
     pub key: VIRTUAL_KEY,
-    /// The character a key alone types, which a key posted to a window in the background is sent as, so the app's own
-    /// keyboard layout and modifier state play no part.
+    /// The character a key alone types. A posted key holds no Shift, so a capital letter is posted as its character
+    /// (`WM_CHAR`); any other key is posted as the key, which the app's keyboard layout and Caps Lock turn into a
+    /// character, as they do for a key typed on it.
     pub character: Option<char>,
 }
 

@@ -17,7 +17,9 @@ import { DesktopSurface } from './surface.ts';
  * What `perform` honors without physical input: the accessibility API (UI
  * Automation on Windows), and keys sent into the app's own event queue (its
  * window's message queue on Windows), which reach its key window while it
- * stays in the background.
+ * stays in the background. On Windows a key combo with a modifier (other than
+ * Shift with a letter) needs the real keyboard, so the driver refuses it
+ * unless the app is already in front.
  */
 const ACTIONS: readonly LocatorActionKind[] = ['tap', 'secondaryTap', 'fill', 'clear', 'check', 'uncheck', 'focus', 'scrollIntoView', 'selectOption', 'swipe', 'press'];
 

@@ -108,8 +108,7 @@ export async function checkAppPath(appPath: string, bundleId: string | undefined
 }
 
 /**
- * What `init` needs of an `appPath` on Windows: a file this user can read,
- * which Windows runs. A `bundleId` set too must name the same executable,
+ * What `init` needs of an `appPath` on Windows: a file, which Windows runs. A `bundleId` set too must name the same executable,
  * with or without `.exe`, in any case.
  */
 async function checkExecutable(file: string, bundleId: string | undefined): Promise<{ bundleId: string } | { problem: string }> {

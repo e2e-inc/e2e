@@ -89,8 +89,11 @@ test('signs in', async ({ app, screen }) => {
   Windows) is the node's test id, so `getByTestId` finds it.
 - Actions go through the accessibility API, and keys and typing into the
   app's own event queue (its window's message queue on Windows), so they
-  leave your pointer, focus, and typing alone. On Windows a shortcut with a
-  modifier, other than Shift with a letter, needs the real keyboard.
+  leave your pointer, focus, and typing alone. On Windows, some actions can
+  still bring the app forward, as in WPF and WinUI apps and in an app that
+  runs as administrator. A shortcut with a modifier, other than Shift with a letter, fails as
+  unsupported there unless the app is already in front or `physicalInput`
+  is on.
   `desktop({ physicalInput: true })` brings the app forward and allows physical
   input: `doubleTap`, `hover`, point-addressed taps, and keys through the
   real keyboard.
