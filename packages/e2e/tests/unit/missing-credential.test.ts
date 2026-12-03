@@ -124,7 +124,7 @@ describe('withMissingCredentialNamed, on real provider instances', () => {
       category: 'configuration',
       message: 'the model has no credential: OPENAI_API_KEY is not set, so no request was sent. Set OPENAI_API_KEY, or pass the key where the model is constructed',
     });
-    expect(error?.cause).toMatchObject({ name: 'AI_LoadAPIKeyError' });
+    expect(error?.cause).toBeUndefined();
     expect(isUnservedModelError(error)).toBe(false);
     expect(sent.calls()).toBe(0);
   });

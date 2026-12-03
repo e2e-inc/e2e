@@ -53,10 +53,11 @@ class NoCredentialConfigured extends Error {
  * and as a configuration failure no retry repeats it: the variable is as
  * unset on the next attempt. Built where the step catches the failure: the
  * stack of one built inside the SDK's call no longer reaches the test's line.
+ * It carries no cause: the provider SDK's error is outside any redaction.
  */
 export function missingCredentialError(failure: unknown): AgentError | undefined {
   if (!(failure instanceof NoCredentialConfigured)) return undefined;
-  return new AgentError('MODEL_UNAVAILABLE', failure.message, { cause: failure.cause });
+  return new AgentError('MODEL_UNAVAILABLE', failure.message);
 }
 
 /**
