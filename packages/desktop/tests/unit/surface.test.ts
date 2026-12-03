@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { EngineAppInfo, OperationContext, SemanticNode } from '@e2e-dev/core/engine';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createDesktopFixture } from '../../src/desktop.ts';
-import { resolveOptions } from '../../src/options.ts';
+import { resolveOptions, type DesktopPlatform } from '../../src/options.ts';
 import { DesktopSurface } from '../../src/surface.ts';
 import { alive, failure, fakeDriver, killSpawned, snapshotAnswer, spawnApp, standIn, type Answer, type FakeDriver, type Scenario } from '../helpers/fake-driver.ts';
 
@@ -76,12 +76,16 @@ interface Launch {
   readonly launchArgumentValues?: EngineAppInfo['launchArgumentValues'];
   readonly app?: EngineAppInfo;
   readonly projectRoot?: string;
+  /** The OS the surface drives; macOS unless a test says otherwise. */
+  readonly platform?: DesktopPlatform;
+  /** The run's environment; a Mac's, with a secret in it, unless a test says otherwise. */
+  readonly env?: Readonly<Record<string, string>>;
 }
 
 /** A surface on the scripted driver, initialized but with nothing launched. */
-async function initialized(scenario: Scenario | FakeDriver = {}, { options = {}, runHeaded = false, launchArgumentValues, app, projectRoot = process.cwd() }: Launch = {}) {
+async function initialized(scenario: Scenario | FakeDriver = {}, { options = {}, runHeaded = false, launchArgumentValues, app, projectRoot = process.cwd(), platform = 'macos', env }: Launch = {}) {
   const fake = 'calls' in scenario ? scenario : fakeDriver(scenario);
-  const surface = new DesktopSurface(resolveOptions({ settle: false, ...options }), 'macos', () => fake);
+  const surface = new DesktopSurface(resolveOptions({ settle: false, ...options }), platform, () => fake);
   surfaces.push(surface);
   await surface.init({
     runId: 'run',
@@ -89,7 +93,7 @@ async function initialized(scenario: Scenario | FakeDriver = {}, { options = {},
     projectRoot,
     app: app ?? { bundleId: 'dev.e2e.spike.form', ...(launchArgumentValues === undefined ? {} : { launchArgumentValues }) },
     // A secret in the run's environment, which the app the engine launches may not see.
-    env: { HOME: '/Users/ada', PATH: '/usr/bin:/bin', LANG: 'en_US.UTF-8', LC_ALL: 'C', E2E_PROBE_SECRET: 'hunter2' },
+    env: env ?? { HOME: '/Users/ada', PATH: '/usr/bin:/bin', LANG: 'en_US.UTF-8', LC_ALL: 'C', E2E_PROBE_SECRET: 'hunter2' },
     headed: runHeaded,
     workerSlot: 0,
     signal,
@@ -2311,5 +2315,44 @@ describe('DesktopSurface: doctor', () => {
     expect(await appPath({ appPath: 'Link.app' })).toMatchObject({ status: 'pass' });
     rmSync(path.join(directory, 'Unnamed.app', 'Contents', 'MacOS', 'Unnamed'));
     expect(await appPath({ appPath: 'Unnamed.app' })).toMatchObject({ status: 'fail', message: expect.stringMatching(/has no executable Contents\/MacOS\/Unnamed/) });
+  });
+});
+
+describe('DesktopSurface on Windows', () => {
+  const windowsEnv = { SystemRoot: 'C:\\Windows', windir: 'C:\\Windows', Path: 'C:\\Windows\\system32', TEMP: 'C:\\Temp', USERPROFILE: 'C:\\Users\\ada', HOME: 'C:\\Users\\ada', LC_ALL: 'C', E2E_PROBE_SECRET: 'hunter2' };
+
+  it("launches with the target's arguments alone, and only the system's variables of the run's environment, in any case", async () => {
+    const { fake } = await launched({}, { platform: 'windows', env: windowsEnv, launchArgumentValues: { e2e: true }, observe: false });
+    const launch = last<{ arguments: string[]; environment: Record<string, string> }>(fake, 'launch')!;
+    expect(launch.arguments).toEqual(['-e2e', 'YES']);
+    expect(launch.environment).toEqual({ SystemRoot: 'C:\\Windows', windir: 'C:\\Windows', Path: 'C:\\Windows\\system32', TEMP: 'C:\\Temp', USERPROFILE: 'C:\\Users\\ada' });
+    expect(JSON.stringify(launch)).not.toContain('hunter2');
+  });
+
+  it('presses ControlOrMeta as Control, and refuses Alt+F4', async () => {
+    const { surface, fake } = await launched({}, { platform: 'windows', env: windowsEnv });
+    await surface.pressKey('ControlOrMeta+a', operation());
+    expect(last(fake, 'press')).toMatchObject({ combo: 'ctrl+a' });
+    await expect(surface.pressKey('Alt+F4', operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+  });
+
+  it('launches an appPath .exe by its path, and refuses a bundleId that is not its name, or a .app bundle', async () => {
+    const directory = artifacts();
+    const exe = path.join(directory, 'SignIn.exe');
+    writeFileSync(exe, '');
+    const { surface, fake } = await initialized({}, { platform: 'windows', env: windowsEnv, projectRoot: directory, app: { appPath: 'SignIn.exe', bundleId: 'signin' } });
+    await surface.restart(operation());
+    expect(last<{ path: string }>(fake, 'launch')?.path).toBe(realpathSync(exe));
+    await expect(initialized({}, { platform: 'windows', env: windowsEnv, projectRoot: directory, app: { appPath: 'SignIn.exe', bundleId: 'Other.exe' } })).rejects.toThrow(/is not the executable "SignIn.exe"/);
+    await expect(initialized({}, { platform: 'windows', env: windowsEnv, projectRoot: directory, app: { appPath: 'Missing.exe' } })).rejects.toThrow(/is not a file/);
+    mkdirSync(path.join(directory, 'Built.app'));
+    await expect(initialized({}, { platform: 'windows', env: windowsEnv, projectRoot: directory, app: { appPath: 'Built.app' } })).rejects.toThrow(/runs on macOS only/);
+    await expect(initialized({}, { projectRoot: directory, app: { appPath: 'SignIn.exe' } })).rejects.toThrow(/is a Windows \.exe/);
+  });
+
+  it('checks no macOS permission in doctor', async () => {
+    const surface = new DesktopSurface(resolveOptions({}), 'windows', () => fakeDriver());
+    const checks = await surface.doctor({ targetName: 'windows', projectRoot: process.cwd(), app: { bundleId: 'notepad' }, env: {}, headed: false, signal, log: () => undefined });
+    expect(checks.map((check) => check.id)).toEqual(['desktop-driver']);
   });
 });
