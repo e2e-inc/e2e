@@ -43,7 +43,8 @@ on a commit. e2e can run that suite with no model call:
 - An `agent.act` step that a later assertion verifies records its actions.
   Commit the recordings in `.e2e/cache/` and CI replays them with no model
   call. With `npx e2e run --strict-cache`, `agent.act` never calls a model:
-  a step with no recording, or one that no longer matches the app, fails.
+  a step with no recording, an incomplete one, or one that no longer matches
+  the app fails.
 - `expect(locator)` calls no model. With the built-in agent, `agent.assert`,
   `agent.waitFor`, and `agent.extract` call the model on every run.
 

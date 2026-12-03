@@ -857,9 +857,10 @@ trees, on both platforms, without a device.
   (params digest, occurrence, agent) count; a lenient `read-write` replay
   completes an older one. Such a change re-records every entry and deletes the
   old ones in the same pull request. Strict spends no model call on `act`: a
-  step with no recording, a `gap` or `truncated` one, or an unreadable store
-  fails with `REPLAY_MISSING`, so a new `agent.act` scenario lands with its
-  recording. A test whose act cannot replay whole carries the `live` tag:
+  step with no recording, a `gap` or `truncated` one, an unreadable store,
+  or an executor with `cache: 'off'` fails with `REPLAY_MISSING`, so a new
+  `agent.act` scenario lands with its recording. `--strict-cache` with the
+  cache off is `INVALID_CONFIG`. A test whose act cannot replay whole carries the `live` tag:
   the strict pass leaves it out (`--exclude-tag live`) and a second pass
   runs those tests alone with the model (`--tag live`). Judgments (`assert`, `waitFor`, `extract`) still call their
   model. A strict run replays on retries too and never writes or deletes an

@@ -226,7 +226,7 @@ const CACHE_HINT: Record<CacheMode, string> = {
 
 /** A step `cache.strict` failed where its replay stopped: no model ran it, whatever `missed` says elsewhere. */
 const STRICT_STOP_CODES = new Set(['REPLAY_STALE', 'REPLAY_MISSING']);
-const STRICT_STOP_HINT = 'The recording could not finish this step, and a strict cache never calls the model for it.';
+const STRICT_STOP_HINT = 'The cache could not replay this step whole, and a strict cache never calls the model for it.';
 
 function cacheTag(step: Step): { label: string; hint: string } | undefined {
   if (step.cache === undefined) return undefined;

@@ -120,8 +120,8 @@ export interface StepModelInfo {
  * the full trace replayed and the step passed with zero model calls;
  * `agent-concluded` means a replayed prefix handed the step to the executor;
  * `missed` means the executor ran the step from the top, or under
- * `cache.strict` that the step failed where its replay stopped
- * (`replayedActions` says how far it got).
+ * `cache.strict` that the step failed without reaching the executor
+ * (`replayedActions` says how far a replay got).
  */
 export interface StepCacheInfo {
   mode: 'self-finalized' | 'agent-concluded' | 'missed';

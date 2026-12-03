@@ -70,7 +70,8 @@ ls` lists them, `stats` sums them, `clear` deletes them; with a custom
 `cache.store` these file-store commands refuse (exit 2). `--no-cache` turns the cache
 off for one run; with `--strict-cache`, `agent.act` never calls the model: a
 recording that no longer replays fails (`REPLAY_STALE`), and so does a step
-with no replayable recording (`REPLAY_MISSING`).
+with no replayable recording (`REPLAY_MISSING`). `--strict-cache` with
+`--no-cache` is `INVALID_CONFIG` (exit 2).
 
 Full reference: docs/cache.mdx.
 
