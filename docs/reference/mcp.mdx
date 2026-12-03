@@ -200,6 +200,21 @@ What `call` can run depends on the session's target.
 A fresh observation, one node per line as `#id role "name" ...`, with the
 current path and revision. Takes no arguments.
 
+A large screen is folded, so that a long list does not fill every later
+turn of the agent's conversation:
+
+- A node the app reports hidden (scrolled out or collapsed) is counted, not
+  listed: `… 340 hidden nodes (scrolled out or collapsed)`.
+- More than 12 siblings with the same role keep the first 6 and the last 2:
+  `… 94 more rows like these (380 lines folded)`. Controls (buttons, text
+  boxes, menu items, and similar) fold only past 60, so a keypad stays whole.
+- The listing stops at 250 lines or 24,000 characters.
+
+The header then says how many nodes it shows (`1639 nodes, 123 shown`). A
+screen that folding would not make shorter is listed whole.
+Folded nodes keep their ids, action results report their changes, and
+`run_code` reads them (`allTextContents()`, `count()`, `screen.tree()`).
+
 - A link's `href` is its path when it is on the app URL's origin, else
   origin and path.
 - `mailto:`, `tel:`, and `blob:` targets keep their scheme.
