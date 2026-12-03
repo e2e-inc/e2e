@@ -26,10 +26,10 @@
 const FOLD_RUN = 12;
 /** A run of controls is folded only past this. */
 const FOLD_CONTROL_RUN = 60;
-/** The roles of controls, which fold only in far longer runs. */
+/** The roles of controls, which fold only in far longer runs. `key` is a key of the iOS soft keyboard, as the mobile engine lists it. */
 const CONTROLS: ReadonlySet<string> = new Set([
   'button', 'checkbox', 'radio', 'switch', 'textbox', 'searchbox', 'combobox', 'listbox', 'slider', 'spinbutton', 'link',
-  'menuitem', 'menuitemcheckbox', 'menuitemradio', 'tab', 'option', 'disclosure', 'menubutton', 'colorwell', 'incrementor',
+  'menuitem', 'menuitemcheckbox', 'menuitemradio', 'tab', 'option', 'disclosure', 'menubutton', 'colorwell', 'incrementor', 'key',
 ]);
 /** How many nodes of a folded run are listed at its start. */
 const FOLD_HEAD = 6;

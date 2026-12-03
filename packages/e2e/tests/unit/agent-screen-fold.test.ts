@@ -29,12 +29,14 @@ describe('foldListing', () => {
     });
   });
 
-  it('keeps a run of controls, such as a keypad, whole up to 60, and folds a longer one', () => {
+  it('keeps a run of controls, such as a keypad or a soft keyboard, whole up to 60, and folds a longer one', () => {
     const keypad = ['#w1 window "Calc"', ...keys(60)].join('\n');
     expect(foldListing(keypad)).toEqual({ text: keypad, shown: 61, total: 61 });
     const long = foldListing(['#w1 window "Calc"', ...keys(61)].join('\n'));
     expect(long.text.split('\n')).toContain(' … 53 more buttons like these (53 lines folded)');
     expect(long.shown).toBe(9);
+    const keyboard = ['#w1 window "Sign up"', ' #k1 keyboard', ...Array.from({ length: 32 }, (_, index) => `  #y${String(index)} key "${String.fromCodePoint(97 + (index % 26))}"`)].join('\n');
+    expect(foldListing(keyboard).text).toBe(keyboard);
   });
 
   it('keeps a short run and a run broken by another role whole', () => {
