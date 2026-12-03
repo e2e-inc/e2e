@@ -554,6 +554,26 @@ describe('replayTrace: the recorded control is gone and a twin is left', () => {
     }
   });
 
+  it('keeps waiting for a drag source found by test id while two same-named controls without it replace it', async () => {
+    // Recorded by test id with no twin, so only the look that found it tells the look-alikes apart from it.
+    const source = { role: 'button', name: 'Set up', testId: 'setup-primary' };
+    const drag: RecordedAction = { name: 'drag', summary: 'drag', target: source, destination: { role: 'textbox', name: 'Email' } };
+    const lookAlikes = [setUp('b'), setUp('c')];
+    // The test id leaves while the destination loads and never comes back: the same stop, at the end of the wait.
+    const gone = makeHost({});
+    gone.capture = async () => screen(gone.looks.length === 1 ? [setUp('a', undefined, 'setup-primary')] : [...lookAlikes, email]);
+    expect(await replayTrace(gone, trace([drag]))).toMatchObject({ completed: false, executed: 0, stopReason: 'target-ambiguous' });
+    expect(gone.calls).toEqual([]);
+    expect(gone.looks.length).toBeGreaterThan(3);
+    // The test id comes back: the wait drags the recorded source.
+    const drops: unknown[] = [];
+    const back = makeHost({ onAction: (name, detail) => void (name === 'drag' && drops.push(detail)) });
+    back.capture = async () =>
+      screen(back.looks.length === 1 ? [setUp('a', undefined, 'setup-primary')] : back.looks.length === 2 ? [...lookAlikes, email] : [...lookAlikes, setUp('a', undefined, 'setup-primary'), email]);
+    expect(await replayTrace(back, trace([drag]))).toMatchObject({ completed: true, executed: 1 });
+    expect(drops).toEqual([{ source: { id: 'a' }, destination: { id: 'n2' } }]);
+  });
+
   it('still hands off at once when two twins of a target recorded by test id are on screen', async () => {
     const host = makeHost({ nodes: [setUp('b', undefined, 'setup-secondary'), setUp('c', undefined, 'setup-tertiary')] });
     const outcome = await replayTrace(host, trace([{ name: 'tap', summary: 'tap button "Set up"', target: flagged }]));
