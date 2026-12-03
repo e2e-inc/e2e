@@ -25,20 +25,23 @@ function shell(...args) {
   return output;
 }
 
+/** One read that did not give a keyguard state to act on. */
+class UnverifiedKeyguard extends Error {}
+
 /** Reads API 36's KeyguardServiceDelegate block, rejecting missing or ambiguous state. */
 function keyguard() {
   const dump = shell('dumpsys', 'window', 'policy');
   const blocks = [...dump.matchAll(/^([ \t]*)KeyguardServiceDelegate\r?\n((?:\1  [^\n]*\n?)*)/gm)];
-  if (blocks.length !== 1) throw new Error('Cannot verify emulator keyguard state');
+  if (blocks.length !== 1) throw new UnverifiedKeyguard('Cannot verify emulator keyguard state');
   const block = blocks[0][2];
   const fields = {};
   for (const name of ['showing', 'secure', 'screenState']) {
     const values = [...block.matchAll(new RegExp(`^\\s*${name}=(\\S+)\\s*$`, 'gm'))];
-    if (values.length !== 1) throw new Error(`Cannot verify emulator keyguard ${name}`);
+    if (values.length !== 1) throw new UnverifiedKeyguard(`Cannot verify emulator keyguard ${name}`);
     fields[name] = values[0][1];
   }
   if (!['true', 'false'].includes(fields.showing) || !['true', 'false'].includes(fields.secure)) {
-    throw new Error('Emulator keyguard has unknown state');
+    throw new UnverifiedKeyguard('Emulator keyguard has unknown state');
   }
   return fields;
 }
@@ -46,13 +49,26 @@ function keyguard() {
 shell('svc', 'power', 'stayon', 'true');
 if (suite === 'deterministic') shell('locksettings', 'set-disabled', 'false');
 shell('input', 'keyevent', 'KEYCODE_WAKEUP');
-// Android starts with secure=true until its state is known. Observe before dismissal.
+// Android starts with secure=true until its state is known, and on a slow boot a read can come
+// back without a keyguard block. Neither is a state to act on. Observe until one read is verified
+// non-secure. A wait that ends on another error also names what the last read lacked.
 readinessDeadline = Date.now() + SETTLE_MS;
-let state = keyguard();
-while (state.secure !== 'false') {
-  if (Date.now() >= readinessDeadline) throw new Error('Emulator keyguard did not report non-secure state');
+let state;
+let unverified;
+while (true) {
+  try {
+    state = keyguard();
+    unverified = undefined;
+  } catch (error) {
+    if (!(error instanceof UnverifiedKeyguard)) {
+      if (unverified) console.error(`Last keyguard read: ${unverified.message}`);
+      throw error;
+    }
+    unverified = error;
+  }
+  if (!unverified && state.secure === 'false') break;
+  if (Date.now() >= readinessDeadline) throw unverified ?? new Error('Emulator keyguard did not report non-secure state');
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
-  state = keyguard();
 }
 readinessDeadline = Date.now() + DISMISS_MS;
 let dismissedAt = Date.now();
