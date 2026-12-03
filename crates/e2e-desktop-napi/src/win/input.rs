@@ -307,18 +307,23 @@ pub enum Route {
 }
 
 /// Types text one key at a time. `still` is checked before each key, so a field that lost focus takes no more; a
-/// cancel stops it too. The failure says whether any key went.
+/// cancel stops it too, checked again after `still`, which can wait on the app. The failure says whether any key went.
 pub fn type_text(text: &str, route: Route, run: &TypingRun, deadline: Instant, still: &dyn Fn() -> Outcome<()>) -> Outcome<()> {
     let mut sent = false;
     let stop = |failure: Failure, sent: bool| if sent { failure.delivered() } else { failure };
-    for piece in pieces(text) {
+    let going = || -> Outcome<()> {
         if run.cancelled() {
-            return Err(stop(Failure::refused(codes::TIMEOUT, "the typing was cancelled"), sent));
+            return Err(Failure::refused(codes::TIMEOUT, "the typing was cancelled"));
         }
         if Instant::now() >= deadline {
-            return Err(stop(Failure::refused(codes::TIMEOUT, "the typing ran out of time"), sent));
+            return Err(Failure::refused(codes::TIMEOUT, "the typing ran out of time"));
         }
+        Ok(())
+    };
+    for piece in pieces(text) {
+        going().map_err(|failure| stop(failure, sent))?;
         still().map_err(|failure| stop(failure, sent))?;
+        going().map_err(|failure| stop(failure, sent))?;
         let key = match piece {
             Piece::Return => Some(VK_RETURN),
             Piece::Tab => Some(VK_TAB),
