@@ -86,12 +86,16 @@ fn print(hwnd: windows::Win32::Foundation::HWND, width: i32, height: i32) -> Out
     }
 }
 
-/// The part of a capture inside `frame`, which is measured on screen as the capture's `outer` rectangle is, as RGBA.
-fn cut(capture: &Capture, outer: Rect, frame: Rect) -> (u32, u32, Vec<u8>) {
-    let left = (frame.x - outer.x).max(0.0) as usize;
-    let top = (frame.y - outer.y).max(0.0) as usize;
-    let width = (frame.width as usize).min(capture.width.saturating_sub(left));
-    let height = (frame.height as usize).min(capture.height.saturating_sub(top));
+/// The part of a capture inside `frame`, which is measured on screen as the capture's `outer` rectangle is, as RGBA;
+/// `None` when the two do not overlap, as when the window moved between the two reads.
+fn cut(capture: &Capture, outer: Rect, frame: Rect) -> Option<(u32, u32, Vec<u8>)> {
+    let span = |start: f64, length: f64, size: usize| {
+        let from = start.max(0.0).min(size as f64) as usize;
+        let to = (start + length).max(0.0).min(size as f64) as usize;
+        (to > from).then_some((from, to - from))
+    };
+    let (left, width) = span(frame.x - outer.x, frame.width, capture.width)?;
+    let (top, height) = span(frame.y - outer.y, frame.height, capture.height)?;
     let mut out = Vec::with_capacity(width * height * 4);
     for row in top..top + height {
         let start = (row * capture.width + left) * 4;
@@ -100,7 +104,7 @@ fn cut(capture: &Capture, outer: Rect, frame: Rect) -> (u32, u32, Vec<u8>) {
             out.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
         }
     }
-    (width as u32, height as u32, out)
+    Some((width as u32, height as u32, out))
 }
 
 fn write_png(path: &str, width: u32, height: u32, rgba: &[u8]) -> Outcome<()> {
@@ -135,7 +139,9 @@ pub fn screenshot(window: u32, path: &str, deadline: Instant) -> Outcome<f64> {
         return Err(Failure::timeout("the capture"));
     }
     let capture = print(hwnd, outer.width as i32, outer.height as i32)?;
-    let (width, height, rgba) = cut(&capture, outer, frame);
+    let (width, height, rgba) = cut(&capture, outer, frame).ok_or_else(|| {
+        Failure::refused(codes::ACTION_FAILED, "the window moved while it was captured").with_details(serde_json::json!({ "retryable": true }))
+    })?;
     write_png(path, width, height, &rgba)?;
     Ok(1.0)
 }
@@ -151,10 +157,33 @@ mod tests {
         let capture = Capture { width: 4, height: 3, pixels };
         let outer = Rect { x: 10.0, y: 20.0, width: 4.0, height: 3.0 };
         let frame = Rect { x: 11.0, y: 20.0, width: 2.0, height: 2.0 };
-        let (width, height, rgba) = cut(&capture, outer, frame);
+        let (width, height, rgba) = cut(&capture, outer, frame).expect("the frame is inside the capture");
         assert_eq!((width, height), (2, 2));
         // The blue byte moves to the third place, and alpha is opaque.
         assert_eq!(rgba.as_chunks::<4>().0.iter().map(|pixel| pixel[2]).collect::<Vec<_>>(), [1, 2, 5, 6]);
         assert!(rgba.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255));
+    }
+
+    #[test]
+    fn keeps_only_the_part_of_a_frame_inside_the_capture() {
+        let pixels: Vec<u8> = (0..12u8).flat_map(|index| [index, 0, 0, 0]).collect();
+        let capture = Capture { width: 4, height: 3, pixels };
+        let outer = Rect { x: 10.0, y: 20.0, width: 4.0, height: 3.0 };
+        // The frame starts one pixel left of and above the capture, and ends past its right edge.
+        let frame = Rect { x: 9.0, y: 19.0, width: 3.0, height: 3.0 };
+        let (width, height, rgba) = cut(&capture, outer, frame).expect("the two overlap");
+        assert_eq!((width, height), (2, 2));
+        assert_eq!(rgba.as_chunks::<4>().0.iter().map(|pixel| pixel[2]).collect::<Vec<_>>(), [0, 1, 4, 5]);
+    }
+
+    #[test]
+    fn refuses_a_frame_outside_the_capture() {
+        let pixels: Vec<u8> = (0..12u8).flat_map(|index| [index, 0, 0, 0]).collect();
+        let capture = Capture { width: 4, height: 3, pixels };
+        let outer = Rect { x: 10.0, y: 20.0, width: 4.0, height: 3.0 };
+        // The window moved right between the two reads: the frame starts past the capture's right edge.
+        assert!(cut(&capture, outer, Rect { x: 20.0, y: 20.0, width: 4.0, height: 3.0 }).is_none());
+        assert!(cut(&capture, outer, Rect { x: 10.0, y: 30.0, width: 4.0, height: 3.0 }).is_none());
+        assert!(cut(&capture, outer, Rect { x: 2.0, y: 20.0, width: 4.0, height: 3.0 }).is_none());
     }
 }
