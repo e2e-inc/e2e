@@ -18,6 +18,13 @@ function fail(message: string): never {
   throw new TestError('ASSERTION_FAILED', message);
 }
 
+/** Rejects non-number and NaN bounds with INVALID_ARGUMENT so negated and polled checks fail immediately. */
+export function assertExpectedNumber(name: string, expected: unknown): asserts expected is number {
+  if (typeof expected !== 'number' || Number.isNaN(expected)) {
+    throw new TestError('INVALID_ARGUMENT', `${name} expected value must be a number, got ${format(expected)}`);
+  }
+}
+
 /**
  * An asymmetric matcher as it reads in a failure: `Any<Number>` and
  * `Anything` describe themselves; the rest print their name and sample,
@@ -169,6 +176,7 @@ class ValueExpectationImpl<T> implements ValueExpectation<T> {
   }
 
   toHaveLength(expected: number): void {
+    assertExpectedNumber('toHaveLength', expected);
     const actual = this.actual as unknown;
     const length = (actual as { length?: unknown } | null | undefined)?.length;
     if ((typeof actual !== 'object' && typeof actual !== 'string' && typeof actual !== 'function') || typeof length !== 'number') {
@@ -268,6 +276,7 @@ class ValueExpectationImpl<T> implements ValueExpectation<T> {
    * values pass only when they are the same infinity.
    */
   toBeCloseTo(expected: number, digits = 2): void {
+    assertExpectedNumber('toBeCloseTo', expected);
     const actual = this.actual as unknown;
     if (typeof actual !== 'number') fail(`toBeCloseTo requires a number, got ${format(actual)}`);
     if (!Number.isInteger(digits) || digits < 0) {
@@ -326,6 +335,7 @@ class ValueExpectationImpl<T> implements ValueExpectation<T> {
 
   /** The one body of the four ordering matchers: a number on the left, a phrase for the message. */
   private compareNumber(name: string, expected: number, holds: (actual: number) => boolean, phrase: string): void {
+    assertExpectedNumber(name, expected);
     const actual = this.actual as unknown;
     if (typeof actual !== 'number') fail(`${name} requires a number, got ${format(actual)}`);
     this.check(

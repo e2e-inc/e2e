@@ -29,6 +29,7 @@ import type {
 } from '@e2e-dev/core/lib/types';
 import { labelAmbiguous, withMessage } from './heading.ts';
 import { expectScreenshot } from './screenshot.ts';
+import { assertExpectedNumber } from './values.ts';
 
 /** Slack on a measured share, so `ratio: 0.5` passes on a box measured at 0.4999999999. */
 const RATIO_TOLERANCE = 1e-9;
@@ -583,6 +584,7 @@ class AsyncExpectationImpl implements AsyncExpectation {
   }
 
   toHaveCount(expected: number, options?: { timeout?: number }): Promise<void> {
+    assertExpectedNumber('toHaveCount', expected);
     this.readOptions('toHaveCount', options);
     return this.poll(
       {
