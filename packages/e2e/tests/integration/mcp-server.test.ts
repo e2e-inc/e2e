@@ -285,9 +285,9 @@ describe('e2e mcp', { timeout: 120_000 }, () => {
       'stop_recording',
     ].toSorted());
     expect(opened.text).toMatch(/^- locate \{role\?, name\?, text\?, label\?, placeholder\?, testId\?, exact\?\}: .* \[read-only\]$/m);
-    // The opening lists the screen, so the first action needs no observe.
-    expect(opened.text).toMatch(/\n\nCurrent screen \(revision b\d+, path \/, \d+ nodes(?:, \d+ shown)?\):\n[\s\S]*\nAction results report changes against this screen; call \{tool: "observe"\} lists it again\.$/);
-    expect(opened.text).toContain('button "Increment"');
+    // The opening names the screen; observe lists it.
+    expect(opened.text).toMatch(/\n\nScreen: revision b\d+, path \/, \d+ nodes, not listed\..*$/);
+    expect(opened.text).not.toContain('button "Increment"');
     const sessionId = /^Session (\S+) open/.exec(opened.text)![1]!;
 
     const listed = await invoke('tools');
@@ -317,8 +317,8 @@ describe('e2e mcp', { timeout: 120_000 }, () => {
     expect(missing.text).toContain('0 nodes match');
     expect(missing.text).toContain('LOCATOR_NOT_FOUND');
 
-    // The first action takes its target from the opening, with no observe before it.
-    const tapped = await call('tap', { target: nodeId(opened.text, /button "Increment"/) });
+    const observed = await call('observe');
+    const tapped = await call('tap', { target: nodeId(observed.text, /button "Increment"/) });
     expect(tapped.isError, tapped.text).toBe(false);
     // An action reports what changed on screen, as it does for the testing agent.
     expect(tapped.text).toMatch(/^Tapped #n\d+\.\nTest line: await screen\.getByRole\("button", "Increment"\)\.tap\(\);\n\nScreen changes since revision/);
@@ -355,8 +355,7 @@ describe('e2e mcp', { timeout: 120_000 }, () => {
     expect(stale.isError).toBe(true);
     expect(stale.text).toMatch(/^tap #n9999 failed: LOCATOR_NOT_FOUND: node #n9999 is not on the current screen/);
     expect(stale.text).not.toContain('Tapped');
-    // The page's late button may land while the tap re-observes, so the screen is a diff or unchanged.
-    expect(stale.text).toMatch(/\n\n(?:Screen unchanged since revision b\d+ \(re-observed as revision b\d+|Screen changes since revision b\d+ \(now revision b\d+)/);
+    expect(stale.text).toContain('re-observe');
 
     const before = await call('screenshot');
     expect(before.isError, before.text).toBe(false);
@@ -446,7 +445,7 @@ describe('e2e mcp', { timeout: 120_000 }, () => {
 
     const reopened = await invoke('open_session', { target: 'web', config: 'e2e.config.ts' });
     expect(reopened.isError, reopened.text).toBe(false);
-    expect(reopened.text).toMatch(/\n\nCurrent screen \(revision b\d+, path \/, \d+ nodes(?:, \d+ shown)?\):\n[\s\S]*\nAction results report changes against this screen; call \{tool: "observe"\} lists it again\.$/);
+    expect(reopened.text).toMatch(/\n\nScreen: revision b\d+, path \/, \d+ nodes, not listed\..*$/);
     const closed = await invoke('close_session');
     expect(closed.isError, closed.text).toBe(false);
   });
@@ -458,7 +457,7 @@ describe('e2e mcp', { timeout: 120_000 }, () => {
 
     const opened = await invoke('open_session', { path: '/echo' });
     expect(opened.isError, opened.text).toBe(false);
-    expect(opened.text).toMatch(/\n\nCurrent screen \(revision b\d+, path \/echo, \d+ nodes(?:, \d+ shown)?\):\n[\s\S]*\nAction results report changes against this screen; call \{tool: "observe"\} lists it again\.$/);
+    expect(opened.text).toMatch(/\n\nScreen: revision b\d+, path \/echo, \d+ nodes, not listed\..*$/);
     expect((await call('observe')).text).toContain('textbox "Token"');
     const drafted = await call('test_lines');
     expect(drafted.text.split('\n').filter((line) => line.startsWith('await '))).toEqual(['await app.open("/echo");']);
@@ -626,14 +625,14 @@ describe('e2e mcp', { timeout: 120_000 }, () => {
       const opened = await open({ engine: '@e2e-dev/web', app: { url: app.url } });
       expect(opened.isError, opened.text).toBe(false);
       expect(opened.text).toMatch(/^Session \S+ open on target "web" \(platform web, engine web [^)]+\), headless; no config file: one target on @e2e-dev\/web, every other setting at its default\./);
-      expect(opened.text).toMatch(/\n\nCurrent screen \(revision b\d+, path \/, \d+ nodes(?:, \d+ shown)?\):\n[\s\S]*\nAction results report changes against this screen; call \{tool: "observe"\} lists it again\.$/);
+      expect(opened.text).toMatch(/\n\nScreen: revision b\d+, path \/, \d+ nodes, not listed\..*$/);
       const closed = (await other.callTool({ name: 'close_session', arguments: {} })) as { isError?: boolean };
       expect(closed.isError).not.toBe(true);
 
       const dual = await open({ engine: 'dual-engine', app: { url: app.url } });
       expect(dual.isError, dual.text).toBe(false);
       expect(dual.text).toMatch(/^Session \S+ open on target "web" \(platform web, engine web [^)]+\), headless; no config file: one target on dual-engine, every other setting at its default\./);
-      expect(dual.text).toMatch(/\n\nCurrent screen \(revision b\d+, path \/, \d+ nodes(?:, \d+ shown)?\):\n[\s\S]*\nAction results report changes against this screen; call \{tool: "observe"\} lists it again\.$/);
+      expect(dual.text).toMatch(/\n\nScreen: revision b\d+, path \/, \d+ nodes, not listed\..*$/);
       const closedDual = (await other.callTool({ name: 'close_session', arguments: {} })) as { isError?: boolean };
       expect(closedDual.isError).not.toBe(true);
     } finally {

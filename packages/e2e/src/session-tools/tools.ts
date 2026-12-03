@@ -105,15 +105,13 @@ export function sessionScreen(): ScreenPresenter {
 }
 
 /**
- * What a session's opening says of its first screen: the screen itself,
- * folded, so the agent can act without an `observe` first, and that later
- * results are changes against it. A screen with no tree points at the
- * screenshot.
+ * What a session's opening says of its first screen: which one it is, that
+ * later results are changes against it, and the tool that shows it.
  */
-export function firstScreenText(screen: Pick<ScreenPresenter, 'initial'>, observation: ExecutorObservation): string {
-  const listed = screen.initial(observation);
-  if (observation.treeUnavailable === true) return `${listed}\nCall {tool: "screenshot"} to see it.`;
-  return `${listed}\nAction results report changes against this screen; call {tool: "observe"} lists it again.`;
+export function firstScreenLine(screen: Pick<ScreenPresenter, 'unlisted'>, observation: ExecutorObservation): string {
+  const named = `Screen: ${screen.unlisted(observation)}`;
+  if (observation.treeUnavailable === true) return `${named}; call {tool: "screenshot"} shows it.`;
+  return `${named}, not listed. Action results report changes against it; call {tool: "observe"} lists its nodes.`;
 }
 
 /** How much of a description the catalog shows per tool: its first sentence, bounded. */

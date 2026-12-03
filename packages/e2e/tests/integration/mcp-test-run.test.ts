@@ -266,7 +266,7 @@ describe('open_session {test}', { timeout: 120_000 }, () => {
       expect(opened.isError, opened.text).toBe(false);
       expect(opened.text).toMatch(new RegExp(`^Test "counts to one" \\(tests/counter\\.e2e\\.ts:${PASSING}\\) passed after \\S+; 3 steps ran\\.\n`));
       expect(opened.text).toContain('The session is on the screen the test ended on. Its afterEach hooks and fixture teardown run at close_session.\n\nSession ');
-      expect(opened.text).toMatch(/\n\nCurrent screen \(revision b\d+, path \/, \d+ nodes(?:, \d+ shown)?\):\n[\s\S]*button "Increment"[\s\S]*\nAction results report changes against this screen; call \{tool: "observe"\} lists it again\.$/);
+      expect(opened.text).toMatch(/\n\nScreen: revision b\d+, path \/, \d+ nodes, not listed\..*$/);
       // The screen is the test's last, not the app URL opened afresh.
       expect(await observe()).toContain('status "Counter" text="1"');
       expect(existsSync(marker)).toBe(false);
@@ -294,7 +294,7 @@ describe('open_session {test}', { timeout: 120_000 }, () => {
       expect(opened.text).toMatch(/\nOn screen, closest to what the locator asked for:\n {2}#n\d+ button "Increment".*\n/);
       expect(opened.text).toContain(`\n  3. ✗ locator.tap getByRole("button", name: "Incremnt") LOCATOR_NOT_FOUND (tests/counter.e2e.ts:${MISSING_TAP})\n`);
       expect(opened.text).toContain(`To run the fixed test from the start, close_session, then open_session {test: "tests/counter.e2e.ts:${FAILING}"}.`);
-      expect(opened.text).toMatch(/\n\nCurrent screen \(revision b\d+, path \/, \d+ nodes(?:, \d+ shown)?\):\n[\s\S]*button "Increment"[\s\S]*\nAction results report changes against this screen; call \{tool: "observe"\} lists it again\./);
+      expect(opened.text).toMatch(/\n\nScreen: revision b\d+, path \/, \d+ nodes, not listed\./);
       expect(await observe()).toContain('status "Counter" text="1"');
       // The session goes on as a session from the failure.
       const located = await invoke('call', { tool: 'locate', args: { role: 'button', name: 'Increment' } });

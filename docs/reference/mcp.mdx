@@ -91,9 +91,9 @@ Without `attach`, starts a new attempt using the config, engine, and app
 command for the target. The app opens at its URL or starts fresh on a
 device from the [pinned app](/mobile#point-at-your-app). It installs
 no build, so a local device target needs `app.bundleId`. Returns the session
-id, the catalog, and the first screen, listed and folded as
-[`observe`](#observe) lists it, so the agent can act without an `observe`
-first. Action results report changes against that screen. The catalog in the reply gives the single
+id, the catalog, and one line that names the first screen: its revision, path,
+and node count. [`observe`](#observe) lists the nodes, and action results
+report changes against that screen. The catalog in the reply gives the single
 actions by name and arguments only; [`tools`](#tools-2) describes each. The summary
 tells the agent to read the `writing-tests` guide (`e2e://guide/writing-tests`) before it
 writes or edits a test.
