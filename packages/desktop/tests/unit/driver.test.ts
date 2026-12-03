@@ -121,7 +121,7 @@ describe('loadNativeDriver', () => {
 
   // Skipped wherever no addon was built, but never in CI's `native` job, which sets REQUIRE_DESKTOP_NATIVE once it built one.
   // It runs only on a checkout build, which the loader must take before a platform package a canary left behind.
-  it.skipIf(process.env.REQUIRE_DESKTOP_NATIVE !== '1' && (process.platform !== 'darwin' || !existsSync(new URL(`../../desktop.darwin-${process.arch}.node`, import.meta.url))))(
+  it.skipIf(process.env.REQUIRE_DESKTOP_NATIVE !== '1' && !existsSync(new URL(`../../desktop.${process.platform}-${process.arch}.node`, import.meta.url)))(
     'names the build it loaded and keeps every native function callable',
     () => {
       const driver = loadNativeDriver();
@@ -135,13 +135,18 @@ describe('loadNativeDriver', () => {
     },
   );
 
-  it.each(['linux', 'win32'] as const)('reports %s as unsupported: no driver is built for it', (platform) => {
-    const real = Object.getOwnPropertyDescriptor(process, 'platform');
+  it.each([
+    ['linux', 'x64'],
+    ['win32', 'arm64'],
+  ] as const)('reports %s on %s as unsupported: no driver is built for it', (platform, arch) => {
+    const real = { platform: Object.getOwnPropertyDescriptor(process, 'platform'), arch: Object.getOwnPropertyDescriptor(process, 'arch') };
     Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+    Object.defineProperty(process, 'arch', { value: arch, configurable: true });
     try {
-      expect(() => loadNativeDriver()).toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining(`no native driver for ${platform}`) }));
+      expect(() => loadNativeDriver()).toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining(`no native driver for ${platform} on ${arch}`) }));
     } finally {
-      if (real !== undefined) Object.defineProperty(process, 'platform', real);
+      if (real.platform !== undefined) Object.defineProperty(process, 'platform', real.platform);
+      if (real.arch !== undefined) Object.defineProperty(process, 'arch', real.arch);
     }
   });
 });

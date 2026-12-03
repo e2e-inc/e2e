@@ -2178,7 +2178,8 @@ describe('DesktopSurface: sweeping what killed workers left', () => {
     writeFileSync(path.join(planted, 'owner'), String(dead));
     writeFileSync(path.join(planted, 'app.json'), JSON.stringify({ token: 'token-planted' }));
     const link = path.join(tmpdir(), `e2e-desktop-worker-planted-${process.pid}`);
-    symlinkSync(planted, link);
+    // A junction on Windows, which reads as a link the same way and needs no privilege a symbolic link does.
+    symlinkSync(planted, link, 'junction');
     try {
       await initialized(fake);
       expect(await gone(victim, 300)).toBe(false);
