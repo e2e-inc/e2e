@@ -82,7 +82,8 @@ Everything a session does is a catalog tool run through
   ids from the newest observation; an older id works only when exactly one
   node on the newest screen reads like its node. A large screen is folded:
   hidden nodes and long runs of like nodes (rows, cells) become one line
-  that starts with `…` and counts them. Read those nodes with `run_code`
+  that starts with `…` and counts them; a focused or selected node stays
+  listed. Read those nodes with `run_code`
   (`allTextContents()`, `count()`, `screen.tree()`); they keep their ids,
   and action results still report their changes.
 - The grammar verbs (`tap`, `type`, `press`, `select`, `check`, `scroll`,

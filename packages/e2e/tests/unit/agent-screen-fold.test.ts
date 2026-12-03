@@ -30,6 +30,24 @@ describe('foldListing', () => {
     });
   });
 
+  it('keeps a focused or selected member of a folded run listed, and folds the stretches on either side of it', () => {
+    const marked = rows(20).map((line) => line.replace('#r10 row "Row 10"', '#r10 row "Row 10" [selected]').replace('#c14 cell "14"', '#c14 cell "14" [focused]'));
+    const listing = ['#w1 window "Files"', ' #l1 list', ...marked];
+    expect(foldListing(listing.join('\n')).text).toBe(
+      [
+        '#w1 window "Files"',
+        ' #l1 list',
+        ...marked.slice(0, 6),
+        '  … 4 more rows like these (8 lines folded)',
+        marked[10],
+        '  … 3 more rows like these (6 lines folded)',
+        marked[14],
+        '  … 3 more rows like these (6 lines folded)',
+        ...marked.slice(18),
+      ].join('\n'),
+    );
+  });
+
   it('keeps a run of controls, such as a keypad or a soft keyboard, whole up to 60, and folds a longer one', () => {
     const keypad = ['#w1 window "Calc"', ...keys(60)].join('\n');
     expect(foldListing(keypad)).toEqual({ text: keypad, shown: 61, total: 61, overLimit: false });

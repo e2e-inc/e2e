@@ -10,7 +10,10 @@
  * - A node the app reports hidden (scrolled out, collapsed) is counted, not
  *   listed, with what is under it.
  * - A run of more than `FOLD_RUN` siblings of one role keeps its first
- *   `FOLD_HEAD` and its last `FOLD_TAIL`, and one line counts the rest.
+ *   `FOLD_HEAD` and its last `FOLD_TAIL`, and one line counts the rest. A
+ *   member that holds the focus or a selection stays listed, since the
+ *   whole screen is the only place focus shows (diffs leave it out): the
+ *   stretches on either side of it fold on their own.
  * - A run of controls folds only past `FOLD_CONTROL_RUN`: each control is
  *   something to act on, and a keypad folded at twelve hides the keys.
  * - The whole listing stops at `MAX_LINES` lines or `MAX_CHARS` characters,
@@ -44,12 +47,16 @@ const MAX_CHARS = 24_000;
 const NODE_LINE = /^( *)#(\S+)(?: (\S+))?/;
 /** The states bracket, always a line's last token. */
 const STATES = /\[([^\]]*)\]$/;
+/** States that keep a node of a folded run listed: where typing goes, and what the app has chosen. */
+const MARKED_STATES: readonly string[] = ['focused', 'selected'];
 
 interface ListedNode {
   readonly depth: number;
   readonly role: string;
   readonly line: string;
   readonly hidden: boolean;
+  /** Whether the node itself is focused or selected. */
+  readonly marked: boolean;
   readonly children: ListedNode[];
 }
 
@@ -82,7 +89,14 @@ function parseListing(text: string): { readonly roots: ListedNode[]; readonly no
       continue;
     }
     const states = STATES.exec(line)?.[1]?.split(' ') ?? [];
-    const node: ListedNode = { depth: match[1]?.length ?? 0, role: roleOf(match[3]), line, hidden: states.includes('hidden'), children: [] };
+    const node: ListedNode = {
+      depth: match[1]?.length ?? 0,
+      role: roleOf(match[3]),
+      line,
+      hidden: states.includes('hidden'),
+      marked: MARKED_STATES.some((state) => states.includes(state)),
+      children: [],
+    };
     while (stack.length > 0 && (stack.at(-1)?.depth ?? 0) >= node.depth) stack.pop();
     const parent = stack.at(-1);
     if (parent === undefined) roots.push(node);
@@ -97,6 +111,11 @@ function subtreeSize(node: ListedNode): number {
   let size = 1;
   for (const child of node.children) size += subtreeSize(child);
   return size;
+}
+
+/** Whether the node or a shown node under it is focused or selected. */
+function holdsMark(node: ListedNode): boolean {
+  return node.marked || node.children.some((child) => !child.hidden && holdsMark(child));
 }
 
 function plural(count: number, word: string): string {
@@ -122,11 +141,22 @@ export function foldListing(text: string): FoldedListing {
       while (end < shown.length && shown[end]?.role === role) end += 1;
       const run = shown.slice(index, end);
       if (run.length > (CONTROLS.has(role) ? FOLD_CONTROL_RUN : FOLD_RUN)) {
-        for (const node of run.slice(0, FOLD_HEAD)) render(node);
-        const folded = run.slice(FOLD_HEAD, run.length - FOLD_TAIL);
-        const lines = folded.reduce((sum, node) => sum + subtreeSize(node), 0);
-        out.push({ line: `${pad(depth)}… ${plural(folded.length, `more ${role === '' ? 'node' : role}`)} like these (${plural(lines, 'line')} folded)`, node: false });
-        for (const node of run.slice(run.length - FOLD_TAIL)) render(node);
+        let folded: ListedNode[] = [];
+        const flush = (): void => {
+          if (folded.length === 0) return;
+          const lines = folded.reduce((sum, node) => sum + subtreeSize(node), 0);
+          out.push({ line: `${pad(depth)}… ${plural(folded.length, `more ${role === '' ? 'node' : role}`)} like these (${plural(lines, 'line')} folded)`, node: false });
+          folded = [];
+        };
+        run.forEach((node, at) => {
+          if (at < FOLD_HEAD || at >= run.length - FOLD_TAIL || holdsMark(node)) {
+            flush();
+            render(node);
+          } else {
+            folded.push(node);
+          }
+        });
+        flush();
       } else {
         for (const node of run) render(node);
       }
