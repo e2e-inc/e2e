@@ -200,7 +200,9 @@ toward the budget, and the examples below leave it out for space.
 This applies to every push, whichever skill or task produced it.
 
 1. `body=$(mktemp) && gh pr view --json body -q .body > "$body"`. No PR for
-   the branch means nothing to do.
+   the branch means nothing to do. A review bot may have appended its own
+   summary between `auto-generated comment` markers: leave it where it is,
+   the counter skips it.
 2. Read each section against `git diff <previous head>..HEAD` and fix what
    the push made untrue: the reason, a behavior change, a trade-off, a
    `path:line`, any output, benchmark, or recording the push could have

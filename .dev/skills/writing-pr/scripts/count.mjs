@@ -16,7 +16,10 @@ try {
   process.exit(2);
 }
 
-const lines = source.split(/\r?\n/);
+// A review bot appends its own summary to the body between these markers. The author did not write it.
+const BOT_BLOCK = /<!-- This is an auto-generated comment[\s\S]*?<!-- end of auto-generated comment[^>]*-->/g;
+
+const lines = source.replace(BOT_BLOCK, '').split(/\r?\n/);
 
 let words = 0;
 let fence = null;
