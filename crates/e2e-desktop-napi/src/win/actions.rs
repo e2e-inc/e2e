@@ -591,37 +591,36 @@ fn select(element: &Element, option: &str, guard: &Guard) -> Outcome<()> {
         guard.go("select")?;
         unsafe { expand.Expand() }.map_err(|error| uia::refused(&error, "select"))?;
         opened = true;
+    }
+    // Once the control was opened, the app has had its input, which closing it does not take back.
+    let close = |failure: Failure| {
+        if !opened {
+            return failure;
+        }
+        if let Some(expand) = &expand {
+            let _ = unsafe { expand.Collapse() };
+        }
+        failure.delivered()
+    };
+    if opened {
         until(guard.deadline, || find_option(element, option).is_ok_and(|found| found.is_some()));
-        item = find_option(element, option).inspect_err(|_| {
-            let _ = unsafe { expand.Collapse() };
-        })?;
+        item = find_option(element, option).map_err(close)?;
     }
-    let close = |expand: &Option<IUIAutomationExpandCollapsePattern>| {
-        if let (true, Some(expand)) = (opened, expand) {
-            let _ = unsafe { expand.Collapse() };
-        }
-    };
     let Some(item) = item else {
-        close(&expand);
-        return Err(Failure::refused(codes::ELEMENT_NOT_FOUND, format!("the control has no option \"{option}\"")));
+        return Err(close(Failure::refused(codes::ELEMENT_NOT_FOUND, format!("the control has no option \"{option}\""))));
     };
-    let pick: IUIAutomationSelectionItemPattern = match pattern(&item, UIA_SelectionItemPatternId) {
-        Some(pick) => pick,
-        None => {
-            close(&expand);
-            return Err(Failure::refused(codes::ACTION_NOT_SUPPORTED, format!("the option \"{option}\" cannot be selected")));
-        }
+    let Some(pick) = pattern::<IUIAutomationSelectionItemPattern>(&item, UIA_SelectionItemPatternId) else {
+        return Err(close(Failure::refused(codes::ACTION_NOT_SUPPORTED, format!("the option \"{option}\" cannot be selected"))));
     };
-    if let Err(failure) = guard.go("select") {
-        close(&expand);
-        return Err(failure);
-    }
+    guard.go("select").map_err(close)?;
     let outcome = choose(&item, &pick).map_err(|error| uia::failed(&error, "select"));
     if outcome.is_ok() {
         notify_selection(Some(element));
     }
-    close(&expand);
-    outcome
+    if opened && let Some(expand) = &expand {
+        let _ = unsafe { expand.Collapse() };
+    }
+    outcome.map_err(|failure| if opened { failure.delivered() } else { failure })
 }
 
 /// Whether a window is a Win32 combo box that keeps its options' text, which its own messages find and choose: one
