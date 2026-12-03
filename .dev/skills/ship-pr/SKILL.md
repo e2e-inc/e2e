@@ -89,8 +89,8 @@ prompt yourself, and say so in the handoff.
   exists, what it does to the public API and to existing users, and the
   trade-offs you took. The flow, the file paths, and the commands from
   step 2 go in folds. You hold that context now and the reviewer never
-  will, so write `## Why` and `## Trade-offs` from what you learned while
-  building, the alternatives you tried included. Before opening:
+  will, so write `## Why` from what you learned while building, and
+  `## Trade-offs` when you weighed a real alternative or took on a cost. Before opening:
   - every change a user or caller meets is under `## What`, visible or in
     its fold, and the body claims nothing the diff does not do
   - `node .dev/skills/writing-pr/scripts/count.mjs <body file>` passes

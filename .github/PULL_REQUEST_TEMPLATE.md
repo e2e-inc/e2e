@@ -13,8 +13,6 @@ When CI is green and all review feedback is handled, comment `/ready` to ask for
 <!-- Two to four plain sentences for someone who has not seen this code: the problem,
 who hits it, and what this PR does about it. -->
 
--
-
 ## What
 
 <!-- New or changed API as a code sample. Then what behaves differently for existing users,
@@ -30,8 +28,6 @@ one line each, three at most. More go in a <details> fold. -->
 
 <!-- One sentence with a file:line for a small fix. Otherwise a <details> fold:
 two or three sentences on the flow, then the file:line of each moving part. -->
-
--
 
 ## Issue
 

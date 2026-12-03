@@ -16,10 +16,10 @@ in a fold.
 
 ## Fewest words
 
-A crowded body does not get read. The budget is at most 180 words a reader sees:
-everything outside code blocks and `<details>` folds, tables included. The
-template's section headings and checklist are not counted.
-Count before posting:
+A crowded body does not get read. The budget is at most 180 words a reader
+sees: everything outside code blocks and `<details>` folds, tables and fold
+labels included. The template's section headings and checklist are not
+counted. Count before posting:
 
 ```bash
 node .dev/skills/writing-pr/scripts/count.mjs <body file>

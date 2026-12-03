@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Counts the words of a PR body that a reader sees without opening anything:
-// everything outside code fences, collapsed <details> folds, HTML comments,
-// headings, images, and the checklist.
+// everything outside code fences, collapsed <details> folds (their summary
+// counts), HTML comments, headings, images, and the checklist.
 import { readFileSync } from 'node:fs';
 
 const BUDGET = 180;
@@ -16,9 +16,20 @@ try {
   process.exit(2);
 }
 
-const lines = source.replace(/<!--[\s\S]*?-->/g, '').split(/\r?\n/);
+// An unclosed comment hides the rest of the body, as GitHub renders it.
+const lines = source.replace(/<!--[\s\S]*?(-->|$)/g, '').split(/\r?\n/);
 
 let words = 0;
+
+/** Words in rendered text: tags outside inline code and list markers are markup. */
+function visibleWords(text) {
+  const rendered = text
+    .replace(/^\s*([-*+]|\d+[.)])\s/, '')
+    .split(/(`[^`]*`)/)
+    .map((part) => (part.startsWith('`') ? part : part.replace(/<\/?[a-z][^>]*>/gi, ' ')))
+    .join('');
+  return rendered.split(/[\s|]+/).filter((word) => /[\p{L}\p{N}]/u.test(word)).length;
+}
 let fence = null;
 let folds = 0;
 let heading = '';
@@ -43,6 +54,10 @@ for (const line of lines) {
   // A fold that renders open is visible, so it counts, unless a collapsed one holds it.
   const collapsed = (tags.match(/<details\b(?![^>]*\bopen\b)[^>]*>/gi) ?? []).length;
   const closed = (tags.match(/<\/details>/gi) ?? []).length;
+  // The label of a collapsed fold is the one part of it a reader sees.
+  if (folds === 0 && collapsed > 0) {
+    for (const summary of tags.matchAll(/<summary>(.*?)<\/summary>/gi)) words += visibleWords(summary[1]);
+  }
   if (folds > 0) {
     folds = Math.max(0, folds + (tags.match(/<details\b[^>]*>/gi) ?? []).length - closed);
     continue;
@@ -61,8 +76,8 @@ for (const line of lines) {
   if (/^\|[\s:|-]+\|$/.test(line.trim())) continue;
   if (/^\s*([-*+]|\d+[.)])\s/.test(line)) bullets.set(heading, (bullets.get(heading) ?? 0) + 1);
 
-  const text = line.replace(/!\[[^\]]*\]\([^)]*\)/g, '');
-  words += text.split(/[\s|]+/).filter((word) => /[\p{L}\p{N}]/u.test(word)).length;
+  // An image is evidence, not text to read.
+  words += visibleWords(line.replace(/!\[[^\]]*\]\([^)]*\)/g, ''));
 }
 
 if (fence !== null) problems.push('unclosed code fence');
