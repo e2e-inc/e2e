@@ -11,8 +11,9 @@ use super::uia::{self, Element, UIA_E_TIMEOUT};
 use super::window_list::{self, Rect};
 use crate::failure::{Failure, Outcome, codes};
 use crate::refs::{self, Entry};
-use crate::runs::TypingRun;
-use std::sync::mpsc;
+use crate::runs::{self, TypingRun};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
@@ -266,16 +267,80 @@ fn default_action(element: &Element) -> Option<IUIAutomationLegacyIAccessiblePat
     (!action.is_empty()).then_some(legacy)
 }
 
-/// Runs `call` on a thread of its own and waits for it for `wait`: a call still running then has reached the app,
-/// which is busy with it (a press that opened a modal dialog answers once the dialog closes), and counts as sent.
-fn detached(element: &Element, wait: Duration, call: impl FnOnce(&Element) -> windows::core::Result<()> + Send + 'static) -> Option<windows::core::Result<()>> {
+/// What the thread of a detached press did.
+enum Detached {
+    /// The control's pattern could not be read, and nothing was sent.
+    Unread(windows::core::Error),
+    /// The run was cancelled, or its time ran out, before the press was sent.
+    Held(Failure),
+    /// The press was sent, with its answer.
+    Sent(windows::core::Result<()>),
+}
+
+/// Runs a press on a thread of its own: `read` gets the control's pattern there, and `write` sends the press, once the
+/// run is checked again right before it (still not cancelled, its deadline not passed, its caller still waiting). The
+/// press is waited for up to `INVOKE_WAIT`: one still running then has reached the app, which is busy with it (a press
+/// that opened a modal dialog answers once the dialog closes), and counts as sent. A wait that ends before the press
+/// was sent takes it back, so it never goes after its caller moved on.
+fn pressed<P: 'static>(
+    element: &Element,
+    guard: &Guard,
+    read: impl FnOnce(&Element) -> windows::core::Result<P> + Send + 'static,
+    write: impl FnOnce(P) -> windows::core::Result<()> + Send + 'static,
+) -> Outcome<()> {
+    const WAITING: u8 = 0;
+    const SENT: u8 = 1;
+    const GIVEN_UP: u8 = 2;
+    let state = Arc::new(AtomicU8::new(WAITING));
     let (sender, receiver) = mpsc::channel();
-    let element = element.clone();
+    let (element_for_thread, theirs, run, deadline) = (element.clone(), Arc::clone(&state), guard.run.id(), guard.deadline);
     std::thread::spawn(move || {
         super::prepare_thread();
-        let _ = sender.send(call(&element));
+        let pattern = match read(&element_for_thread) {
+            Ok(pattern) => pattern,
+            Err(error) => {
+                let _ = sender.send(Detached::Unread(error));
+                return;
+            }
+        };
+        let held = if runs::cancelled(run) {
+            Some(Failure::refused(codes::TIMEOUT, "click: the action was cancelled before its input was sent"))
+        } else if Instant::now() >= deadline {
+            Some(Failure::refused(codes::TIMEOUT, "click: the action's time ran out before its input was sent"))
+        } else if theirs.compare_exchange(WAITING, SENT, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+            // The caller stopped waiting and answered that nothing was sent.
+            return;
+        } else {
+            None
+        };
+        let _ = sender.send(match held {
+            Some(failure) => Detached::Held(failure),
+            None => Detached::Sent(write(pattern)),
+        });
     });
-    receiver.recv_timeout(wait).ok()
+    let wait = INVOKE_WAIT.min(guard.deadline.saturating_duration_since(Instant::now()));
+    match receiver.recv_timeout(wait) {
+        Ok(Detached::Unread(error)) => Err(uia::refused(&error, "click")),
+        Ok(Detached::Held(failure)) => Err(failure),
+        Ok(Detached::Sent(Ok(()))) => Ok(()),
+        // The app did not answer the press in time: it has it, and is busy with it.
+        Ok(Detached::Sent(Err(error))) if error.code() == UIA_E_TIMEOUT => Ok(()),
+        Ok(Detached::Sent(Err(error))) => Err(uia::failed(&error, "click")),
+        Err(_) => {
+            if state.compare_exchange(WAITING, GIVEN_UP, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+                // Sent, and still running: the app is busy with it.
+                return Ok(());
+            }
+            if guard.run.cancelled() {
+                Err(Failure::refused(codes::TIMEOUT, "click: the action was cancelled before its input was sent"))
+            } else if Instant::now() >= guard.deadline {
+                Err(Failure::refused(codes::TIMEOUT, "click: the action's time ran out before its input was sent"))
+            } else {
+                Err(Failure::refused(codes::APP_UNRESPONSIVE, "click: the app did not answer before the press was sent")
+                    .with_details(serde_json::json!({ "retryable": true })))
+            }
+        }
+    }
 }
 
 /// A press: `Invoke` on a button, `Toggle` on a check box, `Select` on a list item or a tab, `Expand` or `Collapse` on
@@ -300,13 +365,21 @@ fn click(entry: &Entry, guard: &Guard) -> Outcome<()> {
     // A control UI Automation's proxies serve is pressed through its default action, which leaves its window behind.
     if default_action(element).is_some() {
         guard.go("click")?;
-        return pressed(element, guard, |element| unsafe {
-            element.raw().GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId)?.DoDefaultAction()
-        });
+        return pressed(
+            element,
+            guard,
+            |element| unsafe { element.raw().GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId) },
+            |legacy| unsafe { legacy.DoDefaultAction() },
+        );
     }
     if pattern::<IUIAutomationInvokePattern>(element, UIA_InvokePatternId).is_some() {
         guard.go("click")?;
-        return pressed(element, guard, |element| unsafe { element.raw().GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)?.Invoke() });
+        return pressed(
+            element,
+            guard,
+            |element| unsafe { element.raw().GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) },
+            |invoke| unsafe { invoke.Invoke() },
+        );
     }
     if let Some(toggle) = pattern::<IUIAutomationTogglePattern>(element, UIA_TogglePatternId) {
         guard.go("click")?;
@@ -343,17 +416,6 @@ fn choose(element: &Element, item: &IUIAutomationSelectionItemPattern) -> window
         return Ok(());
     }
     unsafe { item.Select() }
-}
-
-/// Runs a press on a thread of its own, waited for up to `INVOKE_WAIT`: a press still running then, or one the app
-/// timed out on, has reached the app, which is busy with it (a modal dialog keeps it), and counts as sent.
-fn pressed(element: &Element, guard: &Guard, call: impl FnOnce(&Element) -> windows::core::Result<()> + Send + 'static) -> Outcome<()> {
-    let wait = INVOKE_WAIT.min(guard.deadline.saturating_duration_since(Instant::now()));
-    match detached(element, wait, call) {
-        Some(Ok(())) | None => Ok(()),
-        Some(Err(error)) if error.code() == UIA_E_TIMEOUT => Ok(()),
-        Some(Err(error)) => Err(uia::failed(&error, "click")),
-    }
 }
 
 /// A context menu asked of a control's own window, as a right click or the Menu key asks for it, at the control's

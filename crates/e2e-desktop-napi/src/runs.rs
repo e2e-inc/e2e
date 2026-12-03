@@ -47,8 +47,19 @@ impl TypingRun {
     }
 
     pub fn cancelled(&self) -> bool {
-        self.0.is_some_and(|id| TYPING.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|runs| runs.get(&id).copied()).unwrap_or(false))
+        cancelled(self.0)
     }
+
+    /// The id the run's caller gave, which `cancelled` reads from another thread while the run lives.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn id(&self) -> Option<u32> {
+        self.0
+    }
+}
+
+/// Whether the live run with this id was cancelled; false for no id, or once its run ended.
+pub fn cancelled(id: Option<u32>) -> bool {
+    id.is_some_and(|id| TYPING.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|runs| runs.get(&id).copied()).unwrap_or(false))
 }
 
 impl Drop for TypingRun {
