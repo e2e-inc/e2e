@@ -497,7 +497,13 @@ async function settled(
   // A matcher started after its phase ended or its poll read was cut starts nothing: `then` may begin work.
   if (signal?.aborted === true) {
     // The caller handed the promise over, so its rejection is observed here too; only a native promise, whose `then` starts nothing.
-    if (types.isPromise(actual)) Promise.prototype.then.call(actual, undefined, () => undefined);
+    if (types.isPromise(actual)) {
+      try {
+        Promise.prototype.then.call(actual, undefined, () => undefined);
+      } catch {
+        // a subclass whose constructor throws: the cancellation is still what this call reports
+      }
+    }
     throw abortError(signal, cancelledError);
   }
   // Read once: a `then` getter may answer differently the second time.

@@ -625,6 +625,14 @@ describe('resolves', () => {
     try {
       const cut = runInPollScope(scope, () => e2eExpect(Promise.reject(new Error('late'))).rejects.toThrow());
       vexpect(await cut.then(() => undefined, (cause: unknown) => cause)).toMatchObject({ code: 'CANCELLED' });
+      // A subclass whose species constructor throws still gets the cancellation.
+      class Odd extends Promise<number> {
+        static override get [Symbol.species](): PromiseConstructor {
+          throw new Error('species boom');
+        }
+      }
+      const odd = runInPollScope(scope, () => e2eExpect(Odd.resolve(1)).resolves.toBe(1));
+      vexpect(await odd.then(() => undefined, (cause: unknown) => cause)).toMatchObject({ code: 'CANCELLED' });
       await new Promise((resolve) => setTimeout(resolve, 5));
       vexpect(unhandled).toEqual([]);
     } finally {

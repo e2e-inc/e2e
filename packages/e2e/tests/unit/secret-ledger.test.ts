@@ -116,6 +116,11 @@ describe('encoded forms', () => {
     let passed = 0;
     for (let piece = 0; piece < 50; piece += 1) passed += spaces.push(' '.repeat(4096)).length;
     expect(50 * 4096 - passed).toBeLessThan(key.maxFormLength);
+    // Nor are the spaces after a ` +` and a line break that end no string.
+    const sum = new StreamRedactor(key);
+    passed = sum.push('total = a +\n').length;
+    for (let piece = 0; piece < 50; piece += 1) passed += sum.push(' '.repeat(4096)).length;
+    expect(50 * 4096 - passed).toBeLessThan(key.maxFormLength);
   });
 
   it('redacts \\uXXXX JSON escapes in either hex case, once and twice quoted', () => {
