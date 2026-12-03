@@ -22,7 +22,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, SetActiveWind
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GWL_STYLE, GetDlgCtrlID, GetLastActivePopup, GetParent, GetScrollInfo, GetWindowLongW, IsChild, IsIconic, MSG, PM_NOREMOVE, PeekMessageW,
     PostMessageW, SB_ENDSCROLL, SB_HORZ, SB_THUMBPOSITION, SB_VERT, SC_CLOSE, SCROLLINFO, SIF_ALL, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW,
-    SetForegroundWindow, ShowWindow, WM_COMMAND, WM_CONTEXTMENU, WM_GETTEXT, WM_GETTEXTLENGTH, WM_HSCROLL, WM_SYSCOMMAND, WM_VSCROLL, WS_SYSMENU,
+    SetForegroundWindow, ShowWindow, WM_COMMAND, WM_CONTEXTMENU, WM_GETTEXT, WM_GETTEXTLENGTH, WM_HSCROLL, WM_SETTEXT, WM_SYSCOMMAND, WM_VSCROLL, WS_SYSMENU,
     WindowFromPoint,
 };
 use windows::core::{BSTR, Interface, PCWSTR};
@@ -653,8 +653,8 @@ fn shown_text(combo: HWND) -> Option<String> {
 
 /// Chooses an option of a Win32 combo box as the user does from its drop-down list, without opening it. The combo box
 /// finds the options whose text is `option` (its own search ignores case), and each is selected in turn
-/// (`CB_SETCURSEL`, which tells no one) until the combo box shows exactly `option`; with none, the selection it had is
-/// put back. The parent is then told, as the combo box tells it after a pick (`CBN_SELENDOK`, then `CBN_SELCHANGE`),
+/// (`CB_SETCURSEL`, which tells no one) until the combo box shows exactly `option`; with none, or once the run stops,
+/// the selection and the text it had are put back. The parent is then told, as the combo box tells it after a pick (`CBN_SELENDOK`, then `CBN_SELCHANGE`),
 /// which is what the app acts on. A list that shows its options only while open offers UI Automation no item to
 /// select, and its Value pattern picks the first option that starts with the text, so neither is used.
 fn select_in_combo(combo: HWND, option: &str, guard: &Guard) -> Outcome<()> {
@@ -685,22 +685,39 @@ fn select_in_combo(combo: HWND, option: &str, guard: &Guard) -> Outcome<()> {
         return Err(missing());
     }
     let selected = ask(combo, CB_GETCURSEL, 0, 0).ok_or_else(unanswered)?;
-    if usize::try_from(selected).is_ok_and(|selected| matches.contains(&selected)) && shown_text(combo).as_deref().map(str::trim) == Some(wanted) {
+    let original = shown_text(combo).ok_or_else(|| Failure::refused(codes::ACTION_FAILED, "select: the combo box's text could not be read"))?;
+    if usize::try_from(selected).is_ok_and(|selected| matches.contains(&selected)) && original.trim() == wanted {
         return Ok(());
     }
-    guard.go("select")?;
+    // `CB_SETCURSEL` tells no one, so the selection it had goes back unheard. An editable combo box may show text no
+    // option holds, which only `WM_SETTEXT` puts back.
+    let restore = || {
+        ask(combo, CB_SETCURSEL, selected as usize, 0);
+        if shown_text(combo).as_deref() != Some(original.as_str()) {
+            let wide: Vec<u16> = original.encode_utf16().chain(std::iter::once(0)).collect();
+            ask(combo, WM_SETTEXT, 0, wide.as_ptr() as isize);
+        }
+    };
     let mut chosen = None;
     for index in matches {
+        if let Err(failure) = guard.go("select") {
+            restore();
+            return Err(failure);
+        }
         if ask(combo, CB_SETCURSEL, index, 0) == Some(index as isize) && shown_text(combo).as_deref().map(str::trim) == Some(wanted) {
             chosen = Some(index);
             break;
         }
     }
     let Some(index) = chosen else {
-        // Only a different case matched; `CB_SETCURSEL` told no one, so the selection it had goes back unheard.
-        ask(combo, CB_SETCURSEL, selected as usize, 0);
+        // Only a different case matched.
+        restore();
         return Err(missing());
     };
+    if let Err(failure) = guard.go("select") {
+        restore();
+        return Err(failure);
+    }
     if let Ok(owner) = unsafe { GetParent(combo) } {
         let id = unsafe { GetDlgCtrlID(combo) } as usize & 0xFFFF;
         for code in [CBN_SELENDOK, CBN_SELCHANGE] {
