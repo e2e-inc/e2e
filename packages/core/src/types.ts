@@ -1574,8 +1574,8 @@ type PassMatcher = {
 };
 
 /** Value matchers for a function, with retries for positive and negated assertions. */
-export type PassExpectation<T, Value = ValueExpectation<T>> = Omit<Value, 'not'> & PassMatcher & {
-  readonly not: NegatedValueExpectation<T, PassExpectation<T, Value>> & PassMatcher;
+export type PassExpectation<T, Value = ValueExpectation<T>, Kept = never> = Omit<Value, 'not'> & PassMatcher & {
+  readonly not: NegatedValueExpectation<T, PassExpectation<T, Value, Kept>, Kept> & PassMatcher;
 };
 
 /**
@@ -1639,7 +1639,7 @@ export interface SoftExpectCall {
   /** `message` opens each assertion failure, before the matcher. */
   <S extends Screen>(actual: NotAny<S>, message?: string): ScreenExpectation;
   <E extends object>(actual: Expectable<E>): E;
-  <F extends () => unknown>(actual: NotAny<F>, message?: string): PassExpectation<F, SoftValueExpectation<F>>;
+  <F extends () => unknown>(actual: NotAny<F>, message?: string): PassExpectation<F, SoftValueExpectation<F>, undefined>;
   /** `message` opens the failure text, so a bare `expected false to be true` says which check it was. */
   <T>(actual: T, message?: string): SoftValueExpectation<T>;
 }

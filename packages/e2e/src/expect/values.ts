@@ -210,13 +210,14 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
   toContain(expected: unknown): void {
     let contains: boolean;
     const actual = this.actual as unknown;
+    const collection = typeof actual === 'string' ? undefined : collectionOf(actual);
     if (typeof actual === 'string') {
       if (typeof expected !== 'string') {
         fail(`toContain on a string requires a string, got ${format(expected)}`);
       }
       contains = actual.includes(expected);
-    } else if (isCollection(actual)) {
-      contains = hasEqualItem(actual, expected);
+    } else if (collection !== undefined) {
+      contains = hasEqualItem(collection, expected);
     } else {
       fail(`toContain requires a string or collection, got ${format(actual)}`);
     }
@@ -229,9 +230,10 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
 
   toContainEqual(expected: unknown): void {
     const actual = this.actual as unknown;
-    if (!isCollection(actual)) fail(`toContainEqual requires a collection, got ${format(actual)}`);
+    const collection = collectionOf(actual);
+    if (collection === undefined) fail(`toContainEqual requires a collection, got ${format(actual)}`);
     this.check(
-      hasEqualItem(actual, expected),
+      hasEqualItem(collection, expected),
       () => `expected ${format(actual)} to contain an item equal to ${format(expected)}`,
       () => `expected ${format(actual)} not to contain an item equal to ${format(expected)}`,
     );
@@ -433,8 +435,12 @@ function lookup(value: unknown, keys: readonly (string | number)[]): { present: 
   return { present: true, value: current };
 }
 
-function isCollection(value: unknown): value is Iterable<unknown> {
-  return typeof value === 'object' && value !== null && typeof (value as { [Symbol.iterator]?: unknown })[Symbol.iterator] === 'function';
+/** `value` as an iterable when it is a collection. Its iterator method is read once: a getter may answer differently the second time. */
+function collectionOf(value: unknown): Iterable<unknown> | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const iterate: unknown = (value as { [Symbol.iterator]?: unknown })[Symbol.iterator];
+  if (typeof iterate !== 'function') return undefined;
+  return { [Symbol.iterator]: () => Reflect.apply(iterate, value, []) as Iterator<unknown> };
 }
 
 /** Whether an item of the collection equals `expected` by `toEqual` rules. */

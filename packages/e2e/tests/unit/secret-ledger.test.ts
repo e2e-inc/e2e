@@ -89,10 +89,18 @@ describe('encoded forms', () => {
     for (const value of [{ pem }, { deep: { deeper: [{ pem }] } }, [`'${pem}`], [`'"${pem}`]]) {
       const printed = inspect(value, { depth: 8 });
       expect(printed).toContain(' +\n');
-      const redacted = key.redact(printed);
-      expect(redacted).toContain('<secret:key>');
-      expect(redacted).not.toMatch(/BEGIN|MIIE|xxxx|END/);
+      for (const text of [printed, JSON.stringify({ stdout: printed })]) {
+        const redacted = key.redact(text);
+        expect(redacted).toContain('<secret:key>');
+        expect(redacted).not.toMatch(/BEGIN|MIIE|xxxx|END/);
+      }
     }
+    // 70 levels of nesting indent the continued lines by more than any fixed width would allow for.
+    let nested: unknown = { pem };
+    for (let level = 0; level < 70; level += 1) nested = { nested };
+    const deep = inspect(nested, { depth: Infinity });
+    expect(deep).toMatch(/ \+\n {140,}'/);
+    expect(key.redact(deep)).not.toMatch(/BEGIN|MIIE|xxxx|END/);
   });
 
   it('redacts \\uXXXX JSON escapes in either hex case, once and twice quoted', () => {

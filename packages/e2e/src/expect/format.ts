@@ -111,17 +111,18 @@ function forInspect(value: unknown, seen: Map<object, unknown>): unknown {
   const known = seen.get(value);
   if (known !== undefined) return known;
   const prototype: unknown = Object.getPrototypeOf(value);
-  if (prototype === Map.prototype) {
-    const copy = new Map<unknown, unknown>();
+  // A subclass or a map of another realm too, under its own prototype, so it reads by its class.
+  if (types.isMap(value)) {
+    const copy = Object.setPrototypeOf(new Map<unknown, unknown>(), prototype as object | null) as Map<unknown, unknown>;
     seen.set(value, copy);
     // The built-in walk: an iterator the value overrides may throw, and the failure to report is the matcher's.
-    Map.prototype.forEach.call(value, (nested: unknown, key: unknown) => copy.set(forInspect(key, seen), forInspect(nested, seen)));
+    Map.prototype.forEach.call(value, (nested: unknown, key: unknown) => Map.prototype.set.call(copy, forInspect(key, seen), forInspect(nested, seen)));
     return copy;
   }
-  if (prototype === Set.prototype) {
-    const copy = new Set<unknown>();
+  if (types.isSet(value)) {
+    const copy = Object.setPrototypeOf(new Set<unknown>(), prototype as object | null) as Set<unknown>;
     seen.set(value, copy);
-    Set.prototype.forEach.call(value, (nested: unknown) => copy.add(forInspect(nested, seen)));
+    Set.prototype.forEach.call(value, (nested: unknown) => Set.prototype.add.call(copy, forInspect(nested, seen)));
     return copy;
   }
   // A copy made from the prototype has no internal slots and no private fields, so only an object without them is copied.
@@ -148,11 +149,16 @@ function forInspect(value: unknown, seen: Map<object, unknown>): unknown {
  * which the secret ledger knows as a spelling.
  */
 export function formatStrict(value: unknown): string {
-  return inspect(forInspect(value, new Map()), {
-    depth: 8,
-    compact: true,
-    breakLength: Infinity,
-    maxArrayLength: 50,
-    maxStringLength: Infinity,
-  });
+  try {
+    return inspect(forInspect(value, new Map()), {
+      depth: 8,
+      compact: true,
+      breakLength: Infinity,
+      maxArrayLength: 50,
+      maxStringLength: Infinity,
+    });
+  } catch {
+    // `inspect` reads `Symbol.toStringTag` and the like, and a getter there may throw: the failure to report is the matcher's.
+    return format(value);
+  }
 }

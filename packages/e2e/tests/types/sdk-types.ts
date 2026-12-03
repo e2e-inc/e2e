@@ -634,6 +634,8 @@ void (expect(block, 'eventually').toPass({ intervals: [10, 50], timeout: 500 }) 
 void (expect(block).not.toPass() satisfies Promise<void>);
 void (expect.soft(block).toPass() satisfies Promise<void>);
 void (expect.soft(block).not.toPass() satisfies Promise<void>);
+// A kept failure resolves to nothing, through any number of `.not`.
+void (expect.soft(block).not.resolves.not.toMatchSchema(z.string()) satisfies Promise<string | undefined>);
 expect(block).toBe(block);
 // @ts-expect-error A function is required for toPass.
 void expect('x').toPass();

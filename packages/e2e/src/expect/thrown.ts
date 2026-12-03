@@ -46,7 +46,10 @@ function sameError(wanted: Messaged, got: Messaged): boolean {
 function requireClass(matcher: string, expected: unknown): asserts expected is abstract new (...args: never[]) => unknown {
   if (typeof expected === 'function') {
     // A class that answers `instanceof` itself is asked about the value only: its check may not hold for another object.
-    if ((expected as { [Symbol.hasInstance]?: unknown })[Symbol.hasInstance] !== Function.prototype[Symbol.hasInstance]) return;
+    const hook = (expected as { [Symbol.hasInstance]?: unknown })[Symbol.hasInstance];
+    if (typeof hook === 'function' && hook !== Function.prototype[Symbol.hasInstance]) return;
+    // Any other hook that is set makes `instanceof` throw.
+    if (hook != null && typeof hook !== 'function') throw new TestError('INVALID_ARGUMENT', `${matcher} takes a class, got ${format(expected)}`);
     try {
       // A primitive on the left is false before the right side is looked at, so an object asks.
       void ({} instanceof expected);

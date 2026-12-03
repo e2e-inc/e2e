@@ -221,18 +221,30 @@ function whitespaceRun(run: string): Pattern {
   return { source: `${one.source}{1,${count}}`, maxLength: one.maxLength * count };
 }
 
-/** The deepest indentation of a continued string that `INSPECT_LINE_BREAK` matches: 64 levels of nesting. */
-const INSPECT_INDENT_LIMIT = 130;
+/** The indentation of a continued string that a stream holds back for; `INSPECT_LINE_BREAK` itself matches any. */
+const INSPECT_INDENT_HELD = 130;
+
+/** `INSPECT_LINE_BREAK` as written, or as it reads once the output is put inside a JSON string. */
+function inspectLineBreak(inJson: boolean): Pattern {
+  const lineFeed = inJson ? String.raw`\\\\n` : String.raw`\\n`;
+  const newLine = inJson ? String.raw`\\n` : String.raw`\n`;
+  const quote = inJson ? String.raw`(?:'|\\"|` + '`)' : `['"\`]`;
+  return {
+    source: `${lineFeed}${quote} \\+${newLine} *${quote}`,
+    // The escaped line feed, a quote, ` +`, the line break, and a quote.
+    maxLength: (inJson ? 11 : 7) + INSPECT_INDENT_HELD,
+  };
+}
+
 /**
  * A line feed as `util.inspect` writes it in a long string inside a value
  * (`console.log` of an object that holds a PEM key): the string is cut after
  * each one and continued on the next line, `'first\n' +` then `'second'`
  * under the value's indentation, in whichever quote the string is printed.
+ * The indentation has no limit, so the pattern sets none. A stream holds
+ * text back by `maxLength`, which counts `INSPECT_INDENT_HELD` spaces of it.
  */
-const INSPECT_LINE_BREAK: Pattern = {
-  source: `\\\\n['"\`] \\+\\n {0,${INSPECT_INDENT_LIMIT}}['"\`]`,
-  maxLength: '\\n\' +\n\''.length + INSPECT_INDENT_LIMIT,
-};
+const INSPECT_LINE_BREAK: Pattern = alternation([inspectLineBreak(false), inspectLineBreak(true)]);
 
 /** The most characters `characterPatterns` keeps; one past that is built on every use. */
 const CHARACTER_CACHE_LIMIT = 4096;

@@ -132,6 +132,25 @@ describe('a strict failure message', () => {
     failsWith(() => e2eExpect(set).toBeInstanceOf(Order), 'expected Set(1) { 1 } to be an instance of Order');
   });
 
+  it('prints a Map subclass and a Map of another realm like a Map, errors without stacks', () => {
+    class Registry extends Map<string, unknown> {}
+    const registry = new Registry([['a', new TypeError('boom')]]);
+    failsWith(() => e2eExpect(registry).toBeInstanceOf(Order), "expected Registry(1) [Map] { 'a' => [TypeError: boom] } to be an instance of Order");
+    const foreign = runInNewContext('new Set([1])') as Set<unknown>;
+    foreign.add(e2eExpect.any(Number));
+    vexpect(thrownBy(() => e2eExpect(foreign).toBeInstanceOf(Order)).message).toContain('{ 1, Any<Number> }');
+  });
+
+  it('keeps the assertion when a Symbol.toStringTag getter throws', () => {
+    const tagged = {
+      id: 1,
+      get [Symbol.toStringTag](): string {
+        throw new Error('tag boom');
+      },
+    };
+    vexpect(thrownBy(() => e2eExpect(tagged).toBeInstanceOf(Order)).code).toBe('ASSERTION_FAILED');
+  });
+
   it('prints a value that holds itself', () => {
     const order: { id: number; self?: unknown } = { id: 1 };
     order.self = order;
@@ -242,6 +261,15 @@ describe('toContainEqual', () => {
     e2eExpect(forever()).toContainEqual({ sku: 'a' });
     e2eExpect(forever()).toContain({ sku: 'a' });
     failsWith(() => e2eExpect({ [Symbol.iterator]: 1 }).toContainEqual(1), 'toContainEqual requires a collection, got {}');
+    let reads = 0;
+    const once = {
+      get [Symbol.iterator](): unknown {
+        reads += 1;
+        return reads === 1 ? () => [1][Symbol.iterator]() : undefined;
+      },
+    };
+    e2eExpect(once).toContainEqual(1);
+    vexpect(reads).toBe(1);
   });
 
   it('refuses a value that is not a collection, negated too', () => {
@@ -277,6 +305,13 @@ describe('toBeInstanceOf', () => {
     e2eExpect(() => {
       throw { kind: 'Order' };
     }).toThrow(OrderLike);
+  });
+
+  it('refuses a function whose Symbol.hasInstance is not callable', () => {
+    const broken = Object.defineProperty(function broken() {}, Symbol.hasInstance, { value: 1 });
+    const error = thrownBy(() => e2eExpect(new Order(1)).toBeInstanceOf(broken as never));
+    vexpect(error.code).toBe('INVALID_ARGUMENT');
+    vexpect(thrownBy(() => e2eExpect(declined).toThrow(broken as never)).code).toBe('INVALID_ARGUMENT');
   });
 
   it('refuses an argument that is not a class', () => {
