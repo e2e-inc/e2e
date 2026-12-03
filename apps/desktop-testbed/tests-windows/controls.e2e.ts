@@ -1,5 +1,6 @@
 import { test } from '@e2e-dev/desktop';
 import { expect } from 'e2e';
+import { frontmost, TESTBED_APP } from './frontmost.ts';
 
 /**
  * The Windows Forms controls window: the capabilities the sign-in form does
@@ -47,6 +48,8 @@ test.describe('controls window on Windows', () => {
   });
 
   test('presses keys into a field of an app in the background, and types into it', async ({ screen }) => {
+    // The keys go into the app's own message queue: it must not be the app in front, before or after.
+    expect(frontmost()).not.toBe(TESTBED_APP);
     const note = screen.getByRole('textbox', 'Note');
     await note.fill('hello');
     await note.press('Enter');
@@ -55,6 +58,7 @@ test.describe('controls window on Windows', () => {
     await note.pressSequentially('typed');
     await note.press('Enter');
     await expect(screen.getByTestId('controls-status')).toHaveText('Submitted: typed');
+    expect(frontmost()).not.toBe(TESTBED_APP);
   });
 
   test('types text whose characters take two UTF-16 units each, whole', async ({ screen }) => {
