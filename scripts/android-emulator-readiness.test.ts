@@ -13,7 +13,9 @@ assert.ok(prep);
 
 /** Runs the workflow's real preparation command against an isolated stateful adb. */
 function run(t: TestContext, mode = 'normal', suite = 'deterministic', costs: Record<string, number[]> = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'android-readiness-'));
+  // The space is deliberate: the fake clock's path reaches node through NODE_OPTIONS, which splits
+  // an unquoted path on it.
+  const dir = mkdtempSync(join(tmpdir(), 'android readiness '));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const state = join(dir, 'state.json');
   const calls = join(dir, 'calls.txt');
