@@ -259,7 +259,7 @@ platform `web`. Name the targets in
 [`targets`](/reference/test#targets) instead, on a test or a `describe`:
 
 ```ts
-test('the sidebar stays open', { targets: ['desktop', 'tablet'] }, async ({ app, screen }) => {
+test('the sidebar stays open', { targets: ['desktop'] }, async ({ app, screen }) => {
   await app.open('/');
   await expect(screen.getByRole('complementary')).toBeVisible();
 });

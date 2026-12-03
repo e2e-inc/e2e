@@ -739,6 +739,18 @@ describe('select', () => {
     );
   });
 
+  it('runs a test with targets and platforms only where both match', async () => {
+    const col = await collection(() => {
+      test('both', { targets: ['web', 'phone'], platforms: ['ios'] }, noop);
+    });
+    const cfg = config({ targets: [{ name: 'web', engine: WEB_ENGINE }, { name: 'phone', engine: stubEngine('ios') }, { name: 'tablet', engine: stubEngine('ios') }] });
+    expect(select(col, cfg).pairs.map((pair) => [pair.target.name, pair.disposition, pair.skip?.cause])).toEqual([
+      ['web', 'filtered', 'platform-unavailable'],
+      ['phone', 'run', undefined],
+      ['tablet', 'filtered', 'target-unavailable'],
+    ]);
+  });
+
   it('rejects a targets option naming a target the config does not declare', async () => {
     const col = await collection(() => {
       test('typo', { targets: ['wbe'] }, noop);
