@@ -158,9 +158,10 @@ Required on every PR.
   `text` blocks, exact enough that a reviewer or a CI job can run them
   again. Its first line names the commit the evidence came from
   (`At 3f2a9c1:`), so a later push that did not touch the behavior does not
-  make it look stale. A PR body is public: replace every token, key,
-  password, and private URL in a command or its output with `<redacted>`
-  before it goes in.
+  make it look stale. A PR body is public: write a secret in a command as
+  the variable that holds it (`$API_TOKEN`), so the command still runs, and
+  replace any token, key, password, or private URL in the output with
+  `<redacted>`.
 - The evidence the change calls for:
 
 | The PR | Evidence | How |
