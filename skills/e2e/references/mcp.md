@@ -74,9 +74,8 @@ Everything a session does is a catalog tool run through
   one page (pass it whenever you know the page), `headed: true` when the
   user wants to watch, `test` to run one test first (Fixing a failing test),
   `attach` for a held test. Each session has its own browser or device.
-  The reply names the first screen (path, node count) without listing it,
-  and action results report changes against it: `observe` when you need
-  its nodes.
+  The reply lists the first screen, folded like `observe`, so you can act
+  without an `observe` first. Action results report changes against it.
 - `close_session`: frees the session's slot once its cleanup finishes, even
   while an unrelated app is still stopping.
 - `observe`: one node per line as `#id role "name" ...`, plus the path. Use

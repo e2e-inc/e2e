@@ -43,7 +43,7 @@ import { SessionRegistry } from './sessions.ts';
 import { describeTestOutcome } from './test-outcome.ts';
 import { SessionUsage, type McpSessionSummary, type SessionEndedBy } from './usage.ts';
 import { runCodeApi } from '../session-tools/run-code.ts';
-import { actionResult, catalogLine, catalogTool, toolSignature, defineMcpTool, describeToolDetail, errorResult, firstScreenLine, invokeTool, redacting, redactResult, sessionScreen, textResult, unavailableSessionTool, type McpToolCallExtra, type McpToolResult, type McpToolSpec } from '../session-tools/tools.ts';
+import { actionResult, catalogLine, catalogTool, toolSignature, defineMcpTool, describeToolDetail, errorResult, firstScreenText, invokeTool, redacting, redactResult, sessionScreen, textResult, unavailableSessionTool, type McpToolCallExtra, type McpToolResult, type McpToolSpec } from '../session-tools/tools.ts';
 
 /** How long one session may live, whatever happens. */
 const SESSION_TTL_MS = 4 * 60 * 60 * 1000;
@@ -185,7 +185,7 @@ export class SessionHost {
 
   /**
    * Opens a session and returns its opening text: the summary, the catalog,
-   * and the line that names the first screen. `signal` is the request's: a
+   * and the first screen. `signal` is the request's: a
    * client that cancels it, or disconnects, aborts the open and what it started.
    */
   open(options: OpenSessionOptions, signal?: AbortSignal): Promise<string> {
@@ -364,7 +364,7 @@ export class SessionHost {
     );
   }
 
-  /** Opens an attachment and returns its summary, catalog, and the line that names its screen. */
+  /** Opens an attachment and returns its summary, catalog, and its screen. */
   private async openAttachment(id: string, attach: string, usage: SessionUsage, request?: AbortSignal): Promise<string> {
     const opening = request === undefined ? this.shutdown.signal : AbortSignal.any([this.shutdown.signal, request]);
     const connect = this.options.connectAttachment;
@@ -645,14 +645,13 @@ export class SessionHost {
    * before it opened the app left none. The test's own lines are in its
    * file, so the session's first line is the agent's first action. The
    * observation goes through the catalog's context, which keeps it for that
-   * action's line. The opening names the screen without listing it: a whole
-   * page is most of an opening's size, and an agent that navigates or runs
-   * code first never reads it.
+   * action's line. The opening lists the screen folded (`sessionScreen`),
+   * so the agent can act on it without an `observe` turn first.
    */
   private async firstScreen(live: LiveSession, open: boolean, path: string | undefined): Promise<string> {
     if (!open) {
       try {
-        return firstScreenLine(live.screen, await live.step.run(() => live.catalog.context.observe()));
+        return firstScreenText(live.screen, await live.step.run(() => live.catalog.context.observe()));
       } catch (cause) {
         return `No screen to show: ${errorMessage(cause)}`;
       }
@@ -673,10 +672,10 @@ export class SessionHost {
       live.catalog.lines.opened();
     }
     const observation = await live.step.run(() => live.catalog.context.observe());
-    return firstScreenLine(live.screen, observation);
+    return firstScreenText(live.screen, observation);
   }
 
-  /** The summary, the catalog, and the line that names the screen, after how the session's test ran when it ran one. */
+  /** The summary, the catalog, and the screen, after how the session's test ran when it ran one. */
   private openingText(live: LiveSession, config: ResolvedConfig, screen: string, outcome: string | undefined): string {
     const engine = live.target.engine;
     const lines = [

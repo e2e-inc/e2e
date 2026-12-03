@@ -7,7 +7,7 @@ import { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
 import { TestError } from '@e2e-dev/core/lib/internal/errors';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
 import { createSessionCatalog } from '../../src/session-tools/catalog.ts';
-import { catalogLine, catalogTool, describeToolDetail, errorResult, firstScreenLine, invokeTool, resultFromOutput, toolJsonSchema } from '../../src/session-tools/tools.ts';
+import { catalogLine, catalogTool, describeToolDetail, errorResult, firstScreenText, invokeTool, resultFromOutput, sessionScreen, toolJsonSchema } from '../../src/session-tools/tools.ts';
 import { fakeExecutorContext } from '../helpers/fake-executor-context.ts';
 
 const extra = { signal: new AbortController().signal };
@@ -43,18 +43,26 @@ describe('catalogLine', () => {
   });
 });
 
-describe('firstScreenLine', () => {
+describe('firstScreenText', () => {
   const observation = { revision: 'b1', text: '#n1 document "Home"\n #n2 button "Save"', truncated: false, path: '/', viewport: { width: 1280, height: 720 } };
 
-  it('names the screen, says results are changes against it, and points at observe', () => {
-    expect(firstScreenLine(new ScreenPresenter(), observation)).toBe(
-      'Screen: revision b1, path /, 2 nodes, not listed. Action results report changes against it; call {tool: "observe"} lists its nodes.',
+  it('lists the screen and says results are changes against it', () => {
+    expect(firstScreenText(sessionScreen(), observation)).toBe(
+      'Current screen (revision b1, path /, 2 nodes):\n#n1 document "Home"\n #n2 button "Save"\nAction results report changes against this screen; call {tool: "observe"} lists it again.',
     );
   });
 
+  it('lists a large screen folded and says how to read the rest', () => {
+    const rows = Array.from({ length: 40 }, (_, index) => `  #r${String(index)} row "Invoice ${String(index)}, paid on time, sent to the billing contact"`);
+    const text = firstScreenText(sessionScreen(), { ...observation, text: ['#n1 document "Home"', ' #n2 list', ...rows].join('\n') });
+    expect(text).toContain('Current screen (revision b1, path /, 42 nodes, 10 shown):');
+    expect(text).toContain('  … 32 more rows like these (32 lines folded)');
+    expect(text).toContain("read them with run_code: a locator's allTextContents() or count(), or screen.tree().");
+  });
+
   it('points at screenshot when the screen has no tree to list', () => {
-    expect(firstScreenLine(new ScreenPresenter(), { ...observation, text: '[semantic capture unavailable: no nodes were read]', treeUnavailable: true })).toBe(
-      'Screen: revision b1, path /, semantic capture unavailable; call {tool: "screenshot"} shows it.',
+    expect(firstScreenText(sessionScreen(), { ...observation, text: '[semantic capture unavailable: no nodes were read]', treeUnavailable: true })).toBe(
+      'Current screen (revision b1, path /, semantic capture unavailable):\n[semantic capture unavailable: no nodes were read]\nCall {tool: "screenshot"} to see it.',
     );
   });
 });
