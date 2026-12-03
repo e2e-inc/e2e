@@ -59,6 +59,8 @@ export interface SerialHost {
   /** The configured artifact store, so group-owned artifacts (the shared trace) upload like any other. */
   readonly artifactStore: ArtifactStore | undefined;
   readonly interruptSignal: AbortSignal;
+  /** See `EngineSessions.canRetry`. */
+  readonly canRetry: boolean;
   readonly realms: RealmManager;
   launchSession(
     plan: SessionPlan,
@@ -133,6 +135,7 @@ export async function runSerialUnit(
       if (attempt.error?.code === 'HOOK_FAILED') return undefined;
       return attempt;
     },
+    () => host.canRetry,
   );
 
   if (group.attempts.length === 0) {

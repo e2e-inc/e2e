@@ -68,8 +68,8 @@ describe('a run with no model key', () => {
         message: result.attempts[0]?.error?.message,
       }));
       expect(results).toEqual([
-        { status: 'failed', attempts: 1, code: 'MODEL_PROVIDER_FAILED', message: expect.stringMatching(NO_KEY) },
-        { status: 'failed', attempts: 1, code: 'MODEL_PROVIDER_FAILED', message: expect.stringMatching(NO_KEY) },
+        { status: 'failed', attempts: 2, code: 'MODEL_PROVIDER_FAILED', message: expect.stringMatching(NO_KEY) },
+        { status: 'failed', attempts: 2, code: 'MODEL_PROVIDER_FAILED', message: expect.stringMatching(NO_KEY) },
         { status: 'passed', attempts: 1, code: undefined, message: undefined },
       ]);
       expect(JSON.stringify(outcome.report)).not.toContain('the provider rejected the credential');
