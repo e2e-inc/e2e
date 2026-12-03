@@ -20,8 +20,9 @@ use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId, P
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GWL_STYLE, GetLastActivePopup, GetWindowLongW, IsChild, IsIconic, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW, SC_CLOSE,
-    SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW, SetForegroundWindow, ShowWindow, WM_CONTEXTMENU, WM_SYSCOMMAND, WS_SYSMENU, WindowFromPoint,
+    BringWindowToTop, GWL_STYLE, GetDlgCtrlID, GetLastActivePopup, GetParent, GetWindowLongW, IsChild, IsIconic, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW,
+    SC_CLOSE, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW, SetForegroundWindow, ShowWindow, WM_COMMAND, WM_CONTEXTMENU, WM_SYSCOMMAND, WS_SYSMENU,
+    WindowFromPoint,
 };
 use windows::core::{BSTR, Interface};
 
@@ -213,6 +214,15 @@ fn click(entry: &Entry, guard: &Guard) -> Outcome<()> {
     if control_type == Some(UIA_EditControlTypeId) && unsafe { element.raw().CurrentIsKeyboardFocusable() }.is_ok_and(|focusable| focusable.as_bool()) {
         return focus(element, guard, "click");
     }
+    // A list item is chosen: a Win32 list's item also offers Invoke, which is its double click.
+    if control_type == Some(UIA_ListItemControlTypeId)
+        && let Some(item) = pattern::<IUIAutomationSelectionItemPattern>(element, UIA_SelectionItemPatternId)
+    {
+        guard.go("click")?;
+        unsafe { item.Select() }.map_err(|error| uia::failed(&error, "click"))?;
+        notify_selection(parent(element).as_ref());
+        return Ok(());
+    }
     if pattern::<IUIAutomationInvokePattern>(element, UIA_InvokePatternId).is_some() {
         guard.go("click")?;
         let wait = INVOKE_WAIT.min(guard.deadline.saturating_duration_since(Instant::now()));
@@ -395,8 +405,41 @@ fn select(element: &Element, option: &str, guard: &Guard) -> Outcome<()> {
         return Err(failure);
     }
     let outcome = unsafe { pick.Select() }.map_err(|error| uia::failed(&error, "select"));
+    if outcome.is_ok() {
+        notify_selection(Some(element));
+    }
     close(&expand);
     outcome
+}
+
+/// Sends a message to a control of another app and waits for its answer, or `None` when the app did not answer.
+fn ask(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> Option<isize> {
+    let mut result = 0usize;
+    let sent = unsafe { SendMessageTimeoutW(hwnd, message, WPARAM(wparam), LPARAM(lparam), SMTO_ABORTIFHUNG, IDLE_WAIT_MS, Some(&mut result)) };
+    (sent.0 != 0).then_some(result as isize)
+}
+
+/// The element that holds another in the control view.
+fn parent(element: &Element) -> Option<Element> {
+    let automation = uia::automation().ok()?;
+    let walker = unsafe { automation.ControlViewWalker() }.ok()?;
+    unsafe { walker.GetParentElement(element.raw()) }.ok().map(Element::new)
+}
+
+/// Tells the app a Win32 list box's selection changed, as the list box does when the user picks an item: UI Automation
+/// selects an item with `LB_SETCURSEL`, which notifies no one, so an app that acts on the change (Windows Forms'
+/// `SelectedIndexChanged`) would never hear of it. Sent only for a list box that notifies its parent (`LBS_NOTIFY`).
+fn notify_selection(list: Option<&Element>) {
+    const LBS_NOTIFY: u32 = 0x0001;
+    const LBN_SELCHANGE: usize = 1;
+    let Some(hwnd) = list.and_then(Element::native_window) else { return };
+    let class = window_list::class_name(hwnd).to_ascii_lowercase();
+    if !class.contains("listbox") || unsafe { GetWindowLongW(hwnd, GWL_STYLE) as u32 } & LBS_NOTIFY == 0 {
+        return;
+    }
+    let Ok(owner) = (unsafe { GetParent(hwnd) }) else { return };
+    let id = unsafe { GetDlgCtrlID(hwnd) } as usize & 0xFFFF;
+    ask(owner, WM_COMMAND, (LBN_SELCHANGE << 16) | id, hwnd.0 as isize);
 }
 
 /// The item of a list or a combo box whose name is `option`, among the element's descendants.
