@@ -159,10 +159,12 @@ Required on every PR.
   you ran: a unit test that mocks the driver does not prove the driver.
 - A `<details><summary>Commands and output</summary>` fold with the exact
   commands, exit codes, and the lines of output that matter as fenced
-  `text` blocks, exact enough
-  that a reviewer or a CI job can run them again. Its first line names the
-  commit the evidence came from (`At 3f2a9c1:`), so a later push that did
-  not touch the behavior does not make it look stale.
+  `text` blocks, exact enough that a reviewer or a CI job can run them
+  again. Its first line names the commit the evidence came from
+  (`At 3f2a9c1:`), so a later push that did not touch the behavior does not
+  make it look stale. A PR body is public: replace every token, key,
+  password, and private URL in a command or its output with `<redacted>`
+  before it goes in.
 - The evidence the change calls for:
 
 | The PR | Evidence | How |

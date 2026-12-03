@@ -114,9 +114,10 @@ function visiblePart(line) {
 for (const raw of lines) {
   // Inside a fence a comment is code. Outside, it is gone before anything reads the line.
   const line = fence === null ? withoutComments(raw) : raw;
-  const opening = /^\s*(`{3,}|~{3,})/.exec(line);
+  // A backtick fence has no backtick after it: "```--watch``` selects" is inline code.
+  const opening = /^\s*(`{3,})[^`]*$|^\s*(~{3,})/.exec(line);
   if (fence === null && opening) {
-    fence = opening[1];
+    fence = opening[1] ?? opening[2];
     continue;
   }
   if (fence !== null) {
