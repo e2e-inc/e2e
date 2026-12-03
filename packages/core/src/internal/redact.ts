@@ -248,18 +248,29 @@ function inspectLineBreak(inJson: boolean): Pattern {
 const INSPECT_LINE_BREAK: Pattern = alternation([inspectLineBreak(false), inspectLineBreak(true)]);
 
 /**
- * Where the last `budget` characters of `text` start, with a run of spaces
- * counted as at most `INSPECT_INDENT_HELD`, the way `maxLength` counts a
- * continued string's indentation: what a stream holds back then reaches
- * across an indentation of any depth.
+ * Where the last `budget` characters of `text` start, with the indentation
+ * of a continued string counted as at most `INSPECT_INDENT_HELD`, the way
+ * `maxLength` counts it: what a stream holds back then reaches across an
+ * indentation of any depth. Only the spaces after a string's ` +` and line
+ * break count less; any other run of spaces is released as before.
  */
 function heldFrom(text: string, budget: number): number {
   let index = text.length;
-  let spaces = 0;
   while (index > 0 && budget > 0) {
-    index -= 1;
-    spaces = text[index] === ' ' ? spaces + 1 : 0;
-    if (spaces <= INSPECT_INDENT_HELD) budget -= 1;
+    if (text[index - 1] !== ' ') {
+      index -= 1;
+      budget -= 1;
+      continue;
+    }
+    let start = index - 1;
+    while (start > 0 && text[start - 1] === ' ') start -= 1;
+    const length = index - start;
+    // The line break before the run, as written or as a JSON string holds it.
+    const continues = (start >= 3 && text.startsWith(' +\n', start - 3)) || (start >= 4 && text.startsWith(' +\\n', start - 4));
+    const cost = continues ? Math.min(length, INSPECT_INDENT_HELD) : length;
+    if (cost > budget) return index - Math.min(budget, length);
+    index = start;
+    budget -= cost;
   }
   return index;
 }

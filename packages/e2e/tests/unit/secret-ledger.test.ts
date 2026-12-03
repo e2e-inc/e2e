@@ -111,6 +111,11 @@ describe('encoded forms', () => {
       for (let at = 0; at < written.length; at += size) out += stream.push(written.slice(at, at + size));
       expect(out + stream.flush()).toBe(key.redact(written));
     }
+    // Spaces that continue no string are passed on, not kept until the end.
+    const spaces = new StreamRedactor(key);
+    let passed = 0;
+    for (let piece = 0; piece < 50; piece += 1) passed += spaces.push(' '.repeat(4096)).length;
+    expect(50 * 4096 - passed).toBeLessThan(key.maxFormLength);
   });
 
   it('redacts \\uXXXX JSON escapes in either hex case, once and twice quoted', () => {

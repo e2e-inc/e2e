@@ -619,6 +619,38 @@ describe('resolves', () => {
     const late = runInPollScope(scope, () => e2eExpect(lazy).resolves.toBe(1 as never));
     vexpect(await late.then(() => undefined, (cause: unknown) => cause)).toMatchObject({ code: 'CANCELLED' });
     vexpect(reads).toBe(0);
+    const unhandled: unknown[] = [];
+    const listen = (reason: unknown): void => void unhandled.push(reason);
+    process.on('unhandledRejection', listen);
+    try {
+      const cut = runInPollScope(scope, () => e2eExpect(Promise.reject(new Error('late'))).rejects.toThrow());
+      vexpect(await cut.then(() => undefined, (cause: unknown) => cause)).toMatchObject({ code: 'CANCELLED' });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      vexpect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', listen);
+    }
+  });
+
+  it('does not run the matcher when its phase is cut just after the promise settled', async () => {
+    for (let ticks = 0; ticks < 8; ticks += 1) {
+      const end = new AbortController();
+      const cut = new AbortController();
+      publishAttempt(
+        { attemptId: 'attempt', owner: 'suite', testKind: 'test', assertionTimeout: 5000, budget: new AttemptBudget(cut.signal, new Deadline(10_000)), soft: new SoftFailures() },
+        end.signal,
+      );
+      try {
+        let calledAfterCut = false;
+        const pending = e2eExpect(Promise.resolve(() => void (calledAfterCut = cut.signal.aborted))).resolves.toThrow();
+        for (let tick = 0; tick < ticks; tick += 1) await Promise.resolve();
+        cut.abort();
+        await pending.catch(() => undefined);
+        vexpect(calledAfterCut).toBe(false);
+      } finally {
+        end.abort();
+      }
+    }
   });
 
   it('reads the then of a thenable once', async () => {

@@ -495,7 +495,11 @@ async function settled(
   signal: AbortSignal | undefined,
 ): Promise<{ readonly settledWith: unknown }> {
   // A matcher started after its phase ended or its poll read was cut starts nothing: `then` may begin work.
-  if (signal?.aborted === true) throw abortError(signal, cancelledError);
+  if (signal?.aborted === true) {
+    // The caller handed the promise over, so its rejection is observed here too; only a native promise, whose `then` starts nothing.
+    if (types.isPromise(actual)) Promise.prototype.then.call(actual, undefined, () => undefined);
+    throw abortError(signal, cancelledError);
+  }
   // Read once: a `then` getter may answer differently the second time.
   const then: unknown = (actual as { then?: unknown } | null | undefined)?.then;
   if (typeof then !== 'function') {
@@ -537,6 +541,8 @@ function promised<T>(
           // The phase's own signal too: a phase cut short must not run the matcher on a promise that settles after.
           const signal = anySignal([trackSignal, (currentAttempt() ?? runningSuiteHook())?.budget.signal]);
           const { settledWith } = await settled(actual, kind, message, signal);
+          // Cut between the settling and here: the matcher may call the user's function, which must not run after its phase.
+          if (signal?.aborted === true) throw abortError(signal, cancelledError);
           const expectation = new ValueExpectationImpl(settledWith, negated, message, kind);
           return (expectation[name] as ValueMatcher).apply(expectation, args);
         }),
