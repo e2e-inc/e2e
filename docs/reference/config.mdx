@@ -243,11 +243,12 @@ retries: 2, // default: 1 in CI, else 0
 ```
 
 - 0 through 10.
-- A failed or timed-out attempt is retried whether the test, the engine, or
-  the device failed. A test that then passes is `flaky`.
+- A failed or timed-out attempt is retried whether the test, the engine, the
+  device, the app, or the model provider failed. A test that then passes is
+  `flaky`.
 - Not retried: a configuration failure (exit code 2), which fails the same
   way again; an engine that could not start on its worker; a
-  [hook failure](/reference/test#hooks); an
+  [`HOOK_FAILED`](/reference/test#hooks) suite hook failure; an
   [expected failure](/reference/test#test-fail); and an attempt whose worker
   process crashed or hung.
 
