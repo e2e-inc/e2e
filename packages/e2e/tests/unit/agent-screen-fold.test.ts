@@ -48,24 +48,36 @@ describe('foldListing', () => {
     expect(folded.text.split('\n')).toContain('  … 5 more nodes like these (5 lines folded)');
   });
 
-  it('caps the listing at 250 lines and keeps the truncation marker last', () => {
+  it('counts a hidden root and everything under it, though nothing under it is marked hidden', () => {
+    const listing = ['#w1 window "Old" [hidden]', ...rows(20, 1), '#w2 window "New"', ' #b1 button "Open"'];
+    expect(foldListing(listing.join('\n'))).toEqual({
+      text: ['#w2 window "New"', ' #b1 button "Open"', '… 41 hidden nodes (scrolled out or collapsed)'].join('\n'),
+      shown: 2,
+      total: 43,
+    });
+  });
+
+  it('caps the listing at 250 lines, its cap line and the truncation marker included', () => {
     const marker = '[observation truncated at the resolved observation byte limit]';
     const listing = ['#w1 window "Big"', ...Array.from({ length: 300 }, (_, index) => ` #g${String(index)} ${index % 2 === 0 ? 'group' : 'region'} "${String(index)}"\n  #x${String(index)} button "x"`), marker];
     const folded = foldListing(listing.join('\n'));
     const lines = folded.text.split('\n');
-    expect(lines).toHaveLength(252);
-    expect(lines[250]).toBe('… 351 more lines not shown.');
-    expect(lines[251]).toBe(marker);
-    expect(folded.shown).toBe(250);
+    expect(lines).toHaveLength(250);
+    expect(lines[248]).toBe('… 353 more lines not shown.');
+    expect(lines[249]).toBe(marker);
+    expect(folded.shown).toBe(248);
     expect(folded.total).toBe(601);
+    expect(foldListing(listing.slice(0, -1).join('\n')).text.split('\n')).toHaveLength(250);
   });
 
-  it('caps the listing by characters when its lines are long', () => {
+  it('caps the listing at 24,000 characters, its cap line included', () => {
     const long = 'x'.repeat(500);
     const listing = ['#w1 window "Long"', ...Array.from({ length: 100 }, (_, index) => ` #g${String(index)} ${index % 2 === 0 ? 'group' : 'region'} "${String(index)}"\n  #t${String(index)} text="${long}"`)];
-    const folded = foldListing(listing.join('\n'));
-    expect(folded.text.length).toBeLessThanOrEqual(24_100);
-    expect(folded.text.split('\n').at(-1)).toMatch(/^… \d+ more lines not shown\.$/);
+    for (const width of [0, 1, 50, 94, 200]) {
+      const folded = foldListing(listing.map((line) => line.replace('"Long"', `"${'L'.repeat(width)}"`)).join('\n'));
+      expect(folded.text.length).toBeLessThanOrEqual(24_000);
+      expect(folded.text.split('\n').at(-1)).toMatch(/^… \d+ more lines not shown\.$/);
+    }
   });
 });
 
@@ -95,6 +107,16 @@ describe('ScreenPresenter with fold', () => {
     presenter.initial(screen('b1', big));
     const changed = big.map((line) => line.replace('#c10 cell "10"', '#c10 cell "ten"'));
     expect(presenter.update(screen('b2', changed))).toContain('changed #c10 cell "ten" (was: #c10 cell "10")');
+  });
+
+  it('folds the whole screen an action result falls back to when most of the screen changed', () => {
+    const presenter = new ScreenPresenter({ fold: { more } });
+    presenter.initial(screen('b1', big));
+    const replaced = big.map((line) => line.replaceAll('#r', '#s').replaceAll('#c', '#d'));
+    const text = presenter.update(screen('b2', replaced));
+    expect(text).toContain('Current screen (revision b2, 43 nodes, 19 shown):');
+    expect(text).toContain('  … 12 more rows like these (24 lines folded)');
+    expect(text.endsWith(`\n${more}`)).toBe(true);
   });
 
   it('leaves a presenter made without fold listing every node', () => {

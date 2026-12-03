@@ -110,11 +110,10 @@ function plural(count: number, word: string): string {
 export function foldListing(text: string): FoldedListing {
   const { roots, notes } = parseListing(text);
   const out: { readonly line: string; readonly node: boolean }[] = [];
-  let total = 0;
   const pad = (depth: number): string => ' '.repeat(depth);
-  const render = (node: ListedNode): void => {
-    out.push({ line: node.line, node: true });
-    const shown = node.children.filter((child) => !child.hidden);
+  /** Siblings at `depth`: the shown ones with their long runs cut, then a count of the hidden ones. */
+  const renderSiblings = (siblings: readonly ListedNode[], depth: number): void => {
+    const shown = siblings.filter((sibling) => !sibling.hidden);
     let index = 0;
     while (index < shown.length) {
       const role = shown[index]?.role ?? '';
@@ -122,31 +121,43 @@ export function foldListing(text: string): FoldedListing {
       while (end < shown.length && shown[end]?.role === role) end += 1;
       const run = shown.slice(index, end);
       if (run.length > (CONTROLS.has(role) ? FOLD_CONTROL_RUN : FOLD_RUN)) {
-        for (const child of run.slice(0, FOLD_HEAD)) render(child);
+        for (const node of run.slice(0, FOLD_HEAD)) render(node);
         const folded = run.slice(FOLD_HEAD, run.length - FOLD_TAIL);
-        const lines = folded.reduce((sum, child) => sum + subtreeSize(child), 0);
-        out.push({ line: `${pad(node.depth + 1)}… ${plural(folded.length, `more ${role === '' ? 'node' : role}`)} like these (${plural(lines, 'line')} folded)`, node: false });
-        for (const child of run.slice(run.length - FOLD_TAIL)) render(child);
+        const lines = folded.reduce((sum, node) => sum + subtreeSize(node), 0);
+        out.push({ line: `${pad(depth)}… ${plural(folded.length, `more ${role === '' ? 'node' : role}`)} like these (${plural(lines, 'line')} folded)`, node: false });
+        for (const node of run.slice(run.length - FOLD_TAIL)) render(node);
       } else {
-        for (const child of run) render(child);
+        for (const node of run) render(node);
       }
       index = end;
     }
-    const hidden = node.children.filter((child) => child.hidden).reduce((sum, child) => sum + subtreeSize(child), 0);
-    if (hidden > 0) out.push({ line: `${pad(node.depth + 1)}… ${plural(hidden, 'hidden node')} (scrolled out or collapsed)`, node: false });
+    const hidden = siblings.filter((sibling) => sibling.hidden).reduce((sum, sibling) => sum + subtreeSize(sibling), 0);
+    if (hidden > 0) out.push({ line: `${pad(depth)}… ${plural(hidden, 'hidden node')} (scrolled out or collapsed)`, node: false });
   };
-  for (const root of roots) {
-    total += subtreeSize(root);
-    render(root);
-  }
+  const render = (node: ListedNode): void => {
+    out.push({ line: node.line, node: true });
+    renderSiblings(node.children, node.depth + 1);
+  };
+  renderSiblings(roots, 0);
+  const total = roots.reduce((sum, root) => sum + subtreeSize(root), 0);
+  // The cap line and the notes count toward the limits, so they are taken off the budget first.
+  const capLine = (left: number): string => `… ${plural(left, 'more line')} not shown.`;
+  const noteChars = notes.reduce((sum, note) => sum + note.length + 1, 0);
+  const fits = (lines: number, chars: number): boolean => lines + notes.length <= MAX_LINES && chars + noteChars <= MAX_CHARS;
   let kept = 0;
   let chars = 0;
-  while (kept < out.length && kept < MAX_LINES && chars + (out[kept]?.line.length ?? 0) + 1 <= MAX_CHARS) {
+  while (kept < out.length && fits(kept + 1, chars + (out[kept]?.line.length ?? 0) + 1)) {
     chars += (out[kept]?.line.length ?? 0) + 1;
     kept += 1;
   }
+  if (kept < out.length) {
+    while (kept > 0 && !fits(kept + 1, chars + capLine(out.length - kept).length + 1)) {
+      kept -= 1;
+      chars -= (out[kept]?.line.length ?? 0) + 1;
+    }
+  }
   const listed = out.slice(0, kept);
   const lines = listed.map((entry) => entry.line);
-  if (kept < out.length) lines.push(`… ${plural(out.length - kept, 'more line')} not shown.`);
+  if (kept < out.length) lines.push(capLine(out.length - kept));
   return { text: [...lines, ...notes].join('\n'), shown: listed.filter((entry) => entry.node).length, total };
 }
