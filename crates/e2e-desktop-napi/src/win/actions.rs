@@ -20,8 +20,8 @@ use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId, P
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GWL_STYLE, GetLastActivePopup, GetWindowLongW, IsIconic, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW, SC_CLOSE, SMTO_ABORTIFHUNG,
-    SW_RESTORE, SendMessageTimeoutW, SetForegroundWindow, ShowWindow, WM_CONTEXTMENU, WM_SYSCOMMAND, WS_SYSMENU, WindowFromPoint,
+    BringWindowToTop, GWL_STYLE, GetLastActivePopup, GetWindowLongW, IsChild, IsIconic, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW, SC_CLOSE,
+    SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW, SetForegroundWindow, ShowWindow, WM_CONTEXTMENU, WM_SYSCOMMAND, WS_SYSMENU, WindowFromPoint,
 };
 use windows::core::{BSTR, Interface};
 
@@ -157,8 +157,7 @@ pub fn act(reference: &str, action: Action, input_id: Option<u32>, deadline: Ins
         Action::RightClick => right_click(&entry, &guard),
         Action::Focus => {
             require_enabled(element, "focus")?;
-            guard.go("focus")?;
-            unsafe { element.raw().SetFocus() }.map_err(|error| uia::failed(&error, "focus"))
+            focus(element, &guard, "focus")
         }
         Action::Clear => set_text(element, "", &guard, "clear"),
         Action::SetValue(text) => set_value(element, &text, &guard),
@@ -173,6 +172,22 @@ pub fn act(reference: &str, action: Action, input_id: Option<u32>, deadline: Ins
         Action::Select(option) => select(element, &option, &guard),
         Action::Scroll { direction, pages } => scroll(element, &direction, pages, &guard),
         Action::Type { text, physical } => type_into(&entry, &text, physical, &guard),
+    }
+}
+
+/// Gives a control the keyboard focus and waits until it holds it. `SetFocus` answers before the app has moved its
+/// focus, and a window it activates first puts the focus back on the control it last had (Windows Forms' active
+/// control), so a read right after it can find the focus anywhere.
+fn focus(element: &Element, guard: &Guard, what: &str) -> Outcome<()> {
+    if holds_focus(element) {
+        return Ok(());
+    }
+    guard.go(what)?;
+    unsafe { element.raw().SetFocus() }.map_err(|error| uia::failed(&error, what))?;
+    if until(guard.deadline, || holds_focus(element)) {
+        Ok(())
+    } else {
+        Err(Failure::unconfirmed(codes::ACTION_FAILED, format!("{what}: the control did not take the keyboard focus")))
     }
 }
 
@@ -193,6 +208,11 @@ fn detached(element: &Element, wait: Duration, call: impl FnOnce(&Element) -> wi
 fn click(entry: &Entry, guard: &Guard) -> Outcome<()> {
     let element = &entry.element;
     require_enabled(element, "click")?;
+    let control_type = uia::current(element.raw(), UIA_ControlTypePropertyId).ok().and_then(|value| value.int()).map(UIA_CONTROLTYPE_ID);
+    // A tap on a text field puts the keyboard there.
+    if control_type == Some(UIA_EditControlTypeId) && unsafe { element.raw().CurrentIsKeyboardFocusable() }.is_ok_and(|focusable| focusable.as_bool()) {
+        return focus(element, guard, "click");
+    }
     if pattern::<IUIAutomationInvokePattern>(element, UIA_InvokePatternId).is_some() {
         guard.go("click")?;
         let wait = INVOKE_WAIT.min(guard.deadline.saturating_duration_since(Instant::now()));
@@ -442,13 +462,15 @@ fn scroll(element: &Element, direction: &str, pages: f64, guard: &Guard) -> Outc
     outcome.map_err(|error| uia::failed(&error, "scroll"))
 }
 
-/// Whether a control holds its app's keyboard focus: the system's focus, or, for a control that is a window of its
-/// own, its thread's, which Windows keeps while the app is in the background.
+/// Whether a control holds its app's keyboard focus. A control that is a window of its own holds it when its thread's
+/// focus is that window or one inside it (an editable combo box's field), which Windows keeps while the app is in the
+/// background; UI Automation's flag lags a focus change, so the control that just lost the focus still reads as
+/// holding it. Any other control holds it by UI Automation's flag.
 fn holds_focus(element: &Element) -> bool {
-    if unsafe { element.raw().CurrentHasKeyboardFocus() }.is_ok_and(|focused| focused.as_bool()) {
-        return true;
+    if let Some(hwnd) = element.native_window() {
+        return window_list::focus_window(window_list::owner_thread(hwnd)).is_some_and(|focus| focus == hwnd || unsafe { IsChild(hwnd, focus) }.as_bool());
     }
-    element.native_window().is_some_and(|hwnd| window_list::focus_window(window_list::owner_thread(hwnd)) == Some(hwnd))
+    unsafe { element.raw().CurrentHasKeyboardFocus() }.is_ok_and(|focused| focused.as_bool())
 }
 
 /// Types text into a control: it is focused first, then each key goes to the control's window (or the window that
@@ -461,14 +483,9 @@ fn type_into(entry: &Entry, text: &str, physical: bool, guard: &Guard) -> Outcom
         guard.go("type")?;
         bring_forward(window)?;
     }
-    let mut focused_now = false;
-    if !holds_focus(element) {
-        guard.go("type")?;
-        unsafe { element.raw().SetFocus() }.map_err(|error| uia::refused(&error, "type"))?;
-        focused_now = true;
-        if !until(guard.deadline, || holds_focus(element)) {
-            return Err(Failure::unconfirmed(codes::ACTION_FAILED, "type: the control did not take the keyboard focus"));
-        }
+    let focused_now = !holds_focus(element);
+    if focused_now {
+        focus(element, guard, "type")?;
     }
     let route = if physical {
         Route::Physical

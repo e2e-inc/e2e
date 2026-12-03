@@ -406,8 +406,13 @@ impl Walk {
         let (actions, scroll_axes) = if root { (Vec::new(), Vec::new()) } else { actions(&read) };
 
         let mut states = Vec::new();
-        let by_window = read.native.is_some() && read.native == self.focus && interactive(role);
-        if !root && (read.focused || by_window) {
+        // A control that is a window of its own holds the focus when its thread's focus is that window. UI Automation's
+        // own flag lags a focus change: just after one, the control that lost it still reads as focused.
+        let focused = match (read.native, self.focus) {
+            (Some(native), Some(focus)) => native == focus && interactive(role),
+            _ => read.focused,
+        };
+        if !root && focused {
             states.push("focused");
         }
         if !read.enabled {
