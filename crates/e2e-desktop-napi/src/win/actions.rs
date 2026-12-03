@@ -819,9 +819,9 @@ pub fn check_combo(combo: &str) -> Outcome<()> {
 }
 
 /// Presses a key combo into a window. A key alone is posted to the control that holds the window's focus, which the
-/// app handles in the background; a combo with Control, Alt, or Windows needs the keyboard's own state, so it goes
-/// through the real keyboard, into the window brought forward with physical input, else only while the window is
-/// already in front. `focused_ref` names a control that must still hold the focus when the key goes.
+/// app handles in the background, and so is a capital letter; any other combo with a modifier needs the keyboard's own
+/// state, so it goes through the real keyboard, into the window brought forward with physical input, else only while
+/// the window is already in front. `focused_ref` names a control that must still hold the focus when the key goes.
 pub fn press(pid: i32, window: u32, combo: &str, physical: bool, focused_ref: Option<&str>, input_id: Option<u32>, deadline: Instant) -> Outcome<()> {
     let guard = Guard::new(input_id, deadline);
     let combo: Combo = input::parse_combo(combo)?;
@@ -845,7 +845,7 @@ pub fn press(pid: i32, window: u32, combo: &str, physical: bool, focused_ref: Op
     } else if combo.held() {
         return Err(Failure::refused(
             codes::ACTION_NOT_SUPPORTED,
-            "a key combo with Control, Alt, or Windows reaches an app in the background only through the real keyboard; use desktop({ physicalInput: true })",
+            "a key combo with a modifier (other than Shift with a letter) reaches an app in the background only through the real keyboard; use desktop({ physicalInput: true })",
         ));
     } else {
         guard.go("press")?;

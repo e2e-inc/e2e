@@ -89,8 +89,8 @@ test('signs in', async ({ app, screen }) => {
   Windows) is the node's test id, so `getByTestId` finds it.
 - Actions go through the accessibility API, and keys and typing into the
   app's own event queue (its window's message queue on Windows), so they
-  leave your pointer, focus, and typing alone. On Windows a shortcut with
-  Control, Alt, or the Windows key needs the real keyboard.
+  leave your pointer, focus, and typing alone. On Windows a shortcut with a
+  modifier, other than Shift with a letter, needs the real keyboard.
   `desktop({ physicalInput: true })` brings the app forward and allows physical
   input: `doubleTap`, `hover`, point-addressed taps, and keys through the
   real keyboard.
