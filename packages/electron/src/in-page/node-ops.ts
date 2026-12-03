@@ -340,6 +340,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const selection = target.ownerDocument.getSelection();
       selection?.removeAllRanges();
       selection?.addRange(range);
+      // A range around only a comment or an empty text node is not collapsed, but the caret it leaves is, and a Delete
+      // there would take the text after it: an element with no text and no child element has nothing to select.
+      if (target.textContent === '' && target.firstElementChild === null) return 'empty';
       return selection?.isCollapsed === false ? 'selected' : 'empty';
     },
     followLabel() {

@@ -1267,6 +1267,10 @@ describe('fill()', () => {
     const [part] = await surface.locate({ kind: 'query', query: { kind: 'testId', value: { kind: 'string', value: 'part', exact: true } } }, operation);
     await surface.perform(part!.ref, { kind: 'clear' }, operation);
     expect(await windows.require().page.evaluate(() => document.getElementById('editor')?.textContent)).toBe('Before  after');
+    // A comment inside the element leaves the same caret.
+    await windows.require().page.evaluate(() => document.querySelector('[data-testid="part"]')?.append(document.createComment('note')));
+    await surface.perform(part!.ref, { kind: 'clear' }, operation);
+    expect(await windows.require().page.evaluate(() => document.getElementById('editor')?.textContent)).toBe('Before  after');
   });
 
   it('refuses the text of a label inside an open modal dialog when the control it names is behind the modal', async () => {

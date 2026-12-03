@@ -179,6 +179,12 @@ describe('nodeOp', () => {
     // An empty element leaves a caret, which a Delete key would take the text after.
     await window.setContent(`<div id="editor" contenteditable>Before <span id="part"></span> after</div>`);
     expect(await run(await element('#part'), 'selectContents')).toBe('empty');
+    // So does an element that holds only a comment or an empty text node, though a range around it is not collapsed.
+    await window.setContent(`<div id="editor" contenteditable>Before <span id="part"><!-- note --></span> after</div>`);
+    expect(await run(await element('#part'), 'selectContents')).toBe('empty');
+    await window.setContent(`<div id="editor" contenteditable>Before <span id="part"></span> after</div>`);
+    await window.inPage(() => document.getElementById('part')?.append(document.createTextNode('')));
+    expect(await run(await element('#part'), 'selectContents')).toBe('empty');
   });
 
   it('selects nothing in an editing host whose focus handler replaced the element', async () => {
