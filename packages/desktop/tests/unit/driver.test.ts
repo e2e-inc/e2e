@@ -64,6 +64,11 @@ describe('translate', () => {
     expect(translate(failed('INTERNAL', 'not_delivered'), 'snapshot', false)).toMatchObject({ code: 'ENGINE_FAILURE' });
   });
 
+  it('names the operation once, when the driver message already starts with it', () => {
+    expect(translate(new DriverFailure({ code: 'ACTION_FAILED', message: 'type: the control lost the keyboard focus', disposition: { delivery: 'not_delivered' } }), 'type', true).message).toBe('type: the control lost the keyboard focus');
+    expect(translate(new DriverFailure({ code: 'ACTION_FAILED', message: 'the control lost the keyboard focus', disposition: { delivery: 'not_delivered' } }), 'type', true).message).toBe('type: the control lost the keyboard focus');
+  });
+
   it('never lets an input that may have landed look retryable', () => {
     for (const code of ['STALE_REF', 'ACTION_FAILED', 'TIMEOUT', 'ELEMENT_NOT_FOUND']) {
       expect(translate(failed(code, 'delivered_unverified'), 'click', true)).toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED', retryable: false });
