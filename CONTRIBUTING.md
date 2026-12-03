@@ -95,7 +95,8 @@ before the diff, so it follows the template:
   `<details>` fold for more.
 - `## Verified`: what you saw when you ran it, in up to three bullets, with
   the commands and output in a fold; `main` beside your branch for a fix;
-  the `pnpm bench:ab` output for a speedup; a `pnpm record:terminal`
+  the `pnpm bench:ab` output for a speedup or a runner, agent, or engine
+  change; a `pnpm record:terminal`
   recording when the terminal output or UI changes.
 
 Keep it to at most 180 words outside code and folds, and do not list what the

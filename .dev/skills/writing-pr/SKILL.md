@@ -158,7 +158,8 @@ Required on every PR.
   reason for what nobody has shown. Never write one of these as a bullet
   you ran: a unit test that mocks the driver does not prove the driver.
 - A `<details><summary>Commands and output</summary>` fold with the exact
-  commands, exit codes, and output as fenced `text` blocks, exact enough
+  commands, exit codes, and the lines of output that matter as fenced
+  `text` blocks, exact enough
   that a reviewer or a CI job can run them again. Its first line names the
   commit the evidence came from (`At 3f2a9c1:`), so a later push that did
   not touch the behavior does not make it look stale.
@@ -235,7 +236,7 @@ e2e run --watch --debounce 200
 
 **Changes for existing users**
 
-- Every watch rerun starts 50 ms later, also without the flag.
+- A watch rerun waits 50 ms, also without the flag. It used to start at once.
 
 ## Trade-offs
 

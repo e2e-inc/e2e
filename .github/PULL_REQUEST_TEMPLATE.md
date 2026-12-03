@@ -2,7 +2,7 @@
 Title: Conventional Commits, `!` for a breaking change. It becomes the squash commit.
 Body: the context a reviewer cannot get from the diff. At most 180 words outside code and
 <details> folds. Do not list what the diff touches. Keep it true to the latest commit:
-edit it in place with every push that changes behavior, scope, or a number.
+edit it in place with every push that changes behavior, API, scope, or a number.
 See .dev/skills/writing-pr/SKILL.md.
 When CI is green and all review feedback is handled, comment `/ready` to ask for human review
 (CONTRIBUTING.md#ready-for-human-review).
