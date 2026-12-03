@@ -16,11 +16,11 @@ try {
   process.exit(2);
 }
 
-// An unclosed comment hides the rest of the body, as GitHub renders it.
-const lines = source.replace(/<!--[\s\S]*?(-->|$)/g, '').split(/\r?\n/);
+const lines = source.split(/\r?\n/);
 
 let words = 0;
 let fence = null;
+let inComment = false;
 let heading = '';
 // One entry per open <details>: true when its content is hidden, by itself or by a fold around it.
 const folds = [];
@@ -30,12 +30,53 @@ const problems = [];
 
 const hidden = () => folds.at(-1) ?? false;
 
+/** A line as inline code spans, delimited by any number of backticks, and the text between them. */
+function segments(line) {
+  const parts = [];
+  let last = 0;
+  for (const span of line.matchAll(/(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)/g)) {
+    parts.push({ code: false, text: line.slice(last, span.index) }, { code: true, text: span[0] });
+    last = span.index + span[0].length;
+  }
+  parts.push({ code: false, text: line.slice(last) });
+  return parts;
+}
+
+/**
+ * The line without HTML comments. One named in inline code is text, and an
+ * unclosed one hides the rest of the body, as GitHub renders it.
+ */
+function withoutComments(line) {
+  let kept = '';
+  let rest = line;
+  for (;;) {
+    if (inComment) {
+      const end = rest.indexOf('-->');
+      if (end === -1) return kept;
+      rest = rest.slice(end + 3);
+      inComment = false;
+    }
+    let start = -1;
+    let offset = 0;
+    for (const part of segments(rest)) {
+      const at = part.code ? -1 : part.text.indexOf('<!--');
+      if (at !== -1) {
+        start = offset + at;
+        break;
+      }
+      offset += part.text.length;
+    }
+    if (start === -1) return kept + rest;
+    kept += rest.slice(0, start);
+    rest = rest.slice(start + 4);
+    inComment = true;
+  }
+}
+
 /** Words in rendered text: list markers and tags outside inline code are markup. */
 function visibleWords(text) {
-  const rendered = text
-    .replace(/^\s*([-*+]|\d+[.)])\s/, '')
-    .split(/(`[^`]*`)/)
-    .map((part) => (part.startsWith('`') ? part : part.replace(/<\/?[a-z][^>]*>/gi, ' ')))
+  const rendered = segments(text.replace(/^\s*([-*+]|\d+[.)])\s/, ''))
+    .map((part) => (part.code ? part.text : part.text.replace(/<\/?[a-z][^>]*>/gi, ' ')))
     .join('');
   return rendered.split(/[\s|]+/).filter((word) => /[\p{L}\p{N}]/u.test(word)).length;
 }
@@ -47,17 +88,28 @@ function visibleWords(text) {
  */
 function visiblePart(line) {
   let visible = '';
-  for (const part of line.split(/(`[^`]*`|<\/?details\b[^>]*>|<\/?summary>)/i)) {
-    if (/^<details\b/i.test(part)) folds.push(hidden() || !/\bopen\b/i.test(part));
-    else if (/^<\/details>/i.test(part)) folds.pop();
-    else if (/^<summary>/i.test(part)) inSummary = true;
-    else if (/^<\/summary>/i.test(part)) inSummary = false;
-    else if (inSummary ? !(folds.at(-2) ?? false) : !hidden()) visible += part;
+  const show = (text) => {
+    if (inSummary ? !(folds.at(-2) ?? false) : !hidden()) visible += text;
+  };
+  for (const segment of segments(line)) {
+    if (segment.code) {
+      show(segment.text);
+      continue;
+    }
+    for (const part of segment.text.split(/(<\/?details\b[^>]*>|<\/?summary>)/i)) {
+      if (/^<details\b/i.test(part)) folds.push(hidden() || !/\bopen\b/i.test(part));
+      else if (/^<\/details>/i.test(part)) folds.pop();
+      else if (/^<summary>/i.test(part)) inSummary = true;
+      else if (/^<\/summary>/i.test(part)) inSummary = false;
+      else show(part);
+    }
   }
   return visible;
 }
 
-for (const line of lines) {
+for (const raw of lines) {
+  // Inside a fence a comment is code. Outside, it is gone before anything reads the line.
+  const line = fence === null ? withoutComments(raw) : raw;
   const opening = /^\s*(`{3,}|~{3,})/.exec(line);
   if (fence === null && opening) {
     fence = opening[1];
