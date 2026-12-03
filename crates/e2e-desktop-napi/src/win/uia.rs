@@ -114,12 +114,16 @@ pub fn refused(error: &windows::core::Error, what: &str) -> Failure {
     }
 }
 
-/// The failure for a call that may have reached the app: one that was refused outright (a gone or disabled element,
-/// one that does not take the call) sent nothing; anything else may have.
+/// The failure for a call that may have reached the app: one that was refused outright (a disabled element, one that
+/// does not take the call) sent nothing; anything else may have. An element or app that went away during the call may
+/// have gone because of it (a button that closes its window), so that is no refusal.
 pub fn failed(error: &windows::core::Error, what: &str) -> Failure {
     let code = error.code();
-    if gone(code) || code == UIA_E_ELEMENTNOTENABLED || unsupported(code) {
+    if code == UIA_E_ELEMENTNOTENABLED || unsupported(code) {
         return refused(error, what);
+    }
+    if gone(code) {
+        return refused(error, what).delivered();
     }
     Failure::unconfirmed(codes::ACTION_FAILED, format!("{what}: {}", error.message()))
 }

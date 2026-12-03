@@ -218,7 +218,8 @@ pub fn post_key(hwnd: HWND, combo: &Combo) -> Outcome<()> {
         return post(hwnd, WM_CHAR, character as usize, key_lparam(combo.key, true));
     }
     post(hwnd, WM_KEYDOWN, usize::from(combo.key.0), key_lparam(combo.key, true))?;
-    post(hwnd, WM_KEYUP, usize::from(combo.key.0), key_lparam(combo.key, false))
+    // The press is already in the app's queue.
+    post(hwnd, WM_KEYUP, usize::from(combo.key.0), key_lparam(combo.key, false)).map_err(Failure::delivered)
 }
 
 fn keyboard(key: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
@@ -325,7 +326,7 @@ pub fn type_text(text: &str, route: Route, run: &TypingRun, deadline: Instant, s
         let outcome = match (route, piece, key) {
             (Route::Window(hwnd), Piece::Unit(unit), _) => post(hwnd, WM_CHAR, usize::from(unit), LPARAM(1)),
             (Route::Window(hwnd), _, Some(key)) => post(hwnd, WM_KEYDOWN, usize::from(key.0), key_lparam(key, true))
-                .and_then(|()| post(hwnd, WM_KEYUP, usize::from(key.0), key_lparam(key, false))),
+                .and_then(|()| post(hwnd, WM_KEYUP, usize::from(key.0), key_lparam(key, false)).map_err(Failure::delivered)),
             (Route::Physical, Piece::Unit(unit), _) => {
                 send(&[keyboard(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE), keyboard(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)])
             }
