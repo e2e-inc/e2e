@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, ERROR_BAD_EXE_FORMAT, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
-use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW};
+use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::System::Threading::{
     CREATE_NEW_PROCESS_GROUP, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, PROCESS_INFORMATION, STARTF_USESHOWWINDOW, STARTUPINFOW, WaitForInputIdle,
 };
@@ -61,7 +61,8 @@ fn registry_text(root: HKEY, key: &str, value: Option<&str>) -> Option<String> {
     let value = value.map(wide);
     let name = value.as_ref().map_or(PCWSTR::null(), |value| PCWSTR(value.as_ptr()));
     let mut size = 0u32;
-    let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ;
+    // `RRF_RT_REG_SZ` also reads a `REG_EXPAND_SZ` value, expanded; asking for that type by name fails without `RRF_NOEXPAND`.
+    let flags = RRF_RT_REG_SZ;
     if unsafe { RegGetValueW(root, PCWSTR(key.as_ptr()), name, flags, None, None, Some(&mut size)) }.is_err() || size == 0 {
         return None;
     }
