@@ -73,8 +73,8 @@ platform does not say (an Android spinner on the mobile engine), matches
 neither `expanded: true` nor `expanded: false`, though
 [`.not.toBeExpanded()`](/reference/expect#tobechecked-tobeselected-and-tobeexpanded)
 passes on it. A missing `checked`, `disabled`, `selected`, or `pressed`
-state counts as `false` (on the web engine, Playwright rejects those
-options on roles that do not support them).
+state counts as `false` (on the web engine, Playwright rejects `checked`,
+`selected`, or `pressed` on roles that do not support them).
 For visible content inside an unlabelled list item or status, filter by
 text, for example `screen.getByRole('listitem').filter({ hasText: 'Invoice 42' })`.
 

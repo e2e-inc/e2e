@@ -1,5 +1,6 @@
 ---
 '@e2e-dev/core': patch
+'@e2e-dev/desktop': patch
 '@e2e-dev/mobile': patch
 ---
 
