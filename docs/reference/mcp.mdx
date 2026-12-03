@@ -200,19 +200,9 @@ What `call` can run depends on the session's target.
 A fresh observation, one node per line as `#id role "name" ...`, with the
 current path and revision. Takes no arguments.
 
-A large screen is folded, so that a long list does not fill every later
-turn of the agent's conversation. Nodes the app reports hidden (scrolled out
-or collapsed), and long runs of like siblings such as table rows, become one
-line each that starts with `…` and counts them:
-`… 94 more rows like these (380 lines folded)`. A folded run keeps a focused
-or selected node listed, and a run of controls folds only when it is far
-longer, so a keypad stays whole. A very long listing ends with a line that
-counts the lines left out. The header then says how many nodes it shows
-(`1639 nodes, 123 shown`).
-
-Folded nodes keep their ids, action results report their changes,
-[`locate`](#locate) finds them, and `run_code` reads them
-(`allTextContents()`, `count()`, `screen.tree()`).
+On a large screen, hidden nodes and long lists, such as table rows, fold
+into one line that counts them: `… 94 more rows like these`. Folded nodes
+keep their ids, [`locate`](#locate) finds them, and `run_code` reads them.
 
 - A link's `href` is its path when it is on the app URL's origin, else
   origin and path.
