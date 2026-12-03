@@ -30,7 +30,7 @@ import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
 
 export default {
   tests: 'tests/**/*.e2e.ts',
-  targets: [{ name: 'fake', platform: 'fake', engine: createFakeEngine(${behavior}).engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine: createFakeEngine(${behavior}).engine, app: FAKE_APP }],
   workers: 1,
   cache: 'off',${extra}
 } satisfies E2EConfig;
@@ -415,6 +415,42 @@ test('second', () => { console.log('test log'); });
     expect(list.stdout).toMatch(reason);
     expect(timesNamed(list.output)).toBe(1);
   });
+});
+
+function exploreConfig(log: string, settings: string): string {
+  return `import { json } from 'e2e/reporters';
+import { extracted, installFakeModel } from '../../helpers/fake-model.ts';
+import { installFakeLoopModel } from '../../helpers/fake-loop-model.ts';
+${log}
+let plans = 0;
+` + fakeConfig('{}', `
+  agents: { default: {
+    model: installFakeLoopModel(() => [{ toolName: 'complete_step', input: { status: 'passed', summary: 'Checked the app.' } }]),
+    judge: installFakeModel(() => extracted(++plans === 1
+      ? { decision: 'step', title: 'Home', instruction: 'Check the home screen', summary: '' }
+      : { decision: 'finish', title: '', instruction: '', summary: 'The home screen passed its check.' })),
+  } },
+  ${settings}
+`);
+}
+
+it.each([
+  { source: 'CLI', configured: "'list'", flags: ['--reporter', 'json'] },
+  { source: 'config', configured: 'json()', flags: [] },
+])('writes only the JSON report to stdout during explore ($source reporter selection)', ({ configured, flags }) => {
+  const config = exploreConfig(
+    "console.log('loading config: fixture-token');",
+    `secrets: { token: 'fixture-token' },
+    reporters: [${configured}, { name: 'audit', onSummary() { console.log('audit summary'); } }],`,
+  );
+  const { exitCode, stdout, stderr } = cli({ 'e2e.config.ts': config }, ['explore', 'Check the app', ...flags]);
+  expect(exitCode, stderr).toBe(0);
+  const report = JSON.parse(stdout) as Report1Document;
+  assertValidReport(report);
+  expect(report.run.explore?.ended).toBe('finished');
+  expect(stderr).toMatch(/^loading config: <secret:token>$/mu);
+  expect(stderr).toMatch(/^audit summary$/mu);
+  expect(stdout + stderr).not.toContain('fixture-token');
 });
 
 describe('fixture rules through the CLI', () => {
