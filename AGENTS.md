@@ -551,8 +551,9 @@ thread handled, and labeled `Ready for Human Review`. "It compiles" and
   site. If you cannot verify something, say so; never imply you did.
 - The PR body is the source of truth for the change (`writing-pr` skill):
   `## Why` first, in a newcomer's words, `## What` as a code sample and the
-  changes for existing users, `## Trade-offs` one line each,
-  `## How it works`, `## Issue` when there is one, then `## Verified`. The
+  changes for existing users, `## Trade-offs` one line each when you
+  weighed an alternative or took on a cost, `## How it works`, `## Issue`
+  when there is one, then `## Verified`. The
   flow, file paths, and command output sit in `<details>` folds. It is the reviewer's context, not a review: at most
   180 visible words, and never an inventory of the diff. It describes the
   head commit. After every push to a branch with an open PR, whatever the
