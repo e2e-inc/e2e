@@ -478,7 +478,9 @@ async function relocate(
     const found = node === undefined ? undefined : { ...result, node, screen };
     if (found !== undefined && usable(found)) return found;
     waitingForBox ||= found !== undefined;
-    if (found !== undefined) foundOn ??= relocationGroupCounter(descriptor, screen.nodes);
+    // Each look that finds the end pins it again, so a test id seen on a later
+    // look holds the wait to it even when an earlier look matched by name only.
+    if (found !== undefined) foundOn = relocationGroupCounter(descriptor, screen.nodes);
     // The look-alikes of an earlier look no longer stand for a node this one found.
     if (!refused) last = { kind: 'failed', failure: 'target-not-found' };
     return undefined;
@@ -545,7 +547,7 @@ async function relocateEnds(
   const judge = (descriptor: TraceTargetDescriptor, screen: SemanticScreen): { readonly relocated: Relocated; readonly wait: boolean } => {
     const result = heldToTier(relocateDescriptor(descriptor, screen.nodes), foundOn.get(descriptor), screen.nodes);
     if (result.kind === 'found') {
-      if (!foundOn.has(descriptor)) foundOn.set(descriptor, relocationGroupCounter(descriptor, screen.nodes));
+      foundOn.set(descriptor, relocationGroupCounter(descriptor, screen.nodes));
       const node = screen.nodes.get(result.id);
       if (node === undefined) return { relocated: { kind: 'failed', failure: 'target-not-found' }, wait: true };
       return { relocated: { ...result, node, screen }, wait: false };
@@ -631,19 +633,20 @@ function pointGroupGuard(descriptor: TraceTargetDescriptor | undefined, places: 
 const STILL_LOADING = { relocated: { kind: 'failed', failure: 'target-not-found' }, wait: true } as const;
 
 /**
- * Holds a waiting end to the tier an earlier look found it on. A lone match
- * on a weaker tier (the same name without the recorded test id) once that
- * tier matches nothing is a control the earlier look told apart from it, so
- * it is refused like a twin of the recorded node: the wait keeps looking for
- * the end and hands off at its cap.
+ * Holds a waiting end to the strongest tier a look found it on. Matches on a
+ * weaker tier (the same name without the recorded test id) once that tier
+ * matches nothing are controls a look told apart from it, one or several, so
+ * they are refused like twins of the recorded node: the wait keeps looking
+ * for the end and hands off at its cap.
  */
 function heldToTier(
   result: RelocationResult,
   foundOn: ReturnType<typeof relocationGroupCounter>,
   nodes: ReadonlyMap<string, RedactedNode>,
 ): RelocationResult {
-  if (result.kind !== 'found' || foundOn === undefined || foundOn(nodes, () => true) > 0) return result;
-  return { kind: 'failed', failure: 'target-ambiguous', candidates: [result.id], twinLeft: true };
+  if (foundOn === undefined || foundOn(nodes, () => true) > 0) return result;
+  if (result.kind === 'found') return { kind: 'failed', failure: 'target-ambiguous', candidates: [result.id], twinLeft: true };
+  return result.failure === 'target-ambiguous' ? { ...result, twinLeft: true } : result;
 }
 
 /** Why a drag's ends could not both be found: a twin refusal while its end is still missing, else the first end that failed. */
