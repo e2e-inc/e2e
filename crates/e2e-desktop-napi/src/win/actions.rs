@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId, PROCESS_QUERY_INFORMATION, PROCESS_SYNCHRONIZE, WaitForInputIdle};
 use windows::Win32::UI::Accessibility::*;
-use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+use windows::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GWL_STYLE, GetDlgCtrlID, GetLastActivePopup, GetParent, GetWindowLongW, IsChild, IsIconic, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW,
     SC_CLOSE, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW, SetForegroundWindow, ShowWindow, WM_COMMAND, WM_CONTEXTMENU, WM_SYSCOMMAND, WS_SYSMENU,
@@ -176,20 +176,61 @@ pub fn act(reference: &str, action: Action, input_id: Option<u32>, deadline: Ins
     }
 }
 
-/// Gives a control the keyboard focus and waits until it holds it. `SetFocus` answers before the app has moved its
-/// focus, and a window it activates first puts the focus back on the control it last had (Windows Forms' active
-/// control), so a read right after it can find the focus anywhere.
+/// Gives a control the keyboard focus and waits until it holds it. A control that is a window of its own takes its
+/// thread's focus in place (`in_app`), which leaves its window behind the one in front; any other, or one whose app
+/// refuses that, goes through UI Automation's `SetFocus`. Either answers before the app has moved its focus, and a
+/// window activated first puts the focus back on the control it last had (Windows Forms' active control), so a read
+/// right after it can find the focus anywhere.
 fn focus(element: &Element, guard: &Guard, what: &str) -> Outcome<()> {
     if holds_focus(element) {
         return Ok(());
     }
     guard.go(what)?;
-    unsafe { element.raw().SetFocus() }.map_err(|error| uia::failed(&error, what))?;
+    let moved = element.native_window().is_some_and(|hwnd| {
+        in_app(hwnd, guard.deadline, |hwnd| unsafe {
+            let _ = SetFocus(Some(hwnd));
+        })
+    });
+    if !moved {
+        unsafe { element.raw().SetFocus() }.map_err(|error| uia::failed(&error, what))?;
+    }
     if until(guard.deadline, || holds_focus(element)) {
         Ok(())
     } else {
         Err(Failure::unconfirmed(codes::ACTION_FAILED, format!("{what}: the control did not take the keyboard focus")))
     }
+}
+
+/// Runs `SetFocus` on a window of another app as that app's own thread would, without making its window the foreground
+/// one. UI Automation's `SetFocus` brings the control's window to the front first, which takes the foreground window
+/// and the keyboard from the app the user has in front. Windows' `SetFocus` acts on the calling thread's input state
+/// only, so a thread of its own shares the app's input state for the call (`AttachThreadInput`): the window becomes the
+/// active one of its app, and the foreground window and the keyboard stay where they were. The call waits for the app
+/// to handle its focus messages, so it is waited for as long as a press is (`INVOKE_WAIT`), and an app still busy then
+/// is left to finish; the caller checks the effect. False when the app's input state cannot be shared (an app that runs
+/// as administrator refuses it), and nothing was sent.
+fn in_app(hwnd: HWND, deadline: Instant, call: fn(HWND)) -> bool {
+    let theirs = window_list::owner_thread(hwnd);
+    if theirs == 0 {
+        return false;
+    }
+    let window = hwnd.0 as isize;
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || unsafe {
+        // A thread needs a message queue to share input state; peeking at it makes one.
+        let mut message = MSG::default();
+        let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
+        let ours = GetCurrentThreadId();
+        if !AttachThreadInput(ours, theirs, true).as_bool() {
+            let _ = sender.send(false);
+            return;
+        }
+        call(HWND(window as *mut _));
+        let _ = AttachThreadInput(ours, theirs, false);
+        let _ = sender.send(true);
+    });
+    // A call still running then has reached the app, which may yet take it.
+    receiver.recv_timeout(INVOKE_WAIT.min(deadline.saturating_duration_since(Instant::now()))).unwrap_or(true)
 }
 
 /// Runs `call` on a thread of its own and waits for it for `wait`: a call still running then has reached the app,
