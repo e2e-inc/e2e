@@ -312,6 +312,8 @@ export class BidiSurface {
     const tab = new Tab(this.connection(), context);
     this.tabList.push(tab);
     await this.sizeTab(tab);
+    // Firefox starts a new tab's pointer where the previous attempt left it, so the first page it loads sees a hover there; a move puts it at the corner, where `Mouse` says it is.
+    await tab.mouse.move(0, 0);
     return tab;
   }
 
