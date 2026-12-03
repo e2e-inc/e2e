@@ -103,6 +103,7 @@ export type DesktopDriver = Native & {
 const PLATFORM_PACKAGES: Readonly<Record<string, string>> = {
   'darwin-arm64': '@e2e-dev/desktop-darwin-arm64',
   'darwin-x64': '@e2e-dev/desktop-darwin-x64',
+  'win32-x64': '@e2e-dev/desktop-win32-x64',
 };
 
 const ownRequire = createRequire(import.meta.url);
@@ -118,7 +119,7 @@ export function loadNativeDriver(): DesktopDriver {
   const platform = `${process.platform}-${process.arch}`;
   const packageName = PLATFORM_PACKAGES[platform];
   if (packageName === undefined) {
-    throw new EngineError('UNSUPPORTED_CAPABILITY', `@e2e-dev/desktop has no native driver for ${process.platform} on ${process.arch}: it drives macOS apps only`, { retryable: false });
+    throw new EngineError('UNSUPPORTED_CAPABILITY', `@e2e-dev/desktop has no native driver for ${process.platform} on ${process.arch}: it drives macOS apps, and Windows apps on x64`, { retryable: false });
   }
   const failures: string[] = [];
   // A build in the package directory exists only in a checkout (the package ships `dist` alone), and is the one just built there:
