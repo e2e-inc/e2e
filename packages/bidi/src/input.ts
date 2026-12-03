@@ -118,6 +118,8 @@ export function hasKey(name: string): boolean {
 
 /** The value a key action sends for a key name or a character. */
 function keyValue(name: string): string {
+  // A line break is the Enter key, as a person types it.
+  if (name === '\n' || name === '\r') return KEY_CODES.Enter!;
   const resolved = platformModifier(name);
   return KEY_CODES[resolved] ?? CODE_KEYS[resolved]?.[0] ?? resolved;
 }
@@ -192,8 +194,7 @@ export class Keyboard {
   async type(text: string): Promise<void> {
     const actions: KeyAction[] = [];
     for (const character of text) {
-      // A line break is the Enter key, as a person types it.
-      const value = character === '\n' || character === '\r' ? KEY_CODES.Enter! : character;
+      const value = keyValue(character);
       actions.push({ type: 'keyDown', value }, { type: 'keyUp', value });
     }
     if (actions.length > 0) await this.send(actions);
