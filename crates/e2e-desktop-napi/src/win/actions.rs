@@ -20,9 +20,9 @@ use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId, P
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, SetActiveWindow, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GWL_STYLE, GetDlgCtrlID, GetLastActivePopup, GetParent, GetWindowLongW, IsChild, IsIconic, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW,
-    SC_CLOSE, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW, SetForegroundWindow, ShowWindow, WM_COMMAND, WM_CONTEXTMENU, WM_SYSCOMMAND, WS_SYSMENU,
-    WindowFromPoint,
+    BringWindowToTop, GWL_STYLE, GetDlgCtrlID, GetLastActivePopup, GetParent, GetScrollInfo, GetWindowLongW, IsChild, IsIconic, MSG, PM_NOREMOVE, PeekMessageW,
+    PostMessageW, SB_ENDSCROLL, SB_HORZ, SB_THUMBPOSITION, SB_VERT, SC_CLOSE, SCROLLINFO, SIF_ALL, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW,
+    SetForegroundWindow, ShowWindow, WM_COMMAND, WM_CONTEXTMENU, WM_HSCROLL, WM_SYSCOMMAND, WM_VSCROLL, WS_SYSMENU, WindowFromPoint,
 };
 use windows::core::{BSTR, Interface};
 
@@ -232,6 +232,28 @@ fn in_app(hwnd: HWND, deadline: Instant, call: fn(HWND)) -> bool {
     });
     // A call still running then has reached the app, which may yet take it.
     receiver.recv_timeout(INVOKE_WAIT.min(deadline.saturating_duration_since(Instant::now()))).unwrap_or(true)
+}
+
+/// Whether UI Automation serves an element through one of its own proxies, which run in this process: the MSAA proxy
+/// over a Windows Forms control on .NET Framework, or a proxy for a Win32 control. Their patterns bring the control's window to
+/// the front before they act (Windows then reports the control itself as the foreground window), so an action on such
+/// a control goes another way where one acts in place.
+fn proxied(element: &Element) -> bool {
+    unsafe { element.raw().CurrentProviderDescription() }.is_ok_and(|description| main_provider_is_proxy(&String::from_utf16_lossy(&description)))
+}
+
+/// Whether a provider description names one of UI Automation's own proxies as the element's main provider. The
+/// description names each provider with its module, as in `Main:Nested [pid:4872,providerId:0x11D02D2
+/// Main(parent link):Microsoft: MSAA Proxy (unmanaged:UIAutomationCore.DLL)]; Hwnd(parent link):Microsoft: HWND Proxy
+/// (unmanaged:uiautomationcore.dll)`: the first module after `Main` is the main provider's.
+fn main_provider_is_proxy(description: &str) -> bool {
+    let description = description.to_ascii_lowercase();
+    let Some(main) = description.find("main") else { return false };
+    let rest = &description[main..];
+    rest.match_indices('(')
+        .map(|(at, _)| &rest[at..])
+        .find(|module| module.starts_with("(unmanaged:") || module.starts_with("(managed:"))
+        .is_some_and(|module| module.starts_with("(unmanaged:uiautomationcore.dll)"))
 }
 
 /// Runs `call` on a thread of its own and waits for it for `wait`: a call still running then has reached the app,
@@ -627,12 +649,48 @@ fn scroll(element: &Element, direction: &str, pages: f64, guard: &Guard) -> Outc
     }
     let target = (percent + sign * pages * view).clamp(0.0, 100.0);
     guard.go("scroll")?;
+    if proxied(element)
+        && let Some(hwnd) = element.native_window()
+        && let Some(outcome) = scroll_in_place(hwnd, vertical, target)
+    {
+        return outcome;
+    }
     let outcome = if vertical {
         unsafe { scroll.SetScrollPercent(UIA_ScrollPatternNoScroll, target) }
     } else {
         unsafe { scroll.SetScrollPercent(target, UIA_ScrollPatternNoScroll) }
     };
     outcome.map_err(|error| uia::failed(&error, "scroll"))
+}
+
+/// Scrolls a control that is a window of its own to `percent` of its range with its own scroll messages, as the end
+/// of a drag of its scroll box does, which leaves its window behind: UI Automation's proxies bring the window to the
+/// front before they scroll. `None`, with nothing sent, when the window has no scroll bar of its own to read (one that
+/// is a control of its own) or a position the message cannot carry; `None` too when the control took the messages and
+/// stayed where it was, as one that reads the position only from a drag in progress does: the Scroll pattern scrolls
+/// those.
+fn scroll_in_place(hwnd: HWND, vertical: bool, percent: f64) -> Option<Outcome<()>> {
+    let bar = if vertical { SB_VERT } else { SB_HORZ };
+    let read = || {
+        let mut info = SCROLLINFO { cbSize: size_of::<SCROLLINFO>() as u32, fMask: SIF_ALL, ..Default::default() };
+        unsafe { GetScrollInfo(hwnd, bar, &mut info) }.ok().map(|()| info)
+    };
+    let info = read()?;
+    let span = (info.nMax - info.nMin + 1 - info.nPage as i32).max(0);
+    let position = info.nMin + (percent / 100.0 * f64::from(span)).round() as i32;
+    if !(0..=0xFFFF).contains(&position) {
+        return None;
+    }
+    if position == info.nPos {
+        return Some(Ok(()));
+    }
+    let message = if vertical { WM_VSCROLL } else { WM_HSCROLL };
+    for command in [SB_THUMBPOSITION.0 as usize | (position as usize) << 16, SB_ENDSCROLL.0 as usize] {
+        if ask(hwnd, message, command, 0).is_none() {
+            return Some(Err(Failure::unconfirmed(codes::ACTION_FAILED, "scroll: the control did not answer")));
+        }
+    }
+    read().is_some_and(|after| after.nPos != info.nPos).then_some(Ok(()))
 }
 
 /// Whether a control holds its app's keyboard focus. A control that is a window of its own holds it when its thread's
@@ -840,4 +898,26 @@ fn control_at(x: f64, y: f64) -> bool {
     let toggles = uia::current(&element, UIA_IsTogglePatternAvailablePropertyId).ok().and_then(|value| value.boolean()).unwrap_or(false);
     let edits = uia::current(&element, UIA_ControlTypePropertyId).ok().and_then(|value| value.int()) == Some(UIA_EditControlTypeId.0);
     invokes || toggles || edits
+}
+
+#[cfg(test)]
+mod tests {
+    use super::main_provider_is_proxy;
+
+    #[test]
+    fn names_ui_automations_own_proxies_as_the_main_provider() {
+        let msaa = "[pid:14632,providerId:0x11D02D2 Main:Nested [pid:4872,providerId:0x11D02D2 Main(parent link):Microsoft: MSAA Proxy (unmanaged:UIAutomationCore.DLL)]; Nonclient:Microsoft: Non-Client Proxy (unmanaged:uiautomationcore.dll); Hwnd(parent link):Microsoft: HWND Proxy (unmanaged:uiautomationcore.dll)]";
+        assert!(main_provider_is_proxy(msaa));
+        let win32 = "[pid:1,providerId:0x2 Main:Microsoft: Edit Proxy (unmanaged:uiautomationcore.dll); Hwnd(parent link):Microsoft: HWND Proxy (unmanaged:uiautomationcore.dll)]";
+        assert!(main_provider_is_proxy(win32));
+    }
+
+    #[test]
+    fn leaves_an_apps_own_provider_alone() {
+        let wpf = "[pid:1,providerId:0x2 Main:Nested [pid:3,providerId:0x2 Main:WPF (managed:PresentationCore.dll)]; Hwnd(parent link):Microsoft: HWND Proxy (unmanaged:uiautomationcore.dll)]";
+        assert!(!main_provider_is_proxy(wpf));
+        let native = "[pid:1,providerId:0x2 Main:Nested [pid:3,providerId:0x2 Main:(unmanaged:Notepad.exe)]; Hwnd(parent link):Microsoft: HWND Proxy (unmanaged:uiautomationcore.dll)]";
+        assert!(!main_provider_is_proxy(native));
+        assert!(!main_provider_is_proxy(""));
+    }
 }
