@@ -13,7 +13,9 @@
  *   `FOLD_HEAD` and its last `FOLD_TAIL`, and one line counts the rest. A
  *   member that holds the focus or a selection stays listed, since the
  *   whole screen is the only place focus shows (diffs leave it out): the
- *   stretches on either side of it fold on their own.
+ *   stretches on either side of it fold on their own. A state on more than
+ *   `MAX_MARKED` nodes marks nothing (the desktop engine can report every
+ *   cell of a focused outline focused), so it keeps nothing listed.
  * - A run of controls folds only past `FOLD_CONTROL_RUN`: each control is
  *   something to act on, and a keypad folded at twelve hides the keys.
  * - The whole listing stops at `MAX_LINES` lines or `MAX_CHARS` characters,
@@ -49,14 +51,16 @@ const NODE_LINE = /^( *)#(\S+)(?: (\S+))?/;
 const STATES = /\[([^\]]*)\]$/;
 /** States that keep a node of a folded run listed: where typing goes, and what the app has chosen. */
 const MARKED_STATES: readonly string[] = ['focused', 'selected'];
+/** A marking state carried by more nodes than this picks out none of them. */
+const MAX_MARKED = 3;
 
 interface ListedNode {
   readonly depth: number;
   readonly role: string;
   readonly line: string;
   readonly hidden: boolean;
-  /** Whether the node itself is focused or selected. */
-  readonly marked: boolean;
+  /** The marking states the node itself carries. */
+  readonly marks: readonly string[];
   readonly children: ListedNode[];
 }
 
@@ -94,7 +98,7 @@ function parseListing(text: string): { readonly roots: ListedNode[]; readonly no
       role: roleOf(match[3]),
       line,
       hidden: states.includes('hidden'),
-      marked: MARKED_STATES.some((state) => states.includes(state)),
+      marks: MARKED_STATES.filter((state) => states.includes(state)),
       children: [],
     };
     while (stack.length > 0 && (stack.at(-1)?.depth ?? 0) >= node.depth) stack.pop();
@@ -113,9 +117,20 @@ function subtreeSize(node: ListedNode): number {
   return size;
 }
 
-/** Whether the node or a shown node under it is focused or selected. */
-function holdsMark(node: ListedNode): boolean {
-  return node.marked || node.children.some((child) => !child.hidden && holdsMark(child));
+/** Whether the node or a shown node under it carries one of `marks`. */
+function holdsMark(node: ListedNode, marks: ReadonlySet<string>): boolean {
+  return node.marks.some((mark) => marks.has(mark)) || node.children.some((child) => !child.hidden && holdsMark(child, marks));
+}
+
+/** The marking states few enough nodes carry to pick them out. */
+function markingStates(roots: readonly ListedNode[]): ReadonlySet<string> {
+  const counts = new Map<string, number>();
+  const count = (node: ListedNode): void => {
+    for (const mark of node.marks) counts.set(mark, (counts.get(mark) ?? 0) + 1);
+    for (const child of node.children) count(child);
+  };
+  for (const root of roots) count(root);
+  return new Set([...counts].filter(([, carried]) => carried <= MAX_MARKED).map(([mark]) => mark));
 }
 
 function plural(count: number, word: string): string {
@@ -129,6 +144,7 @@ function plural(count: number, word: string): string {
  */
 export function foldListing(text: string): FoldedListing {
   const { roots, notes } = parseListing(text);
+  const marks = markingStates(roots);
   const out: { readonly line: string; readonly node: boolean }[] = [];
   const pad = (depth: number): string => ' '.repeat(depth);
   /** Siblings at `depth`: the shown ones with their long runs cut, then a count of the hidden ones. */
@@ -149,7 +165,7 @@ export function foldListing(text: string): FoldedListing {
           folded = [];
         };
         run.forEach((node, at) => {
-          if (at < FOLD_HEAD || at >= run.length - FOLD_TAIL || holdsMark(node)) {
+          if (at < FOLD_HEAD || at >= run.length - FOLD_TAIL || holdsMark(node, marks)) {
             flush();
             render(node);
           } else {

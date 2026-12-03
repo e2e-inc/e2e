@@ -48,6 +48,12 @@ describe('foldListing', () => {
     );
   });
 
+  it('keeps nothing listed for a state so many nodes carry that it marks none of them', () => {
+    const everywhere = rows(20).map((line) => line.replace(/(#c\d+ cell "\d+")$/, '$1 [focused]'));
+    const folded = foldListing(['#w1 window "Files"', ' #l1 list', ...everywhere].join('\n')).text.split('\n');
+    expect(folded).toContain('  … 12 more rows like these (24 lines folded)');
+  });
+
   it('keeps a run of controls, such as a keypad or a soft keyboard, whole up to 60, and folds a longer one', () => {
     const keypad = ['#w1 window "Calc"', ...keys(60)].join('\n');
     expect(foldListing(keypad)).toEqual({ text: keypad, shown: 61, total: 61, overLimit: false });
