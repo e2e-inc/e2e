@@ -236,6 +236,30 @@ The remote browser:
   `about:blank`, not a second tab beside it. A page opened later, such as
   the one `app.restart` opens, is a new tab.
 
+For a standalone check with one attempt, pass the URL of a dedicated
+hosted Chromium as `ATTEMPT_CDP_URL`. Use the complete browser WebSocket
+URL, including any access path or query, and keep it in a secret. The
+[Cloudbrowser connection guide](https://cloudbrowser.tv/docs/connections#reconnect)
+shows how to get a reusable URL for an authenticated hosted browser.
+
+```ts
+const endpoint = process.env.ATTEMPT_CDP_URL;
+if (!endpoint) throw new Error('ATTEMPT_CDP_URL is required');
+
+const engine = web({
+  connect: {
+    cdpEndpoint: () => endpoint,
+    reconnectEndpoint: () => endpoint,
+  },
+});
+```
+
+Use this engine for a single `launch(engine, options)` session. Close the
+session and release the hosted browser when the check ends. For a suite,
+use a [provider with attempt scope](#hosted-browsers) to acquire and release
+a separate browser for each attempt. A URL can still connect after a
+provider restarts the browser. Recovery also needs the original tab.
+
 How recovery runs:
 
 - After a disconnect, the next operation calls `reconnectEndpoint` once,
