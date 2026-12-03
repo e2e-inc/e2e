@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostMessageW, SB_ENDSCROLL, SB_HORZ, SB_THUMBPOSITION, SB_VERT, SC_CLOSE, SCROLLINFO, SIF_ALL, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW,
     SetForegroundWindow, ShowWindow, WM_COMMAND, WM_CONTEXTMENU, WM_HSCROLL, WM_SYSCOMMAND, WM_VSCROLL, WS_SYSMENU, WindowFromPoint,
 };
-use windows::core::{BSTR, Interface};
+use windows::core::{BSTR, Interface, PCWSTR};
 
 /// An action on a ref, in the macOS driver's vocabulary.
 pub enum Action {
@@ -256,6 +256,16 @@ fn main_provider_is_proxy(description: &str) -> bool {
         .is_some_and(|module| module.starts_with("(unmanaged:uiautomationcore.dll)"))
 }
 
+/// The `IAccessible` of a control served by UI Automation's proxies, when it has a default action: what a press does.
+fn default_action(element: &Element) -> Option<IUIAutomationLegacyIAccessiblePattern> {
+    if !proxied(element) {
+        return None;
+    }
+    let legacy: IUIAutomationLegacyIAccessiblePattern = pattern(element, UIA_LegacyIAccessiblePatternId)?;
+    let action = unsafe { legacy.CurrentDefaultAction() }.ok()?;
+    (!action.is_empty()).then_some(legacy)
+}
+
 /// Runs `call` on a thread of its own and waits for it for `wait`: a call still running then has reached the app,
 /// which is busy with it (a press that opened a modal dialog answers once the dialog closes), and counts as sent.
 fn detached(element: &Element, wait: Duration, call: impl FnOnce(&Element) -> windows::core::Result<()> + Send + 'static) -> Option<windows::core::Result<()>> {
@@ -283,21 +293,20 @@ fn click(entry: &Entry, guard: &Guard) -> Outcome<()> {
         && let Some(item) = pattern::<IUIAutomationSelectionItemPattern>(element, UIA_SelectionItemPatternId)
     {
         guard.go("click")?;
-        unsafe { item.Select() }.map_err(|error| uia::failed(&error, "click"))?;
+        choose(element, &item).map_err(|error| uia::failed(&error, "click"))?;
         notify_selection(parent(element).as_ref());
         return Ok(());
     }
+    // A control UI Automation's proxies serve is pressed through its default action, which leaves its window behind.
+    if default_action(element).is_some() {
+        guard.go("click")?;
+        return pressed(element, guard, |element| unsafe {
+            element.raw().GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId)?.DoDefaultAction()
+        });
+    }
     if pattern::<IUIAutomationInvokePattern>(element, UIA_InvokePatternId).is_some() {
         guard.go("click")?;
-        let wait = INVOKE_WAIT.min(guard.deadline.saturating_duration_since(Instant::now()));
-        return match detached(element, wait, |element| unsafe {
-            element.raw().GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)?.Invoke()
-        }) {
-            Some(Ok(())) | None => Ok(()),
-            // The app took the press and is busy with it, as a modal dialog keeps it.
-            Some(Err(error)) if error.code() == UIA_E_TIMEOUT => Ok(()),
-            Some(Err(error)) => Err(uia::failed(&error, "click")),
-        };
+        return pressed(element, guard, |element| unsafe { element.raw().GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)?.Invoke() });
     }
     if let Some(toggle) = pattern::<IUIAutomationTogglePattern>(element, UIA_TogglePatternId) {
         guard.go("click")?;
@@ -305,7 +314,7 @@ fn click(entry: &Entry, guard: &Guard) -> Outcome<()> {
     }
     if let Some(item) = pattern::<IUIAutomationSelectionItemPattern>(element, UIA_SelectionItemPatternId) {
         guard.go("click")?;
-        return unsafe { item.Select() }.map_err(|error| uia::failed(&error, "click"));
+        return choose(element, &item).map_err(|error| uia::failed(&error, "click"));
     }
     if let Some(expand) = pattern::<IUIAutomationExpandCollapsePattern>(element, UIA_ExpandCollapsePatternId) {
         let state = unsafe { expand.CurrentExpandCollapseState() }.map_err(|error| uia::refused(&error, "click"))?;
@@ -321,6 +330,30 @@ fn click(entry: &Entry, guard: &Guard) -> Outcome<()> {
         }
     }
     Err(Failure::refused(codes::ACTION_NOT_SUPPORTED, "the element takes no press"))
+}
+
+/// Selects an item, as a click on it does. An item UI Automation's proxies serve is selected through its `IAccessible`
+/// with `SELFLAG_TAKESELECTION`, which moves no focus, since their `Select` brings the list's window to the front
+/// first; it takes `Select` when its `IAccessible` cannot select.
+fn choose(element: &Element, item: &IUIAutomationSelectionItemPattern) -> windows::core::Result<()> {
+    if proxied(element)
+        && let Some(legacy) = pattern::<IUIAutomationLegacyIAccessiblePattern>(element, UIA_LegacyIAccessiblePatternId)
+        && unsafe { legacy.Select(SELFLAG_TAKESELECTION as i32) }.is_ok()
+    {
+        return Ok(());
+    }
+    unsafe { item.Select() }
+}
+
+/// Runs a press on a thread of its own, waited for up to `INVOKE_WAIT`: a press still running then, or one the app
+/// timed out on, has reached the app, which is busy with it (a modal dialog keeps it), and counts as sent.
+fn pressed(element: &Element, guard: &Guard, call: impl FnOnce(&Element) -> windows::core::Result<()> + Send + 'static) -> Outcome<()> {
+    let wait = INVOKE_WAIT.min(guard.deadline.saturating_duration_since(Instant::now()));
+    match detached(element, wait, call) {
+        Some(Ok(())) | None => Ok(()),
+        Some(Err(error)) if error.code() == UIA_E_TIMEOUT => Ok(()),
+        Some(Err(error)) => Err(uia::failed(&error, "click")),
+    }
 }
 
 /// A context menu asked of a control's own window, as a right click or the Menu key asks for it, at the control's
@@ -365,8 +398,22 @@ fn set_text(element: &Element, text: &str, guard: &Guard, what: &str) -> Outcome
     if unsafe { value.CurrentIsReadOnly() }.is_ok_and(|read_only| read_only.as_bool()) {
         return Err(Failure::refused(codes::ACTION_FAILED, format!("{what}: the field is read-only")));
     }
+    // A field UI Automation's proxies serve takes its text through its `IAccessible`, which leaves its window behind. It
+    // is focused first, in place, as their `SetValue` focuses it: a key pressed next goes to the field.
+    let legacy = proxied(element).then(|| pattern::<IUIAutomationLegacyIAccessiblePattern>(element, UIA_LegacyIAccessiblePatternId)).flatten();
     guard.go(what)?;
-    unsafe { value.SetValue(&BSTR::from(text)) }.map_err(|error| uia::failed(&error, what))
+    match legacy {
+        Some(legacy) => {
+            if let Some(hwnd) = element.native_window() {
+                in_app(hwnd, guard.deadline, |hwnd| unsafe {
+                    let _ = SetFocus(Some(hwnd));
+                });
+            }
+            let wide = super::wide(text);
+            unsafe { legacy.SetValue(PCWSTR(wide.as_ptr())) }.map_err(|error| uia::failed(&error, what))
+        }
+        None => unsafe { value.SetValue(&BSTR::from(text)) }.map_err(|error| uia::failed(&error, what)),
+    }
 }
 
 /// Sets a value: a field's text, or a slider's or a spinner's number.
@@ -389,6 +436,12 @@ fn check(element: &Element, on: bool, guard: &Guard) -> Outcome<()> {
     require_enabled(element, "check")?;
     if let Some(toggle) = pattern::<IUIAutomationTogglePattern>(element, UIA_TogglePatternId) {
         let wanted = if on { ToggleState_On } else { ToggleState_Off };
+        // A box UI Automation's proxies serve toggles through its default action, which leaves its window behind.
+        let legacy = default_action(element);
+        let press = || match &legacy {
+            Some(legacy) => unsafe { legacy.DoDefaultAction() },
+            None => unsafe { toggle.Toggle() },
+        };
         let mut sent = false;
         for _ in 0..3 {
             let state =
@@ -403,7 +456,7 @@ fn check(element: &Element, on: bool, guard: &Guard) -> Outcome<()> {
             } else {
                 guard.go("check")?;
             }
-            unsafe { toggle.Toggle() }.map_err(|error| if sent { uia::failed(&error, "check").delivered() } else { uia::failed(&error, "check") })?;
+            press().map_err(|error| if sent { uia::failed(&error, "check").delivered() } else { uia::failed(&error, "check") })?;
             sent = true;
         }
         return Err(Failure::unconfirmed(codes::ACTION_FAILED, "the box did not take the state asked for"));
@@ -417,6 +470,10 @@ fn check(element: &Element, on: bool, guard: &Guard) -> Outcome<()> {
             return Err(Failure::refused(codes::ACTION_NOT_SUPPORTED, "a radio button is unchecked by checking another"));
         }
         guard.go("check")?;
+        // A radio button UI Automation's proxies serve is pressed through its default action, which leaves its window behind.
+        if let Some(legacy) = default_action(element) {
+            return unsafe { legacy.DoDefaultAction() }.map_err(|error| uia::failed(&error, "check"));
+        }
         return unsafe { item.Select() }.map_err(|error| uia::failed(&error, "check"));
     }
     Err(Failure::refused(codes::ACTION_NOT_SUPPORTED, "the element has no checked state"))
@@ -481,7 +538,7 @@ fn select(element: &Element, option: &str, guard: &Guard) -> Outcome<()> {
         close(&expand);
         return Err(failure);
     }
-    let outcome = unsafe { pick.Select() }.map_err(|error| uia::failed(&error, "select"));
+    let outcome = choose(&item, &pick).map_err(|error| uia::failed(&error, "select"));
     if outcome.is_ok() {
         notify_selection(Some(element));
     }

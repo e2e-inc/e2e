@@ -53,12 +53,20 @@ test.describe('sign-in form on Windows', () => {
     await expect(screen.getByTestId('status')).toHaveText('Password is required');
   });
 
-  test('selects all of a field with Control+A, and replaces it', async ({ screen }) => {
+  test('refuses Control+A with the app in the background, and sends nothing', async ({ screen }) => {
+    // A combo with Control reaches an app in the background only through the real keyboard, which would type into
+    // the window in front, so without physicalInput it is refused before any key goes.
     const username = screen.getByRole('textbox', 'Username');
     await username.fill('grace');
-    await username.press('ControlOrMeta+a');
+    const refused = await username.press('ControlOrMeta+a', { timeout: 1_000 }).then(
+      () => undefined,
+      (cause: unknown) => cause,
+    );
+    expect(refused).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('physicalInput') });
+    // Nothing was selected: a fill leaves the caret at the start of the field, as Windows' own text write does, so the
+    // text typed next goes in before the text already there rather than replacing it.
     await username.pressSequentially('ada');
-    await expect(username).toHaveValue('ada');
+    await expect(username).toHaveValue('adagrace');
   });
 
   test('starts every test from a fresh launch', async ({ screen, desktop }) => {
