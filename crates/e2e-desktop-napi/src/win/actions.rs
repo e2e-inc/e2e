@@ -896,22 +896,31 @@ pub fn press(pid: i32, window: u32, combo: &str, physical: bool, focused_ref: Op
     let guard = Guard::new(input_id, deadline);
     let combo: Combo = input::parse_combo(combo)?;
     let hwnd = window_list::find(pid, window)?;
-    if let Some(reference) = focused_ref {
-        let entry = resolve(reference)?;
-        if !holds_focus(&entry.element) {
-            return Err(Failure::refused(codes::ACTION_FAILED, "press: the control no longer holds the keyboard focus"));
-        }
+    let focused = focused_ref.map(resolve).transpose()?;
+    let lost_focus = || Failure::refused(codes::ACTION_FAILED, "press: the control no longer holds the keyboard focus");
+    if focused.as_ref().is_some_and(|entry| !holds_focus(&entry.element)) {
+        return Err(lost_focus());
     }
     let physically = physical || (combo.held() && in_front(hwnd));
     if physically {
         guard.go("press")?;
+        // Bringing the window forward activates it, which the app hears of: a failure after that may have reached it.
+        let mut moved = false;
         if physical {
+            moved = !in_front(hwnd);
             bring_forward(hwnd)?;
         }
-        if !in_front(hwnd) {
-            return Err(Failure::refused(codes::ACTION_FAILED, "press: another window came to the front"));
+        let after = |failure: Failure| if moved { failure.delivered() } else { failure };
+        // Activation takes time, and the app's handler may move its focus: the run and the focus are checked again
+        // right before the keys go.
+        guard.go("press").map_err(after)?;
+        if focused.as_ref().is_some_and(|entry| !holds_focus(&entry.element)) {
+            return Err(after(lost_focus()));
         }
-        input::press_physical(&combo)?;
+        if !in_front(hwnd) {
+            return Err(after(Failure::refused(codes::ACTION_FAILED, "press: another window came to the front")));
+        }
+        input::press_physical(&combo).map_err(after)?;
     } else if combo.held() {
         return Err(Failure::refused(
             codes::ACTION_NOT_SUPPORTED,
