@@ -48,6 +48,12 @@ impl Process {
         filetime_micros(created)
     }
 
+    /// The id of the process that started this one, as Windows recorded it in the process itself: unlike a process
+    /// list's, it belongs to the same process as this handle, whatever id it had before.
+    pub fn parent(&self) -> Option<i32> {
+        i32::try_from(basic_information(self)?.InheritedFromUniqueProcessId).ok()
+    }
+
     /// The full path of the process's executable.
     pub fn image(&self) -> Option<String> {
         let mut buffer = vec![0u16; 32_768];
@@ -94,6 +100,22 @@ pub fn started(pid: i32) -> Option<u64> {
     process.started()
 }
 
+/// A process's basic information: where its PEB is, and the id of the process that started it.
+fn basic_information(process: &Process) -> Option<PROCESS_BASIC_INFORMATION> {
+    let mut basic = PROCESS_BASIC_INFORMATION::default();
+    let mut length = 0u32;
+    let status = unsafe {
+        NtQueryInformationProcess(
+            process.0,
+            ProcessBasicInformation,
+            (&mut basic as *mut PROCESS_BASIC_INFORMATION).cast(),
+            size_of::<PROCESS_BASIC_INFORMATION>() as u32,
+            &mut length,
+        )
+    };
+    status.is_ok().then_some(basic)
+}
+
 /// Reads `size` bytes at `address` of another process.
 fn read(process: &Process, address: usize, size: usize) -> Option<Vec<u8>> {
     let mut buffer = vec![0u8; size];
@@ -115,18 +137,8 @@ fn environment(process: &Process) -> Option<Vec<String>> {
     const PARAMETERS_IN_PEB: usize = 0x20;
     const ENVIRONMENT_IN_PARAMETERS: usize = 0x80;
     const ENVIRONMENT_SIZE_IN_PARAMETERS: usize = 0x3F0;
-    let mut basic = PROCESS_BASIC_INFORMATION::default();
-    let mut length = 0u32;
-    let status = unsafe {
-        NtQueryInformationProcess(
-            process.0,
-            ProcessBasicInformation,
-            (&mut basic as *mut PROCESS_BASIC_INFORMATION).cast(),
-            size_of::<PROCESS_BASIC_INFORMATION>() as u32,
-            &mut length,
-        )
-    };
-    if status.is_err() || basic.PebBaseAddress.is_null() {
+    let basic = basic_information(process)?;
+    if basic.PebBaseAddress.is_null() {
         return None;
     }
     let parameters = read_usize(process, basic.PebBaseAddress as usize + PARAMETERS_IN_PEB)?;
@@ -197,8 +209,10 @@ pub fn running_image(image: &str) -> Vec<i32> {
 }
 
 /// Every process the worker may end that carries the launch `token` in its environment, and every live process those
-/// started that it may end; `None` when the processes cannot be listed. A process records its parent's id, which
-/// Windows may give to another process once the parent exits: a child counts only when it started after the parent did.
+/// started that it may end; `None` when the processes cannot be listed. The process list only proposes a child: its id
+/// may go to another process between the list and the check. The child counts only when the process opened under its
+/// id names the parent itself (its own record, not the list's) and started after the parent did, since a parent's id
+/// may go to another process once the parent exits.
 pub fn carrying(token: &str) -> Option<Vec<i32>> {
     let marker = format!("{TOKEN_VARIABLE}={token}");
     let processes = list()?;
@@ -230,7 +244,7 @@ pub fn carrying(token: &str) -> Option<Vec<i32>> {
         for child in children {
             let Some(handle) = Process::open(child, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE) else { continue };
             let Some(start) = handle.started() else { continue };
-            if !handle.running() || start < parent_start {
+            if !handle.running() || start < parent_start || handle.parent() != Some(parent) {
                 continue;
             }
             seen.insert(child);
@@ -244,8 +258,19 @@ pub fn carrying(token: &str) -> Option<Vec<i32>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{filetime_micros, parse_environment, same_entry};
+    use super::{Process, filetime_micros, parse_environment, same_entry};
     use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION;
+
+    #[test]
+    fn reads_the_parent_a_process_records_for_itself() {
+        let mut child = std::process::Command::new("cmd.exe").args(["/d", "/c", "ping -n 3 127.0.0.1 >nul"]).spawn().expect("cmd starts");
+        let process = Process::open(child.id() as i32, PROCESS_QUERY_LIMITED_INFORMATION).expect("the child opens");
+        let parent = process.parent();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(parent, Some(std::process::id() as i32));
+    }
 
     #[test]
     fn reads_an_environment_block_up_to_its_empty_entry() {
