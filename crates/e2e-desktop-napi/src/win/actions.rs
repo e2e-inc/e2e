@@ -1022,29 +1022,46 @@ pub fn pointer_at(x: f64, y: f64, kind: &str, input_id: Option<u32>, deadline: I
 }
 
 fn point(x: f64, y: f64, kind: Pointer, guard: &Guard, target: Option<PointTarget>) -> Outcome<()> {
-    if let Some(target) = &target {
-        let hwnd = window_list::find(target.pid, target.window)?;
-        guard.go("point")?;
-        bring_forward(hwnd)?;
-        let under = unsafe { WindowFromPoint(POINT { x: x.round() as i32, y: y.round() as i32 }) };
-        let root = window_list::root(under);
-        // A popup of the app takes the click only when it shows over this window, as the snapshot the point came from
-        // read it: one over another window of the app is no part of this one.
-        let ours = root == hwnd || window_list::root_owner(root) == hwnd || (window_list::owner_pid(root) == target.pid && window_list::popup_of(root, hwnd));
-        if !ours {
-            return Err(Failure::refused(codes::ACTION_FAILED, "another window is over the point"));
+    let target = match target {
+        Some(target) => {
+            let hwnd = window_list::find(target.pid, target.window)?;
+            guard.go("point")?;
+            bring_forward(hwnd)?;
+            Some((target, hwnd))
         }
-        if target.content && kind != Pointer::Hover && control_at(x, y) {
-            return Err(Failure::refused(codes::ACTION_FAILED, "a control is now under the point"));
+        None => None,
+    };
+    // The point must still be the target window's, and the run still going, when each click goes.
+    let still = || -> Outcome<()> {
+        if let Some((target, hwnd)) = &target {
+            covered(x, y, kind, target, *hwnd)?;
         }
-    }
-    guard.go("point")?;
+        guard.go("point")
+    };
+    still()?;
     input::move_to(x, y)?;
     if kind == Pointer::Hover {
         return Ok(());
     }
     guard.go("point").map_err(Failure::delivered)?;
-    input::click(kind)
+    input::click(kind, &still)
+}
+
+/// Fails, sending nothing, unless the window under a point is the target's: the window itself, one it owns, or a popup
+/// that shows over it; and, for a point on content with no ref, unless no control is under it.
+fn covered(x: f64, y: f64, kind: Pointer, target: &PointTarget, hwnd: HWND) -> Outcome<()> {
+    let under = unsafe { WindowFromPoint(POINT { x: x.round() as i32, y: y.round() as i32 }) };
+    let root = window_list::root(under);
+    // A popup of the app takes the click only when it shows over this window, as the snapshot the point came from
+    // read it: one over another window of the app is no part of this one.
+    let ours = root == hwnd || window_list::root_owner(root) == hwnd || (window_list::owner_pid(root) == target.pid && window_list::popup_of(root, hwnd));
+    if !ours {
+        return Err(Failure::refused(codes::ACTION_FAILED, "another window is over the point"));
+    }
+    if target.content && kind != Pointer::Hover && control_at(x, y) {
+        return Err(Failure::refused(codes::ACTION_FAILED, "a control is now under the point"));
+    }
+    Ok(())
 }
 
 /// Whether the element under a point is a control that takes a press of its own.

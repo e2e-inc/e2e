@@ -382,14 +382,16 @@ pub fn move_to(x: f64, y: f64) -> Outcome<()> {
 }
 
 /// Clicks at the pointer's place: once, twice within the double-click time, or with the secondary button. A hover
-/// clicks nothing.
-pub fn click(kind: Pointer) -> Outcome<()> {
+/// clicks nothing. The second click of a double tap goes only once `again` passes, as the first did: the window under
+/// the pointer or the run may have changed in between; it fails as delivered, since the first click went.
+pub fn click(kind: Pointer, again: &dyn Fn() -> Outcome<()>) -> Outcome<()> {
     let (down, up) = if kind == Pointer::SecondaryTap { (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP) } else { (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP) };
     match kind {
         Pointer::Hover => Ok(()),
         Pointer::DoubleTap => {
             send(&[mouse(down), mouse(up)])?;
             sleep(Duration::from_millis(u64::from(unsafe { GetDoubleClickTime() }).min(500) / 5));
+            again().map_err(Failure::delivered)?;
             send(&[mouse(down), mouse(up)]).map_err(Failure::delivered)
         }
         _ => send(&[mouse(down), mouse(up)]),
