@@ -751,6 +751,15 @@ describe('select', () => {
     ]);
   });
 
+  it('keeps the reason of a long targets list inside the report limit', async () => {
+    const names = Array.from({ length: 400 }, (_, index) => `target-${String(index).padStart(3, '0')}-${'x'.repeat(20)}`);
+    const col = await collection(() => {
+      test('most', { targets: names.slice(1) }, noop);
+    });
+    const selection = select(col, config({ targets: names.map((name) => ({ name, engine: WEB_ENGINE })) }));
+    expect(Buffer.byteLength(selection.pairs[0]!.skip!.reason)).toBeLessThanOrEqual(8192);
+  });
+
   it('rejects a targets option naming a target the config does not declare', async () => {
     const col = await collection(() => {
       test('typo', { targets: ['wbe'] }, noop);

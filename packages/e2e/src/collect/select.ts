@@ -633,6 +633,11 @@ function withSetupConsumers(
   return widened;
 }
 
+/** Why a `platforms` or `targets` list keeps a test off a target, inside the report's limit on a skip reason. */
+function offTargetReason(option: 'platforms' | 'targets', names: readonly string[]): string {
+  return truncateUtf8(`test declares ${option} [${names.join(', ')}]`, 8192);
+}
+
 function classifyPair(
   test: CollectedTest,
   target: ResolvedTarget,
@@ -707,7 +712,7 @@ function classifyPair(
       disposition: 'filtered',
       skip: {
         cause: 'platform-unavailable',
-        reason: `test declares platforms [${options.platforms.join(', ')}]`,
+        reason: offTargetReason('platforms', options.platforms),
       },
     };
   }
@@ -718,7 +723,7 @@ function classifyPair(
       disposition: 'filtered',
       skip: {
         cause: 'target-unavailable',
-        reason: `test declares targets [${options.targets.join(', ')}]`,
+        reason: offTargetReason('targets', options.targets),
       },
     };
   }
