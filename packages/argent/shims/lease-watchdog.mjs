@@ -98,9 +98,10 @@ if (existsSync(dir)) {
     loggedOut = spawnSync(env.SIM_REMOTE_BIN, ['logout'], { stdio: 'ignore', timeout: 60_000 }).status === 0;
   }
   if (!loggedOut && env.ARGENT_SHIM_LOG) {
-    try { appendFileSync(env.ARGENT_SHIM_LOG, `${new Date().toISOString()} lease-watchdog: sim-remote logout failed 3 times; session ${env.SIM_REMOTE_SESSION} may still hold a machine\n`); } catch { /* no log */ }
+    try { appendFileSync(env.ARGENT_SHIM_LOG, `${new Date().toISOString()} lease-watchdog: sim-remote logout failed 3 times; session ${env.SIM_REMOTE_SESSION} may still hold a machine; lease directory ${dir} kept\n`); } catch { /* no log */ }
   }
   spawnSync(env.SIM_REMOTE_BIN, ['daemon', 'stop'], { stdio: 'ignore', timeout: 30_000 });
   rmSync(path.join(env.HOME || '/tmp', `.sim-remote-daemon-${env.SIM_REMOTE_SESSION}.sock`), { force: true });
-  rmSync(dir, { recursive: true, force: true });
+  // As release(): kept when logout failed, as a sign that the session may still hold a machine.
+  if (loggedOut) rmSync(dir, { recursive: true, force: true });
 }

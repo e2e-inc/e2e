@@ -1,6 +1,6 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -59,11 +59,11 @@ it.runIf(process.platform === 'linux')('stops the lease\'s agent-device daemon a
  * Runs the lease watchdog for the stand-in daemon `pid`, if any, once its owner has died, until it
  * exits or 10 s passed; `env` adds to its environment. Returns the lease directory.
  */
-async function runWatchdog(root: string, pid?: number, env: Record<string, string> = {}): Promise<string> {
+async function runWatchdog(root: string, pid?: number, env: Record<string, string> = {}, logout = 'exit 0'): Promise<string> {
   const lease = path.join(root, 'lease');
   await mkdir(path.join(lease, 'state'), { recursive: true });
   const simRemote = path.join(root, 'sim-remote');
-  await writeFile(simRemote, '#!/bin/sh\nexit 0\n');
+  await writeFile(simRemote, `#!/bin/sh\n[ "$1" = logout ] && ${logout}\nexit 0\n`);
   await chmod(simRemote, 0o755);
   if (pid !== undefined) await writeFile(path.join(lease, 'state', 'daemon.json'), JSON.stringify({ pid }));
   const owner = spawnSync(process.execPath, ['-e', '']).pid;
@@ -88,6 +88,14 @@ it('releases the lease once its owner\'s pid is another process\'s', async () =>
   } finally {
     other.kill('SIGKILL');
   }
+});
+
+it('keeps the lease directory when logout fails', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'argent-watchdog-'));
+  roots.push(root);
+  const lease = await runWatchdog(root, undefined, { ARGENT_SHIM_LOG: path.join(root, 'watchdog.log') }, 'exit 1');
+  expect(existsSync(lease)).toBe(true);
+  expect(readFileSync(path.join(root, 'watchdog.log'), 'utf8')).toContain('logout failed 3 times');
 });
 
 it('stops a process left in the daemon\'s group once its owner died', async () => {
