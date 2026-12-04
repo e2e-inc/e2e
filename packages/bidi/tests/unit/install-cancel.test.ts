@@ -55,8 +55,12 @@ describe.skipIf(process.platform === 'win32')('cancelling an install while it un
     const controller = new AbortController();
     const install = downloadAndExtract(build, cache, { log: () => undefined, signal: controller.signal });
     install.catch(() => undefined);
-    await vi.waitFor(() => expect(existsSync(started)).toBe(true), { timeout: 10_000 });
-    controller.abort();
+    try {
+      await vi.waitFor(() => expect(existsSync(started)).toBe(true), { timeout: 10_000 });
+    } finally {
+      // Cancelled even when the tool never said it started, so no stand-in keeps looping after the test.
+      controller.abort();
+    }
     await expect(install).rejects.toMatchObject({ category: 'infrastructure', code: 'CANCELLED' });
     expect(existsSync(exited)).toBe(true);
     expect(readdirSync(cache).filter((name) => name.startsWith('.download-') || name.startsWith('.staging-'))).toEqual([]);
