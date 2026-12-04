@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { access, chmod, constants, copyFile, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { access, chmod, constants, copyFile, cp, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -157,7 +157,7 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
         await copyFile(path.join(SHIMS, 'xctestconfiguration.plist'), path.join(binDir, 'xctestconfiguration.plist'));
         await installShims(session, simRemoteShims, request.signal);
         resource.daemonEnv['ARGENT_RUNNER_APP'] = await releaseRunner(installed, request.signal);
-        if (process.platform !== 'darwin') resource.daemonEnv['DEVELOPER_DIR'] = await standInXcode();
+        if (process.platform !== 'darwin' || !await xcodeReadable(session.env['DEVELOPER_DIR'])) resource.daemonEnv['DEVELOPER_DIR'] = await standInXcode();
         for (const port of options.reversePorts ?? []) await reverse(session, simulator.udid, port, request.signal);
 
         resource.daemonStarted = true;
@@ -209,6 +209,21 @@ async function shimRunning(dir: string): Promise<boolean> {
 }
 
 /**
+ * Whether agent-device can read the version files of the Xcode it would use, found as it finds
+ * it: DEVELOPER_DIR, then `xcode-select`'s link, then /Applications/Xcode.app. A Mac with only
+ * the Command Line Tools has none, and then gets the stand-in Xcode as Linux does.
+ */
+async function xcodeReadable(developerDir: string | undefined): Promise<boolean> {
+  const selected = developerDir?.trim() || await realpath('/var/db/xcode_select_link').catch(() => undefined) || '/Applications/Xcode.app/Contents/Developer';
+  const resolved = await realpath(selected).catch(() => selected);
+  const bundled = path.join(resolved, 'Contents', 'Developer');
+  const developer = await stat(bundled).then(() => bundled, () => resolved);
+  const sdk = path.join(developer, 'Platforms', 'iPhoneSimulator.platform', 'Developer', 'SDKs', 'iPhoneSimulator.sdk');
+  const files = [path.join(developer, '..', 'version.plist'), path.join(sdk, 'SDKSettings.json'), path.join(sdk, 'System', 'Library', 'CoreServices', 'SystemVersion.plist')];
+  return (await Promise.all(files.map((file) => access(file, constants.R_OK).then(() => true, () => false)))).every(Boolean);
+}
+
+/**
  * agent-device's own prebuilt runner for `version`, from its GitHub release, checked against the
  * release manifest's sha256 and kept in the cache. It is what Limrun runs, and it needs no Xcode here.
  */
@@ -241,7 +256,7 @@ async function releaseRunner(version: string, signal: AbortSignal): Promise<stri
 }
 
 /**
- * Off macOS, an Xcode with only the version files agent-device keys its runner cache on. The
+ * Off macOS, or on a Mac without Xcode, an Xcode with only the version files agent-device keys its runner cache on. The
  * versions are those of the Xcode the release runner is built with; nothing else reads them.
  * It lives in the cache: agent-device refuses a DEVELOPER_DIR on a path others can write to.
  */
