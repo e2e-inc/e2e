@@ -138,8 +138,15 @@ export function compare(reference: Semantics, other: Semantics): Difference[] {
     compareNodes('raw', reference.documents[index] ?? [], other.documents[index] ?? [], raw);
   }
   const sameNode = (difference: Difference): string => `${difference.field}\n${difference.node}\n${difference.under}`;
-  const known = new Set(raw.map(sameNode));
+  // Counted, so two nodes of one label under one parent each need a raw difference of their own.
+  const known = new Map<string, number>();
+  for (const difference of raw) known.set(sameNode(difference), (known.get(sameNode(difference)) ?? 0) + 1);
   const tree: Difference[] = [];
   compareNodes('tree', reference.tree, other.tree, tree);
-  return [...raw, ...tree.filter((difference) => !known.has(sameNode(difference)))];
+  const projected = tree.filter((difference) => {
+    const left = known.get(sameNode(difference)) ?? 0;
+    known.set(sameNode(difference), left - 1);
+    return left <= 0;
+  });
+  return [...raw, ...projected];
 }
