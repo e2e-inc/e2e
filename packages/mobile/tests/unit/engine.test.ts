@@ -617,10 +617,15 @@ describe('lifecycle', () => {
       expect(lines, lines.join(' | ')).toContain(`slot 0 keeps A: no other booted device is free, and the claim ends with its command, so the worker's start tries it again`);
       await expect(boot(h, 'ios', 0, env)).resolves.toBeUndefined();
     }
-    // Another device free: the runner start or the open refused on A by another host's `transient:prepare` moves to B.
+    // Another device free: the runner start or the open refused on A by another host's `transient:prepare` moves to B,
+    // past the shut-down Z listed before it, which a move never boots.
     for (const method of ['command.prepare', 'apps.open'] as const) {
       const h = harness({ device: undefined });
-      h.fake.respond('devices.list', () => [{ platform: 'ios', id: 'A', name: 'A', booted: true }, { platform: 'ios', id: 'B', name: 'B', booted: true }]);
+      h.fake.respond('devices.list', () => [
+        { platform: 'ios', id: 'A', name: 'A', booted: true },
+        { platform: 'ios', id: 'Z', name: 'Z', booted: false },
+        { platform: 'ios', id: 'B', name: 'B', booted: true },
+      ]);
       h.fake.respond(method, (args) => {
         if ((args as { udid?: string }).udid === 'A') throw transient('prepare');
         return method === 'apps.open' ? { session: 's', appName: 'Settings', appBundleId: 'com.apple.Preferences', identifiers: {} } : {};
@@ -646,8 +651,9 @@ describe('lifecycle', () => {
     expect(moved.rejected, 'devices.boot refused by transient:prepare').toBeUndefined();
     expect(moved.env[poolVariableIn(moved.env, 'IOS')]).toBe(JSON.stringify([{ deviceId: 'B' }]));
     // With no other device free, a refused boot ends the run as on main: the slot never booted, so nothing waits for it.
+    // A shut-down device is no free one: the slot does not move to Z.
     const alone = harness({ device: undefined });
-    alone.fake.respond('devices.list', () => [{ platform: 'ios', id: 'A', name: 'A', booted: true }]);
+    alone.fake.respond('devices.list', () => [{ platform: 'ios', id: 'A', name: 'A', booted: true }, { platform: 'ios', id: 'Z', name: 'Z', booted: false }]);
     alone.fake.respond('devices.boot', () => {
       throw transient('prepare');
     });

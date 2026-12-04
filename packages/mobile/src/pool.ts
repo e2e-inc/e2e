@@ -64,28 +64,58 @@ type DeviceInventory = (owner: SessionOwner, signal: AbortSignal) => Promise<Lis
  * Android AVD under its AVD name, which is no serial.
  */
 function deviceInventory(platform: MobilePlatform, createClient: ClientFactory, session: SessionNamer): DeviceInventory {
-  return async (owner, signal) => {
-    const client = createClient(session(owner, 0));
-    const inventory: unknown = await runCommand('devices', () => client.devices.list({ platform }), signal);
-    if (!Array.isArray(inventory)) return [];
-    return inventory
-      .filter(
-        (device): device is { id: string; name?: unknown; booted?: unknown; claimedBy?: { session?: unknown } } =>
-          typeof device === 'object' &&
-          device !== null &&
-          (device as { platform?: unknown }).platform === platform &&
-          typeof (device as { id?: unknown }).id === 'string',
-      )
-      .map((device) => {
-        const claimedBy = device.claimedBy?.session;
-        return obj({
-          id: device.id,
-          name: typeof device.name === 'string' ? device.name : device.id,
-          booted: device.booted === true,
-          claimedBy: typeof claimedBy === 'string' ? claimedBy : undefined,
-        });
+  return (owner, signal) => listDevices(createClient(session(owner, 0)), platform, signal);
+}
+
+/** The devices of `platform` agent-device's inventory lists through `client`, in its order. */
+export async function listDevices(client: AgentDeviceClient, platform: MobilePlatform, signal: AbortSignal): Promise<ListedDevice[]> {
+  const inventory: unknown = await runCommand('devices', () => client.devices.list({ platform }), signal);
+  if (!Array.isArray(inventory)) return [];
+  return inventory
+    .filter(
+      (device): device is { id: string; name?: unknown; booted?: unknown; claimedBy?: { session?: unknown } } =>
+        typeof device === 'object' &&
+        device !== null &&
+        (device as { platform?: unknown }).platform === platform &&
+        typeof (device as { id?: unknown }).id === 'string',
+    )
+    .map((device) => {
+      const claimedBy = device.claimedBy?.session;
+      return obj({
+        id: device.id,
+        name: typeof device.name === 'string' ? device.name : device.id,
+        booted: device.booted === true,
+        claimedBy: typeof claimedBy === 'string' ? claimedBy : undefined,
       });
-  };
+    });
+}
+
+/**
+ * The bindings for device strings from the config, in order. agent-device
+ * matches a `device` name against device names only, so an entry equal to a
+ * listed device's id (case aside) binds as that id: a physical iPhone's
+ * hardware UDID or an Android phone's adb serial, which tells apart two
+ * phones of the same model and name. Every other entry stays a name. A
+ * shut-down Android AVD is listed under its AVD name, so its id is no serial
+ * and it stays a name that agent-device boots. Entries that already read as
+ * a simulator UDID or an emulator serial need no listing, so `list` is not
+ * called for them.
+ */
+export async function bindConfiguredDevices(
+  devices: readonly string[],
+  platform: MobilePlatform,
+  list: () => Promise<readonly ListedDevice[]>,
+): Promise<SlotBinding[]> {
+  if (devices.every(readsAsDeviceId)) return devices.map((device) => ({ device }));
+  const ids = new Map(
+    (await list())
+      .filter((device) => device.booted || platform !== 'android')
+      .map((device) => [device.id.toLowerCase(), device.id]),
+  );
+  return devices.map((device) => {
+    const id = ids.get(device.toLowerCase());
+    return id === undefined ? { device } : { deviceId: id };
+  });
 }
 
 /** Whether the `device` option names a pool of devices rather than one device or a provider. */
@@ -120,13 +150,8 @@ function namedDevice(device: unknown): string {
 
 /**
  * The devices named in the config, bound in order, as many as the run has
- * slots. agent-device matches a `device` name against device names only, so
- * an entry equal to a listed device's id (case aside) binds as that id: a
- * physical iPhone's hardware UDID or an Android phone's adb serial, which
- * tells apart two phones of the same model and name. Every other entry stays
- * a name. A shut-down Android AVD is listed under its AVD name, so its id is
- * no serial and it stays a name that agent-device boots. Entries that already
- * read as a simulator UDID or an emulator serial need no listing.
+ * slots, each a name or the id `bindConfiguredDevices` resolves it to. A
+ * failed listing fails `prepare`, as discovery does.
  */
 class ConfiguredDevices implements DeviceSource {
   readonly size: number;
@@ -143,17 +168,7 @@ class ConfiguredDevices implements DeviceSource {
 
   async bind(info: EnginePrepareInfo): Promise<readonly SlotBinding[]> {
     const devices = this.devices.slice(0, Math.min(info.slots, this.size));
-    if (devices.every(readsAsDeviceId)) return devices.map((device) => ({ device }));
-    const listed = await this.inventory(info, info.signal);
-    const ids = new Map(
-      listed
-        .filter((device) => device.booted || this.platform !== 'android')
-        .map((device) => [device.id.toLowerCase(), device.id]),
-    );
-    return devices.map((device) => {
-      const id = ids.get(device.toLowerCase());
-      return id === undefined ? { device } : { deviceId: id };
-    });
+    return bindConfiguredDevices(devices, this.platform, () => this.inventory(info, info.signal));
   }
 }
 
