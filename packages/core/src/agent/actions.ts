@@ -80,9 +80,10 @@ export type RecordableAction =
    */
   | ({ readonly name: PointActionName; readonly viewport: ViewportSize } & PlacedPoint)
   /**
-   * A drag or swipe from one bare viewport point to another, with the viewport it was
-   * placed in; each end is placed the way a point action's one point is, so
-   * the trace can follow both nodes when the layout shifts.
+   * A drag or swipe from one bare viewport point to another, with the viewport
+   * it was placed in; each end is placed the way a point action's one point
+   * is. The trace follows both nodes of a drag when the layout shifts, and
+   * the start's node of a swipe.
    */
   | { readonly name: PointPathActionName; readonly from: PlacedPoint; readonly to: PlacedPoint; readonly viewport: ViewportSize };
 
@@ -203,7 +204,7 @@ export interface DescribedAction {
    * secret's stable name stands in.
    */
   readonly summary: string;
-  /** Where a drag was dropped, described like its target; only a drag has one. */
+  /** Where a drag was dropped or a swipe ended, described like its target; only a drag or a swipe has one. */
   readonly destination?: TraceTargetDescriptor;
 }
 

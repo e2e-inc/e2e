@@ -144,8 +144,9 @@ type PlannedCall =
   | { readonly kind: 'scrollUntil'; readonly text: string; readonly direction: ScrollDirection; readonly list?: ScrolledList }
   /** A bare point, placed the way `placePoint` places one, then acted on through its point verb. */
   | { readonly kind: 'point'; readonly end: PointEnd; readonly viewport: TraceViewport; readonly invoke: PointInvoke }
-  /** A drag between two bare points, each end placed the way `placePoint` places one. */
+  /** A swipe between two bare points: the start placed the way `placePoint` places one, the end moved with it. */
   | { readonly kind: 'pointSwipe'; readonly from: PointEnd; readonly to: ViewportPoint; readonly viewport: TraceViewport }
+  /** A drag between two bare points, each end placed the way `placePoint` places one. */
   | { readonly kind: 'pointDrag'; readonly from: PointEnd; readonly to: PointEnd; readonly viewport: TraceViewport };
 
 /** The point verb a recorded bare point replays through: `tapAt` or `hoverAt`. */

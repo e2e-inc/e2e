@@ -394,8 +394,9 @@ function rectIn(value: unknown): { readonly x: number; readonly y: number; reado
 /**
  * A `screen.swipe({ from, to })` agent-device refused for a path outside its
  * viewport: `NOT_ACTIONABLE`, since nothing was sent and the device is fine.
- * The hint names `duration` (to the agent, whose swipe takes none, the
- * keyboard to dismiss) only when the keyboard is what refused it: an
+ * The keyboard hint shows only when the keyboard is what refused it. A test
+ * is told to pass `duration`; the agent, whose swipe takes none, is told to
+ * dismiss the keyboard or end the swipe above it. The keyboard refused it for an
  * untimed swipe whose refused point lies inside the screen (`screen`, read
  * fresh, with agent-device's 1-point inset) but below the viewport's cut
  * bottom edge, the only point a timed pan would take. Any other refusal keeps
