@@ -154,14 +154,37 @@ function isStoredState(value: unknown): value is StoredState {
   if (!Array.isArray(cookies) || !Array.isArray(origins)) return false;
   const isBytes = (bytes: unknown): bytes is Network.BytesValue =>
     typeof bytes === 'object' && bytes !== null && ((bytes as { type?: unknown }).type === 'string' || (bytes as { type?: unknown }).type === 'base64') && typeof (bytes as { value?: unknown }).value === 'string';
-  const cookieOk = (cookie: unknown): boolean =>
-    typeof cookie === 'object' && cookie !== null && typeof (cookie as { name?: unknown }).name === 'string' && typeof (cookie as { domain?: unknown }).domain === 'string' && isBytes((cookie as { value?: unknown }).value);
+  const optional = (field: unknown, type: 'string' | 'boolean'): boolean => field === undefined || typeof field === type;
+  const cookieOk = (cookie: unknown): boolean => {
+    if (typeof cookie !== 'object' || cookie === null) return false;
+    const { name, domain, value: bytes, path, httpOnly, secure, sameSite, expiry } = cookie as Record<string, unknown>;
+    return (
+      typeof name === 'string' &&
+      typeof domain === 'string' &&
+      isBytes(bytes) &&
+      optional(path, 'string') &&
+      optional(httpOnly, 'boolean') &&
+      optional(secure, 'boolean') &&
+      (sameSite === undefined || sameSite === 'strict' || sameSite === 'lax' || sameSite === 'none' || sameSite === 'default') &&
+      (expiry === undefined || (typeof expiry === 'number' && Number.isSafeInteger(expiry) && expiry >= 0))
+    );
+  };
   const originOk = (entry: unknown): boolean =>
     typeof entry === 'object' &&
     entry !== null &&
     typeof (entry as { origin?: unknown }).origin === 'string' &&
-    /^https?:\/\//.test((entry as { origin: string }).origin) &&
+    isOrigin((entry as { origin: string }).origin) &&
     Array.isArray((entry as { localStorage?: unknown }).localStorage) &&
     (entry as { localStorage: unknown[] }).localStorage.every((pair) => Array.isArray(pair) && pair.length === 2 && typeof pair[0] === 'string' && typeof pair[1] === 'string');
   return cookies.every(cookieOk) && origins.every(originOk);
+}
+
+/** True for an http(s) origin as the browser writes one (`http://localhost:3000`), which a restore can load. */
+function isOrigin(origin: string): boolean {
+  if (!/^https?:\/\//.test(origin)) return false;
+  try {
+    return new URL(origin).origin === origin;
+  } catch {
+    return false;
+  }
 }
