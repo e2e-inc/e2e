@@ -1,6 +1,7 @@
 /** The engine errors this surface raises, and the translation of a protocol failure into them. */
 
 import { ConfigurationError, EngineError, InfrastructureError, TestError } from '@e2e-dev/core/engine';
+import { BidiClosedError, BidiError } from './protocol/connection.ts';
 
 export function stale(message: string, cause?: unknown): EngineError {
   return new EngineError('NODE_STALE', message, { retryable: true, ...(cause === undefined ? {} : { cause }) });
@@ -23,24 +24,47 @@ export function lostFocus(): EngineError {
 }
 
 /**
- * Failures that mean the node, or the document it was in, is gone: the
- * engine's own "detached" from a page call, and what each browser answers
- * for a call a navigation overtook. Firefox's script module can also fail
- * reading the result of a call whose document was just replaced, with
- * "right-hand side of 'in' should be an object, got null".
+ * The texts of failures that mean the node, or the document it was in, is
+ * gone, read only where no protocol code says it: an `unknown error` and a
+ * failure of the engine's own page call. The engine's own "detached" texts;
+ * what Chrome's DevTools protocol answers for a call a navigation overtook,
+ * which the chromium-bidi mapper passes on as an `unknown error` with the
+ * DevTools message; Firefox's actor teardown; and Firefox's script module
+ * failing to read the result of a call whose document was just replaced
+ * ("right-hand side of 'in' should be an object, got null").
  */
-const GONE = /Node is detached|no longer in the document|Execution context was destroyed|Cannot find context with specified id|Inspected target navigated|AbortError|Actor '.*' destroyed|was destroyed before|navigated away|DiscardedBrowsingContext|no such node|stale element|detached while handling|right-hand side of 'in' should be an object, got null/i;
-/** Failures that mean the tab, or the whole browser, closed. */
+const GONE = /Node is detached|no longer in the document|Execution context was destroyed|Cannot find context with specified id|Inspected target navigated|Actor '.*' destroyed|was destroyed before|navigated away|DiscardedBrowsingContext|no such node|stale element|detached while handling|right-hand side of 'in' should be an object, got null/i;
+/** The texts of failures that mean the tab closed, read where `GONE` is: a closed connection's or a protocol code's text in a failure that wraps it, and the DevTools texts the mapper passes on. */
 const CLOSED = /browser connection closed|no such frame|Browsing context .* not found|Target closed|No target with given id|Session with given id not found/i;
+
+/** What a failure says about where it happened. */
+type FailureKind = 'gone' | 'closed' | 'other';
+
+/**
+ * What a failure means: by its protocol code where it has one, else by its
+ * text. An `unknown error` says nothing in its code, so its text decides.
+ */
+function kindOf(cause: unknown): FailureKind {
+  if (cause instanceof BidiClosedError) return 'closed';
+  if (cause instanceof EngineError) return cause.code === 'NODE_STALE' ? 'gone' : 'other';
+  if (cause instanceof BidiError && cause.error !== 'unknown error') {
+    if (cause.error === 'no such node' || cause.error === 'no such handle' || cause.error === 'stale element reference') return 'gone';
+    if (cause.error === 'no such frame') return 'closed';
+    return 'other';
+  }
+  const message = cause instanceof Error ? cause.message : String(cause);
+  if (GONE.test(message)) return 'gone';
+  return CLOSED.test(message) ? 'closed' : 'other';
+}
 
 /** Whether a failure means the tab, or the whole browser, closed. */
 export function closedTab(cause: unknown): boolean {
-  return CLOSED.test(cause instanceof Error ? cause.message : String(cause));
+  return kindOf(cause) === 'closed';
 }
 
 /** Whether a failure says the node, or its document, is no longer there. */
 export function isGone(cause: unknown): boolean {
-  return (cause instanceof EngineError && cause.code === 'NODE_STALE') || GONE.test(cause instanceof Error ? cause.message : String(cause));
+  return kindOf(cause) === 'gone';
 }
 
 /**
@@ -57,11 +81,12 @@ export function translate(cause: unknown, label: string, committed: boolean): Er
     return cause;
   }
   const message = cause instanceof Error ? cause.message : String(cause);
-  if (GONE.test(message)) {
+  const kind = kindOf(cause);
+  if (kind === 'gone') {
     if (committed) return new EngineError('ACTION_MAY_HAVE_COMMITTED', `${label}: the page changed while the input was sent`, { retryable: false, cause });
     return stale(`${label}: the node is no longer in the page`, cause);
   }
-  if (CLOSED.test(message)) {
+  if (kind === 'closed') {
     if (committed) return new EngineError('ACTION_MAY_HAVE_COMMITTED', `${label}: the tab closed while the input was sent`, { retryable: false, cause });
     return new EngineError('INVALID_STATE', `${label}: the tab closed (${message.split('\n')[0]})`, { retryable: false, cause });
   }
