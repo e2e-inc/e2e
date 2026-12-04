@@ -163,10 +163,12 @@ export default {
   `PATH` the app gets.
 - With both, the `appPath` build is launched, and `bundleId` must name it:
   its bundle id on macOS, its file name on Windows, in any case.
-- On Windows, a launcher that starts the app and exits works: the app is the
-  first process the launch started, directly or through others, to show a
-  window. A launcher that first shows another program's window, such as an
-  updater's, hands the launch to that program.
+- On Windows, a launcher that starts the app and exits works. Every 50 ms the
+  engine looks for a window: the launched process's own first, then those of
+  the processes it started, directly or through others. The first process
+  found with a window is the app. So a launcher that shows a window of its
+  own (a splash screen), or starts another program that does (an updater),
+  is taken for the app.
 - [`app.launchArguments`](/reference/config#launcharguments) go to every
   launch. An object entry becomes `-name value`, as on iOS, so on macOS
   `{ AppleLanguages: ['fr'] }` opens the app in French.
@@ -496,9 +498,9 @@ is not the key window gets none.
   rejected.
 - `ControlOrMeta` is Command on macOS and Control on Windows. `Meta` is
   Command on macOS and the Windows key on Windows.
-- The engine refuses shortcuts that quit, log out, force-quit, lock the
-  session, or switch away from the app, with or without more modifiers. End
-  the app with [`desktop.closeApp()`](#closeapp).
+- The engine refuses shortcuts that quit, log out, force-quit, or lock the
+  session, and on Windows those that switch away from the app, with or
+  without more modifiers. End the app with [`desktop.closeApp()`](#closeapp).
 
   | OS | Refused |
   | --- | --- |
