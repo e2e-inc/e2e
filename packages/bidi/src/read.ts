@@ -103,7 +103,15 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
     if (child === null || child === undefined) continue;
     walk.tab.linkFrame(child, browsingContext, raw.frameSelector);
     if (!walk.enterFrames) continue;
-    if (walk.mode === 'tree' && !isOnSiteFrame(await frameUrl(walk.tab, child), walk.context.site)) continue;
+    if (walk.mode === 'tree') {
+      const url = await frameUrl(walk.tab, child).catch(() => undefined);
+      if (url === undefined) {
+        // As below: a frame that closed under the read leaves the tree incomplete.
+        truncated = true;
+        continue;
+      }
+      if (!isOnSiteFrame(url, walk.context.site)) continue;
+    }
     if (framePath.length >= MAX_FRAME_DEPTH || budget - nodeCount <= 0 || Date.now() >= walk.deadline) {
       truncated = true;
       continue;
