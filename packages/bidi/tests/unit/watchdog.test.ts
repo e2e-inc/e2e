@@ -76,13 +76,21 @@ describe.skipIf(process.platform === 'win32')('the browser watchdog', () => {
     );
   });
 
-  it('removes the profile but kills nothing when the browser had already exited', async () => {
+  it("kills the helpers an exited browser left in its group, and removes the profile", async () => {
     const profile = profileDir('exited');
-    // The stand-in browser prints a helper id and exits at once, before the worker can say so.
-    const pids = await worker(profile, false, 'echo 0; exit 0');
+    // The stand-in browser starts a helper in its group and exits at once, before the worker can say so.
+    const pids = await worker(profile, false, 'sleep 300 & echo $!; exit 0');
+    spawned.push(pids.browser);
     await vi.waitFor(() => expect(alive(pids.browser)).toBe(false), { timeout: 10_000, interval: 50 });
+    expect(alive(pids.helper)).toBe(true);
     spawnSync('kill', ['-9', String(pids.worker)]);
-    await vi.waitFor(() => expect(existsSync(profile)).toBe(false), { timeout: 10_000, interval: 100 });
+    await vi.waitFor(
+      () => {
+        expect(alive(pids.helper)).toBe(false);
+        expect(existsSync(profile)).toBe(false);
+      },
+      { timeout: 10_000, interval: 100 },
+    );
   });
 
   it('leaves everything alone once the worker released it', async () => {

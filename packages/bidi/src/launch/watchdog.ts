@@ -10,7 +10,7 @@
  */
 
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { rmSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 /** Said by the worker once it closed the browser and removed the profile: nothing is left to do. */
@@ -48,19 +48,33 @@ export function startWatchdog(pid: number, profile: string): Watchdog {
 }
 
 /**
- * When the process `pid` started, as `ps` prints it, or undefined when no
- * such process runs (or on Windows, which has no `ps`). Two reads that agree
+ * When the process `pid` started, or undefined when no such process runs or
+ * its start cannot be read (on Windows, or with no `ps`). Two reads that agree
  * name the same process: a process id another process took over has another
- * start time.
+ * start time. Linux's is read from `/proc`, so no other program is needed.
  */
 function startedAt(pid: number): string | undefined {
   if (process.platform === 'win32') return undefined;
+  if (process.platform === 'linux') {
+    try {
+      // The fields after the command's closing parenthesis; the start time is the stat file's 22nd field.
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+    } catch {
+      return undefined;
+    }
+  }
   const answer = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' });
   const started = answer.status === 0 ? answer.stdout.trim() : '';
   return started === '' ? undefined : started;
 }
 
-/** Kills the process `pid` and, on POSIX, the group it leads. */
+/**
+ * Kills the browser's process group (on Windows, its process tree). The group
+ * is the browser's while any process in it lives: its id names no other
+ * process until the whole group is gone. So the group's leader is never
+ * killed alone, since its id may by then name another process.
+ */
 function killGroup(pid: number): void {
   if (process.platform === 'win32') {
     spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
@@ -69,11 +83,7 @@ function killGroup(pid: number): void {
   try {
     process.kill(-pid, 'SIGKILL');
   } catch {
-    try {
-      process.kill(pid, 'SIGKILL');
-    } catch {
-      // Gone already.
-    }
+    // No process of the group is left.
   }
 }
 
@@ -99,9 +109,12 @@ function watch(pid: number, profile: string): void {
     if (done) return;
     done = true;
     if (!released) {
-      // The worker may have died before it could say the browser exited: the process at `pid` is killed only while it is still the browser.
-      const stillBrowser = process.platform === 'win32' || (browserStarted !== undefined && startedAt(pid) === browserStarted);
-      if (!exited && stillBrowser) killGroup(pid);
+      // The worker may have died before it could say the browser exited. The group is killed unless another process, one
+      // with another start time, took the browser's id: then its group may be that process's. With no process at the id,
+      // the group holds only the browser's helpers, if any. A start time that cannot be read is no evidence of a takeover.
+      const now = startedAt(pid);
+      const takenOver = browserStarted !== undefined && now !== undefined && now !== browserStarted;
+      if (!exited && !takenOver) killGroup(pid);
       // The browser's helpers can hold files for a moment after the kill.
       rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
