@@ -41,81 +41,11 @@ export function placeMasks(selector: string): MaskState {
     }
   };
   visit(document);
-  // After the walk: a walk that throws leaves no sheet behind for a cleanup that was never kept.
-  for (const root of adopted) root.adoptedStyleSheets = [...root.adoptedStyleSheets, caret];
 
   const resume: Animation[] = [];
-  for (const animation of document.getAnimations()) {
-    // A paused animation holds still already; one the capture cancelled is played again after it, which would start it.
-    if (animation.effect === null || animation.playbackRate === 0 || animation.playState === 'paused') continue;
-    const end = animation.effect.getComputedTiming().endTime;
-    try {
-      if (Number.isFinite(Number(end))) {
-        animation.finish();
-      } else {
-        animation.cancel();
-        resume.push(animation);
-      }
-    } catch {
-      // An animation that cannot be finished or cancelled is left running.
-    }
-  }
-
-  // Every declaration is !important: the app's own rule for a div or a popover, however it is marked, loses to an
-  // inline one that is.
-  const important = (declarations: readonly string[]): string => declarations.map((declaration) => `${declaration} !important;`).join(' ');
   const layer = document.createElement('div');
-  // A popover is in the top layer, above a modal dialog and anything else the app put there before it. An Electron
-  // older than 25 has none: the layer is then the topmost of the page's own, and anything in the top layer is over it.
-  const popover = typeof layer.showPopover === 'function';
-  if (popover) layer.popover = 'manual';
-  layer.style.cssText = important([
-    'all: initial',
-    'display: block',
-    'position: fixed',
-    'inset: 0',
-    'width: 100%',
-    'height: 100%',
-    'margin: 0',
-    'border: 0',
-    'padding: 0',
-    'background: transparent',
-    'overflow: visible',
-    'opacity: 1',
-    'visibility: visible',
-    'z-index: 2147483647',
-    'pointer-events: none',
-  ]);
-  document.documentElement.append(layer);
-  let covered = true;
-  if (popover) {
-    layer.showPopover();
-  } else {
-    // What the app holds in the top layer would paint over the masks: there is no telling pixels under one are covered.
-    try {
-      covered = document.querySelector('dialog:modal, :fullscreen') === null;
-    } catch {
-      covered = false;
-    }
-  }
-  // A zoom on the root scales the layer's own lengths, which the measured boxes already include. Where the page
-  // cannot say its zoom, the boxes are measured below all the same, and one that misses its element withholds the capture.
-  const zoom = (layer as { readonly currentCSSZoom?: number }).currentCSSZoom ?? 1;
-  const boxes: string[] = [];
-  for (const element of elements) {
-    const { x, y, width, height } = element.getBoundingClientRect();
-    boxes.push([x, y, width, height].map(Math.round).join(','));
-    const box = document.createElement('div');
-    box.style.cssText = important(['all: initial', 'display: block', 'position: fixed', `left: ${x / zoom}px`, `top: ${y / zoom}px`, `width: ${width / zoom}px`, `height: ${height / zoom}px`, 'background: #000000', 'opacity: 1', 'visibility: visible']);
-    layer.append(box);
-    // Measured, not assumed: a page can lay the layer out in ways no formula here foresees.
-    const drawn = box.getBoundingClientRect();
-    covered &&= drawn.left <= x + 1 && drawn.top <= y + 1 && drawn.right >= x + width - 1 && drawn.bottom >= y + height - 1;
-  }
-  const painted = layer.outerHTML;
-  Reflect.set(globalThis, 'e2eRemoveMasks', (): boolean => {
-    // A page script can reach the masks through the document: they count only as painted, each one, to the end.
-    const whole = layer.parentNode === document.documentElement && (!popover || layer.matches(':popover-open')) && layer.outerHTML === painted;
+  /** Everything a placement changed in the page, taken back. */
+  const undo = (): void => {
     for (const root of adopted) root.adoptedStyleSheets = root.adoptedStyleSheets.filter((sheet) => sheet !== caret);
     layer.remove();
     for (const animation of resume) {
@@ -125,10 +55,90 @@ export function placeMasks(selector: string): MaskState {
         // The animation's element is gone.
       }
     }
-    Reflect.deleteProperty(globalThis, 'e2eRemoveMasks');
-    return whole;
-  });
-  return { count: elements.length, boxes: boxes.join(';'), placed: covered };
+  };
+  // From here the page is changed, and the cleanup is kept only at the end: a placement that throws on the way takes
+  // back what it did, since nothing else could.
+  try {
+    for (const root of adopted) root.adoptedStyleSheets = [...root.adoptedStyleSheets, caret];
+    for (const animation of document.getAnimations()) {
+      // A paused animation holds still already; one the capture cancelled is played again after it, which would start it.
+      if (animation.effect === null || animation.playbackRate === 0 || animation.playState === 'paused') continue;
+      const end = animation.effect.getComputedTiming().endTime;
+      try {
+        if (Number.isFinite(Number(end))) {
+          animation.finish();
+        } else {
+          animation.cancel();
+          resume.push(animation);
+        }
+      } catch {
+        // An animation that cannot be finished or cancelled is left running.
+      }
+    }
+
+    // Every declaration is !important: the app's own rule for a div or a popover, however it is marked, loses to an
+    // inline one that is.
+    const important = (declarations: readonly string[]): string => declarations.map((declaration) => `${declaration} !important;`).join(' ');
+    // A popover is in the top layer, above a modal dialog and anything else the app put there before it. An Electron
+    // older than 25 has none: the layer is then the topmost of the page's own, and anything in the top layer is over it.
+    const popover = typeof layer.showPopover === 'function';
+    if (popover) layer.popover = 'manual';
+    layer.style.cssText = important([
+      'all: initial',
+      'display: block',
+      'position: fixed',
+      'inset: 0',
+      'width: 100%',
+      'height: 100%',
+      'margin: 0',
+      'border: 0',
+      'padding: 0',
+      'background: transparent',
+      'overflow: visible',
+      'opacity: 1',
+      'visibility: visible',
+      'z-index: 2147483647',
+      'pointer-events: none',
+    ]);
+    document.documentElement.append(layer);
+    let covered = true;
+    if (popover) {
+      layer.showPopover();
+    } else {
+      // What the app holds in the top layer would paint over the masks: there is no telling pixels under one are covered.
+      try {
+        covered = document.querySelector('dialog:modal, :fullscreen') === null;
+      } catch {
+        covered = false;
+      }
+    }
+    // A zoom on the root scales the layer's own lengths, which the measured boxes already include. Where the page
+    // cannot say its zoom, the boxes are measured below all the same, and one that misses its element withholds the capture.
+    const zoom = (layer as { readonly currentCSSZoom?: number }).currentCSSZoom ?? 1;
+    const boxes: string[] = [];
+    for (const element of elements) {
+      const { x, y, width, height } = element.getBoundingClientRect();
+      boxes.push([x, y, width, height].map(Math.round).join(','));
+      const box = document.createElement('div');
+      box.style.cssText = important(['all: initial', 'display: block', 'position: fixed', `left: ${x / zoom}px`, `top: ${y / zoom}px`, `width: ${width / zoom}px`, `height: ${height / zoom}px`, 'background: #000000', 'opacity: 1', 'visibility: visible']);
+      layer.append(box);
+      // Measured, not assumed: a page can lay the layer out in ways no formula here foresees.
+      const drawn = box.getBoundingClientRect();
+      covered &&= drawn.left <= x + 1 && drawn.top <= y + 1 && drawn.right >= x + width - 1 && drawn.bottom >= y + height - 1;
+    }
+    const painted = layer.outerHTML;
+    Reflect.set(globalThis, 'e2eRemoveMasks', (): boolean => {
+      // A page script can reach the masks through the document: they count only as painted, each one, to the end.
+      const whole = layer.parentNode === document.documentElement && (!popover || layer.matches(':popover-open')) && layer.outerHTML === painted;
+      undo();
+      Reflect.deleteProperty(globalThis, 'e2eRemoveMasks');
+      return whole;
+    });
+    return { count: elements.length, boxes: boxes.join(';'), placed: covered };
+  } catch (cause) {
+    undo();
+    throw cause;
+  }
 }
 
 /** Takes the masks away, and says what `selector` matches now: an element that appeared or moved since was not under one. */
