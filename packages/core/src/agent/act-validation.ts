@@ -110,8 +110,8 @@ export function validateParams(params: AgentParams | undefined, api: string): {
   if (typeof params !== 'object' || params === null || Array.isArray(params)) {
     throw new TestError('INVALID_ARGUMENT', `${api} params must be a plain object`);
   }
-  const found: FoundParams = { secrets: new Map(), templates: [] };
-  const projectedRaw = projectParams(params, '', found, new Set(), api);
+  const found: FoundParams = { secrets: new Map(), templates: [], bytes: 0 };
+  const projectedRaw = projectParams(params, '', found, new Set(), api, 0);
   validateJsonValue(projectedRaw, `${api} params`, { maxDepth: MAX_PARAMS_DEPTH });
   const canonical = JSON.stringify(projectedRaw);
   const bytes = new TextEncoder().encode(canonical).byteLength;
@@ -194,14 +194,52 @@ function redactJson(
   return out;
 }
 
-/** The marked leaves one walk of the params found. */
+/** The marked leaves one walk of the params found, and a lower bound on the bytes it has projected so far. */
 interface FoundParams {
   readonly secrets: Map<string, Secret>;
   readonly templates: ParamTemplate[];
+  bytes: number;
 }
 
-/** Replaces every Secret leaf with its placeholder and every Unique leaf with its value, collecting both. */
-function projectParams(value: unknown, pointer: string, found: FoundParams, seen: Set<unknown>, api: string): unknown {
+/**
+ * The canonical bytes a value is sure to add beyond its own one: a string's or `unique()`'s length, a
+ * `Secret`'s name, and an array's length, since every element (a hole too) is written with a separator.
+ */
+function ownLength(value: unknown): number {
+  if (typeof value === 'string') return value.length;
+  if (isUnique(value)) return value.value.length;
+  if (isSecret(value)) return value.name.length;
+  if (Array.isArray(value)) return value.length;
+  return 0;
+}
+
+/**
+ * Replaces every Secret leaf with its placeholder and every Unique leaf with its value, collecting both.
+ * `ancestors` holds the objects on the path to `value`: only an object that contains itself is a cycle,
+ * and one reached again by another key is projected again, as `validateJsonValue` allows.
+ * Because a shared object is expanded under every key, the walk enforces the depth and size limits
+ * as it goes. `found.bytes` is a lower bound on the canonical size: one byte per value plus `ownLength`
+ * and the UTF-16 length of every key (UTF-8 is never shorter), so once it passes `MAX_PARAMS_BYTES` the
+ * params are already over the limit, and a small DAG cannot expand exponentially first.
+ */
+function projectParams(
+  value: unknown,
+  pointer: string,
+  found: FoundParams,
+  ancestors: Set<unknown>,
+  api: string,
+  depth: number,
+): unknown {
+  if (depth > MAX_PARAMS_DEPTH) {
+    throw new TestError('INVALID_ARGUMENT', `${api} params exceeds ${MAX_PARAMS_DEPTH} levels of nesting`);
+  }
+  found.bytes += 1 + ownLength(value);
+  if (found.bytes > MAX_PARAMS_BYTES) {
+    throw new TestError(
+      'INVALID_ARGUMENT',
+      `${api} params are more than ${MAX_PARAMS_BYTES} canonical bytes; the maximum is ${MAX_PARAMS_BYTES}`,
+    );
+  }
   if (isSecret(value)) {
     found.secrets.set(value.name, value);
     return { kind: 'secret', name: value.name, purpose: value.purpose };
@@ -211,16 +249,20 @@ function projectParams(value: unknown, pointer: string, found: FoundParams, seen
     return value.value;
   }
   if (typeof value !== 'object' || value === null) return value;
-  if (seen.has(value)) {
+  if (ancestors.has(value)) {
     throw new TestError('INVALID_ARGUMENT', `${api} params contains a cycle`);
   }
-  seen.add(value);
-  if (Array.isArray(value)) {
-    return value.map((entry, index) => projectParams(entry, paramPointer(pointer, index), found, seen, api));
-  }
-  return Object.fromEntries(
-    Object.entries(value).map(([key, entry]) => [key, projectParams(entry, paramPointer(pointer, key), found, seen, api)]),
-  );
+  ancestors.add(value);
+  const projected = Array.isArray(value)
+    ? value.map((entry, index) => projectParams(entry, paramPointer(pointer, index), found, ancestors, api, depth + 1))
+    : Object.fromEntries(
+        Object.entries(value).map(([key, entry]) => {
+          found.bytes += key.length;
+          return [key, projectParams(entry, paramPointer(pointer, key), found, ancestors, api, depth + 1)];
+        }),
+      );
+  ancestors.delete(value);
+  return projected;
 }
 
 /** Closes the verdict grammar: the executor cannot invent statuses or codes. The summary is redacted here, before it is cut to its limit. */

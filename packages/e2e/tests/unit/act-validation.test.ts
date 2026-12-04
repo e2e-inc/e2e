@@ -5,6 +5,7 @@ import { AgentError, isAgentError } from '@e2e-dev/core/lib/agent/error';
 import { templateParams } from '@e2e-dev/core/lib/cache/template';
 import { unique } from '@e2e-dev/core/lib/params';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
+import { secretHandle } from '@e2e-dev/core/lib/secrets';
 
 describe('validateActOptions', () => {
   it('accepts the options bag and an absent one', () => {
@@ -42,6 +43,78 @@ describe('validateActOptions', () => {
       expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringMatching(/takes no vision option/) }),
     );
     expect(() => validateActOptions({ vision: true } as never, 0)).toThrow(ConfigurationError);
+  });
+});
+
+describe('validateParams', () => {
+  it('accepts the same object under two keys and projects it under both', () => {
+    const password = secretHandle({ name: 'password', purpose: 'generic-secret' });
+    const address = { street: '1 Main St', ref: unique('E2E 42'), password };
+    const { projected, secrets, templates } = validateParams({ billing: address, shipping: address, seen: [address] }, 'agent.act');
+    const projectedAddress = { street: '1 Main St', ref: 'E2E 42', password: { kind: 'secret', name: 'password', purpose: 'generic-secret' } };
+    expect(projected).toEqual({ billing: projectedAddress, shipping: projectedAddress, seen: [projectedAddress] });
+    expect([...secrets.keys()]).toEqual(['password']);
+    expect(templates).toEqual([
+      { pointer: '/billing/ref', value: 'E2E 42' },
+      { pointer: '/shipping/ref', value: 'E2E 42' },
+      { pointer: '/seen/0/ref', value: 'E2E 42' },
+    ]);
+  });
+
+  it('refuses params that contain themselves', () => {
+    const self: Record<string, unknown> = { name: 'Ada' };
+    self['me'] = self;
+    expect(() => validateParams(self as never, 'agent.act')).toThrow(
+      expect.objectContaining({ code: 'INVALID_ARGUMENT', message: 'agent.act params contains a cycle' }),
+    );
+    const list: unknown[] = [];
+    list.push({ list });
+    expect(() => validateParams({ list } as never, 'agent.act')).toThrow(
+      expect.objectContaining({ code: 'INVALID_ARGUMENT', message: 'agent.act params contains a cycle' }),
+    );
+  });
+
+  it('refuses a shared object that would expand past the size limit before expanding it', () => {
+    let tree: Record<string, unknown> = { value: 'x' };
+    for (let level = 0; level < 30; level += 1) tree = { left: tree, right: tree };
+    const started = performance.now();
+    expect(() => validateParams({ tree } as never, 'agent.act')).toThrow(
+      expect.objectContaining({
+        code: 'INVALID_ARGUMENT',
+        message: 'agent.act params are more than 65536 canonical bytes; the maximum is 65536',
+      }),
+    );
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
+  it.each([
+    ['a long key', () => ({ ['x'.repeat(60_000)]: 1 })],
+    ['a long string', () => ({ note: 'x'.repeat(60_000) })],
+    ['a long unique() value', () => ({ ref: unique('z'.repeat(60_000)) })],
+    ['a sparse array', () => ({ list: Object.assign([], { length: 1_000_000 }) })],
+    ['a long Secret name', () => ({ token: secretHandle({ name: 's'.repeat(60_000), purpose: 'generic-secret' }) })],
+  ])('counts %s of a shared object against the size limit before expanding it', (_name, make) => {
+    const row = make();
+    expect(() => validateParams({ rows: Array.from({ length: 1_000 }, () => row) } as never, 'agent.act')).toThrow(
+      expect.objectContaining({
+        code: 'INVALID_ARGUMENT',
+        message: 'agent.act params are more than 65536 canonical bytes; the maximum is 65536',
+      }),
+    );
+  });
+
+  it('still accepts params just under the size limit', () => {
+    expect(() => validateParams({ note: 'x'.repeat(65_520) }, 'agent.act')).not.toThrow();
+    expect(() => validateParams({ note: 'é'.repeat(30_000) }, 'agent.act')).not.toThrow();
+  });
+
+  it('refuses params nested past the depth limit while projecting them', () => {
+    // Deep enough that projecting it whole would overflow the stack before the later depth check.
+    let deep: Record<string, unknown> = { value: 'x' };
+    for (let level = 0; level < 20_000; level += 1) deep = { deep };
+    expect(() => validateParams(deep as never, 'agent.act')).toThrow(
+      expect.objectContaining({ code: 'INVALID_ARGUMENT', message: 'agent.act params exceeds 32 levels of nesting' }),
+    );
   });
 });
 
