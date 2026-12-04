@@ -130,14 +130,18 @@ describe('dragTo', () => {
     expect(source.inputs).toEqual([]);
   });
 
-  /** The pointer buttons a drag pressed and released, in order. */
-  const buttons = (inputs: unknown[]): string[] =>
-    (inputs as { actions: { actions: { type: string }[] }[] }[]).flatMap((input) => input.actions.flatMap((source) => source.actions.map((each) => each.type))).filter((type) => type === 'pointerDown' || type === 'pointerUp');
+  /** What the pointer did during a drag, in order: each button press and release, and each move with where it went. */
+  const pointer = (inputs: unknown[]): string[] =>
+    (inputs as { actions: { actions: { type: string; x?: number; y?: number }[] }[] }[])
+      .flatMap((input) => input.actions.flatMap((source) => source.actions))
+      .filter((each) => each.type.startsWith('pointer'))
+      .map((each) => (each.type === 'pointerMove' ? `move ${each.x},${each.y}` : each.type));
+  const buttons = (inputs: unknown[]): string[] => pointer(inputs).filter((each) => !each.startsWith('move'));
 
   it.each(['none', 'cancelled'] as const)('drags with the pointer when the HTML drag answers %s', async (answer) => {
     const { tab, inputs } = scriptedTab((name) => ({ value: name === 'htmlDrag' ? answer : null }), () => ({ type: 'null' }));
     await performAtPoint(tab, { x: 10, y: 10 }, { kind: 'dragTo', target: { x: 50, y: 50 } }, budgetFor('dragTo'));
-    expect(buttons(inputs)).toEqual(['pointerDown', 'pointerUp']);
+    expect(pointer(inputs)).toEqual(['move 10,10', 'pointerDown', 'move 30,30', 'move 50,50', 'move 50,50', 'pointerUp']);
   });
 
   it.each(['dropped', 'refused'] as const)('presses no button when the HTML drag answers %s', async (answer) => {
