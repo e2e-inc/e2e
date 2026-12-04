@@ -102,8 +102,10 @@ export interface AttemptEnvironment {
    * session, an `openHost` host.
    */
   readonly contexts?: ContextMaker | undefined;
-  /** The context these fixtures are of, when `context.create()` made it: its name, and what closes it. Absent for the test's own. */
-  readonly made?: { readonly name: string; close(): Promise<void> } | undefined;
+  /** The context these fixtures are of, when `context.create()` made it: its name, the key its files are named after (`MadeContexts`), and what closes it. Absent for the test's own. */
+  readonly made?: { readonly name: string; readonly key: string; close(): Promise<void> } | undefined;
+  /** Set for a session a `launch()` host opens, whose `context` leaves out what the session and its host have their own of (`ContextParts.owner`). */
+  readonly launchSession?: true | undefined;
 }
 
 /** Builds the lazy fixture graph for one attempt. */
@@ -195,7 +197,7 @@ export function createFixtures(environment: AttemptEnvironment): AttemptFixtures
             pathTemplate: environment.config.snapshotPathTemplate,
             file: environment.test.file,
             titlePath: environment.test.titlePath,
-            context: environment.made?.name,
+            context: environment.made?.key,
             written: environment.test.writtenScreenshots,
             ignore: environment.config.ignoreSnapshots,
             artifacts: environment.artifacts,
@@ -350,7 +352,8 @@ type CoreFixture<Value> = {
    * Whether a session a `launch()` host opens holds it. Not what belongs to
    * a test, or to what only `e2e run`, `e2e explore`, `e2e mcp`, and
    * `openHost` start; `context` is test-scoped and held all the same, since
-   * `screen` stays on the first screen and the others are reached through it.
+   * `screen` stays on the first screen and the others are reached through
+   * it, without its `agent`, `create`, and `close`.
    */
   readonly launched: boolean;
 } & (
@@ -386,16 +389,22 @@ export const CORE_FIXTURES: { readonly [Name in keyof CoreFixtureValues]: CoreFi
       return createContext({
         name: made?.name ?? DEFAULT_CONTEXT,
         target: environment.target.name,
-        create: (options) =>
-          contexts === undefined
-            ? Promise.reject(new ConfigurationError('UNSUPPORTED_CAPABILITY', 'context.create() makes a context of a test that `e2e run` runs, which closes it with the test: nothing here would own one'))
-            : contexts.create(options),
-        close: () =>
-          made === undefined
-            ? Promise.reject(new TestError('INVALID_ARGUMENT', "context.close() closes a context that context.create() made: the test's own context closes with the test"))
-            : made.close(),
+        ...(environment.launchSession === true
+          ? {}
+          : {
+              owner: {
+                create: (options) =>
+                  contexts === undefined
+                    ? Promise.reject(new ConfigurationError('UNSUPPORTED_CAPABILITY', 'context.create() makes a context of a test that `e2e run` runs, which closes it with the test: nothing here would own one'))
+                    : contexts.create(options),
+                close: () =>
+                  made === undefined
+                    ? Promise.reject(new TestError('INVALID_ARGUMENT', "context.close() closes a context that context.create() made: the test's own context closes with the test"))
+                    : made.close(),
+                agent: () => fixtures.agent,
+              },
+            }),
         app: fixtures.app,
-        agent: () => fixtures.agent,
         screen: builtInScreen(),
         base: screenContext,
         members:

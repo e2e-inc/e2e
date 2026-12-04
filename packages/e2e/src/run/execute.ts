@@ -782,7 +782,7 @@ export class TargetExecutor extends EngineSessions implements SerialHost {
           guests: guests.offer,
           sessions: consumedSessions(pair.options),
           restore: (name) => this.options.sessionStore.load(name, this.sessionIdentity),
-          cache: (name, placed) => contextRecordings.cache(name, placed),
+          cache: (key, placed) => contextRecordings.cache(key, placed),
           headed: this.options.headed,
           env: this.options.env,
           ...(this.options.events?.onNotice === undefined ? {} : { notice: this.options.events.onNotice }),

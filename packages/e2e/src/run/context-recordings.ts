@@ -1,6 +1,6 @@
 /**
  * The agent recordings of the contexts a test made with `context.create()`,
- * for one attempt: a replay cache per context, keyed by the context's name
+ * for one attempt: a replay cache per context, keyed by the context's key
  * beside what keys the test's own, so two contexts given the same
  * instruction record and replay apart. They settle with the test's own
  * recordings, by the test's record, where every context's steps stand in the
@@ -21,19 +21,18 @@ interface HeldCache {
 
 export class ContextRecordings {
   private readonly held: HeldCache[] = [];
-  /** How many contexts the attempt made under each name. */
-  private readonly made = new Map<string, number>();
 
   /** `identity` is undefined for an attempt whose agent steps neither replay nor record. */
   constructor(private readonly identity: AttemptCacheIdentity | undefined) {}
 
-  /** The replay cache of a context the test just made under `name`; undefined when caching is off. */
-  cache(name: string, placed: HeldCache['placed']): AgentCacheContext | undefined {
+  /**
+   * The replay cache of a context the test just made, whose key is `key`
+   * (`MadeContexts`): its name, told apart from a context that had the name
+   * before it, which counted its own calls. Undefined when caching is off.
+   */
+  cache(key: string, placed: HeldCache['placed']): AgentCacheContext | undefined {
     if (this.identity === undefined) return undefined;
-    const earlier = this.made.get(name) ?? 0;
-    this.made.set(name, earlier + 1);
-    // A name taken again after its context closed is another context: it counts its calls from zero, so it keys apart from the first.
-    const cache = createAgentCacheContext({ ...this.identity, actor: earlier === 0 ? name : `${name}~${earlier + 1}` });
+    const cache = createAgentCacheContext({ ...this.identity, actor: key });
     if (cache !== undefined) this.held.push({ cache, placed });
     return cache;
   }

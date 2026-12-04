@@ -127,6 +127,45 @@ describe('context.screens', () => {
   });
 });
 
+describe('the screen a call reads', () => {
+  it('is the one it names, whichever is active, and never another once that one has closed', async () => {
+    const { fixtures, context, windows } = windowed();
+    windows.add('Popup');
+    const [first, popup] = await context.screens();
+    // The fake shows each screen's title as its button's text.
+    expect(await first!.getByRole('button').textContent()).toBe('Main');
+    expect(await popup!.getByRole('button').textContent()).toBe('Popup');
+    await popup!.activate();
+    expect(await fixtures.screen.getByRole('button').textContent()).toBe('Main');
+    expect(await fixtures.screen.tree()).toContain('Main');
+    expect(await popup!.tree()).toContain('Popup');
+    await first!.activate();
+    expect(await popup!.getByRole('button').textContent()).toBe('Popup');
+
+    await popup!.close();
+    expect(await failure(() => popup!.getByRole('button').textContent())).toMatchObject({ code: 'ACTION_FAILED' });
+    expect(await failure(() => popup!.getByRole('button').tap({ timeout: 50 }))).toMatchObject({ code: 'ACTION_FAILED' });
+    expect(await fixtures.screen.getByRole('button').textContent()).toBe('Main');
+  });
+
+  it('is, for the screen fixture, the next screen to open once every screen has closed', async () => {
+    const { fixtures, context, windows } = windowed();
+    const first = fixtures.screen as WindowScreen;
+    windows.add('Popup');
+    await first.close();
+    // While another screen is open, the first one stays closed: no other takes its place.
+    expect(await first.isClosed()).toBe(true);
+    expect(await failure(() => first.getByRole('button').textContent())).toMatchObject({ code: 'ACTION_FAILED' });
+    await (await context.screens())[0]!.close();
+    expect(await context.screens()).toEqual([]);
+
+    windows.add('Again');
+    expect(await context.screens()).toEqual([first]);
+    expect(await first.title()).toBe('Again');
+    expect(await first.getByRole('button').textContent()).toBe('Again');
+  });
+});
+
 describe('context.waitForScreen', () => {
   it('resolves with the screen that opened during the trigger, as a step', async () => {
     const { fake, fixtures, context, windows, steps } = windowed();
@@ -235,9 +274,11 @@ describe('a screen of the context', () => {
     expect(await swipeCalls(popup!)).toEqual(['perform']);
     expect(await swipeCalls(last!)).toEqual(['perform']);
 
-    // The fake acts on any id, so what the session holds of a closed screen shows in the calls it makes.
+    // Nothing is held of a closed screen: the session reads it again, which the engine refuses, and swipes no root it remembered.
     await popup!.close();
-    expect(await swipeCalls(popup!)).toEqual(['observe', 'perform']);
+    fake.operations.length = 0;
+    expect(await failure(() => popup!.swipe({ direction: 'up' }))).toMatchObject({ code: 'ACTION_FAILED' });
+    expect(fake.operations.map((operation) => operation.method.replace(/\(.*$/, ''))).toEqual(['observe']);
 
     windows.relist((open) => open.filter((screen) => screen.id !== other));
     await context.screens();

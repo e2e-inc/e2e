@@ -11,14 +11,29 @@
  * read a page that stands still.
  */
 
-import type { Budget } from './budget.ts';
+import { Deadline, EngineError, withTimeout } from '@e2e-dev/core/engine';
+import { answerWithin, type Budget } from './budget.ts';
 import type { Tab } from './tab.ts';
 
 /** The sandbox the visibility read runs in, where the page cannot have replaced `document.visibilityState`. */
 const SANDBOX = 'e2e-foreground';
+/** How long the shown tab may take to come back to the front once a gesture on another one ended: the step that made the gesture has its outcome by then, so the time is not its own. */
+const RESTORE_MS = 1_000;
 
 export class Foreground {
   private turn: Promise<unknown> = Promise.resolve();
+
+  /**
+   * Runs `work` once everything that took a turn before it has ended,
+   * however it ended. A gesture that moves the front and a call that shows
+   * another tab each take one, so neither moves the front under the other.
+   * What runs in a turn is bounded: every later turn waits for it.
+   */
+  inTurn<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.turn.then(work, work);
+    this.turn = run.catch(() => undefined);
+    return run;
+  }
 
   /**
    * Runs a gesture on `tab`. Where another tab can take its input (`shared`:
@@ -29,34 +44,41 @@ export class Foreground {
    */
   hold<T>(tab: Tab, shared: boolean, budget: Budget, shown: () => Tab | undefined, gesture: () => Promise<T>): Promise<T> {
     if (!shared) return gesture();
-    const work = async (): Promise<T> => {
+    return this.inTurn(async () => {
       // A gesture whose step ended while it waited its turn takes the front from no one.
       budget.check();
-      const moved = await bringForward(tab);
+      const sendable = (): boolean => !budget.deadline.expired() && !budget.operation.signal.aborted;
+      let moved = false;
+      const forward = async (): Promise<void> => {
+        if (!(await hidden(tab)) || !sendable()) return;
+        moved = true;
+        await toFront(tab, sendable);
+      };
       try {
+        await withTimeout(forward(), Math.max(1, budget.deadline.remaining()), () => new EngineError('OPERATION_TIMEOUT', `${budget.label} timed out before its tab came to the front`, { retryable: false }));
+        budget.check();
         return await gesture();
       } finally {
         const back = shown();
-        // The gesture's outcome stands whether or not the browser gives the front back: the next gesture on that tab asks again.
-        if (moved && back !== undefined && back !== tab && !back.closed) await toFront(back).catch(() => undefined);
+        if (moved && back !== undefined && back !== tab && !back.closed) {
+          const until = new Deadline(RESTORE_MS);
+          // The gesture's outcome stands whether or not the browser gives the front back: the next gesture on that tab asks again.
+          await answerWithin(toFront(back, () => !until.expired()), until.remaining());
+        }
       }
-    };
-    const run = this.turn.then(work, work);
-    this.turn = run.catch(() => undefined);
-    return run;
+    });
   }
 }
 
-/** Brings a tab that is hidden to the front, and says whether it did. */
-async function bringForward(tab: Tab): Promise<boolean> {
-  if (!(await hidden(tab))) return false;
-  await toFront(tab);
-  return true;
-}
-
-/** Puts a tab in front, with its pointer where `Mouse` says it is: the window's pointer was last moved in another tab. */
-async function toFront(tab: Tab): Promise<void> {
+/**
+ * Puts a tab in front, with its pointer where `Mouse` says it is: the
+ * window's pointer was last moved in another tab. The pointer is placed
+ * while `sendable` only: once the caller stopped waiting, another tab may
+ * be in front, and Firefox would move the pointer there.
+ */
+async function toFront(tab: Tab, sendable: () => boolean): Promise<void> {
   await tab.connection.send('browsingContext.activate', { context: tab.context });
+  if (!sendable()) return;
   const { x, y } = tab.mouse.position;
   await tab.mouse.move(x, y);
 }

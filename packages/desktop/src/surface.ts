@@ -46,13 +46,12 @@ import { ROOT_ID, projectSnapshot, type NodeBinding, type ProjectedScreen, type 
 import type { DesktopPlatform, ResolvedDesktopOptions } from './options.ts';
 import { describeCapture, encodePng, windowImage } from './png.ts';
 import { AppProcess, NOT_SENT, type LaunchTarget } from './app-process.ts';
-import { OpenWindows, PointWindows, UNKNOWN_SHEET, byPreference, closedWindow, isReadable, namedId, pointIn, sameSheet, sheetKey, type CallWindow } from './windows.ts';
+import { OpenWindows, PointWindows, UNKNOWN_SHEET, UNREADABLE, byPreference, closedWindow, isReadable, lockedScreen, pointIn, sameSheet, sheetKey, type CallWindow } from './windows.ts';
 
 /** How far a swipe scrolls, in screens of the scrolled area, by its momentum: the web engine's strides, so a momentum means the same on every engine. */
 const SWIPE_PAGES = { slow: 0.75, none: 0.5, fast: 1.5 } as const;
 
 /** The cause of a read that found the app's windows but could read none of them. */
-const UNREADABLE = new Error('no window of the app could be read');
 
 /** The cause of a screenshot withheld because its secure fields could not be shown masked, which the harness reads as masking it could not prove. */
 const UNMASKED = new Error('the secure fields of the screenshot could not be placed');
@@ -178,7 +177,7 @@ export class DesktopSurface {
   /** Where a point is measured, for calls that name no screen and for each window a call named. */
   private readonly points = new PointWindows();
   /** Which window is the first one, and the order the others opened in. */
-  private readonly openWindows = new OpenWindows();
+  private readonly openWindows = new OpenWindows({ locked: () => this.requireDriver().screenLocked() === true, appName: () => this.appProcess.appName });
   /** The newest binding of every node id an observation or a locate handed out, newest last. */
   private readonly bindings = new Map<string, NodeBinding>();
   /** The id handed out for each node identity since the app launched; see `projectSnapshot`. */
@@ -396,11 +395,14 @@ export class DesktopSurface {
     });
   }
 
-  /** `screens.list`: the windows a test can name, the first one first and the rest in the order they were first listed. */
+  /** `screens.list`: the windows a test can name, the first one first and the rest in the order they were first listed. A listing that failed, or a locked screen's, is never none: it would pass for every window having closed. */
   async screens(operation: Pick<OperationContext, 'signal' | 'timeoutMs'>): Promise<readonly EngineScreen[]> {
-    const windows = await this.ownWindows(operation);
+    const windows = await this.ownWindows(operation, 'whileRunning');
+    const listed = this.openWindows.inOrder(windows);
+    const { pid } = this.appProcess;
+    if (listed.length === 0 && pid !== undefined && (await this.appProcess.running(pid))) this.unlessLocked();
     const active = this.activeWindow(windows)?.id;
-    return this.openWindows.inOrder(windows).map((window) => {
+    return listed.map((window) => {
       const location = this.locationOf(window.title);
       return { id: window.id, title: window.title ?? '', ...(location === undefined ? {} : { location }), active: window.id === active, first: window.id === this.openWindows.firstId };
     });
@@ -418,14 +420,14 @@ export class DesktopSurface {
 
   /** The open window a screen id names; `ACTION_FAILED` for one that closed, and for the first one while the app has no window. */
   private async openScreen(screen: string, operation: OperationContext): Promise<string> {
-    const id = namedId(this.named({ screen }, await this.ownWindows(operation, true)));
-    if (id === undefined) throw closedWindow(screen);
-    return id;
+    const where = this.named({ screen }, await this.ownWindows(operation, true));
+    if (where.kind !== 'window') throw closedWindow(screen);
+    return where.id;
   }
 
   /** Where a call goes, by its `OperationContext.screen`, in a listing made for that call. */
   private named({ screen }: Pick<OperationContext, 'screen'>, windows: readonly RawWindow[]): CallWindow {
-    return this.openWindows.resolve(screen, windows, () => this.unlessLocked());
+    return this.openWindows.resolve(screen, windows);
   }
 
   /**
@@ -539,24 +541,19 @@ export class DesktopSurface {
     throw new EngineError('NODE_STALE', `no window of ${this.appProcess.appName ?? 'the app'} could be read through accessibility, or each closed while it was read`, { retryable: true, cause: UNREADABLE });
   }
 
-  /** The window a read of a call goes to; undefined for the first by preference. */
-  private readTarget(operation: OperationContext, windows: readonly RawWindow[]): string | undefined {
-    const where = this.named(operation, windows);
-    // The first window while the app has none is whichever opens next: no window the test made active stands in for it.
-    return where.kind === 'active' ? this.activeChoice(windows) : namedId(where);
-  }
-
-  /** One read for `capture`: the app's windows, and the first of those asked for that accessibility can read. */
-  private async readWindows(operation: OperationContext, windowId?: string, forMask = false, whole = false): Promise<WindowsRead> {
+  /** One read for `capture`: the app's windows, the first of those asked for that accessibility can read, and `where` the read went. */
+  private async readWindows(operation: OperationContext, windowId?: string, forMask = false, whole = false): Promise<WindowsRead & { readonly where: CallWindow }> {
     const windows = await this.ownWindows(operation, true);
-    const target = windowId ?? this.readTarget(operation, windows);
+    const where: CallWindow = windowId === undefined ? this.named(operation, windows) : { kind: 'window', id: windowId };
+    // The first window while the app has none is whichever opens next: no window the test made active stands in for it.
+    const target = where.kind === 'active' ? this.activeChoice(windows) : where.kind === 'window' ? where.id : undefined;
     if (windows.length === 0 && this.appProcess.pid !== undefined) this.unlessLocked();
     // A window the list no longer has is closed: its identities go, so windows opened and closed one after another do not pile them up.
     const open = new Set(windows.map((window) => window.id));
     for (const identity of this.ids.keys()) if (!open.has(identity.slice(0, identity.indexOf('|')))) this.ids.delete(identity);
     this.points.keep(open);
     const candidates = target === undefined ? byPreference(windows) : windows.filter((window) => window.id === target);
-    const read = { windows, candidates: candidates.length };
+    const read = { windows, candidates: candidates.length, where };
     const failures: DriverFailure[] = [];
     const { pid } = this.appProcess;
     for (const window of candidates) {
@@ -586,14 +583,9 @@ export class DesktopSurface {
     return { ...read, failures };
   }
 
-  /**
-   * Throws a retryable `NODE_STALE` while the screen is locked: the OS
-   * then lists the app's windows as unreadable, or none of them, which must
-   * not read as a window that closed or an app with none open.
-   */
+  /** Throws the retryable `lockedScreen` while the screen is locked. */
   private unlessLocked(): void {
-    if (this.requireDriver().screenLocked() !== true) return;
-    throw new EngineError('NODE_STALE', `the screen is locked, so no window of ${this.appProcess.appName ?? 'the app'} can be read through accessibility; reading again`, { retryable: true, cause: UNREADABLE });
+    if (this.requireDriver().screenLocked() === true) throw lockedScreen(this.appProcess.appName);
   }
 
   /** Throws `INVALID_STATE` unless the process the engine launched still runs. */
@@ -607,25 +599,27 @@ export class DesktopSurface {
    * The windows of the process the engine launched; none before
    * `app.open()` or after the app quit. `strict` is for a read of the
    * screen, where an app that quit must not pass for an empty screen: it is
-   * `INVALID_STATE`.
+   * `INVALID_STATE`. `'whileRunning'` lets an app that quit have none, and
+   * like `strict` takes no failed listing of a running app for none.
    */
-  private async ownWindows(operation: Pick<OperationContext, 'signal' | 'timeoutMs'>, strict = false): Promise<readonly RawWindow[]> {
+  private async ownWindows(operation: Pick<OperationContext, 'signal' | 'timeoutMs'>, strict: boolean | 'whileRunning' = false): Promise<readonly RawWindow[]> {
     const { pid } = this.appProcess;
     if (pid === undefined) return [];
     // An id another process took over since the app quit names none of its windows.
     if (!(await this.appProcess.running(pid))) {
-      if (strict) await this.requireRunning();
+      if (strict === true) await this.requireRunning();
       return [];
     }
     try {
       const windows = await this.read((driver) => driver.listWindows(pid), { label: 'list windows', input: false, signal: operation.signal, timeoutMs: operation.timeoutMs });
       const own = windows.filter((window) => window.pid === undefined || window.pid === pid);
-      this.openWindows.see(own, () => this.requireDriver().screenLocked() === true);
+      this.openWindows.see(own);
       return own;
     } catch (cause) {
       if (cause instanceof DriverFailure && NO_WINDOW_CODES.has(cause.code)) {
-        if (strict) {
-          await this.requireRunning();
+        if (strict !== false) {
+          if (strict === true) await this.requireRunning();
+          else if (!(await this.appProcess.running(pid))) return [];
           // The process still runs, so the list failed, not the app: no empty screen, which would let a negative assertion pass.
           throw new EngineError('NODE_STALE', `the windows of ${this.appProcess.appName ?? 'the app'} could not be listed while it runs; reading again`, { retryable: true, cause });
         }
@@ -642,7 +636,8 @@ export class DesktopSurface {
 
   async observe(context: OperationContext, options: EngineObserveOptions | undefined): Promise<EngineSnapshot> {
     const operation = withDeadline(context);
-    const screen = await this.capture(operation);
+    const read = await this.readWindows(operation);
+    const screen = this.readable(read);
     if (screen === undefined) {
       return { root: { ref: { id: ROOT_ID, revision: '' }, role: 'window' }, viewport: { width: 0, height: 0 } };
     }
@@ -655,7 +650,7 @@ export class DesktopSurface {
       withheld = cause instanceof Error && cause.cause === UNMASKED;
       return undefined;
     }) : undefined;
-    this.points.taken(operation.screen !== undefined, pointIn(screen));
+    this.points.taken(read.where, pointIn(screen));
     // Pixels withheld for their secure fields still report the regions masked, none, so the harness reads masking it could not prove (MASKING_UNPROVEN), not a missing screenshot.
     return {
       ...this.snapshotOf(screen),
@@ -689,7 +684,8 @@ export class DesktopSurface {
     if (this.appProcess.pid === undefined) throw invalidState('the app is not running; open it with app.open()');
     const operation = withDeadline(context);
     // A locator reads the whole window whatever `snapshot` says, as on the mobile engine: the interactive read leaves out static text.
-    const screen = await this.capture(operation, undefined, false, true);
+    const read = await this.readWindows(operation, undefined, false, true);
+    const screen = this.readable(read);
     if (screen === undefined) return [];
     const sink = this.attempt?.screen;
     if (sink !== undefined) {
@@ -710,7 +706,7 @@ export class DesktopSurface {
       );
     }
     const matches = resolveExpression(expression, [screen.root]);
-    this.points.taken(operation.screen !== undefined, pointIn(screen));
+    this.points.taken(read.where, pointIn(screen));
     this.remember(matches.flatMap((match) => screen.bindings.get(match.ref.id) ?? []));
     return matches;
   }
@@ -721,7 +717,7 @@ export class DesktopSurface {
   private binding(ref: NodeRef, where: CallWindow): NodeBinding {
     const binding = this.bindings.get(ref.id);
     if (binding === undefined) throw new EngineError('NODE_STALE', `node ${ref.id} is not on the screen`, { retryable: true });
-    if (where.kind !== 'active' && binding.windowId !== namedId(where)) {
+    if (where.kind === 'pendingFirst' || (where.kind === 'window' && binding.windowId !== where.id)) {
       throw new EngineError('NODE_STALE', `node ${ref.id} is in another window than the one the call names`, { retryable: true });
     }
     // A node read before a test made another window active is not on the screen in use: the harness locates it again there.
@@ -826,7 +822,7 @@ export class DesktopSurface {
         break;
       case 'doubleTap':
         // A double click needs the real pointer; declared with `physicalInput` alone. A node with no ref (a plain view, text) takes it at its center.
-        if (binding.ref === undefined) return await this.pointAtNode(binding, 'doubleTap', operation);
+        if (binding.ref === undefined) return await this.pointAtNode(binding, 'doubleTap', where, operation);
         await this.refCommand('doubleClick', binding, operation);
         break;
       case 'focus':
@@ -849,7 +845,7 @@ export class DesktopSurface {
         await this.refCommand('scrollTo', binding, operation);
         break;
       case 'hover':
-        if (binding.ref === undefined) return await this.pointAtNode(binding, 'hover', operation);
+        if (binding.ref === undefined) return await this.pointAtNode(binding, 'hover', where, operation);
         await this.refCommand('hover', binding, operation);
         break;
       case 'fill':
@@ -982,7 +978,7 @@ export class DesktopSurface {
   }
 
   /** A pointer action at the center of a node the driver gave no ref, through the checks a point action makes: the node's window forward, the point inside it. */
-  private async pointAtNode(binding: NodeBinding, kind: 'hover' | 'doubleTap', operation: OperationContext): Promise<void> {
+  private async pointAtNode(binding: NodeBinding, kind: 'hover' | 'doubleTap', where: CallWindow, operation: OperationContext): Promise<void> {
     const what = kind === 'hover' ? 'hover' : 'double-click';
     if (binding.windowId === undefined) throw notActionable(`node ${binding.id} (${binding.role ?? 'unknown'}) has no box on screen to ${what}`);
     if (binding.states?.hidden === true) throw notActionable(`node ${binding.id} is not on screen; scroll it into view first`);
@@ -1014,7 +1010,7 @@ export class DesktopSurface {
       );
       if (other !== undefined) throw notActionable(`a ${other.role ?? 'control'} is at the center of node ${binding.id}, so a double-click there would press it; act on that control instead`);
     }
-    this.points.taken(operation.screen !== undefined, { id: binding.windowId, sheet: now?.sheet });
+    this.points.taken(where, { id: binding.windowId, sheet: now?.sheet });
     // Coming forward can reveal a control over the node: the driver checks after the move that none is under a double-click.
     await this.pointerAt(center, { kind }, operation, kind === 'doubleTap');
   }
@@ -1038,7 +1034,7 @@ export class DesktopSurface {
     const where = this.named(operation, windows);
     // A call that names a window measures in that one, and from the sheet its last read there saw.
     const observed = this.points.observed(where);
-    const measured = observed?.id ?? namedId(where);
+    const measured = where.kind === 'window' ? where.id : observed?.id;
     const target = where.kind === 'active' && measured === undefined ? this.activeWindow(windows) : windows.find((candidate) => candidate.id === measured);
     const window = target?.bounds;
     if (target === undefined || window === undefined) throw notActionable('the window the point was taken from is no longer on screen; observe again');
@@ -1093,8 +1089,8 @@ export class DesktopSurface {
     if (text.includes('\0')) throw notActionable('a NUL character cannot be typed');
     const operation = withDeadline(context);
     // A call that names a window types into that one: it is made the key window before its focused field is read.
-    const named = operation.screen === undefined ? undefined : await this.keyWindow('type', operation);
-    if (operation.screen !== undefined && named === undefined) await this.noWindowForKey();
+    const where = await this.keyWindow('type', operation);
+    if (where.kind === 'pendingFirst') await this.noWindowForKey();
     const screen = await this.capture(operation);
     if (screen === undefined && this.appProcess.pid === undefined) throw invalidState('the app is not running; open it with app.open()');
     const focused = screen === undefined ? undefined : [...screen.bindings.values()].find((binding) => binding.ref !== undefined && binding.states?.focused === true);
@@ -1109,7 +1105,7 @@ export class DesktopSurface {
     const type = (): Promise<unknown> => this.tryRef('type', focused, operation, { value: text, physical: this.options.physicalInput });
     if (options.replace) {
       // Cleared as on a keyboard, select all and then delete: the app's key handlers see the delete, and a field that takes keys but refuses an accessibility write is cleared too.
-      const window = focused.windowId ?? named ?? (await this.ownWindow(operation))?.id;
+      const window = focused.windowId ?? (where.kind === 'window' ? where.id : (await this.ownWindow(operation))?.id);
       if (window === undefined) throw invalidState('the app is not running; open it with app.open()');
       await this.selectAll(focused, window, operation);
       // The app may move focus on select all, and the delete's handler on from an emptied field: the driver sends the
@@ -1144,19 +1140,21 @@ export class DesktopSurface {
   async pressKey(key: string, context: OperationContext): Promise<void> {
     const operation = withDeadline(context);
     const combo = toCombo(key, this.platform);
-    const window = operation.screen === undefined ? (await this.ownWindow(operation))?.id : await this.keyWindow(`press ${key}`, operation);
+    const where = await this.keyWindow(`press ${key}`, operation);
+    const window = where.kind === 'window' ? where.id : where.kind === 'active' ? (await this.ownWindow(operation))?.id : undefined;
     if (window === undefined) await this.noWindowForKey();
     else await this.sendKey(combo, window, `press ${key}`, operation);
     // As after every other agent action: the app reacts to the key before the agent reads the screen again.
     await this.settle(operation);
   }
 
-  /** The window a call named for its keys, made the app's key window; undefined while the app has none. */
-  private async keyWindow(label: string, operation: OperationContext): Promise<string | undefined> {
+  /** Where a call's keys go; a window it names is made the app's key window first. */
+  private async keyWindow(label: string, operation: OperationContext): Promise<CallWindow> {
+    if (operation.screen === undefined) return { kind: 'active' };
     const windows = await this.ownWindows(operation, true);
-    const window = namedId(this.named(operation, windows));
-    if (window !== undefined) await this.makeKey(window, windows, label, operation);
-    return window;
+    const where = this.named(operation, windows);
+    if (where.kind === 'window') await this.makeKey(where.id, windows, label, operation);
+    return where;
   }
 
   /** Throws for a key with no window to go to: the app is not running, or runs with none open. */

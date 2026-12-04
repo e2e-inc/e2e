@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { launchBrowser } from '../../src/launch/launch.ts';
 import { createScreenMembers } from '../../src/page-members.ts';
 import type { BidiSurface } from '../../src/surface.ts';
-import { attempt, cleanup, fakeBrowser, operation, signal, started, type Answer } from './support/fake-browser.ts';
+import { attempt, cleanup, deferred, fakeBrowser, operation, signal, started, type Answer } from './support/fake-browser.ts';
 
 vi.mock('../../src/launch/launch.ts', async (importOriginal) => ({ ...(await importOriginal<typeof import('../../src/launch/launch.ts')>()), launchBrowser: vi.fn() }));
 
@@ -20,15 +20,14 @@ const contextOf = (params: Record<string, unknown>): string => String((params['t
 /**
  * Gives every tab of the fake a page of its own: a document and one button,
  * with ids, a URL, and a title that name the tab's browsing context, so a
- * test tells which tab a call read or acted on. `hidden` holds the tabs
- * whose document says it is hidden.
+ * test tells which tab a call read or acted on. A document says it is
+ * visible while its tab is the one in front, as in a browser.
  */
-function withPages(fake: Fake): { readonly hidden: Set<string> } {
-  const hidden = new Set<string>();
+function withPages(fake: Fake): void {
   fake.answers.set('browsingContext.getTree', (params) => ({ result: { contexts: [{ url: `http://app/${contextOf(params)}` }] } }));
   fake.answers.set('script.evaluate', (params) => {
     const context = contextOf(params);
-    return text(params['expression'] === 'document.visibilityState' ? (hidden.has(context) ? 'hidden' : 'visible') : `title of ${context}`);
+    return text(params['expression'] === 'document.visibilityState' ? (fake.front() === context ? 'visible' : 'hidden') : `title of ${context}`);
   });
   fake.answers.set('script.callFunction', (params) => {
     const context = contextOf(params);
@@ -54,7 +53,6 @@ function withPages(fake: Fake): { readonly hidden: Set<string> } {
     }
     return text(name === 'op' ? JSON.stringify({ display: context }) : 'true');
   });
-  return { hidden };
 }
 
 const BUTTON: LocatorExpression = { kind: 'selector', selector: 'button' };
@@ -68,12 +66,12 @@ const destroy = (fake: Fake, context: string): void =>
 
 async function withTwoTabs(browser: 'chromium' | 'firefox' = 'chromium') {
   const fake = fakeBrowser(browser);
-  const pages = withPages(fake);
+  withPages(fake);
   const surface = await started(fake, { browser });
   const second = await surface.openScreen(operation());
   const first = surface.openTabs()[0]!.context;
   const other = surface.openTabs()[1]!.context;
-  return { fake, pages, surface, second, first, other };
+  return { fake, surface, second, first, other };
 }
 
 describe('BidiSurface attempts', () => {
@@ -215,7 +213,10 @@ describe('BidiSurface screens', () => {
     await expect(surface.screenshot(undefined, named(second.id))).rejects.toMatchObject(closed);
     await expect(surface.activateScreen(second.id, operation())).rejects.toMatchObject(closed);
     await expect(surface.closeScreen(second.id, operation())).rejects.toMatchObject(closed);
-    await expect(surface.observe(named('tab-9'))).rejects.toMatchObject(closed);
+    // An id that never named a tab says what one that closed does.
+    const notOpen = (id: string) => ({ code: 'ACTION_FAILED', message: `screen "${id}" is not open: it closed, or the id names none; context.screens() lists the open ones` });
+    await expect(surface.observe(named(second.id))).rejects.toMatchObject(notOpen(second.id));
+    await expect(surface.observe(named('tab-9'))).rejects.toMatchObject(notOpen('tab-9'));
     expect(fake.sent.slice(from)).toEqual([]);
     expect(surface.shownTab().context).toBe(first);
   });
@@ -226,12 +227,12 @@ describe('BidiSurface screens', () => {
     expect(fake.calls('browsingContext.close').map((each) => each.params['context'])).toEqual([first]);
     // The shown tab closed, so the one left is shown; it does not become the first.
     expect(surface.shownTab().context).toBe(other);
-    await expect(surface.observe(named(FIRST_SCREEN))).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/first tab has closed/) });
+    await expect(surface.observe(named(FIRST_SCREEN))).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/first screen has closed/) });
     expect(await surface.listScreens(operation())).toMatchObject([{ id: second.id, active: true, first: false }]);
     await surface.closeScreen(second.id, operation());
     expect(await surface.listScreens(operation())).toEqual([]);
     // With no tab open the first one is not lost, so a call that names it says what one that names none does.
-    const none = { code: 'INVALID_STATE', message: expect.stringMatching(/no tab is open/) };
+    const none = { code: 'INVALID_STATE', message: expect.stringMatching(/no app page is open/) };
     await expect(surface.observe(named(FIRST_SCREEN))).rejects.toMatchObject(none);
     await expect(surface.pressKey('Enter', named(FIRST_SCREEN))).rejects.toMatchObject(none);
     await expect(surface.pressKey('Enter', operation())).rejects.toMatchObject(none);
@@ -243,7 +244,7 @@ describe('BidiSurface screens', () => {
   });
 
   it('never makes a tab the app opened the first one, whichever of it opening and the last tab closing came first', async () => {
-    const closed = { code: 'ACTION_FAILED', message: expect.stringMatching(/first tab has closed/) };
+    const closed = { code: 'ACTION_FAILED', message: expect.stringMatching(/first screen has closed/) };
     for (const order of ['opened, then closed', 'closed, then opened'] as const) {
       const fake = fakeBrowser();
       withPages(fake);
@@ -318,10 +319,12 @@ describe('BidiSurface input on Firefox', () => {
   /** The commands that move the front or send input, since `from`, each with the tab it went to. */
   const frontAndInput = (fake: Fake, from: number): string[][] =>
     fake.sent.slice(from).filter((each) => each.method === 'browsingContext.activate' || each.method === 'input.performActions').map((each) => [each.method, contextOf(each.params)]);
+  const activations = (fake: Fake, from: number): string[] => targets(fake, 'browsingContext.activate', from);
+  /** Lets the commands on their way reach the fake, and their answers the surface. */
+  const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 20));
 
   it('brings a hidden tab to the front for its gesture, then gives the front back to the shown tab', async () => {
-    const { fake, pages, surface, second, first, other } = await withTwoTabs('firefox');
-    pages.hidden.add(other);
+    const { fake, surface, second, first, other } = await withTwoTabs('firefox');
     const from = fake.sent.length;
     await surface.performAt({ x: 10, y: 10 }, { kind: 'tap' }, named(second.id));
     // In front first, its pointer placed there, then the tap; then the shown tab in front again, its pointer placed there.
@@ -333,38 +336,139 @@ describe('BidiSurface input on Firefox', () => {
       ['input.performActions', first],
     ]);
     expect(surface.shownTab().context).toBe(first);
+    expect(fake.front()).toBe(first);
   });
 
   it('gives the front back to the shown tab after a gesture on the first tab behind it, one that failed too', async () => {
-    const { fake, pages, surface, second, first, other } = await withTwoTabs('firefox');
+    const { fake, surface, second, first, other } = await withTwoTabs('firefox');
     await surface.activateScreen(second.id, operation());
-    pages.hidden.add(first);
+    expect(fake.front()).toBe(other);
     let from = fake.sent.length;
     await surface.pressKey('Enter', named(FIRST_SCREEN));
-    expect(frontAndInput(fake, from).filter(([method]) => method === 'browsingContext.activate')).toEqual([['browsingContext.activate', first], ['browsingContext.activate', other]]);
+    expect(activations(fake, from)).toEqual([first, other]);
     from = fake.sent.length;
     await expect(surface.input('mouse.down', () => Promise.reject(new Error('the gesture failed')), named(FIRST_SCREEN))).rejects.toThrow(/the gesture failed/);
     expect(frontAndInput(fake, from).at(-2)).toEqual(['browsingContext.activate', other]);
+    expect(fake.front()).toBe(other);
   });
 
-  it('keeps the front for the shown tab after its own gesture, and for a tab that was not hidden', async () => {
-    const { fake, pages, surface, second, first } = await withTwoTabs('firefox');
-    pages.hidden.add(first);
+  it('brings the shown tab forward for its own gesture when a tab the app opened took the front, and keeps it there', async () => {
+    const { fake, surface, first } = await withTwoTabs('firefox');
+    popup(fake, 'popup');
+    fake.bringToFront('popup');
     const from = fake.sent.length;
     await surface.pressKey('Enter', operation());
-    await surface.pressKey('Enter', named(second.id));
-    expect(frontAndInput(fake, from).filter(([method]) => method === 'browsingContext.activate')).toEqual([['browsingContext.activate', first]]);
+    expect(activations(fake, from)).toEqual([first]);
+    expect(fake.front()).toBe(first);
+  });
+
+  it('moves nothing for a gesture on the tab in front, the shown one or not', async () => {
+    const { fake, surface, first } = await withTwoTabs('firefox');
+    popup(fake, 'popup');
+    fake.bringToFront('popup');
+    const from = fake.sent.length;
+    await surface.pressKey('Enter', named('tab-3'));
+    expect(activations(fake, from)).toEqual([]);
+    expect(fake.front()).toBe('popup');
+    expect(surface.shownTab().context).toBe(first);
   });
 
   it('leaves a visible tab, and the only tab of an attempt, where they are', async () => {
     const { fake, surface, second } = await withTwoTabs('firefox');
-    await surface.pressKey('Enter', named(second.id));
+    await surface.pressKey('Enter', operation());
     await surface.closeScreen(second.id, operation());
     const from = fake.sent.length;
     await surface.pressKey('Enter', operation());
     expect(fake.calls('browsingContext.activate')).toHaveLength(0);
     // With one tab open nothing asks whether it is hidden.
     expect(fake.sent.slice(from).filter((each) => each.method === 'script.evaluate')).toEqual([]);
+  });
+
+  it('stops waiting for a front the browser never gives back, and places no pointer once it does', async () => {
+    const { fake, surface, second, first } = await withTwoTabs('firefox');
+    const restored = deferred<Answer>();
+    fake.answers.set('browsingContext.activate', (params) => (contextOf(params) === first ? restored.promise : { result: {} }));
+    await surface.pressKey('Enter', named(second.id));
+    // The next gesture has its turn, and asks for the front itself.
+    fake.answers.delete('browsingContext.activate');
+    await surface.pressKey('Enter', operation(500));
+    expect(fake.front()).toBe(first);
+    const from = fake.sent.length;
+    restored.resolve({ result: {} });
+    await settled();
+    expect(fake.sent.slice(from)).toEqual([]);
+  });
+
+  it('gives the turn up when its tab does not come to the front in the time of the step, sending no input', async () => {
+    const { fake, surface, second, first, other } = await withTwoTabs('firefox');
+    const visibility = fake.answers.get('script.evaluate')!;
+    const asked = deferred<Answer>();
+    fake.answers.set('script.evaluate', (params) => (contextOf(params) === other && params['expression'] === 'document.visibilityState' ? asked.promise : visibility(params)));
+    const from = fake.sent.length;
+    await expect(surface.pressKey('Enter', operation(100, second.id))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    await surface.pressKey('Enter', operation(500));
+    expect(targets(fake, 'input.performActions', from)).toEqual([first]);
+    // An answer that comes after the step ended moves no front.
+    asked.resolve(text('hidden'));
+    await settled();
+    expect(activations(fake, from)).toEqual([]);
+  });
+
+  it('shows a tab in turn with a gesture on it, so the tab shown is the one in front', async () => {
+    const { fake, surface, second, first, other } = await withTwoTabs('firefox');
+    const gesture = deferred<void>();
+    const answered = deferred<Answer>();
+    let activated = 0;
+    // The second time the tab behind is asked forward is `screen.activate()`: the first is its gesture.
+    fake.answers.set('browsingContext.activate', (params) => (contextOf(params) === other && (activated += 1) === 2 ? answered.promise : { result: {} }));
+    const acting = surface.input('mouse.down', () => gesture.promise, named(second.id));
+    await settled();
+    expect(fake.front()).toBe(other);
+    const showing = surface.activateScreen(second.id, operation());
+    await settled();
+    gesture.resolve();
+    await acting;
+    await settled();
+    answered.resolve({ result: {} });
+    await showing;
+    expect(surface.shownTab().context).toBe(other);
+    expect(fake.front()).toBe(other);
+    expect(first).not.toBe(other);
+  });
+});
+
+describe('BidiSurface tabs that could not be set up', () => {
+  const refuseSizing = (fake: Fake, refused: (context: string) => boolean): void => {
+    fake.answers.set('browsingContext.setViewport', (params) => (refused(contextOf(params)) ? { error: 'unknown error' } : { result: {} }));
+  };
+
+  it('closes and forgets a tab whose setup failed', async () => {
+    const fake = fakeBrowser();
+    withPages(fake);
+    const surface = await started(fake);
+    const first = surface.openTabs()[0]!.context;
+    refuseSizing(fake, (context) => context !== first);
+    await expect(surface.openScreen(operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    await expect(surface.openTab(operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    expect(surface.openTabs().map((tab) => tab.context)).toEqual([first]);
+    expect(fake.calls('browsingContext.close').map((each) => each.params['context'])).toEqual(fake.calls('browsingContext.create').slice(1).map((_, index) => `tab${String(index + 3)}`));
+    expect((await surface.listScreens(operation())).map((screen) => screen.id)).toEqual(['tab-1']);
+    expect(surface.shownTab().context).toBe(first);
+  });
+
+  it('leaves no first tab behind a navigation whose tab could not be set up, so the next one opens it', async () => {
+    const fake = fakeBrowser();
+    withPages(fake);
+    const surface = await started(fake);
+    await surface.closeScreen(FIRST_SCREEN, operation());
+    refuseSizing(fake, () => true);
+    await expect(surface.open('http://app/next', named(FIRST_SCREEN))).rejects.toThrow(/navigation failed/);
+    expect(surface.openTabs()).toEqual([]);
+    expect(fake.calls('browsingContext.navigate')).toEqual([]);
+    await expect(surface.observe(named(FIRST_SCREEN))).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    fake.answers.delete('browsingContext.setViewport');
+    await surface.open('http://app/next', named(FIRST_SCREEN));
+    expect(await surface.listScreens(operation())).toMatchObject([{ active: true, first: true }]);
   });
 });
 

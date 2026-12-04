@@ -12,7 +12,7 @@
  * says which URLs a test may open.
  */
 
-import type { BrowserContext, Download, Page, Request, Response, Route } from 'playwright-core';
+import type { Download, Request, Response, Route } from 'playwright-core';
 import type { ActionOptions, Expectable, JsonValue, Locator, Screen, TextMatch, WebResponse } from '@e2e-dev/core';
 import {
   Deadline,
@@ -48,7 +48,7 @@ import {
 import { cookieUrlsLabel, resolveCookieUrl, resolveCookieUrls, validateCookies } from './cookies.ts';
 import type { AttemptTab } from './attempt-session.ts';
 import type { DialogHandler } from './dialogs.ts';
-import { saveDownloadsTo, saveFromBrowser, saveLocally } from './downloads.ts';
+import { onDownloads, saveDownloadsTo, saveFromBrowser, saveLocally } from './downloads.ts';
 import { isTestErrorCode, message as causeMessage, translatePwError } from './support.ts';
 import { createPageMembers, requireSelector } from './page-members.ts';
 import { initScriptLabel, testInitScriptSource } from './init-scripts.ts';
@@ -537,25 +537,6 @@ interface StoredRoute {
 type DownloadedFile = { path: string; absolutePath: string; suggestedFilename: string };
 
 /**
- * Hears the downloads of every tab of a context, the ones that open later
- * too, until what it returns is called. Playwright tells a download to its
- * page only, and the trigger's tab need not be the active one.
- */
-function onDownloads(context: BrowserContext, listener: (download: Download) => void): () => void {
-  const watched = new Set<Page>();
-  const watch = (page: Page): void => {
-    watched.add(page);
-    page.on('download', listener);
-  };
-  for (const page of context.pages()) watch(page);
-  context.on('page', watch);
-  return () => {
-    context.off('page', watch);
-    for (const page of watched) page.off('download', listener);
-  };
-}
-
-/**
  * Runs `trigger` once and saves the first `count` downloads it starts, in
  * start order, each attached as a `download` artifact. One budget bounds the
  * start, completion and save of every file; on failure the unfinished
@@ -772,11 +753,13 @@ export function createBrowserFixture(surface: PlaywrightSurface, context: Engine
     requestOf: (candidate: Candidate) => Request,
     failures: PredicateFailures,
   ): ((view: (candidate: Candidate) => View) => (candidate: Candidate) => boolean | Promise<boolean>) => {
-    if (typeof wanted === 'function') return (view) => (candidate) => failures.call(wanted, view(candidate));
+    // The context also reports what a service worker fetches itself, which a page never saw: the wait is for a request of a page, in any tab.
+    const ofPage = (candidate: Candidate): boolean => requestOf(candidate).serviceWorker() === null;
+    if (typeof wanted === 'function') return (view) => (candidate) => ofPage(candidate) && failures.call(wanted, view(candidate));
     const { matches } = urlPattern(wanted.url, baseHref);
     return () => (candidate) => {
       const request = requestOf(candidate);
-      return matches(request.url()) && routeMethodMatches(wanted, request.method());
+      return ofPage(candidate) && matches(request.url()) && routeMethodMatches(wanted, request.method());
     };
   };
 
@@ -841,17 +824,11 @@ export function createBrowserFixture(surface: PlaywrightSurface, context: Engine
     },
     goto: tabCalls.goto,
     reload: (options) =>
-      navigation('browser.reload', options, (operation) => surface.navigating(async () => {
-        await surface.requirePage().reload({ waitUntil: 'load', timeout: operation.timeoutMs });
-      }, operation)),
+      navigation('browser.reload', options, (operation) => surface.navigating(operation, (page) => page.reload({ waitUntil: 'load', timeout: operation.timeoutMs }))),
     back: (options) =>
-      navigation('browser.back', options, (operation) => surface.navigating(async () => {
-        await surface.requirePage().goBack({ waitUntil: 'load', timeout: operation.timeoutMs });
-      }, operation)),
+      navigation('browser.back', options, (operation) => surface.navigating(operation, (page) => page.goBack({ waitUntil: 'load', timeout: operation.timeoutMs }))),
     forward: (options) =>
-      navigation('browser.forward', options, (operation) => surface.navigating(async () => {
-        await surface.requirePage().goForward({ waitUntil: 'load', timeout: operation.timeoutMs });
-      }, operation)),
+      navigation('browser.forward', options, (operation) => surface.navigating(operation, (page) => page.goForward({ waitUntil: 'load', timeout: operation.timeoutMs }))),
     url: () => currentUrl(),
     title: () => currentTitle(),
     waitForURL: (url, options) => {

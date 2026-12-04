@@ -91,6 +91,10 @@ test('refuses what create() cannot make', { sessions: ['reviewer'] }, async ({ a
     own: await refusal(context.create({ name: 'default' })),
     launch: await refusal(context.create({ name: 'launch-1' })),
     twice: await refusal(context.create({ name: 'open' })),
+    otherCase: await refusal(context.create({ name: 'OPEN' })),
+    launchCase: await refusal(context.create({ name: 'Launch-2' })),
+    video: await refusal(context.create({ name: 'Video' })),
+    part: await refusal(context.create({ name: 'guest-part2' })),
     extra: await refusal(context.create({ name: 'other', sesion: 'reviewer' })),
     unlisted: await refusal(context.create({ name: 'other', session: 'stranger' })),
     closeOwn: await refusal(context.close()),
@@ -270,7 +274,8 @@ describe('context.create() inside a test', { timeout: 120_000 }, () => {
     expect(globals.contextCreateClosed?.after).toMatch(/^CANCELLED: .*context "guest" is closed/);
     expect(attempt.steps.filter((step) => step.actor === 'guest').map((step) => [step.label, step.status])).toEqual([['/first', 'passed'], ['/after-close', 'cancelled'], ['/second', 'passed']]);
     const videos = attempt.artifacts.filter((artifact) => artifact.kind === 'video' && artifact.actor === 'guest');
-    expect(videos.map((video) => path.basename(video.path!))).toEqual(['guest.webm', 'guest-part2.webm']);
+    // The second context of the name has a video of its own, which no name can be mistaken for: `~` is in none.
+    expect(videos.map((video) => path.basename(video.path!))).toEqual(['guest.webm', 'guest~2.webm']);
   });
 
   it('makes a sibling of the test from a made context', () => {
@@ -287,6 +292,11 @@ describe('context.create() inside a test', { timeout: 120_000 }, () => {
     expect(refused['own']).toMatch(/^INVALID_ARGUMENT: .*"default": that is the test's own/);
     expect(refused['launch']).toMatch(/^INVALID_ARGUMENT: .*"launch-1"/);
     expect(refused['twice']).toMatch(/^INVALID_ARGUMENT: .*already made a context named "open"/);
+    // Two names that differ only in case would share a video file and a screenshot name.
+    expect(refused['otherCase']).toMatch(/^INVALID_ARGUMENT: .*already made a context named "OPEN".*case does not tell two names apart/);
+    expect(refused['launchCase']).toMatch(/^INVALID_ARGUMENT: .*"Launch-2": a session opened with launch\(\) is called that/);
+    expect(refused['video']).toMatch(/^INVALID_ARGUMENT: .*"Video": the test's own video is called that/);
+    expect(refused['part']).toMatch(/^INVALID_ARGUMENT: .*"guest-part2": a later part of a video is called that/);
     expect(refused['fromMade']).toMatch(/^INVALID_ARGUMENT: .*already made a context named "open"/);
     expect(refused['extra']).toMatch(/^INVALID_ARGUMENT: .*sesion/);
     expect(refused['unlisted']).toMatch(/^INVALID_CONFIG: .*session: "stranger".*does not list.*add sessions: \["stranger"\] to the test's options/s);
@@ -332,6 +342,111 @@ describe('context.create() inside a test', { timeout: 120_000 }, () => {
     const acts = attempt.steps.filter((step) => step.api === 'agent.act');
     expect(acts.map((step) => [step.actor, step.cache?.mode])).toEqual([[undefined, 'self-finalized'], ['reviewer', 'self-finalized'], ['reviewer', 'self-finalized']]);
     expect(calls.count).toBe(callsOfFirstRun);
+  });
+});
+
+const OWN_CHECKS = `import { test, expect } from 'e2e';
+
+test('only the made context checks what its agent did', async ({ context }) => {
+  const reviewer = await context.create({ name: 'reviewer' });
+  await reviewer.app.open();
+  await reviewer.agent.act('increment the counter');
+  await expect(reviewer.screen.getByRole('status', 'Count')).toHaveText('1');
+});
+
+test('nothing checks what the made context\\'s agent did', async ({ context }) => {
+  const reviewer = await context.create({ name: 'reviewer' });
+  await reviewer.app.open();
+  await reviewer.agent.act('increment the counter');
+});
+
+test('makes a context again under a closed one\\'s name', async ({ context }) => {
+  const first = await context.create({ name: 'Guest' });
+  await first.app.open();
+  await first.agent.act('increment the counter');
+  await expect(first.screen.getByRole('status', 'Count')).toHaveText('1');
+  await first.close();
+  const again = await context.create({ name: 'guest' });
+  await again.app.open();
+  await again.agent.act('increment the counter');
+  await expect(again.screen.getByRole('status', 'Count')).toHaveText('1');
+});
+`;
+
+describe('a made context\'s own checks, and a name taken again', { timeout: 60_000 }, () => {
+  let outcome: RunOutcome;
+  let project: FixtureProject;
+
+  beforeAll(async () => {
+    const fake = createFakeEngine({ video: true, sibling: true, scene });
+    project = createProject({ 'tests/own.e2e.ts': OWN_CHECKS });
+    outcome = await runExisting(project, {
+      config: engineConfig(fake.engine, { video: 'on', actionTimeout: 300, assertionTimeout: 300, agents: { default: { executor: incrementExecutor({ count: 0 }) } }, cache: 'read-write' }),
+    });
+  }, 60_000);
+
+  afterAll(() => project?.cleanup());
+
+  const actsOf = (title: string) => {
+    const attempt = resultByTitle(outcome, title).attempts[0]!;
+    expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
+    return attempt.steps.filter((step) => step.api === 'agent.act').map((step) => [step.actor, step.cache?.write]);
+  };
+
+  it('saves a recording that only a check of the made context confirmed, and none that nothing confirmed', () => {
+    expect(actsOf('only the made context checks what its agent did')).toEqual([['reviewer', 'saved']]);
+    expect(actsOf('nothing checks what the made context\'s agent did')).toEqual([['reviewer', 'unconfirmed']]);
+  });
+
+  it('keys the second context of a name apart from the first, whatever the case: its recordings and its video', () => {
+    const title = 'makes a context again under a closed one\'s name';
+    expect(actsOf(title)).toEqual([['Guest', 'saved'], ['guest', 'saved']]);
+    const recorded = readEntries(project).map(({ entry }) => entry.payload.recordedFor);
+    expect(recorded.map((step) => [step?.actor, step?.callIndex]).toSorted()).toEqual([['Guest', 0], ['guest~2', 0], ['reviewer', 0]].toSorted());
+    const videos = resultByTitle(outcome, title).attempts[0]!.artifacts.filter((artifact) => artifact.kind === 'video' && artifact.actor !== undefined);
+    expect(videos.map((video) => [video.actor, path.basename(video.path!)])).toEqual([['Guest', 'Guest.webm'], ['guest', 'guest~2.webm']]);
+  });
+});
+
+const CANCELLED = `import { test } from 'e2e';
+
+test('never awaits the context it makes', async ({ app, context }) => {
+  await app.open();
+  context.create({ name: 'late' });
+  // Long enough for the context's engine to have begun starting.
+  await new Promise((resolve) => setTimeout(resolve, 100));
+});
+
+test('runs next', async ({ app }) => {
+  await app.open();
+});
+`;
+
+describe('a create() the test left in flight', { timeout: 60_000 }, () => {
+  it('has closed what it opened before the next test starts', async () => {
+    const order: string[] = [];
+    const fake = createFakeEngine({
+      sibling: true,
+      scene,
+      // The made context's engine is still starting when the body ends, and ignores the cancellation, as a browser launch does.
+      onInit: async () => {
+        order.push('init');
+        if (order.length > 1) await new Promise((resolve) => setTimeout(resolve, 400));
+      },
+      onStartAttempt: (_context, index) => { order.push(`start:${index}`); },
+      onDispose: () => { order.push('dispose'); },
+    });
+    const { outcome, project } = await runProject({ 'tests/one.e2e.ts': CANCELLED }, { config: engineConfig(fake.engine, { cleanupTimeout: 5_000 }) });
+    try {
+      const failed = resultByTitle(outcome, 'never awaits the context it makes').attempts[0]!;
+      expect(failed.error).toMatchObject({ code: 'STEP_NOT_AWAITED' });
+      expect(failed.cleanup).toBe('complete');
+      expect(resultByTitle(outcome, 'runs next').status).toBe('passed');
+      // The test's engine, its first attempt, the context's engine starting then ending, and only then the next test.
+      expect(order).toEqual(['init', 'start:0', 'init', 'dispose', 'start:1', 'dispose']);
+    } finally {
+      project.cleanup();
+    }
   });
 });
 
@@ -384,6 +499,10 @@ test('Both users see the counter', async ({ app, screen, context }) => {
   await expect(reviewer.screen).toHaveScreenshot({ timeout: 1000 });
   await expect(reviewer.screen).toHaveScreenshot({ timeout: 1000 });
   await expect(reviewer.screen).toHaveScreenshot('reviewer-home.png', { timeout: 1000 });
+  await reviewer.close();
+  const again = await context.create({ name: 'reviewer' });
+  await again.app.open('/');
+  await expect(again.screen).toHaveScreenshot({ timeout: 1000 });
 });
 `;
 
@@ -404,10 +523,12 @@ describe('toHaveScreenshot on a made context', { timeout: 60_000 }, () => {
       expect(readdirSync(path.join(project.dir, 'tests', 'shots.e2e.ts-snapshots')).toSorted()).toEqual([
         `both-users-see-the-counter--reviewer-1${suffix}`,
         `both-users-see-the-counter--reviewer-2${suffix}`,
+        // The second context of the name counts from 1 again, in files of its own.
+        `both-users-see-the-counter--reviewer~2-1${suffix}`,
         `both-users-see-the-counter-1${suffix}`,
         `reviewer-home${suffix}`,
       ]);
-      expect(attempt.steps.filter((step) => step.api === 'expect.toHaveScreenshot').map((step) => step.actor)).toEqual([undefined, 'Reviewer', 'Reviewer', 'Reviewer']);
+      expect(attempt.steps.filter((step) => step.api === 'expect.toHaveScreenshot').map((step) => step.actor)).toEqual([undefined, 'Reviewer', 'Reviewer', 'Reviewer', 'reviewer']);
     } finally {
       project.cleanup();
     }

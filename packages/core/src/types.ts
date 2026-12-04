@@ -678,8 +678,8 @@ export interface Context {
 export interface ContextOptions {
   /**
    * What the context is called: its steps in the report, its video, and its
-   * agent's recordings carry it. Unique among the test's open contexts, and
-   * never `default`. 1 through 64 ASCII letters, numbers, "_", "-", or ".".
+   * agent's recordings carry it. 1 through 64 ASCII letters, numbers, "_", "-", or ".", unique among the test's open contexts by more than case.
+   * Never `default`, `video`, `launch-<n>`, or a name ending in `-part<n>`.
    */
   name: string;
   /**

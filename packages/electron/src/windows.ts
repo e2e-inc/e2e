@@ -44,6 +44,20 @@ export function screenId(window: AppWindow): string {
   return String(window.serial);
 }
 
+/**
+ * Where a call goes among the app's windows: the shown one for a call that
+ * names no screen, else the one its screen names. `none` is an app with no
+ * open window, which leaves no first one to have closed: the next to open is
+ * both. `closed` is a window a call names that is no longer open, which no
+ * other stands in for. What either fails with is the caller's to say.
+ */
+export type CallWindow = { readonly kind: 'window'; readonly window: AppWindow } | { readonly kind: 'none' } | { readonly kind: 'closed'; readonly screen: string };
+
+/** The failure of a call that names a window no longer open: never a read of another window in its place. */
+export function closedScreen(screen: string): TestError {
+  return new TestError('ACTION_FAILED', `${screen === FIRST_SCREEN ? 'the first window, the one `screen` stays on,' : 'the window'} has closed; context.screens() lists the open ones`);
+}
+
 export class Windows {
   private readonly byPage = new Map<PageTarget, AppWindow>();
   private shownWindow: AppWindow | undefined;
@@ -171,42 +185,26 @@ export class Windows {
     return this.byPage.get(window.page) === window && isOpen(window);
   }
 
-  /** The open window a screen id or `FIRST_SCREEN` names; a closed one, or none, is the test's to hear of. */
-  named(screen: string): AppWindow {
-    const window = screen === FIRST_SCREEN ? this.first() : this.open().find((each) => screenId(each) === screen);
-    if (window === undefined) throw new TestError('ACTION_FAILED', `${screen === FIRST_SCREEN ? 'the first window, the one `screen` stays on,' : 'the window'} has closed; context.screens() lists the open ones`);
-    return window;
-  }
-
-  /**
-   * The window an operation goes to: the shown one when it names none, else
-   * the one it names, which is never swapped for another. Undefined when the
-   * app has no open window at all, which leaves no first one to have closed:
-   * the next to open is both.
-   */
-  target(screen: string | undefined): AppWindow | undefined {
-    if (screen === undefined) return this.current();
-    if (screen === FIRST_SCREEN && this.open().length === 0) return undefined;
-    return this.named(screen);
-  }
-
-  /** The window an operation goes to, or why there is none. */
-  requireTarget(screen: string | undefined): AppWindow {
-    const window = this.target(screen);
-    if (window === undefined) throw invalidState('the app has no open window');
-    return window;
+  /** Where a call goes, by its `OperationContext.screen`. Never throws: every caller maps `none` and `closed` to its own failure. */
+  resolve(screen: string | undefined): CallWindow {
+    const open = this.open();
+    const window = screen === undefined ? this.current() : screen === FIRST_SCREEN ? this.first() : open.find((each) => screenId(each) === screen);
+    if (window !== undefined) return { kind: 'window', window };
+    return screen === undefined || (screen === FIRST_SCREEN && open.length === 0) ? { kind: 'none' } : { kind: 'closed', screen };
   }
 
   /**
    * The window and backend node a ref names, in the window `screen` names or
    * else the shown one; a stale error when the node is gone or from another
-   * window.
+   * window, and `ACTION_FAILED` when the window the call names has closed.
    */
   bind(ref: NodeRef, screen?: string): { readonly window: AppWindow; readonly backendNodeId: number } {
     const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(ref.id);
     if (match === null) throw stale(`node ${ref.id} is not a node of this app`);
-    const window = this.target(screen);
-    if (window === undefined || window.serial !== Number(match[1])) throw stale(screen === undefined ? `node ${ref.id} is in a window that is not shown now` : `node ${ref.id} is in another window than the one the call names`);
+    const where = this.resolve(screen);
+    if (where.kind === 'closed') throw closedScreen(where.screen);
+    if (where.kind === 'none' || where.window.serial !== Number(match[1])) throw stale(screen === undefined ? `node ${ref.id} is in a window that is not shown now` : `node ${ref.id} is in another window than the one the call names`);
+    const { window } = where;
     if (window.page.generation !== Number(match[2])) throw stale(`node ${ref.id} is in a document the window no longer shows`);
     return { window, backendNodeId: Number(match[3]) };
   }

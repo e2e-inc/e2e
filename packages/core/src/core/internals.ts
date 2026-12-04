@@ -10,7 +10,7 @@ import type { ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
 import { currentAttempt } from '../expect/attempt.ts';
 import { currentPollScope, outlivesTest } from '../expect/poll-scope.ts';
 import { TestError } from '../internal/errors.ts';
-import type { AttemptGuests, GuestSession, GuestSteps } from '../run/guest-steps.ts';
+import type { AttemptGuests, GuestSession, GuestSteps, MadeGuest } from '../run/guest-steps.ts';
 import type { SessionScreenshot, SessionVideo } from '../run/records.ts';
 import type { StandaloneAttempt } from '../run/standalone-attempt.ts';
 import type { StepProgress, StepRecord, StepRecorder } from '../run/steps.ts';
@@ -86,6 +86,8 @@ export interface SessionGuest {
   readonly signal: AbortSignal | undefined;
   /** Takes the error the opening failed with: told already when the test gave the session up, else the caller's to meet, and the test's seat is given back. */
   failed(error: unknown): void;
+  /** Takes the opening itself, for the test the session is opening for to wait out when it cancels it (`GuestSeat.wait`). */
+  opening(work: Promise<unknown>): void;
   /** Takes each progress of the session's recorder with its record of the step. */
   readonly mirror: (progress: StepProgress, record: StepRecord) => void;
   /** Hands over the open session. False when the test it was opening for gave it up: it is the caller's to close. */
@@ -100,6 +102,7 @@ export interface SessionGuest {
 
 /** The guest of a session a test owns, which also reads its place in the test's record: only a context the test made does. */
 export interface OwnedGuest extends SessionGuest {
+  readonly signal: AbortSignal;
   /** See `GuestSteps.verified`. Nothing before the session is attached. */
   verified(index: number): void;
   /** See `GuestSteps.placed`. Undefined before the session is attached. */
@@ -118,9 +121,9 @@ export function sessionGuest(): SessionGuest {
   return opener === undefined ? visitingGuest() : ownedGuest(opener);
 }
 
-/** The guest of a session a running test is opening: `name` is what its steps are told under, for a context the test made, else the next `launch-N`. */
-export function ownedGuest(opener: AttemptGuests, name?: string): OwnedGuest {
-  const seat = opener.session(name);
+/** The guest of a session a running test is opening: `made` for a context the test made, else a `launch()` session, told under the next `launch-N`. */
+export function ownedGuest(opener: AttemptGuests, made?: MadeGuest): OwnedGuest {
+  const seat = opener.session(made);
   let steps: GuestSteps | undefined;
   const pendingScreenshots = new Set<Promise<void>>();
   const trackScreenshot = (work: Promise<void> | undefined): void => {
@@ -136,6 +139,7 @@ export function ownedGuest(opener: AttemptGuests, name?: string): OwnedGuest {
       // The caller meets this rejection, so nothing of the opening is left running in the test.
       else seat.release?.();
     },
+    opening: (work) => seat.wait?.(work),
     mirror: (progress, record) => steps?.progress(progress, record),
     attach: (session) => {
       steps = seat.take(session);
@@ -167,6 +171,7 @@ function visitingGuest(): SessionGuest {
     recordsVideo: false,
     signal: undefined,
     failed: () => undefined,
+    opening: () => undefined,
     mirror: (progress, record) => {
       if (progress.phase === 'start') {
         const guests = currentGuests();

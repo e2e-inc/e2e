@@ -4,11 +4,13 @@
  * remote browser does not have, so the download is canceled. A provider
  * that serves downloads names a directory on the browser's own disk; the
  * browser saves there, and the provider reads each finished file back.
+ * Wherever the browser runs, a download is heard on the context
+ * (`onDownloads`): the tab that starts one need not be the active one.
  */
 
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { Browser, BrowserContext, CDPSession, Download } from 'playwright-core';
+import type { Browser, BrowserContext, CDPSession, Download, Page } from 'playwright-core';
 import { EngineError } from '@e2e-dev/core/engine';
 import type { LeaseDownloads } from './provider.ts';
 import { invalidState, message } from './support.ts';
@@ -49,6 +51,25 @@ export async function saveDownloadsTo(context: BrowserContext, dir: string, sign
     eventsEnabled: true,
     ...(browserContextId === undefined ? {} : { browserContextId }),
   });
+}
+
+/**
+ * Hears the downloads of every tab of a context, the ones that open later
+ * too, until what it returns is called. Playwright tells a download to its
+ * page only, and the trigger's tab need not be the active one.
+ */
+export function onDownloads(context: BrowserContext, listener: (download: Download) => void): () => void {
+  const watched = new Set<Page>();
+  const watch = (page: Page): void => {
+    watched.add(page);
+    page.on('download', listener);
+  };
+  for (const page of context.pages()) watch(page);
+  context.on('page', watch);
+  return () => {
+    context.off('page', watch);
+    for (const page of watched) page.off('download', listener);
+  };
 }
 
 /**

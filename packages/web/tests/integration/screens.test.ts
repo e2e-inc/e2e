@@ -68,6 +68,8 @@ function nodesOf(snapshot: EngineSnapshot): SemanticNode[] {
 }
 
 describe('screens', () => {
+  /** The answers to the requests for `/held`, each sent when it is called. */
+  const held: (() => void)[] = [];
   let server: Server;
   let url: string;
   let artifactsDir: string;
@@ -77,6 +79,13 @@ describe('screens', () => {
       if (request.url === '/export') {
         response.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': 'attachment; filename="export.csv"' });
         response.end('a,b\n');
+        return;
+      }
+      if (request.url === '/held') {
+        held.push(() => {
+          response.writeHead(200, { 'content-type': 'text/html' });
+          response.end(PAGES['/other']);
+        });
         return;
       }
       const page = PAGES[request.url ?? ''];
@@ -313,7 +322,7 @@ describe('screens', () => {
       const [count] = await engine.locate!(COUNT, on);
       await engine.screens!.close(popup.id, operation());
       expect((await list(engine)).map((screen) => screen.title)).toEqual(['Opener']);
-      const closed = { code: 'ACTION_FAILED', message: expect.stringContaining('has closed') };
+      const closed = { code: 'ACTION_FAILED', message: `screen ${JSON.stringify(popup.id)} is not open: it closed, or the id names none; context.screens() lists the open ones` };
       await expect(engine.observe!(on)).rejects.toMatchObject(closed);
       await expect(engine.locate!(HEADING, on)).rejects.toMatchObject(closed);
       await expect(engine.perform!(count!.ref, { kind: 'tap' }, on)).rejects.toMatchObject(closed);
@@ -377,6 +386,34 @@ describe('screens', () => {
       await members(popup.id).evaluate("setTimeout(() => { location.href = '/popup'; }, 0)");
       await expect.poll(() => [...went], { timeout: 10_000 }).toContain(`a background tab navigated to ${url}/popup`);
       expect(went.filter((line) => line.endsWith('/other'))).toEqual([]);
+    });
+  });
+
+  it('a navigation of the tab shown stays that tab\'s when another tab is shown while it runs', async () => {
+    await withAttempt(async ({ engine, browser, went }) => {
+      const popup = await openPopup(engine);
+      const going = browser.goto('/held');
+      await expect.poll(() => held.length, { timeout: 10_000 }).toBe(1);
+      await engine.screens!.activate(popup.id, operation());
+      held.pop()!();
+      await going;
+      expect((await engine.observe!(operation(FIRST_SCREEN))).location).toBe(`${url}/held`);
+      // The step that navigated tells where it went: the app log has no line of a background tab for it.
+      expect(went.filter((line) => line.endsWith('/held'))).toEqual([]);
+    });
+  });
+
+  it('a route that aborts a navigation after another tab is shown is still the cause it fails with', async () => {
+    await withAttempt(async ({ engine, browser }) => {
+      const popup = await openPopup(engine);
+      await browser.route('**/aborted', async (route) => {
+        await engine.screens!.activate(popup.id, operation());
+        await route.abort();
+      });
+      await expect(browser.goto('/aborted')).rejects.toMatchObject({
+        code: 'ACTION_FAILED',
+        message: expect.stringContaining(`navigation failed: a route aborted the request for ${url}/aborted`),
+      });
     });
   });
 

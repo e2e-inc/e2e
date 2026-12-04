@@ -1,7 +1,8 @@
 /**
  * In-memory tabs or windows for the fake engine's `screens` capability: one
  * screen titled `Main` to start with, others as the test opens them the way
- * an app would, through `add`.
+ * an app would, through `add`. Each has content of its own, which the fake
+ * engine reads and acts on for the screen a call names (`resolve`).
  */
 
 import type { EngineScreen, EngineScreens, OperationContext } from '@e2e-dev/core/lib/engine/index';
@@ -17,6 +18,12 @@ export interface FakeScreens {
   add(title: string): string;
   /** The open screens, in the order they opened. */
   list(): readonly EngineScreen[];
+  /**
+   * The open screen a call goes to: the one `screen` names (`FIRST_SCREEN`,
+   * or an id), else the active one. `ACTION_FAILED` for one that has closed,
+   * as the contract says, never another in its place.
+   */
+  resolve(screen: string | undefined): EngineScreen;
   /** Changes what the engine answers `screens.list` with from now on: another order, a screen left out, an id the contract refuses. */
   relist(answer: (open: readonly EngineScreen[]) => readonly EngineScreen[]): void;
 }
@@ -27,7 +34,7 @@ export function createFakeScreens(options: {
   /** Told every call with the operation it arrived with. */
   readonly record: (method: string, operation: OperationContext) => void;
 }): FakeScreens {
-  const first = 'screen-1';
+  let first = 'screen-1';
   const open: { readonly id: string; readonly title: string }[] = [{ id: first, title: 'Main' }];
   let active = first;
   let minted = 1;
@@ -36,6 +43,11 @@ export function createFakeScreens(options: {
   const add = (title: string): string => {
     minted += 1;
     const id = `screen-${minted}`;
+    // With none open, the one that opens is the first and the active one, as a browser's next tab is.
+    if (open.length === 0) {
+      first = id;
+      active = id;
+    }
     open.push({ id, title });
     return id;
   };
@@ -49,6 +61,10 @@ export function createFakeScreens(options: {
   return {
     add,
     list,
+    resolve: (screen) => {
+      const id = held(screen ?? active).id;
+      return list().find((each) => each.id === id)!;
+    },
     relist: (next) => {
       answer = next;
     },

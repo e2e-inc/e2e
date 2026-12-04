@@ -24,9 +24,17 @@ const VIDEO_DIR = 'video';
 /** Where an attempt's screenshots go, beside its own; a report path, so POSIX. */
 const SCREENSHOT_DIR = 'screenshots';
 
+/** Who a session's steps and files are the attempt's under. */
+interface GuestName {
+  /** What the session's steps and artifacts are told under in the report. */
+  readonly actor: string;
+  /** What its files are named after: the actor, but for a context whose name another had before it (`MadeGuest.key`). */
+  readonly key: string;
+}
+
 /** A video a session handed over: the attempt's own copy of a file, or a hosted link. */
 type HeldVideo = { readonly actor: string } & (
-  | { readonly file: string; readonly startedAt: string | undefined }
+  | { readonly file: string; readonly key: string; readonly startedAt: string | undefined }
   | { readonly url: string; readonly mediaType: string; readonly startedAt: string }
 );
 
@@ -47,6 +55,10 @@ export class AttemptGuestSessions {
   private readonly mirrors: GuestMirror[] = [];
   /** The openings in flight: seats reserved and not taken yet, by what cancels each, with the call it is. */
   private readonly opening = new Map<AbortController, string>();
+  /** The openings not settled yet, each with the call it is: a cancelled one is still closing what it had opened. */
+  private readonly unsettled = new Map<Promise<void>, string>();
+  /** What each host and session the attempt closes was opened with, for a close that fails to name. */
+  private readonly openedWith = new Map<object, string>();
   /** Each close this attempt asked for, by what it closes: asked again, it is the same wait, not a second budget. */
   private readonly closing = new Map<object, Promise<void>>();
   private readonly videos: HeldVideo[] = [];
@@ -58,7 +70,7 @@ export class AttemptGuestSessions {
   private readonly copying = new Set<Promise<void>>();
   private readonly failures: E2EError[] = [];
   /** Sessions named so far: `launch-1`, `launch-2`, in the order they joined. */
-  private named = 0;
+  private launched = 0;
   /** Whether the attempt still takes hosts and sessions; false from the start of `settle`. */
   private taking = true;
   /** Whether a session may still hand over a video: until the ones `settle` closes have. */
@@ -72,16 +84,18 @@ export class AttemptGuestSessions {
       video: options.keep !== undefined,
       host: () => this.seat('launch()', (host: GuestHost) => {
         this.hosts.push(host);
+        this.openedWith.set(host, 'the host the test opened with launch()');
         return true as const;
       }),
-      session: (name) => {
-        const actor = name ?? this.name();
-        return this.seat(name === undefined ? 'host.newSession()' : 'context.create()', (session: GuestSession) => {
+      session: (made) => {
+        const name = made === undefined ? this.nextLaunch() : { actor: made.name, key: made.key };
+        return this.seat(made === undefined ? 'host.newSession()' : 'context.create()', (session: GuestSession) => {
           this.sessions.push(session);
-          return this.mirror(actor, session.root);
+          this.openedWith.set(session, made === undefined ? 'the session the test opened with host.newSession()' : `the context "${made.name}" the test made with context.create()`);
+          return this.mirror(name, session.root);
         });
       },
-      visit: (session) => this.mirror(this.name(), session.root),
+      visit: (session) => this.mirror(this.nextLaunch(), session.root),
       gaveUp: markAbandonedRejection,
     };
   }
@@ -126,7 +140,8 @@ export class AttemptGuestSessions {
   async settle(status: AttemptRecord['status']): Promise<readonly E2EError[]> {
     this.taking = false;
     this.cancelOpenings();
-    await Promise.all(this.sessions.map((session) => this.close(session)));
+    // A cancelled opening closes what it had opened by itself: the attempt only waits for that, so none of it runs into the next test.
+    await Promise.all([...this.sessions.map((session) => this.close(session)), ...[...this.unsettled].map(([opening, call]) => this.waitOut(opening, call))]);
     // A host closes its open session first, so that session's video is handed over before the copies are waited for.
     await Promise.all(this.hosts.map((host) => this.close(host)));
     this.holding = false;
@@ -158,9 +173,11 @@ export class AttemptGuestSessions {
     for (const opening of this.opening.keys()) opening.abort();
   }
 
-  private name(): string {
-    this.named += 1;
-    return `launch-${this.named}`;
+  /** The next `launch()` session's name, which its files are named after too. */
+  private nextLaunch(): GuestName {
+    this.launched += 1;
+    const actor = `launch-${this.launched}`;
+    return { actor, key: actor };
   }
 
   /** A seat whose opening is cancelled when the body ends or the attempt settles before it is taken. */
@@ -177,18 +194,33 @@ export class AttemptGuestSessions {
       release: () => {
         this.opening.delete(opening);
       },
+      wait: (work) => {
+        // Its rejection is the caller's to meet; here it only says the opening is over.
+        const settled = work.then(() => undefined, () => undefined);
+        this.unsettled.set(settled, call);
+        void settled.then(() => this.unsettled.delete(settled));
+      },
     };
   }
 
-  private mirror(actor: string, root: string): GuestSteps {
-    const mirror = mirrorGuestSteps(this.steps, actor, root);
+  /** Waits for an opening the attempt cancelled within the cleanup budget; one still closing past it is the attempt's cleanup failure. */
+  private waitOut(opening: Promise<void>, call: string): Promise<void> {
+    return withTimeout(opening, this.options.cleanupTimeout, () => new InfrastructureError('CLEANUP_TIMEOUT', `${call} was cancelled when the test ended, and did not finish closing what it had opened`)).catch(
+      (cause: unknown) => {
+        this.failures.push(classifyError(cause));
+      },
+    );
+  }
+
+  private mirror(name: GuestName, root: string): GuestSteps {
+    const mirror = mirrorGuestSteps(this.steps, name.actor, root);
     this.mirrors.push(mirror);
     return {
       progress: mirror.progress,
       verified: mirror.verified,
       placed: mirror.placed,
-      video: (recording) => this.hold(actor, recording),
-      screenshot: (capture) => this.holdScreenshot(actor, mirror, capture),
+      video: (recording) => this.hold(name, recording),
+      screenshot: (capture) => this.holdScreenshot(name, mirror, capture),
     };
   }
 
@@ -196,7 +228,7 @@ export class AttemptGuestSessions {
   private close(what: GuestHost | GuestSession): Promise<void> {
     let closing = this.closing.get(what);
     if (closing === undefined) {
-      closing = withTimeout(what.close(), this.options.cleanupTimeout, () => new InfrastructureError('CLEANUP_TIMEOUT', 'a host or session the test opened with launch() did not close')).catch(
+      closing = withTimeout(what.close(), this.options.cleanupTimeout, () => new InfrastructureError('CLEANUP_TIMEOUT', `${this.openedWith.get(what)} did not close`)).catch(
         (cause: unknown) => {
           // A close throws what it found as one `AggregateError`: each failure keeps its own code.
           this.failures.push(...classifyErrors(cause));
@@ -208,17 +240,18 @@ export class AttemptGuestSessions {
   }
 
   /** Takes a video a session recorded. A file is copied under the attempt's artifacts first: its host deletes the original when it closes. */
-  private hold(actor: string, recording: SessionVideo): Promise<void> {
+  private hold({ actor, key }: GuestName, recording: SessionVideo): Promise<void> {
     if (!this.holding || this.options.keep === undefined) return Promise.resolve();
     if ('url' in recording) {
       this.videos.push({ actor, ...recording });
       return Promise.resolve();
     }
-    const earlier = this.videos.filter((video) => video.actor === actor && 'file' in video).length;
-    const name = `${this.options.videoPrefix}${actor}${earlier === 0 ? '' : `-part${earlier + 1}`}${path.extname(recording.path)}`;
+    // By key, not by actor: a context made again under a closed one's name has its own video, not a later part of that one's.
+    const earlier = this.videos.filter((video) => 'file' in video && video.key === key).length;
+    const name = `${this.options.videoPrefix}${key}${earlier === 0 ? '' : `-part${earlier + 1}`}${path.extname(recording.path)}`;
     const file = path.posix.join(VIDEO_DIR, name);
     // Counted before the copy starts, so a second part of the same session takes the next name.
-    this.videos.push({ actor, file, startedAt: recording.startedAt });
+    this.videos.push({ actor, key, file, startedAt: recording.startedAt });
     const copying = (async () => {
       await mkdir(path.join(this.artifacts.dir, VIDEO_DIR), { recursive: true });
       await copyFile(recording.path, path.join(this.artifacts.dir, VIDEO_DIR, name));
@@ -238,10 +271,10 @@ export class AttemptGuestSessions {
    * `artifactsDir` was set — then registered on the attempt's sink and
    * attached to the mirrored step that captured it.
    */
-  private holdScreenshot(actor: string, mirror: GuestMirror, capture: SessionScreenshot): Promise<void> {
+  private holdScreenshot({ actor, key }: GuestName, mirror: GuestMirror, capture: SessionScreenshot): Promise<void> {
     if (!this.holding) return Promise.resolve();
     const step = mirror.step(capture.stepId);
-    const file = this.reserveScreenshotPath(actor, capture);
+    const file = this.reserveScreenshotPath(key, capture);
     const copying = this.screenshotQueue
       .then(async () => {
         await mkdir(path.join(this.artifacts.dir, SCREENSHOT_DIR), { recursive: true });
@@ -259,12 +292,12 @@ export class AttemptGuestSessions {
   }
 
   /** Reserves a report-relative path under `screenshots/` for one guest screenshot, deduplicating collisions. */
-  private reserveScreenshotPath(actor: string, capture: SessionScreenshot): string {
+  private reserveScreenshotPath(key: string, capture: SessionScreenshot): string {
     const rawBase = path.posix.basename(capture.relativePath.replaceAll('\\', '/'));
     const safeBase = rawBase === '' || rawBase === '.' || rawBase === '..' ? 'screenshot.png' : rawBase;
     const ext = path.posix.extname(safeBase) || path.extname(capture.path) || '.png';
     const stem = safeBase.endsWith(ext) ? safeBase.slice(0, -ext.length) : safeBase;
-    const prefix = `${this.options.videoPrefix}${actor}-${stem}`;
+    const prefix = `${this.options.videoPrefix}${key}-${stem}`;
     let file = path.posix.join(SCREENSHOT_DIR, `${prefix}${ext}`);
     for (let n = 2; this.screenshots.has(file) || existsSync(path.join(this.artifacts.dir, file)); n += 1) {
       file = path.posix.join(SCREENSHOT_DIR, `${prefix}-${n}${ext}`);
