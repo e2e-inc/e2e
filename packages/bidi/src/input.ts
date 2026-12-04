@@ -212,12 +212,11 @@ export class Keyboard {
 
   /** Types `text` as key presses, one per character, in one call. */
   async type(text: string): Promise<void> {
-    const actions: KeyAction[] = [];
-    for (const character of text) {
-      const value = keyValue(character);
-      actions.push({ type: 'keyDown', value }, { type: 'keyUp', value });
-    }
-    if (actions.length > 0) await this.send(actions);
+    const values = [...text].map(keyValue);
+    if (values.length === 0) return;
+    await this.send(values.flatMap((value): KeyAction[] => [{ type: 'keyDown', value }, { type: 'keyUp', value }]));
+    // Each keyUp released its key in the protocol, as a press does, even one the test held down before.
+    for (const value of values) this.held.delete(value);
   }
 
   /** Forgets what was held: the protocol forgets it too when the tab's document is replaced. */

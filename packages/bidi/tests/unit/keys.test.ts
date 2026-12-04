@@ -80,4 +80,11 @@ describe('Keyboard', () => {
     await keys.press('Shift');
     expect(keys.holds('Shift')).toBe(false);
   });
+
+  it('forgets a held key once typing it released it', async () => {
+    const keys = keyboard();
+    await keys.down('a');
+    await keys.type('ab');
+    expect(keys.holds('a')).toBe(false);
+  });
 });
