@@ -156,7 +156,8 @@ Names of the config's targets the test runs on.
   has shipped.
 - **Name the exact next version.** `pnpm changeset status --verbose` prints
   the version each package moves to. On `0.x` a pending `minor` (a breaking
-  change) makes the next release `0.27.0`, not `0.26.2`. Always write `major.minor.patch`.
+  change or a release the maintainer calls) makes the next release `0.27.0`,
+  not `0.26.2`. Always write `major.minor.patch`.
 - **Name the package that ships it**, in backticks. Write `e2e` for anything
   in the runner or `@e2e-dev/core`, since the two share one version. An
   engine or integration option names its own package
@@ -174,7 +175,8 @@ Names of the config's targets the test runs on.
   soon", which go stale.
 
 `scripts/check-docs-versions.ts` (in `pnpm docs:check`) fails on a version
-that no changelog lists and the pending changesets won't release. When a
+that neither the package's `CHANGELOG.md` nor its `package.json` lists and
+the pending changesets won't release. When a
 new changeset moves the next release, say a pending `patch` becomes a
 `minor`, update every marker that names the old version.
 

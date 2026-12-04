@@ -22,6 +22,14 @@ describe('versionMentions', () => {
     assert.deepEqual(versionMentions('Available from `e2e` 0.27.'), [{ name: 'e2e', version: '0.27', line: 1 }]);
   });
 
+  it('finds a package written without backticks, but not inside a longer name or path', () => {
+    const page = 'Moved from e2e 0.24.0 and @e2e-dev/web 0.16.1.\nSee my-e2e 1.2.3 and docs/e2e 1.0.0.';
+    assert.deepEqual(versionMentions(page), [
+      { name: 'e2e', version: '0.24.0', line: 1 },
+      { name: '@e2e-dev/web', version: '0.16.1', line: 1 },
+    ]);
+  });
+
   it('reads a bare number after a package as no version, in a sentence or a numbered list', () => {
     assert.deepEqual(versionMentions('Run `e2e` 3 times.\n\n1. Install `e2e`\n2. Run `npx e2e init`.'), []);
   });

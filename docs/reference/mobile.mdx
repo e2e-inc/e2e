@@ -247,7 +247,8 @@ indicator where a test tapped. `true` adds a pass that draws the indicator
 while the recording stops. It runs for every attempt recorded this way,
 including one whose video [`retain-on-failure`](/reference/config#video)
 then discards, and counts against the attempt's `cleanupTimeout`. A device
-provider's own recording ignores this option.
+provider's own recording ignores this option. The `false` default is from
+`@e2e-dev/mobile` 0.14.0: earlier releases default to `true`.
 
 #### The app under test
 

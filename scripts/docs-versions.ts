@@ -15,10 +15,10 @@ import type { Changeset } from './changeset-bumps.ts';
 import { split } from './docs-prose.ts';
 
 /**
- * A package in backticks and the version after it: "`e2e` 0.27.0", "`@e2e-dev/web` 0.17.3".
+ * A package, in backticks or not, and the version after it: "`e2e` 0.27.0", "@e2e-dev/web 0.16.1".
  * A version has a dot, so "`e2e` 3 times" and a numbered list item on the next line are not one.
  */
-const MENTION = /`(e2e|@e2e-dev\/[a-z0-9-]+)`\s+v?(\d+\.\d+(?:\.\d+)*)\b/g;
+const MENTION = /(?<![\w@/.-])(`?)(e2e|@e2e-dev\/[a-z0-9-]+)\1\s+v?(\d+\.\d+(?:\.\d+)*)\b/g;
 const CHANGELOG_HEADING = /^## (\d+\.\d+\.\d+\S*)\s*$/gm;
 const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
 const BUMPS = ['patch', 'minor', 'major'] as const;
@@ -38,8 +38,8 @@ export interface VersionMention {
 export function versionMentions(source: string): VersionMention[] {
   const prose = split(source.replaceAll('\r\n', '\n')).prose.join('\n');
   return [...prose.matchAll(MENTION)].map((match) => ({
-    name: match[1] ?? '',
-    version: match[2] ?? '',
+    name: match[2] ?? '',
+    version: match[3] ?? '',
     line: prose.slice(0, match.index).split('\n').length,
   }));
 }
