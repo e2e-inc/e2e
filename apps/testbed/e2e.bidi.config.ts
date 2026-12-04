@@ -55,5 +55,6 @@ export default {
     'tests/parallel.e2e.ts',
     'tests/screenshot.e2e.ts',
   ],
-  targets: base.targets.map((target) => ({ ...target, name: `bidi-${browser}`, engine: bidi({ browser }) })),
+  // The target keeps the name `web`: tests/screenshot.e2e.ts writes the stored screenshots it compares against under `-web-`.
+  targets: base.targets.map((target) => ({ ...target, engine: bidi({ browser }) })),
 } satisfies E2EConfig;
