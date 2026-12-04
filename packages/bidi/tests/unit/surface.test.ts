@@ -137,6 +137,37 @@ describe('BidiSurface attempts', () => {
 });
 
 describe('BidiSurface tabs', () => {
+  /** Ends the attempt right after `newTab` made its last check, before its caller resumes. */
+  function endAfterNewTab(surface: BidiSurface): Promise<void>[] {
+    const endings: Promise<void>[] = [];
+    const inner = surface as unknown as { newTab: (generation?: number) => Promise<unknown> };
+    const original = inner.newTab.bind(surface);
+    inner.newTab = async (generation) => {
+      const tab = await original(generation);
+      endings.push(surface.endAttempt(cleanup));
+      return tab;
+    };
+    return endings;
+  }
+
+  it('shows no tab an attempt that ended while the tab opened would have owned', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    const endings = endAfterNewTab(surface);
+    await expect(surface.openTab(operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await Promise.all(endings);
+    expect(() => surface.shownTab()).toThrow(/no tab is open/);
+  });
+
+  it('shows no tab a restart opened for an attempt that ended meanwhile', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    const endings = endAfterNewTab(surface);
+    await expect(surface.restart(operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await Promise.all(endings);
+    expect(() => surface.shownTab()).toThrow(/no tab is open/);
+  });
+
   it('keeps the shown tab when the one being shown closes', async () => {
     const fake = fakeBrowser();
     const surface = await started(fake);

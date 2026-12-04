@@ -477,9 +477,13 @@ export class BidiSurface {
   async restart(operation: OperationContext): Promise<void> {
     this.failOnDialog();
     await withBudget(operation, 'app.restart', async () => {
+      const { generation } = this;
       const old = [...this.tabList];
-      this.shown = await this.newTab();
-      for (const tab of old) await this.closeContext(tab);
+      const tab = await this.newTab(generation);
+      // A teardown can land between the tab's last check and here: then a later attempt holds the surface.
+      if (generation !== this.generation) throw superseded();
+      this.shown = tab;
+      for (const each of old) await this.closeContext(each);
     });
   }
 
@@ -753,7 +757,10 @@ export class BidiSurface {
   /** Opens a blank tab and shows it. */
   async openTab(operation: OperationContext): Promise<Tab> {
     return await withBudget(operation, 'new tab', async () => {
-      const tab = await this.newTab();
+      const { generation } = this;
+      const tab = await this.newTab(generation);
+      // As in `restart`: a teardown after the tab's last check leaves nothing to show.
+      if (generation !== this.generation) throw superseded();
       this.shown = tab;
       return tab;
     });
