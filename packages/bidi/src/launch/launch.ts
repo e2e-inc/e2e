@@ -17,6 +17,7 @@ import { BidiConnection, type BidiTransport } from '../protocol/connection.ts';
 import { openSocket, socketTransport } from '../protocol/socket.ts';
 import { chromiumArgs, firefoxArgs } from './flags.ts';
 import { MAPPER_READY } from './mapper-process.ts';
+import { startWatchdog, type Watchdog } from './watchdog.ts';
 
 /** One launched browser with its open BiDi session. */
 export interface LaunchedBrowser {
@@ -54,7 +55,7 @@ const ENDPOINT: Readonly<Record<BrowserName, RegExp>> = {
 /** The mapper's entry point beside this module: the built `.js`, or the source when run from `src`. */
 const MAPPER_ENTRY = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './mapper-process.ts' : './mapper-process.js', import.meta.url));
 
-/** Process groups still alive, killed when the worker exits however it exits. */
+/** Process groups still alive, killed when the worker exits through `exit`; a worker killed outright leaves that to each browser's watchdog. */
 const live = new Set<ChildProcess>();
 let exitHookInstalled = false;
 
@@ -85,8 +86,8 @@ function launchFailed(message: string, cause?: unknown): InfrastructureError {
   return new InfrastructureError('BROWSER_LAUNCH_FAILED', message, cause === undefined ? undefined : { cause });
 }
 
-/** Spawns the browser and resolves with the endpoint URL it prints. */
-async function spawnBrowser(options: LaunchOptions, profile: string): Promise<{ child: ChildProcess; endpoint: string; output: () => string }> {
+/** Spawns the browser, with its watchdog added to `watchdogs`, and resolves with the endpoint URL it prints. */
+async function spawnBrowser(options: LaunchOptions, profile: string, watchdogs: Watchdog[]): Promise<{ child: ChildProcess; endpoint: string; output: () => string }> {
   const args = options.browser === 'chromium' ? chromiumArgs(profile, options.headed, options.args) : firefoxArgs(profile, options.headed, options.args);
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(options.env)) if (value !== undefined) env[key] = value;
@@ -97,6 +98,11 @@ async function spawnBrowser(options: LaunchOptions, profile: string): Promise<{ 
   const child = spawn(options.executable, args, { env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
   installExitHook();
   live.add(child);
+  if (child.pid !== undefined) {
+    const watchdog = startWatchdog(child.pid, profile);
+    watchdogs.push(watchdog);
+    child.once('exit', () => watchdog.exited());
+  }
   child.once('exit', () => {
     live.delete(child);
     // The browser leads its process group, and its helpers can outlive it when it crashes: the group goes with it, while its id still names this browser's group.
@@ -187,7 +193,12 @@ async function chromiumMapper(cdpUrl: string, timeoutMs: number, signal: AbortSi
 /** Launches the browser and opens a BiDi session on it. */
 export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBrowser> {
   const profile = mkdtempSync(path.join(os.tmpdir(), `e2e-bidi-${options.browser}-`));
-  const removeProfile = (): void => rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  const watchdogs: Watchdog[] = [];
+  const removeProfile = (): void => {
+    rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    // Nothing is left behind now: the watchdog would end the browser only if the worker died first.
+    for (const watchdog of watchdogs) watchdog.release();
+  };
   const children: ChildProcess[] = [];
   let connection: BidiConnection | undefined;
   const kill = (): void => {
@@ -197,7 +208,7 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
   try {
     const started = Date.now();
     const left = (): number => Math.max(1, options.timeoutMs - (Date.now() - started));
-    const launched = await spawnBrowser(options, profile);
+    const launched = await spawnBrowser(options, profile, watchdogs);
     const { child, endpoint } = launched;
     children.push(child);
     let transport: BidiTransport;
