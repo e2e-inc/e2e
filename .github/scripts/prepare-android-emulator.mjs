@@ -44,7 +44,7 @@ function keyguard() {
   if (blocks.length === 0) {
     throw new UnverifiedKeyguard(`Cannot verify emulator keyguard state: no KeyguardServiceDelegate block in:\n${excerpt(dump)}`);
   }
-  if (blocks.length > 1) throw new Error(`Emulator keyguard has ${blocks.length} KeyguardServiceDelegate blocks`);
+  if (blocks.length > 1) throw new Error(`Emulator keyguard has ${blocks.length} KeyguardServiceDelegate blocks in:\n${excerpt(dump)}`);
   const block = blocks[0][2];
   const fields = {};
   for (const name of ['showing', 'secure', 'screenState']) {

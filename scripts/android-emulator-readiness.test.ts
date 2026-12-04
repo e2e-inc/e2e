@@ -121,7 +121,7 @@ const refusals: Record<string, { error: RegExp; dismissals: number | 'repeated';
   // and the error shows what Android printed instead.
   unknown: { error: /no KeyguardServiceDelegate block in:\n {2}\| no keyguard state/, dismissals: 0, costs: { 'dumpsys window policy': [1000] }, settles: true },
   // A format Android will not fix during boot fails on the first read, with the block it read.
-  ambiguous: { error: /has 2 KeyguardServiceDelegate blocks/, dismissals: 0, costs: { 'dumpsys window policy': [1000] }, fast: true },
+  ambiguous: { error: /has 2 KeyguardServiceDelegate blocks in:\n[\s\S]*KeyguardServiceDelegate/, dismissals: 0, costs: { 'dumpsys window policy': [1000] }, fast: true },
   'unknown-value': { error: /unknown state:\n[\s\S]*secure=maybe/, dismissals: 0, costs: { 'dumpsys window policy': [1000] }, fast: true },
   'missing-field': { error: /Cannot read emulator keyguard screenState from:\n[\s\S]*showing=/, dismissals: 0, costs: { 'dumpsys window policy': [1000] }, fast: true },
   // After the request a read without a keyguard block stops the script at once, when a repeat is due too.
