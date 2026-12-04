@@ -18,6 +18,7 @@ import {
   isTapActionName,
   type ActionTrace,
   type DerivedReason,
+  type PointPathActionName,
   type RecordedAction,
   type TracePointEnd,
   type TraceTargetDescriptor,
@@ -145,7 +146,7 @@ type PlannedCall =
   /** A bare point, placed the way `placePoint` places one, then acted on through its point verb. */
   | { readonly kind: 'point'; readonly end: PointEnd; readonly viewport: TraceViewport; readonly invoke: PointInvoke }
   /** A drag between two bare points, each end placed the way `placePoint` places one. */
-  | { readonly kind: 'pointDrag'; readonly from: PointEnd; readonly to: PointEnd; readonly viewport: TraceViewport };
+  | { readonly kind: 'pointDrag'; readonly name: PointPathActionName; readonly from: PointEnd; readonly to: PointEnd; readonly viewport: TraceViewport };
 
 /** The point verb a recorded bare point replays through: `tapAt` or `hoverAt`. */
 type PointInvoke = (point: ViewportPoint) => Promise<unknown>;
@@ -254,8 +255,10 @@ function planCall(action: RecordedAction, actions: ExecutorActions): PlannedCall
         invoke: (point) => actions[action.name](point),
       };
     case 'dragAt':
+    case 'swipeAt':
       return {
         kind: 'pointDrag',
+        name: action.name,
         from: pointEnd(action.from),
         to: pointEnd(action.to),
         viewport: action.viewport,
@@ -375,7 +378,7 @@ export async function replayTrace(
         case 'pointDrag': {
           const placed = await placePoints(host, planned.from, planned.to, planned.viewport, look);
           if (placed.kind === 'failed') return stop(placed.failure, undefined, placed.why);
-          await host.actions.dragAt(placed.from, placed.to);
+          await host.actions[planned.name](placed.from, placed.to);
           break;
         }
       }

@@ -309,6 +309,14 @@ export interface ExecutorActions {
    */
   dragAt(from: ViewportPoint, to: ViewportPoint): Promise<PointDragResult>;
   /**
+   * Swipes from one viewport point to another through the engine's `swipeTo`
+   * pointer kind (`swipeAt` in `target.verbs`): a finger moved across the
+   * screen, for a row action, a card, or a sheet. Recorded and replayed like
+   * `dragAt`, with each point's place inside the node under it. An engine
+   * without the kind fails with `UNSUPPORTED_CAPABILITY`.
+   */
+  swipeAt(from: ViewportPoint, to: ViewportPoint): Promise<PointDragResult>;
+  /**
    * Types into whatever holds focus, with no node resolved: the path for a
    * field the tree does not list (drawn on a canvas, flattened out of a
    * platform's accessibility tree) after a `tapAt` gave it focus. Inserts at
@@ -355,7 +363,7 @@ export interface PointTapResult {
   readonly summary: string;
 }
 
-/** What one `dragAt` did, for the executor to relay to its model. */
+/** What one `dragAt` or `swipeAt` did, for the executor to relay to its model. */
 export interface PointDragResult {
   /** Where the drag started, in the newest observation's CSS pixels. */
   readonly from: ViewportPoint;

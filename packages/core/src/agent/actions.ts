@@ -18,6 +18,7 @@ import {
   targetLabel,
   type NodeActionName,
   type PointActionName,
+  type PointPathActionName,
   type TraceTargetDescriptor,
   type TracePosition,
 } from '../cache/trace.ts';
@@ -79,11 +80,11 @@ export type RecordableAction =
    */
   | ({ readonly name: PointActionName; readonly viewport: ViewportSize } & PlacedPoint)
   /**
-   * A drag from one bare viewport point to another, with the viewport it was
+   * A drag or swipe from one bare viewport point to another, with the viewport it was
    * placed in; each end is placed the way a point action's one point is, so
    * the trace can follow both nodes when the layout shifts.
    */
-  | { readonly name: 'dragAt'; readonly from: PlacedPoint; readonly to: PlacedPoint; readonly viewport: ViewportSize };
+  | { readonly name: PointPathActionName; readonly from: PlacedPoint; readonly to: PlacedPoint; readonly viewport: ViewportSize };
 
 /** Where the node sat when it was acted on: its container's key and its place among identical twins. */
 export interface Placement {
@@ -235,6 +236,7 @@ const DETAILED_EVENTS: {
   tapAt: (action, fields) => ({ ...fields, action: action.name, point: { ...action.point } }),
   hoverAt: (action, fields) => ({ ...fields, action: action.name, point: { ...action.point } }),
   dragAt: (action, fields) => ({ ...fields, action: action.name, from: { ...action.from.point }, to: { ...action.to.point } }),
+  swipeAt: (action, fields) => ({ ...fields, action: action.name, from: { ...action.from.point }, to: { ...action.to.point } }),
 };
 
 /** Whether `onAction` reports `ActionDetails` for the action. */
@@ -267,13 +269,13 @@ export function describeAction(action: RecordableAction, redaction: NodeRedactio
       ? describePlaced(action.node, action, redaction)
       : 'point' in action
         ? describePlaced(action.under, action, redaction)
-        : action.name === 'dragAt'
+        : 'from' in action
           ? describePlaced(action.from.under, action.from, redaction)
           : undefined;
   const destination =
     action.name === 'drag'
       ? describePlaced(action.destination.node, action.destination, redaction)
-      : action.name === 'dragAt'
+      : 'to' in action
         ? describePlaced(action.to.under, action.to, redaction)
         : undefined;
   const where = describeForSummary(target);
@@ -328,10 +330,11 @@ export function describeAction(action: RecordableAction, redaction: NodeRedactio
         const at = `${POINT_ACTION_PROSE[action.name]} the point (${String(action.point.x)}, ${String(action.point.y)})`;
         return target === undefined ? at : `${at} on ${where}`;
       }
-      case 'dragAt': {
+      case 'dragAt':
+      case 'swipeAt': {
         const { point: start } = action.from;
         const { point: end } = action.to;
-        const from = `drag from the point (${String(start.x)}, ${String(start.y)})${target === undefined ? '' : ` on ${where}`}`;
+        const from = `${action.name === 'dragAt' ? 'drag' : 'swipe'} from the point (${String(start.x)}, ${String(start.y)})${target === undefined ? '' : ` on ${where}`}`;
         const to = `the point (${String(end.x)}, ${String(end.y)})${destination === undefined ? '' : ` on ${describeForSummary(destination)}`}`;
         return `${from} to ${to}`;
       }

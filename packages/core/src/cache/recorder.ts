@@ -271,13 +271,14 @@ export class TraceRecorder {
           ...(within === undefined ? {} : { within }),
         };
       }
-      case 'dragAt': {
+      case 'dragAt':
+      case 'swipeAt': {
         const end = (descriptor: TraceTargetDescriptor | undefined, placed: PlacedPoint): TracePointEnd => {
           const within = withinOf(descriptor, placed.under, placed.point);
           return { point: placed.point, ...(within === undefined ? {} : { within }) };
         };
         return {
-          name: 'dragAt',
+          name: action.name,
           summary,
           from: end(target, action.from),
           to: end(destination, action.to),
