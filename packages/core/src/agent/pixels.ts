@@ -32,7 +32,8 @@ export async function sizeForModel<P extends ObservationPixels>(pixels: P): Prom
 /**
  * Resamples the image so its longer side is at most `maxLongSide`, with a
  * box filter over the source pixels each target pixel covers. Returns the
- * input untouched when it already fits or cannot be decoded; whatever else
+ * input untouched when it already fits or the codec rejects it (bytes it
+ * cannot decode, or a resize or encode that fails); whatever else
  * the caller's pixels carry (a masked-region count) rides along unchanged. A
  * codec that cannot load throws: that is the install's fault, not the image's.
  */
