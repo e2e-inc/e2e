@@ -235,7 +235,7 @@ describe('trace cache: unconfirmed traces are withheld and poisoned entries evic
   }, 240_000);
 
   it('keeps a recording whose only check is a screenshot comparison the run ignores', async () => {
-    project.cleanup();
+    project?.cleanup();
     project = createProject({
       'tests/act.e2e.ts': `import { test, expect } from 'e2e';
 
