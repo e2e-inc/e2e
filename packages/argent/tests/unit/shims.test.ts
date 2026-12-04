@@ -57,7 +57,7 @@ it.runIf(process.platform === 'linux')('stops the lease\'s agent-device daemon a
 
 /**
  * Runs the lease watchdog for the stand-in daemon `pid`, if any, once its owner has died, until it
- * exits or 10 s passed; `env` adds to its environment. Returns the lease directory.
+ * exits, failing after 10 s; `env` adds to its environment. Returns the lease directory.
  */
 async function runWatchdog(root: string, pid?: number, env: Record<string, string> = {}, logout = 'exit 0'): Promise<string> {
   const lease = path.join(root, 'lease');
@@ -72,8 +72,14 @@ async function runWatchdog(root: string, pid?: number, env: Record<string, strin
     env: { PATH: process.env.PATH, HOME: root, ARGENT_LEASE_DIR: lease, ARGENT_LEASE_OWNER: String(owner), SIM_REMOTE_BIN: simRemote, SIM_REMOTE_SESSION: 'test', ...env },
   });
   const exited = new Promise((resolve) => child.once('exit', resolve));
-  await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 10_000))]);
-  child.kill('SIGKILL');
+  let timer: NodeJS.Timeout | undefined;
+  const done = await Promise.race([exited.then(() => true), new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 10_000); })]);
+  clearTimeout(timer);
+  if (!done) {
+    child.kill('SIGKILL');
+    await exited;
+    throw new Error('the watchdog did not exit within 10 s');
+  }
   return lease;
 }
 
