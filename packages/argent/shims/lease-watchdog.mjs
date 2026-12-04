@@ -24,29 +24,36 @@ if (existsSync(dir)) {
   try { daemon = JSON.parse(readFileSync(path.join(dir, 'state', 'daemon.json'), 'utf8')).pid; } catch { /* never started */ }
   // As daemon.ts reap(): the daemon, then its process group (a recorder it left), only if that pid
   // is still the agent-device daemon, and the group only if the daemon leads it. As daemon.ts
-  // identify(): /proc on Linux, where `ps` may be missing.
-  let group = '';
-  let command = '';
-  if (typeof daemon === 'number' && process.platform === 'linux') {
+  // identify(): /proc on Linux, where `ps` may be missing. The pid is checked again, by its start
+  // time, right before each signal, as it may be reused meanwhile.
+  const identify = (pid) => {
     try {
-      const stat = readFileSync(`/proc/${daemon}/stat`, 'utf8');
-      group = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[2];
-      command = readFileSync(`/proc/${daemon}/cmdline`, 'utf8');
-    } catch { /* gone */ }
-  } else if (typeof daemon === 'number') {
-    command = spawnSync('ps', ['-o', 'pgid=,command=', '-p', String(daemon)], { encoding: 'utf8' }).stdout ?? '';
-    group = command;
-  }
-  if (command.includes('agent-device')) {
-    const leadsGroup = Number.parseInt(group.trim(), 10) === daemon;
+      if (process.platform === 'linux') {
+        const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+        const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+        return { group: Number(fields[2]), start: fields[19] ?? '', command: readFileSync(`/proc/${pid}/cmdline`, 'utf8') };
+      }
+      const stdout = spawnSync('ps', ['-o', 'pgid=,lstart=,command=', '-p', String(pid)], { encoding: 'utf8', env: { ...env, LC_ALL: 'C' } }).stdout ?? '';
+      const match = /^\s*(\d+)\s+(.{24})\s+(.*)$/s.exec(stdout);
+      return match ? { group: Number(match[1]), start: match[2], command: match[3] } : undefined;
+    } catch { return undefined; }
+  };
+  const first = typeof daemon === 'number' ? identify(daemon) : undefined;
+  const same = () => {
+    const now = identify(daemon);
+    return now?.start === first.start && now.group === first.group;
+  };
+  // Once the leader is gone, the group's id is not reused while a process of the group still runs.
+  const ours = () => !alive(daemon) || same();
+  if (first?.command.includes('agent-device')) {
     // The daemon never idles out in a lease; the runner it started exits with it.
-    try { process.kill(daemon, 'SIGTERM'); } catch { /* gone */ }
+    if (same()) try { process.kill(daemon, 'SIGTERM'); } catch { /* gone */ }
     for (let waited = 0; waited < 5000 && alive(daemon); waited += 200) await sleep(200);
-    if (alive(daemon)) try { process.kill(daemon, 'SIGKILL'); } catch { /* gone */ }
-    if (leadsGroup && alive(-daemon)) {
+    if (alive(daemon) && same()) try { process.kill(daemon, 'SIGKILL'); } catch { /* gone */ }
+    if (first.group === daemon && alive(-daemon) && ours()) {
       try { process.kill(-daemon, 'SIGINT'); } catch { /* gone */ }
       for (let waited = 0; waited < 5000 && alive(-daemon); waited += 200) await sleep(200);
-      if (alive(-daemon)) try { process.kill(-daemon, 'SIGKILL'); } catch { /* gone */ }
+      if (alive(-daemon) && ours()) try { process.kill(-daemon, 'SIGKILL'); } catch { /* gone */ }
     }
   }
   // The runner's xcodebuild shim tears its tunnel down through the session's daemon, and a sim-remote

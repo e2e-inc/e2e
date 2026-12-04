@@ -1,12 +1,16 @@
 import { type ChildProcess, fork, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { startDaemon, stopDaemon } from '../../src/daemon.ts';
 
 vi.mock('node:child_process', async (actual) => ({ ...await actual<typeof import('node:child_process')>(), fork: vi.fn() }));
+vi.mock('node:fs/promises', async (actual) => {
+  const fs = await actual<typeof import('node:fs/promises')>();
+  return { ...fs, readFile: vi.fn(fs.readFile) };
+});
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -24,6 +28,34 @@ it('leaves alone a process that took over the pid of a daemon.json, which is not
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect(bystander.exitCode ?? bystander.signalCode).toBeNull();
   } finally {
+    bystander.kill('SIGKILL');
+  }
+});
+
+it('signals no process that took over the daemon\'s pid after the daemon was identified', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'argent-daemon-'));
+  roots.push(root);
+  // Leads its own group, as the daemon does, so a signal to the group would reach it too.
+  const bystander = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+  const pid = bystander.pid!;
+  // Read from /proc, as on Linux: the agent-device daemon at first, then a process started later.
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
+  let starts = 0;
+  vi.mocked(readFile).mockImplementation(async (file) => {
+    if (file === `/proc/${pid}/stat`) return `${pid} (node) S 1 ${pid} ${pid} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 ${starts++ === 0 ? 100 : 200} 0`;
+    if (file === `/proc/${pid}/cmdline`) return 'node\0agent-device\0';
+    throw new Error(`unexpected read of ${String(file)}`);
+  });
+  try {
+    await mkdir(path.join(root, 'state'));
+    await writeFile(path.join(root, 'state', 'daemon.json'), JSON.stringify({ pid }));
+    await stopDaemon(path.join(root, 'state'), { ...process.env, HOME: root }, new AbortController().signal).catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(bystander.exitCode ?? bystander.signalCode).toBeNull();
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+    vi.mocked(readFile).mockReset();
     bystander.kill('SIGKILL');
   }
 });

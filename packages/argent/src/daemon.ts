@@ -74,24 +74,37 @@ export async function stopDaemon(stateDir: string, env: NodeJS.ProcessEnv, signa
   try {
     await exec(process.execPath, [agentDevice().bin, 'daemon', 'stop', '--state-dir', stateDir, '--clean', '--json'], { env, signal });
   } finally {
-    if (pid !== undefined && daemon?.command.includes('agent-device')) await reap(pid, daemon.group === pid);
+    if (pid !== undefined && daemon?.command.includes('agent-device')) await reap(pid, daemon);
   }
 }
 
-/** The process group and command line of `pid`: from /proc on Linux, where `ps` may be missing, else from `ps`. */
-async function identify(pid: number): Promise<{ group: number; command: string } | undefined> {
+type Identity = { group: number; start: string; command: string };
+
+/**
+ * The process group, start time and command line of `pid`: from /proc on Linux, where `ps` may be
+ * missing, else from `ps`. A process that later has the same pid has another start time.
+ */
+async function identify(pid: number): Promise<Identity | undefined> {
   try {
     if (process.platform === 'linux') {
       const stat = await readFile(`/proc/${pid}/stat`, 'utf8');
-      // pid (comm) state ppid pgrp ...: comm may hold spaces and parentheses.
-      const group = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[2]);
-      return { group, command: (await readFile(`/proc/${pid}/cmdline`, 'utf8')).replaceAll('\0', ' ') };
+      // pid (comm) state ppid pgrp ... starttime (field 22): comm may hold spaces and parentheses.
+      const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+      return { group: Number(fields[2]), start: fields[19] ?? '', command: (await readFile(`/proc/${pid}/cmdline`, 'utf8')).replaceAll('\0', ' ') };
     }
-    const { stdout } = await exec('ps', ['-o', 'pgid=,command=', '-p', String(pid)]);
-    return { group: Number.parseInt(stdout.trim(), 10), command: stdout };
+    // In the C locale, lstart is always 24 characters: "Fri Dec  4 12:39:54 2026".
+    const { stdout } = await exec('ps', ['-o', 'pgid=,lstart=,command=', '-p', String(pid)], { env: { ...process.env, LC_ALL: 'C' } });
+    const match = /^\s*(\d+)\s+(.{24})\s+(.*)$/s.exec(stdout);
+    return match ? { group: Number(match[1]), start: match[2]!, command: match[3]! } : undefined;
   } catch {
     return undefined;
   }
+}
+
+/** Whether `pid` is still the process `daemon` identified: checked right before each signal, as the pid may be reused meanwhile. */
+async function same(pid: number, daemon: Identity): Promise<boolean> {
+  const now = await identify(pid);
+  return now?.start === daemon.start && now.group === daemon.group;
 }
 
 function daemonPid(stateDir: string): number | undefined {
@@ -103,15 +116,19 @@ function daemonPid(stateDir: string): number | undefined {
   }
 }
 
-async function reap(pid: number, leadsGroup: boolean): Promise<void> {
-  if (!await exited(pid, 5000)) {
+async function reap(pid: number, daemon: Identity): Promise<void> {
+  if (!await exited(pid, 5000) && await same(pid, daemon)) {
     try { process.kill(pid, 'SIGTERM'); } catch { /* gone meanwhile */ }
-    if (!await exited(pid, 3000)) try { process.kill(pid, 'SIGKILL'); } catch { /* gone meanwhile */ }
+    if (!await exited(pid, 3000) && await same(pid, daemon)) try { process.kill(pid, 'SIGKILL'); } catch { /* gone meanwhile */ }
   }
-  if (!leadsGroup) return;
+  if (daemon.group !== pid) return;
+  // The group is the daemon's while its leader is: once the leader is gone, its id is not reused
+  // while a process of the group (a recorder it left) still runs.
+  const ours = async () => await exited(pid, 0) || await same(pid, daemon);
+  if (!await ours()) return;
   // SIGINT first: a recorder then stops its remote recording, which would otherwise keep the simulator busy.
   try { process.kill(-pid, 'SIGINT'); } catch { return; }
-  if (!await exited(-pid, 5000)) try { process.kill(-pid, 'SIGKILL'); } catch { /* gone meanwhile */ }
+  if (!await exited(-pid, 5000) && await ours()) try { process.kill(-pid, 'SIGKILL'); } catch { /* gone meanwhile */ }
 }
 
 async function exited(pid: number, withinMs: number): Promise<boolean> {
