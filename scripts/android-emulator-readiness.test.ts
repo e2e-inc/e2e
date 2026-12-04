@@ -50,7 +50,10 @@ if (command === 'shell dumpsys window policy') {
     || (process.env.MODE === 'restarting' && state.reads < 5);
   // 'waking' hides the keyguard at once but keeps the screen off for the next 15 reads.
   const screen = process.env.MODE === 'waking' && state.readsAfterDismissal <= 15 ? 'SCREEN_STATE_OFF' : 'SCREEN_STATE_ON';
-  const block = '\\n  KeyguardServiceDelegate\\n    showing=' + state.showing + '\\n    secure=' + secure + '\\n    screenState=' + screen + '\\n';
+  // 'unknown-value' reports a secure value that is neither true nor false; 'missing-field' leaves out screenState.
+  const secureLine = '\\n    secure=' + (process.env.MODE === 'unknown-value' ? 'maybe' : secure);
+  const screenLine = process.env.MODE === 'missing-field' ? '' : '\\n    screenState=' + screen;
+  const block = '\\n  KeyguardServiceDelegate\\n    showing=' + state.showing + secureLine + screenLine + '\\n';
   // 'restarting' is a system still starting: one read in the settle wait comes back without a keyguard block.
   const unreadable = ['unknown', 'unverified-then-adb-failure'].includes(process.env.MODE) || (process.env.MODE === 'restarting' && state.reads === 3)
     || (process.env.MODE === 'unverified-after-request' && state.dismissals > 0);
@@ -105,7 +108,7 @@ test('workflow dismisses the keyguard raised by enabling Swipe before starting t
   assert.ok(calls.trim().split('\n').every((line) => line.startsWith('-s emulator-5554 ')));
 });
 
-const refusals: Record<string, { error: RegExp; dismissals: number | 'repeated'; costs?: Record<string, number[]>; settles?: boolean }> = {
+const refusals: Record<string, { error: RegExp; dismissals: number | 'repeated'; costs?: Record<string, number[]>; settles?: boolean; fast?: boolean }> = {
   // Every repeat takes 500 ms: the second between requests counts from the start of a request, so a
   // slow request does not push the next one back.
   locked: { error: /did not dismiss with the screen on|readiness exceeded its budget/, dismissals: 'repeated', costs: { 'dumpsys window policy': [200], 'wm dismiss-keyguard': [50, 500] } },
@@ -114,9 +117,13 @@ const refusals: Record<string, { error: RegExp; dismissals: number | 'repeated';
   // The secure read returns more than a second after the request, when a repeat would be due: the
   // script must stop on it, not ask again first.
   secured: { error: /became secure during dismissal/, dismissals: 1, costs: { 'dumpsys window policy': [50, 1200] } },
-  // A read that cannot be verified is waited out like a secure one, so these two end at the settle limit.
-  unknown: { error: /Cannot verify emulator keyguard state/, dismissals: 0, costs: { 'dumpsys window policy': [1000] }, settles: true },
-  ambiguous: { error: /Cannot verify emulator keyguard state/, dismissals: 0, costs: { 'dumpsys window policy': [1000] }, settles: true },
+  // A read without a keyguard block is waited out like a secure one, so it ends at the settle limit,
+  // and the error shows what Android printed instead.
+  unknown: { error: /no KeyguardServiceDelegate block in:\n {2}\| no keyguard state/, dismissals: 0, costs: { 'dumpsys window policy': [1000] }, settles: true },
+  // A format Android will not fix during boot fails on the first read, with the block it read.
+  ambiguous: { error: /has 2 KeyguardServiceDelegate blocks/, dismissals: 0, costs: { 'dumpsys window policy': [1000] }, fast: true },
+  'unknown-value': { error: /unknown state:\n[\s\S]*secure=maybe/, dismissals: 0, costs: { 'dumpsys window policy': [1000] }, fast: true },
+  'missing-field': { error: /Cannot read emulator keyguard screenState from:\n[\s\S]*showing=/, dismissals: 0, costs: { 'dumpsys window policy': [1000] }, fast: true },
   // After the request a read without a keyguard block stops the script at once, when a repeat is due too.
   'unverified-after-request': { error: /Cannot verify emulator keyguard state/, dismissals: 1, costs: { 'dumpsys window policy': [50, 1200] } },
   // Another failure during the wait keeps its own error as the headline.
@@ -132,6 +139,7 @@ for (const [mode, expected] of Object.entries(refusals)) {
     assert.match(result.stderr, expected.error);
     // A state that never verifies is observed until the 30-second settle limit, not given up on.
     if (expected.settles) assert.ok(timed.at(-1)!.at >= 28000, `last call at ${timed.at(-1)!.at} ms`);
+    if (expected.fast) assert.equal(timed.filter((call) => call.command === 'dumpsys window policy').length, 1);
     if (expected.dismissals !== 'repeated') {
       assert.equal(dismissedAt.length, expected.dismissals);
       return;

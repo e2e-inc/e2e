@@ -25,23 +25,35 @@ function shell(...args) {
   return output;
 }
 
-/** One read that did not give a keyguard state to act on. */
+/** A read with no keyguard block, which a system still starting can return: wait it out. */
 class UnverifiedKeyguard extends Error {}
 
-/** Reads API 36's KeyguardServiceDelegate block, rejecting missing or ambiguous state. */
+/** The first lines of a dump, so an error names what Android printed instead of a block. */
+function excerpt(text) {
+  const lines = text.replace(/[^\n\t\x20-\x7e]/g, '?').split('\n').map((line) => line.trimEnd()).filter(Boolean);
+  return lines.slice(0, 8).map((line) => `  | ${line.slice(0, 200)}`).join('\n') || '  | (empty)';
+}
+
+/**
+ * Reads API 36's KeyguardServiceDelegate block. Only a missing block is waited out; a duplicated
+ * block, field, or an unknown value is a format Android will not fix during boot, so it fails now.
+ */
 function keyguard() {
   const dump = shell('dumpsys', 'window', 'policy');
   const blocks = [...dump.matchAll(/^([ \t]*)KeyguardServiceDelegate\r?\n((?:\1  [^\n]*\n?)*)/gm)];
-  if (blocks.length !== 1) throw new UnverifiedKeyguard('Cannot verify emulator keyguard state');
+  if (blocks.length === 0) {
+    throw new UnverifiedKeyguard(`Cannot verify emulator keyguard state: no KeyguardServiceDelegate block in:\n${excerpt(dump)}`);
+  }
+  if (blocks.length > 1) throw new Error(`Emulator keyguard has ${blocks.length} KeyguardServiceDelegate blocks`);
   const block = blocks[0][2];
   const fields = {};
   for (const name of ['showing', 'secure', 'screenState']) {
     const values = [...block.matchAll(new RegExp(`^\\s*${name}=(\\S+)\\s*$`, 'gm'))];
-    if (values.length !== 1) throw new UnverifiedKeyguard(`Cannot verify emulator keyguard ${name}`);
+    if (values.length !== 1) throw new Error(`Cannot read emulator keyguard ${name} from:\n${excerpt(block)}`);
     fields[name] = values[0][1];
   }
   if (!['true', 'false'].includes(fields.showing) || !['true', 'false'].includes(fields.secure)) {
-    throw new UnverifiedKeyguard('Emulator keyguard has unknown state');
+    throw new Error(`Emulator keyguard has unknown state:\n${excerpt(block)}`);
   }
   return fields;
 }
@@ -51,7 +63,7 @@ if (suite === 'deterministic') shell('locksettings', 'set-disabled', 'false');
 shell('input', 'keyevent', 'KEYCODE_WAKEUP');
 // Android starts with secure=true until its state is known, and on a slow boot a read can come
 // back without a keyguard block. Neither is a state to act on. Observe until one read is verified
-// non-secure. A wait that ends on another error also names what the last read lacked.
+// non-secure. A wait that ends on another error also prints what the last unverified read held.
 readinessDeadline = Date.now() + SETTLE_MS;
 let state;
 let unverified;
