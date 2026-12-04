@@ -8,6 +8,8 @@ const SETTLE_MS = 30000;
 // Counted from the first dismissal, so a slow settle never leaves the dismissal without time.
 const DISMISS_MS = 10000;
 const REDISMISS_MS = 1000;
+// The lock the deterministic suite takes on purpose; it took under two seconds on a loaded local emulator.
+const LOCK_MS = 10000;
 // Each setup call before the keyguard checks; one took 4.6 seconds on a loaded local emulator.
 const SETUP_CALL_MS = 15000;
 if (!['deterministic', 'agentic'].includes(suite) || !/^emulator-\d+$/.test(serial ?? '')) {
@@ -23,6 +25,10 @@ function shell(...args) {
     throw new Error('Emulator readiness exceeded its budget');
   }
   return output;
+}
+
+function wait() {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
 }
 
 /** Reads API 36's KeyguardServiceDelegate block, rejecting missing or ambiguous state. */
@@ -44,15 +50,31 @@ function keyguard() {
 }
 
 shell('svc', 'power', 'stayon', 'true');
-if (suite === 'deterministic') shell('locksettings', 'set-disabled', 'false');
 shell('input', 'keyevent', 'KEYCODE_WAKEUP');
 // Android starts with secure=true until its state is known. Observe before dismissal.
 readinessDeadline = Date.now() + SETTLE_MS;
 let state = keyguard();
 while (state.secure !== 'false') {
   if (Date.now() >= readinessDeadline) throw new Error('Emulator keyguard did not report non-secure state');
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  wait();
   state = keyguard();
+}
+if (suite === 'deterministic') {
+  // SystemUI decides whether to show the keyguard some seconds after sys.boot_completed, from the
+  // lock setting it finds then. Swipe enabled before that decision raises the keyguard after it,
+  // which on a slow emulator is after this script has seen it hidden; enabled after, it never
+  // shows. Locking here takes that decision: the keyguard is up before it is dismissed.
+  readinessDeadline = undefined;
+  shell('locksettings', 'set-disabled', 'false');
+  shell('input', 'keyevent', 'KEYCODE_SLEEP');
+  readinessDeadline = Date.now() + LOCK_MS;
+  while (state.showing !== 'true' || state.screenState !== 'SCREEN_STATE_OFF') {
+    if (Date.now() >= readinessDeadline) throw new Error('Emulator did not lock with Swipe enabled');
+    wait();
+    state = keyguard();
+  }
+  readinessDeadline = undefined;
+  shell('input', 'keyevent', 'KEYCODE_WAKEUP');
 }
 readinessDeadline = Date.now() + DISMISS_MS;
 let dismissedAt = Date.now();
@@ -70,6 +92,6 @@ while (true) {
     shell('wm', 'dismiss-keyguard');
     dismissedAt = Date.now();
   }
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  wait();
 }
 console.log(`Android emulator ${serial}: awake, non-secure keyguard dismissed`);
