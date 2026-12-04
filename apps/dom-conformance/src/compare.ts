@@ -90,10 +90,22 @@ function shown(value: string | undefined, against: string | undefined): string {
 /** A raw node's `parent` is an index, which moves whenever a node before it is added: the parent's label is compared in its place. */
 const POSITIONAL = new Set(['parent', 'depth']);
 
+/** A field value that says nothing about a node: unset, off, or a box, whose presence the label's node already implies. */
+const SILENT = new Set(['null', 'false', '""', '"none"', '"box"']);
+
+/**
+ * What a node only one side has says, beyond its label: a change to its text,
+ * value, or states must change the difference it is listed as.
+ */
+function saysOf(node: Placed): string {
+  const fields = [...fieldsOf(node.entry)].filter(([field, value]) => !POSITIONAL.has(field) && field !== 'role' && field !== 'name' && !SILENT.has(value));
+  return [`under ${node.parent}`, ...fields.map(([field, value]) => `${field}=${value}`)].join(' ');
+}
+
 function compareNodes(scope: Difference['scope'], reference: readonly Entry[], other: readonly Entry[], into: Difference[]): void {
   const { pairs, onlyReference, onlyOther } = align(place(reference), place(other));
-  for (const node of onlyReference) into.push({ scope, field: 'node', node: node.label, under: node.parent, reference: `under ${node.parent}`, other: 'no node' });
-  for (const node of onlyOther) into.push({ scope, field: 'node', node: node.label, under: node.parent, reference: 'no node', other: `under ${node.parent}` });
+  for (const node of onlyReference) into.push({ scope, field: 'node', node: node.label, under: node.parent, reference: saysOf(node), other: 'no node' });
+  for (const node of onlyOther) into.push({ scope, field: 'node', node: node.label, under: node.parent, reference: 'no node', other: saysOf(node) });
   for (const [ours, theirs] of pairs) {
     const a = fieldsOf(ours.entry);
     const b = fieldsOf(theirs.entry);
@@ -108,9 +120,11 @@ function compareNodes(scope: Difference['scope'], reference: readonly Entry[], o
 /**
  * Every difference between `other` and `reference`. The tree is built from
  * the raw nodes, so a raw difference shows in it again; a tree difference is
- * listed only when the raw nodes do not already differ on that field of that
- * node (the node of that label under that parent), which leaves what the
- * projection itself did differently.
+ * left out when the raw nodes already differ on that field of that node (the
+ * node of that label under that parent), which leaves what the projection
+ * itself did differently. The two values are not matched: the reader and the
+ * projection write the same value differently (an unset state is `null` in
+ * one and absent in the other).
  */
 export function compare(reference: Semantics, other: Semantics): Difference[] {
   const raw: Difference[] = [];
