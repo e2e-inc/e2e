@@ -430,7 +430,17 @@ export function keepsTypedRun(action: RecordableAction): boolean {
 export function typedInput(action: RecordableAction): { readonly value: string } | undefined {
   if (action.name === 'type' || action.name === 'typeText') return { value: action.value };
   if (action.name !== 'press' && action.name !== 'pressKey') return undefined;
-  const parsed = parseKey(action.key);
-  if (parsed?.key.kind === 'named' && parsed.key.name === 'Space' && parsed.modifiers.length === 0) return { value: ' ' };
-  return parsed?.key.kind === 'char' && parsed.modifiers.length === 0 ? { value: parsed.key.char } : undefined;
+  const value = typedKey(action.key);
+  return value === undefined ? undefined : { value };
+}
+
+/**
+ * The character a pressed key types: one bare printable key, or a space for
+ * a bare `Space`; undefined for any other named key or a chord.
+ */
+export function typedKey(key: string): string | undefined {
+  const parsed = parseKey(key);
+  if (parsed === undefined || parsed.modifiers.length > 0) return undefined;
+  if (parsed.key.kind === 'named') return parsed.key.name === 'Space' ? ' ' : undefined;
+  return parsed.key.char;
 }

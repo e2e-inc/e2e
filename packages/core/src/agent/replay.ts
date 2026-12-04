@@ -25,6 +25,7 @@ import {
 } from '../cache/trace.ts';
 import type { SemanticNode, ViewportPoint } from '../engine/surface.ts';
 import type { RedactedNode } from './observation.ts';
+import { typedKey } from './actions.ts';
 import { hasCause } from '../internal/errors.ts';
 import { clampToViewport, containsPoint, type Box } from '../internal/geometry.ts';
 import { sleep } from '../internal/time.ts';
@@ -263,6 +264,26 @@ function planCall(action: RecordedAction, actions: ExecutorActions): PlannedCall
   }
 }
 
+/** Whether a screen lists a field marked as taking a one-time code. */
+function listsOneTimeCode(screen: ObservedScreen): boolean {
+  if (screen.kind !== 'semantic') return false;
+  for (const node of screen.nodes.values()) if (node.inputPurpose === 'one-time-code') return true;
+  return false;
+}
+
+/**
+ * Whether a recorded key types one character of a one-time code: a `press`
+ * into a one-time-code field, or a `pressKey` at the focus once a screen of
+ * the replay listed such a field. A recording never holds one, since the
+ * recorder judges such a key as typed text and keeps a gap in its place;
+ * one recorded by an earlier release would press the last run's code, so
+ * the replay ends there and the executor types this run's.
+ */
+function pressesCodeDigit(action: RecordedAction, oneTimeCodeShown: boolean): boolean {
+  if (action.name === 'press') return action.target.inputPurpose === 'one-time-code' && typedKey(action.key) !== undefined;
+  return action.name === 'pressKey' && oneTimeCodeShown && typedKey(action.key) !== undefined;
+}
+
 export interface ReplayOptions {
   /**
    * The step's settled start capture. The first action's look reads it
@@ -280,7 +301,7 @@ export interface ReplayOptions {
 
 /** Replays one trace until it completes or diverges. */
 export async function replayTrace(
-  host: ReplayHost,
+  given: ReplayHost,
   trace: ActionTrace,
   options: ReplayOptions = {},
 ): Promise<ReplayOutcome> {
@@ -293,10 +314,28 @@ export async function replayTrace(
     return { completed: false, executed: summaries.length, total, summaries, stopReason, ...(stoppedAt === undefined ? {} : { stoppedAt }) };
   };
 
+  // Whether a screen this replay looked at listed a one-time-code field, as
+  // `ObservationFeed.oneTimeCodeShown` tracks for the live loop.
+  let oneTimeCodeShown = options.initial !== undefined && listsOneTimeCode(options.initial);
+  const host: ReplayHost = {
+    get traceEligible() {
+      return given.traceEligible;
+    },
+    observe: async (mode) => {
+      const screen = await given.observe(mode);
+      oneTimeCodeShown ||= listsOneTimeCode(screen);
+      return screen;
+    },
+    actions: given.actions,
+    signal: given.signal,
+    remainingMs: () => given.remainingMs(),
+  };
+
   let previous: RecordedAction | undefined;
   for (const [position, action] of trace.actions.entries()) {
     current = { index: position + 1, summary: action.summary };
     if (!host.traceEligible) return stop('action-failed');
+    if (pressesCodeDigit(action, oneTimeCodeShown)) return { ...stop('gap'), derived: 'minted-token' };
     const planned = planCall(action, host.actions);
     if (planned.kind === 'gap') {
       return { ...stop('gap'), ...(planned.derived === undefined ? {} : { derived: planned.derived }) };
