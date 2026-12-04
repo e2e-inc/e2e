@@ -106,7 +106,7 @@ export interface BidiBrowserTab {
   url(): Promise<string>;
   /** Returns the tab's current title. */
   title(): Promise<string>;
-  /** Whether this is the active tab, the one `screen`, `expect`, and the browser's page methods act on. */
+  /** Whether this is the active tab, the one `expect(browser)`, the agent, and the browser's page methods act on. */
   isActive(): boolean;
   /** Whether the tab has closed. */
   isClosed(): boolean;
@@ -119,7 +119,7 @@ export interface BidiBrowserTab {
 /**
  * The browser the attempt drives over WebDriver BiDi, showing one active tab.
  * Navigation, reads, `locator`, `frameLocator`, `evaluate`, the keyboard and
- * mouse, `expect(browser)`, and `screen` act on the active tab; cookies and
+ * mouse, and `expect(browser)` act on the active tab, while `screen` stays on the first one; cookies and
  * dialog handlers cover every tab of the attempt. A tab the app opens joins
  * `tabs()` but does not become active on its own: `waitForPopup` makes the
  * tab its trigger opens active, and `activate` any other.

@@ -8,7 +8,7 @@ import { BidiConnection, type BidiTransport } from '../../../src/protocol/connec
 import { BidiSurface } from '../../../src/surface.ts';
 
 /** A command the fake browser received. */
-export interface Sent {
+interface Sent {
   readonly method: string;
   readonly params: Record<string, unknown>;
 }
@@ -62,7 +62,7 @@ export function deferred<T>() {
 }
 
 export const signal = new AbortController().signal;
-export const initInfo: EngineInitInfo = { runId: 'run', targetName: 'web', projectRoot: process.cwd(), app: {}, env: {}, headed: false, workerSlot: 0, signal, log: () => undefined };
+const initInfo: EngineInitInfo = { runId: 'run', targetName: 'web', projectRoot: process.cwd(), app: {}, env: {}, headed: false, workerSlot: 0, signal, log: () => undefined };
 export const attempt: EngineAttemptContext = {
   attemptId: 'a',
   artifactsDir: process.cwd(),

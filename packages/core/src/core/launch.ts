@@ -127,10 +127,12 @@ const RETAINED_STEPS = 500;
 /**
  * Core fixtures omitted from a session: test-scoped fixtures and `services`,
  * which are only started by `e2e run`, `e2e explore`, `e2e mcp`, and
- * `openHost`. Every other built-in fixture is exposed on the session.
+ * `openHost`. Every other built-in fixture is exposed on the session, and
+ * `context` with them: `screen` stays on the first screen, so the others are
+ * reached through it.
  */
 const TEST_FIXTURES = new Set([
-  ...Object.entries(CORE_FIXTURES).flatMap(([name, fixture]) => (fixture.scope === 'test' ? [name] : [])),
+  ...Object.entries(CORE_FIXTURES).flatMap(([name, fixture]) => (fixture.scope === 'test' && name !== 'context' ? [name] : [])),
   'services',
 ]);
 

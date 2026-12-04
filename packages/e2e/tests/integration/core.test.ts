@@ -91,7 +91,7 @@ describe('e2e/core', { timeout: 60_000 }, () => {
     const first = await opened.newSession();
     await first.app.open('/');
     expect(await first.screen.getByTestId('sale-price').textContent()).toBe('39,000');
-    expect(Object.keys(first).toSorted()).toEqual(['app', 'close', 'gadget', 'platform', 'saveState', 'screen', 'setDefaultTimeout']);
+    expect(Object.keys(first).toSorted()).toEqual(['app', 'close', 'context', 'gadget', 'platform', 'saveState', 'screen', 'setDefaultTimeout']);
     expect('agent' in first).toBe(false);
     await expect(opened.newSession()).rejects.toMatchObject({ code: 'WORKER_PROTOCOL' });
     await first.close();
