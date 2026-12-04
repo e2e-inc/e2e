@@ -21,6 +21,9 @@ import { readSemanticsFunction } from './in-page/read-semantics.ts';
  */
 export const SECURE_FIELD_SELECTOR = 'input[type="password" i]';
 
+/** Where a registry read keeps its elements by id, as a `Symbol.for` key; the reader repeats the literal. */
+export const REGISTRY_KEY = 'e2e.dom.refs';
+
 export interface RawNodeData {
   role: string | null;
   name: string | null;
@@ -68,15 +71,21 @@ export interface RawObservedNode extends RawNodeData {
   parent: number;
   /** Unique CSS selector of this `<iframe>` element; set only for iframes. */
   frameSelector?: string;
+  /** This iframe's index into the read's `frames`; set only for iframes of a registry read. */
+  frame?: number;
+  /** Where this iframe's content box sits inside its border box (`rect`); set only for iframes of a registry read. */
+  frameInset?: { x: number; y: number; width: number; height: number };
 }
 
 /** One walked document. */
-interface RawObservation {
+export interface RawObservation {
   nodes: RawObservedNode[];
   /** True when the node budget stopped the walk before the document was read whole. */
   truncated: boolean;
-  /** Live element handles positionally aligned with `nodes`. */
+  /** Live element handles positionally aligned with `nodes`; empty in a registry read. */
   elements: Element[];
+  /** Each listed iframe's window, by `RawObservedNode.frame`; empty unless the read is a registry read. */
+  frames: (Window | null)[];
   /**
    * Node ids positionally aligned with `nodes`. An id is stamped on the element
    * the first time an observation includes it and read back on every later
@@ -105,6 +114,12 @@ export type SemanticMode =
       nameLimit: number;
       /** Cuts each node's text at this length; the caller owns the contract value. */
       textLimit: number;
+    }
+  /** Every element under the root, hidden ones too, each read as `node` reads it, for locator resolution. */
+  | {
+      kind: 'all';
+      maxNodes: number;
+      idSeed: number;
     };
 
 /** Result of one read, selected by the mode discriminant. */

@@ -23,6 +23,7 @@ import {
   type ScrollDirection,
   type ViewportPoint,
 } from '@e2e-dev/core/engine';
+import { REGISTRY_KEY } from '@e2e-dev/dom';
 import type { Budget } from './budget.ts';
 import { isGone, lostFocus, notActionable, stale, unsupported } from './errors.ts';
 import { parseChord, type MouseButton } from './input.ts';
@@ -375,7 +376,7 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
 async function leftChecked(step: Step): Promise<boolean | null> {
   const answer = await step.home.tab.connection
     .send('script.callFunction', {
-      functionDeclaration: `(id) => { const found = globalThis[Symbol.for('e2e.bidi.refs')]?.get(id)?.deref(); return found instanceof HTMLInputElement && (found.type === 'checkbox' || found.type === 'radio') ? found.checked : null; }`,
+      functionDeclaration: `(id) => { const found = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(id)?.deref(); return found instanceof HTMLInputElement && (found.type === 'checkbox' || found.type === 'radio') ? found.checked : null; }`,
       target: { context: step.home.context },
       arguments: [{ type: 'string', value: step.home.pageId }],
       awaitPromise: false,
@@ -478,7 +479,7 @@ async function chooseFiles(step: Step, files: readonly string[]): Promise<void> 
  */
 async function sharedReference(step: Step): Promise<{ sharedId: string }> {
   const answer = await step.home.tab.connection.send('script.callFunction', {
-    functionDeclaration: `(id) => { const found = globalThis[Symbol.for('e2e.bidi.refs')]?.get(id)?.deref(); if (found === undefined || !found.isConnected) throw new Error('Node is detached: it is no longer in the document'); return found; }`,
+    functionDeclaration: `(id) => { const found = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(id)?.deref(); if (found === undefined || !found.isConnected) throw new Error('Node is detached: it is no longer in the document'); return found; }`,
     target: { context: step.home.context },
     arguments: [{ type: 'string', value: step.home.pageId }],
     awaitPromise: false,

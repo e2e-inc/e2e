@@ -13,8 +13,7 @@
 import type { BidiConnection } from './protocol/connection.ts';
 import { activeUnder, nextFrame, nodeOp, type NodeOps } from './in-page/node-ops.ts';
 import { placeMasks, removeMasks, type MaskState } from './in-page/masks.ts';
-import { readSemanticsFunction } from './in-page/read-semantics.ts';
-import type { RawObservedNode, SemanticMode } from './in-page/read-types.ts';
+import { readSemanticsFunction, REGISTRY_KEY, type RawObservedNode, type SemanticMode } from '@e2e-dev/dom';
 
 /** Where the preload script records closed shadow roots; the reader and the masks repeat the literal. */
 const CLOSED_SHADOW_ROOTS_KEY = 'e2e.closedShadowRoots';
@@ -123,7 +122,7 @@ const LIBRARY = `(() => {
   const nextFrame = ${nextFrame.toString()};
   const closedRoots = globalThis[Symbol.for(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)})];
   const element = (id) => {
-    const registry = globalThis[Symbol.for('e2e.bidi.refs')];
+    const registry = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})];
     const found = registry === undefined ? undefined : registry.get(id)?.deref();
     if (found === undefined || !found.isConnected) throw new Error('Node is detached: it is no longer in the document');
     return found;
@@ -173,7 +172,7 @@ const LIBRARY = `(() => {
   const REF_KEY = Symbol.for('e2e.observation.ref');
   return {
     read(options, selectors) {
-      const read = readSemantics(document.documentElement, options);
+      const read = readSemantics(document.documentElement, { ...options, registry: true });
       const selected = {};
       const invalid = {};
       for (const selector of selectors) {
