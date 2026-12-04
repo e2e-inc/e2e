@@ -435,7 +435,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     selectAll() {
       const target = live();
       // A frame takes the keys, but its content is another document's to select: a selection here would leave the Delete nothing to remove there.
-      if (!ops.takesText() || target.tagName === 'IFRAME' || target.tagName === 'WEBVIEW') return false;
+      if (!ops.takesText() || ['IFRAME', 'FRAME', 'WEBVIEW'].includes(target.tagName)) return false;
       if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
         try {
           target.select();
