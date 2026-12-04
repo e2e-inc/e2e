@@ -1969,8 +1969,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
       carrier[REF_KEY] = id;
     }
     if (registry !== undefined && registry.get(id)?.deref() !== el) {
-      registry.set(id, new WeakRef(el));
+      // Registered before it is kept: an entry in the map always has what drops it.
       registry.collected.register(el, id);
+      registry.set(id, new WeakRef(el));
     }
     return id;
   };
