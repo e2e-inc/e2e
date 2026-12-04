@@ -103,6 +103,7 @@ export function bidi(options: BidiOptions = {}): BidiEngine {
     members: {
       screen: (context) => createScreenMembers(surface, context),
     },
+    sibling: () => bidi(options),
   });
 }
 

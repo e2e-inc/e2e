@@ -1,6 +1,6 @@
 /**
- * The hosts and sessions a test opened beside its own with `launch()` from
- * `@e2e-dev/core`, as one attempt keeps them: their steps in its record, each
+ * The hosts and sessions a test opened beside its own, with `launch()` from
+ * `@e2e-dev/core` or with `context.create()`, as one attempt keeps them: their steps in its record, each
  * under the session's name, the videos and screenshots they produced among its
  * artifacts, and their end. What the test opened and left open is closed with
  * it; a session opened outside every test has its steps and screenshots
@@ -74,9 +74,9 @@ export class AttemptGuestSessions {
         this.hosts.push(host);
         return true as const;
       }),
-      session: () => {
-        const actor = this.name();
-        return this.seat('host.newSession()', (session: GuestSession) => {
+      session: (name) => {
+        const actor = name ?? this.name();
+        return this.seat(name === undefined ? 'host.newSession()' : 'context.create()', (session: GuestSession) => {
           this.sessions.push(session);
           return this.mirror(actor, session.root);
         });
@@ -185,6 +185,8 @@ export class AttemptGuestSessions {
     this.mirrors.push(mirror);
     return {
       progress: mirror.progress,
+      verified: mirror.verified,
+      placed: mirror.placed,
       video: (recording) => this.hold(actor, recording),
       screenshot: (capture) => this.holdScreenshot(actor, mirror, capture),
     };

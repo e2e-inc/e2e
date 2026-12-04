@@ -10,12 +10,21 @@ import { ConfigurationError, TestError } from '../internal/errors.ts';
 import { rejectUnknownOptions } from '../internal/options.ts';
 import { POLL_INTERVAL_MS, sleep } from '../internal/time.ts';
 import { createScreen, type ScreenContext } from '../locator/screen.ts';
-import type { ActionOptions, Agent, App, Context, Screen, ScreenMatcher, WindowContext, WindowScreen } from '../types.ts';
+import type { ActionOptions, Agent, App, Context, ContextOptions, Screen, ScreenMatcher, WindowContext, WindowScreen } from '../types.ts';
+
+/** What makes the contexts of one test beside its own, for `context.create()`. */
+export interface ContextMaker {
+  create(options: ContextOptions): Promise<Context>;
+}
 
 /** What a context is built from. */
 export interface ContextParts {
   readonly name: string;
   readonly target: string;
+  /** `context.create()`: makes a sibling of the test's own context, whichever context it is called on. */
+  readonly create: (options: ContextOptions) => Promise<Context>;
+  /** `context.close()`. */
+  readonly close: () => Promise<void>;
   readonly app: App;
   /** Read on first use: acquiring an agent checks its model, which a test that never names one must not pay for. */
   readonly agent: () => Agent;
@@ -87,6 +96,8 @@ export function createContext(parts: ContextParts): Context {
       return parts.agent();
     },
     screen: parts.screen,
+    create: (options) => parts.create(options),
+    close: () => parts.close(),
   };
   if (parts.members !== undefined) addMembers(context, parts.members(), 'context');
   if (!windows.addressable) return context;

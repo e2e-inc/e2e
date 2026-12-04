@@ -408,6 +408,7 @@ const TEST_OPTION_KEYS: readonly string[] = Object.keys({
   platforms: true,
   targets: true,
   session: true,
+  sessions: true,
   agentContext: true,
   agent: true,
   trace: true,
@@ -437,6 +438,7 @@ const DESCRIBE_OPTION_KEYS: readonly string[] = Object.keys({
   platforms: true,
   targets: true,
   session: true,
+  sessions: true,
   agentContext: true,
   agent: true,
   trace: true,
@@ -479,6 +481,7 @@ function validateCommonOptions(options: TestOptions | DescribeOptions, label: st
   if (options.agent !== undefined) validateAgentOption(options.agent, label);
   if (options.tags !== undefined) validateTagsOption(options.tags, label);
   if (options.targets !== undefined) validateTargetsOption(options.targets, label);
+  if ('sessions' in options && options.sessions !== undefined) validateSessionsOption(options.sessions, label);
   for (const kind of ['trace', 'video'] as const) {
     const mode = options[kind];
     if (mode !== undefined && !isRecordingMode(mode)) {
@@ -534,6 +537,24 @@ function validateTargetsOption(targets: unknown, label: string): void {
   }
   if (new Set(targets).size !== targets.length) {
     throw new CollectionError(`${label}: targets lists each name once`);
+  }
+}
+
+/**
+ * `sessions` lists the saved sessions the test starts more contexts from
+ * (`context.create({ session })`), by the names setup tests declare.
+ */
+function validateSessionsOption(sessions: unknown, label: string): void {
+  if (!Array.isArray(sessions)) {
+    throw new CollectionError(`${label}: sessions must be a list of session names, e.g. sessions: ['reviewer'], got ${describeValue(sessions)}`);
+  }
+  for (const name of sessions) {
+    if (typeof name !== 'string' || !SESSION_NAME_PATTERN.test(name)) {
+      throw new CollectionError(`${label}: every entry of sessions must be the name of a session a setup test saves (1 through 128 ASCII letters, numbers, "_", "-", or "."), got ${describeValue(name)}`);
+    }
+  }
+  if (new Set(sessions).size !== sessions.length) {
+    throw new CollectionError(`${label}: sessions lists each name once`);
   }
 }
 

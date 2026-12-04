@@ -241,6 +241,18 @@ describe('defineEngine', () => {
     expect(() => defineEngine(observingEngine({ validateApp: true } as never))).toThrow('validateApp must be a function');
   });
 
+  it('keeps a declared sibling, bound to the spec, and rejects one that is not a function', () => {
+    const spec = observingEngine({
+      sibling(this: unknown) {
+        return defineEngine(observingEngine({ version: this === spec ? '1.0.0-bound' : '1.0.0-unbound' }));
+      },
+    });
+    const { sibling } = defineEngine(spec);
+    expect(sibling!().version).toBe('1.0.0-bound');
+    expect(defineEngine(observingEngine()).sibling).toBeUndefined();
+    expect(() => defineEngine(observingEngine({ sibling: true } as never))).toThrow('sibling must be a function');
+  });
+
   it('copies a declared workers bound and rejects one that is not a positive integer', () => {
     expect(defineEngine(observingEngine({ workers: 2 })).workers).toBe(2);
     expect(defineEngine(observingEngine()).workers).toBeUndefined();

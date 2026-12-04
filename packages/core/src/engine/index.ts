@@ -965,6 +965,14 @@ export interface Engine {
     readonly screen?: EngineFixtureFactory;
   };
   /**
+   * A fresh handle with the same options: a host on it is isolated from
+   * this one's, with cookies, storage, and app data of its own, and both
+   * run at once. `context.create()` hosts the context it makes on one.
+   * Without it the engine cannot host a second context beside the test's.
+   * Read in the process that holds the handle, never over the protocol.
+   */
+  sibling?(): EngineHandle;
+  /**
    * How long the state behind this engine's `fixtures`, `app`, and `screen`
    * lives; see `EngineIsolation`. Defaults to `attempt`.
    */

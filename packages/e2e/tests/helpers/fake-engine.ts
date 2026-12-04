@@ -183,6 +183,8 @@ export interface FakeEngineBehavior {
   isolation?: 'attempt' | 'worker';
   /** The secrets the engine declares, which `onStartAttempt` may resolve through its context. */
   secrets?: readonly Secret[];
+  /** Declares `sibling`: each call makes another fake of the same behavior, kept in `siblings`. */
+  sibling?: boolean;
 }
 
 /** The app URL the fake serves: every observation reports it as its location. */
@@ -203,6 +205,8 @@ export interface FakeEngineHandle {
   readonly restoredStates: EngineState[];
   /** Calls the contributed `gadget` fixture received, in order. */
   readonly fixtureCalls: string[];
+  /** The fakes `sibling` made, in order; each hosts one context a test made. */
+  readonly siblings: FakeEngineHandle[];
   /** Every recorded call of one attempt in order, or only those of one kind. */
   callsOf(attemptId: string): RecordedCall[];
   callsOf<K extends RecordedCall['kind']>(attemptId: string, kind: K): Extract<RecordedCall, { kind: K }>[];
@@ -232,6 +236,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
   const capturedStates: EngineState[] = [];
   const restoredStates: EngineState[] = [];
   const fixtureCalls: string[] = [];
+  const siblings: FakeEngineHandle[] = [];
   const scenes = new Map<string, Scene>();
   let openAttempts = 0;
   let attemptsStarted = 0;
@@ -276,6 +281,15 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
     spiVersion: ENGINE_SPI_VERSION,
     platform: behavior.platform ?? 'fake',
     ...(preparedWorkers === undefined ? {} : { prepare: async () => ({ workers: preparedWorkers }) }),
+    ...(behavior.sibling === true
+      ? {
+          sibling() {
+            const made = createFakeEngine(behavior);
+            siblings.push(made);
+            return made.engine;
+          },
+        }
+      : {}),
     async init(info) {
       events.push('init');
       inits.push(info);
@@ -534,6 +548,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
     capturedStates,
     restoredStates,
     fixtureCalls,
+    siblings,
     callsOf,
     stats: () => ({
       inits: inits.length,

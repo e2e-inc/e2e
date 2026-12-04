@@ -327,7 +327,7 @@ export interface InMemoryExplore {
 
 /** Whether a test of the registration consumes a session a setup test produces. */
 function consumesSession(registration: ModuleRegistration): boolean {
-  return registration.tests.some((test) => test.options.session !== undefined);
+  return registration.tests.some((test) => test.options.session !== undefined || (test.options.sessions?.length ?? 0) > 0);
 }
 
 /** How long a reporter's `onRunFinished` may take before the run stops waiting for it. */

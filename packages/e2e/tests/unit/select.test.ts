@@ -832,6 +832,47 @@ describe('select', () => {
     expect(selection.pairs.find((pair) => pair.test.kind === 'setup')!.disposition).toBe('run');
   });
 
+  it('selects the setup of every session a test lists in sessions, beside the one of its session', async () => {
+    const col = await collection(() => {
+      test.setup('author signs in', { sessions: ['author'] }, noop);
+      test.setup('reviewer signs in', { sessions: ['reviewer'] }, noop);
+      test.setup('stranger signs in', { sessions: ['stranger'] }, noop);
+      test('two users', { session: 'author', sessions: ['reviewer'], tags: ['smoke'] }, noop);
+    });
+    const selection = select(col, config(), { tags: ['smoke'] });
+    const dispositions = Object.fromEntries(selection.pairs.map((pair) => [pair.test.title, pair.disposition]));
+    expect(dispositions).toMatchObject({ 'author signs in': 'run', 'reviewer signs in': 'run', 'two users': 'run' });
+    expect(dispositions['stranger signs in']).not.toBe('run');
+    expect(selection.pairs.find((pair) => pair.test.title === 'two users')!.options).toMatchObject({ session: 'author', sessions: ['reviewer'] });
+  });
+
+  it('takes the innermost sessions list, and none when no layer names one', async () => {
+    const col = await collection(() => {
+      test.describe('outer', { sessions: ['a'] }, () => {
+        test('inherits', noop);
+        test('replaces', { sessions: ['b', 'c'] }, noop);
+      });
+      test('plain', noop);
+    });
+    expect(col.tests.map((each) => resolveOptions(each, config()).sessions)).toEqual([['a'], ['b', 'c'], []]);
+  });
+
+  it('fails when a session a test lists in sessions has no producer', async () => {
+    const col = await collection(() => {
+      test.setup('author signs in', { sessions: ['author'] }, noop);
+      test('two users', { session: 'author', sessions: ['reviwer'] }, noop);
+    });
+    expect(() => select(col, config())).toThrow(/consumes session "reviwer" but no setup test produces it; setup tests declare "author"/);
+  });
+
+  it('rejects a sessions option that is not a list of distinct session names', async () => {
+    await expect(collection(() => { test('x', { sessions: 'reviewer' as never }, noop); })).rejects.toThrow(/test options: sessions must be a list of session names/);
+    await expect(collection(() => { test('x', { sessions: ['a b'] }, noop); })).rejects.toThrow(/every entry of sessions must be the name of a session a setup test saves/);
+    await expect(collection(() => { test('x', { sessions: [7 as never] }, noop); })).rejects.toThrow(/every entry of sessions must be the name of a session a setup test saves/);
+    await expect(collection(() => { test('x', { sessions: ['a', 'a'] }, noop); })).rejects.toThrow(/sessions lists each name once/);
+    await expect(collection(() => { test.describe('g', { sessions: [''] }, () => { test('x', noop); }); })).rejects.toThrow(/describe options: every entry of sessions/);
+  });
+
   it('fails when a consumed session has no producer', async () => {
     const col = await collection(() => {
       test('uses session', { session: 'missing' }, noop);

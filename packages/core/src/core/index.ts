@@ -16,6 +16,7 @@ export type {
   AppPermissionState,
   ClickOptions,
   Context,
+  ContextOptions,
   Expectable,
   FilePayload,
   JsonPrimitive,

@@ -96,6 +96,10 @@ export interface SessionGuest {
   settleScreenshots(): Promise<void>;
   /** Hands on the videos the session recorded. */
   videos(recordings: readonly SessionVideo[]): Promise<void>;
+  /** See `GuestSteps.verified`. */
+  verified(index: number): void;
+  /** See `GuestSteps.placed`. */
+  placed(index: number): number | undefined;
 }
 
 /**
@@ -110,8 +114,9 @@ export function sessionGuest(): SessionGuest {
   return opener === undefined ? visitingGuest() : ownedGuest(opener);
 }
 
-function ownedGuest(opener: AttemptGuests): SessionGuest {
-  const seat = opener.session();
+/** The guest of a session a running test is opening: `name` is what its steps are told under, for a context the test made, else the next `launch-N`. */
+export function ownedGuest(opener: AttemptGuests, name?: string): SessionGuest {
+  const seat = opener.session(name);
   let steps: GuestSteps | undefined;
   const pendingScreenshots = new Set<Promise<void>>();
   const trackScreenshot = (work: Promise<void> | undefined): void => {
@@ -139,6 +144,8 @@ function ownedGuest(opener: AttemptGuests): SessionGuest {
     videos: async (recordings) => {
       for (const recording of recordings) await steps?.video(recording);
     },
+    verified: (index) => steps?.verified?.(index),
+    placed: (index) => steps?.placed?.(index),
   };
 }
 
@@ -172,6 +179,8 @@ function visitingGuest(): SessionGuest {
       while (pendingScreenshots.size > 0) await Promise.all(pendingScreenshots);
     },
     videos: () => Promise.resolve(),
+    verified: () => undefined,
+    placed: () => undefined,
   };
 }
 
