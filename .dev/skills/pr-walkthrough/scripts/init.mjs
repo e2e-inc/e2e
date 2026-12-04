@@ -69,11 +69,15 @@ let checkout;
 if (localClone) {
   git(localClone, 'fetch', '--quiet', 'origin', ...refspecs);
   const atHead = git(localClone, 'rev-parse', 'HEAD') === git(localClone, 'rev-parse', headRef);
-  const clean = git(localClone, 'status', '--porcelain', '--untracked-files=no') === '';
+  const clean = git(localClone, 'status', '--porcelain') === '';
   if (atHead && clean) checkout = localClone;
   else {
     checkout = spare;
-    if (existsSync(checkout)) git(checkout, 'checkout', '--quiet', '--detach', headRef);
+    if (existsSync(checkout)) {
+      // It may be a clone an earlier run made, with refs of its own.
+      git(checkout, 'fetch', '--quiet', 'origin', ...refspecs);
+      git(checkout, 'checkout', '--quiet', '--detach', headRef);
+    }
     else git(localClone, 'worktree', 'add', '--quiet', '--detach', checkout, headRef);
   }
 } else {

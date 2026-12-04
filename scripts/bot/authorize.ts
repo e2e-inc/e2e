@@ -81,7 +81,8 @@ export function decide(trigger: Trigger, pr: Subject, team: ReadonlySet<string>)
     }
     return { review: true, task: trigger.task, mode: 'execute', repeat: true };
   }
-  if (trigger.kind === 'manual') return { review: true, task: 'review', mode: 'execute', repeat: true };
+  // A dispatch names no commit either, so it runs outside code no more than CI does.
+  if (trigger.kind === 'manual') return { review: true, task: 'review', mode: fromTeam ? 'execute' : 'read-only', repeat: true };
   if (pr.isDraft) return { review: false, reason: 'the PR is a draft' };
   if (pr.reviewedHeads.includes(pr.head)) return { review: false, reason: 'this commit already has a review' };
   if (pr.blockers.length > 0) return { review: false, reason: `CI is not green on this commit: ${pr.blockers.length} blocker(s)` };

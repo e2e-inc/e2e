@@ -12,7 +12,9 @@
  * has moved past the reviewed commit. The review is always a comment: the
  * bot never approves and never requests changes.
  *
- * A commit gets one review, however many runs reach this script for it.
+ * A commit gets one review, however many runs reach this script for it,
+ * as long as the workflow lets one run at a time post for a PR: the check
+ * below reads and then writes.
  * `--repeat` posts another, for a review a maintainer asked for
  * (`repeat` from `authorize.ts`). `--dry-run` writes what it would post to
  * the job summary and posts nothing.

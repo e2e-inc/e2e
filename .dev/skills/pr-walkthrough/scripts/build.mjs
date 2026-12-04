@@ -81,7 +81,7 @@ function fileDiff(path) {
       at = newCount === 0 ? newStart + 1 : newStart;
       hunks.push({ at, oldStart: oldCount === 0 ? oldStart + 1 : oldStart, oldCount, newCount });
       for (let i = 0; i < newCount; i++) added.add(newStart + i);
-    } else if (at !== null && line.startsWith('-') && !line.startsWith('---')) {
+    } else if (at !== null && line.startsWith('-')) {
       if (!deletedBefore.has(at)) deletedBefore.set(at, []);
       deletedBefore.get(at).push(line.slice(1));
     }
@@ -102,7 +102,7 @@ function oldLineFor(diff, n) {
 }
 
 const blobUrl = (rev, path, start, end) =>
-  `https://github.com/${meta.owner}/${meta.repo}/blob/${rev}/${path}#L${start}${end > start ? `-L${end}` : ''}`;
+  `https://github.com/${meta.owner}/${meta.repo}/blob/${rev}/${path.split('/').map(encodeURIComponent).join('/')}#L${start}${end > start ? `-L${end}` : ''}`;
 
 /**
  * A unified patch for the excerpt. In the page it shows as plain text until the
@@ -202,7 +202,11 @@ function renderSplit() {
 
 function renderLog(tag) {
   const a = attrs(tag);
-  const path = join(dir, 'logs', a.log);
+  const path = resolve(dir, 'logs', a.log ?? '');
+  if (!path.startsWith(`${resolve(dir, 'logs')}/`)) {
+    errors.push(`data-log: ${a.log} is not a file in logs/.`);
+    return '';
+  }
   if (!existsSync(path)) {
     errors.push(`data-log: logs/${a.log} does not exist. Capture real output, do not type it.`);
     return '';

@@ -53,7 +53,9 @@ Then open every range they cite yourself before it goes on the page.
 ## 3. Verify it
 
 This is the part the reader cannot get from GitHub. Work down this list and stop
-skipping only when a step is impossible on this machine:
+skipping only when a step is impossible on this machine. When you were told
+not to run the PR's code (the bot's `read-only` mode), do step 4 alone and
+say so at the top of the proof section:
 
 1. Exercise the changed behaviour yourself: call the new API, run the CLI, drive
    the UI, hit the endpoint. One happy path and one input the PR says is refused.
@@ -67,7 +69,7 @@ skipping only when a step is impossible on this machine:
 Capture every run into `logs/`, never retype output:
 
 ```bash
-cd <checkout> && <command> 2>&1 | tee <dir>/logs/<name>.txt
+cd <checkout> && set -o pipefail && <command> 2>&1 | tee <dir>/logs/<name>.txt; echo "exit $?" >> <dir>/logs/<name>.txt
 ```
 
 Each claim on the page gets one status. Be strict about which:

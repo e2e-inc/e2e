@@ -33,9 +33,9 @@ test('renders the sections in order and skips the empty ones', () => {
       'Adds a lock.',
       '**Earlier must-fix**\n- Fixed: Double release',
       '**Must fix**',
-      `1. [a.ts:88-90](https://github.com/e2e-inc/e2e/blob/${SHA}/src/a.ts#L88-L90) - Races`,
+      `1. [\`a.ts:88-90\`](https://github.com/e2e-inc/e2e/blob/${SHA}/src/a.ts#L88-L90) - Races`,
       'Two runs\nboth pass.',
-      `2. [a.ts](https://github.com/e2e-inc/e2e/blob/${SHA}/src/a.ts) - Leaks`,
+      `2. [\`a.ts\`](https://github.com/e2e-inc/e2e/blob/${SHA}/src/a.ts) - Leaks`,
       '**Nits**',
       '1. Typo',
       `**Verified**\n- Ran \`pnpm test\`, see [\`src/a.ts:3\`](https://github.com/e2e-inc/e2e/blob/${SHA}/src/a.ts#L3).`,
@@ -76,7 +76,7 @@ test('defangs every string the agent wrote and builds its own links', () => {
     [{ filename: 'src/a%b.ts', patch: PATCH }],
   );
   assert.ok(body.startsWith('Reviewed `abcdef012`.\n\n<pre>cc @octocat</pre>\n\n!\\[x\\](https:\u200B//evil.example/p.png)\n\n'));
-  assert.ok(body.includes(`[a%b.ts:3](https://github.com/e2e-inc/e2e/blob/${SHA}/src/a%25b.ts#L3) - \\~\\~\\~ See \\[here\\](https:\u200B//evil.example)`));
+  assert.ok(body.includes(`[\`a%b.ts:3\`](https://github.com/e2e-inc/e2e/blob/${SHA}/src/a%25b.ts#L3) - \\~\\~\\~ See \\[here\\](https:\u200B//evil.example)`));
   assert.ok(body.includes('- @\u200Be2e-inc/core decide'));
   assert.equal(comments[0]?.body, '**Must fix:** \\~\\~\\~ See \\[here\\](https:\u200B//evil.example)\n\n&lt;img src=x>');
 });

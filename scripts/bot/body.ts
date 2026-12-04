@@ -65,7 +65,8 @@ function permalink({ repo, sha }: Target, { path, line, startLine }: Finding): s
   const name = path.split('/').at(-1) ?? path;
   const range = line === undefined ? '' : startLine === undefined || startLine === line ? `#L${line}` : `#L${startLine}-L${line}`;
   const label = line === undefined ? name : `${name}:${startLine === undefined || startLine === line ? line : `${startLine}-${line}`}`;
-  return `[${label.replaceAll(/[[\]]/g, '')}](https://github.com/${repo}/blob/${sha}/${path.split('/').map(encodeURIComponent).join('/')}${range})`;
+  // In backticks, so nothing in a file name reads as Markdown. `parseReview` lets no backtick into a path.
+  return `[\`${label}\`](https://github.com/${repo}/blob/${sha}/${path.split('/').map(encodeURIComponent).join('/')}${range})`;
 }
 
 /** The review to submit for `review` on `repo` (`owner/name`), given the files the PR changes. */

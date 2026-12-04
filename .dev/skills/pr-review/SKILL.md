@@ -196,7 +196,9 @@ than 30,000 characters of text.
 
 ### Actions
 
-You propose. `post.ts` decides.
+You propose. `post.ts` decides. Until its rules for labels and closes land,
+it records what you propose and applies none of it, so say in `summary` or
+under `maintainer` anything a human has to act on.
 
 | Field | Propose it when |
 | --- | --- |
@@ -207,6 +209,7 @@ You propose. `post.ts` decides.
 ## 7. Walkthrough
 
 When the task is a walkthrough, or the PR changes a public API, follow the
-`pr-walkthrough` skill (`.dev/skills/pr-walkthrough`), copy its
+`pr-walkthrough` skill (`.dev/skills/pr-walkthrough`), in `read-only` mode
+without running anything, copy its
 `review.html` to `out/walkthrough.html`, and put two or three sentences for
 the PR comment in `walkthrough`.
