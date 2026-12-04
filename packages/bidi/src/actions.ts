@@ -382,6 +382,8 @@ async function leftChecked(step: Step): Promise<boolean | null> {
       if (isGone(cause)) return undefined;
       throw cause;
     });
+  // A probe that threw proves nothing about the box; the click already ran, so it is not tried again.
+  if (answer?.type === 'exception') throw new EngineError('ENGINE_FAILURE', `the element left the page and its checked state could not be read: ${answer.exceptionDetails.text}`, { retryable: false });
   return answer?.type === 'success' && answer.result.type === 'boolean' && typeof answer.result.value === 'boolean' ? answer.result.value : null;
 }
 
