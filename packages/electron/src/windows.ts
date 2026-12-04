@@ -1,9 +1,11 @@
 /**
  * The running app's windows: the registry of the pages it opened, which one
- * `screen` and the agent read, and the node refs that name a node in one.
+ * is shown (the one a call that names no window goes to, as the agent's do),
+ * which one is first (the one a test's `screen` stays on), and the node refs
+ * that name a node in one.
  */
 
-import { pollCondition, TestError, type NodeRef, type OperationContext } from '@e2e-dev/core/engine';
+import { FIRST_SCREEN, pollCondition, TestError, type NodeRef, type OperationContext } from '@e2e-dev/core/engine';
 import { invalidState, notActionable, stale } from './errors.ts';
 import { answerWithin, Budget } from './budget.ts';
 import type { WindowMatcher } from './fixtures.ts';
@@ -37,6 +39,11 @@ export function nodeId(window: AppWindow, generation: number, backendNodeId: num
   return `${window.serial}.${generation}.${backendNodeId}`;
 }
 
+/** The id a window has as a screen (`OperationContext.screen`): its serial, which no later window of the worker gets. */
+export function screenId(window: AppWindow): string {
+  return String(window.serial);
+}
+
 export class Windows {
   private readonly byPage = new Map<PageTarget, AppWindow>();
   private shownWindow: AppWindow | undefined;
@@ -44,6 +51,8 @@ export class Windows {
   onShown: ((window: AppWindow | undefined) => void) | undefined;
   /** The windows shown before the current one, oldest first: closing the shown window goes back to the latest still open, unless the window that opened it is. */
   private history: AppWindow[] = [];
+  /** The window `FIRST_SCREEN` names, open or closed: replaced only by a launch, or by a window that opens while none is open. */
+  private firstWindow: AppWindow | undefined;
   private nextSerial = 1;
   private readonly crashed = new Set<PageTarget>();
 
@@ -61,6 +70,7 @@ export class Windows {
   add(page: PageTarget): AppWindow | undefined {
     if (this.byPage.has(page) || page.isClosed()) return undefined;
     const window: AppWindow = { page, serial: this.nextSerial++ };
+    if (this.open().length === 0) this.firstWindow = window;
     this.byPage.set(page, window);
     this.shown ??= window;
     page.on('close', () => this.discard(page));
@@ -96,6 +106,7 @@ export class Windows {
     this.byPage.clear();
     this.shown = undefined;
     this.history = [];
+    this.firstWindow = undefined;
   }
 
   /** Makes `window` the shown one, remembering the one before it. */
@@ -117,7 +128,7 @@ export class Windows {
     return this.byPage.has(page);
   }
 
-  /** Whether a page is the window `screen` and the agent read. */
+  /** Whether a page is the shown window's. */
   isShownPage(page: PageTarget): boolean {
     return this.shown?.page === page;
   }
@@ -128,7 +139,7 @@ export class Windows {
   }
 
   /**
-   * The window `screen` and the agent read: the one chosen, else the first the
+   * The shown window, which the agent and the `electron` fixture read: the one chosen, else the first the
    * app opened. Once that one closes, the window that opened it, else the
    * one shown before it that is still open, else the newest.
    */
@@ -145,12 +156,57 @@ export class Windows {
     return window;
   }
 
-  /** The window and backend node a ref names, or a stale error when it is gone or from another window. */
-  bind(ref: NodeRef): { readonly window: AppWindow; readonly backendNodeId: number } {
+  /** The window a launch ended on: the one `FIRST_SCREEN` names, though a splash or a blank window was registered before it. */
+  startOn(window: AppWindow): void {
+    this.firstWindow = window;
+  }
+
+  /** The window `FIRST_SCREEN` names, while it is open. */
+  first(): AppWindow | undefined {
+    return this.firstWindow !== undefined && this.includes(this.firstWindow) ? this.firstWindow : undefined;
+  }
+
+  /** Whether `window` is one of the open windows. */
+  includes(window: AppWindow): boolean {
+    return this.byPage.get(window.page) === window && isOpen(window);
+  }
+
+  /** The open window a screen id or `FIRST_SCREEN` names; a closed one, or none, is the test's to hear of. */
+  named(screen: string): AppWindow {
+    const window = screen === FIRST_SCREEN ? this.first() : this.open().find((each) => screenId(each) === screen);
+    if (window === undefined) throw new TestError('ACTION_FAILED', `${screen === FIRST_SCREEN ? 'the first window, the one `screen` stays on,' : 'the window'} has closed; context.screens() lists the open ones`);
+    return window;
+  }
+
+  /**
+   * The window an operation goes to: the shown one when it names none, else
+   * the one it names, which is never swapped for another. Undefined when the
+   * app has no open window at all, which leaves no first one to have closed:
+   * the next to open is both.
+   */
+  target(screen: string | undefined): AppWindow | undefined {
+    if (screen === undefined) return this.current();
+    if (screen === FIRST_SCREEN && this.open().length === 0) return undefined;
+    return this.named(screen);
+  }
+
+  /** The window an operation goes to, or why there is none. */
+  requireTarget(screen: string | undefined): AppWindow {
+    const window = this.target(screen);
+    if (window === undefined) throw invalidState('the app has no open window');
+    return window;
+  }
+
+  /**
+   * The window and backend node a ref names, in the window `screen` names or
+   * else the shown one; a stale error when the node is gone or from another
+   * window.
+   */
+  bind(ref: NodeRef, screen?: string): { readonly window: AppWindow; readonly backendNodeId: number } {
     const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(ref.id);
     if (match === null) throw stale(`node ${ref.id} is not a node of this app`);
-    const window = this.current();
-    if (window === undefined || window.serial !== Number(match[1])) throw stale(`node ${ref.id} is in a window that is not shown now`);
+    const window = this.target(screen);
+    if (window === undefined || window.serial !== Number(match[1])) throw stale(screen === undefined ? `node ${ref.id} is in a window that is not shown now` : `node ${ref.id} is in another window than the one the call names`);
     if (window.page.generation !== Number(match[2])) throw stale(`node ${ref.id} is in a document the window no longer shows`);
     return { window, backendNodeId: Number(match[3]) };
   }

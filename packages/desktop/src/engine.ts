@@ -85,6 +85,12 @@ export function desktop(options: DesktopOptions = {}): DesktopEngine<'macos', 'a
     artifacts: {
       screenshot: (label, operation) => surface.screenshot(label, operation),
     },
+    // No `open`: only the app opens a window.
+    screens: {
+      list: (operation) => surface.screens(operation),
+      activate: (id, operation) => surface.activateScreen(id, operation),
+      close: (id, operation) => surface.closeScreen(id, operation),
+    },
     fixtures: {
       desktop: (context) => createDesktopFixture(surface, context),
     },

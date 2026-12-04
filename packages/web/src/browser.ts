@@ -27,13 +27,11 @@ import {
   TestError,
   toTextPattern,
   urlMatches,
-  validateJsonValue,
   withTimeout,
   type EngineFixtureContext,
   type FixtureOperation,
   type FixtureOperations,
   type LocatorExpression,
-  type OperationContext,
 } from '@e2e-dev/core/engine';
 import { classifyInputError } from './actions.ts';
 import {
@@ -51,8 +49,8 @@ import { cookieUrlsLabel, resolveCookieUrl, resolveCookieUrls, validateCookies }
 import type { AttemptTab } from './attempt-session.ts';
 import type { DialogHandler } from './dialogs.ts';
 import { saveDownloadsTo, saveFromBrowser, saveLocally } from './downloads.ts';
-import { isTestErrorCode, message as causeMessage, pageScriptFailure, translatePwError } from './support.ts';
-import { compileEvaluation, decodeEvaluation, pageFunctionSource } from './evaluation.ts';
+import { isTestErrorCode, message as causeMessage, translatePwError } from './support.ts';
+import { createPageMembers, requireSelector } from './page-members.ts';
 import { initScriptLabel, testInitScriptSource } from './init-scripts.ts';
 import { MEDIA_KEYS, mediaLabel, mediaProblem, type WebMedia } from './media.ts';
 import { lowercaseNames } from './protected-app.ts';
@@ -733,27 +731,15 @@ export function createBrowserFixture(surface: PlaywrightSurface, context: Engine
    */
   const baseHref = (): string => context.app.resolveUrl('');
 
-  /**
-   * A navigation's budget: the call's own timeout, else the test timeout the
-   * harness gives `app.open` - a document load is not an action and must not
-   * be cut at the action timeout.
-   */
-  const navigation = (
-    api: string,
-    options: { timeout?: number } | undefined,
-    run: (operation: OperationContext) => Promise<void>,
-  ): Promise<void> => {
-    const operation = context.operation(stepTimeout(options?.timeout, api) ?? context.timeouts.test);
-    return surface.guard(operation, 'navigation', run);
-  };
+  /** The calls each `screen` has too, here on the tab shown. */
+  const tabCalls = createPageMembers(surface, context, 'browser');
+  const { navigation } = tabCalls;
 
   /** An assertion-style budget: the given timeout or the assertion timeout, clamped to the test. */
   const deadlineFor = (timeout: number | undefined, api: string): Deadline =>
     new Deadline(context.operation(stepTimeout(timeout, api) ?? context.timeouts.assertion).timeoutMs);
 
-  /** The page URL, read within the action timeout or, for a matcher poll, within the poll's deadline. */
-  const currentUrl = (deadline?: Deadline) =>
-    surface.guard(context.operation(deadline?.remaining()), 'url', async () => surface.requirePage().url());
+  const currentUrl = tabCalls.url;
   /** The page title, read within the action timeout or, for a matcher poll, within the poll's deadline. */
   const currentTitle = (deadline?: Deadline) =>
     surface.guard(context.operation(deadline?.remaining()), 'title', () => surface.requirePage().title());
@@ -835,16 +821,7 @@ export function createBrowserFixture(surface: PlaywrightSurface, context: Engine
     get version() {
       return identity().version;
     },
-    goto(url, options) {
-      const resolved = context.app.resolveUrl(url);
-      return navigation('browser.goto', options, (operation) => surface.navigating(async () => {
-        const page = await surface.ensurePage();
-        await page.goto(resolved, {
-          waitUntil: options?.waitUntil ?? 'load',
-          timeout: operation.timeoutMs,
-        });
-      }));
-    },
+    goto: tabCalls.goto,
     reload: (options) =>
       navigation('browser.reload', options, (operation) => surface.navigating(async () => {
         await surface.requirePage().reload({ waitUntil: 'load', timeout: operation.timeoutMs });
@@ -863,36 +840,9 @@ export function createBrowserFixture(surface: PlaywrightSurface, context: Engine
       rejectUnknownOptions('browser.waitForURL', options, ['timeout']);
       return waitForUrl(expectationDeps, url, options?.timeout);
     },
-    locator: (selector, options) => {
-      const valid = requireSelector('browser.locator', selector);
-      rejectUnknownOptions('browser.locator', options, ['within'], 'INVALID_LOCATOR');
-      const within = options?.within;
-      if (within === undefined) return context.locator({ kind: 'selector', selector: valid });
-      return context.locator({ kind: 'selector', selector: valid, scope: context.expressionOf('browser.locator({ within })', within) });
-    },
+    locator: tabCalls.locator,
     frameLocator: (selector) => frameScreen(context, [requireSelector('browser.frameLocator', selector)]),
-    async evaluate<T extends JsonValue>(
-      fn: string | ((arg?: never) => T | Promise<T>),
-      arg?: JsonValue,
-    ): Promise<T> {
-      const source = typeof fn === 'string' ? fn : pageFunctionSource(fn);
-      validateJsonValue(arg, 'evaluate argument');
-      const evaluate = compileEvaluation(source, arg !== undefined);
-      // JSON safety is checked above; Playwright's recursive argument type cannot expand JsonValue.
-      const input: unknown = arg;
-      // A handle, not a value: the boundary resolves to a string, which Playwright
-      // keeps out of its in-page serializer when it is taken back from a handle.
-      const report = await surface.guard(context.operation(), 'evaluate', async (operation) => {
-        const page = surface.requirePage();
-        try {
-          const handle = await page.evaluateHandle(evaluate, input);
-          return await handle.jsonValue();
-        } catch (cause) {
-          throw (await pageScriptFailure(page, cause, 'evaluate', operation.timeoutMs)) ?? cause;
-        }
-      });
-      return decodeEvaluation(report) as T;
-    },
+    evaluate: tabCalls.evaluate,
     async addInitScript(script: unknown, ...rest: unknown[]) {
       const source = await testInitScriptSource(script, rest.length === 0 ? undefined : { arg: rest[0] }, (file) => surface.projectPath(file));
       await surface.guard(context.operation(), 'addInitScript', () => surface.addInitScript(source));
@@ -1405,13 +1355,6 @@ function createBrowserExpectation(deps: ExpectationDeps, negated = false): Brows
 async function readClass(target: Locator): Promise<string | null | undefined> {
   if ((await target.count()) === 0) return undefined;
   return target.getAttribute('class');
-}
-
-function requireSelector(method: string, selector: unknown): string {
-  if (typeof selector !== 'string' || selector.length === 0) {
-    throw new TestError('INVALID_LOCATOR', `${method}() requires a nonempty selector`);
-  }
-  return selector;
 }
 
 /**

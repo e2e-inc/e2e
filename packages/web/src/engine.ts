@@ -24,6 +24,7 @@ import type { WebFixtures } from './fixtures.ts';
 import { asBrowserProvider, type BrowserProvider } from './provider.ts';
 import { PlaywrightSurface, type WebOptions } from './surface.ts';
 import { createBrowserFixture } from './browser.ts';
+import { createScreenMembers, createScreens } from './screens.ts';
 import { validateInitScripts } from './init-scripts.ts';
 import { MEDIA_KEYS, mediaProblem } from './media.ts';
 import { FIELD_VALUE_CONTROL, headerProblem, originProblem } from './protected-app.ts';
@@ -177,8 +178,13 @@ export function web(options: WebOptions = {}): WebEngine<'web', 'attempt'> {
             restore: (state, operation) => surface.restoreState(state, operation),
           },
         }),
+    // A tab is a screen: a call that names one reads or acts on it in the background.
+    screens: createScreens(surface),
     fixtures: {
       browser: (context) => createBrowserFixture(surface, context),
+    },
+    members: {
+      screen: (context) => createScreenMembers(surface, context),
     },
   });
   surfaces.set(handle, surface);
