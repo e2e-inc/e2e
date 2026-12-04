@@ -1,6 +1,6 @@
 {
   "name": "@e2e-dev/argent",
-  "version": "0.1.0",
+  "version": "0.0.0",
   "description": "Argent Cloud hosted iOS simulators for e2e mobile tests",
   "keywords": [
     "e2e",
@@ -34,7 +34,8 @@
   },
   "files": [
     "dist",
-    "shims"
+    "shims",
+    "NOTICE"
   ],
   "scripts": {
     "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc --project tsconfig.build.json && node ../../scripts/stamp-dist.ts",
@@ -45,15 +46,15 @@
     "test:unit": "vitest run tests/unit"
   },
   "peerDependencies": {
-    "@e2e-dev/mobile": ">=0.11.1 <1",
+    "@e2e-dev/mobile": ">=0.13.1 <1",
     "e2e": ">=0.15.0 <1"
   },
   "devDependencies": {
     "@e2e-dev/mobile": "workspace:*",
-    "@types/node": "26.6.6",
+    "@types/node": "26.6.11",
     "e2e": "workspace:*",
     "typescript": "7.0.2",
-    "vitest": "5.1.1"
+    "vitest": "5.1.2"
   },
   "engines": {
     "node": "^22.22.3 || >=24.8.0"
