@@ -228,6 +228,8 @@ async function actionablePoint(target: WaitTarget, enabled: boolean): Promise<Vi
   const probe = async (): Promise<ViewportPoint | string> => {
     const state = await op(target, 'checkEnabled', enabled);
     if (!state.ok) return state.reason;
+    // A reply that came after the wait gave up sends no scroll: the operation has ended, and nothing more may reach the app.
+    if (target.deadline.expired() || target.operation.signal.aborted) return reason;
     // After a read where something covered the element, it is scrolled to the centre, clear of sticky chrome at an edge.
     await op(target, covered ? 'scrollIntoView' : 'scrollIntoViewIfNeeded');
     const own = await op(target, 'box');
