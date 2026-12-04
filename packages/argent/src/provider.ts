@@ -47,7 +47,8 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
   rejectUnknownKeys('argent()', options, ['device', 'acquireTimeout', 'reversePorts', 'simRemote']);
   const held = new Map<string, Held>();
 
-  async function release(id: string, resource: Held, signal: AbortSignal): Promise<void> {
+  /** `failed`: the lease's acquire failed, so its logs are kept. */
+  async function release(id: string, resource: Held, signal: AbortSignal, log: (line: string) => void, failed = false): Promise<void> {
     clearInterval(resource.keepalive);
     resource.keepaliveAbort.abort();
     await resource.keepaliveCall;
@@ -62,9 +63,7 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
     await writeFile(path.join(resource.dir, 'released'), '').catch(() => {});
     // Logging out releases the machine; the orchestrator erases its simulators for the next tenant.
     const loggedOut = await logout(resource.session, signal).then(() => true, (error: unknown) => { errors.push(error); return false; });
-    for (const kept of ['home', 'state']) {
-      await cp(path.join(resource.dir, kept), path.join(cacheDir(), 'logs', `${id}.${kept}`), { recursive: true, filter: (source) => !source.includes(`${path.sep}derived`) }).catch(() => {});
-    }
+    if (failed || errors.length > 0) await keepLogs(id, resource.dir, log);
     // Kept when logout failed: the lease's watchdog then logs out once this process exits.
     if (loggedOut) await rm(resource.dir, { recursive: true, force: true });
     held.delete(id);
@@ -91,6 +90,7 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
       }
       request.signal.throwIfAborted();
 
+      const logs = await logsDir();
       const dir = await mkdtemp(path.join(tmpdir(), 'e2e-argent-'));
       const name = `e2e-${createHash('sha256').update(dir).digest('hex').slice(0, 12)}`;
       const session: CloudSession = {
@@ -118,12 +118,12 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
           SIM_REMOTE_BIN: bin,
           ARGENT_LEASE_DIR: dir,
           AGENT_DEVICE_HOME: path.join(dir, 'home'),
-          // Kept after release, for a lease that went wrong.
-          ARGENT_SHIM_LOG: path.join(cacheDir(), 'logs', `${name}.shims.log`),
+          // Copied out by release for a lease that went wrong.
+          ARGENT_SHIM_LOG: path.join(dir, 'shims.log'),
           // The daemon must outlive idle stretches: a worker that found it gone would start one without the shims.
           AGENT_DEVICE_DAEMON_IDLE_TIMEOUT_MS: '0',
-          // Where the shim lays out the release runner as agent-device's build; kept between runs.
-          AGENT_DEVICE_IOS_RUNNER_DERIVED_PATH: path.join(cacheDir(), `agent-device-${installed}-release`, `slot-${request.slot}`),
+          // Where the shim lays out the release runner as agent-device's build.
+          AGENT_DEVICE_IOS_RUNNER_DERIVED_PATH: path.join(dir, 'derived'),
           // The daemon believes it runs on a Mac, whose xcrun, xcodebuild and plutil are the shims.
           NODE_OPTIONS: [session.env['NODE_OPTIONS'], `--require ${JSON.stringify(path.join(SHIMS, 'agent-device-host.cjs'))}`].filter(Boolean).join(' '),
         },
@@ -132,7 +132,7 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
       spawn(process.execPath, [path.join(SHIMS, 'lease-watchdog.mjs')], {
         detached: true,
         stdio: 'ignore',
-        env: { ...session.env, NODE_OPTIONS: undefined, ARGENT_LEASE_DIR: dir, ARGENT_LEASE_OWNER: String(process.pid), ARGENT_SIM_REMOTE: bin, ARGENT_SHIM_LOG: resource.daemonEnv['ARGENT_SHIM_LOG'] },
+        env: { ...session.env, NODE_OPTIONS: undefined, ARGENT_LEASE_DIR: dir, ARGENT_LEASE_OWNER: String(process.pid), ARGENT_SIM_REMOTE: bin, ARGENT_SHIM_LOG: path.join(logs, `${name}.watchdog.log`) },
       }).on('error', () => {}).unref();
       try {
         const machine = await login(session, options.acquireTimeout ?? 600, request.signal);
@@ -148,8 +148,6 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
         await boot(session, simulator.udid, request.signal);
 
         await mkdir(binDir, { recursive: true });
-        // 0o755: the cache may hold the stand-in Xcode, whose every ancestor agent-device wants unwritable by others.
-        await mkdir(path.join(cacheDir(), 'logs'), { recursive: true, mode: 0o755 });
         for (const shim of ['xcodebuild', 'xcrun', 'plutil']) {
           await copyFile(path.join(SHIMS, shim), path.join(binDir, shim));
           await chmod(path.join(binDir, shim), 0o755);
@@ -172,7 +170,7 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
         return { ...lease, installedApp };
       } catch (cause) {
         try {
-          await release(name, resource, AbortSignal.timeout(60_000));
+          await release(name, resource, AbortSignal.timeout(60_000), request.log, true);
         } catch (cleanup) {
           throw new AggregateError([cause, cleanup], `Argent Cloud lease failed: ${messageOf(cause)}; cleanup also failed: ${messageOf(cleanup)}`, { cause: cleanup });
         }
@@ -181,7 +179,7 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
     },
     async release(lease, context) {
       const resource = held.get(lease.id);
-      if (resource) await release(lease.id, resource, context.signal);
+      if (resource) await release(lease.id, resource, context.signal, context.log);
     },
   };
 }
@@ -206,6 +204,30 @@ async function shimRunning(dir: string): Promise<boolean> {
     }
   }
   return false;
+}
+
+/** Keeps a failed lease's agent-device home, daemon state and shim log, and only the newest few of those. */
+async function keepLogs(id: string, dir: string, log: (line: string) => void): Promise<void> {
+  const logs = await logsDir();
+  const kept = path.join(logs, id);
+  for (const entry of ['home', 'state', 'shims.log']) {
+    await cp(path.join(dir, entry), path.join(kept, entry), { recursive: true }).catch(() => {});
+  }
+  log(`${id}: diagnostic logs in ${kept}`);
+  const entries = await Promise.all((await readdir(logs)).map(async (entry) => ({ entry, mtime: (await stat(path.join(logs, entry)).catch(() => undefined))?.mtimeMs ?? 0 })));
+  for (const { entry } of entries.toSorted((a, b) => b.mtime - a.mtime).slice(KEPT_LOGS)) {
+    await rm(path.join(logs, entry), { recursive: true, force: true });
+  }
+}
+
+const KEPT_LOGS = 20;
+
+/** Lease logs hold the shims' full command lines: readable by this user only. */
+async function logsDir(): Promise<string> {
+  const logs = path.join(cacheDir(), 'logs');
+  await mkdir(logs, { recursive: true, mode: 0o700 });
+  await chmod(logs, 0o700);
+  return logs;
 }
 
 /**
