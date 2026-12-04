@@ -183,6 +183,11 @@ describe('observeTab and frames', () => {
     await expect(observeTab(new Tab(new BidiConnection(page), 'top'), readContext(), Date.now() + 5_000)).rejects.toThrow(/the script module crashed/);
   });
 
+  it('fails the read when a nested frame answers that the session is gone', async () => {
+    const page = nestedFramePage({ error: 'unknown error', message: 'Session with given id not found' });
+    await expect(observeTab(new Tab(new BidiConnection(page), 'top'), readContext(), Date.now() + 5_000)).rejects.toThrow(/Session with given id not found/);
+  });
+
   it('keeps siblings in document order', async () => {
     const page = fakePage({
       top: { nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'list' }), node({ parent: 1, role: 'listitem', name: 'a' }), node({ parent: 1, role: 'listitem', name: 'b' }), node({ parent: 0, role: 'button', name: 'c' })], ids: ['1', '2', '3', '4', '5'] },

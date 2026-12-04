@@ -20,7 +20,7 @@ import {
   type SemanticNode,
   type ViewportPoint,
 } from '@e2e-dev/core/engine';
-import { closedTab, isGone, stale, unsupported } from './errors.ts';
+import { isGone, stale, unsupported } from './errors.ts';
 import { SECURE_FIELD_SELECTOR, type RawNodeData, type RawObservedNode } from './in-page/read-types.ts';
 import { pageRead, type ReadAnswer, type ReadOptions } from './page-lib.ts';
 import { ROOT_ID, type Tab } from './tab.ts';
@@ -70,6 +70,15 @@ interface Walk {
 }
 
 /** Reads the tab's document and the frames the walk enters. */
+/**
+ * Whether a frame's read failed because the frame navigated or went away:
+ * the browser's `no such frame`, or a call a navigation overtook. A session
+ * or connection failure is not one, even when its message names a target.
+ */
+function frameGone(cause: unknown): boolean {
+  return (cause instanceof BidiError && cause.error === 'no such frame') || isGone(cause);
+}
+
 async function capture(walk: Walk, browsingContext: string, framePath: readonly string[], budget: number): Promise<Captured> {
   const options: ReadOptions = {
     testIdAttribute: walk.context.testIdAttribute,
@@ -126,7 +135,7 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
       read = await capture(walk, child, [...framePath, raw.frameSelector], budget - nodeCount);
     } catch (cause) {
       // Only a frame that navigated or closed under the read leaves the tree incomplete, not wrong; a lost connection or any other failure fails the read at any depth.
-      if (cause instanceof BidiClosedError || !(isGone(cause) || closedTab(cause))) throw cause;
+      if (cause instanceof BidiClosedError || !frameGone(cause)) throw cause;
       truncated = true;
       continue;
     }
