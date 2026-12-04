@@ -1,6 +1,6 @@
 ---
 name: e2e
-description: Writes, runs, and debugs web, mobile, and desktop end-to-end tests with e2e. Plain locator tests need no model or API key; agent.act goals are optional. Drives apps live over e2e mcp and runs e2e explore bug bashes. Use when a project uses e2e, or asks for end-to-end, browser, mobile, or agentic UI tests and has no end-to-end runner yet, for live app checks, or for QA bug bashes.
+description: Writes, runs, and debugs web, mobile, and desktop end-to-end tests with e2e. Plain locator tests need no model or API key; agent.act goals are optional. Drives apps live over e2e mcp and runs e2e explore bug bashes. Use when a project uses e2e, asks for e2e or agentic UI tests, asks for end-to-end, browser, or mobile tests and has no end-to-end runner yet, needs live app checks, or wants a QA bug bash.
 ---
 
 # e2e: agentic end-to-end tests
@@ -43,10 +43,10 @@ examples live at https://github.com/e2e-inc/e2e/tree/main/examples.
 1. Inspect `e2e.config.ts` (or `.mts`/`.js`/`.mjs`), `package.json`, and
    existing tests, fixtures, helpers, and page objects under `tests/`. Reuse
    existing fixtures, helpers, and locators instead of duplicating setup. If
-   the project has no end-to-end runner yet and the user asked for end-to-end
-   tests, set up e2e: read `setup`. If it already uses another runner
-   (Playwright, Cypress, Detox, Maestro), keep using it unless the user asks to
-   switch.
+   e2e is not installed, read `setup` when the user asked for e2e, or asked for
+   end-to-end tests and the project has no end-to-end runner yet. If it already
+   uses another runner (such as Playwright, Cypress, Selenium, Appium, Detox, or
+   Maestro), keep using it unless the user asks for e2e.
 2. Read the one matching reference (`writing-tests`: always read "A complete
    file", "Structure", "Cases", and "Review" first, then only the API sections
    you need; `mcp` when driving live, writing steps as you walk and preferring
@@ -96,8 +96,8 @@ examples live at https://github.com/e2e-inc/e2e/tree/main/examples.
 
 ## Rules
 
-- **No unsolicited setup:** ask before adding e2e if not requested, naming any
-  existing framework.
+- **No unsolicited setup:** ask before adding e2e unless the user asked for
+  e2e, or asked for end-to-end tests in a project with no end-to-end runner.
 - **CLI and config:** run `npx e2e ...` (or `pnpm exec e2e ...`). Config and
   test files are ESM (`export default { ... } satisfies E2EConfig`); `targets`
   is required.

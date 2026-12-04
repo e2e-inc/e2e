@@ -35,8 +35,9 @@ https://e2e.com/docs/<path>.
 
 ## Scaffold
 
-Ask before adding e2e to a project that did not request it, naming any
-existing test framework. Fresh project:
+Ask before adding e2e unless the user asked for e2e, or asked for end-to-end
+tests in a project with no end-to-end runner. When asking, name any existing
+test framework. Fresh project:
 
 ```bash
 npx e2e init       # npm
