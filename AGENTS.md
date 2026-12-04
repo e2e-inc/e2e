@@ -902,7 +902,13 @@ trees, on both platforms, without a device.
     is proven, and the sanitized prior-step records. Pixels mask secure
     fields only, before and after a secret fill: a value the app shows
     elsewhere is in the image, a documented limit (`docs/security.mdx`), not
-    a gap to close with taint or text-matching heuristics. Text downloads are
+    a gap to close with taint or text-matching heuristics. A tool's
+    definition goes out with every request of the tool loop: its description
+    and each `description`, `title` and `$comment` in its input schema are
+    masked there (`agent/tool-definitions.ts`), and the ACP executor masks a
+    tool's own description when its coding agent reads the list. The rest of a
+    definition (a name, a field name, an allowed value, an example) is sent
+    as written, a documented limit. Text downloads are
     rewritten whenever the session's ledger holds a value
     (`redactsDownloads` in `run/secrecy.ts`), since a plain string reaches
     the app unseen. What an executor keeps in `attempt.memory` is its own;

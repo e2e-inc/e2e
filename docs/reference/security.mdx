@@ -236,7 +236,9 @@ export default {
 
 The runner replaces every registered secret value with `<secret:name>` in:
 
-- model input, including project tool results, structured text fields, and tool or engine error messages,
+- model input, including project tool results, structured text fields, tool
+  or engine error messages, and a tool's description with the `description`,
+  `title` and `$comment` texts of its input schema,
 - reports and trace pages, including skip reasons and AI trace tool results,
 - text downloads,
 - what your code prints during `e2e run`: tests, the top-level code of the
@@ -342,7 +344,26 @@ Redaction matches strings. These pass through:
 - in an `e2e explore --changed-since` brief, a run of fewer than 8
   characters of a value, such as a short last line of a multiline key that
   git prints on a line of its own,
-- `command.log`: the runner captures your app's output as written.
+- `command.log`: the runner captures your app's output as written,
+- a [project tool](/tools)'s definition outside its descriptions: its name,
+  its input schema's field names, allowed and default values, limits,
+  patterns, examples and keys JSON Schema does not define, its input
+  examples, its provider options, and a provider-defined tool's id and
+  arguments. The model repeats them to call the tool, or the provider reads
+  them, so masking them would change the tool. The
+  [ACP executor](/executors) lists tools itself: it masks each tool's own
+  description with the values known when its coding agent reads the list,
+  and not field descriptions,
+- a description that is not a text string, and one inside a part of a
+  tool's input schema that is not plain data: a class instance, a proxy, or
+  an object or list with a `toJSON` method of its own or with a property
+  behind a getter or setter. e2e runs none of a schema's code and passes
+  such a part, with everything inside it, to the provider untouched. An
+  instance of a class that extends `null` and has no getter, setter or
+  `toJSON` is read as plain data.
+
+An input schema nested hundreds of levels deep may not be sent at all: the
+step can fail before the request.
 
 ### Downloads
 

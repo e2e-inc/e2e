@@ -285,7 +285,8 @@ flow. Full reference: docs/debugging.mdx.
 4. **Tools.** A test API the agent may call mid-flow (seed a cart) through
    `tools` with `defineTool(tool({ ... }), { mutates: true })` from
    `e2e/agent`, on the agent or for one step:
-   `agent.act(goal, { tools: { seedCart } })`.
+   `agent.act(goal, { tools: { seedCart } })`. Keep secret values out of a
+   tool's definition: only its descriptions are masked.
 5. **The model.** `providerOptions` for reasoning effort, or another model
    for one persona.
 
