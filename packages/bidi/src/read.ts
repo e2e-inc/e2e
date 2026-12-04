@@ -24,7 +24,7 @@ import { stale, unsupported } from './errors.ts';
 import { SECURE_FIELD_SELECTOR, type RawNodeData, type RawObservedNode } from './in-page/read-types.ts';
 import { pageRead, type ReadAnswer, type ReadOptions } from './page-lib.ts';
 import { ROOT_ID, type Tab } from './tab.ts';
-import { BidiError } from './protocol/connection.ts';
+import { BidiClosedError, BidiError } from './protocol/connection.ts';
 
 /** The most nodes one observation lists, across its documents, as the web engine caps it. */
 const MAX_OBSERVED_NODES = 3_000;
@@ -124,8 +124,9 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
     let read: Captured;
     try {
       read = await capture(walk, child, [...framePath, raw.frameSelector], budget - nodeCount);
-    } catch {
-      // A frame that navigated or closed under the read leaves the tree incomplete, not wrong.
+    } catch (cause) {
+      // A frame that navigated or closed under the read leaves the tree incomplete, not wrong; a lost connection fails the read at any depth.
+      if (cause instanceof BidiClosedError) throw cause;
       truncated = true;
       continue;
     }
