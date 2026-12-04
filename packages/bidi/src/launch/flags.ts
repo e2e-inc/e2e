@@ -60,7 +60,8 @@ const CHROMIUM_ARGS = [
   ].join(',')}`,
   '--enable-features=CDPScreenshotNewSurface',
   '--enable-unsafe-swiftshader',
-  '--no-sandbox',
+  // As @e2e-dev/web defaults it: the sandbox stays on, except on Linux, where containers and CI runners often cannot start it.
+  ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
 ];
 
 /** The Firefox preferences an automated profile takes, beside the Remote Agent's recommended set, which it applies on start. */
