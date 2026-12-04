@@ -232,7 +232,12 @@ export class BidiSurface {
       }),
       connection.on('browsingContext.load', (info) => {
         const tab = this.tabList.find((each) => each.context === info.context);
-        if (tab === undefined || !tab.loaded(info.navigation, info.url)) return;
+        if (tab === undefined) {
+          // A frame's load, as @e2e-dev/web tells it; a blank or data: document is no place.
+          if (this.topLevelOf(info.context) !== undefined && info.url !== 'about:blank' && info.url !== 'about:srcdoc' && !info.url.startsWith('data:')) this.attempt?.navigation(`frame loaded ${info.url}`);
+          return;
+        }
+        if (!tab.loaded(info.navigation, info.url)) return;
         this.attempt?.navigation(tab === this.shown ? `navigated to ${info.url}` : `a background tab navigated to ${info.url}`);
       }),
       connection.on('log.entryAdded', (entry) => {
