@@ -423,13 +423,14 @@ export function keepsTypedRun(action: RecordableAction): boolean {
 /**
  * The text an action types, or undefined for one that types none: a `type`
  * or `typeText` value, or the character a `press` or `pressKey` of one bare
- * printable key types. A code sent one key per box is typed text, judged
- * like `type` so it cannot replay as last run's keys; a named key or a
- * chord (`Enter`, `Control+a`) types nothing.
+ * printable key or `Space` types. A code sent one key per box is typed
+ * text, judged like `type` so it cannot replay as last run's keys; any other
+ * named key or a chord (`Enter`, `Control+a`) types nothing.
  */
 export function typedInput(action: RecordableAction): { readonly value: string } | undefined {
   if (action.name === 'type' || action.name === 'typeText') return { value: action.value };
   if (action.name !== 'press' && action.name !== 'pressKey') return undefined;
   const parsed = parseKey(action.key);
+  if (parsed?.key.kind === 'named' && parsed.key.name === 'Space' && parsed.modifiers.length === 0) return { value: ' ' };
   return parsed?.key.kind === 'char' && parsed.modifiers.length === 0 ? { value: parsed.key.char } : undefined;
 }
