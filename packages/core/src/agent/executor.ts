@@ -104,6 +104,15 @@ export interface ExecutorObserveOptions {
   readonly pixels?: boolean;
 }
 
+/**
+ * Marks observe options whose look leaves the app log's `system` lines
+ * unread, so the next look shows them: a project tool's look, whose result
+ * the model may never see, and the look between a scroll's repeats, whose
+ * result is the last look's. Not public: a symbol key no executor writes,
+ * and that a wrapper passing the options object on keeps.
+ */
+export const KEEP_SYSTEM_LOG: unique symbol = Symbol('keepSystemLog');
+
 /** What an executor asks `read()` to measure on a node. */
 export interface ExecutorReadOptions {
   /** A non-empty list of allow-listed CSS property names, in kebab case. */
@@ -174,6 +183,14 @@ export interface ExecutorObservation {
   readonly pixels?: ExecutorPixels;
   /** Why requested pixels were withheld; the same token the report's `visionDegraded` carries. */
   readonly pixelsWithheld?: VisionDegradation;
+  /**
+   * What the engine logged as the `system` the app runs on since the step's
+   * previous observation, redacted, oldest first: a native dialog
+   * `web({ dialogs })` answered, which no screen shows. At most five lines,
+   * after one saying how many earlier ones were left out. Absent when there
+   * were none. A project tool's look leaves them for the next look.
+   */
+  readonly systemLog?: readonly string[];
 }
 
 /** A node named by its id from the newest observation, e.g. `{ id: 'n42' }`. */

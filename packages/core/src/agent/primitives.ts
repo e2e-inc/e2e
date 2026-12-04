@@ -20,7 +20,7 @@ import { VIEWPORT_LIMITS } from '../internal/geometry.ts';
 import { isPlainObject } from '../internal/options.ts';
 import type { AgentErrorCode } from '../types.ts';
 import { READ_ONLY_GRAMMAR } from './action-names.ts';
-import { isRuntimeHardStop, BLOCKABLE_CODES, type StepExecutorContext, type StepVerdict } from './executor.ts';
+import { isRuntimeHardStop, BLOCKABLE_CODES, KEEP_SYSTEM_LOG, type ExecutorObserveOptions, type StepExecutorContext, type StepVerdict } from './executor.ts';
 import { cacheTokenFields, readCost } from './model/sdk.ts';
 import { markWaitingTool } from './loop-guards.ts';
 import { OperationQueue } from './operation-queue.ts';
@@ -569,9 +569,12 @@ export function grammarTools(
     });
     // Each repeat is one recorded action against the budget, paced like a
     // separate call, so a lazy list gets to render between screens.
+    // A look between repeats only paces them: it leaves the system lines
+    // for the result's look, which shows them even when a repeat fails.
+    const pacing: ExecutorObserveOptions & { readonly [KEEP_SYSTEM_LOG]: true } = { [KEEP_SYSTEM_LOG]: true };
     const scrolling = async (way: 'up' | 'down' | 'left' | 'right', id: string | undefined, count: number): Promise<void> => {
       for (let repeat = 0; repeat < count; repeat += 1) {
-        if (repeat > 0) await context.observe();
+        if (repeat > 0) await context.observe(pacing);
         await context.actions.scroll(way, id === undefined ? undefined : { id });
       }
     };
@@ -949,7 +952,9 @@ function verbKit(context: StepExecutorContext, options: GrammarToolSetup) {
       try {
         const returned = await action();
         if (typeof returned === 'string') outcome = { lead: returned, expectChange };
-        else if (returned !== undefined) outcome = { lead: returned.lead, expectChange: returned.expectChange ?? expectChange };
+        else if (returned !== undefined) {
+          outcome = { lead: returned.lead ?? label.done, expectChange: returned.expectChange ?? expectChange };
+        }
       } catch (cause) {
         if (isRuntimeHardStop(cause)) throw cause;
         const failed = await present(failureLead(label, cause));
@@ -957,7 +962,7 @@ function verbKit(context: StepExecutorContext, options: GrammarToolSetup) {
         options.onActionFailed?.(cause);
         return failed;
       }
-      return present(outcome.lead, { expectChange: outcome.expectChange, ...update });
+      return present(outcome.lead ?? label.done, { expectChange: outcome.expectChange, ...update });
     });
   const acting = (
     label: ActionLabel,
@@ -1007,7 +1012,8 @@ type ScreenUpdate = Omit<ScreenUpdateOptions, 'lead'>;
  * the listing is expected. Unset, the verb's own default stands.
  */
 interface ActionOutcome {
-  readonly lead: string;
+  /** Unset, the verb's own lead stands. */
+  readonly lead?: string | undefined;
   readonly expectChange?: boolean | undefined;
 }
 

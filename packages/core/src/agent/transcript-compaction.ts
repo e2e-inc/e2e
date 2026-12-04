@@ -11,7 +11,7 @@
  */
 
 import type { FilePart, ModelMessage, TextPart, ToolResultPart, UserContent } from 'ai';
-import { FULL_SCREEN_PATTERN, toolResultTexts } from './screen-update.ts';
+import { FULL_SCREEN_PATTERN, SYSTEM_LOG_HEADING, toolResultTexts } from './screen-update.ts';
 
 /** A part of a user message; a string message counts as one text part. */
 type UserPart = Exclude<UserContent, string>[number];
@@ -148,8 +148,14 @@ function elideResultScreen(part: ToolPart): ToolPart | undefined {
   };
 }
 
+/**
+ * True for a result that lists a whole screen, read before its system log:
+ * a dialog's message there may quote the marker, and an elided result keeps
+ * that paragraph.
+ */
 function isFullScreen(text: string): boolean {
-  return FULL_SCREEN_PATTERN.test(text);
+  const log = text.indexOf(`\n\n${SYSTEM_LOG_HEADING}\n`);
+  return FULL_SCREEN_PATTERN.test(log < 0 ? text : text.slice(0, log));
 }
 
 /** True for the text item of a screenshot-carrying result that holds a full screen. */
@@ -157,11 +163,16 @@ function isScreenItem(item: ContentItem): item is Extract<ContentItem, { type: '
   return item.type === 'text' && isFullScreen(item.text);
 }
 
-/** Everything before the screen, then the notice in place of the tree. */
+/**
+ * Everything before the screen, then the notice in place of the tree, then
+ * the system log that came with it: a dialog's message is on no later screen.
+ */
 function elideScreen(text: string): string {
   const at = text.search(FULL_SCREEN_PATTERN);
   const head = at <= 0 ? (text.split('\n', 1)[0] ?? '') : text.slice(0, at).trimEnd();
-  return `${head}\n[earlier screen elided; the newest "Current screen" plus the changes after it describe the screen]`;
+  const log = text.lastIndexOf(`\n\n${SYSTEM_LOG_HEADING}\n`);
+  const tail = log <= at ? '' : `\n\n${text.slice(log + 2).split('\n\n', 1)[0]}`;
+  return `${head}\n[earlier screen elided; the newest "Current screen" plus the changes after it describe the screen]${tail}`;
 }
 
 /** How many of the newest screenshots stay in the transcript verbatim. */

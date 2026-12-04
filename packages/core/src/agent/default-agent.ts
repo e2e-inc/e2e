@@ -12,7 +12,7 @@ import type { ModelMessage, Tool, ToolExecutionOptions, ToolSet } from 'ai';
 
 import { BUILT_IN_AGENT } from './agent-brand.ts';
 import { AgentError } from './error.ts';
-import type { ExecutorObservation, ExecutorObserveOptions, ReplayedPrefix, StepExecutor, StepExecutorContext } from './executor.ts';
+import { KEEP_SYSTEM_LOG, type ExecutorObservation, type ExecutorObserveOptions, type ReplayedPrefix, type StepExecutor, type StepExecutorContext } from './executor.ts';
 import { interactiveNodeCount } from './observation.ts';
 import { testTitleLine } from './prompts.ts';
 import { grammarTools } from './primitives.ts';
@@ -99,7 +99,11 @@ function createActLoop(options: BuiltInAgentOptions): StepExecutor {
       // to leave the decision to the model; a small page is not a blind one.
       let observation = await context.observe();
       if (observation.pixels === undefined && interactiveNodeCount(observation) === 0) {
+        // The second look replaces the first, so it carries the system lines the first one read.
+        const earlier = observation.systemLog ?? [];
         observation = await context.observe({ pixels: true });
+        const systemLog = [...earlier, ...(observation.systemLog ?? [])];
+        if (systemLog.length > 0) observation = { ...observation, systemLog };
       }
       const extra: string[] = [];
       const secrets = secretsLine(context);
@@ -259,7 +263,10 @@ export function createProjectTools(
               if (mutates) {
                 throw new AgentError('POLICY_DENIED', 'only read-only tools may request observations; observe in a separate tool call');
               }
-              return context.observe(options);
+              // The tool's result may never reach the model, so its look
+              // leaves the system lines for the next action result.
+              const keep: ExecutorObserveOptions & { readonly [KEEP_SYSTEM_LOG]: true } = { ...options, [KEEP_SYSTEM_LOG]: true };
+              return context.observe(keep);
             },
             attachScreenshot: (pixels, label) => context.attachScreenshot(pixels, label),
             read: (target, options) => {
