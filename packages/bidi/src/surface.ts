@@ -477,14 +477,15 @@ export class BidiSurface {
   /** `app.restart()`: closes every tab of the attempt and opens a blank one, keeping cookies and storage. */
   async restart(operation: OperationContext): Promise<void> {
     this.failOnDialog();
-    await withBudget(operation, 'app.restart', async () => {
+    await withBudget(operation, 'app.restart', async (budget) => {
       const { generation } = this;
       const old = [...this.tabList];
-      const tab = await this.newTab(generation);
+      // Each command goes through the budget: once the step ended, nothing more reaches the browser.
+      const tab = await budget.send(() => this.newTab(generation));
       // A teardown can land between the tab's last check and here: then a later attempt holds the surface.
       if (generation !== this.generation) throw superseded();
       this.shown = tab;
-      for (const each of old) await this.closeContext(each);
+      for (const each of old) await budget.send(() => this.closeContext(each));
     });
   }
 
@@ -514,8 +515,8 @@ export class BidiSurface {
   /** `resize`: the viewport of the shown tab and of every tab opened after it. */
   async resize(size: ViewportSize, operation: OperationContext): Promise<void> {
     this.viewport = size;
-    await withBudget(operation, 'resize', async () => {
-      for (const tab of this.tabList) await this.sizeTab(tab);
+    await withBudget(operation, 'resize', async (budget) => {
+      for (const tab of this.tabList) await budget.send(() => this.sizeTab(tab));
     });
   }
 
@@ -903,9 +904,9 @@ export class BidiSurface {
   /** Sets cookies in the attempt's user context. */
   async setCookies(cookies: readonly BrowserCookie[], operation: OperationContext): Promise<void> {
     const userContext = this.requireUserContext();
-    await withBudget(operation, 'browser.setCookies', async () => {
+    await withBudget(operation, 'browser.setCookies', async (budget) => {
       for (const cookie of cookies) {
-        await this.connection().send('storage.setCookie', {
+        await budget.send(() => this.connection().send('storage.setCookie', {
           partition: { type: 'storageKey', userContext },
           cookie: {
             name: cookie.name,
@@ -917,7 +918,7 @@ export class BidiSurface {
             ...(cookie.sameSite === undefined ? {} : { sameSite: cookie.sameSite === 'Strict' ? 'strict' : cookie.sameSite === 'Lax' ? 'lax' : 'none' }),
             ...(cookie.expires === undefined ? {} : { expiry: Math.round(cookie.expires) }),
           },
-        });
+        }));
       }
     });
   }
@@ -925,14 +926,14 @@ export class BidiSurface {
   /** Deletes cookies of the attempt's user context: every one, or those listed. */
   async clearCookies(only: readonly BrowserCookie[] | undefined, operation: OperationContext): Promise<void> {
     const userContext = this.requireUserContext();
-    await withBudget(operation, 'browser.clearCookies', async () => {
+    await withBudget(operation, 'browser.clearCookies', async (budget) => {
       const partition = { type: 'storageKey', userContext } as const;
       if (only === undefined) {
-        await this.connection().send('storage.deleteCookies', { partition });
+        await budget.send(() => this.connection().send('storage.deleteCookies', { partition }));
         return;
       }
       for (const cookie of only) {
-        await this.connection().send('storage.deleteCookies', { partition, filter: { name: cookie.name, domain: cookie.domain, ...(cookie.path === undefined ? {} : { path: cookie.path }) } });
+        await budget.send(() => this.connection().send('storage.deleteCookies', { partition, filter: { name: cookie.name, domain: cookie.domain, ...(cookie.path === undefined ? {} : { path: cookie.path }) } }));
       }
     });
   }

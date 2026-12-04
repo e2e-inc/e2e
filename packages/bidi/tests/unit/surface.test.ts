@@ -183,6 +183,48 @@ describe('BidiSurface tabs', () => {
   });
 });
 
+describe('BidiSurface budgets', () => {
+  const cookie = (name: string) => ({ name, value: 'v', domain: 'localhost', path: '/' });
+
+  it('sends no more cookies once the step timed out, and says one may have reached the browser', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    const stalled = deferred<Answer>();
+    fake.answers.set('storage.setCookie', () => stalled.promise);
+    await expect(surface.setCookies([cookie('a'), cookie('b'), cookie('c')], operation(50))).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+    fake.answers.delete('storage.setCookie');
+    stalled.resolve({ result: {} });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fake.calls('storage.setCookie')).toHaveLength(1);
+  });
+
+  it('deletes no more cookies once the step timed out', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    const stalled = deferred<Answer>();
+    fake.answers.set('storage.deleteCookies', () => stalled.promise);
+    await expect(surface.clearCookies([cookie('a'), cookie('b')], operation(50))).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+    fake.answers.delete('storage.deleteCookies');
+    stalled.resolve({ result: {} });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fake.calls('storage.deleteCookies')).toHaveLength(1);
+  });
+
+  it('sizes no more tabs once the step timed out', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    await surface.openTab(operation());
+    const before = fake.calls('browsingContext.setViewport').length;
+    const stalled = deferred<Answer>();
+    fake.answers.set('browsingContext.setViewport', () => stalled.promise);
+    await expect(surface.resize({ width: 800, height: 600 }, operation(50))).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+    fake.answers.delete('browsingContext.setViewport');
+    stalled.resolve({ result: {} });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fake.calls('browsingContext.setViewport')).toHaveLength(before + 1);
+  });
+});
+
 describe('BidiSurface history', () => {
   it('waits until the tab shows another entry, not for the document it leaves', async () => {
     const fake = fakeBrowser();
