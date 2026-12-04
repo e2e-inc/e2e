@@ -82,7 +82,9 @@ describe('Tab.focused', () => {
       onClose: () => undefined,
       close: () => undefined,
     };
-    return { subject: new Tab(new BidiConnection(transport), 'top'), ran };
+    const subject = new Tab(new BidiConnection(transport), 'top');
+    for (const frame of Object.values(focus)) if (frame !== 'elsewhere') subject.addFrame(frame);
+    return { subject, ran };
   }
 
   it('runs in the document of the tab when focus is there', async () => {
@@ -95,6 +97,12 @@ describe('Tab.focused', () => {
     const { subject, ran } = framed({ top: 'outer', outer: 'inner' });
     await subject.focused('selectAll');
     expect(ran).toEqual(['inner']);
+  });
+
+  it('follows no window the browser never reported as a frame of the tab', async () => {
+    const { subject, ran } = framed({ top: 'elsewhere' });
+    await subject.focused('selectAll');
+    expect(ran).toEqual(['top']);
   });
 
   it('stops following frames at the depth a read enters', async () => {

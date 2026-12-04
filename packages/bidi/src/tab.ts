@@ -79,7 +79,8 @@ export class Tab {
     try {
       for (let depth = 0; depth < MAX_FRAME_DEPTH; depth += 1) {
         const inner = await focusedFrame(this.connection, context);
-        if (inner === null) break;
+        // The page answers with a window of its choosing, so only a frame the browser reported inside this tab is followed.
+        if (inner === null || !this.holds(inner)) break;
         context = inner;
       }
       return (await pageCall(this.connection, context, 'focused', name, args)) as ReturnType<NodeOps[K]> | null;
