@@ -623,7 +623,9 @@ export class BidiSurface {
     const tab = this.tabList[index];
     if (tab === undefined) throw new TestError('ACTION_FAILED', `there is no tab ${index}; ${this.tabList.length} tab(s) are open`);
     await withBudget(operation, 'switch tab', async () => {
+      // The engine acts on a tab by its context, so one the browser could not bring to the front can still be shown; one that closed cannot.
       await this.connection().send('browsingContext.activate', { context: tab.context }).catch(() => undefined);
+      if (tab.closed) throw new TestError('ACTION_FAILED', `tab ${index} closed while it was being shown`);
       this.shown = tab;
     });
   }
