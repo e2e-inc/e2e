@@ -343,11 +343,12 @@ confirm the runner collects and executes the intended test.
   teardown with a `created` or `mutated` flag (or clean up only what this
   attempt wrote) so skipped or failed-before-mutation attempts never touch
   shared state.
-- **Route by tag, not by sniffing.** To split tests across same-platform
-  targets (desktop and mobile viewports), tag tests (`{ tags: [...] }`) and
-  run each target with `--target <name> --tag <tag>` rather than reading
-  `window.innerWidth` or `timeZone` in `beforeEach`, which boots every test
-  on every target and turns a misconfigured target into a green skip.
+- **Route by `targets`, not by sniffing.** To split tests across
+  same-platform targets (desktop and mobile viewports, two builds of one
+  app), name the targets on the test or `describe`
+  (`{ targets: ['desktop'] }`) rather than reading `window.innerWidth` or
+  `timeZone` in `beforeEach`, which boots every test on every target and
+  turns a misconfigured target into a green skip.
 - **Extend a built-in.** A fixture named like an existing one extends it
   (`app: async ({ app }, use) => { await app.open('/x'); await use(app); }`).
 - **Worker fixtures** (`[fn, { scope: 'worker' }]`, second type argument of
@@ -431,6 +432,8 @@ await expect(browser).toHaveURL('/dashboard');   // relative to the base URL, or
 expect(order).toMatchObject({ id: expect.any(Number), lines: [{ sku: 'a' }] });
 expect(response).toBeOK();                                  // status 200-299
 const users = expect(await response.json()).toMatchSchema(z.array(User)); // any Standard Schema; typed output
+expect(() => parsePrice('abc')).toThrow(/not a price/);     // a string, RegExp, class, or error; none = any throw
+await expect(loadOrder(-1)).rejects.toThrow(NotFoundError); // resolves/rejects: every value matcher, awaited
 ```
 
 - `expect.poll(read)` re-reads a computed value until a value matcher
