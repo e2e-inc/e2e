@@ -182,8 +182,11 @@ async function keep(run: Run, expected: RgbaImage | undefined, settled: RgbaImag
     const kept = await attach(run, path.join('snapshots', ...stored.shown.split('/')), settled);
     throw failure(heading, `no stored screenshot at ${stored.shown}, and CI writes none without --update-snapshots; commit this run's there\nactual: ${kept}`, stored, 'no stored screenshot');
   }
+  const png = await encodePng(settled);
+  // The encode runs off the event loop; a step cancelled meanwhile writes no stored screenshot.
+  run.context.engine.signal.throwIfAborted();
   mkdirSync(path.dirname(stored.file), { recursive: true });
-  await writeFileAtomic(stored.file, await encodePng(settled));
+  await writeFileAtomic(stored.file, png);
   store.written.add(stored.file);
   if (expected === undefined && !store.update) {
     throw failure(heading, `no stored screenshot at ${stored.shown}; wrote this run's there. Look at it, commit it, and run again`, stored, 'no stored screenshot');
@@ -271,6 +274,7 @@ function formatRatio(ratio: number): string {
  */
 async function attach(run: Run, name: string, image: RgbaImage): Promise<string> {
   const png = await encodePng(image);
+  run.context.engine.signal.throwIfAborted();
   const { artifacts } = run.store;
   const wanted = name.endsWith('.png') ? name : path.join('screenshots', `${name}.png`);
   let relative = wanted;

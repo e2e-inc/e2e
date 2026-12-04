@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { EngineScreenshotOptions } from '@e2e-dev/core/lib/engine/index';
 import { encodeSync } from '@swc/anyformat-image';
 import { decodePng, type RgbaImage } from '@e2e-dev/core/lib/internal/image';
+import { cutScreenshotFile } from '@e2e-dev/core/lib/internal/screenshot-region';
 import { captureAppScreenshot, describeAppScreenshot, parseAppScreenshotCall } from '@e2e-dev/core/lib/run/app-screenshot';
 import { screenOver } from '../helpers/screen-over.ts';
 import { snapshot } from '../helpers/snapshot.ts';
@@ -164,5 +165,18 @@ describe('captureAppScreenshot', () => {
       message: expect.stringMatching(/cannot capture the whole page: engine fake does not declare fullPageScreenshots/),
     });
     expect(asked).toEqual([]);
+  });
+});
+
+describe('cutting a screenshot', () => {
+  it('leaves the file as it was when the step is cancelled while the cut is encoded', async () => {
+    const file = path.join(artifactsDir, 'screenshots', 'cut.png');
+    const original = pngOf(screenImage(2, { x: 10, y: 10, width: 20, height: 10 }));
+    writeFileSync(file, original);
+    const controller = new AbortController();
+    const cut = cutScreenshotFile(file, VIEWPORT.width, { x: 10, y: 10, width: 20, height: 10 }, 'app.screenshot()', controller.signal);
+    controller.abort(new Error('cancelled'));
+    await expect(cut).rejects.toThrow('cancelled');
+    expect(Buffer.compare(readFileSync(file), original)).toBe(0);
   });
 });

@@ -501,6 +501,8 @@ export class ObservationFeed {
    */
   private async pixelsFor(observation: AgentObservation): Promise<Pick<ExecutorObservation, 'pixels' | 'pixelsWithheld'>> {
     const outcome = await pixelsForModel(observation);
+    // The resize runs off the event loop; a step that stopped meanwhile records nothing.
+    this.accounting.checkpoint();
     if ('withheld' in outcome) {
       this.recordPixelDecision('denied', outcome.withheld);
       this.visionDegraded = outcome.withheld;
