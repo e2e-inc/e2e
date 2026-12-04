@@ -80,8 +80,10 @@ them.
 
 A value the agent types after a tool returned it, or failed with it, is
 not [replayed](/cache#limits-and-gaps): that part of the step runs live
-on every run. Earlier releases than `e2e` 0.27.0 replay the recorded value. Pass a value that stays the same between runs in `params`
-instead.
+on every run. Releases before `e2e` 0.27.0 replay the recorded value, and
+a recording they made still does: clear it with `npx e2e cache clear` to
+record the step again. Pass a value that stays the same between runs in
+`params` instead.
 
 ## Declare what a tool does
 
