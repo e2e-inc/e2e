@@ -40,6 +40,11 @@ Firefox 161) the first time a run needs it, checks the download's SHA-256,
 and caches it per user, or in `E2E_BIDI_BROWSERS_PATH` when you set it. Run
 `npx e2e doctor` to see whether it's installed.
 
+Firefox on Windows is the exception: Mozilla ships it there as an installer
+only, so the engine can't download it, and `e2e doctor` reports a failure.
+Install Firefox and set `executablePath` to its `firefox.exe`, or use
+Chromium.
+
 ## Point at your app
 
 A `bidi()` target opens its app at `app.url`, like a web target:
