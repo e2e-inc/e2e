@@ -81,9 +81,10 @@ fn over(x: f64, y: f64, target: &PointTarget, hwnd: HWND) -> Outcome<()> {
     Ok(())
 }
 
-/// Whether the element under a point is a control that takes a press of its own, by the patterns the snapshot gives a
-/// ref for a press (invoke, toggle, select, expand) or by its control type. An element that cannot be read may be
-/// one, so it fails, as on macOS.
+/// Whether the element under a point may take a press of its own: it offers Invoke, Toggle, SelectionItem, or
+/// ExpandCollapse, whatever its role, or its control type is one a click acts on (`PRESSED_TYPES`). This is wider than
+/// the controls the snapshot gives a ref for a press, on purpose: a click this lets through could press one. An element
+/// that cannot be read may be one, so it fails, as on macOS.
 fn control_at(x: f64, y: f64) -> Outcome<bool> {
     let unread = |error: windows::core::Error| {
         if uia::stalled(error.code()) {
