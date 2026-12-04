@@ -97,7 +97,17 @@ async function spawnBrowser(options: LaunchOptions, profile: string): Promise<{ 
   const child = spawn(options.executable, args, { env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
   installExitHook();
   live.add(child);
-  child.once('exit', () => live.delete(child));
+  child.once('exit', () => {
+    live.delete(child);
+    // The browser leads its process group, and its helpers can outlive it when it crashes: the group goes with it, while its id still names this browser's group.
+    if (process.platform !== 'win32' && child.pid !== undefined) {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        // No helper was left.
+      }
+    }
+  });
   let output = '';
   const endpoint = new Promise<string>((resolve, reject) => {
     const pattern = ENDPOINT[options.browser];
