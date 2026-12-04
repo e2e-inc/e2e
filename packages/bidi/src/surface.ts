@@ -401,6 +401,8 @@ export class BidiSurface {
     await this.sizeTab(tab);
     // Firefox starts a new tab's pointer where the previous attempt left it, so the first page it loads sees a hover there; a move puts it at the corner, where `Mouse` says it is.
     await tab.mouse.move(0, 0);
+    // A teardown while the tab was set up closed it; a later attempt holds the surface now.
+    if (generation !== this.generation) throw superseded();
     return tab;
   }
 
