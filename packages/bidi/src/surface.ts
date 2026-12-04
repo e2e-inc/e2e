@@ -127,11 +127,13 @@ export class BidiSurface {
 
   // --- run and worker lifecycle ---
 
+  /** Installs the pinned browser build, unless `executablePath` names one. */
   async prepare(info: EnginePrepareInfo): Promise<void> {
     if (this.options.executablePath !== undefined) return;
     await ensureBrowser(this.options.browser, { env: info.env, log: info.log, signal: info.signal });
   }
 
+  /** For `e2e doctor`: whether a run has a browser to start. */
   doctor(info: EngineDoctorInfo): Promise<readonly EngineDoctorCheck[]> {
     if (this.options.executablePath !== undefined) {
       const executable = path.resolve(info.projectRoot, this.options.executablePath);
@@ -144,6 +146,7 @@ export class BidiSurface {
     return Promise.resolve([{ id: 'browser', status: found.status, message: found.message }]);
   }
 
+  /** Launches the worker's browser. */
   async init(info: EngineInitInfo): Promise<void> {
     this.projectRoot = info.projectRoot;
     this.appInfo = info.app;
@@ -202,6 +205,7 @@ export class BidiSurface {
     await this.start(() => relaunch(AbortSignal.timeout(LAUNCH_TIMEOUT_MS * 2)));
   }
 
+  /** Ends the attempt that is still running and closes the browser. */
   async dispose(context: EngineCleanupContext): Promise<void> {
     await this.endAttempt(context);
     for (const stop of this.stopListening) stop();
@@ -312,6 +316,7 @@ export class BidiSurface {
     return this.browser.connection;
   }
 
+  /** Opens the attempt's user context and its first tab, launching the browser again if it went away. */
   async startAttempt(context: EngineAttemptContext): Promise<void> {
     await this.ensureRunning();
     const generation = (this.generation += 1);
@@ -561,6 +566,7 @@ export class BidiSurface {
     return this.tabList.length > 1 && active >= 0 ? { count: this.tabList.length, active } : undefined;
   }
 
+  /** Reads the shown tab's screen, with its pixels when asked. */
   async observe(operation: OperationContext, options?: EngineObserveOptions): Promise<EngineSnapshot> {
     return await withBudget(operation, 'observe', async (budget) => {
       const tab = this.shown;
@@ -570,6 +576,7 @@ export class BidiSurface {
     });
   }
 
+  /** Finds the nodes a locator matches in the shown tab, handing the trace the screen it read. */
   async locate(expression: LocatorExpression, operation: OperationContext): Promise<readonly SemanticNode[]> {
     this.failOnDialog();
     return await withBudget(operation, 'locate', async (budget) => {
@@ -638,6 +645,7 @@ export class BidiSurface {
     await this.traceScreen(tab);
   }
 
+  /** Runs one action on a node, or on the page for its root. */
   async perform(ref: NodeRef, action: LocatorAction, operation: OperationContext): Promise<void> {
     this.failOnDialog();
     if (ref.id === ROOT_ID) {
@@ -651,16 +659,19 @@ export class BidiSurface {
     await this.act(operation, action.kind, home.tab, (budget) => performOnNode(this.actions(), home, action, budget));
   }
 
+  /** Runs one pointer action at a point of the shown tab's viewport. */
   async performAt(point: ViewportPoint, action: PointerAction, operation: OperationContext): Promise<void> {
     const tab = this.requireTab();
     await this.act(operation, action.kind, tab, (budget) => performAtPoint(tab, point, action, budget));
   }
 
+  /** Types text into the shown tab's focused element. */
   async typeText(text: string, options: { readonly replace: boolean }, operation: OperationContext): Promise<void> {
     const tab = this.requireTab();
     await this.act(operation, 'keyboard.type', tab, (budget) => typeText(tab, text, options.replace, budget));
   }
 
+  /** Presses one key chord in the shown tab. */
   async pressKey(key: string, operation: OperationContext): Promise<void> {
     const tab = this.requireTab();
     await this.act(operation, 'keyboard.press', tab, (budget) => pressKey(tab, key, budget));
@@ -674,12 +685,14 @@ export class BidiSurface {
 
   // --- reads of one node ---
 
+  /** Reads computed style properties of a node. */
   async readStyle(ref: NodeRef, properties: readonly ComputedStyleProperty[], operation: OperationContext): Promise<ComputedStyleValues> {
     const requested = validateComputedStyleProperties(properties);
     const home = this.home(ref);
     return await withBudget(operation, 'read computed style', () => home.tab.op(home, 'readStyle', requested) as Promise<ComputedStyleValues>);
   }
 
+  /** Measures how much of a node is inside its tab's viewport. */
   async viewportIntersection(ref: NodeRef, operation: OperationContext): Promise<ViewportIntersection> {
     const home = this.home(ref);
     return await withBudget(operation, 'measure viewport intersection', () => home.tab.op(home, 'viewportIntersection'));
@@ -687,6 +700,7 @@ export class BidiSurface {
 
   // --- tabs ---
 
+  /** Shows the tab at `index`. */
   async switchTab(index: number, operation: OperationContext): Promise<void> {
     const tab = this.tabList[index];
     if (tab === undefined) throw new TestError('ACTION_FAILED', `there is no tab ${index}; ${this.tabList.length} tab(s) are open`);
@@ -698,6 +712,7 @@ export class BidiSurface {
     });
   }
 
+  /** Closes the tab at `index`; the one before it is shown next. */
   async closeTab(index: number, operation: OperationContext): Promise<void> {
     const tab = this.tabList[index];
     if (tab === undefined) throw new TestError('ACTION_FAILED', `there is no tab ${index}; ${this.tabList.length} tab(s) are open`);
@@ -917,6 +932,7 @@ export class BidiSurface {
 
   // --- pixels ---
 
+  /** Writes the shown tab's screenshot into the attempt's artifacts. */
   async screenshot(label: string | undefined, operation: OperationContext, options?: EngineScreenshotOptions): Promise<string> {
     const tab = this.requireTab();
     const attempt = this.attempt;
