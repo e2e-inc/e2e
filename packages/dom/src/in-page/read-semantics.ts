@@ -1939,6 +1939,20 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
   let nextId = options.mode.idSeed;
   let truncated = false;
 
+  // The engine's node operations find an element again by its id, for as long as it lives in this document.
+  const registry = ((): Map<string, WeakRef<Element>> | undefined => {
+    if (options.registry !== true) return undefined;
+    const REGISTRY_KEY = Symbol.for('e2e.dom.refs');
+    const kept = Reflect.get(globalThis, REGISTRY_KEY) as Map<string, WeakRef<Element>> | undefined;
+    if (kept === undefined) {
+      const made = new Map<string, WeakRef<Element>>();
+      Object.defineProperty(globalThis, REGISTRY_KEY, { value: made, enumerable: false, configurable: false, writable: false });
+      return made;
+    }
+    // Once a read, so a page that re-renders for hours keeps no entry for an element the browser collected.
+    for (const [id, ref] of kept) if (ref.deref() === undefined) kept.delete(id);
+    return kept;
+  })();
   // The id lives on the element itself under a registry symbol: invisible to
   // application code (no attribute, no enumerable property), gone with the
   // element, and readable by every later observation of the same document.
@@ -1951,16 +1965,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
       nextId += 1;
       carrier[REF_KEY] = id;
     }
-    if (options.registry === true) {
-      // The engine's node operations find the element again by its id, for as long as it lives in this document.
-      const REGISTRY_KEY = Symbol.for('e2e.dom.refs');
-      let registry = Reflect.get(globalThis, REGISTRY_KEY) as Map<string, WeakRef<Element>> | undefined;
-      if (registry === undefined) {
-        registry = new Map();
-        Object.defineProperty(globalThis, REGISTRY_KEY, { value: registry, enumerable: false, configurable: false, writable: false });
-      }
-      if (registry.get(id)?.deref() !== el) registry.set(id, new WeakRef(el));
-    }
+    if (registry !== undefined && registry.get(id)?.deref() !== el) registry.set(id, new WeakRef(el));
     return id;
   };
 

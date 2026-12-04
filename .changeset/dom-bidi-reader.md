@@ -1,6 +1,5 @@
 ---
 '@e2e-dev/dom': patch
-'@e2e-dev/bidi': patch
 ---
 
-`@e2e-dev/bidi` reads a page with the reader in `@e2e-dev/dom`, the one `@e2e-dev/web` uses, and no longer carries a copy of it. Nothing a test or a config uses changes.
+The reader takes a `registry` option for an engine with no element handles, and an `all` mode that lists every element. `@e2e-dev/bidi` reads with it.
