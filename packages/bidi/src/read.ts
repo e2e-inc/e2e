@@ -24,6 +24,7 @@ import { stale } from './errors.ts';
 import { SECURE_FIELD_SELECTOR, type RawNodeData, type RawObservedNode } from './in-page/read-types.ts';
 import { pageRead, type ReadAnswer, type ReadOptions } from './page-lib.ts';
 import { ROOT_ID, type Tab } from './tab.ts';
+import { BidiError } from './protocol/connection.ts';
 
 /** The most nodes one observation lists, across its documents, as the web engine caps it. */
 const MAX_OBSERVED_NODES = 3_000;
@@ -104,7 +105,11 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
     walk.tab.linkFrame(child, browsingContext, raw.frameSelector);
     if (!walk.enterFrames) continue;
     if (walk.mode === 'tree') {
-      const url = await frameUrl(walk.tab, child).catch(() => undefined);
+      // Only a frame that is gone leaves the tree incomplete; a dead connection or another protocol failure fails the read.
+      const url = await frameUrl(walk.tab, child).catch((cause: unknown) => {
+        if (cause instanceof BidiError && cause.error === 'no such frame') return undefined;
+        throw cause;
+      });
       if (url === undefined) {
         // As below: a frame that closed under the read leaves the tree incomplete.
         truncated = true;
