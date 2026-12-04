@@ -280,7 +280,7 @@ member. Two gaps end differently:
 | `grantsAllPermissions: true` | - | - | `app.permissions: 'all'`, which the engine receives as `EngineAppInfo.allPermissions`. Without it, config load refuses `'all'`. |
 | `launchArgumentValues: true` | - | - | The object form of `app.launchArguments`, in `EngineAppInfo.launchArgumentValues`. |
 | `fileApps: true` | - | - | A target whose `app.url` is a `file:` URL, read from the disk of the machine the harness runs on. `validateApp` is told with `fileApp: true`. Without it, config load refuses a file `app.url`. |
-| `fullPageScreenshots: true` | - | `artifacts` | `app.screenshot({ fullPage })` and `expect(screen).toHaveScreenshot({ fullPage })`, with every secure field on the page masked. A `clip` of the viewport needs no flag: the harness cuts it. |
+| `fullPageScreenshots: true` | - | `artifacts` | `app.screenshot({ fullPage })` and `expect(screen).toHaveScreenshot({ fullPage })`, with every secure field on the page masked. A `clip` of the viewport needs no flag: the harness cuts it. Available from `e2e` 0.27.0. |
 | `performAt` + `pointerActions` | `pointer` | `observe` | One pointer action at a viewport point, with no node behind it. |
 | `keyboard.{type,press,dismiss?}` | `keyboard` | `observe` | Input to whatever holds focus. |
 | `fixtures.<name>` | `<name>` | - | A contributed fixture. |
@@ -365,7 +365,7 @@ An undeclared verb is absent from the toolset.
 | `close_tab` | `session.closeTab` |
 | `tap_at`, `hover_at` | the `tap` or `hover` kind, in `actions` or in `pointerActions` |
 | `drag_at` | the `dragTo` kind, in `actions` or in `pointerActions` |
-| `swipe_at` | the `swipeTo` kind in `pointerActions`, with no `dragTo` there |
+| `swipe_at` | the `swipeTo` kind in `pointerActions`, with no `dragTo` there. Available from `e2e` 0.27.0 |
 | `type_at` | `fill` or `keyboard` |
 | `press_at` | `press` or `keyboard` |
 | `select_at` | `selectOption` |
@@ -866,7 +866,7 @@ export interface EngineObserveOptions {
 | `options.pixels` | Requests masked pixels of the viewport, or of the whole page with `fullPage`, for the same revision as the tree. |
 | `options.pixelFallback` | Permits the [pixel fallback](#pixel-fallback). |
 | `options.comparable` | The pixels are compared against a stored screenshot: hold system chrome, such as a status bar's clock and battery, in a fixed state where the platform can. |
-| `options.fullPage` | With `pixels`, the whole scrollable page rather than the viewport. Mask every secure field on the page and count them all in `maskedRegionCount`: the harness checks the count against the tree's secure nodes, so a tree read only to the viewport proves nothing below it. Only an engine that declares `fullPageScreenshots` receives it. |
+| `options.fullPage` | With `pixels`, the whole scrollable page rather than the viewport. Mask every secure field on the page and count them all in `maskedRegionCount`: the harness checks the count against the tree's secure nodes, so a tree read only to the viewport proves nothing below it. Only an engine that declares `fullPageScreenshots` receives it. Available from `e2e` 0.27.0. |
 
 Full-page pixels set `ObservationPixels.scroll` to how far the page is
 scrolled, in CSS pixels, and `scale` to image pixels per CSS pixel of the
@@ -1884,9 +1884,9 @@ or at a provider.
 screenshot is redacted: mask secure fields at the source. Every path is
 relative to the attempt artifact directory the engine received in
 `startAttempt`.
-Only an engine that declares `fullPageScreenshots` receives `options`: the
-whole page, at the density a viewport screenshot has, and a `clip` in the
-page's CSS pixels to cut it to. Mask every secure field on the page, not only
+Only an engine that declares `fullPageScreenshots` receives `options`, from
+`e2e` 0.27.0: the whole page, at the density a viewport screenshot has, and a
+`clip` in the page's CSS pixels to cut it to. Mask every secure field on the page, not only
 those in the viewport, and throw `TestError('INVALID_ARGUMENT')` when none of
 the clip is on the page.
 

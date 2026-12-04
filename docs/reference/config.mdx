@@ -285,7 +285,9 @@ retries: 2, // default: 1 in CI, else 0
 - 0 through 10.
 - A failed or timed-out attempt is retried whether the test, the engine, the
   device, the app, or the model provider failed. A test that then passes is
-  `flaky`.
+  `flaky`. Retrying engine, device, app, and model provider failures is
+  available from `e2e` 0.27.0: earlier releases retry only test failures and
+  timeouts.
 - Not retried: a configuration failure (exit code 2), which fails the same
   way again; an engine that could not start on its worker; a
   [`HOOK_FAILED`](/reference/test#hooks) suite hook failure; an
@@ -418,6 +420,8 @@ snapshotPathTemplate: '__screenshots__/{testFilePath}/{arg}-{target}{ext}',
 - It doesn't change the replay cache.
 
 #### `telemetry`
+
+Available from `e2e` 0.27.0.
 
 Turns anonymous usage [telemetry](/telemetry) off for the project, on every
 machine and in CI.
@@ -1737,6 +1741,8 @@ cache: { strict: true }, // default: false
 
 - `--strict-cache` turns it on for one run.
 - The run then never writes the cache.
+- `REPLAY_MISSING` is available from `e2e` 0.27.0: earlier releases run a
+  step with no replayable recording live.
 - With `mode: 'off'` it is `INVALID_CONFIG`. `--no-cache` still overrides a
   config that sets it.
 - `agent.assert`, `agent.waitFor`, and `agent.extract` still call their model.

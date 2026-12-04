@@ -353,6 +353,8 @@ CI=1 bunx e2e run --strict-cache
 Both failures exit 2 without a retry, and strict mode never writes or
 deletes cache files. Only the built-in file store can tell a changed cache
 key apart: with a custom `cache.store`, that step fails as missing. `--strict-cache` with the cache off is a config error.
+`REPLAY_MISSING` is available from `e2e` 0.27.0: earlier releases run a
+step with no replayable recording live.
 
 To record a missing step or refresh a stale one:
 
