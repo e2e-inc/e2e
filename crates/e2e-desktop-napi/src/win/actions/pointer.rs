@@ -26,7 +26,7 @@ fn point(x: f64, y: f64, kind: Pointer, guard: &Guard, target: Option<PointTarge
             bring_forward(hwnd, guard)?;
             // Windows reports the window in front before it shows above the window that was there: the point is given
             // a moment to become its own before the check below refuses it.
-            until((Instant::now() + Duration::from_millis(500)).min(guard.deadline), || covered(x, y, kind, &target, hwnd).is_ok());
+            until((Instant::now() + Duration::from_millis(500)).min(guard.deadline), || over(x, y, &target, hwnd).is_ok());
             Some((target, hwnd))
         }
         None => None,
@@ -52,13 +52,19 @@ fn point(x: f64, y: f64, kind: Pointer, guard: &Guard, target: Option<PointTarge
     input::click(kind, &ready).map_err(Failure::delivered)
 }
 
-/// Fails, sending nothing, unless the window under a point is the target's: the window itself, one it owns, or a popup
-/// that shows over it; and, for a point on content with no ref, unless no control is under it.
+/// Fails, sending nothing, unless the window under a point is the target's (`over`); and, for a point on content with no
+/// ref, unless no control is under it.
 fn covered(x: f64, y: f64, kind: Pointer, target: &PointTarget, hwnd: HWND) -> Outcome<()> {
     // UI Automation can wait on the app, so the window under the point is read after it.
     if target.content && kind != Pointer::Hover && control_at(x, y) {
         return Err(Failure::refused(codes::ACTION_FAILED, "a control is now under the point"));
     }
+    over(x, y, target, hwnd)
+}
+
+/// Fails, sending nothing, unless the window under a point is the target's: the window itself, one it owns, or a popup
+/// that shows over it.
+fn over(x: f64, y: f64, target: &PointTarget, hwnd: HWND) -> Outcome<()> {
     let under = unsafe { WindowFromPoint(POINT { x: x.round() as i32, y: y.round() as i32 }) };
     let root = window_list::root(under);
     // A popup of the app takes the click only when it shows over this window, as the snapshot the point came from
