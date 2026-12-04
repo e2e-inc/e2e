@@ -187,6 +187,12 @@ describe('locateInTab', () => {
     expect(nodes.map((found) => found.name)).toEqual(['Pay']);
   });
 
+  it('refuses a query chained from or() of locators in two documents', async () => {
+    const union: LocatorExpression = { kind: 'union', left: { kind: 'frame', selector: '#f', source: { kind: 'selector', selector: 'form' } }, right: { kind: 'selector', selector: 'form' } };
+    const expression: LocatorExpression = { ...button, scope: union };
+    await expect(locateInTab(new Tab(new BidiConnection(framedPage()), 'top'), readContext(), expression, Date.now() + 5_000)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+  });
+
   it('answers a filter of a frame locator in the frame document', async () => {
     const expression: LocatorExpression = { kind: 'filter', source: { kind: 'frame', selector: '#f', source: { kind: 'selector', selector: 'form' } }, has: button };
     const { nodes } = await locateInTab(new Tab(new BidiConnection(framedPage()), 'top'), readContext(), expression, Date.now() + 5_000);

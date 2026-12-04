@@ -20,7 +20,7 @@ import {
   type SemanticNode,
   type ViewportPoint,
 } from '@e2e-dev/core/engine';
-import { stale } from './errors.ts';
+import { stale, unsupported } from './errors.ts';
 import { SECURE_FIELD_SELECTOR, type RawNodeData, type RawObservedNode } from './in-page/read-types.ts';
 import { pageRead, type ReadAnswer, type ReadOptions } from './page-lib.ts';
 import { ROOT_ID, type Tab } from './tab.ts';
@@ -323,6 +323,22 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
         return undefined;
     }
   };
+  /** Whether a rewritten part joins matches of two documents: no one document can answer a query or filter built on it. */
+  const spansDocuments = (part: LocatorExpression, scope: string): boolean => {
+    switch (part.kind) {
+      case 'union':
+        return (documentIn(part.left) ?? scope) !== (documentIn(part.right) ?? scope) || spansDocuments(part.left, scope) || spansDocuments(part.right, scope);
+      case 'filter':
+      case 'index':
+        return spansDocuments(part.source, scope);
+      default:
+        return false;
+    }
+  };
+  /** Refuses a query or filter on a union of locators in different frames, which Playwright refuses too. */
+  const oneDocument = (part: LocatorExpression, scope: string): void => {
+    if (spansDocuments(part, scope)) throw unsupported('a locator chained from or() of locators in different frames cannot be resolved: build it in each frame');
+  };
   const scopeRoots = new Map<string, readonly SemanticNode[]>([[tab.context, [read.tree]]]);
   /** Rewrites each `frame` part into a marked selector whose matches are its source's, resolved in the iframe's document. */
   const rewrite = (part: LocatorExpression, scope: string): LocatorExpression => {
@@ -344,12 +360,14 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
       case 'query': {
         // A role, text, or label query reads one document, as a selector does: never into a frame inside it. Scoped to a frame's matches, it reads that frame's.
         const within = part.scope === undefined ? undefined : rewrite(part.scope, scope);
+        if (within !== undefined) oneDocument(within, scope);
         const document = (within === undefined ? undefined : documentIn(within)) ?? scope;
         const query = within === undefined ? part : { ...part, scope: within };
         return markOf(resolveExpression(query, documentRoots(document, scopeRoots.get(document) ?? []), { textQuery: 'text', selector: answerIn(document) }), document);
       }
       case 'filter': {
         const source = rewrite(part.source, scope);
+        if (part.has !== undefined || part.hasNot !== undefined) oneDocument(source, scope);
         // `has` and `hasNot` look inside each match, so in the document the matches are in.
         const inside = documentIn(source) ?? scope;
         return {
