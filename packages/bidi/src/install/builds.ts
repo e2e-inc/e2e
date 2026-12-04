@@ -7,7 +7,7 @@
 
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import path from 'node:path';
 import { InfrastructureError, isE2EError } from '@e2e-dev/core/engine';
@@ -192,7 +192,7 @@ export async function downloadAndExtract(
 ): Promise<string> {
   mkdirSync(root, { recursive: true });
   const prefix = `${build.browser}-${build.version}-`;
-  removeLeftovers(root, prefix);
+  await removeLeftovers(root, prefix, build);
   const id = randomUUID().slice(0, 8);
   const archive = path.join(root, `.download-${prefix}${id}.${build.archive}`);
   const staging = path.join(root, `.staging-${prefix}${id}`);
@@ -217,12 +217,29 @@ export async function downloadAndExtract(
   }
 }
 
-/** Removes downloads and staging directories a killed install of one build left in `root`; never a mount point, which may still be attached. */
-function removeLeftovers(root: string, prefix: string): void {
+/** Removes the downloads and staging directories a killed install of one build left in `root`, and detaches the disk images it left attached. */
+async function removeLeftovers(root: string, prefix: string, build: BuildRecord): Promise<void> {
   for (const name of readdirSync(root)) {
     if (name.startsWith(`.download-${prefix}`) || name.startsWith(`.staging-${prefix}`)) {
       rmSync(path.join(root, name), { recursive: true, force: true });
+    } else if (name.startsWith(`.mount-${prefix}`)) {
+      await detach(path.join(root, name), build);
     }
+  }
+}
+
+/**
+ * Detaches the disk image attached at `mountPoint`, if one is, and removes
+ * the mount point. Never cut short: an image left attached holds the mount
+ * point. One that will not detach is left for the next install to try again,
+ * never removed recursively, which would reach into the image.
+ */
+async function detach(mountPoint: string, build: BuildRecord): Promise<void> {
+  await run('hdiutil', ['detach', mountPoint, '-force'], `unpack ${build.product} ${build.version}`, build).catch(() => undefined);
+  try {
+    rmdirSync(mountPoint);
+  } catch {
+    // Still attached, or gone already.
   }
 }
 
@@ -293,14 +310,10 @@ async function unpack(build: BuildRecord, archive: string, staging: string, moun
   try {
     // The archive's SHA-256 is checked already; hdiutil's own checksum pass would read the image a second time.
     await run('hdiutil', ['attach', '-nobrowse', '-readonly', '-noautoopen', '-noverify', '-mountpoint', mountPoint, archive], what, build, signal);
-    try {
-      await run('ditto', [path.join(mountPoint, bundle), path.join(staging, bundle)], what, build, signal);
-    } finally {
-      // Never cut short: an image left attached holds the mount point.
-      await run('hdiutil', ['detach', mountPoint, '-force'], what, build).catch(() => undefined);
-    }
+    await run('ditto', [path.join(mountPoint, bundle), path.join(staging, bundle)], what, build, signal);
   } finally {
-    rmSync(mountPoint, { recursive: true, force: true });
+    // After a failed or cancelled attach too, which can have attached the image before it ended.
+    await detach(mountPoint, build);
   }
 }
 

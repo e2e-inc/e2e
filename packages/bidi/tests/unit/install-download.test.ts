@@ -165,6 +165,27 @@ describe('downloadAndExtract', () => {
     expect(stdout).not.toContain(dir);
   });
 
+  it.runIf(process.platform === 'darwin')('detaches a disk image a killed install left attached', async () => {
+    const dir = cache('dmg-left');
+    const source = cache('dmg-left-source');
+    mkdirSync(path.join(source, 'image'));
+    writeFileSync(path.join(source, 'image', 'file'), 'x');
+    const image = path.join(source, 'left.dmg');
+    await promisify(execFile)('hdiutil', ['create', '-quiet', '-fs', 'HFS+', '-volname', 'Left', '-srcfolder', path.join(source, 'image'), '-format', 'UDZO', image]);
+    const build = record('after-kill.zip', zip([{ name: 'browser/bin/browser', data: Buffer.from('fresh'), mode: 0o755 }]), {});
+    const mountPoint = path.join(dir, `.mount-${build.browser}-${build.version}-dead`);
+    mkdirSync(mountPoint);
+    await promisify(execFile)('hdiutil', ['attach', '-nobrowse', '-readonly', '-noautoopen', '-mountpoint', mountPoint, image]);
+    try {
+      await downloadAndExtract(build, dir, { log: () => undefined, signal: open() });
+      expect(leftovers(dir)).toEqual([]);
+      const { stdout } = await promisify(execFile)('hdiutil', ['info']);
+      expect(stdout).not.toContain(mountPoint);
+    } finally {
+      await promisify(execFile)('hdiutil', ['detach', mountPoint, '-force']).catch(() => undefined);
+    }
+  });
+
   it('rejects an archive whose SHA-256 is not the pinned one, naming both hashes and the URL, and installs nothing', async () => {
     const dir = cache('mismatch');
     const body = zip([{ name: 'browser/bin/browser', data: Buffer.from('tampered'), mode: 0o755 }]);
