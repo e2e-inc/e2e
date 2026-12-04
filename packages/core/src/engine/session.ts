@@ -9,7 +9,7 @@
  * `INVALID_ARGUMENT` before any engine sees it, and anything an engine throws
  * that is not an `EngineError` is normalized to
  * a non-retryable `ENGINE_FAILURE`, so a crashed engine is an infrastructure
- * failure everywhere and never a retry-eligible test failure.
+ * failure everywhere and never a test failure.
  */
 
 import {
@@ -237,6 +237,7 @@ function declaredVerbs(engine: EngineHandle): ReadonlySet<GrammarVerb> {
   if (engine.pointerActions?.includes('tap') === true) verbs.add('tapAt');
   if (engine.pointerActions?.includes('hover') === true) verbs.add('hoverAt');
   if (engine.pointerActions?.includes('dragTo') === true) verbs.add('dragAt');
+  if (engine.pointerActions?.includes('swipeTo') === true) verbs.add('swipeAt');
   if (engine.session?.back !== undefined) verbs.add('back');
   if (engine.session?.resize !== undefined) verbs.add('resize');
   if (engine.session?.switchTab !== undefined) verbs.add('switchTab');
