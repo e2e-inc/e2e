@@ -82,6 +82,20 @@ export const SETTINGS_NODES: readonly RawNode[] = [
   { ref: '@e10', index: 10, parentIndex: 0, depth: 1, type: 'cell', label: 'Scroller', rect: rect(320, 400) },
 ];
 
+/**
+ * Settings > General as IDB reports it (captured live on a 956-point iOS
+ * simulator): node types pass through unchanged and there is no NavigationBar;
+ * the title is a Heading.
+ */
+export const IDB_SETTINGS_NODES: readonly RawNode[] = [
+  { ref: 'e1', index: 0, depth: 0, type: 'Application', role: 'AXApplication', label: 'Settings', rect: { x: 0, y: 0, width: 440, height: 956 } },
+  { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'Button', role: 'AXButton', label: 'Settings', rect: { x: 16, y: 160, width: 90, height: 44 } },
+  { ref: 'e3', index: 2, parentIndex: 0, depth: 1, type: 'Heading', role: 'AXHeading', label: 'General', rect: { x: 150, y: 241, width: 140, height: 40 } },
+  { ref: 'e4', index: 3, parentIndex: 0, depth: 1, type: 'Group', role: 'AXGroup', rect: { x: 0, y: 320, width: 440, height: 400 } },
+  { ref: 'e5', index: 4, parentIndex: 3, depth: 2, type: 'Button', role: 'AXButton', label: 'About', rect: { x: 16, y: 330, width: 408, height: 44 } },
+  { ref: 'e6', index: 5, parentIndex: 3, depth: 2, type: 'Button', role: 'AXButton', label: 'Software Update', rect: { x: 16, y: 380, width: 408, height: 44 } },
+];
+
 export const SETTINGS_SNAPSHOT = {
   nodes: SETTINGS_NODES,
   appName: 'Settings',
