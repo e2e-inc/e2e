@@ -10,6 +10,7 @@
  * protocol with no automation library between.
  */
 
+import { randomUUID } from 'node:crypto';
 import { accessSync, constants, statSync } from 'node:fs';
 import path from 'node:path';
 import {
@@ -72,6 +73,13 @@ const EVENTS: [string, ...string[]] = [
   'browsingContext.load',
   'log.entryAdded',
 ];
+
+/** The sandbox a history traversal marks the document it leaves in, where the page does not see the mark. */
+const TRAVERSAL_SANDBOX = 'e2e-traversal';
+/** Marks the document a traversal leaves: another document has no mark, and a traversal inside this one replaces it. */
+const MARK_DOCUMENT = "(mark) => { globalThis.e2eTraversal = mark; addEventListener('popstate', () => { globalThis.e2eTraversal = 'popped'; }, { once: true }); }";
+/** `here` while the marked document shows the entry it was marked on, else the readiness of the document that shows. */
+const TRAVERSAL_STATE = "(mark) => (globalThis.e2eTraversal === mark ? 'here' : document.readyState)";
 
 /** Navigation failures that mean nothing listens where the app should be, in the words the runner's hint reads. */
 const UNREACHABLE: readonly [RegExp, string][] = [
@@ -418,31 +426,42 @@ export class BidiSurface {
   async back(operation: OperationContext): Promise<void> {
     this.failOnDialog();
     const tab = this.requireTab();
-    await withBudget(operation, 'back', (budget) =>
-      tab.exclusive(() =>
-        tab.navigating(async () => {
-          const before = await tab.call('metrics').then(() => tab.connection.send('browsingContext.getTree', { root: tab.context, maxDepth: 0 }));
-          const from = before.contexts[0]?.url;
-          const loads = tab.loads;
-          await budget.send(() => this.connection().send('browsingContext.traverseHistory', { context: tab.context, delta: -1 })).catch((cause: unknown) => {
-            if (cause instanceof Error && /no such history entry/i.test(cause.message)) throw notActionable('the tab has no page to go back to');
-            throw cause;
-          });
-          // The old document can still answer `complete` after the command returned: a new URL says the tab moved, and so does a load, for an entry at the same URL.
-          await pollCondition({
-            deadline: budget.waits,
-            signal: operation.signal,
-            negated: false,
-            evaluate: async () => {
-              const { contexts } = await tab.connection.send('browsingContext.getTree', { root: tab.context, maxDepth: 0 });
-              if (contexts[0]?.url === from && tab.loads === loads) return false;
-              return (await tab.call('readyState').catch(() => 'loading')) === 'complete';
-            },
-            onTimeout: () => new EngineError('OPERATION_TIMEOUT', 'the tab did not show its previous page in time', { retryable: false }),
-          });
-        }),
-      ),
-    );
+    await withBudget(operation, 'back', (budget) => tab.exclusive(() => tab.navigating(() => this.traverseHistory(tab, -1, budget))));
+  }
+
+  /**
+   * Moves the tab `delta` entries through its history and waits until it
+   * shows the entry it went to, loaded. The browser can answer the command
+   * while the document being left still says `complete`, so that document is
+   * marked first: the traversal happened once a document without the mark
+   * shows, or a `popstate` in the marked one says it moved to an entry of its
+   * own, which can have the same URL. Every read is bounded by the budget, so
+   * a reply that never comes holds the tab no longer than the operation.
+   */
+  private async traverseHistory(tab: Tab, delta: number, budget: Budget): Promise<void> {
+    const mark = randomUUID();
+    const inSandbox = (functionDeclaration: string): Promise<string | undefined> =>
+      this.connection()
+        .send('script.callFunction', {
+          functionDeclaration,
+          target: { context: tab.context, sandbox: TRAVERSAL_SANDBOX },
+          arguments: [{ type: 'string', value: mark }],
+          awaitPromise: false,
+          resultOwnership: 'none',
+        })
+        .then((answer) => (answer.type === 'success' && answer.result.type === 'string' ? answer.result.value : undefined));
+    await withTimeout(inSandbox(MARK_DOCUMENT), Math.max(1, budget.waits.remaining()), () => new EngineError('OPERATION_TIMEOUT', 'the tab did not answer before its history was traversed', { retryable: false }));
+    await budget.send(() => this.connection().send('browsingContext.traverseHistory', { context: tab.context, delta })).catch((cause: unknown) => {
+      if (cause instanceof Error && /no such history entry/i.test(cause.message)) throw notActionable(`the tab has no page to go ${delta < 0 ? 'back' : 'forward'} to`);
+      throw cause;
+    });
+    await pollCondition({
+      deadline: budget.waits,
+      signal: budget.operation.signal,
+      negated: false,
+      evaluate: async () => (await answerWithin(inSandbox(TRAVERSAL_STATE), budget.waits.remaining())) === 'complete',
+      onTimeout: () => new EngineError('OPERATION_TIMEOUT', `the tab did not show its ${delta < 0 ? 'previous' : 'next'} page in time`, { retryable: false }),
+    });
   }
 
   /** `app.restart()`: closes every tab of the attempt and opens a blank one, keeping cookies and storage. */
@@ -800,23 +819,10 @@ export class BidiSurface {
     await withBudget(operation, 'browser.reload', (budget) => tab.exclusive(() => tab.navigating(() => budget.send(() => this.connection().send('browsingContext.reload', { context: tab.context, wait: 'complete' })))));
   }
 
-  /** `browser.forward()`: the tab's next history entry. */
+  /** `browser.back()` and `browser.forward()`: the tab's history entry `delta` away, once it loaded. */
   async traverse(tab: Tab, delta: number, operation: OperationContext): Promise<void> {
     this.failOnDialog();
-    await withBudget(operation, delta < 0 ? 'browser.back' : 'browser.forward', (budget) =>
-      tab.exclusive(() =>
-        tab.navigating(async () => {
-          await budget.send(() => this.connection().send('browsingContext.traverseHistory', { context: tab.context, delta }));
-          await pollCondition({
-            deadline: budget.waits,
-            signal: operation.signal,
-            negated: false,
-            evaluate: async () => (await tab.call('readyState').catch(() => 'loading')) === 'complete',
-            onTimeout: () => new EngineError('OPERATION_TIMEOUT', 'the tab did not load the page in time', { retryable: false }),
-          });
-        }),
-      ),
-    );
+    await withBudget(operation, delta < 0 ? 'browser.back' : 'browser.forward', (budget) => tab.exclusive(() => tab.navigating(() => this.traverseHistory(tab, delta, budget))));
   }
 
   /**

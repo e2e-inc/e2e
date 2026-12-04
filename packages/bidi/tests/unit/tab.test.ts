@@ -43,7 +43,6 @@ describe('Tab.loaded', () => {
     expect(subject.loaded('nav-1', 'http://localhost/next')).toBe(true);
     expect(subject.loaded('nav-2', 'about:blank')).toBe(false);
     expect(subject.loaded(null, 'data:text/html,hi')).toBe(false);
-    expect(subject.loads).toBe(3);
   });
 
   it('leaves a navigation the engine made to its step, even when its load comes after the command answered', async () => {
@@ -55,15 +54,5 @@ describe('Tab.loaded', () => {
     });
     expect(subject.loaded('own', 'http://localhost/own')).toBe(false);
     expect(subject.loaded('app', 'http://localhost/app')).toBe(true);
-  });
-
-  it('counts every load, its own included', async () => {
-    const subject = tab();
-    await subject.navigating(() => {
-      subject.navigationStarted('own');
-      subject.loaded('own', 'http://localhost/same');
-      return Promise.resolve();
-    });
-    expect(subject.loads).toBe(1);
   });
 });

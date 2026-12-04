@@ -35,8 +35,6 @@ export class Tab {
   closed = false;
   /** The page id of the document element the root id stands for, from the newest read. */
   rootPageId: string | undefined;
-  /** How many times the browser said the tab's own document loaded. */
-  loads = 0;
   private readonly homes = new Map<string, string>();
   private readonly frames = new Map<string, FrameLink>();
   /** Browsing contexts of the frames inside the tab, at any depth, as the browser reported them created. */
@@ -119,7 +117,6 @@ export class Tab {
    * and not a blank or `data:` document.
    */
   loaded(navigation: string | null, url: string): boolean {
-    this.loads += 1;
     if (navigation !== null && navigation === this.ownNavigation) {
       this.ownNavigation = undefined;
       return false;
