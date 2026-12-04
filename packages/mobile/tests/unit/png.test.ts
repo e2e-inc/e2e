@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { harmonyScreenshotPng, maskPng } from '../../src/png.ts';
 import { decodePng, encodePng, rawPng, type DecodedPng } from '../helpers/png.ts';
@@ -58,11 +59,11 @@ describe('screenshot masking', () => {
   });
 });
 
-it('converts HDC JPEG captures to PNG and retains a native PNG', () => {
+it('converts HDC JPEG captures to PNG and retains a native PNG', async () => {
   const png = encodePng(solid(4, 4, 4, 255));
-  const jpeg = new Transformer(png).jpegSync();
-  expect(harmonyScreenshotPng(png)).toBe(png);
-  const normalized = harmonyScreenshotPng(jpeg);
+  const jpeg = readFileSync(new URL('../fixtures/square.jpg', import.meta.url));
+  expect(await harmonyScreenshotPng(png)).toBe(png);
+  const normalized = await harmonyScreenshotPng(jpeg);
   expect(Array.from(normalized.subarray(0, 8))).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
-  expect(decodePng(normalized)).toMatchObject({ width: 4, height: 4 });
+  expect(decodePng(normalized)).toMatchObject({ width: 2, height: 2 });
 });

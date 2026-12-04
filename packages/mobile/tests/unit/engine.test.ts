@@ -11,7 +11,6 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppError, formatPinnedRef } from 'agent-device';
-import { Transformer } from '@napi-rs/image';
 import { decodePng, encodePng } from '../helpers/png.ts';
 import type { EngineFixtureContext, EngineSnapshot, FixtureOperations, LocatorExpression, OperationContext, SemanticNode } from '@e2e-dev/core/engine';
 import { describeEngine } from '@e2e-dev/core/engine';
@@ -155,7 +154,7 @@ describe('local HarmonyOS target', () => {
     const h = harness({ platform: 'harmonyos', device: phone.id });
     h.fake.respond('devices.list', () => [phone]);
     h.fake.respond('capture.snapshot', () => ({ nodes: [], text: '' }));
-    const jpeg = Transformer.fromRgbaPixels(new Uint8Array(16).fill(255), 2, 2).jpegSync();
+    const jpeg = readFileSync(new URL('../fixtures/square.jpg', import.meta.url));
     h.fake.respond('capture.screenshot', (args) => {
       const file = (args as { path: string }).path;
       writeFileSync(file, jpeg);

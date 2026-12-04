@@ -10,9 +10,11 @@ interface Rgba {
 }
 
 /** HDC may write JPEG data even when the capture path ends in .png. */
-export function harmonyScreenshotPng(bytes: Uint8Array): Uint8Array {
+export async function harmonyScreenshotPng(bytes: Uint8Array): Promise<Uint8Array> {
   if (bytes[0] === 0xff && bytes[1] === 0xd8) {
-    return new Transformer(bytes).pngSync({ filterType: FilterType.Adaptive });
+    // anyformat-image detects JPEG but only decodes PNG.
+    const { default: sharp } = await import('sharp');
+    return await sharp(bytes).png().toBuffer();
   }
   return bytes;
 }
