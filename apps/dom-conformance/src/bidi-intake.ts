@@ -1,0 +1,83 @@
+/** The bidi engine's intake: `script.callFunction` carries its reader into Chromium or Firefox. */
+
+import { ensureBrowser, type BrowserName } from '../../../packages/bidi/src/install/index.ts';
+import { launchBrowser } from '../../../packages/bidi/src/launch/launch.ts';
+import { CLOSED_SHADOW_PRELOAD } from '../../../packages/bidi/src/page-lib.ts';
+import type { BidiConnection } from '../../../packages/bidi/src/protocol/connection.ts';
+import { observeTab } from '../../../packages/bidi/src/read.ts';
+import { Tab } from '../../../packages/bidi/src/tab.ts';
+import { READ_TIMEOUT_MS, TEST_ID_ATTRIBUTE, VIEWPORT, type Intake, type RawNode } from './intake.ts';
+
+const LAUNCH_TIMEOUT_MS = 60_000;
+
+/**
+ * The raw node list of a `read` call's answer, or undefined for any other
+ * command. The engine decodes the same answer in `pageRead`, which hands it
+ * to the projection with nothing in between to listen at, so the connection
+ * is where a read is seen.
+ */
+function readNodes(method: string, params: unknown, answer: unknown): RawNode[] | undefined {
+  if (method !== 'script.callFunction') return undefined;
+  const name = (params as { arguments?: readonly { value?: unknown }[] }).arguments?.[0]?.value;
+  const result = (answer as { result?: { value?: readonly { value?: unknown }[] } }).result;
+  const meta = result?.value?.[0]?.value;
+  if (name !== 'read' || typeof meta !== 'string') return undefined;
+  return (JSON.parse(meta) as { nodes: RawNode[] }).nodes;
+}
+
+/** `executable` names the build to launch; without it the engine's own pinned build is installed and launched. */
+export function bidiIntake(browser: BrowserName, executable?: () => Promise<string>): Intake {
+  return {
+    name: `bidi-${browser}`,
+    async open(site) {
+      const signal = new AbortController().signal;
+      const path = executable === undefined ? await ensureBrowser(browser, false, { env: process.env, log: () => undefined, signal }) : await executable();
+      const launched = await launchBrowser({ browser, executable: path, headed: false, args: [], env: process.env, timeoutMs: LAUNCH_TIMEOUT_MS, signal });
+      const { connection } = launched;
+      let documents: RawNode[][] = [];
+      const listened = new Proxy(connection, {
+        get(target, property) {
+          if (property === 'send') {
+            return async (method: string, params: unknown) => {
+              const answer: unknown = await (target.send as (method: string, params: unknown) => Promise<unknown>)(method, params);
+              const nodes = readNodes(method, params, answer);
+              if (nodes !== undefined) documents.push(nodes);
+              return answer;
+            };
+          }
+          const value: unknown = Reflect.get(target, property, target);
+          return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+        },
+      }) as BidiConnection;
+      // As the engine opens an attempt (`BidiSurface.openUserContext`): its own user context, the closed shadow root record, one sized tab.
+      const { userContext } = await connection.send('browser.createUserContext', {});
+      await connection.send('script.addPreloadScript', { functionDeclaration: CLOSED_SHADOW_PRELOAD, userContexts: [userContext] });
+      const { context } = await connection.send('browsingContext.create', { type: 'tab', userContext });
+      await connection.send('browsingContext.setViewport', { context, viewport: { ...VIEWPORT } });
+      const tab = new Tab(listened, context);
+      await tab.mouse.move(0, 0);
+      let nextId = 1;
+      return {
+        async read(url) {
+          await connection.send('browsingContext.navigate', { context, url, wait: 'complete' });
+          documents = [];
+          const snapshot = await observeTab(
+            tab,
+            {
+              testIdAttribute: TEST_ID_ATTRIBUTE,
+              site,
+              reserveIds: (count) => {
+                const first = nextId;
+                nextId += count;
+                return first;
+              },
+            },
+            Date.now() + READ_TIMEOUT_MS,
+          );
+          return { documents, tree: snapshot.root };
+        },
+        close: () => launched.close(),
+      };
+    },
+  };
+}
