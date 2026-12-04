@@ -24,6 +24,9 @@ fn point(x: f64, y: f64, kind: Pointer, guard: &Guard, target: Option<PointTarge
             let hwnd = window_list::find(target.pid, target.window)?;
             guard.go("point")?;
             bring_forward(hwnd, guard)?;
+            // Windows reports the window in front before it shows above the window that was there: the point is given
+            // a moment to become its own before the check below refuses it.
+            until((Instant::now() + Duration::from_millis(500)).min(guard.deadline), || covered(x, y, kind, &target, hwnd).is_ok());
             Some((target, hwnd))
         }
         None => None,
