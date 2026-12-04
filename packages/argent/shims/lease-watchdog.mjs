@@ -17,27 +17,31 @@ const alive = (pid) => {
   try { process.kill(pid, 0); return true; } catch { return false; }
 };
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+// As daemon.ts identify(): /proc on Linux, where `ps` may be missing.
+const identify = (pid) => {
+  try {
+    if (process.platform === 'linux') {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+      return { group: Number(fields[2]), start: fields[19] ?? '', command: readFileSync(`/proc/${pid}/cmdline`, 'utf8') };
+    }
+    const stdout = spawnSync('ps', ['-o', 'pgid=,lstart=,command=', '-p', String(pid)], { encoding: 'utf8', env: { ...env, LC_ALL: 'C' } }).stdout ?? '';
+    const match = /^\s*(\d+)\s+(.{24})\s+(.*)$/s.exec(stdout);
+    return match ? { group: Number(match[1]), start: match[2], command: match[3] } : undefined;
+  } catch { return undefined; }
+};
+// The owner's start time, as the provider read it: a process that later gets its pid has another one.
+// One that cannot be read now (no `ps`) is no sign that the owner exited.
+const ownerStart = env.ARGENT_LEASE_OWNER_START;
+const ownerAlive = () => alive(owner) && (!ownerStart || (identify(owner)?.start ?? ownerStart) === ownerStart);
 
-while (existsSync(dir) && alive(owner)) await sleep(1000);
+while (existsSync(dir) && ownerAlive()) await sleep(1000);
 if (existsSync(dir)) {
   let daemon;
   try { daemon = JSON.parse(readFileSync(path.join(dir, 'state', 'daemon.json'), 'utf8')).pid; } catch { /* never started */ }
   // As daemon.ts reap(): the daemon, then its process group (a recorder it left), only if that pid
-  // is still the agent-device daemon, and the group only if the daemon leads it. As daemon.ts
-  // identify(): /proc on Linux, where `ps` may be missing. The pid is checked again, by its start
-  // time, right before each signal, as it may be reused meanwhile.
-  const identify = (pid) => {
-    try {
-      if (process.platform === 'linux') {
-        const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-        const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-        return { group: Number(fields[2]), start: fields[19] ?? '', command: readFileSync(`/proc/${pid}/cmdline`, 'utf8') };
-      }
-      const stdout = spawnSync('ps', ['-o', 'pgid=,lstart=,command=', '-p', String(pid)], { encoding: 'utf8', env: { ...env, LC_ALL: 'C' } }).stdout ?? '';
-      const match = /^\s*(\d+)\s+(.{24})\s+(.*)$/s.exec(stdout);
-      return match ? { group: Number(match[1]), start: match[2], command: match[3] } : undefined;
-    } catch { return undefined; }
-  };
+  // is still the agent-device daemon, and the group only if the daemon leads it. The pid is checked
+  // again, by its start time, right before each signal, as it may be reused meanwhile.
   const first = typeof daemon === 'number' ? identify(daemon) : undefined;
   const same = (pid = daemon, then = first) => {
     const now = identify(pid);

@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import type { DeviceProvider, DeviceRequest } from '@e2e-dev/mobile';
 import { ConfigurationError, rejectUnknownKeys } from 'e2e/engine';
 import { boot, type CloudSession, installShims, login, logout, pickSimulator, reverse, simRemote, simulators } from './cloud.ts';
-import { agentDevice, startDaemon, stopDaemon } from './daemon.ts';
+import { agentDevice, identify, startDaemon, stopDaemon } from './daemon.ts';
 
 const exec = promisify(execFile);
 
@@ -148,10 +148,12 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
         },
       };
       held.set(name, resource);
+      // With this process's start time, so that the watchdog takes no later process with its pid for it.
+      const ownerStart = (await identify(process.pid))?.start;
       spawn(process.execPath, [path.join(SHIMS, 'lease-watchdog.mjs')], {
         detached: true,
         stdio: 'ignore',
-        env: { ...session.env, NODE_OPTIONS: undefined, ARGENT_LEASE_DIR: dir, ARGENT_LEASE_OWNER: String(process.pid), SIM_REMOTE_BIN: bin, ARGENT_SHIM_LOG: path.join(logs, `${name}.watchdog.log`) },
+        env: { ...session.env, NODE_OPTIONS: undefined, ARGENT_LEASE_DIR: dir, ARGENT_LEASE_OWNER: String(process.pid), ARGENT_LEASE_OWNER_START: ownerStart, SIM_REMOTE_BIN: bin, ARGENT_SHIM_LOG: path.join(logs, `${name}.watchdog.log`) },
       }).on('error', () => {}).unref();
       try {
         const machine = await login(session, options.acquireTimeout ?? 600, request.signal);

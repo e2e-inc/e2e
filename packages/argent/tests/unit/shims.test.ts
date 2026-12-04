@@ -55,21 +55,40 @@ it.runIf(process.platform === 'linux')('stops the lease\'s agent-device daemon a
   }
 });
 
-/** Runs the lease watchdog for the stand-in daemon `pid` once its owner has died, until it exits. */
-async function runWatchdog(root: string, pid: number): Promise<void> {
+/**
+ * Runs the lease watchdog for the stand-in daemon `pid`, if any, once its owner has died, until it
+ * exits or 10 s passed; `env` adds to its environment. Returns the lease directory.
+ */
+async function runWatchdog(root: string, pid?: number, env: Record<string, string> = {}): Promise<string> {
   const lease = path.join(root, 'lease');
   await mkdir(path.join(lease, 'state'), { recursive: true });
   const simRemote = path.join(root, 'sim-remote');
   await writeFile(simRemote, '#!/bin/sh\nexit 0\n');
   await chmod(simRemote, 0o755);
-  await writeFile(path.join(lease, 'state', 'daemon.json'), JSON.stringify({ pid }));
+  if (pid !== undefined) await writeFile(path.join(lease, 'state', 'daemon.json'), JSON.stringify({ pid }));
   const owner = spawnSync(process.execPath, ['-e', '']).pid;
   const child = spawn(process.execPath, [path.join(shims, 'lease-watchdog.mjs')], {
     stdio: 'ignore',
-    env: { PATH: process.env.PATH, HOME: root, ARGENT_LEASE_DIR: lease, ARGENT_LEASE_OWNER: String(owner), SIM_REMOTE_BIN: simRemote, SIM_REMOTE_SESSION: 'test' },
+    env: { PATH: process.env.PATH, HOME: root, ARGENT_LEASE_DIR: lease, ARGENT_LEASE_OWNER: String(owner), SIM_REMOTE_BIN: simRemote, SIM_REMOTE_SESSION: 'test', ...env },
   });
-  await new Promise((resolve) => child.once('exit', resolve));
+  const exited = new Promise((resolve) => child.once('exit', resolve));
+  await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 10_000))]);
+  child.kill('SIGKILL');
+  return lease;
 }
+
+it('releases the lease once its owner\'s pid is another process\'s', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'argent-watchdog-'));
+  roots.push(root);
+  // Runs under the owner's pid, but started at another time than the owner did.
+  const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  try {
+    const lease = await runWatchdog(root, undefined, { ARGENT_LEASE_OWNER: String(other.pid), ARGENT_LEASE_OWNER_START: 'Thu Jan  1 00:00:00 1970' });
+    expect(existsSync(lease)).toBe(false);
+  } finally {
+    other.kill('SIGKILL');
+  }
+});
 
 it('stops a process left in the daemon\'s group once its owner died', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'argent-watchdog-'));

@@ -115,7 +115,7 @@ async function members(group: number): Promise<Member[]> {
  * The process group, start time and command line of `pid`: from /proc on Linux, where `ps` may be
  * missing, else from `ps`. A process that later has the same pid has another start time.
  */
-async function identify(pid: number): Promise<Identity | undefined> {
+export async function identify(pid: number): Promise<Identity | undefined> {
   try {
     if (process.platform === 'linux') {
       const stat = await readFile(`/proc/${pid}/stat`, 'utf8');
