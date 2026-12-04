@@ -147,7 +147,10 @@ pub fn screenshot(window: u32, path: &str, deadline: Instant) -> Outcome<f64> {
     }
     let (window, width, height) = (hwnd.0 as isize, outer.width as i32, outer.height as i32);
     let wait = deadline.saturating_duration_since(Instant::now());
-    let capture = match hang::bounded(hang::Kind::Capture, window, wait, move || print(HWND(window as *mut _), width, height)) {
+    // The helper thread may start once the deadline has passed; the window is then not asked to draw.
+    let capture = match hang::bounded(hang::Kind::Capture, window, wait, move || {
+        if Instant::now() >= deadline { Err(Failure::timeout("the capture")) } else { print(HWND(window as *mut _), width, height) }
+    }) {
         hang::Bounded::Done(capture) => capture?,
         hang::Bounded::Busy => return Err(hang::unresponsive("an earlier capture of the window still waits for it to draw itself")),
         hang::Bounded::TimedOut => return Err(hang::unresponsive("the window did not draw itself for the capture in time")),
