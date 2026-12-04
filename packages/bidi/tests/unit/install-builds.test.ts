@@ -2,14 +2,14 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { buildFor, cacheRoot, installDir, installedExecutableIn, type BuildRecord } from '../../src/install/builds.ts';
+import { buildFor, buildName, cacheRoot, installDir, installedExecutableIn, type BuildName, type BuildRecord } from '../../src/install/builds.ts';
 import { describeBrowser, ensureBrowser, installedExecutable, pinnedVersion } from '../../src/install/index.ts';
 
 const root = mkdtempSync(path.join(tmpdir(), 'e2e-bidi-builds-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 /** The build `buildFor` finds, failing the test when there is none. */
-function found(browser: 'chromium' | 'firefox', platform: NodeJS.Platform, arch: string): BuildRecord {
+function found(browser: BuildName, platform: NodeJS.Platform, arch: string): BuildRecord {
   const lookup = buildFor(browser, platform, arch);
   if (!('build' in lookup)) throw new Error(lookup.unsupported);
   return lookup.build;
@@ -33,6 +33,28 @@ describe('pinned builds', () => {
     expect(build.archive).toBe('zip');
     expect(build.executable).toBe(executable);
     expect(build.sha256).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it.each([
+    ['darwin', 'arm64', 'mac-arm64', 'chrome-headless-shell-mac-arm64/chrome-headless-shell'],
+    ['darwin', 'x64', 'mac-x64', 'chrome-headless-shell-mac-x64/chrome-headless-shell'],
+    ['linux', 'x64', 'linux64', 'chrome-headless-shell-linux64/chrome-headless-shell'],
+    ['linux', 'arm64', 'linux-arm64', 'chrome-headless-shell-linux-arm64/chrome-headless-shell'],
+    ['win32', 'x64', 'win64', 'chrome-headless-shell-win64/chrome-headless-shell.exe'],
+  ] as const)('maps the Chrome for Testing headless shell on %s-%s to %s', (platform, arch, label, executable) => {
+    const build = found('chromium-headless-shell', platform, arch);
+    expect(build.url).toBe(`https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.107/${label}/chrome-headless-shell-${label}.zip`);
+    expect(build.executable).toBe(executable);
+    expect(build.sha256).toMatch(/^[0-9a-f]{64}$/);
+    // Its own directory in the cache, beside full Chrome's.
+    expect(installDir('/cache', build)).not.toBe(installDir('/cache', found('chromium', platform, arch)));
+  });
+
+  it('runs Chromium headless on its headless shell and headed on full Chrome', () => {
+    expect(buildName('chromium', false)).toBe('chromium-headless-shell');
+    expect(buildName('chromium', true)).toBe('chromium');
+    expect(buildName('firefox', false)).toBe('firefox');
+    expect(buildName('firefox', true)).toBe('firefox');
   });
 
   it.each([
@@ -111,17 +133,20 @@ describe('installed builds', () => {
     it('reports a missing build to doctor as a warning, and an installed one as a pass, without downloading', async () => {
       const cache = path.join(root, 'doctor');
       const env = { E2E_BIDI_BROWSERS_PATH: cache };
-      expect(installedExecutable('chromium', env)).toBeUndefined();
-      expect(describeBrowser('chromium', env)).toEqual({ status: 'warn', message: expect.stringContaining('the first run downloads it') });
+      expect(installedExecutable('chromium', true, env)).toBeUndefined();
+      expect(describeBrowser('chromium', true, env)).toEqual({ status: 'warn', message: expect.stringContaining('the first run downloads it') });
       const dir = installDir(cache, hostChrome);
       const executable = path.join(dir, ...hostChrome.executable.split('/'));
       mkdirSync(path.dirname(executable), { recursive: true });
       writeFileSync(executable, '');
       writeFileSync(path.join(dir, '.complete'), hostChrome.sha256);
-      expect(installedExecutable('chromium', env)).toBe(executable);
-      expect(describeBrowser('chromium', env)).toEqual({ status: 'pass', message: expect.stringContaining(executable) });
+      expect(installedExecutable('chromium', true, env)).toBe(executable);
+      expect(describeBrowser('chromium', true, env)).toEqual({ status: 'pass', message: expect.stringContaining(executable) });
+      // A headless run takes the headless shell, which full Chrome's install does not provide.
+      expect(installedExecutable('chromium', false, env)).toBeUndefined();
+      expect(describeBrowser('chromium', false, env)).toEqual({ status: 'warn', message: expect.stringContaining('headless shell') });
       const log: string[] = [];
-      await expect(ensureBrowser('chromium', { env, log: (line) => log.push(line), signal: new AbortController().signal })).resolves.toBe(executable);
+      await expect(ensureBrowser('chromium', true, { env, log: (line) => log.push(line), signal: new AbortController().signal })).resolves.toBe(executable);
       expect(log).toEqual([]);
     });
   });
@@ -133,9 +158,9 @@ describe('an unsupported host', () => {
     Object.defineProperty(process, 'platform', { value: 'freebsd', configurable: true });
     try {
       const env = { E2E_BIDI_BROWSERS_PATH: path.join(root, 'unsupported') };
-      expect(describeBrowser('firefox', env)).toEqual({ status: 'fail', message: expect.stringContaining('no pinned build for freebsd') });
-      expect(installedExecutable('firefox', env)).toBeUndefined();
-      await expect(ensureBrowser('firefox', { env, log: () => undefined, signal: new AbortController().signal })).rejects.toMatchObject({
+      expect(describeBrowser('firefox', false, env)).toEqual({ status: 'fail', message: expect.stringContaining('no pinned build for freebsd') });
+      expect(installedExecutable('firefox', false, env)).toBeUndefined();
+      await expect(ensureBrowser('firefox', false, { env, log: () => undefined, signal: new AbortController().signal })).rejects.toMatchObject({
         category: 'configuration',
         code: 'INVALID_CONFIG',
       });

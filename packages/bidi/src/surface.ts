@@ -127,10 +127,10 @@ export class BidiSurface {
 
   // --- run and worker lifecycle ---
 
-  /** Installs the pinned browser build, unless `executablePath` names one. */
+  /** Installs the pinned browser build the run takes (Chromium's headless shell unless it is headed), unless `executablePath` names one. */
   async prepare(info: EnginePrepareInfo): Promise<void> {
     if (this.options.executablePath !== undefined) return;
-    await ensureBrowser(this.options.browser, { env: info.env, log: info.log, signal: info.signal });
+    await ensureBrowser(this.options.browser, info.headed, { env: info.env, log: info.log, signal: info.signal });
   }
 
   /** For `e2e doctor`: whether a run has a browser to start. */
@@ -142,7 +142,8 @@ export class BidiSurface {
       }
       return Promise.resolve([{ id: 'browser', status: 'pass', message: `${this.options.browser} at ${executable}` }]);
     }
-    const found = describeBrowser(this.options.browser, info.env);
+    // A run is headless unless asked otherwise, so that is the build a run needs.
+    const found = describeBrowser(this.options.browser, false, info.env);
     return Promise.resolve([{ id: 'browser', status: found.status, message: found.message }]);
   }
 
@@ -153,7 +154,7 @@ export class BidiSurface {
     const executable =
       this.options.executablePath !== undefined
         ? path.resolve(info.projectRoot, this.options.executablePath)
-        : (installedExecutable(this.options.browser, info.env) ?? (await ensureBrowser(this.options.browser, { env: info.env, log: info.log, signal: info.signal })));
+        : (installedExecutable(this.options.browser, info.headed, info.env) ?? (await ensureBrowser(this.options.browser, info.headed, { env: info.env, log: info.log, signal: info.signal })));
     const launch = (signal: AbortSignal): Promise<LaunchedBrowser> =>
       launchBrowser({
         browser: this.options.browser,

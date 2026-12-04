@@ -15,12 +15,22 @@ import { InfrastructureError, isE2EError } from '@e2e-dev/core/engine';
 /** A browser the engine installs a pinned build of. */
 export type BrowserName = 'chromium' | 'firefox';
 
+/**
+ * A pinned build: a browser, and for Chromium which program. A headless run
+ * takes `chrome-headless-shell`, as Playwright's does: full Chrome runs
+ * AppKit even with `--headless`, and on macOS its main thread is killed
+ * (`EXC_GUARD`) while it posts native accessibility notifications, a few
+ * seconds into some launches.
+ */
+export type BuildName = 'chromium' | 'chromium-headless-shell' | 'firefox';
+
 /** How a build's archive is unpacked. */
 type ArchiveKind = 'zip' | 'tar.xz' | 'dmg';
 
 /** One pinned build for one host: where it comes from, its checksum, and where its executable lands. */
 export interface BuildRecord {
-  readonly browser: BrowserName;
+  /** Names its install directory, lock, and leftovers in the cache. */
+  readonly browser: BuildName;
   /** The product's name as messages print it. */
   readonly product: string;
   readonly version: string;
@@ -41,16 +51,17 @@ export interface BuildRecord {
 /** A host's build of a browser, or why this host has none. */
 export type BuildLookup = { readonly build: BuildRecord } | { readonly unsupported: string };
 
-/** Pinned versions. A bump re-pins every URL, size, and hash below. */
+/** Pinned versions. A bump re-pins every URL, size, and hash below, the headless shell's too. */
 export const PINNED_VERSIONS: Readonly<Record<BrowserName, string>> = {
   chromium: '158.0.8127.107',
   firefox: '161.0.1',
 };
 
 const CHROME = 'Chrome for Testing';
+const HEADLESS_SHELL = 'Chrome for Testing headless shell';
 const FIREFOX = 'Firefox';
 
-/** A Chrome for Testing build (`chrome`, not `chrome-headless-shell`) for one upstream platform. */
+/** A Chrome for Testing `chrome` build, which a headed run takes, for one upstream platform. */
 function chromeBuild(platform: string, sha256: string, size: number, executable: string): BuildRecord {
   const version = PINNED_VERSIONS.chromium;
   return {
@@ -84,6 +95,22 @@ function firefoxLinux(platform: string, sha256: string, size: number): BuildReco
 
 const MAC_CHROME = 'Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing';
 
+/** A Chrome for Testing `chrome-headless-shell` build, the same version as `chrome`, for one upstream platform. */
+function headlessShellBuild(platform: string, sha256: string, size: number, executable = 'chrome-headless-shell'): BuildRecord {
+  const version = PINNED_VERSIONS.chromium;
+  return {
+    browser: 'chromium-headless-shell',
+    product: HEADLESS_SHELL,
+    version,
+    platform,
+    url: `https://storage.googleapis.com/chrome-for-testing-public/${version}/${platform}/chrome-headless-shell-${platform}.zip`,
+    sha256,
+    size,
+    archive: 'zip',
+    executable: `chrome-headless-shell-${platform}/${executable}`,
+  };
+}
+
 /** The universal macOS Firefox disk image, one build for both architectures. */
 const FIREFOX_MAC: BuildRecord = {
   browser: 'firefox',
@@ -98,14 +125,21 @@ const FIREFOX_MAC: BuildRecord = {
   bundle: 'Firefox.app',
 };
 
-/** Every pinned build, by browser and `<process.platform>-<process.arch>`. */
-const BUILDS: Readonly<Record<BrowserName, Readonly<Partial<Record<string, BuildRecord>>>>> = {
+/** Every pinned build, by name and `<process.platform>-<process.arch>`. */
+const BUILDS: Readonly<Record<BuildName, Readonly<Partial<Record<string, BuildRecord>>>>> = {
   chromium: {
     'darwin-arm64': chromeBuild('mac-arm64', 'e4d6b2ed13ff288fc7500bb6e7398a20c173e74457f8514c0fb930811952f300', 200_359_156, MAC_CHROME),
     'darwin-x64': chromeBuild('mac-x64', '49db2fdd120d18f9ca856ddffd1c99e4308ae839e52898c44e1652b0b65a686e', 213_038_890, MAC_CHROME),
     'linux-x64': chromeBuild('linux64', '6cd5523dce2a8fe69e1578f36602afcee2ddda3d89ca8030abe25d60929353f7', 208_053_173, 'chrome'),
     'linux-arm64': chromeBuild('linux-arm64', '18368baabebfa6cef247752a0c2778f431ed03c3940f64befea8b8fe2cee6d10', 205_800_827, 'chrome'),
     'win32-x64': chromeBuild('win64', 'd0a7815ae8a34213d3ebf1a212f012b19465d85d2d1518158e3fe27126214337', 215_816_316, 'chrome.exe'),
+  },
+  'chromium-headless-shell': {
+    'darwin-arm64': headlessShellBuild('mac-arm64', '9ab7c86e4bee7ad5d0d6ae4eb7f23ebf82392cb404ed1e92664095bd152265e7', 105_065_585),
+    'darwin-x64': headlessShellBuild('mac-x64', '342b6f94805bc36cfd19118e34991d8416956d79189cf027c6c1fd74d75b91b7', 111_826_542),
+    'linux-x64': headlessShellBuild('linux64', 'a471489f6d63a8bf235009d2a74f4465e9adff3c79eb8620602775a284b999af', 132_004_236),
+    'linux-arm64': headlessShellBuild('linux-arm64', 'efa5fb5763113b9ef27ca815ec53550e20626c033681a59a7f00bbbde7a59bcd', 129_988_285),
+    'win32-x64': headlessShellBuild('win64', '8d16d67cab7cd6a45a90af8cb56446c02afad7e5d6f2e3741f026054607b7de8', 129_064_493, 'chrome-headless-shell.exe'),
   },
   firefox: {
     'darwin-arm64': FIREFOX_MAC,
@@ -115,11 +149,17 @@ const BUILDS: Readonly<Record<BrowserName, Readonly<Partial<Record<string, Build
   },
 };
 
-/** The pinned build of `browser` for a host, or a message saying it has none and what to do instead. */
-export function buildFor(browser: BrowserName, platform: NodeJS.Platform, arch: string): BuildLookup {
-  const build = BUILDS[browser][`${platform}-${arch}`];
+/** The build a run of `browser` takes: Chromium's headless shell unless the run is headed. */
+export function buildName(browser: BrowserName, headed: boolean): BuildName {
+  return browser === 'chromium' && !headed ? 'chromium-headless-shell' : browser;
+}
+
+/** The pinned build `name` for a host, or a message saying it has none and what to do instead. */
+export function buildFor(name: BuildName, platform: NodeJS.Platform, arch: string): BuildLookup {
+  const build = BUILDS[name][`${platform}-${arch}`];
   if (build !== undefined) return { build };
-  const product = browser === 'chromium' ? CHROME : FIREFOX;
+  const browser: BrowserName = name === 'firefox' ? 'firefox' : 'chromium';
+  const product = name === 'chromium' ? CHROME : name === 'chromium-headless-shell' ? HEADLESS_SHELL : FIREFOX;
   const version = PINNED_VERSIONS[browser];
   if (browser === 'firefox' && platform === 'win32') {
     return {

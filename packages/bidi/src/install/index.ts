@@ -1,6 +1,6 @@
 /**
- * The browsers the engine installs itself: one pinned Chrome for Testing and
- * one pinned Firefox per host, downloaded once into a per-user cache, checked
+ * The browsers the engine installs itself: one pinned Chrome for Testing (its
+ * headless shell for a headless run) and one pinned Firefox per host, downloaded once into a per-user cache, checked
  * against a pinned SHA-256, and shared by every project and process.
  */
 
@@ -8,7 +8,7 @@ import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { ConfigurationError } from '@e2e-dev/core/engine';
-import { buildFor, cacheRoot, downloadAndExtract, installDir, installedExecutableIn, PINNED_VERSIONS, type BrowserName, type BuildLookup } from './builds.ts';
+import { buildFor, buildName, cacheRoot, downloadAndExtract, installDir, installedExecutableIn, PINNED_VERSIONS, type BrowserName, type BuildLookup } from './builds.ts';
 import { holdInstallLock } from './lock.ts';
 
 export type { BrowserName } from './builds.ts';
@@ -31,20 +31,20 @@ function rootFor(env: Readonly<Record<string, string | undefined>>): string {
   return cacheRoot(env, { platform: process.platform, homedir: homedir(), cwd: process.cwd() });
 }
 
-/** This host's pinned build of `browser`, or a message saying it has none. */
-function hostBuild(browser: BrowserName): BuildLookup {
-  return buildFor(browser, process.platform, process.arch);
+/** This host's pinned build of `browser` for a headed or headless run, or a message saying it has none. */
+function hostBuild(browser: BrowserName, headed: boolean): BuildLookup {
+  return buildFor(buildName(browser, headed), process.platform, process.arch);
 }
 
 /** Absolute path of the pinned build's executable when installed (complete, verified), else undefined. Read-only. */
-export function installedExecutable(browser: BrowserName, env: Readonly<Record<string, string | undefined>>): string | undefined {
-  const lookup = hostBuild(browser);
+export function installedExecutable(browser: BrowserName, headed: boolean, env: Readonly<Record<string, string | undefined>>): string | undefined {
+  const lookup = hostBuild(browser, headed);
   return 'build' in lookup ? installedExecutableIn(rootFor(env), lookup.build) : undefined;
 }
 
 /** Installs the pinned build when it is missing and returns its executable. Concurrent callers (processes too) share one download via a lock file. */
-export async function ensureBrowser(browser: BrowserName, options: InstallOptions): Promise<string> {
-  const lookup = hostBuild(browser);
+export async function ensureBrowser(browser: BrowserName, headed: boolean, options: InstallOptions): Promise<string> {
+  const lookup = hostBuild(browser, headed);
   if (!('build' in lookup)) throw new ConfigurationError('INVALID_CONFIG', lookup.unsupported);
   const { build } = lookup;
   const root = rootFor(options.env);
@@ -67,9 +67,10 @@ export async function ensureBrowser(browser: BrowserName, options: InstallOption
 /** For `e2e doctor`: read-only; never downloads. pass when installed, warn when it would be downloaded on the first run, fail when this platform has no pinned build. */
 export function describeBrowser(
   browser: BrowserName,
+  headed: boolean,
   env: Readonly<Record<string, string | undefined>>,
 ): { readonly status: 'pass' | 'warn' | 'fail'; readonly message: string } {
-  const lookup = hostBuild(browser);
+  const lookup = hostBuild(browser, headed);
   if (!('build' in lookup)) return { status: 'fail', message: lookup.unsupported };
   const { build } = lookup;
   const root = rootFor(env);
