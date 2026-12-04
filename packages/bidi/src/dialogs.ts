@@ -94,10 +94,17 @@ export class DialogRouter {
       given = dialog.answer(accept, text);
       await given;
     };
-    /** The handler's call: a handler that does not await it (`void dialog.accept()`) leaves no unhandled rejection; the router reports the failure. */
+    /**
+     * The handler's call. A handler that does not await it (`void dialog.accept()`)
+     * leaves no unhandled rejection: the router reports a refused second answer
+     * here, and the first answer's failure once the handler returns.
+     */
     const call = (accept: boolean, text?: string): Promise<void> => {
+      const second = given !== undefined;
       const answering = decide(accept, text);
-      answering.catch(() => undefined);
+      answering.catch((error: unknown) => {
+        if (second) latch(error instanceof Error ? error : new Error(String(error)));
+      });
       return answering;
     };
     const shown: Dialog = {
