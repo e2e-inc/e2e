@@ -33,7 +33,6 @@ export function placeMasks(selector: string): MaskState {
   caret.replaceSync('input, textarea, [contenteditable], [contenteditable] * { caret-color: transparent !important; }');
   const adopted: (Document | ShadowRoot)[] = [];
   const visit = (root: Document | ShadowRoot): void => {
-    root.adoptedStyleSheets = [...root.adoptedStyleSheets, caret];
     adopted.push(root);
     elements.push(...root.querySelectorAll(selector));
     for (const element of root.querySelectorAll('*')) {
@@ -42,6 +41,8 @@ export function placeMasks(selector: string): MaskState {
     }
   };
   visit(document);
+  // After the walk: a walk that throws leaves no sheet behind for a cleanup that was never kept.
+  for (const root of adopted) root.adoptedStyleSheets = [...root.adoptedStyleSheets, caret];
 
   const resume: Animation[] = [];
   for (const animation of document.getAnimations()) {
