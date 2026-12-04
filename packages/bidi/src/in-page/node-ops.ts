@@ -175,6 +175,12 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     if (option.matches(':disabled')) return { ok: false, reason: `option being selected is not enabled: ${JSON.stringify(option.label)} is disabled` };
     return { index };
   };
+  /** The editing host an element in a contenteditable sits in, which takes focus for it: the element itself otherwise. */
+  const editingHost = (target: Element): Element => {
+    let host = target;
+    if (target instanceof HTMLElement && target.isContentEditable) while (host.parentElement?.isContentEditable === true) host = host.parentElement;
+    return host;
+  };
   const fire = (target: Element): void => {
     target.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
     target.dispatchEvent(new Event('change', { bubbles: true }));
@@ -284,14 +290,19 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         if (type === 'color' ? probe.value !== set : set !== '' && probe.value === '') return refused;
       }
       element.focus();
+      // A focus handler that rendered a new input leaves this one detached, and no value is set on it.
+      live();
       element.value = set;
       fire(element);
       return { ok: true };
     },
     selectContents() {
       const target = live();
-      if (target instanceof HTMLElement) target.focus();
-      if (!holdsFocus(target)) return false;
+      // An element inside an editing host takes no focus of its own: the host does, and the target's contents are selected in it.
+      const host = editingHost(target);
+      if (host instanceof HTMLElement) host.focus();
+      live();
+      if (!holdsFocus(host)) return false;
       if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
         target.select();
         return true;
@@ -305,7 +316,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     },
     insertText(text) {
       const target = live();
-      if (!holdsFocus(target)) return false;
+      if (!holdsFocus(editingHost(target))) return false;
       const doc = target.ownerDocument;
       const before = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement ? target.value : target.textContent;
       // An empty value deletes the selection; deleting nothing from an empty field changes nothing, which is the fill asked for.
@@ -315,8 +326,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     readChecked() {
       const target = live();
       if (target instanceof HTMLInputElement && (target.type === 'checkbox' || target.type === 'radio')) return target.checked;
-      if (!CHECKED_ROLES.has(target.getAttribute('role') ?? '')) return null;
-      const aria = target.getAttribute('aria-checked');
+      // A role list names the role first and a fallback after it; ARIA's values are read in any case.
+      if (!CHECKED_ROLES.has(target.getAttribute('role')?.trim().split(/\s+/)[0]?.toLowerCase() ?? '')) return null;
+      const aria = target.getAttribute('aria-checked')?.toLowerCase();
       // A mixed checkbox is not checked, and neither is one with no aria-checked (ARIA's default): check() clicks it.
       return aria === 'true';
     },
@@ -332,9 +344,12 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     selectOption(wanted) {
       const element = live();
       if (!(element instanceof HTMLSelectElement)) return { ok: false, reason: 'Element is not a <select> element', final: true };
+      // Focused first: a focus handler can reorder the options, and the option is the one there after it. One that
+      // replaced the select leaves this one detached, and nothing is selected.
+      element.focus();
+      live();
       const found = findOption(element, wanted);
       if (!('index' in found)) return found;
-      element.focus();
       element.selectedIndex = found.index;
       fire(element);
       return { ok: true };
@@ -481,13 +496,18 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
 
 /**
  * The focused element under a document or shadow root, through every open
- * shadow root; it stops at a closed root's host. Its answer is a handle, which
- * only the protocol can hold, so it is no `NodeOps` entry: those answer in
- * JSON. Sent as source text: self-contained.
+ * shadow root and every closed one `closed` records (the preload's map, keyed
+ * by host). Its answer is a handle, which only the protocol can hold, so it
+ * is no `NodeOps` entry: those answer in JSON. Sent as source text:
+ * self-contained.
  */
-export function activeUnder(root: Node): Element | null {
+export function activeUnder(root: Node, closed?: WeakMap<Element, ShadowRoot>): Element | null {
   let active = root instanceof Document || root instanceof ShadowRoot ? root.activeElement : null;
-  while (active?.shadowRoot?.activeElement != null) active = active.shadowRoot.activeElement;
+  while (active !== null) {
+    const inner = (active.shadowRoot ?? closed?.get(active) ?? null)?.activeElement ?? null;
+    if (inner === null) break;
+    active = inner;
+  }
   return active;
 }
 

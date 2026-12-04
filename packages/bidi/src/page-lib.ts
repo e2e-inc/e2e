@@ -189,7 +189,7 @@ const LIBRARY = `(() => {
       return nodeOp(element(id), name, args);
     },
     focused(name, args) {
-      const active = activeUnder(document);
+      const active = activeUnder(document, closedRoots);
       return active === null ? null : nodeOp(active, name, args);
     },
     frameBox(selector, x, y) {
