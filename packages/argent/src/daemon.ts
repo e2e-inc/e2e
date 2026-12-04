@@ -1,6 +1,6 @@
 import { execFile, fork } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -69,16 +69,45 @@ export async function stopDaemon(stateDir: string, env: NodeJS.ProcessEnv, signa
   const pid = daemonPid(stateDir);
   // agent-device starts its daemon detached, so it leads its own process group, and a shim child it
   // left running (a recorder) is still in that group. The pid is signalled only while it is still that
-  // agent-device daemon, and the group only when the daemon leads it; checked while the daemon still runs.
+  // agent-device daemon, and the group only when the daemon leads it; checked while the daemon still runs,
+  // with the other processes of its group then, by which a group whose leader is gone is still known.
   const daemon = pid === undefined ? undefined : await identify(pid);
+  const others = pid !== undefined && daemon?.group === pid ? await members(pid) : [];
   try {
     await exec(process.execPath, [agentDevice().bin, 'daemon', 'stop', '--state-dir', stateDir, '--clean', '--json'], { env, signal });
   } finally {
-    if (pid !== undefined && daemon?.command.includes('agent-device')) await reap(pid, daemon);
+    if (pid !== undefined && daemon?.command.includes('agent-device')) await reap(pid, daemon, others);
   }
 }
 
 type Identity = { group: number; start: string; command: string };
+type Member = [pid: number, Pick<Identity, 'group' | 'start'>];
+
+/** The processes of `group` other than its leader, with their start times: from /proc on Linux, else from `ps`. */
+async function members(group: number): Promise<Member[]> {
+  try {
+    if (process.platform === 'linux') {
+      const found: Member[] = [];
+      for (const entry of await readdir('/proc')) {
+        const pid = Number(entry);
+        if (!Number.isInteger(pid) || pid === group) continue;
+        try {
+          const stat = await readFile(`/proc/${pid}/stat`, 'utf8');
+          const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+          if (Number(fields[2]) === group) found.push([pid, { group, start: fields[19] ?? '' }]);
+        } catch { /* exited meanwhile */ }
+      }
+      return found;
+    }
+    const { stdout } = await exec('ps', ['-A', '-o', 'pid=,pgid=,lstart='], { env: { ...process.env, LC_ALL: 'C' } });
+    return stdout.split('\n').flatMap((line): Member[] => {
+      const match = /^\s*(\d+)\s+(\d+)\s+(.{24})/.exec(line);
+      return match && Number(match[2]) === group && Number(match[1]) !== group ? [[Number(match[1]), { group, start: match[3]! }]] : [];
+    });
+  } catch {
+    return [];
+  }
+}
 
 /**
  * The process group, start time and command line of `pid`: from /proc on Linux, where `ps` may be
@@ -102,7 +131,7 @@ async function identify(pid: number): Promise<Identity | undefined> {
 }
 
 /** Whether `pid` is still the process `daemon` identified: checked right before each signal, as the pid may be reused meanwhile. */
-async function same(pid: number, daemon: Identity): Promise<boolean> {
+async function same(pid: number, daemon: Pick<Identity, 'group' | 'start'>): Promise<boolean> {
   const now = await identify(pid);
   return now?.start === daemon.start && now.group === daemon.group;
 }
@@ -116,15 +145,16 @@ function daemonPid(stateDir: string): number | undefined {
   }
 }
 
-async function reap(pid: number, daemon: Identity): Promise<void> {
+async function reap(pid: number, daemon: Identity, others: Member[]): Promise<void> {
   if (!await exited(pid, 5000) && await same(pid, daemon)) {
     try { process.kill(pid, 'SIGTERM'); } catch { /* gone meanwhile */ }
     if (!await exited(pid, 3000) && await same(pid, daemon)) try { process.kill(pid, 'SIGKILL'); } catch { /* gone meanwhile */ }
   }
   if (daemon.group !== pid) return;
-  // The group is the daemon's while its leader is: once the leader is gone, its id is not reused
-  // while a process of the group (a recorder it left) still runs.
-  const ours = async () => await exited(pid, 0) || await same(pid, daemon);
+  // The group is the daemon's while its leader, or a process that was in it while the daemon ran (a
+  // recorder it left), still runs: its id is not reused before all of them exit. A leaderless group
+  // with none of them left may be another one with the same id, so it is left alone.
+  const ours = async () => (await Promise.all([[pid, daemon] as Member, ...others].map(([member, identity]) => same(member, identity)))).includes(true);
   if (!await ours()) return;
   // SIGINT first: a recorder then stops its remote recording, which would otherwise keep the simulator busy.
   try { process.kill(-pid, 'SIGINT'); } catch { return; }

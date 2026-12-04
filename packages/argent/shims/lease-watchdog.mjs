@@ -39,12 +39,30 @@ if (existsSync(dir)) {
     } catch { return undefined; }
   };
   const first = typeof daemon === 'number' ? identify(daemon) : undefined;
-  const same = () => {
-    const now = identify(daemon);
-    return now?.start === first.start && now.group === first.group;
+  const same = (pid = daemon, then = first) => {
+    const now = identify(pid);
+    return now?.start === then.start && now.group === then.group;
   };
-  // Once the leader is gone, the group's id is not reused while a process of the group still runs.
-  const ours = () => !alive(daemon) || same();
+  // As daemon.ts members(): the group's other processes (a recorder the daemon left), while it runs.
+  const members = () => {
+    try {
+      if (process.platform === 'linux') {
+        return readdirSync('/proc').map(Number).filter((pid) => Number.isInteger(pid) && pid !== daemon).flatMap((pid) => {
+          const now = identify(pid);
+          return now?.group === daemon ? [[pid, now]] : [];
+        });
+      }
+      const stdout = spawnSync('ps', ['-A', '-o', 'pid=,pgid=,lstart='], { encoding: 'utf8', env: { ...env, LC_ALL: 'C' } }).stdout ?? '';
+      return stdout.split('\n').flatMap((line) => {
+        const match = /^\s*(\d+)\s+(\d+)\s+(.{24})/.exec(line);
+        return match && Number(match[2]) === daemon && Number(match[1]) !== daemon ? [[Number(match[1]), { group: daemon, start: match[3] }]] : [];
+      });
+    } catch { return []; }
+  };
+  const others = first?.group === daemon ? members() : [];
+  // The group is the daemon's while its leader or one of those still runs: its id is not reused
+  // before all of them exit. A leaderless group with none of them left may be another one.
+  const ours = () => same() || others.some(([pid, then]) => same(pid, then));
   if (first?.command.includes('agent-device')) {
     // The daemon never idles out in a lease; the runner it started exits with it.
     if (same()) try { process.kill(daemon, 'SIGTERM'); } catch { /* gone */ }

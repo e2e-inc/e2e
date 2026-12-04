@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { startDaemon, stopDaemon } from '../../src/daemon.ts';
+import { fakeDaemon, running } from './fake-daemon.ts';
 
 vi.mock('node:child_process', async (actual) => ({ ...await actual<typeof import('node:child_process')>(), fork: vi.fn() }));
 vi.mock('node:fs/promises', async (actual) => {
@@ -57,6 +58,43 @@ it('signals no process that took over the daemon\'s pid after the daemon was ide
     Object.defineProperty(process, 'platform', platform);
     vi.mocked(readFile).mockReset();
     bystander.kill('SIGKILL');
+  }
+});
+
+it('stops a process left in the daemon\'s group once the daemon is gone', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'argent-daemon-'));
+  roots.push(root);
+  const { daemon, child } = await fakeDaemon(root, 'now');
+  const recorder = await child();
+  try {
+    await mkdir(path.join(root, 'state'));
+    await writeFile(path.join(root, 'state', 'daemon.json'), JSON.stringify({ pid: daemon.pid }));
+    await stopDaemon(path.join(root, 'state'), { ...process.env, HOME: root }, new AbortController().signal).catch(() => {});
+    expect(running(recorder)).toBe(false);
+  } finally {
+    daemon.kill('SIGKILL');
+    try { process.kill(recorder, 'SIGKILL'); } catch { /* stopped */ }
+  }
+});
+
+it('signals no leaderless group that has none of the processes it had while the daemon ran', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'argent-daemon-'));
+  roots.push(root);
+  // The process the daemon starts as it exits stands for one of another group that took over its id.
+  const { daemon, child } = await fakeDaemon(root, 'on-sigterm');
+  try {
+    await mkdir(path.join(root, 'state'));
+    await writeFile(path.join(root, 'state', 'daemon.json'), JSON.stringify({ pid: daemon.pid }));
+    await stopDaemon(path.join(root, 'state'), { ...process.env, HOME: root }, new AbortController().signal).catch(() => {});
+    const bystander = await child();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    try {
+      expect(running(bystander)).toBe(true);
+    } finally {
+      try { process.kill(bystander, 'SIGKILL'); } catch { /* gone */ }
+    }
+  } finally {
+    daemon.kill('SIGKILL');
   }
 });
 
