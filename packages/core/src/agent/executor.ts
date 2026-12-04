@@ -311,8 +311,8 @@ export interface ExecutorActions {
   /**
    * Swipes from one viewport point to another through the engine's `swipeTo`
    * pointer kind (`swipeAt` in `target.verbs`): a finger moved across the
-   * screen, for a row action, a card, or a sheet. Recorded and replayed like
-   * `dragAt`, with each point's place inside the node under it. An engine
+   * screen, for a row action, a card, or a sheet. Recorded with the start's place
+   * inside the node under it; a replay starts there and keeps the path. An engine
    * without the kind fails with `UNSUPPORTED_CAPABILITY`.
    */
   swipeAt(from: ViewportPoint, to: ViewportPoint): Promise<PointDragResult>;

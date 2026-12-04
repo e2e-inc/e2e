@@ -1,32 +1,47 @@
 {
   "schemaVersion": "trace-1",
-  "createdAt": "2026-12-04T08:11:39.874Z",
+  "createdAt": "2026-12-04T08:33:16.908Z",
   "payload": {
     "actions": [
       {
         "name": "swipeAt",
-        "summary": "swipe from the point (194, 342) on scroll-view (1 of 1) to the point (194, 683) on scroll-view (1 of 1)",
+        "summary": "swipe from the point (198, 495) on text \"Pull down to refresh and reveal your re…\" (2 of 2) to the point (198, 740) on scroll-view (1 of 1)",
         "from": {
           "point": {
-            "x": 194,
-            "y": 342
+            "x": 198,
+            "y": 495
           },
           "within": {
             "target": {
-              "role": "scroll-view",
+              "role": "text",
+              "name": "Pull down to refresh and reveal your reward",
               "position": {
-                "index": 0,
-                "of": 1
+                "index": 1,
+                "of": 2
               }
             },
-            "fx": 0.4826,
-            "fy": 0.2982
+            "fx": 0.4899,
+            "fy": 0.5098
           }
         },
         "to": {
           "point": {
-            "x": 194,
-            "y": 683
+            "x": 198,
+            "y": 740
+          }
+        },
+        "viewport": {
+          "width": 402,
+          "height": 874
+        }
+      },
+      {
+        "name": "swipeAt",
+        "summary": "swipe from the point (205, 205) on scroll-view (1 of 1) to the point (205, 649) on scroll-view (1 of 1)",
+        "from": {
+          "point": {
+            "x": 205,
+            "y": 205
           },
           "within": {
             "target": {
@@ -36,8 +51,14 @@
                 "of": 1
               }
             },
-            "fx": 0.4826,
-            "fy": 0.748
+            "fx": 0.51,
+            "fy": 0.1174
+          }
+        },
+        "to": {
+          "point": {
+            "x": 205,
+            "y": 649
           }
         },
         "viewport": {
@@ -72,7 +93,7 @@
       "provider": "gateway",
       "model": "openai/gpt-6-luna-fast"
     },
-    "summary": "Waited for the Async States screen to load, pulled down on the reward area to reveal the reward, and tapped Claim reward. The screen now shows “Reward claimed.”",
+    "summary": "Waited for the reward area to load, pulled down on it to refresh and reveal the claim button, then claimed the reward. The screen now shows “Reward claimed.”",
     "startPath": "dev.e2e.benchmark / Async States",
     "endPath": "dev.e2e.benchmark / Async States",
     "endAnchors": [
@@ -111,7 +132,7 @@
         "name": "Loading…"
       }
     ],
-    "endWaitMs": 15289,
+    "endWaitMs": 14851,
     "keyedBy": {
       "cacheSchema": "trace-1",
       "policyVersion": "conservative/6",

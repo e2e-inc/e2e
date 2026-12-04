@@ -271,14 +271,24 @@ export class TraceRecorder {
           ...(within === undefined ? {} : { within }),
         };
       }
-      case 'dragAt':
+      // A swipe keeps its path from wherever its start lands, so only the start is placed inside a node.
       case 'swipeAt': {
+        const within = withinOf(target, action.from.under, action.from.point);
+        return {
+          name: 'swipeAt',
+          summary,
+          from: { point: action.from.point, ...(within === undefined ? {} : { within }) },
+          to: { point: action.to.point },
+          viewport: { width: action.viewport.width, height: action.viewport.height },
+        };
+      }
+      case 'dragAt': {
         const end = (descriptor: TraceTargetDescriptor | undefined, placed: PlacedPoint): TracePointEnd => {
           const within = withinOf(descriptor, placed.under, placed.point);
           return { point: placed.point, ...(within === undefined ? {} : { within }) };
         };
         return {
-          name: action.name,
+          name: 'dragAt',
           summary,
           from: end(target, action.from),
           to: end(destination, action.to),

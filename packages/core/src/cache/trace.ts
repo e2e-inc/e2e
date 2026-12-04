@@ -357,7 +357,11 @@ export interface TracePointEnd {
   };
 }
 
-/** A drag or swipe from one bare viewport point to another, each end replayed the way a point action's one point is. */
+/**
+ * A drag or swipe from one bare viewport point to another. Each end of a drag
+ * replays the way a point action's one point does. A swipe places its start
+ * that way and keeps its path from there, so its end carries no node.
+ */
 export interface PointDragAction extends ActionBase {
   readonly name: PointPathActionName;
   readonly from: TracePointEnd;

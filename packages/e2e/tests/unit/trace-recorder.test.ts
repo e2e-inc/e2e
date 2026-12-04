@@ -432,7 +432,7 @@ describe('TraceRecorder: bare-point drags', () => {
     expect(trace?.truncated).toBeUndefined();
   });
 
-  it('records a bare-point swipe the way it records a drag, and reads it back', () => {
+  it('records a bare-point swipe with its start inside the node under it and its end as the bare point, and reads it back', () => {
     const recorder = makeRecorder();
     recorder.record({ name: 'swipeAt', from: { point: { x: 400, y: 250 }, under: board }, to: { point: { x: 200, y: 250 }, under: board }, viewport });
     const trace = recorder.finalize({ ...conclusion, startPath: '/canvas' });
@@ -440,7 +440,7 @@ describe('TraceRecorder: bare-point drags', () => {
       name: 'swipeAt',
       summary: 'swipe from the point (400, 250) on img "Board" to the point (200, 250) on img "Board"',
       from: { point: { x: 400, y: 250 }, within: { target: { role: 'img', name: 'Board' }, fx: 0.75, fy: 0.25 } },
-      to: { point: { x: 200, y: 250 }, within: { target: { role: 'img', name: 'Board' }, fx: 0.25, fy: 0.25 } },
+      to: { point: { x: 200, y: 250 } },
       viewport,
     };
     expect(trace?.actions[0]).toEqual(swipe);

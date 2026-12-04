@@ -1,6 +1,6 @@
 {
   "schemaVersion": "trace-1",
-  "createdAt": "2026-12-04T08:18:13.429Z",
+  "createdAt": "2026-12-04T08:31:59.241Z",
   "payload": {
     "actions": [
       {
@@ -16,11 +16,11 @@
       },
       {
         "name": "swipeAt",
-        "summary": "swipe from the point (543, 1439) on text \"Swipe me left\" to the point (147, 1436) on group in \"Navigate up\" (6 of 8)",
+        "summary": "swipe from the point (543, 1433) on text \"Swipe me left\" to the point (84, 1433) on group in \"Navigate up\" (6 of 8)",
         "from": {
           "point": {
             "x": 543,
-            "y": 1439
+            "y": 1433
           },
           "within": {
             "target": {
@@ -28,25 +28,13 @@
               "name": "Swipe me left"
             },
             "fx": 0.5097,
-            "fy": 0.5614
+            "fy": 0.4561
           }
         },
         "to": {
           "point": {
-            "x": 147,
-            "y": 1436
-          },
-          "within": {
-            "target": {
-              "role": "group",
-              "within": "Navigate up",
-              "position": {
-                "index": 5,
-                "of": 8
-              }
-            },
-            "fx": 0.1361,
-            "fy": 0.5742
+            "x": 84,
+            "y": 1433
           }
         },
         "viewport": {
@@ -82,7 +70,7 @@
       "provider": "gateway",
       "model": "openai/gpt-6-luna-fast"
     },
-    "summary": "Completed the remaining swipe-left and double-tap gestures. The Gestures screen confirms “All gestures completed.”",
+    "summary": "Long-pressed the first target, swiped the card left, and double-tapped the final target. The app displays “All gestures completed.”",
     "startPath": "dev.e2e.benchmark",
     "endPath": "dev.e2e.benchmark",
     "endAnchors": [
@@ -107,7 +95,7 @@
         "testId": "long-press-target"
       }
     ],
-    "endWaitMs": 11290,
+    "endWaitMs": 11453,
     "keyedBy": {
       "cacheSchema": "trace-1",
       "policyVersion": "conservative/6",
