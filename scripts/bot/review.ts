@@ -8,10 +8,10 @@
  * never a value to act on.
  */
 
-export const SEVERITIES = ['must-fix', 'should-fix', 'nit'] as const;
+const SEVERITIES = ['must-fix', 'should-fix', 'nit'] as const;
 export type Severity = (typeof SEVERITIES)[number];
 
-export const EARLIER_STATES = ['fixed', 'open', 'withdrawn'] as const;
+const EARLIER_STATES = ['fixed', 'open', 'withdrawn'] as const;
 
 export interface Finding {
   severity: Severity;
