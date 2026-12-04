@@ -74,8 +74,7 @@ export async function stopDaemon(stateDir: string, env: NodeJS.ProcessEnv, signa
   const daemon = pid === undefined ? undefined : await identify(pid);
   const read = pid !== undefined && daemon?.group === pid ? await members(pid) : [];
   // Trusted only if the daemon is still the same after: else they may be of a group that took over its id.
-  const again = read.length > 0 ? await identify(pid!) : undefined;
-  const others = again?.start === daemon?.start && again?.group === daemon?.group ? read : [];
+  const others = read.length > 0 && await same(pid!, daemon!) ? read : [];
   try {
     await exec(process.execPath, [agentDevice().bin, 'daemon', 'stop', '--state-dir', stateDir, '--clean', '--json'], { env, signal });
   } finally {
