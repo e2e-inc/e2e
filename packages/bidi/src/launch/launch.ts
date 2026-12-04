@@ -231,7 +231,7 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
     const session = await raceAbort(
       () =>
         withTimeout(
-          opened.send('session.new', { capabilities: { alwaysMatch: { acceptInsecureCerts: true, unhandledPromptBehavior: { default: 'ignore', file: 'dismiss' } } } }),
+          opened.send('session.new', { capabilities: { alwaysMatch: { acceptInsecureCerts: false, unhandledPromptBehavior: { default: 'ignore', file: 'dismiss' } } } }),
           left(),
           () => launchFailed(`${options.browser} did not open a BiDi session within ${options.timeoutMs}ms`),
         ),
