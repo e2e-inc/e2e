@@ -126,7 +126,7 @@ jobs:
           echo "suites=$suites" >> "$GITHUB_OUTPUT"
           echo "warm=$warm" >> "$GITHUB_OUTPUT"
 
-  # One job per suite, each on its own Mac with two simulators: the
+  # One job per suite, each on its own Mac with one simulator: the
   # deterministic suite and the agentic one take about as long as each other,
   # so the gate's wall time is one of them, not their sum.
   ios:

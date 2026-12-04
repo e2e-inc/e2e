@@ -68,6 +68,7 @@ if (suite === 'deterministic') {
   shell('locksettings', 'set-disabled', 'false');
   shell('input', 'keyevent', 'KEYCODE_SLEEP');
   readinessDeadline = Date.now() + LOCK_MS;
+  state = keyguard();
   while (state.showing !== 'true' || state.screenState !== 'SCREEN_STATE_OFF') {
     if (Date.now() >= readinessDeadline) throw new Error('Emulator did not lock with Swipe enabled');
     wait();
