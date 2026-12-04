@@ -92,8 +92,10 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
       if (developerDir && !await xcodeReadable(developerDir)) {
         throw new ConfigurationError('INVALID_CONFIG', `argent(): DEVELOPER_DIR is ${developerDir}, where agent-device finds no Xcode version files. Unset it: without an Xcode the provider uses a stand-in`);
       }
-      const hostPath = request.env['PATH'] ?? process.env['PATH'] ?? '';
-      const bin = options.simRemote ?? request.env['SIM_REMOTE_BIN'] ?? 'sim-remote';
+      const hostPath = request.env['PATH'] ?? '';
+      const configured = options.simRemote ?? request.env['SIM_REMOTE_BIN'] ?? 'sim-remote';
+      // A path is relative to the project, not to this process's directory; every later process gets it absolute.
+      const bin = configured.includes('/') ? path.resolve(request.projectRoot, configured) : configured;
       const resolved = await resolveExecutable(bin, hostPath);
       if (resolved === undefined) {
         throw new ConfigurationError('INVALID_CONFIG', `argent() cannot find sim-remote: ${bin} is not an executable${bin.includes('/') ? '' : ' on PATH'}. Install sim-remote, or set SIM_REMOTE_BIN or the simRemote option to its path`);
@@ -230,9 +232,12 @@ async function shimRunning(dir: string): Promise<boolean> {
 async function keepLogs(id: string, dir: string, log: (line: string) => void): Promise<void> {
   const logs = await logsDir();
   const kept = path.join(logs, id);
+  let copied = false;
   for (const entry of ['home', 'state', 'shims.log']) {
-    await cp(path.join(dir, entry), path.join(kept, entry), { recursive: true }).catch(() => {});
+    copied = await cp(path.join(dir, entry), path.join(kept, entry), { recursive: true }).then(() => true, () => false) || copied;
   }
+  // A lease that failed before its daemon and shims ran has nothing to keep.
+  if (!copied) return;
   log(`${id}: diagnostic logs in ${kept}`);
   const entries = await Promise.all((await readdir(logs)).map(async (entry) => ({ entry, mtime: (await stat(path.join(logs, entry)).catch(() => undefined))?.mtimeMs ?? 0 })));
   for (const { entry } of entries.toSorted((a, b) => b.mtime - a.mtime).slice(KEPT_LOGS)) {

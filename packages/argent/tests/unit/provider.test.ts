@@ -17,6 +17,7 @@ echo "$*" >>"$FAKE_CALLS"
 echo "\${ARGENT_CLOUD_SESSION:-$SIM_REMOTE_SESSION} \${ARGENT_CLOUD_API_KEY:-$SIM_ROUTER_API_KEY}" >>"$FAKE_CALLS.env"
 case "$1 $2" in
   "login "*) echo "Acquired machine m1." ;;
+  "install-shims --dir") echo "install-shims ran" >>"\${3%/*}/shims.log" ;;
   "simctl list") echo '{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-26-0":[{"udid":"U1","name":"'"$FAKE_SIMULATOR"'","state":"Booted"}]}}' ;;
 esac
 `;
@@ -68,16 +69,21 @@ it.each([{ acquireTimeout: 0 }, { acquireTimeout: Number.NaN }, { reversePorts: 
   expect(() => argent(options)).toThrow(expect.objectContaining({ name: 'ConfigurationError', code: 'INVALID_CONFIG' }));
 });
 
-it('logs out, stops the session daemon and removes the lease when acquire fails after login, and keeps its logs', async () => {
+const keptLogs = (log: ReturnType<typeof vi.fn>) => log.mock.calls.map(([line]) => /diagnostic logs in (\S+)/.exec(String(line))?.[1]).find(Boolean);
+
+it('logs out, stops the session daemon and removes the lease when acquire fails after login, with no logs to keep before the shims ran', async () => {
   const log = vi.fn();
   await expect(argent({ device: 'iPhone 99' }).acquire(request({ log }))).rejects.toThrow(/no simulator named "iPhone 99"/);
   const made = await recorded();
   expect(made[0]).toMatch(/^login /);
   expect(made.slice(-2)).toEqual(['logout', 'daemon stop']);
   expect(await leaseDirs()).toEqual([]);
-  const kept = log.mock.calls.map(([line]) => /diagnostic logs in (\S+)/.exec(String(line))?.[1]).find(Boolean);
-  expect(kept).toBeDefined();
-  expect((await stat(path.dirname(kept!))).mode & 0o777).toBe(0o700);
+  expect(keptLogs(log)).toBeUndefined();
+});
+
+it('runs a SIM_REMOTE_BIN path relative to the project root', async () => {
+  await expect(argent({ device: 'iPhone 99' }).acquire(request({}, { SIM_REMOTE_BIN: 'bin/sim-remote' }))).rejects.toThrow(/no simulator/);
+  expect((await recorded())[0]).toMatch(/^login /);
 });
 
 it('runs sim-remote in the lease session with the resolved key, over ARGENT_CLOUD_ names in the run environment', async () => {
@@ -91,7 +97,12 @@ it('rejects a runner archive that does not match the release sha256, and does no
     ? Response.json({ sha256: 'a'.repeat(64), platform_target: 'iphonesimulator' })
     : new Response('not the runner')));
   vi.stubGlobal('fetch', fetch);
-  await expect(argent().acquire(request())).rejects.toThrow(/does not match its release sha256/);
+  const log = vi.fn();
+  await expect(argent().acquire(request({ log }))).rejects.toThrow(/does not match its release sha256/);
+  // The lease failed after its shims ran, so their log is kept, readable by this user only.
+  const kept = keptLogs(log);
+  expect(await readFile(path.join(kept!, 'shims.log'), 'utf8')).toContain('install-shims ran');
+  expect((await stat(path.dirname(kept!))).mode & 0o777).toBe(0o700);
   expect(fetch).toHaveBeenCalledTimes(2);
   expect((await recorded()).slice(-2)).toEqual(['logout', 'daemon stop']);
   const caches = path.join(root, ...(process.platform === 'darwin' ? ['Library', 'Caches'] : ['.cache']), 'e2e-argent');

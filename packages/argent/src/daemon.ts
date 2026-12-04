@@ -61,7 +61,7 @@ export function startDaemon(request: DriverRequest, env: NodeJS.ProcessEnv, sign
  */
 export async function stopDaemon(stateDir: string, env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<void> {
   // A daemon whose start was interrupted registers a moment later: wait for it, else it outlives the lease.
-  for (const deadline = Date.now() + 5000; daemonPid(stateDir) === undefined && existsSync(stateDir) && Date.now() < deadline;) {
+  for (const deadline = Date.now() + 5000; !signal.aborted && daemonPid(stateDir) === undefined && existsSync(stateDir) && Date.now() < deadline;) {
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
   const pid = daemonPid(stateDir);
