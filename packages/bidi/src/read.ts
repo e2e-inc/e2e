@@ -292,12 +292,36 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
     pruned.set(scope, made);
     return made;
   };
-  /** Replaces a part by a mark carrying its matches among `roots`. */
-  const markOf = (matched: readonly SemanticNode[]): LocatorExpression => {
+  /** The document each mark's matches are in. */
+  const markDocuments = new Map<string, string>();
+  /** Replaces a part by a mark carrying its matches, which are in `document`. */
+  const markOf = (matched: readonly SemanticNode[], document: string): LocatorExpression => {
     frames += 1;
     const mark = `${FRAME_MARK}${frames}`;
     answers.set(mark, new Set(matched.map((node) => node.ref.id)));
+    markDocuments.set(mark, document);
     return { kind: 'selector', selector: mark };
+  };
+  /**
+   * The document a rewritten part's matches are in, when a mark at its base
+   * says: a locator built on a frame's matches (`getByRole` on it, a filter
+   * of it) reads that frame's document. Undefined for a part of the document
+   * it sits in, and for a union whose sides are in two documents.
+   */
+  const documentIn = (part: LocatorExpression): string | undefined => {
+    switch (part.kind) {
+      case 'selector':
+        return markDocuments.get(part.selector);
+      case 'filter':
+      case 'index':
+        return documentIn(part.source);
+      case 'union': {
+        const left = documentIn(part.left);
+        return left === documentIn(part.right) ? left : undefined;
+      }
+      default:
+        return undefined;
+    }
   };
   const scopeRoots = new Map<string, readonly SemanticNode[]>([[tab.context, [read.tree]]]);
   /** Rewrites each `frame` part into a marked selector whose matches are its source's, resolved in the iframe's document. */
@@ -313,21 +337,28 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
         if (inner === undefined || documents.length === 0) throw new EngineError('FRAME_NOT_FOUND', `the frame ${JSON.stringify(part.selector)} has no document to read yet`, { retryable: true });
         scopeRoots.set(inner, documents);
         const source = rewrite(part.source, inner);
+        const within = documentIn(source) ?? inner;
         // Its selectors and queries already answer within this document; a mark of a frame inside it points into that frame's nodes.
-        return markOf(resolveExpression(source, documents, { textQuery: 'text', selector: answerIn(inner) }));
+        return markOf(resolveExpression(source, documents, { textQuery: 'text', selector: answerIn(within) }), within);
       }
       case 'query': {
-        // A role, text, or label query reads one document, as a selector does: never into a frame inside it.
-        const query = part.scope === undefined ? part : { ...part, scope: rewrite(part.scope, scope) };
-        return markOf(resolveExpression(query, documentRoots(scope, scopeRoots.get(scope) ?? []), { textQuery: 'text', selector: answerIn(scope) }));
+        // A role, text, or label query reads one document, as a selector does: never into a frame inside it. Scoped to a frame's matches, it reads that frame's.
+        const within = part.scope === undefined ? undefined : rewrite(part.scope, scope);
+        const document = (within === undefined ? undefined : documentIn(within)) ?? scope;
+        const query = within === undefined ? part : { ...part, scope: within };
+        return markOf(resolveExpression(query, documentRoots(document, scopeRoots.get(document) ?? []), { textQuery: 'text', selector: answerIn(document) }), document);
       }
-      case 'filter':
+      case 'filter': {
+        const source = rewrite(part.source, scope);
+        // `has` and `hasNot` look inside each match, so in the document the matches are in.
+        const inside = documentIn(source) ?? scope;
         return {
           ...part,
-          source: rewrite(part.source, scope),
-          ...(part.has === undefined ? {} : { has: rewrite(part.has, scope) }),
-          ...(part.hasNot === undefined ? {} : { hasNot: rewrite(part.hasNot, scope) }),
+          source,
+          ...(part.has === undefined ? {} : { has: rewrite(part.has, inside) }),
+          ...(part.hasNot === undefined ? {} : { hasNot: rewrite(part.hasNot, inside) }),
         };
+      }
       case 'index':
         return { ...part, source: rewrite(part.source, scope) };
       case 'union':
@@ -336,7 +367,8 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
         return part;
     }
   };
-  const nodes = resolveExpression(framed ? rewrite(expression, tab.context) : expression, [read.tree], { textQuery: 'text', selector: answerIn(tab.context) });
+  const resolved = framed ? rewrite(expression, tab.context) : expression;
+  const nodes = resolveExpression(resolved, [read.tree], { textQuery: 'text', selector: answerIn(documentIn(resolved) ?? tab.context) });
   const screen: EngineSnapshot = { location: read.answer.href, root: read.tree, viewport: read.answer.viewport, ...(read.truncated ? { truncated: true } : {}) };
   return { nodes, screen };
 }
