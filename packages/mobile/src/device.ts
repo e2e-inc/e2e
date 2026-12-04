@@ -6,7 +6,7 @@
  */
 
 import type { AgentDeviceClient as DeviceSessionClient } from 'agent-device';
-import { TestError, type EngineFixtureContext, type Locator, type ViewportSize } from '@e2e-dev/core/engine';
+import { TestError, type EngineFixtureContext, type FixtureOperations, type Locator, type ViewportSize } from '@e2e-dev/core/engine';
 import { appLabel, linkLabel, linkTarget } from './links.ts';
 import { pressRemote, requireRemoteKey, type RemoteKey } from './remote.ts';
 import { pressButton, requireHardwareButton, type HardwareButton } from './buttons.ts';
@@ -506,7 +506,7 @@ export function createDeviceFixture(surface: AgentDeviceSurface, context: Engine
     },
   };
   const action = { kind: 'resource' } as const;
-  return context.fixture('device', device, {
+  const operations = {
     setNetwork: { ...action, label: (state) => state },
     setAirplaneMode: action,
     setPermission: { ...action, label: (permission) => permission },
@@ -539,5 +539,13 @@ export function createDeviceFixture(surface: AgentDeviceSurface, context: Engine
     isKeyboardShown: action,
     clipboard: action,
     setClipboard: { ...action, label: (text) => `${text.length} chars` },
-  });
+  } satisfies FixtureOperations<Device>;
+  if (surface.options.platform === 'harmonyos') {
+    for (const name of Object.keys(operations) as (keyof typeof operations)[]) {
+      device[name] = async () => {
+        throw unsupported(`device.${name} is unavailable on HarmonyOS`);
+      };
+    }
+  }
+  return context.fixture('device', device, operations);
 }

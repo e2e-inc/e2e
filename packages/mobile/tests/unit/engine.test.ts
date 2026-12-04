@@ -2447,6 +2447,15 @@ describe('device fixture', () => {
     return h.engine.fixtures!['device']!(context) as Device;
   }
 
+  it('refuses unsupported HarmonyOS fixture operations before sending device commands', async () => {
+    const h = harness({ platform: 'harmonyos' });
+    const device = fixture(h);
+    await expect(device.back()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    await expect(device.openLink('example://orders')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    await expect(device.setAirplaneMode(true)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(h.fake.methods()).toEqual([]);
+  });
+
   it.each([
     ['up', 'up'],
     ['down', 'down'],

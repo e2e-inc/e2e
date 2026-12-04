@@ -620,7 +620,9 @@ with agent-device's message.
 ### Local HarmonyOS phone
 
 Connect an unlocked physical phone and confirm its serial with `hdc list targets`.
-Sign and install the ArkUI app first. Configure its bundle name:
+Sign and install the ArkUI app first. For HarmonyOS JPEG screenshots,
+install the optional codec in your test project with `npm install -D sharp@^0.35.5`.
+Configure the app's bundle name:
 
 ```ts title="e2e.config.ts"
 import { mobile } from '@e2e-dev/mobile';
@@ -654,8 +656,8 @@ test('increments the ArkUI counter', async ({ app, screen }) => {
 });
 ```
 
-The local target supports taps and screenshots. Other device operations may
-return `UNSUPPORTED_CAPABILITY`. The target accepts physical phones only.
+The local target supports taps, app restart and screenshots. Device management
+methods such as `device.back()` and `device.openLink()` return `UNSUPPORTED_CAPABILITY`. The target accepts physical phones only.
 HAP installation, launch arguments, permission presets, video recording,
 emulators and hosted devices are outside its supported scope.
 
