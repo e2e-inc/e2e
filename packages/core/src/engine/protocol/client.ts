@@ -601,6 +601,7 @@ function encodeOperation(link: Link, operation: OperationContext): WireOperation
     runId: operation.runId,
     attemptId: operation.attemptId,
     origin: operation.origin,
+    ...(operation.screen === undefined ? {} : { screen: operation.screen }),
   };
 }
 

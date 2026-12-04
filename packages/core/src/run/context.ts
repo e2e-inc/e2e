@@ -1,0 +1,142 @@
+/**
+ * The `context` fixture: one isolated client of the app, holding its `app`,
+ * `screen`, and `agent`, and on an engine that addresses screens, every other
+ * screen the app opened.
+ */
+
+import { FIRST_SCREEN } from '../engine/contract.ts';
+import type { EngineScreen } from '../engine/surface.ts';
+import { ConfigurationError, TestError } from '../internal/errors.ts';
+import { rejectUnknownOptions } from '../internal/options.ts';
+import { POLL_INTERVAL_MS, sleep } from '../internal/time.ts';
+import { createScreen, type ScreenContext } from '../locator/screen.ts';
+import type { ActionOptions, Agent, App, Context, Screen, ScreenMatcher, WindowContext, WindowScreen } from '../types.ts';
+
+/** What a context is built from. */
+export interface ContextParts {
+  readonly name: string;
+  readonly target: string;
+  readonly app: App;
+  /** Read on first use: acquiring an agent checks its model, which a test that never names one must not pay for. */
+  readonly agent: () => Agent;
+  /** The context's own `screen`: pinned to the first screen where the engine addresses screens. */
+  readonly screen: Screen;
+  /** The screen context whose engine names no screen, which every other screen's is made from. */
+  readonly base: ScreenContext;
+  /** What the engine adds to the context (`Engine.members.context`), already declared. */
+  readonly members?: (() => object) | undefined;
+  /** What the engine adds to a screen (`Engine.members.screen`), declared over that screen's context. */
+  readonly screenMembers?: ((context: ScreenContext) => object) | undefined;
+}
+
+/** Copies an engine's members onto a core object, refusing one that would replace a core member. */
+function addMembers<T extends object>(core: T, members: object, what: string): T {
+  for (const [name, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(members))) {
+    if (name in core) {
+      throw new ConfigurationError('INVALID_CONFIG', `the engine's ${what} member "${name}" would replace the core one of that name; rename it`);
+    }
+    Object.defineProperty(core, name, descriptor);
+  }
+  return core;
+}
+
+/**
+ * A screen with the window members, over a screen context whose engine names
+ * it. `id` is an engine id, or `FIRST_SCREEN` for the pinned one.
+ */
+export function asWindowScreen(screen: Screen, context: ScreenContext, id: string): WindowScreen {
+  const { engine, steps } = context;
+  const { windows } = engine.session;
+  const find = async (): Promise<EngineScreen | undefined> =>
+    (await windows.list(engine.operation())).find((each) => (id === FIRST_SCREEN ? each.first : each.id === id));
+  return Object.assign(screen, {
+    async title(): Promise<string> {
+      const found = await find();
+      if (found === undefined) throw new TestError('ACTION_FAILED', 'the screen has closed; context.screens() lists the open ones');
+      return found.title;
+    },
+    isClosed: async (): Promise<boolean> => (await find()) === undefined,
+    activate: (): Promise<void> => steps.run('screen', 'screen.activate', '', () => windows.activate(id, engine.operation())),
+    close: (): Promise<void> => steps.run('screen', 'screen.close', '', () => windows.close(id, engine.operation())),
+  });
+}
+
+function matches(screen: EngineScreen, match: ScreenMatcher | undefined): boolean {
+  if (match?.title === undefined) return true;
+  return typeof match.title === 'string' ? screen.title === match.title : match.title.test(screen.title);
+}
+
+function checkMatcher(api: string, match: ScreenMatcher | undefined): void {
+  rejectUnknownOptions(api, match, ['title']);
+  const title = match?.title;
+  if (title !== undefined && typeof title !== 'string' && !(title instanceof RegExp)) {
+    throw new TestError('INVALID_ARGUMENT', `${api} takes { title }, a string or a RegExp`);
+  }
+}
+
+/** Builds the `context` fixture of one attempt. */
+export function createContext(parts: ContextParts): Context {
+  const { base } = parts;
+  const { engine, steps } = base;
+  const { windows } = engine.session;
+  const context: Context = {
+    name: parts.name,
+    target: parts.target,
+    app: parts.app,
+    get agent() {
+      return parts.agent();
+    },
+    screen: parts.screen,
+  };
+  if (parts.members !== undefined) addMembers(context, parts.members(), 'context');
+  if (!windows.addressable) return context;
+
+  const withMembers = (screen: WindowScreen, screenContext: ScreenContext): WindowScreen =>
+    parts.screenMembers === undefined ? screen : addMembers(screen, parts.screenMembers(screenContext), 'screen');
+  const pinnedContext: ScreenContext = { ...base, engine: engine.onScreen(FIRST_SCREEN) };
+  const first = withMembers(asWindowScreen(parts.screen, pinnedContext, FIRST_SCREEN), pinnedContext);
+  // One object per screen for the whole attempt, so a test can compare the screens two calls gave.
+  const held = new Map<string, WindowScreen>();
+  const screenOf = (listed: EngineScreen): WindowScreen => {
+    if (listed.first) return first;
+    let screen = held.get(listed.id);
+    if (screen === undefined) {
+      const screenContext: ScreenContext = { ...base, engine: engine.onScreen(listed.id) };
+      screen = withMembers(asWindowScreen(createScreen(screenContext), screenContext, listed.id), screenContext);
+      held.set(listed.id, screen);
+    }
+    return screen;
+  };
+
+  const windowed: WindowContext = Object.assign(context, {
+    screen: first,
+    async screens(match?: ScreenMatcher): Promise<readonly WindowScreen[]> {
+      checkMatcher('context.screens', match);
+      return (await windows.list(engine.operation())).filter((each) => matches(each, match)).map(screenOf);
+    },
+    waitForScreen(trigger: () => Promise<void>, options?: ActionOptions): Promise<WindowScreen> {
+      if (typeof trigger !== 'function') throw new TestError('INVALID_ARGUMENT', 'context.waitForScreen() takes the function that opens the screen');
+      rejectUnknownOptions('context.waitForScreen', options, ['timeout']);
+      return steps.run('screen', 'context.waitForScreen', '', async () => {
+        const deadline = engine.deadline(options?.timeout);
+        const before = new Set((await windows.list(engine.operationWithin(deadline))).map((each) => each.id));
+        await trigger();
+        for (;;) {
+          const opened = (await windows.list(engine.operationWithin(deadline))).find((each) => !before.has(each.id));
+          if (opened !== undefined) return screenOf(opened);
+          if (deadline.remaining() <= 0) {
+            throw new TestError('ACTION_FAILED', 'context.waitForScreen: no screen opened in time; the trigger must open a tab or a window');
+          }
+          await sleep(Math.min(POLL_INTERVAL_MS, deadline.remaining()), engine.signal);
+        }
+      });
+    },
+    ...(windows.opens
+      ? {
+          newScreen: (): Promise<WindowScreen> =>
+            steps.run('screen', 'context.newScreen', '', async () => screenOf(await windows.open(engine.operation()))),
+        }
+      : {}),
+  });
+  return windowed;
+}
