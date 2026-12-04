@@ -125,7 +125,8 @@ async function spawnBrowser(options: LaunchOptions, profile: string): Promise<{ 
     child.once('exit', (code, signal) => reject(launchFailed(`${options.browser} exited before it listened (${signal ?? `code ${String(code)}`})${output.trim() === '' ? '' : `:\n${output.trim()}`}`)));
   });
   try {
-    const url = await raceAbort(() => withTimeout(endpoint, options.timeoutMs, () => launchFailed(`${options.browser} did not open its endpoint within ${options.timeoutMs}ms${output.trim() === '' ? '' : `:\n${output.trim()}`}`)), options.signal, 'browser launch');
+    // The promise, not a thunk: an aborted signal never calls a thunk, which would leave `endpoint`'s rejection when the browser is killed unobserved.
+    const url = await raceAbort(withTimeout(endpoint, options.timeoutMs, () => launchFailed(`${options.browser} did not open its endpoint within ${options.timeoutMs}ms${output.trim() === '' ? '' : `:\n${output.trim()}`}`)), options.signal, 'browser launch');
     return { child, endpoint: url, output: () => output };
   } catch (cause) {
     killTree(child);
@@ -159,7 +160,7 @@ async function chromiumMapper(cdpUrl: string, timeoutMs: number, signal: AbortSi
     });
   });
   try {
-    await raceAbort(() => withTimeout(ready, timeoutMs, () => launchFailed(`the chromium-bidi mapper did not start within ${timeoutMs}ms${errors.trim() === '' ? '' : `: ${errors.trim()}`}`)), signal, 'browser launch');
+    await raceAbort(withTimeout(ready, timeoutMs, () => launchFailed(`the chromium-bidi mapper did not start within ${timeoutMs}ms${errors.trim() === '' ? '' : `: ${errors.trim()}`}`)), signal, 'browser launch');
   } catch (cause) {
     killTree(child);
     throw cause;
