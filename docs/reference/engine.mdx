@@ -2085,7 +2085,7 @@ The factory runs once per attempt with an `EngineFixtureContext`:
 | `attachArtifact(kind, relativePath)` | Registers a file the current step produced under the attempt artifact directory. |
 | `attachViewport(viewport)` | Records the viewport the current step established. |
 | `locator(expression)` | Mints a public locator from a raw expression, such as a platform selector. |
-| `expressionOf(api, locator)` | Reads the expression behind a test's locator. |
+| `expressionOf(api, locator)` | Reads the expression behind a test's locator. Available from `e2e` 0.27.0. |
 | `screen(scope)` | Mints a screen scope whose every query is wrapped by `scope`, such as a nested document. |
 | [`expectable(target, factory)`](#expectations) | Makes `expect(fixture)` return matchers. |
 
@@ -2307,7 +2307,8 @@ The `selector` expression kind carries a platform-native selector string;
 `frame` scopes a query into a nested document.
 
 A `selector` with a `scope` runs from each node the scope matches, the way
-the platform chains one selector after another. The web engine uses
+the platform chains one selector after another. `scope` is available from
+`e2e` 0.27.0. The web engine uses
 Playwright's `scope.locator(selector)`, and `resolveExpression` searches the
 scope's descendants. `browser.locator(selector, { within })` builds one
 through [`expressionOf`](#contributed-fixtures). An engine that resolves

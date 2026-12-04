@@ -136,7 +136,7 @@ run only in a browser, so a test that uses it declares
 | `getByAltText(alt)` | `getByRole('image', alt)` |
 | `filter({ hasText, hasNotText, has, hasNot })`, `first()`, `last()`, `nth(i)`, `count()`, `or()`, `all()` | the same |
 | `page.locator(selector)`, `page.frameLocator(selector)` | the same on `browser`; CSS, `xpath=`, and `>>` chains work |
-| `locator.locator(selector)` | `browser.locator(selector, { within: locator })`; a `getBy*` query chains on the locator itself |
+| `locator.locator(selector)` | `browser.locator(selector, { within: locator })`, available from `e2e` 0.27.0 and `@e2e-dev/web` 0.17.3; a `getBy*` query chains on the locator itself, and earlier releases take one selector such as `'.card >> .close'` |
 | `page.click(selector)`, `page.fill(selector, value)`, `page.waitForSelector(selector)` | `browser.locator(selector).tap()`, `.fill(value)`, `.waitFor()` |
 
 </Accordion>
