@@ -52,7 +52,7 @@ A Playwright key such as `testDir`, `baseURL`, `use`, `webServer`, or
 | `retries`, `workers`, `timeout` | the same names, with [other defaults](#defaults-that-differ); `workers` is an integer |
 | `expect.timeout`, `use.actionTimeout`, `globalTimeout` | `expect.timeout`, `actionTimeout`, `maxDuration`; the `maxDuration` clock starts with the tests, not app startup |
 | `expect.toPass` | [`expect.toPass`](/reference/config#expect-topass) |
-| `snapshotPathTemplate`, `snapshotDir` | [`snapshotPathTemplate`](/reference/config#snapshotpathtemplate), from the project root; `{target}` for `{projectName}`, and no `{testDir}`, `{snapshotDir}`, or `{testName}` |
+| `snapshotPathTemplate`, `snapshotDir` | [`snapshotPathTemplate`](/reference/config#snapshotpathtemplate), from the project root; `{target}` for `{projectName}`, and no `{testDir}`, `{snapshotDir}`, or `{testName}`. Available from `e2e` 0.27.0 |
 | `maxFailures`, `use.headless: false` | `--max-failures <n>` and `--headed` on the CLI |
 | `ignoreSnapshots` | the same, see [`ignoreSnapshots`](/reference/config#ignoresnapshots) |
 | `reporter`, `outputDir` | `reporters: ['list', 'junit', htmlReporter()]`, with `htmlReporter` from `@e2e-dev/html-reporter`; also `dot`, `line`, `json`, `markdown`, and `ctrf`; `output`, default `.e2e` |

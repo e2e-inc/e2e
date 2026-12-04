@@ -191,8 +191,9 @@ are invalid, and a missing tree doesn't prove a control is absent.
 the call fails with `UNSUPPORTED_CAPABILITY`. `screenshot` still attaches
 evidence after your verdict.
 
-The `tools` of an `act` call follow the same rule: they arrive as
-`ctx.step.tools` only when the executor declares `tools: true`. Offer them
+The `tools` of an `act` call (available from `e2e` 0.27.0) follow the same
+rule: they arrive as `ctx.step.tools` only when the executor declares
+`tools: true`. Offer them
 to your model with `createProjectTools(ctx, ctx.step.tools ?? {})`, which
 runs them under the step's accounting.
 
