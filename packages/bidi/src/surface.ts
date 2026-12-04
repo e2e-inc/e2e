@@ -161,13 +161,18 @@ export class BidiSurface {
     return browser;
   }
 
-  /** A browser that went away (it crashed, or its connection closed) is launched again for the next attempt; the attempt it took down failed with it. */
+  /**
+   * A browser that went away (it crashed, or its connection closed) is
+   * launched again for the next attempt; the attempt it took down failed with
+   * it. A relaunch that failed left no browser, and the next attempt tries
+   * again.
+   */
   private async ensureRunning(): Promise<void> {
     const browser = this.browser;
-    if (browser === undefined || browser.running || this.relaunch === undefined) return;
+    if (browser?.running === true || this.relaunch === undefined) return;
     for (const stop of this.stopListening) stop();
     this.stopListening = [];
-    await browser.close();
+    await browser?.close();
     this.browser = undefined;
     const relaunch = this.relaunch;
     // The run's init signal is spent by now; the launch has its own timeout, and this bounds it as a whole.
