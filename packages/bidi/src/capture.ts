@@ -81,9 +81,12 @@ async function captureUnderMasks(tab: Tab, region: EngineScreenshotOptions | und
     const now = after[index];
     if (now === undefined) {
       if (before.count > 0) return { masked, withheld: 'a document with a masked password field could not be read after the screenshot, so it is withheld' };
+      // A document still on the page that cannot be read may be another one, loaded under the capture with no masks.
+      if (frames.includes(documents[index]!)) return { masked, withheld: 'a document on the page could not be read after the screenshot, so it is withheld' };
       continue;
     }
-    if (before.count > 0 && !now.placed) return { masked, withheld: 'the masks did not last through the screenshot (the page loaded another document, or removed them), so the screenshot is withheld' };
+    // Lost masks mean another document was loaded under the capture, whether or not the first one had a password field.
+    if (!now.placed) return { masked, withheld: 'the masks did not last through the screenshot (the page loaded another document, or removed them), so the screenshot is withheld' };
     if (now.count > before.count) return { masked, withheld: 'a password field appeared while the screenshot was taken, after its masks were placed, so the screenshot is withheld' };
     if (now.boxes !== before.boxes) return { masked, withheld: 'a password field moved while the screenshot was taken, out from under its mask, so the screenshot is withheld' };
   }
