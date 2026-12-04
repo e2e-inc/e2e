@@ -13,10 +13,11 @@
  *
  * `E2E_DOM_GOLDENS_UPDATE=1` rewrites all three from the run; a new line of
  * an expected file is marked `TODO` and fails until someone writes its
- * reason. `E2E_DOM_INTAKES=web,bidi-chromium` runs only the intakes named.
+ * reason. `E2E_DOM_INTAKES=web,bidi-chromium` runs only the intakes named,
+ * and the reference always.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { diffExpectations, readExpectations, TODO_REASON, writeExpectations } from '../../../packages/web/tests/crosscheck/expectations.ts';
@@ -31,6 +32,9 @@ const ROOT = path.join(import.meta.dirname, '..');
 const UPDATE = process.env['E2E_DOM_GOLDENS_UPDATE'] === '1';
 const SELECTED = process.env['E2E_DOM_INTAKES']?.split(',');
 const REFERENCE = INTAKES[0];
+const unknownIntakes = SELECTED?.filter((name) => !INTAKES.some((intake) => intake.name === name)) ?? [];
+// A misspelt name would run the reference alone and pass having compared nothing.
+if (unknownIntakes.length > 0) throw new Error(`E2E_DOM_INTAKES names no intake: ${unknownIntakes.join(', ')}. The intakes are ${INTAKES.map((intake) => intake.name).join(', ')}.`);
 const HINT = 'rerun with E2E_DOM_GOLDENS_UPDATE=1 and review the diff';
 
 const slug = (name: string): string => name.toLowerCase().replaceAll(/[^a-z0-9]+/g, '-').replaceAll(/^-|-$/g, '');
@@ -64,6 +68,12 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await server?.close();
+});
+
+it('keeps a golden file for a fixture page only', () => {
+  const files = existsSync(path.join(ROOT, 'goldens')) ? readdirSync(path.join(ROOT, 'goldens')) : [];
+  const wanted = new Set(PAGES.map((page) => `${slug(page.name)}.json`));
+  expect(files.filter((file) => !wanted.has(file)), 'delete the golden files of pages the fixtures no longer hold').toEqual([]);
 });
 
 for (const intake of INTAKES) {
@@ -118,8 +128,10 @@ for (const intake of INTAKES) {
         return;
       }
       const { unexpected, stale } = diffExpectations(expected, seen, pages);
+      // A page taken out of the fixtures never runs, so its lines would never go stale.
+      const orphaned = [...expected.keys()].filter((key) => !PAGES.some((page) => key.startsWith(`${page.name} | `)));
       const todo = [...expected].filter(([, reason]) => reason === TODO_REASON).map(([key]) => key);
-      expect({ unexpected, stale, todo }, `${HINT} of expected/${intake.name}.txt`).toEqual({ unexpected: [], stale: [], todo: [] });
+      expect({ unexpected, stale, orphaned, todo }, `${HINT} of expected/${intake.name}.txt`).toEqual({ unexpected: [], stale: [], orphaned: [], todo: [] });
     });
 
     it(`reads the boxes of boxes/${process.platform}/${intake.name}.json`, (context) => {

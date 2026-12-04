@@ -49,13 +49,20 @@ export function bidiIntake(browser: BrowserName, executable?: () => Promise<stri
           return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
         },
       }) as BidiConnection;
-      // As the engine opens an attempt (`BidiSurface.openUserContext`): its own user context, the closed shadow root record, one sized tab.
-      const { userContext } = await connection.send('browser.createUserContext', {});
-      await connection.send('script.addPreloadScript', { functionDeclaration: CLOSED_SHADOW_PRELOAD, userContexts: [userContext] });
-      const { context } = await connection.send('browsingContext.create', { type: 'tab', userContext });
-      await connection.send('browsingContext.setViewport', { context, viewport: { ...VIEWPORT } });
-      const tab = new Tab(listened, context);
-      await tab.mouse.move(0, 0);
+      const setUp = async (): Promise<{ context: string; tab: Tab }> => {
+        // As the engine opens an attempt (`BidiSurface.openUserContext`): its own user context, the closed shadow root record, one sized tab.
+        const { userContext } = await connection.send('browser.createUserContext', {});
+        await connection.send('script.addPreloadScript', { functionDeclaration: CLOSED_SHADOW_PRELOAD, userContexts: [userContext] });
+        const { context } = await connection.send('browsingContext.create', { type: 'tab', userContext });
+        await connection.send('browsingContext.setViewport', { context, viewport: { ...VIEWPORT } });
+        const tab = new Tab(listened, context);
+        await tab.mouse.move(0, 0);
+        return { context, tab };
+      };
+      const { context, tab } = await setUp().catch(async (cause: unknown) => {
+        await launched.close();
+        throw cause;
+      });
       let nextId = 1;
       return {
         async read(url) {

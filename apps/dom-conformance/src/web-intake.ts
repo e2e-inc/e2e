@@ -31,8 +31,14 @@ export const webIntake: Intake = {
   name: 'web',
   async open(site) {
     const browser = await chromium.launch();
-    const page = await openCheckPage(browser);
-    await page.setViewportSize(VIEWPORT);
+    const page = await (async () => {
+      const opened = await openCheckPage(browser);
+      await opened.setViewportSize(VIEWPORT);
+      return opened;
+    })().catch(async (cause: unknown) => {
+      await browser.close();
+      throw cause;
+    });
     // The capture hands each document's read straight to its projection and
     // reaches a child frame through the frame's element, so the one place
     // every document's raw answer passes is the frame's own `evaluateHandle`.

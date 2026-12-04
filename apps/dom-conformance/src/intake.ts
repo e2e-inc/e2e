@@ -36,5 +36,6 @@ export interface Intake {
 
 export const VIEWPORT = { width: 1280, height: 720 } as const;
 export const TEST_ID_ATTRIBUTE = 'data-testid';
-export const NODE_BUDGET = 5_000;
+/** The cap both engines read at (`MAX_OBSERVED_NODES` in each), so a page past it is cut the same way on every intake. */
+export const NODE_BUDGET = 3_000;
 export const READ_TIMEOUT_MS = 30_000;

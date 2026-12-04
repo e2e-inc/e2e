@@ -13,17 +13,19 @@ export interface Difference {
   /** A field's path (`states.disabled`), `node` for a node only one side has, or `documents` for their count. */
   readonly field: string;
   readonly node: string;
+  /** The label of the node above it, which tells apart two nodes of one label. */
+  readonly under: string;
   readonly reference: string;
   readonly other: string;
 }
 
-/** A node's fields as paths, objects opened one level per key and arrays kept whole. */
+/** A node's fields as paths, objects opened one level per key and arrays kept whole. Each value is JSON, so the string `"1"` is not the number `1`. */
 function fieldsOf(node: Entry): Map<string, string> {
   const fields = new Map<string, string>();
   const open = (value: Json | undefined, path: string): void => {
     if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
       for (const [key, inner] of Object.entries(value)) open(inner, `${path}.${key}`);
-    } else if (value !== undefined) fields.set(path, typeof value === 'string' ? value : JSON.stringify(value));
+    } else if (value !== undefined) fields.set(path, JSON.stringify(value));
   };
   for (const [key, value] of Object.entries(node)) open(value, key);
   return fields;
@@ -75,20 +77,30 @@ function align(reference: readonly Placed[], other: readonly Placed[]): { pairs:
   return { pairs, onlyReference, onlyOther };
 }
 
+/** A field's value as a line shows it: a string bare, unless the other side reads the same once bare (a string against a number). */
+function shown(value: string | undefined, against: string | undefined): string {
+  if (value === undefined) return 'absent';
+  const bare = (json: string): string => {
+    const parsed: unknown = JSON.parse(json);
+    return typeof parsed === 'string' ? parsed : json;
+  };
+  return against !== undefined && bare(value) === bare(against) ? value : bare(value);
+}
+
 /** A raw node's `parent` is an index, which moves whenever a node before it is added: the parent's label is compared in its place. */
 const POSITIONAL = new Set(['parent', 'depth']);
 
 function compareNodes(scope: Difference['scope'], reference: readonly Entry[], other: readonly Entry[], into: Difference[]): void {
   const { pairs, onlyReference, onlyOther } = align(place(reference), place(other));
-  for (const node of onlyReference) into.push({ scope, field: 'node', node: node.label, reference: `under ${node.parent}`, other: 'no node' });
-  for (const node of onlyOther) into.push({ scope, field: 'node', node: node.label, reference: 'no node', other: `under ${node.parent}` });
+  for (const node of onlyReference) into.push({ scope, field: 'node', node: node.label, under: node.parent, reference: `under ${node.parent}`, other: 'no node' });
+  for (const node of onlyOther) into.push({ scope, field: 'node', node: node.label, under: node.parent, reference: 'no node', other: `under ${node.parent}` });
   for (const [ours, theirs] of pairs) {
     const a = fieldsOf(ours.entry);
     const b = fieldsOf(theirs.entry);
-    if (ours.parent !== theirs.parent) into.push({ scope, field: 'parent', node: ours.label, reference: ours.parent, other: theirs.parent });
+    if (ours.parent !== theirs.parent) into.push({ scope, field: 'parent', node: ours.label, under: ours.parent, reference: ours.parent, other: theirs.parent });
     for (const field of new Set([...a.keys(), ...b.keys()])) {
       if (POSITIONAL.has(field) || a.get(field) === b.get(field)) continue;
-      into.push({ scope, field, node: ours.label, reference: a.get(field) ?? 'absent', other: b.get(field) ?? 'absent' });
+      into.push({ scope, field, node: ours.label, under: ours.parent, reference: shown(a.get(field), b.get(field)), other: shown(b.get(field), a.get(field)) });
     }
   }
 }
@@ -97,18 +109,20 @@ function compareNodes(scope: Difference['scope'], reference: readonly Entry[], o
  * Every difference between `other` and `reference`. The tree is built from
  * the raw nodes, so a raw difference shows in it again; a tree difference is
  * listed only when the raw nodes do not already differ on that field of that
- * node, which leaves what the projection itself did differently.
+ * node (the node of that label under that parent), which leaves what the
+ * projection itself did differently.
  */
 export function compare(reference: Semantics, other: Semantics): Difference[] {
   const raw: Difference[] = [];
   if (reference.documents.length !== other.documents.length) {
-    raw.push({ scope: 'raw', field: 'documents', node: 'page', reference: String(reference.documents.length), other: String(other.documents.length) });
+    raw.push({ scope: 'raw', field: 'documents', node: 'page', under: 'none', reference: String(reference.documents.length), other: String(other.documents.length) });
   }
   for (let index = 0; index < Math.max(reference.documents.length, other.documents.length); index += 1) {
     compareNodes('raw', reference.documents[index] ?? [], other.documents[index] ?? [], raw);
   }
-  const known = new Set(raw.map((difference) => `${difference.field}\n${difference.node}`));
+  const sameNode = (difference: Difference): string => `${difference.field}\n${difference.node}\n${difference.under}`;
+  const known = new Set(raw.map(sameNode));
   const tree: Difference[] = [];
   compareNodes('tree', reference.tree, other.tree, tree);
-  return [...raw, ...tree.filter((difference) => !known.has(`${difference.field}\n${difference.node}`))];
+  return [...raw, ...tree.filter((difference) => !known.has(sameNode(difference)))];
 }

@@ -712,7 +712,8 @@ projection, beside the tree the projection built. `pnpm test:dom` runs it;
   and the engine's launch (`src/normalize.ts` lists every normalization).
 - `E2E_DOM_GOLDENS_UPDATE=1 pnpm test:dom` rewrites all three, keeping the
   reasons and marking new lines `TODO`, which fails until someone writes
-  one. `E2E_DOM_INTAKES=web,bidi-chromium` runs only the intakes named.
+  one. `E2E_DOM_INTAKES=web,bidi-chromium` runs only the intakes named;
+  web always runs, as the reference.
 - A change to either reader (`src/in-page/read-semantics.ts`) or projection
   (`observation.ts`, `read.ts`) runs it before the PR.
 
