@@ -488,6 +488,8 @@ async function sharedReference(step: Step): Promise<{ sharedId: string }> {
 
 async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
   const target = step.context.home(action.target);
+  // The drag runs on the source tab's mouse: a point measured in another tab's viewport would drop somewhere else.
+  if (target.tab !== step.home.tab) throw notActionable('the drop target is in another tab than the element dragged');
   await drag(
     step.budget,
     step.home.tab,
