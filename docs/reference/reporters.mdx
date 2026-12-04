@@ -648,8 +648,9 @@ type RunEventFact =
   raises `attempt` on those jobs only, so group shards by `runId` and keep
   the newest attempt of each. A CircleCI rerun starts a new `runId`.
 - `pullRequest` on GitHub Actions comes from a `pull_request` or
-  `pull_request_target` run. An `issue_comment` run checks out the default
-  branch, so it has none.
+  `pull_request_target` run's event, otherwise from a `refs/pull/N/*` ref,
+  as in a `pull_request_review` run. An `issue_comment` run checks out the
+  default branch, so it has none.
 - `setup` brackets the work before the tests start. Its `step.kind` is
   `collect`, `filter` (one [test filter](/filters), by its `name`),
   `prepare`, `service`, or `app`. An `app` step's `url` is the URL its
