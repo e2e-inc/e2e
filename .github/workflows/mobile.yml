@@ -210,6 +210,9 @@ jobs:
       # machine (#502: a daemon replaced as unreachable mid-run, a runner that
       # overruns its watchdog), and the same tests pass on a Mac every time.
       - name: Run the suite
+        # Under the job's limit: a suite that runs out of time fails here, so
+        # the screens, report, and artifacts below still upload.
+        timeout-minutes: 45
         env:
           AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
           GITHUB_TOKEN: ${{ inputs.agent-device-version == '' && github.token || '' }}
