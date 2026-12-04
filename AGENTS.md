@@ -125,8 +125,8 @@ the way a user would.
   depends on `@e2e-dev/core` (peer) and optionally `e2e`, never the reverse; the
   engine implementation imports from `@e2e-dev/core/engine` only, and a target
   names it as `engine: mobile()`.
-  The `@e2e-dev/mobile/tools` subpath holds the agent-side `open_app`, `swipe`,
-  and `alert` tools; focused-field typing uses the engine's keyboard grammar.
+  The `@e2e-dev/mobile/tools` subpath holds the agent-side `open_app` and
+  `alert` tools; a swipe between two points is the grammar's `swipe_at`; focused-field typing uses the engine's keyboard grammar.
   The main entry never loads the AI SDK.
   `unstable_deviceSession()` on `./tools` gives custom tools the running
   attempt's raw driver session, like `device.unstable_raw`. The client is typed as
@@ -191,6 +191,25 @@ the way a user would.
   file outside the app's directory is not observed, traced, or captured
   (`src/file-bound.ts`): an Electron target has no `app.url` for core's
   file-app bound to key on.
+- `packages/bidi` - the published `@e2e-dev/bidi` package: an experimental
+  browser engine on W3C WebDriver BiDi, contributing a `browser` fixture that
+  is a subset of the web engine's with the same names, and a sibling of
+  `@e2e-dev/web` rather than its replacement. A target names it as
+  `engine: bidi({ browser: 'chromium' | 'firefox' })`. It imports
+  `@e2e-dev/core/engine` and nothing else at run time: its own BiDi client
+  (`src/protocol/`), no automation library. Firefox speaks BiDi natively;
+  Chromium runs the `chromium-bidi` mapper in a child process over the
+  browser's DevTools socket (`src/launch/mapper-process.ts`), never
+  chromedriver. It downloads a pinned Chrome for Testing or Firefox build
+  with a SHA-256 per platform (`src/install/builds.ts`; a bump re-pins every
+  URL and hash). Each attempt is one user context. The in-page reader
+  (`src/in-page/`) is adapted from the web engine's and sent as source text,
+  so `src/page-lib.ts`'s `LIBRARY` string is JavaScript no type checker
+  sees (`tests/unit/page-lib.test.ts` parses it). An HTML drag from a
+  `draggable` element is fired in the page, untrusted, since the mapper
+  intercepts no drag. The testbed runs a subset of its suite on it with
+  `pnpm --filter @e2e-dev/testbed test:bidi` (`E2E_BIDI_BROWSER=firefox` for
+  Firefox); no CI job runs it yet.
 - `packages/core/src/engine/protocol/` - the engine protocol: the engine
   contract as LSP-style JSON-RPC (`connectEngine` client, `serveEngine`
   server, spawn/socket/loopback transports), so an engine can run in
@@ -362,7 +381,7 @@ the way a user would.
   Both suites run in CI on an iOS simulator and an Android emulator
   (`.github/workflows/mobile.yml`; the Expo build is cached per native
   fingerprint and its JS repacked on a hit); the agentic one replays
-  committed recordings and calls the model for a step with none, see
+  committed recordings, see
   "Committed recordings" under Gotchas. Scenario files are copies: keep
   diffs against the source minimal, and name no company a scenario was
   distilled from.
@@ -472,9 +491,7 @@ the way a user would.
   e2e-inc/e2e page; `npx skills update` drops that line, so add it back.
 - `plugins/e2e/` — one package of skills for Codex, Claude Code, Cursor, and
   Devin, and the e2e MCP server (`mcp.json`, `npx -y e2e@<version> mcp`) for
-  all of them but Claude Code; Grok Build reads the Claude files. There is no
-  `.mcp.json`: Claude Code loads one from a plugin's root without being told,
-  and `pnpm plugins:check` fails when it appears. The root
+  all of them; Grok Build reads the Claude files. The root
   `.agents/plugins/marketplace.json`, `.claude-plugin/marketplace.json`, and
   `.cursor-plugin/marketplace.json` all point here. Edit skill Markdown in
   `skills/`, then run `pnpm plugins:sync`; `pnpm plugins:check` checks the
@@ -483,8 +500,8 @@ the way a user would.
   runner's (`version-packages` syncs it, so plugin
   installs update once per release; it does the same for
   `packages/e2e/server.json`, the MCP Registry entry). The Codex manifest's other fields
-  (its `mcpServers` path, `./mcp.json`, reaches the Cursor manifest too, and
-  the sync drops it from Claude's), assets, README, and
+  (its `mcpServers` path, `./mcp.json`, reaches the Claude and Cursor
+  manifests too), assets, README, and
   per-skill `agents/openai.yaml` are maintained in the plugin. Keep the
   package self-contained and leave the repository's development MCP
   configuration outside it. Example skills use `SKILL.example.md` so clients
@@ -800,7 +817,7 @@ pnpm microbench --tool time --case redact                      # local smoke run
   instruction counts). `--expect-same` (implied by one directory twice)
   makes the run a repeatability check, which exits 1 when any case's ranges
   separate, under the floor too.
-- `.github/workflows/microbench.yml` runs both checks on a Blacksmith runner
+- `.github/workflows/microbench.yml` runs both checks on a GitHub-hosted runner
   with one pinned Node version; dispatch it with a `base` ref to compare. On
   a pull request from this repository it posts the comparison and the
   repeatability result as one comment and edits it on every run; a fork's or
@@ -840,9 +857,10 @@ trees, on both platforms, without a device.
   cache (`apps/web-benchmark/.e2e/cache/`,
   `apps/mobile-benchmark/.e2e/cache/`; their `.gitignore`s leave it
   tracked, the testbed's ignores its own, since fixture-app recordings are
-  worth nothing to anyone). CI replays the entries read-only and calls the
-  model for a step with no recording, so those suites gate a pull request at
-  deterministic speed and cost. On a pull request they run for this
+  worth nothing to anyone). CI replays the entries read-only, so those
+  suites gate a pull request at deterministic speed and cost; a lenient run
+  (iOS, the `live` passes below) calls the model for a step with no
+  recording. On a pull request they run for this
   repository's branches only, since a fork's has no key; the merge queue runs
   them, with the key, for every queued pull request the change reaches.
   Re-record with the package's `test:agent` and commit the changed entries in
@@ -855,8 +873,14 @@ trees, on both platforms, without a device.
   (`cache/rekeyed.ts`). Only entries whose `recordedFor` names the whole step
   (params digest, occurrence, agent) count; a lenient `read-write` replay
   completes an older one. Such a change re-records every entry and deletes the
-  old ones in the same pull request. A step that was never recorded still runs
-  live. A strict run replays on retries too and never writes or deletes an
+  old ones in the same pull request. Strict spends no model call on `act`: a
+  step with no recording, a `gap` or `truncated` one, an unreadable store,
+  or an executor with `cache: 'off'` fails with `REPLAY_MISSING`, so a new
+  `agent.act` scenario lands with its recording. `--strict-cache` with the
+  cache off is `INVALID_CONFIG`. A test whose act cannot replay whole carries the `live` tag:
+  the strict pass leaves it out (`--exclude-tag live`) and a second pass
+  runs those tests alone with the model (`--tag live`). Judgments (`assert`, `waitFor`, `extract`) still call their
+  model. A strict run replays on retries too and never writes or deletes an
   entry, whatever the mode.
   The web benchmark's entries are in. The mobile benchmark's iOS and Android
   entries are recorded on a Mac; Android replays with `--strict-cache`, iOS
@@ -982,7 +1006,7 @@ trees, on both platforms, without a device.
   the last of them every package no other names; each job runs one or two of
   the root `test:*` scripts that `pnpm test` runs in turn), the CLI on Bun 1.4.3 and the
   latest Bun, `scripts/install-smoke.ts`, a fresh install of the packed
-  packages with pnpm 11 and 12, and `crates` and `native` on `blacksmith-6vcpu-macos-26`
+  packages with pnpm 11 and 12, and `crates` and `native` on `macos-26`
   (the desktop driver's `cargo fmt --check`, clippy, and `cargo test`, then a
   build for both Mac architectures with each one's architecture checked by
   `lipo`, a load of the arm64 build, also
@@ -1011,12 +1035,16 @@ trees, on both platforms, without a device.
   the Expo app on a cache miss, since main's caches are the ones every pull
   request restores. A new build input or benchmark dependency goes into
   `filters.yml` in the same change. Every workflow
-  pins actions by SHA; keep new actions SHA-pinned. Every job runs on
-  Blacksmith, like the e2e-inc repos. Linux jobs use
-  `blacksmith-4vcpu-ubuntu-2404` and macOS jobs `blacksmith-6vcpu-macos-26`;
-  keep new jobs on those labels. The one exception is the `release` job:
-  npm Trusted Publishing rejects OIDC tokens from self-hosted runners, and
-  Blacksmith counts as one, so it stays on `ubuntu-latest`.
+  pins actions by SHA; keep new actions SHA-pinned. Jobs run on
+  GitHub's standard hosted runners, which are free for a public repository.
+  Linux jobs use `ubuntu-24.04` and macOS jobs `macos-26`; keep new jobs on
+  those labels (the two publishing jobs in `release.yml` are on
+  `ubuntu-latest`). Never use a larger runner (`*-large`, `*-xlarge`) or a
+  third-party runner service: both are billed, and npm Trusted Publishing
+  rejects the OIDC token of a self-hosted runner, which is what a
+  third-party service registers as. The one exception is the iOS jobs in
+  `mobile.yml`, on Blacksmith's `blacksmith-6vcpu-macos-26`: the standard
+  Mac's 3 vCPUs and 7 GB are too slow for the simulator suites.
 - Commits follow Conventional Commits; PRs are squash-merged with the number in
   the subject.
 - PR titles and bodies follow the `writing-pr` skill
