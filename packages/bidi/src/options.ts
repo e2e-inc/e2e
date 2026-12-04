@@ -69,11 +69,21 @@ const DEFAULT_SETTLE_MS = 100;
  * and trims U+0085 (NEXT LINE), which `trim()` keeps.
  */
 function ownedArgument(argument: string): string | undefined {
-  const trimmed = process.platform === 'win32' ? argument.replace(/^[\s\u0085]+|[\s\u0085]+$/g, '').replace(/^\//, '-') : argument.trim();
+  const trimmed = process.platform === 'win32' ? windowsTrim(argument).replace(/^\//, '-') : argument.trim();
   if (/^--?(user-data-dir|profile)(=|$)/i.test(trimmed)) return `must not set ${argument}: the engine launches every browser on a fresh profile of its own`;
   if (/^--?remote-debugging-(port|pipe)(=|$)/i.test(trimmed)) return `must not set ${argument}: the engine opens the endpoint it drives the browser through itself`;
   if (/^--?(headless|no-headless)(=|$)/i.test(trimmed)) return `must not set ${argument}: run with --headed to see the browser`;
   return undefined;
+}
+
+/** Trims whitespace and U+0085 from both ends, by index: a regex with an end anchor retries from every position of a long run inside the argument. */
+function windowsTrim(argument: string): string {
+  const blank = (character: string | undefined): boolean => character !== undefined && (character === '\u0085' || character.trim() === '');
+  let start = 0;
+  let end = argument.length;
+  while (start < end && blank(argument[start])) start += 1;
+  while (end > start && blank(argument[end - 1])) end -= 1;
+  return argument.slice(start, end);
 }
 
 /** Checks the options and applies the defaults. */
