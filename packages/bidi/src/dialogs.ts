@@ -88,20 +88,19 @@ export class DialogRouter {
     }
     let decided = false;
     let answered = false;
+    /** Sends the handler's one answer: a second call fails, as the web engine's does, and never reaches the browser. */
+    const decide = async (accept: boolean, text?: string): Promise<void> => {
+      if (decided) throw new EngineError('INVALID_STATE', `the ${dialog.type} dialog was already answered`, { retryable: false });
+      decided = true;
+      await dialog.answer(accept, text);
+      answered = true;
+    };
     const shown: Dialog = {
       type: dialog.type,
       message: dialog.message,
       defaultValue: dialog.defaultValue,
-      accept: async (text) => {
-        decided = true;
-        await dialog.answer(true, text);
-        answered = true;
-      },
-      dismiss: async () => {
-        decided = true;
-        await dialog.answer(false);
-        answered = true;
-      },
+      accept: (text) => decide(true, text),
+      dismiss: () => decide(false),
     };
     try {
       if (handler === 'accept') await dialog.answer(true);
