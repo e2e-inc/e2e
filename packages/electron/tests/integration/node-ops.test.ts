@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Deadline, type OperationContext } from '@e2e-dev/core/engine';
 import { waitReady } from '../../src/actionability.ts';
 import { DevTools } from '../../src/devtools.ts';
-import { placeMasks, removeMasks } from '../../src/in-page/masks.ts';
+import { placeMasks, removeMasks } from '@e2e-dev/dom';
 import { activeUnder, queryAll, type NodeOps } from '../../src/in-page/node-ops.ts';
 import type { AppWindow } from '../../src/windows.ts';
 import { openTestWindow, type TestWindow } from './test-window.ts';

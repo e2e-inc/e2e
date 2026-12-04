@@ -1,10 +1,9 @@
 /**
- * `@e2e-dev/electron`'s screenshot masks (`packages/electron/src/in-page/masks.ts`),
- * which also reach the closed shadow roots this engine's preload script
- * records. Page-side halves of a masked screenshot: a black box painted over every
+ * Page-side halves of a masked screenshot: a black box painted over every
  * element a selector matches, with the caret hidden and animations stopped,
- * and the cleanup that takes it all away again. Sent as source text: each
- * function is self-contained.
+ * and the cleanup that takes it all away again. They reach the closed shadow
+ * roots an engine's preload script records, when they run in the realm that
+ * holds the record. Sent as source text: each function is self-contained.
  */
 
 /** What the masks cover: how many elements, and where each one is. */
@@ -23,7 +22,7 @@ export interface MaskState {
  * animation moves stays under the box measured for it.
  */
 export function placeMasks(selector: string): MaskState {
-  // The cleanup of masks still in place, kept on the page's global between the two calls: the masks run in the page's realm, where the closed shadow roots are registered, so the page can reach it too.
+  // The cleanup of masks still in place, kept on the global of the realm the masks run in between the two calls. In the page's own realm, where closed shadow roots are recorded, the page can reach it too.
   const earlier: unknown = Reflect.get(globalThis, 'e2eRemoveMasks');
   if (typeof earlier === 'function') earlier();
   const elements: Element[] = [];
