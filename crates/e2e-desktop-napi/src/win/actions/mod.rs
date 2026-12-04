@@ -384,6 +384,14 @@ fn post_click(button: HWND, guard: &Guard) -> Outcome<()> {
     })
 }
 
+/// Whether a window class is Windows' own button, which handles `BM_CLICK`: `Button`, or Windows Forms' subclass of it
+/// (`WindowsForms10.BUTTON.app.0.<id>`). Another class with "button" in its name may draw a button of its own and
+/// ignore the message.
+fn win32_button(class: &str) -> bool {
+    let class = class.to_ascii_lowercase();
+    class == "button" || (class.starts_with("windowsforms") && class.contains(".button."))
+}
+
 /// The outcome of input (`taken`, such as "the press") the app took and has not answered: done when its window closed
 /// (the input closed it) or the app still answers messages (a modal dialog it opened runs its own loop), else
 /// unconfirmed, as the app may be stuck in the input's handler. The app is asked within `deadline` only.
@@ -427,7 +435,7 @@ fn click(entry: &Entry, guard: &Guard) -> Outcome<()> {
     // click handler returns, which for one that opens a modal dialog is once the dialog closes; until then this
     // driver's other calls to the app wait behind it, so the dialog could be neither read nor closed.
     if control_type == Some(UIA_ButtonControlTypeId)
-        && let Some(hwnd) = element.native_window().filter(|hwnd| window_list::class_name(*hwnd).to_ascii_lowercase().contains("button"))
+        && let Some(hwnd) = element.native_window().filter(|hwnd| win32_button(&window_list::class_name(*hwnd)))
     {
         return post_click(hwnd, guard);
     }
@@ -937,7 +945,15 @@ pub fn close_window(pid: i32, window: u32, input_id: Option<u32>, deadline: Inst
 
 #[cfg(test)]
 mod tests {
-    use super::{main_provider_is_proxy, scroll_target};
+    use super::{main_provider_is_proxy, scroll_target, win32_button};
+
+    #[test]
+    fn posts_a_click_to_windows_own_button_classes_only() {
+        assert!(win32_button("Button"));
+        assert!(win32_button("WindowsForms10.BUTTON.app.0.141b42a_r6_ad1"));
+        assert!(!win32_button("MyCustomButton"));
+        assert!(!win32_button("ToolbarButtonHost"));
+    }
 
     #[test]
     fn scrolls_a_page_of_the_view_over_the_scrollable_range() {
