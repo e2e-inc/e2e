@@ -129,6 +129,8 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
       truncated = true;
       continue;
     }
+    // The frame can navigate between the URL check and the read, and a read answers for the document it found: an off-site one stays a boundary.
+    if (walk.mode === 'tree' && !isOnSiteFrame(read.answer.href, walk.context.site)) continue;
     // A hidden iframe renders nothing of its document, which reads its own nodes as visible all the same.
     children.set(index, { tree: raw.states.hidden ? hideTree(read.tree) : read.tree, inset: raw.frameInset });
     frameContexts.set(ids[index]!, child);
