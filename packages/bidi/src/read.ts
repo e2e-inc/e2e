@@ -386,16 +386,18 @@ function assembleTree(nodes: readonly RawObservedNode[], ids: readonly string[],
   for (let index = nodes.length - 1; index >= 0; index -= 1) {
     const raw = nodes[index]!;
     const embedded = frameChildren.get(index);
+    // Children were appended last first, so one reverse puts them in document order: prepending each would move every sibling of a wide list again.
+    const children = childLists[index]!.toReversed();
     if (embedded !== undefined && raw.rect !== null) {
       const box = { x: raw.rect.x + embedded.inset.x, y: raw.rect.y + embedded.inset.y, width: embedded.inset.width, height: embedded.inset.height };
-      childLists[index]!.unshift(placeInFrame(embedded.tree, box));
+      children.unshift(placeInFrame(embedded.tree, box));
     } else if (embedded !== undefined) {
       // An iframe with no box (display: none) still holds its document, every node of it hidden and nowhere on screen.
-      childLists[index]!.unshift(hideTree(unplaced(embedded.tree)));
+      children.unshift(hideTree(unplaced(embedded.tree)));
     }
-    const node = toSemanticNode(ids[index]!, raw, childLists[index]!, framePath);
+    const node = toSemanticNode(ids[index]!, raw, children, framePath);
     built[index] = node;
-    if (raw.parent >= 0) childLists[raw.parent]!.unshift(node);
+    if (raw.parent >= 0) childLists[raw.parent]!.push(node);
   }
   return built[0]!;
 }

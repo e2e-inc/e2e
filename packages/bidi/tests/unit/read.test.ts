@@ -1,7 +1,8 @@
+import type { LocatorExpression } from '@e2e-dev/core/engine';
 import { describe, expect, it } from 'vitest';
 import type { RawObservedNode } from '../../src/in-page/read-types.ts';
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
-import { observeTab, type ReadContext } from '../../src/read.ts';
+import { locateInTab, observeTab, type ReadContext } from '../../src/read.ts';
 import { Tab } from '../../src/tab.ts';
 
 function node(fields: Partial<RawObservedNode> & Pick<RawObservedNode, 'parent' | 'role'>): RawObservedNode {
@@ -69,5 +70,132 @@ describe('observeTab', () => {
     const snapshot = await observeTab(tab, context, Date.now() + 5_000);
     expect(snapshot.truncated).toBe(true);
     expect(snapshot.root.children?.[0]?.role).toBe('iframe');
+  });
+});
+
+/** One document a fake page answers a read of: its nodes, their ids, and what each selector matched. */
+interface FakeDocument {
+  readonly nodes: readonly RawObservedNode[];
+  readonly ids: readonly string[];
+  readonly href?: string;
+  readonly truncated?: boolean;
+  readonly selected?: Readonly<Record<string, readonly string[]>>;
+  /** The browsing context of each iframe node, by its `frame` index. */
+  readonly frames?: readonly string[];
+}
+
+/** A page whose browsing contexts answer reads with `documents`, and `browsingContext.getTree` with `urls`. */
+function fakePage(documents: Readonly<Record<string, FakeDocument>>, urls: Readonly<Record<string, string>> = {}): BidiTransport {
+  let receive: (message: string) => void = () => undefined;
+  return {
+    send: (message) => {
+      const { id, method, params } = JSON.parse(message) as { id: number; method: string; params: { target?: { context: string }; root?: string } };
+      let answer: unknown;
+      if (method === 'script.callFunction') {
+        const document = documents[params.target!.context]!;
+        const meta = {
+          nodes: document.nodes,
+          ids: document.ids,
+          truncated: document.truncated ?? false,
+          href: document.href ?? 'http://localhost/',
+          title: '',
+          baseURI: 'http://localhost/',
+          viewport: { width: 800, height: 600 },
+          selected: document.selected ?? {},
+          invalid: {},
+        };
+        const windows = (document.frames ?? []).map((context) => ({ type: 'window', value: { context } }));
+        answer = { type: 'success', id, result: { type: 'success', realm: 'r', result: { type: 'array', value: [{ type: 'string', value: JSON.stringify(meta) }, ...windows] } } };
+      } else {
+        answer = { type: 'success', id, result: { contexts: [{ context: params.root, url: urls[params.root!] ?? '', children: null }] } };
+      }
+      queueMicrotask(() => receive(JSON.stringify(answer)));
+    },
+    onMessage: (handler) => {
+      receive = handler;
+    },
+    onClose: () => undefined,
+    close: () => undefined,
+  };
+}
+
+function readContext(): ReadContext {
+  let next = 1;
+  return {
+    testIdAttribute: 'data-testid',
+    site: 'localhost',
+    reserveIds: (count) => {
+      const first = next;
+      next += count;
+      return first;
+    },
+  };
+}
+
+const IFRAME = { frameSelector: '#f', frame: 0, frameInset: { x: 0, y: 0, width: 300, height: 150 } };
+
+describe('observeTab and frames', () => {
+  it('leaves out a frame document that turned off-site between the URL check and the read', async () => {
+    const page = fakePage(
+      {
+        top: { nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'iframe', ...IFRAME })], ids: ['1', '2'], frames: ['frame-1'] },
+        'frame-1': { nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'button', name: 'Pay' })], ids: ['3', '4'], href: 'https://elsewhere.example/' },
+      },
+      { 'frame-1': 'http://localhost/pay' },
+    );
+    const snapshot = await observeTab(new Tab(new BidiConnection(page), 'top'), readContext(), Date.now() + 5_000);
+    expect(snapshot.truncated).toBeUndefined();
+    expect(snapshot.root.children?.[0]?.role).toBe('iframe');
+    expect(snapshot.root.children?.[0]?.children).toBeUndefined();
+  });
+
+  it('keeps siblings in document order', async () => {
+    const page = fakePage({
+      top: { nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'list' }), node({ parent: 1, role: 'listitem', name: 'a' }), node({ parent: 1, role: 'listitem', name: 'b' }), node({ parent: 0, role: 'button', name: 'c' })], ids: ['1', '2', '3', '4', '5'] },
+    });
+    const snapshot = await observeTab(new Tab(new BidiConnection(page), 'top'), readContext(), Date.now() + 5_000);
+    expect(snapshot.root.children?.map((child) => child.role)).toEqual(['list', 'button']);
+    expect(snapshot.root.children?.[0]?.children?.map((child) => child.name)).toEqual(['a', 'b']);
+  });
+});
+
+describe('locateInTab', () => {
+  const button: LocatorExpression = { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true } } };
+
+  /** A page with one iframe `#f`, whose document holds a form with a button and a button outside it. */
+  function framedPage(): BidiTransport {
+    return fakePage({
+      top: { nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'iframe', ...IFRAME })], ids: ['1', '2'], frames: ['frame-1'], selected: { '#f': ['2'], form: [] } },
+      'frame-1': {
+        nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'form' }), node({ parent: 1, role: 'button', name: 'Pay' }), node({ parent: 0, role: 'button', name: 'Cancel' })],
+        ids: ['3', '4', '5', '6'],
+        selected: { '#f': [], form: ['4'] },
+      },
+    });
+  }
+
+  it('answers a query scoped to a frame locator in the frame document', async () => {
+    const expression: LocatorExpression = { ...button, scope: { kind: 'frame', selector: '#f', source: { kind: 'selector', selector: 'form' } } };
+    const { nodes } = await locateInTab(new Tab(new BidiConnection(framedPage()), 'top'), readContext(), expression, Date.now() + 5_000);
+    expect(nodes.map((found) => found.name)).toEqual(['Pay']);
+  });
+
+  it('answers a filter of a frame locator in the frame document', async () => {
+    const expression: LocatorExpression = { kind: 'filter', source: { kind: 'frame', selector: '#f', source: { kind: 'selector', selector: 'form' } }, has: button };
+    const { nodes } = await locateInTab(new Tab(new BidiConnection(framedPage()), 'top'), readContext(), expression, Date.now() + 5_000);
+    expect(nodes.map((found) => found.role)).toEqual(['form']);
+  });
+
+  it('reads again when a truncated read found no match', async () => {
+    const page = fakePage({ top: { nodes: [node({ parent: -1, role: 'document' })], ids: ['1'], truncated: true, selected: { '#late': [] } } });
+    const locate = locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), { kind: 'selector', selector: '#late' }, Date.now() + 5_000);
+    await expect(locate).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
+  });
+
+  it('answers with the matches a truncated read found', async () => {
+    const page = fakePage({ top: { nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'button', name: 'Go' })], ids: ['1', '2'], truncated: true } });
+    const { nodes, screen } = await locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), button, Date.now() + 5_000);
+    expect(nodes.map((found) => found.name)).toEqual(['Go']);
+    expect(screen.truncated).toBe(true);
   });
 });
