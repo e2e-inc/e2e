@@ -258,8 +258,28 @@ function declaredVerbs(engine: EngineHandle): ReadonlySet<GrammarVerb> {
 export function createEngineSession(options: EngineSessionOptions): TargetSession {
   const { engine, targetName } = options;
   let revision = 0;
-  /** The root ref of the newest observation, the address of a viewport swipe; unset until the first observation. */
-  let root: NodeRef | undefined;
+  // What the session remembers of one screen. Each screen an operation names has
+  // its own, and so do the calls that name none: a ref never crosses screens.
+  interface ScreenMemory {
+    /** The root ref of the newest observation, the address of a viewport swipe; unset until the first observation. */
+    root: NodeRef | undefined;
+    /**
+     * Located nodes, cached by id so `read(ref)` answers from the resolution
+     * that minted the ref. A read against an older resolution is NODE_STALE,
+     * which the locator engine treats as retryable: it re-resolves and reads again.
+     */
+    readonly located: Map<string, SemanticNode>;
+  }
+  const memories = new Map<string, ScreenMemory>();
+  const memory = (operation: OperationContext): ScreenMemory => {
+    const key = operation.screen ?? '';
+    let held = memories.get(key);
+    if (held === undefined) {
+      held = { root: undefined, located: new Map() };
+      memories.set(key, held);
+    }
+    return held;
+  };
 
   const unsupported = (what: string): never => {
     throw new ConfigurationError(
@@ -284,11 +304,7 @@ export function createEngineSession(options: EngineSessionOptions): TargetSessio
       }
     };
 
-  // Located nodes, cached by id so `read(ref)` answers from the resolution
-  // that minted the ref. A read against an older resolution is NODE_STALE,
-  // which the locator engine treats as retryable: it re-resolves and reads again.
   let locateRevision = 0;
-  const located = new Map<string, SemanticNode>();
 
   const stale = (ref: NodeRef): EngineError =>
     new EngineError('NODE_STALE', `node ${ref.id} is stale; re-resolve`, { retryable: true });
@@ -299,9 +315,9 @@ export function createEngineSession(options: EngineSessionOptions): TargetSessio
    * newest observation, and an engine with stable ids may legitimately hand
    * the same id to both tiers.
    */
-  const rejectSupersededLocate = (ref: NodeRef): void => {
+  const rejectSupersededLocate = (ref: NodeRef, operation: OperationContext): void => {
     if (!ref.revision.startsWith(LOCATE_REVISION_PREFIX)) return;
-    const known = located.get(ref.id);
+    const known = memory(operation).located.get(ref.id);
     if (known !== undefined && known.ref.revision !== ref.revision) throw stale(ref);
   };
 
@@ -432,13 +448,13 @@ export function createEngineSession(options: EngineSessionOptions): TargetSessio
         if (Object.keys(snapshot.root).some((key) => key !== 'ref')) {
           throw new EngineError('INVALID_STATE', 'an unavailable semantic tree must contain only the stable root reference', { retryable: false });
         }
-        located.clear();
+        memory(operation).located.clear();
         revision += 1;
-        root = metadata.root;
+        memory(operation).root = metadata.root;
         return { ...metadata, kind: 'pixels', pixels: snapshot.pixels };
       }
       revision += 1;
-      root = metadata.root;
+      memory(operation).root = metadata.root;
       // Pixels stay only when their masked regions cover every secure node.
       // Pixels or a count the engine answered a pixels request with, short of
       // that proof, are marked instead, so no reader of the observation checks
@@ -472,6 +488,7 @@ export function createEngineSession(options: EngineSessionOptions): TargetSessio
       locateRevision += 1;
       const locateRev = `${LOCATE_REVISION_PREFIX}${locateRevision}`;
       const refs: NodeRef[] = [];
+      const { located } = memory(operation);
       for (const node of nodes) {
         const stamped = stampRevision(node, locateRev);
         located.delete(stamped.ref.id);
@@ -487,15 +504,15 @@ export function createEngineSession(options: EngineSessionOptions): TargetSessio
       }
       return refs;
     },
-    async read(ref) {
+    async read(ref, operation) {
       if (engine.locate === undefined) unsupported('locators (screen)');
-      const node = located.get(ref.id);
+      const node = memory(operation).located.get(ref.id);
       if (node === undefined || node.ref.revision !== ref.revision) throw stale(ref);
       return node;
     },
     readStyle: readStyleRaw,
     async viewportIntersection(ref, operation) {
-      rejectSupersededLocate(ref);
+      rejectSupersededLocate(ref, operation);
       return checkIntersection(await viewportIntersectionRaw(ref, operation), engine.name);
     },
     async perform(ref, action, operation) {
@@ -504,24 +521,33 @@ export function createEngineSession(options: EngineSessionOptions): TargetSessio
         unsupported(`modifiers on the "${action.kind}" action`);
       }
       if (action.kind === 'press') requireKey(action.key);
-      rejectSupersededLocate(ref);
-      if (action.kind === 'dragTo') rejectSupersededLocate(action.target);
+      rejectSupersededLocate(ref, operation);
+      if (action.kind === 'dragTo') rejectSupersededLocate(action.target, operation);
       await performRaw(ref, action, operation);
     },
     async swipe(direction, momentum, operation) {
       if (!actions.has('swipe')) unsupported('swipe gestures');
       const swipe = { kind: 'swipe', direction, ...(momentum === undefined ? {} : { momentum }) } as const;
+      const { root } = memory(operation);
       if (root !== undefined) return performRaw(root, swipe, operation);
       const startedMs = Date.now();
       const observed = (await session.observe(operation)).root;
       await performRaw(observed, swipe, leftSince(operation, startedMs));
     },
     async rootRef(operation) {
-      return root ?? (await session.observe(operation)).root;
+      return memory(operation).root ?? (await session.observe(operation)).root;
     },
     async performAt(point, action, operation) {
       if (!pointerActions.has(action.kind)) unsupported(`the "${action.kind}" action at a point`);
       await performAtRaw(point, action, operation);
+    },
+    windows: {
+      addressable: engine.screens !== undefined,
+      opens: engine.screens?.open !== undefined,
+      list: guard('screens', engine.screens?.list),
+      activate: guard('screens', engine.screens?.activate),
+      close: guard('screens', engine.screens?.close),
+      open: guard('opening a screen', engine.screens?.open),
     },
     keyboard: {
       type: guard('keyboard input', engine.keyboard?.type),

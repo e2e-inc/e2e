@@ -21,6 +21,8 @@ import { sessionRecordings } from './recordings.ts';
 import { resolveSecretValue, sessionLedger } from './secrecy.ts';
 import { baseUrlOf, resolveNavigationUrl } from '../internal/urls.ts';
 import { FixtureRecorder } from './fixture-recording.ts';
+import { createContext } from './context.ts';
+import { FIRST_SCREEN } from '../engine/contract.ts';
 import { createRequest } from './request.ts';
 import type { AttemptBudget } from './budget.ts';
 import { LocatorEngine } from '../locator/engine.ts';
@@ -262,14 +264,16 @@ export function createFixtures(environment: AttemptEnvironment): AttemptFixtures
     ...(environment.debug !== undefined ? { debug: environment.debug } : {}),
   };
 
-  const context: CoreFixtureContext = { environment, engine, screenContext, agentRuntime };
+  // A test's `screen` and `app` stay on the first screen; the agent and the engine's own fixtures go to the active one.
+  const pinned: ScreenContext = environment.session.windows.addressable ? { ...screenContext, engine: engine.onScreen(FIRST_SCREEN) } : screenContext;
+  const fixtures = {} as AttemptFixtures['fixtures'];
+  const context: CoreFixtureContext = { environment, engine, screenContext, pinned, agentRuntime, fixtures };
   const factories: Record<string, () => unknown> = {};
   for (const [name, fixture] of Object.entries(CORE_FIXTURES)) {
     factories[name] = 'ofWorker' in fixture ? () => fixture.ofWorker({ target: environment.target, services: environment.services ?? {} }) : () => fixture.create(context);
   }
   Object.assign(factories, contributedFactories(environment, engine, screenContext));
   // Accessors: a fixture is built on first touch, whether or not the test body reaches it, and kept.
-  const fixtures = {} as AttemptFixtures['fixtures'];
   for (const [name, create] of Object.entries(factories)) {
     Object.defineProperty(fixtures, name, { enumerable: true, get: lazily(create) });
   }
@@ -289,7 +293,11 @@ interface CoreFixtureContext {
   readonly environment: AttemptEnvironment;
   readonly engine: LocatorEngine;
   readonly screenContext: ScreenContext;
+  /** `screenContext` with every operation naming the first screen, where the engine addresses screens; else `screenContext` itself. */
+  readonly pinned: ScreenContext;
   readonly agentRuntime: AgentContext;
+  /** The attempt's fixtures, for a fixture made of others; read one only inside `create`'s result, never while building. */
+  readonly fixtures: CoreFixtureValues;
 }
 
 type CoreFixtureValues = AttemptFixtures['fixtures'];
@@ -335,8 +343,31 @@ export const CORE_FIXTURES: { readonly [Name in keyof CoreFixtureValues]: CoreFi
       return createAgentFixture(agentRuntime);
     },
   },
-  app: { scope: 'engine', create: ({ environment, engine }) => createApp(environment, engine) },
-  screen: { scope: 'engine', create: ({ screenContext }) => createScreen(screenContext) },
+  app: { scope: 'engine', create: ({ environment, pinned }) => createApp(environment, pinned.engine) },
+  screen: { scope: 'engine', create: ({ pinned }) => createScreen(pinned) },
+  context: {
+    scope: 'test',
+    create({ environment, screenContext, fixtures }) {
+      const members = environment.target.engine.members;
+      const recorder = new FixtureRecorder(environment, () => screenContext.engine.actionTimeout);
+      return createContext({
+        name: 'default',
+        target: environment.target.name,
+        app: fixtures.app,
+        agent: () => fixtures.agent,
+        screen: fixtures.screen,
+        base: screenContext,
+        members:
+          members?.context === undefined
+            ? undefined
+            : () => recorder.require('context', members.context!(fixtureContext(environment, screenContext.engine, screenContext, recorder))),
+        screenMembers:
+          members?.screen === undefined
+            ? undefined
+            : (own) => recorder.require('screen', members.screen!(fixtureContext(environment, own.engine, own, recorder))),
+      });
+    },
+  },
   platform: { scope: 'worker', ofWorker: ({ target }) => target.platform },
   request: { scope: 'test', create: ({ environment, engine }) => createRequest({ environment, actionTimeout: () => engine.actionTimeout }) },
   services: { scope: 'worker', ofWorker: ({ services }) => services },
@@ -440,7 +471,6 @@ const PROBED_KEYS = new Set(['then', 'constructor', 'toJSON', 'toString', 'value
 /** Fixtures other runners hand out, each pointed at the e2e way of doing the same thing. */
 const FOREIGN_FIXTURE_HINTS: Readonly<Record<string, string>> = {
   page: 'there is no Playwright page: open the app with app.open() and find elements through screen; browser-only APIs are on the browser fixture of a Playwright target',
-  context: 'the browser context is owned by the engine: cookies, routes, and storage are on the browser fixture of a Playwright target',
   driver: 'there is no WebDriver session: drive the device through app, screen, and (on an agent-device target) device',
 };
 

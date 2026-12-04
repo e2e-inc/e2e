@@ -77,6 +77,7 @@ export type * from './contract.ts';
 export {
   ENGINE_ERROR_CODES,
   ENGINE_SPI_VERSION,
+  FIRST_SCREEN,
   EngineError,
   KEY_MODIFIERS,
   KEY_NAMES,
@@ -107,6 +108,7 @@ export type EngineCapability =
   | 'location'
   | 'pointer'
   | 'keyboard'
+  | 'screens'
   | 'state'
   | 'artifacts'
   | (string & {});
@@ -670,6 +672,38 @@ export interface EngineObserveOptions {
   readonly fullPage?: boolean;
 }
 
+/** One open screen of a session: a tab, or a window. */
+export interface EngineScreen {
+  /** Names the screen in `OperationContext.screen` for as long as it is open; never reused within an attempt. */
+  readonly id: string;
+  /** Its title as a user reads it: a document's title, a window's title bar. Empty when it has none. */
+  readonly title: string;
+  /** Where it is, as `EngineSnapshot.location` would say. */
+  readonly location?: string;
+  /** Whether a call that names no screen goes to it. */
+  readonly active: boolean;
+  /** Whether `FIRST_SCREEN` names it. */
+  readonly first: boolean;
+}
+
+/**
+ * capability: screens - requires observation. The screens of a session,
+ * each addressable on its own: an engine that declares it honors
+ * `OperationContext.screen` on every call that reads or acts on a screen,
+ * without making that screen the active one. Every `id` parameter takes
+ * `FIRST_SCREEN` too. An id that names no open screen is `ACTION_FAILED`.
+ */
+export interface EngineScreens {
+  /** The open screens, in the order they opened. A session that has shown nothing yet has none. */
+  list(context: OperationContext): Promise<readonly EngineScreen[]>;
+  /** Makes a screen the active one, and brings it to the front where the platform has a front. */
+  activate(id: string, context: OperationContext): Promise<void>;
+  /** Closes a screen. The engine picks the next active one when it was active. */
+  close(id: string, context: OperationContext): Promise<void>;
+  /** Opens a blank screen, which becomes neither active nor first. Absent where only the app opens screens. */
+  open?(context: OperationContext): Promise<EngineScreen>;
+}
+
 /** The tabs a surface has open, as `EngineSnapshot.tabs` reports them. */
 export interface EngineTabs {
   /** How many tabs are open: 2 or more. */
@@ -907,12 +941,29 @@ export interface Engine {
   readonly fullPageScreenshots?: boolean;
   /** capability: keyboard - requires observation. Input to whatever holds focus; see `EngineKeyboard`. */
   readonly keyboard?: EngineKeyboard;
+  /** capability: screens - requires observation. The session's tabs or windows, each addressable; see `EngineScreens`. */
+  readonly screens?: EngineScreens;
   /**
    * Named deterministic surfaces this engine contributes to TestFixtures
    * (a device fixture, a document fixture - anything). Keys become fixture and
    * capability names.
    */
   readonly fixtures?: Readonly<Record<string, EngineFixtureFactory>>;
+  /**
+   * What this engine adds to the core `context` and to each `screen`,
+   * instead of a fixture of its own: `newScreen` on a browser's context,
+   * `url` and `goto` on its screens. A factory declares its surface through
+   * `context.fixture('context' | 'screen', ...)`, as a fixture does, and the
+   * harness copies the members onto the core object, so a member two engines
+   * give the same name and type works in one test on both. `screen` runs
+   * once per screen, and `context.operation()` there names that screen
+   * (`OperationContext.screen`); it requires `screens`. A member may not
+   * shadow a core one.
+   */
+  readonly members?: {
+    readonly context?: EngineFixtureFactory;
+    readonly screen?: EngineFixtureFactory;
+  };
   /**
    * How long the state behind this engine's `fixtures`, `app`, and `screen`
    * lives; see `EngineIsolation`. Defaults to `attempt`.

@@ -17,6 +17,7 @@ import type {
   ActionOptions,
   ClickOptions,
   FilePayload,
+  Keyboard,
   LongPressOptions,
   Locator,
   Momentum,
@@ -337,6 +338,32 @@ class ScreenImpl implements Screen {
     );
   }
 
+  get keyboard(): Keyboard {
+    const { engine, steps } = this.context;
+    return {
+      type: (text, options) => {
+        if (isSecret(text)) throw new TestError('INVALID_ARGUMENT', 'keyboard.type takes a plain string; a Secret goes through locator.fill, which never types it as keystrokes');
+        if (typeof text !== 'string') throw new TestError('INVALID_ARGUMENT', 'keyboard.type requires a string');
+        rejectUnknownOptions('keyboard.type', options, ['timeout']);
+        return steps.run('screen', 'keyboard.type', `${text.length} chars`, () => engine.typeText(text, options?.timeout));
+      },
+      press: (key, options) => {
+        if (typeof key !== 'string') throw new TestError('INVALID_ARGUMENT', 'keyboard.press requires a key such as "Enter" or "Shift+Tab"');
+        rejectUnknownOptions('keyboard.press', options, ['timeout']);
+        return steps.run('screen', 'keyboard.press', key, () => engine.pressKey(key, options?.timeout));
+      },
+      // Only where the engine has an on-screen keyboard to hide; a device engine types it as part of its keyboard.
+      ...(engine.session.verbs.has('dismissKeyboard')
+        ? {
+            dismiss: (options?: ActionOptions): Promise<void> => {
+              rejectUnknownOptions('keyboard.dismiss', options, ['timeout']);
+              return steps.run('screen', 'keyboard.dismiss', '', () => engine.dismissKeyboard(options?.timeout));
+            },
+          }
+        : {}),
+    };
+  }
+
   tree(options?: ActionOptions): Promise<string> {
     return this.readTree('screen.tree', options);
   }
@@ -392,10 +419,12 @@ export function ownedLocator(context: ScreenContext, candidate: unknown, api: st
   if (internals === undefined) {
     throw new TestError('INVALID_LOCATOR', `${api} requires an e2e locator`);
   }
-  if (internals.context.engine.session !== context.engine.session) {
+  // A locator that names no screen (an engine fixture's, on the active one) goes with any screen of the session.
+  const [given, own] = [internals.context.engine.screen, context.engine.screen];
+  if (internals.context.engine.session !== context.engine.session || (given !== undefined && own !== undefined && given !== own)) {
     throw new TestError(
       'INVALID_LOCATOR',
-      `${api} requires a locator made by this screen; the one given belongs to another target's screen or another engine session`,
+      `${api} requires a locator made by this screen; the one given belongs to another screen, another target, or another engine session`,
     );
   }
   return internals;

@@ -610,9 +610,72 @@ export interface Screen {
    * and the call fails.
    */
   pause(): Promise<void>;
+  /** Keys sent to this screen, to whatever holds focus on it. */
+  readonly keyboard: Keyboard;
 }
 
-export interface Locator extends Omit<Screen, 'tree' | 'debug' | 'pause'> {
+/** Keyboard input to one screen. An engine may add to it: key down and up on a browser, dismissing the on-screen keyboard on a device. */
+export interface Keyboard {
+  /** Types plain text into whatever holds focus, as keystrokes. A secret goes through `locator.fill`, which never types it. */
+  type(text: string, options?: ActionOptions): Promise<void>;
+  /** Sends one key or chord: `Enter`, `Escape`, `Shift+Tab`, a character. */
+  press(key: string, options?: ActionOptions): Promise<void>;
+}
+
+/**
+ * A screen of an engine that has more than one: a tab on the web, a window on
+ * Electron and the desktop. Every call goes to this screen, whichever one is
+ * active.
+ */
+export interface WindowScreen extends Screen {
+  /** The title as a user reads it: the document's, or the window's title bar. Rejects once the screen has closed. */
+  title(): Promise<string>;
+  /** Whether the screen has closed. */
+  isClosed(): Promise<boolean>;
+  /** Makes this the active screen, the one an engine fixture and the agent act on, and brings it to the front. */
+  activate(): Promise<void>;
+  /** Closes the screen. */
+  close(): Promise<void>;
+}
+
+/** Picks screens by what a user sees of them. */
+export interface ScreenMatcher {
+  /** A string matches the whole title; a RegExp tests it. */
+  title?: string | RegExp;
+}
+
+/**
+ * One isolated client of the app: a browser context, an app process, a
+ * device. A test's `app`, `screen`, and `agent` are the ones of its
+ * `context`.
+ */
+export interface Context {
+  /** `default` for the test's own context. */
+  readonly name: string;
+  /** The name of the config target the context runs on. */
+  readonly target: string;
+  /** App lifecycle of this context. */
+  readonly app: App;
+  /** Agent steps on this context. */
+  readonly agent: Agent;
+  /** The first screen of this context, for the whole test. */
+  readonly screen: Screen;
+}
+
+/** The context of an engine with more than one screen: the web, Electron, and the desktop. */
+export interface WindowContext extends Context {
+  readonly screen: WindowScreen;
+  /** The open screens, in the order they opened, the first being `screen`; with `match`, only the ones it picks. */
+  screens(match?: ScreenMatcher): Promise<readonly WindowScreen[]>;
+  /**
+   * Runs `trigger` and resolves with the screen it opened: a popup, a new
+   * window. The new screen does not become the active one, and `screen`
+   * stays the first. Rejects with `ACTION_FAILED` when none opens in time.
+   */
+  waitForScreen(trigger: () => Promise<void>, options?: ActionOptions): Promise<WindowScreen>;
+}
+
+export interface Locator extends Omit<Screen, 'tree' | 'debug' | 'pause' | 'keyboard'> {
   /** Taps exactly one matching actionable node, `count` times in a row; with `position`, taps that point of its box once it is in view, with no other actionability check. */
   tap(options?: TapOptions): Promise<void>;
   /** Alias of tap. */
@@ -892,8 +955,10 @@ export interface TestFixtures {
   readonly agent: Agent;
   /** App lifecycle: open, restart, clear state, back, screenshot, recording. */
   readonly app: App;
-  /** Semantic queries and the actions on their matches. */
+  /** Semantic queries and the actions on their matches, on the first screen of the test's context for the whole test. */
   readonly screen: Screen;
+  /** The test's own context: its `app`, `screen`, and `agent`, and on an engine with tabs or windows, its other screens. */
+  readonly context: Context;
   /** The target's platform label: `web`, `ios`, `android`, or an engine's own string. */
   readonly platform: string;
   /** HTTP calls, each one a step; a path resolves against the app URL. */
