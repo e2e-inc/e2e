@@ -1,5 +1,5 @@
 import { execFile, fork } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -60,6 +60,10 @@ export function startDaemon(request: DriverRequest, env: NodeJS.ProcessEnv, sign
  * daemon never idles out, so one that is still alive a few seconds after `daemon stop` is killed.
  */
 export async function stopDaemon(stateDir: string, env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<void> {
+  // A daemon whose start was interrupted registers a moment later: wait for it, else it outlives the lease.
+  for (const deadline = Date.now() + 5000; daemonPid(stateDir) === undefined && existsSync(stateDir) && Date.now() < deadline;) {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
   const pid = daemonPid(stateDir);
   // agent-device starts its daemon detached, so it leads its own process group, and a shim child it
   // left running (a recorder) is still in that group. The group is signalled only when that agent-device
