@@ -163,6 +163,10 @@ export default {
   `PATH` the app gets.
 - With both, the `appPath` build is launched, and `bundleId` must name it:
   its bundle id on macOS, its file name on Windows, in any case.
+- On Windows, a launcher that starts the app and exits works: the app is the
+  first process the launch started, directly or through others, to show a
+  window. A launcher that first shows another program's window, such as an
+  updater's, hands the launch to that program.
 - [`app.launchArguments`](/reference/config#launcharguments) go to every
   launch. An object entry becomes `-name value`, as on iOS, so on macOS
   `{ AppleLanguages: ['fr'] }` opens the app in French.

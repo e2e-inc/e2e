@@ -233,16 +233,19 @@ pub fn launch(request: LaunchRequest) -> Outcome<Launched> {
     let process = Process(information.hProcess);
     let pid = information.dwProcessId as i32;
     let claim_until = (Instant::now() + request.claim).min(started + request.timeout);
-    // Ready once its first thread waits for input. `WaitForInputIdle` answers at once, with no wait, for a program
-    // with no window of its own (a console program), which may be a launcher that starts the app and exits.
+    // Ready once its first thread waits for input and it shows a window. `WaitForInputIdle` answers at once, with no
+    // wait, for a program with no message queue (a console program, or a launcher that starts the app and exits before
+    // it reads input), so a process that idles is the app only once it also shows a window.
     let wait = claim_until.saturating_duration_since(Instant::now()).as_millis().min(u128::from(u32::MAX)) as u32;
     let idle = unsafe { WaitForInputIdle(process.0, wait) } == 0;
-    if idle && process.running() {
+    if idle && process.running() && window_list::list(pid).is_ok_and(|windows| !windows.is_empty()) {
         return Ok(launched(pid, &executable, before));
     }
-    // It exited, or waits for no input: a launcher, or an app that hands the launch to its running copy, whose own
-    // children carry the token. The first process to show a window is the app, the one started ahead of a carrier;
-    // once the search's time is up with no window, the app is the process started while it runs, else the first carrier.
+    // It exited, shows no window yet, or waits for no input: a launcher, or an app that hands the launch to its running
+    // copy, whose own children carry the token. The first process to show a window is the app, the one started ahead
+    // of a carrier; once the search's time is up with no window, the app is the process started while it runs, else
+    // the first carrier. A launcher whose first window is another program's (an updater, a crash reporter) loses the
+    // launch to it: the token cannot tell the two apart.
     loop {
         let running = process.running();
         if running && window_list::list(pid).is_ok_and(|windows| !windows.is_empty()) {
