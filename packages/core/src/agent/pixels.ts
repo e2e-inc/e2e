@@ -25,7 +25,7 @@ import { decodePng, encodePng, resampleImage, type RgbaImage } from '../internal
 const MAX_SCREENSHOT_LONG_SIDE = 768;
 
 /** Sizes a captured screenshot for the model; the input is returned as is when it already fits. */
-export function sizeForModel<P extends ObservationPixels>(pixels: P): P {
+export async function sizeForModel<P extends ObservationPixels>(pixels: P): Promise<P> {
   return downscalePixels(pixels, MAX_SCREENSHOT_LONG_SIDE);
 }
 
@@ -36,7 +36,7 @@ export function sizeForModel<P extends ObservationPixels>(pixels: P): P {
  * the caller's pixels carry (a masked-region count) rides along unchanged. A
  * codec that cannot load throws: that is the install's fault, not the image's.
  */
-export function downscalePixels<P extends ObservationPixels>(pixels: P, maxLongSide: number): P {
+export async function downscalePixels<P extends ObservationPixels>(pixels: P, maxLongSide: number): Promise<P> {
   const longSide = Math.max(pixels.width, pixels.height);
   if (longSide <= maxLongSide || maxLongSide <= 0) return pixels;
   const factor = maxLongSide / longSide;
@@ -44,11 +44,11 @@ export function downscalePixels<P extends ObservationPixels>(pixels: P, maxLongS
   const height = Math.max(1, Math.round(pixels.height * factor));
   let source: RgbaImage;
   try {
-    source = decodePng(pixels.data);
+    source = await decodePng(pixels.data);
   } catch (cause) {
     if (cause instanceof InfrastructureError) throw cause;
     return pixels;
   }
-  const data = encodePng(resampleImage(source, width, height));
+  const data = await encodePng(resampleImage(source, width, height));
   return { ...pixels, data, width, height, scale: pixels.scale * (width / pixels.width) };
 }

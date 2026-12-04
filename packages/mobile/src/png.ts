@@ -1,5 +1,5 @@
 /** Screenshot masking policy: a PNG decoded with @swc/anyformat-image, its secure regions painted black, encoded again. */
-import { decodeSync, encodeSync } from '@swc/anyformat-image';
+import { decode, encode } from '@swc/anyformat-image';
 import type { Rect } from './support.ts';
 
 /** An 8-bit RGBA image, rows top to bottom. */
@@ -10,9 +10,9 @@ interface Rgba {
 }
 
 /** Paints each requested rectangle opaque black, rounding outward and clipping to the image. */
-export function maskPng(bytes: Uint8Array, rects: readonly Rect[]): Uint8Array {
+export async function maskPng(bytes: Uint8Array, rects: readonly Rect[]): Promise<Uint8Array> {
   if (rects.length === 0) return bytes;
-  const image = decodeRgba(bytes);
+  const image = await decodeRgba(bytes);
   for (const rect of rects) {
     const x0 = Math.max(0, Math.floor(rect.x));
     const y0 = Math.max(0, Math.floor(rect.y));
@@ -28,7 +28,7 @@ export function maskPng(bytes: Uint8Array, rects: readonly Rect[]): Uint8Array {
       }
     }
   }
-  return encodeRgba(image);
+  return await encodeRgba(image);
 }
 
 /**
@@ -36,13 +36,13 @@ export function maskPng(bytes: Uint8Array, rects: readonly Rect[]): Uint8Array {
  * palette; throws on bytes that are not a PNG. The pixels are the ones the
  * file stores, an EXIF orientation ignored.
  */
-function decodeRgba(bytes: Uint8Array): Rgba {
-  const { width, height, data } = decodeSync(bytes, { formats: ['png'], orientation: 'ignore' });
+async function decodeRgba(bytes: Uint8Array): Promise<Rgba> {
+  const { width, height, data } = await decode(bytes, { formats: ['png'], orientation: 'ignore' });
   return { width, height, data: new Uint8Array(data.buffer, data.byteOffset, data.byteLength) };
 }
 
 /** Encodes an image as PNG bytes, each row adaptively filtered. */
-function encodeRgba(image: Rgba): Uint8Array {
-  const png = encodeSync(image, { format: 'png', filter: 'adaptive' });
+async function encodeRgba(image: Rgba): Promise<Uint8Array> {
+  const png = await encode(image, { format: 'png', filter: 'adaptive' });
   return new Uint8Array(png.buffer, png.byteOffset, png.byteLength);
 }

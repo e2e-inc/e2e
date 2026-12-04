@@ -67,7 +67,7 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
   const { pixels } = observation;
   if (pixels === undefined) return { missing: 'the engine returned no screenshot' };
   const scale = pixels.scale > 0 ? pixels.scale : 1;
-  const raw = decodePng(pixels.data);
+  const raw = await decodePng(pixels.data);
   let image = resampleImage(raw, Math.max(1, Math.round(raw.width / scale)), Math.max(1, Math.round(raw.height / scale)));
   // How far the page is scrolled on a full page: where the viewport, and every node rect, sits in the image.
   const scroll = pixels.scroll ?? { x: 0, y: 0 };

@@ -16,10 +16,10 @@ const hooks = registerHooks({
 });
 afterAll(() => hooks.deregister());
 
-/** The error `run` throws; the test fails when it throws none. */
-function failure(run: () => unknown): InfrastructureError {
+/** The error `run` rejects with; the test fails when it rejects with none. */
+async function failure(run: () => Promise<unknown>): Promise<InfrastructureError> {
   try {
-    run();
+    await run();
   } catch (cause) {
     if (cause instanceof InfrastructureError) return cause;
     throw cause;
@@ -38,7 +38,7 @@ const BINDING = `@swc/anyformat-image-${process.platform}-${process.arch}`;
 const exact = { threshold: 0, maxDiffPixels: undefined, maxDiffPixelRatio: undefined };
 
 describe('without the @swc/anyformat-image binding', () => {
-  it('fails a decode, an encode, and a comparison as IMAGE_CODEC_UNAVAILABLE, naming the binding and the way back', () => {
+  it('fails a decode, an encode, and a comparison as IMAGE_CODEC_UNAVAILABLE, naming the binding and the way back', async () => {
     const reads = [
       () => decodePng(new Uint8Array(8)),
       () => encodePng(gray(1, 1, 0)),
@@ -46,7 +46,7 @@ describe('without the @swc/anyformat-image binding', () => {
       () => diffImage(gray(2, 2, 90), gray(2, 2, 200), 0),
     ];
     for (const read of reads) {
-      const error = failure(read);
+      const error = await failure(read);
       expect(error.code).toBe('IMAGE_CODEC_UNAVAILABLE');
       expect(error.category).toBe('infrastructure');
       expect(error.message).toContain(BINDING);
@@ -55,22 +55,22 @@ describe('without the @swc/anyformat-image binding', () => {
     }
   });
 
-  it('gives the loader error for a codec that fails to load for another reason', () => {
+  it('gives the loader error for a codec that fails to load for another reason', async () => {
     loaderFailure = new Error('dlopen failed: bad ELF header\n    at Module._extensions');
-    const error = failure(() => decodePng(new Uint8Array(8)));
+    const error = await failure(() => decodePng(new Uint8Array(8)));
     expect(error.message).toContain('it could not be loaded (dlopen failed: bad ELF header)');
     expect(error.message).not.toContain('--omit=optional');
   });
 
-  it('fails a model-sized screenshot instead of passing the capture on', () => {
+  it('fails a model-sized screenshot instead of passing the capture on', async () => {
     const pixels = { data: new Uint8Array(8), mediaType: 'image/png', width: 2000, height: 1000, scale: 1 } as const;
-    expect(failure(() => downscalePixels(pixels, 768)).code).toBe('IMAGE_CODEC_UNAVAILABLE');
-    expect(downscalePixels(pixels, 2000)).toBe(pixels);
+    expect((await failure(() => downscalePixels(pixels, 768))).code).toBe('IMAGE_CODEC_UNAVAILABLE');
+    expect(await downscalePixels(pixels, 2000)).toBe(pixels);
   });
 
-  it('still runs the image operations that need no codec', () => {
+  it('still runs the image operations that need no codec', async () => {
     const image = gray(8, 8, 90);
-    expect(compareImages(image, gray(4, 4, 90), exact).kind).toBe('size');
+    expect((await compareImages(image, gray(4, 4, 90), exact)).kind).toBe('size');
     expect(resampleImage(image, 4, 4).data.length).toBe(4 * 4 * 4);
     expect(cropImage(image, clipBox(image, { x: 2, y: 2, width: 3, height: 3 })!).width).toBe(3);
   });

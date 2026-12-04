@@ -1172,13 +1172,13 @@ export class DesktopSurface {
       const raw = new Uint8Array(await readFile(file));
       const expected = { width: Math.round(screen.viewport.width * scale), height: Math.round(screen.viewport.height * scale) };
       const rects: Rect[] = secure.map((rect) => ({ x: rect.x * scale, y: rect.y * scale, width: rect.width * scale, height: rect.height * scale }));
-      const image = windowImage(raw, expected, rects);
+      const image = await windowImage(raw, expected, rects);
       if (image === undefined) {
-        const mismatch = `the window capture (${describeCapture(raw)}) does not match the window's ${expected.width}x${expected.height} pixels`;
+        const mismatch = `the window capture (${await describeCapture(raw)}) does not match the window's ${expected.width}x${expected.height} pixels`;
         if (rects.length > 0) throw unmasked(`${mismatch}, so its secure fields cannot be placed`);
         throw new EngineError('ENGINE_FAILURE', mismatch, { retryable: false });
       }
-      return { pixels: { data: encodePng(image), mediaType: 'image/png', width: image.width, height: image.height, scale }, masked: rects.length };
+      return { pixels: { data: await encodePng(image), mediaType: 'image/png', width: image.width, height: image.height, scale }, masked: rects.length };
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

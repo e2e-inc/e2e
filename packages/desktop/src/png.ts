@@ -1,5 +1,5 @@
 /** Screenshot masking: a window capture decoded with @swc/anyformat-image, cropped to the window, its secure regions painted black, encoded again. */
-import { decodeSync, encodeSync } from '@swc/anyformat-image';
+import { decode, encode } from '@swc/anyformat-image';
 import type { Rect } from './nodes.ts';
 
 /** An 8-bit RGBA image, rows top to bottom. */
@@ -32,8 +32,8 @@ const MASK_MARGIN = 2;
  * otherwise: the rectangles would land somewhere else, and an image whose
  * masking cannot be proven must not leave the engine.
  */
-export function windowImage(bytes: Uint8Array, expected: { width: number; height: number }, rects: readonly Rect[]): Rgba | undefined {
-  const image = decodeRgba(bytes);
+export async function windowImage(bytes: Uint8Array, expected: { width: number; height: number }, rects: readonly Rect[]): Promise<Rgba | undefined> {
+  const image = await decodeRgba(bytes);
   const fits = (width: number, height: number): boolean =>
     Math.abs(width - expected.width) <= SIZE_TOLERANCE && Math.abs(height - expected.height) <= SIZE_TOLERANCE;
   let window = image;
@@ -67,15 +67,15 @@ export function windowImage(bytes: Uint8Array, expected: { width: number; height
 }
 
 /** What a capture holds, for an error that says why it was refused: its size, and the box of its fully opaque pixels. */
-export function describeCapture(bytes: Uint8Array): string {
-  const image = decodeRgba(bytes);
+export async function describeCapture(bytes: Uint8Array): Promise<string> {
+  const image = await decodeRgba(bytes);
   const box = opaqueBox(image);
   return `${image.width}x${image.height}${box === undefined ? ', none of it opaque' : `, its opaque box ${box.width}x${box.height} at (${box.x}, ${box.y})`}`;
 }
 
 /** PNG bytes of an image. */
-export function encodePng(image: Rgba): Uint8Array {
-  return encodeRgba(image);
+export async function encodePng(image: Rgba): Promise<Uint8Array> {
+  return await encodeRgba(image);
 }
 
 /**
@@ -126,13 +126,13 @@ function crop(image: Rgba, box: { x: number; y: number; width: number; height: n
  * palette; throws on bytes that are not a PNG. The pixels are the ones the
  * file stores, an EXIF orientation ignored.
  */
-function decodeRgba(bytes: Uint8Array): Rgba {
-  const { width, height, data } = decodeSync(bytes, { formats: ['png'], orientation: 'ignore' });
+async function decodeRgba(bytes: Uint8Array): Promise<Rgba> {
+  const { width, height, data } = await decode(bytes, { formats: ['png'], orientation: 'ignore' });
   return { width, height, data: new Uint8Array(data.buffer, data.byteOffset, data.byteLength) };
 }
 
 /** Encodes an image as PNG bytes, each row adaptively filtered. */
-function encodeRgba(image: Rgba): Uint8Array {
-  const png = encodeSync(image, { format: 'png', filter: 'adaptive' });
+async function encodeRgba(image: Rgba): Promise<Uint8Array> {
+  const png = await encode(image, { format: 'png', filter: 'adaptive' });
   return new Uint8Array(png.buffer, png.byteOffset, png.byteLength);
 }

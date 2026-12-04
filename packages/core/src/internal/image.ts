@@ -1,4 +1,12 @@
-/** RGBA images in memory: PNG decoding and encoding and comparing two images (on `@swc/anyformat-image`), resampling, cropping, and painting boxes. */
+/**
+ * RGBA images in memory: PNG decoding and encoding and comparing two images
+ * (on `@swc/anyformat-image`), resampling, cropping, and painting boxes.
+ *
+ * The codec calls are asynchronous: they run on libuv's thread pool, so a
+ * full-page screenshot (hundreds of milliseconds to encode) never stalls the
+ * event loop that carries the engine's messages, deadlines, and the runner's
+ * IPC. A caller must not change an image's pixels while a call on it runs.
+ */
 
 import { createRequire } from 'node:module';
 import type * as AnyformatImage from '@swc/anyformat-image';
@@ -55,8 +63,8 @@ function codec(): typeof AnyformatImage {
  * an EXIF orientation ignored, so they keep the size `IHDR` gives, the size
  * every coordinate on a screenshot is relative to.
  */
-export function decodePng(bytes: Uint8Array): RgbaImage {
-  const { width, height, data } = codec().decodeSync(bytes, { formats: ['png'], orientation: 'ignore' });
+export async function decodePng(bytes: Uint8Array): Promise<RgbaImage> {
+  const { width, height, data } = await codec().decode(bytes, { formats: ['png'], orientation: 'ignore' });
   return { width, height, data: plain(data) };
 }
 
@@ -65,11 +73,11 @@ export function decodePng(bytes: Uint8Array): RgbaImage {
  * buffer of the wrong length throws here, with the sizes, before it reaches
  * the addon.
  */
-export function encodePng(image: RgbaImage): Uint8Array {
+export async function encodePng(image: RgbaImage): Promise<Uint8Array> {
   if (image.data.length !== image.width * image.height * 4) {
     throw new Error(`a ${image.width}x${image.height} image is ${image.width * image.height * 4} bytes of RGBA, not ${image.data.length}`);
   }
-  return plain(codec().encodeSync(image, { format: 'png', filter: 'adaptive' }));
+  return plain(await codec().encode(image, { format: 'png', filter: 'adaptive' }));
 }
 
 /** A native buffer's bytes as a plain `Uint8Array`, whose `slice` copies where a `Buffer`'s shares memory. */
@@ -185,7 +193,7 @@ export type ImageComparison =
  * set, and none when neither is. It only counts: a caller polling for a match
  * compares many times and draws the difference once, with `diffImage`.
  */
-export function compareImages(expected: RgbaImage, actual: RgbaImage, tolerance: ImageTolerance): ImageComparison {
+export async function compareImages(expected: RgbaImage, actual: RgbaImage, tolerance: ImageTolerance): Promise<ImageComparison> {
   if (expected.width !== actual.width || expected.height !== actual.height) {
     return {
       kind: 'size',
@@ -194,7 +202,7 @@ export function compareImages(expected: RgbaImage, actual: RgbaImage, tolerance:
     };
   }
   const { width, height } = expected;
-  const { diffPixels } = codec().compareImagesSync(expected, actual, { algorithm: 'pixelmatch8', threshold: tolerance.threshold });
+  const { diffPixels } = await codec().compareImages(expected, actual, { algorithm: 'pixelmatch8', threshold: tolerance.threshold });
   const total = width * height;
   const byRatio = tolerance.maxDiffPixelRatio === undefined ? undefined : total * tolerance.maxDiffPixelRatio;
   const allowed =
@@ -210,7 +218,7 @@ export function compareImages(expected: RgbaImage, actual: RgbaImage, tolerance:
  * `expected` faded, with every pixel `compareImages` counts at `threshold`
  * painted over it.
  */
-export function diffImage(expected: RgbaImage, actual: RgbaImage, threshold: number): RgbaImage {
-  const { width, height, data } = codec().compareImagesSync(expected, actual, { algorithm: 'pixelmatch8', threshold, diff: 'raw' }).diffImage;
+export async function diffImage(expected: RgbaImage, actual: RgbaImage, threshold: number): Promise<RgbaImage> {
+  const { width, height, data } = (await codec().compareImages(expected, actual, { algorithm: 'pixelmatch8', threshold, diff: 'raw' })).diffImage;
   return { width, height, data: plain(data) };
 }
