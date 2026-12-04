@@ -134,7 +134,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.suites != '[]' }}
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
