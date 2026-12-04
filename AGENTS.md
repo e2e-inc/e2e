@@ -1016,16 +1016,16 @@ trees, on both platforms, without a device.
   the Expo app on a cache miss, since main's caches are the ones every pull
   request restores. A new build input or benchmark dependency goes into
   `filters.yml` in the same change. Every workflow
-  pins actions by SHA; keep new actions SHA-pinned. Every job runs on
+  pins actions by SHA; keep new actions SHA-pinned. Jobs run on
   GitHub's standard hosted runners, which are free for a public repository.
   Linux jobs use `ubuntu-24.04` and macOS jobs `macos-26`; keep new jobs on
   those labels (the two publishing jobs in `release.yml` are on
   `ubuntu-latest`). Never use a larger runner (`*-large`, `*-xlarge`) or a
   third-party runner service: both are billed, and npm Trusted Publishing
   rejects the OIDC token of a self-hosted runner, which is what a
-  third-party service registers as. The one exception is `ios deterministic`
-  in `mobile.yml`, on `macos-26-xlarge` because the standard Mac is too slow
-  for that suite.
+  third-party service registers as. The one exception is the iOS jobs in
+  `mobile.yml`, on Blacksmith's `blacksmith-6vcpu-macos-26`: the standard
+  Mac's 3 vCPUs and 7 GB are too slow for the simulator suites.
 - Commits follow Conventional Commits; PRs are squash-merged with the number in
   the subject.
 - PR titles and bodies follow the `writing-pr` skill

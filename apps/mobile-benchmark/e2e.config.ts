@@ -24,7 +24,7 @@ const comment = process.env.E2E_MOBILE_BENCHMARK_COMMENT;
 /**
  * The simulators the iOS target drives: the UDIDs in
  * `E2E_MOBILE_BENCHMARK_IOS_DEVICE`, comma-separated, one worker each; unset,
- * every booted simulator. CI boots one and lists it.
+ * every booted simulator. CI boots two and lists both.
  */
 const iosDevices = process.env.E2E_MOBILE_BENCHMARK_IOS_DEVICE?.split(',')
   .map((udid) => udid.trim())

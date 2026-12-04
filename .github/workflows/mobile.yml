@@ -126,18 +126,15 @@ jobs:
           echo "suites=$suites" >> "$GITHUB_OUTPUT"
           echo "warm=$warm" >> "$GITHUB_OUTPUT"
 
-  # One job per suite, each on its own Mac with one simulator: the
+  # One job per suite, each on its own Mac with two simulators: the
   # deterministic suite and the agentic one take about as long as each other,
   # so the gate's wall time is one of them, not their sum.
   ios:
     name: ios ${{ matrix.suite }}
     needs: changes
     if: ${{ needs.changes.outputs.suites != '[]' }}
-    # The deterministic suite is the one billed job: on the standard Mac's
-    # 3 vCPUs and 7 GB a cold relaunch outran the 5-second waits and the first
-    # pass alone took 38 minutes.
-    runs-on: ${{ matrix.suite == 'deterministic' && 'macos-26-xlarge' || 'macos-26' }}
-    timeout-minutes: 75
+    runs-on: blacksmith-6vcpu-macos-26
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -177,14 +174,14 @@ jobs:
           path: ~/.agent-device/apple-runner/derived
           key: agent-device-runner-${{ inputs.agent-device-version }}-${{ runner.os }}-${{ hashFiles('packages/mobile/package.json') }}
       # `bootstatus -b` boots a device when it is not up yet and waits for it.
-      # One simulator: the hosted Mac has 3 vCPUs and 7 GB, and with a second
-      # one booted beside it every engine call timed out. The
+      # Two simulators, the picked one and a clone of it, so the run drives
+      # two workers (e2e.config.ts reads the comma-separated UDIDs). The
       # runtime is pinned: the accessibility bridge reports control state
       # differently from one iOS release to the next (on 26.2 a selected tab
       # or radio carries no `selected`, and an empty field reports its
       # placeholder as its value), and the suites are verified on 26.5. Bump
       # IOS_RUNTIME on purpose, with a local run on that runtime first.
-      - name: Boot the simulator
+      - name: Boot two simulators
         env:
           IOS_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-26-5
         run: |
@@ -204,18 +201,21 @@ jobs:
             process.exit(1);
           ')"
           UDID="${PICK%% *}"
-          echo "booting ${PICK#* } ($UDID)"
-          xcrun simctl bootstatus "$UDID" -b
-          echo "E2E_MOBILE_BENCHMARK_IOS_DEVICE=$UDID" >> "$GITHUB_ENV"
+          SECOND="$(xcrun simctl clone "$UDID" "iPhone 17 Pro (2)")"
+          echo "booting ${PICK#* } ($UDID) and its clone ($SECOND)"
+          # Both boots start before either is waited on: one after the other
+          # took about 130 s on this runner.
+          xcrun simctl boot "$UDID"
+          xcrun simctl boot "$SECOND"
+          xcrun simctl bootstatus "$UDID"
+          xcrun simctl bootstatus "$SECOND"
+          echo "E2E_MOBILE_BENCHMARK_IOS_DEVICE=$UDID,$SECOND" >> "$GITHUB_ENV"
       # A test that fails gets a second pass, alone, with the tests that
       # passed left out (`--last-failed` reads the report the first pass
       # wrote). agent-device's runtime has episodes of its own on a shared CI
       # machine (#502: a daemon replaced as unreachable mid-run, a runner that
       # overruns its watchdog), and the same tests pass on a Mac every time.
       - name: Run the suite
-        # Under the job's limit: a suite that runs out of time fails here, so
-        # the screens, report, and artifacts below still upload.
-        timeout-minutes: 45
         env:
           AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
           GITHUB_TOKEN: ${{ inputs.agent-device-version == '' && github.token || '' }}
@@ -368,7 +368,7 @@ jobs:
       matrix:
         include:
           - platform: ios
-            runs-on: macos-26
+            runs-on: blacksmith-6vcpu-macos-26
           - platform: android
             runs-on: ubuntu-24.04
     steps:
