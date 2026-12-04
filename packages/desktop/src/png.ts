@@ -1,5 +1,5 @@
 /** Screenshot masking: a window capture decoded with @swc/anyformat-image, cropped to the window, its secure regions painted black, encoded again. */
-import { decode, encode } from '@swc/anyformat-image';
+import { alphaBoundsSync, decode, encode } from '@swc/anyformat-image';
 import type { Rect } from './nodes.ts';
 
 /** An 8-bit RGBA image, rows top to bottom. */
@@ -94,22 +94,13 @@ function insideOutline(box: { x: number; y: number; width: number; height: numbe
   return { x: box.x + extraWidth / 2, y: box.y + extraHeight / 2, width: expected.width, height: expected.height };
 }
 
-/** The smallest box holding every fully opaque pixel; undefined when there is none. */
+/**
+ * The smallest box holding every fully opaque pixel; undefined when there is
+ * none. The synchronous form: the scan takes about 0.1 ms on a Retina
+ * window, less than the copy of the pixels the asynchronous one makes.
+ */
 function opaqueBox(image: Rgba): { x: number; y: number; width: number; height: number } | undefined {
-  let left = image.width;
-  let top = image.height;
-  let right = -1;
-  let bottom = -1;
-  for (let y = 0; y < image.height; y += 1) {
-    for (let x = 0; x < image.width; x += 1) {
-      if (image.data[(y * image.width + x) * 4 + 3] !== 255) continue;
-      if (x < left) left = x;
-      if (x > right) right = x;
-      if (y < top) top = y;
-      if (y > bottom) bottom = y;
-    }
-  }
-  return right < 0 ? undefined : { x: left, y: top, width: right - left + 1, height: bottom - top + 1 };
+  return alphaBoundsSync(image, { minAlpha: 255 }) ?? undefined;
 }
 
 function crop(image: Rgba, box: { x: number; y: number; width: number; height: number }): Rgba {

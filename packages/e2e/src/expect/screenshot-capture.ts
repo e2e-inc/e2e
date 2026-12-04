@@ -7,7 +7,7 @@
 
 import type { LocatorExpression } from '@e2e-dev/core/lib/engine/surface';
 import { ConfigurationError, isE2EError } from '@e2e-dev/core/lib/internal/errors';
-import { clipBox, cropImage, decodePng, fillBoxes, resampleImage, type ImageBox, type RgbaImage } from '@e2e-dev/core/lib/internal/image';
+import { clipBox, cropImage, decodePngResized, fillBoxes, type ImageBox, type RgbaImage } from '@e2e-dev/core/lib/internal/image';
 import { clipOutsideViewport, describeClip, type ScreenshotRegion } from '@e2e-dev/core/lib/internal/screenshot-region';
 import type { ReadWindow } from '@e2e-dev/core/lib/internal/time';
 import { isNodeVisible } from '@e2e-dev/core/lib/locator/engine';
@@ -67,8 +67,7 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
   const { pixels } = observation;
   if (pixels === undefined) return { missing: 'the engine returned no screenshot' };
   const scale = pixels.scale > 0 ? pixels.scale : 1;
-  const raw = await decodePng(pixels.data);
-  let image = resampleImage(raw, Math.max(1, Math.round(raw.width / scale)), Math.max(1, Math.round(raw.height / scale)));
+  let image = await decodePngResized(pixels.data, (raw) => ({ width: Math.max(1, Math.round(raw.width / scale)), height: Math.max(1, Math.round(raw.height / scale)) }));
   // How far the page is scrolled on a full page: where the viewport, and every node rect, sits in the image.
   const scroll = pixels.scroll ?? { x: 0, y: 0 };
   let corner = { x: 0, y: 0 };

@@ -11,7 +11,7 @@
 
 import type { ObservationPixels } from '../engine/surface.ts';
 import { InfrastructureError } from '../internal/errors.ts';
-import { decodePng, encodePng, resampleImage, type RgbaImage } from '../internal/image.ts';
+import { resizePng } from '../internal/image.ts';
 
 /**
  * Longest side a model-bound screenshot keeps, in image pixels. Measured on
@@ -42,13 +42,12 @@ export async function downscalePixels<P extends ObservationPixels>(pixels: P, ma
   const factor = maxLongSide / longSide;
   const width = Math.max(1, Math.round(pixels.width * factor));
   const height = Math.max(1, Math.round(pixels.height * factor));
-  let source: RgbaImage;
+  let data: Uint8Array;
   try {
-    source = await decodePng(pixels.data);
+    data = await resizePng(pixels.data, { width, height });
   } catch (cause) {
     if (cause instanceof InfrastructureError) throw cause;
     return pixels;
   }
-  const data = await encodePng(resampleImage(source, width, height));
   return { ...pixels, data, width, height, scale: pixels.scale * (width / pixels.width) };
 }

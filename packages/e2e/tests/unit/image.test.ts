@@ -2,7 +2,7 @@
 
 import { crc32, deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { clipBox, compareImages, cropImage, decodePng, diffImage, encodePng, fillBoxes, resampleImage, type RgbaImage } from '@e2e-dev/core/lib/internal/image';
+import { clipBox, compareImages, cropImage, decodePng, decodePngResized, diffImage, encodePng, fillBoxes, resizePng, type RgbaImage } from '@e2e-dev/core/lib/internal/image';
 
 /** A width by height image of one gray level. */
 function gray(width: number, height: number, level: number): RgbaImage {
@@ -214,10 +214,20 @@ describe('image', () => {
     expect([...bytes]).toEqual(Array.from({ length: 16 }, () => 0));
   });
 
-  it('averages the pixels each target pixel covers when it resamples', () => {
-    const image: RgbaImage = { width: 2, height: 1, data: new Uint8Array([0, 0, 0, 255, 200, 200, 200, 255]) };
-    expect([...resampleImage(image, 1, 1).data]).toEqual([100, 100, 100, 255]);
-    expect(resampleImage(image, 2, 1)).toBe(image);
+  it('averages the pixels each target pixel covers when it resizes a PNG, and decodes one at its own size as stored', async () => {
+    const stored = await encodePng({ width: 2, height: 1, data: new Uint8Array([0, 0, 0, 255, 200, 200, 200, 255]) });
+    const resized = await decodePngResized(stored, (size) => ({ width: size.width / 2, height: size.height }));
+    expect(resized).toMatchObject({ width: 1, height: 1 });
+    expect([...resized.data]).toEqual([100, 100, 100, 255]);
+    expect([...(await decodePng(await resizePng(stored, { width: 1, height: 1 }))).data]).toEqual([100, 100, 100, 255]);
+    expect([...(await decodePngResized(stored, (size) => size)).data]).toEqual([0, 0, 0, 255, 200, 200, 200, 255]);
+  });
+
+  it('rounds a box average half up, as the resampled baselines were written', async () => {
+    // Four pixels into two: each target averages a pair, 1.5 and 4.5.
+    const stored = await encodePng({ width: 4, height: 1, data: new Uint8Array([1, 1, 1, 255, 2, 2, 2, 255, 3, 3, 3, 255, 6, 6, 6, 255]) });
+    const resized = await decodePngResized(stored, () => ({ width: 2, height: 1 }));
+    expect([...resized.data]).toEqual([2, 2, 2, 255, 5, 5, 5, 255]);
   });
 
   it('reports a size mismatch, and counts differing pixels against maxDiffPixels and maxDiffPixelRatio, the smaller one when both are set', async () => {

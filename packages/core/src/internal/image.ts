@@ -1,6 +1,6 @@
 /**
  * RGBA images in memory: PNG decoding and encoding and comparing two images
- * (on `@swc/anyformat-image`), resampling, cropping, and painting boxes.
+ * and resampling (on `@swc/anyformat-image`), cropping, and painting boxes.
  *
  * The codec calls are asynchronous: they run on libuv's thread pool, so a
  * full-page screenshot (hundreds of milliseconds to encode) never stalls the
@@ -29,17 +29,17 @@ export interface ImageBox {
   readonly height: number;
 }
 
-/** `@swc/anyformat-image`, loaded on the first PNG decoded, encoded, or compared. */
+/** `@swc/anyformat-image`, loaded on the first PNG decoded, encoded, resized, or compared. */
 let addon: typeof AnyformatImage | undefined;
 
 /**
- * `@swc/anyformat-image`, loaded when the first PNG is decoded, encoded, or
- * compared rather than when e2e loads, so a command or a test that touches
- * no screenshot (`--version`, `--help`, `doctor`) still runs without its
- * native binding. npm leaves that binding out with `--omit=optional`, and
- * from a lockfile written on another platform (npm/cli#4828); the package
- * publishes no binding for Linux on ppc64, s390x, or riscv64. The error
- * names the binding and the way back.
+ * `@swc/anyformat-image`, loaded when the first PNG is decoded, encoded,
+ * resized, or compared rather than when e2e loads, so a command or a test
+ * that touches no screenshot (`--version`, `--help`, `doctor`) still runs
+ * without its native binding. npm leaves that binding out with
+ * `--omit=optional`, and from a lockfile written on another platform
+ * (npm/cli#4828); the package publishes no binding for Linux on ppc64,
+ * s390x, or riscv64. The error names the binding and the way back.
  */
 function codec(): typeof AnyformatImage {
   if (addon !== undefined) return addon;
@@ -57,6 +57,9 @@ function codec(): typeof AnyformatImage {
   return addon;
 }
 
+/** How every PNG is read: PNG only, the stored pixels, an EXIF orientation ignored (see `decodePng`). */
+const PNG_INPUT = { formats: ['png'], orientation: 'ignore' } as const;
+
 /**
  * Decodes PNG bytes to 8-bit RGBA: any color type, at 1 to 16 bits or with a
  * palette; throws on anything else. The pixels are the ones the file stores,
@@ -64,7 +67,7 @@ function codec(): typeof AnyformatImage {
  * every coordinate on a screenshot is relative to.
  */
 export async function decodePng(bytes: Uint8Array): Promise<RgbaImage> {
-  const { width, height, data } = await codec().decode(bytes, { formats: ['png'], orientation: 'ignore' });
+  const { width, height, data } = await codec().decode(bytes, PNG_INPUT);
   return { width, height, data: plain(data) };
 }
 
@@ -85,54 +88,34 @@ function plain(buffer: Buffer): Uint8Array {
   return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
 }
 
-/** Resamples an image to `width` by `height` with a box filter; the input itself when it already has that size. */
-export function resampleImage(image: RgbaImage, width: number, height: number): RgbaImage {
-  if (image.width === width && image.height === height) return image;
-  const data = new Uint8Array(width * height * 4);
-  boxResample(image.data, image.width, image.height, data, width, height);
-  return { width, height, data };
+/** A width and a height in pixels. */
+export interface ImageSize {
+  readonly width: number;
+  readonly height: number;
 }
 
-/** Averages, per channel, every source pixel a target pixel covers. RGBA, 8 bits per channel. */
-function boxResample(
-  source: Uint8Array,
-  sourceWidth: number,
-  sourceHeight: number,
-  target: Uint8Array,
-  targetWidth: number,
-  targetHeight: number,
-): void {
-  const xRatio = sourceWidth / targetWidth;
-  const yRatio = sourceHeight / targetHeight;
-  for (let ty = 0; ty < targetHeight; ty += 1) {
-    const y0 = Math.floor(ty * yRatio);
-    const y1 = Math.min(sourceHeight, Math.max(y0 + 1, Math.floor((ty + 1) * yRatio)));
-    for (let tx = 0; tx < targetWidth; tx += 1) {
-      const x0 = Math.floor(tx * xRatio);
-      const x1 = Math.min(sourceWidth, Math.max(x0 + 1, Math.floor((tx + 1) * xRatio)));
-      let r = 0;
-      let g = 0;
-      let b = 0;
-      let a = 0;
-      let count = 0;
-      for (let y = y0; y < y1; y += 1) {
-        let offset = (y * sourceWidth + x0) * 4;
-        for (let x = x0; x < x1; x += 1) {
-          r += source[offset]!;
-          g += source[offset + 1]!;
-          b += source[offset + 2]!;
-          a += source[offset + 3]!;
-          offset += 4;
-          count += 1;
-        }
-      }
-      const at = (ty * targetWidth + tx) * 4;
-      target[at] = Math.round(r / count);
-      target[at + 1] = Math.round(g / count);
-      target[at + 2] = Math.round(b / count);
-      target[at + 3] = Math.round(a / count);
-    }
-  }
+/**
+ * Decodes PNG bytes at the size `size` gives for the stored one, resampled
+ * with a box filter: each channel of a target pixel is the mean of the
+ * source pixels it covers, rounded half up. Decoding and resampling are one
+ * call on the thread pool, so the event loop copies only the PNG bytes, not
+ * the pixels.
+ */
+export async function decodePngResized(bytes: Uint8Array, size: (stored: ImageSize) => ImageSize): Promise<RgbaImage> {
+  const stored = codec().readImageInfoSync(bytes, { formats: ['png'] });
+  const { width, height } = size(stored);
+  if (width === stored.width && height === stored.height) return await decodePng(bytes);
+  const resized = await codec().resize(bytes, { width, height, filter: 'box', decode: PNG_INPUT });
+  return { width: resized.width, height: resized.height, data: plain(resized.data) };
+}
+
+/**
+ * PNG bytes resampled to `size` with the box filter of `decodePngResized`
+ * and encoded again, each row adaptively filtered: decoding, resampling, and
+ * encoding are one call on the thread pool.
+ */
+export async function resizePng(bytes: Uint8Array, size: ImageSize): Promise<Uint8Array> {
+  return plain(await codec().resize(bytes, { ...size, filter: 'box', decode: PNG_INPUT, output: { format: 'png', filter: 'adaptive' } }));
 }
 
 /** The part of `box` inside the image, on whole pixels; undefined when none of it is. */
