@@ -617,7 +617,7 @@ fn scroll(element: &Element, direction: &str, pages: f64, guard: &Guard) -> Outc
             format!("the element does not scroll {}", if vertical { "vertically" } else { "horizontally" }),
         ));
     }
-    let target = (percent + sign * pages * view).clamp(0.0, 100.0);
+    let target = scroll_target(percent, view, sign * pages);
     guard.go("scroll")?;
     if proxied(element)
         && let Some(hwnd) = element.native_window()
@@ -631,6 +631,15 @@ fn scroll(element: &Element, direction: &str, pages: f64, guard: &Guard) -> Outc
         unsafe { scroll.SetScrollPercent(target, UIA_ScrollPatternNoScroll) }
     };
     outcome.map_err(|error| uia::failed(&error, "scroll"))
+}
+
+/// Where a scroll by `pages` of the view ends, as a percent of the scrollable range. `ScrollPercent` runs over the range
+/// the content scrolls (the content less the view), and `ViewSize` is the view as a percent of the whole content, so a
+/// page is `view / (100 - view)` of the range, as macOS reckons a page against the content less the view. A view
+/// UI Automation does not report (no size, or the whole content) moves a quarter of the range per page.
+fn scroll_target(percent: f64, view: f64, pages: f64) -> f64 {
+    let page = if view > 0.0 && view < 100.0 { view / (100.0 - view) * 100.0 } else { 25.0 };
+    (percent + pages * page).clamp(0.0, 100.0)
 }
 
 /// Scrolls a control that is a window of its own to `percent` of its range with its own scroll messages, as the end
@@ -844,7 +853,19 @@ pub fn close_window(pid: i32, window: u32, input_id: Option<u32>, deadline: Inst
 
 #[cfg(test)]
 mod tests {
-    use super::main_provider_is_proxy;
+    use super::{main_provider_is_proxy, scroll_target};
+
+    #[test]
+    fn scrolls_a_page_of_the_view_over_the_scrollable_range() {
+        // Content of 2000 px in a 1000 px view: the view is half the content, and one page is the whole range.
+        assert_eq!(scroll_target(0.0, 50.0, 1.0), 100.0);
+        // Content of 4000 px in a 1000 px view: a page is a third of the 3000 px range.
+        assert!((scroll_target(0.0, 25.0, 1.0) - 100.0 / 3.0).abs() < 1e-9);
+        assert!((scroll_target(50.0, 25.0, -0.5) - (50.0 - 50.0 / 3.0)).abs() < 1e-9);
+        assert_eq!(scroll_target(90.0, 25.0, 1.0), 100.0);
+        assert_eq!(scroll_target(10.0, 25.0, -1.0), 0.0);
+        assert_eq!(scroll_target(0.0, 0.0, 1.0), 25.0);
+    }
 
     #[test]
     fn names_ui_automations_own_proxies_as_the_main_provider() {

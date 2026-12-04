@@ -47,6 +47,21 @@ test.describe('controls window on Windows', () => {
     await expect(screen.getByTestId('controls-status')).toHaveText('Selected Item 40');
   });
 
+  test('scrolls a list half a view per swipe, so two swipes move it one view', async ({ screen }) => {
+    const list = screen.getByRole('listbox', 'Items');
+    const item = (index: number) => screen.getByText(`Item ${index}`, { exact: true });
+    // The list shows Item 1 to Item `shown` at the top.
+    let shown = 0;
+    while (await item(shown + 1).isVisible()) shown += 1;
+    expect(shown).toBeGreaterThan(2);
+    await list.swipe({ direction: 'down' });
+    await list.swipe({ direction: 'down' });
+    // One view down, the item after the last one shown is at the top.
+    await expect(item(shown)).toBeHidden();
+    await expect(item(shown + 1)).toBeVisible();
+    await expect(item(2 * shown)).toBeVisible();
+  });
+
   test('presses keys into a field of an app in the background, and types into it', async ({ screen }) => {
     // The keys go into the app's own message queue: it must not be the app in front, before or after.
     expect(frontmost()).not.toBe(TESTBED_APP);
