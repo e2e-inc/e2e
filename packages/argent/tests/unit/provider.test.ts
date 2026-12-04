@@ -86,6 +86,11 @@ it('runs a SIM_REMOTE_BIN path relative to the project root', async () => {
   expect((await recorded())[0]).toMatch(/^login /);
 });
 
+it('runs sim-remote from PATH when SIM_REMOTE_BIN is blank', async () => {
+  await expect(argent({ device: 'iPhone 99' }).acquire(request({}, { SIM_REMOTE_BIN: ' ', PATH: `${path.dirname(simRemote)}:${process.env['PATH']}` }))).rejects.toThrow(/no simulator/);
+  expect((await recorded())[0]).toMatch(/^login /);
+});
+
 it('runs sim-remote in the lease session with the resolved key, over ARGENT_CLOUD_ names in the run environment', async () => {
   await expect(argent({ device: 'iPhone 99' }).acquire(request({}, { ARGENT_CLOUD_SESSION: 'shared', ARGENT_CLOUD_API_KEY: ' key ' }))).rejects.toThrow(/no simulator/);
   const used = new Set((await readFile(`${calls}.env`, 'utf8')).split('\n').filter(Boolean));

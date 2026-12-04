@@ -93,7 +93,7 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
         throw new ConfigurationError('INVALID_CONFIG', `argent(): DEVELOPER_DIR is ${developerDir}, where agent-device finds no Xcode version files. Unset it: without an Xcode the provider uses a stand-in`);
       }
       const hostPath = request.env['PATH'] ?? '';
-      const configured = options.simRemote ?? request.env['SIM_REMOTE_BIN'] ?? 'sim-remote';
+      const configured = options.simRemote ?? (request.env['SIM_REMOTE_BIN']?.trim() || 'sim-remote');
       // A path is relative to the project, not to this process's directory; every later process gets it absolute.
       const bin = configured.includes('/') ? path.resolve(request.projectRoot, configured) : configured;
       const resolved = await resolveExecutable(bin, hostPath);
