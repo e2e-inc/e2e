@@ -492,14 +492,14 @@ is not the key window gets none.
   rejected.
 - `ControlOrMeta` is Command on macOS and Control on Windows. `Meta` is
   Command on macOS and the Windows key on Windows.
-- The engine refuses shortcuts that quit, log out, force-quit, or lock the
-  session, with or without more modifiers. End the app with
-  [`desktop.closeApp()`](#closeapp).
+- The engine refuses shortcuts that quit, log out, force-quit, lock the
+  session, or switch away from the app, with or without more modifiers. End
+  the app with [`desktop.closeApp()`](#closeapp).
 
   | OS | Refused |
   | --- | --- |
   | macOS | `ControlOrMeta+q`, `ControlOrMeta+Alt+Escape`, `ControlOrMeta+Shift+Backspace` |
-  | Windows | `Alt+F4`, `Meta+l`, `Control+Alt+Delete` |
+  | Windows | Every shortcut with `Meta` (the Windows key), `Alt+F4`, `Alt+Tab`, `Alt+Escape`, `Control+Alt+Delete`, `Control+Shift+Escape` |
 - A capital letter alone types a capital, as `Shift+a` does. Under
   `ControlOrMeta`, `Meta`, `Control`, or `Alt` a letter's case does not matter, as on
   the web: `ControlOrMeta+A` is `ControlOrMeta+a`. Add `Shift` for a shortcut

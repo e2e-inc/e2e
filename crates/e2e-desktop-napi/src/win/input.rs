@@ -173,15 +173,23 @@ fn shifted(character: char) -> Option<char> {
     None
 }
 
-/// Refuses a shortcut that closes the app's window, locks the session, or opens the security screen: the engine ends
-/// the app itself, with `closeApp`.
+/// Refuses a shortcut that closes the app's window, locks the session, opens the security screen or the Task Manager,
+/// or switches to another app or the desktop: none of them acts on the app under test. Every combo with the Windows
+/// key is one of Windows' own (show the desktop, Run, minimize every window), so all are refused. The engine ends the
+/// app itself, with `closeApp`.
 fn refuse_session_shortcut(combo: &Combo) -> Outcome<()> {
     let has = |modifier| combo.modifiers.contains(&modifier);
+    if has(Modifier::Windows) {
+        return Err(Failure::refused(codes::POLICY_DENIED, "a shortcut with the Windows key is Windows' own, not the app's"));
+    }
+    if (combo.key == VK_TAB || combo.key == VK_ESCAPE) && has(Modifier::Alt) {
+        return Err(Failure::refused(codes::POLICY_DENIED, "Alt-Tab and Alt-Escape switch to another app"));
+    }
+    if combo.key == VK_ESCAPE && has(Modifier::Control) && has(Modifier::Shift) {
+        return Err(Failure::refused(codes::POLICY_DENIED, "Control-Shift-Escape opens the Task Manager"));
+    }
     if combo.key == VIRTUAL_KEY(VK_F1.0 + 3) && has(Modifier::Alt) {
         return Err(Failure::refused(codes::POLICY_DENIED, "Alt-F4 closes the app's window; end the app with closeApp"));
-    }
-    if combo.key == VIRTUAL_KEY(b'L' as u16) && has(Modifier::Windows) {
-        return Err(Failure::refused(codes::POLICY_DENIED, "Windows-L locks the session"));
     }
     if combo.key == VK_DELETE && has(Modifier::Control) && has(Modifier::Alt) {
         return Err(Failure::refused(codes::POLICY_DENIED, "Control-Alt-Delete opens the security screen"));
@@ -446,7 +454,12 @@ mod tests {
         assert_eq!(parse_combo("alt+f4").expect_err("refused").code, crate::failure::codes::POLICY_DENIED);
         assert_eq!(parse_combo("win+l").expect_err("refused").code, crate::failure::codes::POLICY_DENIED);
         assert_eq!(parse_combo("ctrl+alt+forwarddelete").expect_err("refused").code, crate::failure::codes::POLICY_DENIED);
+        for combo in ["win+d", "win+r", "win+m", "win+shift+s", "alt+tab", "alt+shift+tab", "alt+escape", "ctrl+shift+escape"] {
+            assert_eq!(parse_combo(combo).expect_err(combo).code, crate::failure::codes::POLICY_DENIED, "{combo}");
+        }
         assert!(parse_combo("alt+f").is_ok());
+        assert!(parse_combo("ctrl+tab").is_ok());
+        assert!(parse_combo("ctrl+escape").is_ok());
     }
 
     #[test]

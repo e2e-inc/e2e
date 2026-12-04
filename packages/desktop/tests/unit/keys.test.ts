@@ -56,7 +56,6 @@ describe('toCombo on Windows', () => {
   it('maps ControlOrMeta to Control and Meta to the Windows key', () => {
     expect(toCombo('ControlOrMeta+a', 'windows')).toBe('ctrl+a');
     expect(toCombo('ControlOrMeta+A', 'windows')).toBe('ctrl+A');
-    expect(toCombo('Meta+e', 'windows')).toBe('win+e');
     expect(toCombo('Shift+Tab', 'windows')).toBe('shift+tab');
   });
 
@@ -65,12 +64,20 @@ describe('toCombo on Windows', () => {
     expect(toCombo('Delete', 'windows')).toBe('forwarddelete');
   });
 
-  it('refuses the shortcuts that close the app, lock the session, or open the security screen, and leaves the Mac ones alone', () => {
-    for (const key of ['Alt+F4', 'Alt+Shift+F4', 'Meta+l', 'Meta+L', 'Control+Alt+Delete', 'ControlOrMeta+Alt+Shift+Delete']) {
+  it('refuses the shortcuts that close the app, lock the session, open the security screen, or switch away, and leaves the Mac ones alone', () => {
+    for (const key of ['Alt+F4', 'Alt+Shift+F4', 'Control+Alt+Delete', 'ControlOrMeta+Alt+Shift+Delete', 'Alt+Tab', 'Alt+Shift+Tab', 'Alt+Escape', 'Control+Shift+Escape']) {
       expect(() => toCombo(key, 'windows'), key).toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringMatching(/the desktop engine refuses to press/) }));
     }
-    expect(toCombo('Meta+q', 'windows')).toBe('win+q');
     expect(toCombo('Control+F4', 'windows')).toBe('ctrl+f4');
+    expect(toCombo('Control+Tab', 'windows')).toBe('ctrl+tab');
+    expect(toCombo('Control+Escape', 'windows')).toBe('ctrl+escape');
+  });
+
+  it('refuses every shortcut with the Windows key, which are Windows\' own', () => {
+    for (const key of ['Meta+l', 'Meta+L', 'Meta+d', 'Meta+r', 'Meta+m', 'Meta+e', 'Meta+q', 'Meta+Shift+s']) {
+      expect(() => toCombo(key, 'windows'), key).toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringMatching(/Windows key/) }));
+    }
+    expect(toCombo('Meta+e', 'macos')).toBe('cmd+e');
   });
 
   it('names Windows in what it cannot press', () => {

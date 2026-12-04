@@ -69,9 +69,10 @@ type Shortcut = { readonly key: string; readonly modifiers: readonly string[] };
 
 /**
  * The shortcuts the engine refuses to press: they quit, log out,
- * force-quit, or lock the session. It refuses any combo with one's key and
- * at least its modifiers, so `cmd+q` stands for `cmd+shift+q` and
- * `ctrl+cmd+q` too. The Windows driver refuses its own list again.
+ * force-quit, lock the session, or switch away from the app. It refuses any
+ * combo with one's key and at least its modifiers, so `cmd+q` stands for
+ * `cmd+shift+q` and `ctrl+cmd+q` too. The Windows driver refuses its own list
+ * again.
  */
 const REFUSED_SHORTCUTS: Readonly<Record<DesktopPlatform, readonly Shortcut[]>> = {
   macos: [
@@ -81,10 +82,19 @@ const REFUSED_SHORTCUTS: Readonly<Record<DesktopPlatform, readonly Shortcut[]>> 
   ],
   windows: [
     { key: 'f4', modifiers: ['alt'] },
-    { key: 'l', modifiers: ['win'] },
     { key: 'forwarddelete', modifiers: ['ctrl', 'alt'] },
+    { key: 'tab', modifiers: ['alt'] },
+    { key: 'escape', modifiers: ['alt'] },
+    { key: 'escape', modifiers: ['ctrl', 'shift'] },
   ],
 };
+
+/**
+ * Modifiers whose every combo the engine refuses: on Windows, each shortcut
+ * with the Windows key is the OS's own (show the desktop, Run, lock), never
+ * the app's.
+ */
+const REFUSED_MODIFIERS: Readonly<Record<DesktopPlatform, readonly string[]>> = { macos: [], windows: ['win'] };
 
 const OS_NAMES: Readonly<Record<DesktopPlatform, string>> = { macos: 'macOS', windows: 'Windows' };
 
@@ -116,7 +126,10 @@ export function toCombo(key: string, platform: DesktopPlatform): string {
   const modifiers = parsed.modifiers.map((modifier) => modifierName(modifier, platform));
   const pressed = name.toLowerCase();
   if (REFUSED_SHORTCUTS[platform].some((shortcut) => shortcut.key === pressed && shortcut.modifiers.every((modifier) => modifiers.includes(modifier)))) {
-    throw new EngineError('UNSUPPORTED_CAPABILITY', `the desktop engine refuses to press "${key}", a shortcut that quits, logs out, force-quits, or locks the session; end the app with desktop.closeApp()`, { retryable: false });
+    throw new EngineError('UNSUPPORTED_CAPABILITY', `the desktop engine refuses to press "${key}", a shortcut that quits, logs out, force-quits, locks the session, or switches away from the app; end the app with desktop.closeApp()`, { retryable: false });
+  }
+  if (modifiers.some((modifier) => REFUSED_MODIFIERS[platform].includes(modifier))) {
+    throw new EngineError('UNSUPPORTED_CAPABILITY', `the desktop engine refuses to press "${key}": a shortcut with the Windows key is Windows' own, not the app's`, { retryable: false });
   }
   return [...modifiers, name].join('+');
 }
