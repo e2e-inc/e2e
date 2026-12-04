@@ -111,8 +111,12 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
         bin,
         env: {
           ...definedEnv(request.env),
+          // sim-remote 1.2.0 reads the ARGENT_CLOUD_ names first, 1.0.1 only the others: an ARGENT_CLOUD_SESSION
+          // left in the run's environment would put every lease in one session.
           SIM_REMOTE_SESSION: name,
+          ARGENT_CLOUD_SESSION: name,
           SIM_ROUTER_API_KEY: apiKey,
+          ARGENT_CLOUD_API_KEY: apiKey,
           ...(request.env['ARGENT_CLOUD_URL'] ? { SIM_ROUTER_URL: request.env['ARGENT_CLOUD_URL'] } : {}),
         },
       };

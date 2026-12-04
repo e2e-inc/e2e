@@ -13,6 +13,8 @@ let calls: string;
 // A sim-remote that records its arguments and answers like one whose machine has a booted iPhone.
 const FAKE = `#!/bin/sh
 echo "$*" >>"$FAKE_CALLS"
+# The session and key sim-remote 1.2.0 would use: the ARGENT_CLOUD_ names first.
+echo "\${ARGENT_CLOUD_SESSION:-$SIM_REMOTE_SESSION} \${ARGENT_CLOUD_API_KEY:-$SIM_ROUTER_API_KEY}" >>"$FAKE_CALLS.env"
 case "$1 $2" in
   "login "*) echo "Acquired machine m1." ;;
   "simctl list") echo '{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-26-0":[{"udid":"U1","name":"'"$FAKE_SIMULATOR"'","state":"Booted"}]}}' ;;
@@ -76,6 +78,12 @@ it('logs out, stops the session daemon and removes the lease when acquire fails 
   const kept = log.mock.calls.map(([line]) => /diagnostic logs in (\S+)/.exec(String(line))?.[1]).find(Boolean);
   expect(kept).toBeDefined();
   expect((await stat(path.dirname(kept!))).mode & 0o777).toBe(0o700);
+});
+
+it('runs sim-remote in the lease session with the resolved key, over ARGENT_CLOUD_ names in the run environment', async () => {
+  await expect(argent({ device: 'iPhone 99' }).acquire(request({}, { ARGENT_CLOUD_SESSION: 'shared', ARGENT_CLOUD_API_KEY: ' key ' }))).rejects.toThrow(/no simulator/);
+  const used = new Set((await readFile(`${calls}.env`, 'utf8')).split('\n').filter(Boolean));
+  expect([...used]).toEqual([expect.stringMatching(/^e2e-[0-9a-f]{12} key$/)]);
 });
 
 it('rejects a runner archive that does not match the release sha256, and does not cache it', async () => {
