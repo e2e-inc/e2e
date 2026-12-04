@@ -48,9 +48,9 @@ export function startDaemon(request: DriverRequest, env: NodeJS.ProcessEnv, sign
       if (reply.ok) resolve();
       else reject(new Error(reply.error ?? 'the Argent driver returned no answer'));
     });
-    child.once('exit', () => {
+    child.once('exit', (code, exitSignal) => {
       signal.removeEventListener('abort', abort);
-      if (!answered) reject(signal.aborted ? signal.reason : new Error('the Argent driver exited before the daemon started'));
+      if (!answered) reject(signal.aborted ? signal.reason : new Error(`the Argent driver exited (${exitSignal ?? `code ${code}`}) before the daemon started`));
     });
     child.send(request);
   });
