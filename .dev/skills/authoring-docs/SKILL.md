@@ -159,8 +159,9 @@ Names of the config's targets the test runs on.
   change or a release the maintainer calls) makes the next release `0.27.0`,
   not `0.26.2`. Always write `major.minor.patch`.
 - **Name the package that ships it**, in backticks. Write `e2e` for anything
-  in the runner or `@e2e-dev/core`, since the two share one version. An
-  engine or integration option names its own package
+  in the runner or `@e2e-dev/core`, since the two share one version, except
+  on a page for `@e2e-dev/core` without `e2e` (`docs/core.mdx`), which names
+  `@e2e-dev/core`. An engine or integration option names its own package
   (`@e2e-dev/web` 0.17.3). When an API needs both, name both.
 - **Put it where the reader meets the API.** A reference entry gets
   "Available from `<package>` <version>." as its own line under the heading.

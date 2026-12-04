@@ -18,9 +18,9 @@ import { split } from './docs-prose.ts';
  * A package, in backticks or not, and the version after it: "`e2e` 0.27.0", "@e2e-dev/web 0.16.1".
  * A version has a dot, so "`e2e` 3 times" and a numbered list item on the next line are not one.
  */
-const MENTION = /(?<![\w@/.-])(`?)(e2e|@e2e-dev\/[a-z0-9-]+)\1\s+v?(\d+\.\d+(?:\.\d+)*)\b/g;
+const MENTION = /(?<![\w@/.-])(`?)(e2e|@e2e-dev\/[a-z0-9-]+)\1\s+v?(\d+\.\d+(?:\.\d+)*(?:-[0-9A-Za-z.-]*[0-9A-Za-z])?)\b/g;
 const CHANGELOG_HEADING = /^## (\d+\.\d+\.\d+\S*)\s*$/gm;
-const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
+const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const BUMPS = ['patch', 'minor', 'major'] as const;
 
 type Bump = (typeof BUMPS)[number];
@@ -28,7 +28,7 @@ type Bump = (typeof BUMPS)[number];
 export interface VersionMention {
   /** The package named in backticks. */
   name: string;
-  /** The version as written, which may lack its patch. */
+  /** The version as written, prerelease suffix included, which may lack its patch. */
   version: string;
   /** The 1-based line of the package name in the page. */
   line: number;

@@ -89,6 +89,12 @@ describe('mentionProblem', () => {
     assert.match(problem('e2e', '0.26.2') ?? '', /never released and is not the next release \(the next release is 0\.27\.0/);
   });
 
+  it('refuses a prerelease of the next release, reading the whole version', () => {
+    const [mention] = versionMentions('Available from `e2e` 0.27.0-rc.999.');
+    assert.equal(mention?.version, '0.27.0-rc.999');
+    assert.match(mentionProblem(mention ?? { name: '', version: '', line: 0 }, released, next) ?? '', /0\.27\.0-rc\.999 was never released/);
+  });
+
   it('refuses a version without its patch, and a package that does not publish', () => {
     assert.match(problem('e2e', '0.27') ?? '', /not a full version/);
     assert.match(problem('@e2e-dev/integrations', '0.1.0') ?? '', /not a package that publishes/);
