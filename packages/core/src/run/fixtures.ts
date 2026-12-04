@@ -21,7 +21,7 @@ import { sessionRecordings } from './recordings.ts';
 import { resolveSecretValue, sessionLedger } from './secrecy.ts';
 import { baseUrlOf, resolveNavigationUrl } from '../internal/urls.ts';
 import { FixtureRecorder } from './fixture-recording.ts';
-import { createContext, type ContextMaker } from './context.ts';
+import { createContext, windowScreen, type ContextMaker } from './context.ts';
 import { FIRST_SCREEN } from '../engine/contract.ts';
 import { createRequest } from './request.ts';
 import type { AttemptBudget } from './budget.ts';
@@ -310,6 +310,14 @@ interface CoreFixtureContext {
 
 type CoreFixtureValues = AttemptFixtures['fixtures'];
 
+/** What the engine adds to each screen (`Engine.members.screen`), declared over that screen's own context. */
+function screenMembers(environment: AttemptEnvironment, base: ScreenContext): ((own: ScreenContext) => object) | undefined {
+  const declared = environment.target.engine.members?.screen;
+  if (declared === undefined) return undefined;
+  const recorder = new FixtureRecorder(environment, () => base.engine.actionTimeout);
+  return (own) => recorder.require('screen', declared(fixtureContext(environment, own.engine, own, recorder)));
+}
+
 /**
  * What the built-in fixtures of a target are read from: its name, its
  * platform, its engine's name, fixtures, and isolation, and the fixture
@@ -352,7 +360,13 @@ export const CORE_FIXTURES: { readonly [Name in keyof CoreFixtureValues]: CoreFi
     },
   },
   app: { scope: 'engine', create: ({ environment, pinned }) => createApp(environment, pinned.engine) },
-  screen: { scope: 'engine', create: ({ pinned }) => createScreen(pinned) },
+  screen: {
+    scope: 'engine',
+    create({ environment, pinned }) {
+      const screen = createScreen(pinned);
+      return environment.session.windows.addressable ? windowScreen(screen, pinned, FIRST_SCREEN, screenMembers(environment, pinned)) : screen;
+    },
+  },
   context: {
     scope: 'test',
     create({ environment, screenContext, fixtures }) {
@@ -378,10 +392,7 @@ export const CORE_FIXTURES: { readonly [Name in keyof CoreFixtureValues]: CoreFi
           members?.context === undefined
             ? undefined
             : () => recorder.require('context', members.context!(fixtureContext(environment, screenContext.engine, screenContext, recorder))),
-        screenMembers:
-          members?.screen === undefined
-            ? undefined
-            : (own) => recorder.require('screen', members.screen!(fixtureContext(environment, own.engine, own, recorder))),
+        screenMembers: screenMembers(environment, screenContext),
       });
     },
   },

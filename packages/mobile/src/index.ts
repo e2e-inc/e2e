@@ -21,7 +21,7 @@ export { default } from './engine-entry.ts';
  * its state between attempts, so `device`, `app`, and `screen` are worker
  * fixtures, which `beforeAll` and `afterAll` receive too.
  */
-export const test = runnerTest().extend<{}, MobileFixtures & Pick<TestFixtures, 'app' | 'screen'>>();
+export const test = runnerTest().extend<Pick<MobileFixtures, 'context'>, Omit<MobileFixtures, 'context'> & Pick<TestFixtures, 'app'>>();
 
 /** `describe` and the hooks, the same functions as `test.describe` and `test.beforeEach`, typed with the `device` fixture. */
 export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;

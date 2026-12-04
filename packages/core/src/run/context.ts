@@ -28,7 +28,7 @@ export interface ContextParts {
   readonly app: App;
   /** Read on first use: acquiring an agent checks its model, which a test that never names one must not pay for. */
   readonly agent: () => Agent;
-  /** The context's own `screen`: pinned to the first screen where the engine addresses screens. */
+  /** The context's own `screen`: the `screen` fixture, a window screen pinned to the first one where the engine addresses screens. */
   readonly screen: Screen;
   /** The screen context whose engine names no screen, which every other screen's is made from. */
   readonly base: ScreenContext;
@@ -53,7 +53,7 @@ function addMembers<T extends object>(core: T, members: object, what: string): T
  * A screen with the window members, over a screen context whose engine names
  * it. `id` is an engine id, or `FIRST_SCREEN` for the pinned one.
  */
-export function asWindowScreen(screen: Screen, context: ScreenContext, id: string): WindowScreen {
+function asWindowScreen(screen: Screen, context: ScreenContext, id: string): WindowScreen {
   const { engine, steps } = context;
   const { windows } = engine.session;
   const find = async (): Promise<EngineScreen | undefined> =>
@@ -68,6 +68,12 @@ export function asWindowScreen(screen: Screen, context: ScreenContext, id: strin
     activate: (): Promise<void> => steps.run('screen', 'screen.activate', '', () => windows.activate(id, engine.operation())),
     close: (): Promise<void> => steps.run('screen', 'screen.close', '', () => windows.close(id, engine.operation())),
   });
+}
+
+/** `screen` as the window screen `id` names, with what the engine adds to a screen. */
+export function windowScreen(screen: Screen, context: ScreenContext, id: string, members: ((context: ScreenContext) => object) | undefined): WindowScreen {
+  const built = asWindowScreen(screen, context, id);
+  return members === undefined ? built : addMembers(built, members(context), 'screen');
 }
 
 function matches(screen: EngineScreen, match: ScreenMatcher | undefined): boolean {
@@ -99,13 +105,12 @@ export function createContext(parts: ContextParts): Context {
     create: (options) => parts.create(options),
     close: () => parts.close(),
   };
-  if (parts.members !== undefined) addMembers(context, parts.members(), 'context');
-  if (!windows.addressable) return context;
+  // Last, so an engine member cannot take the name of any core one, the window members included.
+  const withOwn = <T extends Context>(built: T): T => (parts.members === undefined ? built : addMembers(built, parts.members(), 'context'));
+  if (!windows.addressable) return withOwn(context);
 
-  const withMembers = (screen: WindowScreen, screenContext: ScreenContext): WindowScreen =>
-    parts.screenMembers === undefined ? screen : addMembers(screen, parts.screenMembers(screenContext), 'screen');
-  const pinnedContext: ScreenContext = { ...base, engine: engine.onScreen(FIRST_SCREEN) };
-  const first = withMembers(asWindowScreen(parts.screen, pinnedContext, FIRST_SCREEN), pinnedContext);
+  // The `screen` fixture is already a window screen: a test reads its members without naming `context`.
+  const first = parts.screen as WindowScreen;
   // One object per screen for the whole attempt, so a test can compare the screens two calls gave.
   const held = new Map<string, WindowScreen>();
   const screenOf = (listed: EngineScreen): WindowScreen => {
@@ -113,7 +118,7 @@ export function createContext(parts: ContextParts): Context {
     let screen = held.get(listed.id);
     if (screen === undefined) {
       const screenContext: ScreenContext = { ...base, engine: engine.onScreen(listed.id) };
-      screen = withMembers(asWindowScreen(createScreen(screenContext), screenContext, listed.id), screenContext);
+      screen = windowScreen(createScreen(screenContext), screenContext, listed.id, parts.screenMembers);
       held.set(listed.id, screen);
     }
     return screen;
@@ -149,5 +154,5 @@ export function createContext(parts: ContextParts): Context {
         }
       : {}),
   });
-  return windowed;
+  return withOwn(windowed);
 }

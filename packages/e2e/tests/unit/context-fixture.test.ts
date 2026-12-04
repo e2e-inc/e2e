@@ -246,8 +246,17 @@ describe('engine members', () => {
     expect(await popup!.title()).toBe('Popup');
   });
 
+  it('gives the screen fixture its window and engine members without the context being read', async () => {
+    const { fake, fixtures } = windowed({ members });
+    const screen = fixtures.screen as WindowScreen & { whoami(): Promise<string | undefined> };
+    expect(await screen.whoami()).toBe(FIRST_SCREEN);
+    expect(await screen.isClosed()).toBe(false);
+    expect(fake.fixtureCalls).toEqual([`whoami:${FIRST_SCREEN}`]);
+  });
+
   it.each([
     ['context', 'name', 'the engine\'s context member "name" would replace the core one'],
+    ['context', 'screens', 'the engine\'s context member "screens" would replace the core one'],
     ['screen', 'getByRole', 'the engine\'s screen member "getByRole" would replace the core one'],
     ['screen', 'title', 'the engine\'s screen member "title" would replace the core one'],
   ] as const)('refuses a %s member named %s, which a core member already is', async (where, name, message) => {
