@@ -53,9 +53,13 @@ pub fn bounded<T: Send + 'static>(kind: Kind, key: isize, wait: Duration, call: 
     let release = Release(kind, key);
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
-        let _release = release;
-        super::prepare_thread();
-        let _ = sender.send(call());
+        // The key is given back before the answer is sent, so a caller that has the answer finds it free.
+        let answer = {
+            let _release = release;
+            super::prepare_thread();
+            call()
+        };
+        let _ = sender.send(answer);
     });
     match receiver.recv_timeout(wait) {
         Ok(answer) => Bounded::Done(answer),
@@ -105,6 +109,14 @@ mod tests {
                 _ if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
                 _ => panic!("the key stayed held after the call ended"),
             }
+        }
+    }
+
+    #[test]
+    fn frees_the_key_before_the_caller_has_the_answer() {
+        for _ in 0..200 {
+            assert!(matches!(bounded(Kind::Capture, -3, Duration::from_secs(5), || 1), Bounded::Done(1)));
+            assert!(matches!(bounded(Kind::Capture, -3, Duration::from_secs(5), || 2), Bounded::Done(2)));
         }
     }
 }
