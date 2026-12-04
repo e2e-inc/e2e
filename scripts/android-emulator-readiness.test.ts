@@ -208,8 +208,7 @@ test('preparation gives the dismissal its own budget when non-secure state arriv
   assert.equal(result.status, 0, result.stderr);
   assert.equal(dismissedAt.length, 1);
   // Each readiness call is bounded by what is left of its budget, so a hung adb cannot outlive it.
-  const reads = timed.filter((call) => call.command === 'dumpsys window policy');
-  assert.equal(reads[0]!.timeout, 30000);
+  assert.equal(timed.find((call) => call.command === 'dumpsys window policy')!.timeout, 30000);
   const dismissal = timed.findIndex((call) => call.command === 'wm dismiss-keyguard');
   assert.equal(timed[dismissal]!.timeout, 10000);
   assert.equal(timed.slice(dismissal).find((call) => call.command === 'dumpsys window policy')!.timeout, 9700);
