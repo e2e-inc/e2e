@@ -25,7 +25,7 @@
 // Anything else is handed to the real xcodebuild with the shims off PATH.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes, randomInt } from 'node:crypto';
-import { appendFileSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -198,7 +198,11 @@ const work = mkdtempSync(path.join(env.ARGENT_LEASE_DIR || tmpdir(), 'argent-xco
 // pid and janitor: release waits for these before it stops the session's sim-remote daemon.
 const state = { pid: process.pid, janitor: undefined, work, udid, runnerBundleId, tunnel: undefined, stream: undefined, staged: undefined, launched: false };
 const statePath = path.join(work, 'state.json');
-const saveState = () => writeFileSync(statePath, JSON.stringify(state));
+// Written aside and renamed over: a shim killed mid-write never leaves a truncated state for its readers.
+const saveState = () => {
+  writeFileSync(`${statePath}.tmp`, JSON.stringify(state));
+  renameSync(`${statePath}.tmp`, statePath);
+};
 saveState();
 const janitor = spawn(process.execPath, [process.argv[1]], { detached: true, stdio: 'ignore', env: { ...env, ARGENT_XCODEBUILD_JANITOR: `${process.pid}:${statePath}` } });
 janitor.unref();

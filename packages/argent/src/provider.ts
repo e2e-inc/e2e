@@ -218,7 +218,7 @@ async function resolveExecutable(bin: string, hostPath: string): Promise<string 
 /** Whether a runner xcodebuild shim of the lease in `dir`, or its janitor, still runs. */
 async function shimRunning(dir: string): Promise<boolean> {
   for (const entry of (await readdir(dir).catch(() => [])).filter((name) => name.startsWith('argent-xcodebuild-'))) {
-    const state: unknown = await readFile(path.join(dir, entry, 'state.json'), 'utf8').then(JSON.parse, () => undefined);
+    const state: unknown = await readFile(path.join(dir, entry, 'state.json'), 'utf8').then(JSON.parse).catch(() => undefined);
     for (const pid of isRecord(state) ? [state['pid'], state['janitor']] : []) {
       try {
         if (typeof pid === 'number') { process.kill(pid, 0); return true; }

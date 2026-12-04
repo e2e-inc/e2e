@@ -18,7 +18,8 @@ echo "\${ARGENT_CLOUD_SESSION:-$SIM_REMOTE_SESSION} \${ARGENT_CLOUD_API_KEY:-$SI
 case "$1 $2" in
   "login "*) echo "Acquired machine m1." ;;
   "install-shims --dir") echo "install-shims ran" >>"\${3%/*}/shims.log" ;;
-  "simctl list") echo '{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-26-0":[{"udid":"U1","name":"'"$FAKE_SIMULATOR"'","state":"Booted"}]}}' ;;
+  "simctl list") [ -z "$FAKE_TRUNCATED_STATE" ] || { d=$(echo "$FAKE_TRUNCATED_STATE"/e2e-argent-*)/argent-xcodebuild-x; mkdir "$d" && printf '{"pid":' >"$d/state.json"; }
+    echo '{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-26-0":[{"udid":"U1","name":"'"$FAKE_SIMULATOR"'","state":"Booted"}]}}' ;;
 esac
 `;
 
@@ -79,6 +80,11 @@ it('logs out, stops the session daemon and removes the lease when acquire fails 
   expect(made.slice(-2)).toEqual(['logout', 'daemon stop']);
   expect(await leaseDirs()).toEqual([]);
   expect(keptLogs(log)).toBeUndefined();
+});
+
+it('logs out when a runner shim left a truncated state file in the lease', async () => {
+  await expect(argent({ device: 'iPhone 99' }).acquire(request({}, { FAKE_TRUNCATED_STATE: root }))).rejects.toThrow(/no simulator named "iPhone 99"/);
+  expect((await recorded()).slice(-2)).toEqual(['logout', 'daemon stop']);
 });
 
 it('runs a SIM_REMOTE_BIN path relative to the project root', async () => {
