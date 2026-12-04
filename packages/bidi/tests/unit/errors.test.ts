@@ -25,6 +25,10 @@ describe('translate', () => {
   it('reads a protocol code before any text', () => {
     expect((translate(new BidiError('script.callFunction', 'no such node', ''), 'locate', false) as EngineError).code).toBe('NODE_STALE');
     expect((translate(new BidiError('browsingContext.activate', 'no such frame', ''), 'switch tab', false) as EngineError).code).toBe('INVALID_STATE');
+    // Firefox gives a closed tab's code to a document a navigation replaced: that text makes it a stale node.
+    const discarded = "DiscardedBrowsingContextError: Actor 'MessageHandlerFrame' destroyed before query 'MessageHandlerFrameParent:sendCommand' was resolved";
+    expect((translate(new BidiError('script.callFunction', 'no such frame', discarded), 'tap', false) as EngineError).code).toBe('NODE_STALE');
+    expect((translate(new BidiError('browsingContext.activate', 'no such frame', 'Browsing Context with id 12 not found'), 'switch tab', false) as EngineError).code).toBe('INVALID_STATE');
     // Another code is an engine failure whatever its text names.
     expect((translate(new BidiError('script.callFunction', 'invalid argument', 'Execution context was destroyed'), 'locate', false) as EngineError).code).toBe('ENGINE_FAILURE');
   });

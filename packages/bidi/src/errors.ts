@@ -37,6 +37,13 @@ const GONE = /Node is detached|no longer in the document|Execution context was d
 /** The texts of failures that mean the tab closed, read where `GONE` is: a closed connection's or a protocol code's text in a failure that wraps it, and the DevTools texts the mapper passes on. */
 const CLOSED = /browser connection closed|no such frame|Browsing context .* not found|Target closed|No target with given id|Session with given id not found/i;
 
+/**
+ * Firefox's texts for a document whose actor a navigation tore down while
+ * the tab stays open. Firefox answers such a call with `no such frame`, the
+ * code it also gives for a closed tab, so for that code this text decides.
+ */
+const DISCARDED = /DiscardedBrowsingContext|Actor '.*' destroyed/;
+
 /** What a failure says about where it happened. */
 type FailureKind = 'gone' | 'closed' | 'other';
 
@@ -49,7 +56,7 @@ function kindOf(cause: unknown): FailureKind {
   if (cause instanceof EngineError) return cause.code === 'NODE_STALE' ? 'gone' : 'other';
   if (cause instanceof BidiError && cause.error !== 'unknown error') {
     if (cause.error === 'no such node' || cause.error === 'no such handle' || cause.error === 'stale element reference') return 'gone';
-    if (cause.error === 'no such frame') return 'closed';
+    if (cause.error === 'no such frame') return DISCARDED.test(cause.message) ? 'gone' : 'closed';
     return 'other';
   }
   const message = cause instanceof Error ? cause.message : String(cause);
