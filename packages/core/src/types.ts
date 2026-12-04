@@ -227,6 +227,14 @@ export interface ActOptions extends AgentOption {
   /** Model-call budget; defaults to `agents.<name>.maxModelCalls` and can only lower it. */
   maxModelCalls?: number;
   /**
+   * Tools from `defineTool` offered for this call only, beside the agent's
+   * configured `tools`; a tool here replaces a configured one of the same
+   * name. An `undefined` entry is the tool left out. A custom `StepExecutor`
+   * receives them as `step.tools` only when it declares `tools: true`;
+   * otherwise the call fails with `UNSUPPORTED_CAPABILITY`.
+   */
+  tools?: Readonly<Record<string, AgentTool | undefined>>;
+  /**
    * Runs after each action the step completes, once the screen settles, and
    * before the next one. Awaited, and its time counts toward `timeout`.
    * Observe only: drive nothing from it. A throw fails the step.
@@ -261,6 +269,8 @@ export interface ActionDetails {
   readonly hoverAt: { readonly point: Point };
   /** The dispatched start and end. Mobile engines have no `dragAt`. */
   readonly dragAt: { readonly from: Point; readonly to: Point };
+  /** The dispatched start and end. Only engines with the `swipeTo` pointer kind have `swipeAt`. */
+  readonly swipeAt: { readonly from: Point; readonly to: Point };
 }
 
 /** What every `onAction` event carries. */
@@ -331,6 +341,7 @@ export type AgentErrorCode =
   | 'ASSERTION_FAILED'
   | 'ASSERTION_INCONCLUSIVE'
   | 'REPLAY_STALE'
+  | 'REPLAY_MISSING'
   | 'CANCELLED';
 
 export interface Agent {
@@ -926,6 +937,8 @@ export interface TestOptions {
   only?: boolean;
   /** Platforms the test runs on; other targets skip it. Innermost wins. */
   platforms?: readonly string[];
+  /** Names of the config's targets the test runs on; other targets skip it. A name the config does not declare is a `COLLECTION_ERROR`. Innermost wins. */
+  targets?: readonly string[];
   /** Session a setup test saved, restored before the body runs. */
   session?: string;
   /** Extra context for agent steps; layers are concatenated outermost first. */
@@ -1378,13 +1391,27 @@ export interface ScreenExpectation {
 /** Options of `expect(screen).toHaveScreenshot`: those of a locator's, and the part of the screen `app.screenshot` takes. */
 export interface ScreenScreenshotOptions extends ScreenshotOptions, AppScreenshotOptions {}
 
+/** The `expect` config key: defaults of the matchers. */
+export interface ExpectConfig {
+  /** Default `expect` deadline in milliseconds; default 5000. */
+  timeout?: number;
+  /** Default timeout and pauses for `expect(fn).toPass()`. */
+  toPass?: PassOptions;
+  /**
+   * Default tolerance of every `toHaveScreenshot` call. A call's `threshold`
+   * replaces the config's, and a call that sets `maxDiffPixels` or
+   * `maxDiffPixelRatio` uses neither of the config's.
+   */
+  toHaveScreenshot?: Pick<ScreenshotOptions, 'threshold' | 'maxDiffPixels' | 'maxDiffPixelRatio'>;
+}
+
 /** Options of `toHaveScreenshot`. */
 export interface ScreenshotOptions {
-  /** How far one pixel's color may drift and still count as the same, from 0 (exact) to 1. Default `0.2`. */
+  /** How far one pixel's color may drift and still count as the same, from 0 (exact) to 1. Default `config.expect.toHaveScreenshot.threshold`, else `0.2`. */
   threshold?: number;
-  /** How many pixels may differ. Default `0`. */
+  /** How many pixels may differ. Default `0`, or `config.expect.toHaveScreenshot`'s when the call sets no `maxDiffPixelRatio` either. */
   maxDiffPixels?: number;
-  /** What share of the pixels may differ, from 0 to 1. Default `0`. */
+  /** What share of the pixels may differ, from 0 to 1. Default `0`, or `config.expect.toHaveScreenshot`'s when the call sets no `maxDiffPixels` either. */
   maxDiffPixelRatio?: number;
   /** Locators painted over before comparing, for content that changes from run to run. */
   mask?: readonly Locator[];
@@ -1418,9 +1445,12 @@ export type Class = abstract new (...args: never[]) => unknown;
 /** A property path for `toHaveProperty`: dotted (`'user.address.city'`) or one key per element (`['user', 'address', 'city']`). */
 export type PropertyPath = string | readonly (string | number)[];
 
+/** What `toThrow` checks the thrown value against: a message substring, a message pattern, a class, or an error with the same message and `cause` chain. */
+export type ThrowExpectation = string | RegExp | Class | Error | AsymmetricMatcher;
+
 /**
- * A stand-in for a value inside `toEqual`, `toMatchObject`, `toContain`, and
- * `toHaveProperty`: `expect.any(Number)` in place of a number,
+ * A stand-in for a value inside `toEqual`, `toStrictEqual`, `toMatchObject`,
+ * `toContain`, `toContainEqual`, and `toHaveProperty`: `expect.any(Number)` in place of a number,
  * `expect.objectContaining({ id: 1 })` in place of a record. The structural
  * matchers ask it whether a value matches instead of comparing.
  */
@@ -1434,10 +1464,16 @@ export interface AsymmetricMatcher {
 export interface ValueExpectation<T> {
   /** Inverts the matcher. */
   readonly not: NegatedValueExpectation<T>;
+  /** Waits for the promise and runs the matcher on its value; a rejection fails the assertion. */
+  readonly resolves: PromisedValueExpectation<Awaited<T>>;
+  /** Waits for the promise and runs the matcher on its rejection; a promise that resolves fails the assertion. */
+  readonly rejects: PromisedValueExpectation<unknown>;
   /** Compares with Object.is. */
   toBe(expected: T): void;
   /** Performs recursive structural equality; `undefined` properties are ignored and class types are not compared. */
   toEqual(expected: unknown): void;
+  /** Performs `toEqual`'s comparison, and also tells apart class types, an `undefined` property from a missing one, and an array hole from `undefined`. Inside a `Map` or a `Set`, an `undefined` property still equals a missing one. */
+  toStrictEqual(expected: unknown): void;
   /** Requires every property of `expected` to match recursively; extra properties on the value are fine, arrays must match element-wise with equal length. */
   toMatchObject(expected: object): void;
   /** Requires a truthy value. */
@@ -1456,6 +1492,8 @@ export interface ValueExpectation<T> {
   toHaveProperty(path: PropertyPath, ...expected: [] | [expected: unknown]): void;
   /** Requires string or collection containment. */
   toContain(expected: unknown): void;
+  /** Requires a collection with an item equal to `expected` by `toEqual` rules. */
+  toContainEqual(expected: unknown): void;
   /** Requires a string or regexp match. */
   toMatch(expected: string | RegExp): void;
   /** Requires a numeric lower bound. */
@@ -1468,6 +1506,15 @@ export interface ValueExpectation<T> {
   toBeLessThanOrEqual(expected: number): void;
   /** Requires a number within `10 ** -digits / 2` of `expected`; `digits` defaults to 2. */
   toBeCloseTo(expected: number, digits?: number): void;
+  /** Requires an instance of the class, by `instanceof`. */
+  toBeInstanceOf(expected: Class): void;
+  /**
+   * Calls the function and requires it to throw. `expected` narrows the
+   * error: a string its message contains, a RegExp its message matches, a
+   * class it is an instance of, or an error with the same message. After
+   * `.rejects`, checks the rejection instead of calling.
+   */
+  toThrow(expected?: ThrowExpectation): void;
   /**
    * Requires the value to pass a synchronous Standard Schema (Zod, Valibot,
    * ArkType, ...) and returns the schema's output, typed:
@@ -1478,18 +1525,27 @@ export interface ValueExpectation<T> {
   /**
    * Requires a `WebResponse` whose status is 2xx (200 to 299), as `request`,
    * `waitForResponse`, and `route.fetch()` return it. The failure names the
-   * status and the URL's origin and path; the body is never read.
+   * status and the URL's origin and path; the body is never read. A value
+   * typed `unknown`, a rejection among them, is checked when the test runs.
    */
-  toBeOK(...valueIsNotAResponse: [T] extends [WebResponse] ? [] : [never]): void;
+  toBeOK(...valueIsNotAResponse: [unknown] extends [T] ? [] : [T] extends [WebResponse] ? [] : [never]): void;
 }
 
-/** The names of the value matchers, every key of `ValueExpectation` but `not`. */
-export type ValueMatcherName = Exclude<keyof ValueExpectation<unknown>, 'not'>;
+/** The names of the value matchers, every key of `ValueExpectation` but `not`, `resolves`, and `rejects`. */
+export type ValueMatcherName = Exclude<keyof ValueExpectation<unknown>, 'not' | 'resolves' | 'rejects'>;
 
-/** `expect(value).not`: every value matcher inverted, none returning a value; `Back` is what `.not` returns to. */
-export type NegatedValueExpectation<T, Back = ValueExpectation<T>> = {
+/**
+ * `expect(value).not`: every value matcher inverted, none returning a value;
+ * `Back` is what `.not` returns to, and `Kept` is `undefined` under
+ * `expect.soft`.
+ */
+export type NegatedValueExpectation<T, Back = ValueExpectation<T>, Kept = never> = {
   /** Inverts the matcher back. */
   readonly not: Back;
+  /** Waits for the promise and runs the inverted matcher on its value. */
+  readonly resolves: NegatedPromisedValueExpectation<Awaited<T>, Kept>;
+  /** Waits for the promise and runs the inverted matcher on its rejection. */
+  readonly rejects: NegatedPromisedValueExpectation<unknown, Kept>;
 } & {
   readonly [K in ValueMatcherName]: (...args: Parameters<ValueExpectation<T>[K]>) => void;
 };
@@ -1499,15 +1555,19 @@ export type NegatedValueExpectation<T, Back = ValueExpectation<T>> = {
  * `undefined` when the value failed and the failure was kept for the end of
  * the body.
  */
-export type SoftValueExpectation<T> = Omit<ValueExpectation<T>, 'toMatchSchema' | 'not'> & {
+export type SoftValueExpectation<T> = Omit<ValueExpectation<T>, 'toMatchSchema' | 'not' | 'resolves' | 'rejects'> & {
   /** Inverts the matcher; still soft, so a double negation's `toMatchSchema` may return `undefined` too. */
-  readonly not: NegatedValueExpectation<T, SoftValueExpectation<T>>;
+  readonly not: NegatedValueExpectation<T, SoftValueExpectation<T>, undefined>;
+  /** Waits for the promise and runs the matcher on its value; still soft. */
+  readonly resolves: PromisedValueExpectation<Awaited<T>, undefined>;
+  /** Waits for the promise and runs the matcher on its rejection; still soft. */
+  readonly rejects: PromisedValueExpectation<unknown, undefined>;
   /** Requires the value to pass the schema; returns its output, or `undefined` after a kept failure. */
   toMatchSchema<Schema extends StandardSchemaV1>(schema: Schema): StandardSchemaV1.InferOutput<Schema> | undefined;
 };
 
 export interface PollOptions {
-  /** Deadline in milliseconds. Default `config.assertionTimeout` in an e2e test, suite hook, or `openHost()` session, else 5000. */
+  /** Deadline in milliseconds. Default `config.expect.timeout` in an e2e test, suite hook, or `openHost()` session, else 5000. */
   timeout?: number;
   /**
    * Pause between reads in milliseconds.
@@ -1522,13 +1582,13 @@ export interface PollOptions {
 
 export type PassOptions = {
   /**
-   * Timeout in milliseconds. In `config.toPass` it defaults to 0: only the test, hook, or session deadline applies.
+   * Timeout in milliseconds. In `config.expect.toPass` it defaults to 0: only the test, hook, or session deadline applies.
    * On a call it defaults to the configured value when an e2e test, suite hook, or `openHost()` session
    * supplies it, else 0. With none of them active, 0 is `INVALID_CONFIG`.
    */
   timeout?: number;
   /**
-   * Pauses between tries in milliseconds. The last pause is repeated. In `config.toPass` they default to
+   * Pauses between tries in milliseconds. The last pause is repeated. In `config.expect.toPass` they default to
    * [100, 250, 500, 1000]. On a call they default to the configured value when an e2e test, suite hook,
    * or `openHost()` session supplies it, else [100, 250, 500, 1000].
    */
@@ -1541,35 +1601,42 @@ type PassMatcher = {
 };
 
 /** Value matchers for a function, with retries for positive and negated assertions. */
-export type PassExpectation<T, Value = ValueExpectation<T>> = Omit<Value, 'not'> & PassMatcher & {
-  readonly not: NegatedValueExpectation<T, PassExpectation<T, Value>> & PassMatcher;
+export type PassExpectation<T, Value = ValueExpectation<T>, Kept = never> = Omit<Value, 'not'> & PassMatcher & {
+  readonly not: NegatedValueExpectation<T, PassExpectation<T, Value, Kept>, Kept> & PassMatcher;
 };
 
 /**
  * The asynchronous form of every `ValueExpectation<T>` matcher: the same
- * names and parameters, each resolving once the re-read value passes.
- * Derived from `ValueExpectation<T>` so the two cannot drift; the one
- * matcher that returns a value, `toMatchSchema`, is spelled out to resolve
- * to the schema's output for the passing read.
+ * names and parameters, each resolving once the matcher passes. Derived from
+ * `ValueExpectation<T>` so the two cannot drift; the one matcher that returns
+ * a value, `toMatchSchema`, is spelled out to resolve to the schema's output.
+ * `Kept` is `undefined` under `expect.soft`, where a kept failure resolves
+ * to nothing.
  */
-export type PollExpectation<T> = {
-  readonly not: NegatedPollExpectation<T>;
+export type PromisedValueExpectation<T, Kept = never> = {
+  readonly not: NegatedPromisedValueExpectation<T, Kept>;
 } & {
   readonly [K in Exclude<ValueMatcherName, 'toMatchSchema'>]: (
     ...args: Parameters<ValueExpectation<T>[K]>
   ) => Promise<void>;
 } & {
-  /** Resolves to the schema's output once a read passes it. */
-  toMatchSchema<Schema extends StandardSchemaV1>(schema: Schema): Promise<StandardSchemaV1.InferOutput<Schema>>;
+  /** Resolves to the schema's output once the value passes it. */
+  toMatchSchema<Schema extends StandardSchemaV1>(schema: Schema): Promise<StandardSchemaV1.InferOutput<Schema> | Kept>;
 };
 
-/** `expect.poll(read).not`: every poll matcher inverted, none resolving to a value. */
-export type NegatedPollExpectation<T> = {
+/** `.not` of a promised expectation: every matcher inverted, none resolving to a value. */
+export type NegatedPromisedValueExpectation<T, Kept = never> = {
   /** Inverts the matcher back. */
-  readonly not: PollExpectation<T>;
+  readonly not: PromisedValueExpectation<T, Kept>;
 } & {
   readonly [K in ValueMatcherName]: (...args: Parameters<ValueExpectation<T>[K]>) => Promise<void>;
 };
+
+/** `expect.poll(read)`: every value matcher, each resolving once a re-read value passes. */
+export type PollExpectation<T> = PromisedValueExpectation<T>;
+
+/** `expect.poll(read).not`: every poll matcher inverted, none resolving to a value. */
+export type NegatedPollExpectation<T> = NegatedPromisedValueExpectation<T>;
 
 /** `T`, or `never` when `T` is `any`, so an `any` argument skips an overload. */
 type NotAny<T> = 0 extends 1 & T ? never : T;
@@ -1599,7 +1666,7 @@ export interface SoftExpectCall {
   /** `message` opens each assertion failure, before the matcher. */
   <S extends Screen>(actual: NotAny<S>, message?: string): ScreenExpectation;
   <E extends object>(actual: Expectable<E>): E;
-  <F extends () => unknown>(actual: NotAny<F>, message?: string): PassExpectation<F, SoftValueExpectation<F>>;
+  <F extends () => unknown>(actual: NotAny<F>, message?: string): PassExpectation<F, SoftValueExpectation<F>, undefined>;
   /** `message` opens the failure text, so a bare `expected false to be true` says which check it was. */
   <T>(actual: T, message?: string): SoftValueExpectation<T>;
 }
@@ -1627,6 +1694,8 @@ export interface Expect extends ExpectCall {
   stringContaining(sample: string): AsymmetricMatcher;
   /** Matches a string the RegExp tests true on; a string sample is compiled to a RegExp. */
   stringMatching(sample: string | RegExp): AsymmetricMatcher;
+  /** Matches a number within `10 ** -digits / 2` of `expected`, as `toBeCloseTo` does; `digits` defaults to 2. */
+  closeTo(expected: number, digits?: number): AsymmetricMatcher;
 }
 
 /**
@@ -1892,13 +1961,15 @@ export interface CacheConfig {
   /** File store directory, resolved against the project root. `--cache-dir` and `E2E_CACHE_DIR` replace it. */
   dir?: string;
   /**
-   * Fails a step whose recording exists but no longer replays (a control
-   * not found or ambiguous, a rejected action, an end state that did not
-   * come back, the app on another screen, an unreadable entry) with
-   * `REPLAY_STALE`, instead of handing it to the agent. A step with no
-   * recording and a value read off the screen still run live. Retries
+   * `agent.act` replays or fails, and never calls a model. A recording
+   * that no longer replays (a control not found or ambiguous, a rejected
+   * action, an end state that did not come back, the app on another
+   * screen, an unreadable entry) fails with `REPLAY_STALE`. A step the
+   * cache does not cover (never recorded, a `gap` or `truncated`
+   * recording, an unreadable store) fails with `REPLAY_MISSING`. Retries
    * replay too, and the run never writes or deletes an entry, whatever
-   * the mode. `--strict-cache` sets it for one run. Default `false`.
+   * the mode. `agent.assert`, `waitFor`, and `extract` still call their
+   * model. `--strict-cache` sets it for one run. Default `false`.
    */
   strict?: boolean;
 }
@@ -2094,10 +2165,12 @@ export interface ProjectConfig<Services = Readonly<Record<string, unknown>>> {
   launchTimeout?: number;
   /** Budget of every engine operation in milliseconds; default 30000. */
   actionTimeout?: number;
-  /** Default `expect` deadline in milliseconds; default 5000. */
+  /** The older spelling of `expect.timeout`. Setting both is `INVALID_CONFIG`. */
   assertionTimeout?: number;
-  /** Default timeout and pauses for `expect(fn).toPass()`. */
+  /** The older spelling of `expect.toPass`. Setting both is `INVALID_CONFIG`. */
   toPass?: PassOptions;
+  /** Defaults of the `expect` matchers. */
+  expect?: ExpectConfig;
   /** Budget of each `afterEach` hook, fixture teardown, and engine cleanup in milliseconds; default 30000. */
   cleanupTimeout?: number;
   /** Retries per test, 0 through 10; default 1 in CI, else 0. */
@@ -2148,6 +2221,13 @@ export interface ProjectConfig<Services = Readonly<Record<string, unknown>>> {
    */
   output?: string;
   /**
+   * Where `toHaveScreenshot` keeps a stored screenshot, relative to the
+   * project root; default `{testFilePath}-snapshots/{arg}-{target}-{platform}{ext}`.
+   * Tokens: `{testFilePath}`, `{testFileDir}`, `{testFileName}`, `{arg}` (the
+   * screenshot's name), `{target}`, `{platform}` (`process.platform`), and `{ext}` (`.png`).
+   */
+  snapshotPathTemplate?: string;
+  /**
    * The agents by name, each one plain object: the built-in agent's options,
    * or `{ executor }` for a custom brain. `default` is the one tests run
    * with; `e2e run --agent <name>` runs them with another. Every agent starts
@@ -2166,6 +2246,11 @@ export interface ProjectConfig<Services = Readonly<Record<string, unknown>>> {
    * of trust in the cache it restores.
    */
   cache?: CacheMode | CacheConfig;
+  /**
+   * Every `toHaveScreenshot` passes without reading the screen or a stored
+   * screenshot; default false. `--ignore-snapshots` turns it on for one run.
+   */
+  ignoreSnapshots?: boolean;
   /**
    * Named accounts. `credentials.user(name).password` is the handle of a
    * credential's password, a secret named `<name>.password`; `secrets.get()`
