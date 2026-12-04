@@ -12,13 +12,13 @@ describe('isRetryEligible', () => {
     expect(isRetryEligible({ status: 'timed-out', error: error('infrastructure') })).toBe(true);
   });
 
-  it('accepts a failure of any category a new attempt can change', () => {
+  it('accepts a test failure and an infrastructure failure', () => {
     expect(isRetryEligible({ status: 'failed', error: error('test') })).toBe(true);
     expect(isRetryEligible({ status: 'failed', error: error('infrastructure') })).toBe(true);
-    expect(isRetryEligible({ status: 'failed', error: error('internal') })).toBe(true);
   });
 
-  it('rejects a configuration failure, an interrupt, and a failure with no error', () => {
+  it('rejects a configuration failure, an internal failure, an interrupt, and a failure with no error', () => {
+    expect(isRetryEligible({ status: 'failed', error: error('internal') })).toBe(false);
     expect(isRetryEligible({ status: 'failed', error: error('configuration') })).toBe(false);
     expect(isRetryEligible({ status: 'failed', error: error('interrupted') })).toBe(false);
     expect(isRetryEligible({ status: 'failed' })).toBe(false);

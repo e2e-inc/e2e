@@ -19,14 +19,15 @@ export interface RetryAttempt {
 }
 
 /**
- * Every failure and timeout consumes retry budget, an unexpected pass of a
- * `test.fail` test included. A configuration failure does not: it fails the
- * same way on every attempt.
+ * A test or infrastructure failure and every timeout consume retry budget, an
+ * unexpected pass of a `test.fail` test included. A configuration failure
+ * fails the same way on every attempt, and an internal one is a runner bug a
+ * later pass must not hide.
  */
 export function isRetryEligible(attempt: RetryAttempt): boolean {
   if (attempt.status === 'timed-out') return true;
   const category = attempt.error?.category;
-  return category !== undefined && category !== 'configuration' && category !== 'interrupted';
+  return category === 'test' || category === 'infrastructure';
 }
 
 /**

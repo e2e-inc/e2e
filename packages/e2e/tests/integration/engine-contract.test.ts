@@ -269,6 +269,49 @@ test('flaky against engine', { retries: 1 }, async ({ app }) => {
   );
 
   it(
+    'runs a serial group and a setup test once when init fails, whatever their retries',
+    async () => {
+      const fake = createFakeEngine({
+        state: true,
+        onInit: () => {
+          throw new Error('no device for you');
+        },
+      });
+      const { outcome, project } = await runProject(
+        {
+          'tests/auth.setup.e2e.ts': `import { test } from 'e2e';
+
+test.setup('capture session', { sessions: ['acct'] }, async ({ app, session }) => {
+  await app.open('/');
+  await session.save('acct');
+});
+`,
+          'tests/uses-session.e2e.ts': `import { test } from 'e2e';
+
+test('consumes session', { session: 'acct' }, async () => {});
+`,
+          'tests/serial-init-fails.e2e.ts': `import { test } from 'e2e';
+
+test.describe('wizard', { serial: true }, () => {
+  test('step 1', async () => {});
+  test('step 2', async () => {});
+});
+`,
+        },
+        { appUrl: APP_URL, config: engineConfig(fake.engine, { retries: 2 }) },
+      );
+      expect(outcome.exitCode).toBe(3);
+      expect(fake.stats().attemptsStarted).toBe(0);
+      const setup = resultByTitle(outcome, 'capture session');
+      expect(setup.attempts.map((attempt) => attempt.error?.category)).toEqual(['infrastructure']);
+      const group = outcome.report.run.serialGroups[0]!;
+      expect(group.attempts.map((attempt) => attempt.error?.category)).toEqual(['infrastructure']);
+      project.cleanup();
+    },
+    60_000,
+  );
+
+  it(
     'fails the run as infrastructure when a serial group startAttempt throws',
     async () => {
       const fake = createFakeEngine({

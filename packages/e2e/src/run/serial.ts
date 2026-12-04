@@ -347,7 +347,9 @@ export class SerialGroupProgress {
 
 /**
  * Whether the group retries after `record`, its attempt number `attempts`:
- * the retry policy allows it, and a hook failure never retries.
+ * the retry policy allows it, and a hook failure never retries. It cannot see
+ * the worker's `canRetry`: a crash after an attempt that failed engine init
+ * is rebuilt with one failed attempt that never ran.
  */
 function retryFollows(record: SerialAttemptRecord, attempts: number, members: readonly TestTargetPair[]): boolean {
   return attempts < members[0]!.options.retries + 1 && isRetryEligible(record) && record.error?.code !== 'HOOK_FAILED';
