@@ -23,6 +23,14 @@
       "arch": "arm64",
       "runtime": "node-26.4.0"
     },
+    "ciJob": {
+      "provider": "github-actions",
+      "runId": "12345678901",
+      "attempt": 2,
+      "job": "e2e",
+      "url": "https://github.com/acme/shop/actions/runs/12345678901",
+      "pullRequest": 42
+    },
     "shard": {
       "index": 2,
       "total": 3

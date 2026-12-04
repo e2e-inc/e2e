@@ -1285,7 +1285,8 @@ Signals escalate.
 2. A second signal forces. Workers dispose their engines at once and are
    killed when the cleanup budget is spent. The report is still written,
    and so are `junit.xml`, `summary.md`, and `ctrf.json` when the `junit`,
-   `markdown`, and `ctrf` reporters are on; a custom reporter's `onRunFinished` is abandoned.
+   `markdown`, and `ctrf` reporters are on. Reporters get 5 more seconds,
+   then a custom reporter's `onRunFinished` is abandoned.
 3. A third signal exits on the spot, after killing the process groups of
    every app command the run started. A process attached through
    `reuseExisting` is left alone.

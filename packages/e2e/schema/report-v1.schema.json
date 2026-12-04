@@ -778,6 +778,7 @@
             "dirty": { "type": "boolean" }
           }
         },
+        "ciJob": { "$ref": "#/$defs/ciJob" },
         "shard": {
           "description": "Which shard of the selection the run was (--shard index/total); absent when it was not sharded. The report marks rows this invocation's cut gave to another shard with skip.otherShard.",
           "type": "object",
@@ -814,8 +815,23 @@
         "status": { "enum": ["passed", "failed", "blocked", "error", "interrupted"] },
         "exitCode": { "enum": [0, 1, 2, 3, 4, 130] },
         "configDigest": { "$ref": "#/$defs/sha256" },
+        "ciJob": { "$ref": "#/$defs/ciJob" },
         "changes": { "$ref": "#/$defs/changes" },
         "filters": { "type": "array", "items": { "$ref": "#/$defs/filter" } }
+      }
+    },
+    "ciJob": {
+      "description": "The CI job that ran the tests; absent outside a CI provider the runner knows. The jobs of one CI run share runId; a rerun of failed jobs raises attempt on those jobs only.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "runId"],
+      "properties": {
+        "provider": { "enum": ["github-actions", "gitlab", "circleci", "buildkite"] },
+        "runId": { "type": "string", "minLength": 1 },
+        "attempt": { "type": "integer", "minimum": 1 },
+        "job": { "type": "string", "minLength": 1 },
+        "url": { "type": "string", "minLength": 1 },
+        "pullRequest": { "type": "integer", "minimum": 1 }
       }
     },
     "merge": {

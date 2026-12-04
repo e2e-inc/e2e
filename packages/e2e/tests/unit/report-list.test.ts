@@ -146,6 +146,8 @@ function runStarted(
     projectRoot,
     artifactsRoot: `${projectRoot}/.e2e/artifacts`,
     ci: overrides.ci ?? false,
+    runner: { name: 'e2e', version: '0.0.0' },
+    environment: { os: 'linux 6.0.0', arch: 'x64', runtime: 'node v24.0.0' },
     targets: overrides.targets ?? ['chromium'],
     ...(overrides.model === undefined ? {} : { model: overrides.model }),
     ...(overrides.judge === undefined ? {} : { judge: overrides.judge }),

@@ -96,6 +96,22 @@ it('merges real shard runs and uses the merged report for a whole-run rerun', ()
   expect(history.merge).toEqual(run.merge);
 }, 60_000);
 
+it('records the CI job of each shard and of the merging job, which share the CI run', () => {
+  const fixture = project();
+  const gitlab = (job: string): NodeJS.ProcessEnv => ({ GITHUB_ACTIONS: '', GITLAB_CI: 'true', CI_PIPELINE_ID: '991', CI_JOB_NAME: job });
+  expect(shard(fixture, 1, gitlab('e2e 1/2')).status).toBe(0);
+  expect(shard(fixture, 2, gitlab('e2e 2/2')).status).toBe(0);
+  expect(report(fixture, 'shard-1').ciJob).toEqual({ provider: 'gitlab', runId: '991', job: 'e2e 1/2' });
+  const merged = cli(fixture, ['merge-reports', 'shard-1', 'shard-2', '--output', 'merged'], gitlab('merge'));
+  expect(merged.status, merged.stderr).toBe(0);
+  const run = report(fixture, 'merged');
+  expect(run.ciJob).toEqual({ provider: 'gitlab', runId: '991', job: 'merge' });
+  expect(run.merge!.shards.map((entry) => entry.ciJob)).toEqual([
+    { provider: 'gitlab', runId: '991', job: 'e2e 1/2' },
+    { provider: 'gitlab', runId: '991', job: 'e2e 2/2' },
+  ]);
+}, 60_000);
+
 it('keeps both shared setup executions and links each shard’s local evidence', () => {
   const fixture = project();
   expect(shard(fixture, 1, { FAIL_SETUP: '1' }).status).toBe(1);

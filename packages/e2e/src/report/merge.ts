@@ -1,6 +1,7 @@
 import { combineExitCodes } from '@e2e-dev/core/lib/internal/errors';
 import { isLoopbackAddress } from '@e2e-dev/core/lib/internal/urls';
 import { uuidv7 } from '@e2e-dev/core/lib/internal/ids';
+import type { CiJob } from '../internal/ci.ts';
 import { compareTests, statusOf, type Report1Document, type ReportMerge, type ReportMergeShard, type ReportResult, type ReportSerialGroup } from './build.ts';
 import { combineReportUsage, runDuration, testKey } from './fold.ts';
 import { mergedAttempt } from './merge-artifacts.ts';
@@ -192,7 +193,7 @@ function mergedStatus(exitCode: Run['exitCode'], runs: readonly Run[], hasRunErr
   return statusOf(exitCode);
 }
 
-export function mergeShardReports(shards: readonly ShardInput[]): Merge {
+export function mergeShardReports(shards: readonly ShardInput[], ciJob?: CiJob): Merge {
   const inputs = shards.toSorted((a, b) => a.shard.index - b.shard.index);
   checkCoverage(inputs);
   const repeatCounts = new Set(inputs.flatMap((input) => input.repeatEach === undefined ? [] : [input.repeatEach]));
@@ -242,6 +243,7 @@ export function mergeShardReports(shards: readonly ShardInput[]): Merge {
       status: run.status,
       exitCode: run.exitCode,
       configDigest: run.project.configDigest,
+      ...(run.ciJob === undefined ? {} : { ciJob: run.ciJob }),
       ...(run.changes === undefined ? {} : { changes: run.changes }),
       ...(run.filters === undefined ? {} : { filters: run.filters }),
     })),
@@ -257,6 +259,7 @@ export function mergeShardReports(shards: readonly ShardInput[]): Merge {
         project: first.project,
         environment: first.environment,
         ...(vcs === undefined ? {} : { vcs }),
+        ...(ciJob === undefined ? {} : { ciJob }),
         merge,
         startedAt,
         finishedAt,

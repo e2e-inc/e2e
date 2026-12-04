@@ -47,6 +47,7 @@ import {
   type StepExecutorContext,
   type StepVerdict,
   type StepTurn,
+  type StoredArtifact,
   type StoredArtifactLink,
   type Target,
   type TargetApp,
@@ -392,6 +393,10 @@ unique(7);
 // @ts-expect-error trace is a mode, not a boolean
 ({ targets: [{ name: 'phone', engine, trace: true }] }) satisfies E2EConfig;
 ({ put: async (artifact) => ({ ref: artifact.startedAt ?? artifact.sha256 }) }) satisfies ArtifactStore;
+// A store streams the file and hands the run's signal to its request; `bytes` stays readable while deprecated.
+({ put: async (artifact, { signal }) => ({ ref: `${artifact.file}:${String(signal.aborted)}:${artifact.bytes.byteLength}` }) }) satisfies ArtifactStore;
+// @ts-expect-error the file path is read-only
+((artifact: StoredArtifact) => { artifact.file = '/tmp/x'; });
 ({
   put: async (artifact) => ({ ref: artifact.sha256 }),
   putLink: async (link: StoredArtifactLink) => ({ ref: `${link.url}#${link.attemptId}@${link.startedAt}` }),
