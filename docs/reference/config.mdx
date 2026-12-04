@@ -191,6 +191,10 @@ actionTimeout: 10_000, // default: 30000
 
 #### `expect`
 
+Available from `e2e` 0.27.0. Earlier releases take
+[`assertionTimeout`](#assertiontimeout) and [`toPass`](#topass) at the top
+level.
+
 The defaults of the matchers.
 
 ```ts
@@ -211,6 +215,8 @@ Invalid values or unknown keys are reported as `INVALID_CONFIG` at config load.
 
 #### `expect.timeout`
 
+Available from `e2e` 0.27.0, as `assertionTimeout` before.
+
 The default `expect` deadline, in milliseconds.
 
 - A matcher's own `timeout` option wins over it. `timeout: 0` sets no deadline
@@ -219,6 +225,8 @@ The default `expect` deadline, in milliseconds.
 - `--assertion-timeout <ms>` overrides it for one run.
 
 #### `expect.toPass`
+
+Available from `e2e` 0.27.0, as a top-level `toPass` before.
 
 The default timeout and pauses for [retrying a block](/reference/expect#retrying-a-block).
 Each call option takes precedence over the corresponding config field.
@@ -238,6 +246,8 @@ defaults apply to `expect.poll` and `toPass`. Retries are capped by the
 hook deadline.
 
 #### `expect.toHaveScreenshot`
+
+Available from `e2e` 0.27.0.
 
 The default tolerance of every [`toHaveScreenshot`](/reference/expect#screenshot-matchers)
 call.

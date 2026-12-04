@@ -50,8 +50,8 @@ A Playwright key such as `testDir`, `baseURL`, `use`, `webServer`, or
 | `projects` | `targets`, one engine instance each |
 | `testDir`, `testMatch`, `testIgnore` | `tests`, globs from the project root; a leading `!` excludes |
 | `retries`, `workers`, `timeout` | the same names, with [other defaults](#defaults-that-differ); `workers` is an integer |
-| `expect.timeout`, `use.actionTimeout`, `globalTimeout` | `expect.timeout`, `actionTimeout`, `maxDuration`; the `maxDuration` clock starts with the tests, not app startup |
-| `expect.toPass` | [`expect.toPass`](/reference/config#expect-topass) |
+| `expect.timeout`, `use.actionTimeout`, `globalTimeout` | `expect.timeout`, `actionTimeout`, `maxDuration`; the `maxDuration` clock starts with the tests, not app startup. `expect` is available from `e2e` 0.27.0; earlier releases take `assertionTimeout` |
+| `expect.toPass` | [`expect.toPass`](/reference/config#expect-topass), available from `e2e` 0.27.0; earlier releases take a top-level `toPass` |
 | `snapshotPathTemplate`, `snapshotDir` | [`snapshotPathTemplate`](/reference/config#snapshotpathtemplate), from the project root; `{target}` for `{projectName}`, and no `{testDir}`, `{snapshotDir}`, or `{testName}`. Available from `e2e` 0.27.0 |
 | `maxFailures`, `use.headless: false` | `--max-failures <n>` and `--headed` on the CLI |
 | `ignoreSnapshots` | the same, see [`ignoreSnapshots`](/reference/config#ignoresnapshots) |
