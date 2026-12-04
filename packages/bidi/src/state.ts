@@ -81,14 +81,18 @@ export async function restoreState(connection: BidiConnection, userContext: stri
     const context = await tabs.open();
     try {
       await loadBlank(connection, context, `${origin}/`);
+      // Writes only into the saved origin: loaded from the app's server, the page can have redirected elsewhere.
       const answer = await connection.send('script.callFunction', {
-        functionDeclaration: '(entries) => { localStorage.clear(); for (const [key, value] of entries) localStorage.setItem(key, value); }',
+        functionDeclaration: '(origin, entries) => { if (location.origin !== origin) return false; localStorage.clear(); for (const [key, value] of entries) localStorage.setItem(key, value); return true; }',
         target: { context },
-        arguments: [{ type: 'array', value: localStorage.map(([key, value]) => ({ type: 'array', value: [{ type: 'string', value: key }, { type: 'string', value }] })) }],
+        arguments: [{ type: 'string', value: origin }, { type: 'array', value: localStorage.map(([key, value]) => ({ type: 'array', value: [{ type: 'string', value: key }, { type: 'string', value }] })) }],
         awaitPromise: false,
         resultOwnership: 'none',
       });
       if (answer.type === 'exception') throw new EngineError('INVALID_STATE', `the saved session's storage could not be written for ${origin}`, { retryable: false });
+      if (answer.result.type !== 'boolean' || !answer.result.value) {
+        throw new EngineError('INVALID_STATE', `the saved session's storage was not written for ${origin}: loading ${origin}/ ended on another origin`, { retryable: false });
+      }
     } finally {
       await tabs.close(context);
     }
