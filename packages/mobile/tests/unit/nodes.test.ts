@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { keyboardBand, projectSnapshot, screenTitle, viewportOf, withEmptyState, type RawNode } from '../../src/nodes.ts';
-import { SETTINGS_NODES } from '../helpers/fake-client.ts';
+import { IDB_SETTINGS_NODES, SETTINGS_NODES } from '../helpers/fake-client.ts';
 
 function project(nodes: readonly RawNode[]) {
   let counter = 0;
@@ -747,6 +747,30 @@ describe('snapshot projection', () => {
     expect(screenTitle(textOnly)).toBeUndefined();
     expect(screenTitle(project([{ ref: '@e1', type: 'NavigationBar', label: 'Settings', identifier: ' ' }]))).toBeUndefined();
     expect(screenTitle(project([{ ref: '@e1', type: 'button', label: 'Go' }]))).toBeUndefined();
+  });
+
+  it('reads an iOS title from a top-third heading when the tree has no navigation bar', () => {
+    const [app] = IDB_SETTINGS_NODES as [RawNode];
+    const heading = (y: number, extra: RawNode = {}): RawNode => ({ ref: 'h', index: 1, parentIndex: 0, depth: 1, type: 'Heading', label: 'Welcome', rect: { x: 20, y, width: 200, height: 40 }, ...extra });
+    expect(screenTitle(project(IDB_SETTINGS_NODES))).toBe('General');
+    // Below the top third, off the top, hidden, or blank: not the title.
+    expect(screenTitle(project([app, heading(600)]))).toBeUndefined();
+    expect(screenTitle(project([app, heading(-40)]))).toBeUndefined();
+    expect(screenTitle(project([app, heading(100, { visibleToUser: false })]))).toBeUndefined();
+    expect(screenTitle(project([app, heading(100, { label: ' ' })]))).toBeUndefined();
+    // A web page's heading is content.
+    const web: RawNode = { ref: 'w', index: 1, parentIndex: 0, depth: 1, type: 'WebView', rect: app.rect! };
+    expect(screenTitle(project([app, web, heading(120, { index: 2, parentIndex: 1, depth: 2 })]))).toBeUndefined();
+    // Without a viewport there is no top third.
+    expect(screenTitle(project([{ ...heading(100), rect: undefined }]))).toBeUndefined();
+    // A tree with a bar keeps the bar as its source.
+    const barred = project([
+      app,
+      { ref: 'b', index: 1, parentIndex: 0, depth: 1, type: 'NavigationBar', identifier: 'About', rect: { x: 0, y: 50, width: 440, height: 44 } },
+      { ref: 't', index: 2, parentIndex: 1, depth: 2, type: 'StaticText', label: 'About', rect: { x: 150, y: 60, width: 100, height: 20 } },
+      heading(241, { index: 3, label: 'General' }),
+    ]);
+    expect(screenTitle(barred)).toBe('About');
   });
 
   it("never reads an Android toolbar's resource id as its title", () => {

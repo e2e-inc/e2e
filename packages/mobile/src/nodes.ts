@@ -899,7 +899,9 @@ export function screenRoot(roots: readonly SemanticNode[], viewport: ViewportSiz
  * the bar's label is the back button on a pushed screen and an untitled
  * screen's identifier is a class name with no such text. On Android, the
  * toolbar's own label, else the first text inside it. A toolbar's resource id
- * is never a title. Undefined when the screen has no title bar, which is the
+ * is never a title. An iOS tree with no navigation bar, as IDB's, takes the
+ * first visible heading in the top third of the screen that is not inside a
+ * web view. Undefined when the screen has no title bar, which is the
  * honest answer for a launch screen, a full-screen sheet, or Android's
  * Settings home.
  */
@@ -907,9 +909,17 @@ export function screenTitle(snapshot: ProjectedSnapshot): string | undefined {
   const bar =
     snapshot.index.find((entry) => entry.kind === 'navigation-bar') ??
     snapshot.index.find((entry) => ANDROID_TITLE_IDS.some((suffix) => entry.raw.identifier?.endsWith(suffix) === true));
-  if (bar === undefined) return undefined;
   // Whitespace is not a title. Trimming stays here: nonEmpty feeds every node's name.
   const textOf = (value: string | undefined): string | undefined => (value === undefined || value.trim() === '' ? undefined : value);
+  if (bar === undefined) {
+    if (snapshot.viewport === undefined) return undefined;
+    const top = snapshot.viewport.height / 3;
+    const heading = snapshot.index.find((entry) => {
+      const y = entry.raw.rect?.y;
+      return entry.kind === 'heading' && textOf(entry.raw.label) !== undefined && entry.node.states?.hidden !== true && y !== undefined && y >= 0 && y < top && !insideWebView(entry);
+    });
+    return heading?.raw.label;
+  }
   if (bar.kind === 'navigation-bar') {
     const identifier = textOf(bar.raw.identifier);
     const shown =
@@ -921,6 +931,14 @@ export function screenTitle(snapshot: ProjectedSnapshot): string | undefined {
   if (label !== undefined) return label;
   const text = snapshot.index.find((entry) => entry.node.role === 'text' && textOf(entry.raw.label) !== undefined && isWithin(entry, bar));
   return text?.raw.label;
+}
+
+/** A web page's own headings are content, not the screen's title. */
+function insideWebView(entry: ProjectedNode): boolean {
+  for (let current = entry.parent; current !== undefined; current = current.parent) {
+    if (current.kind === 'web-view') return true;
+  }
+  return false;
 }
 
 /** True when `entry` is a strict descendant of `ancestor`. */
