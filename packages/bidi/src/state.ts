@@ -9,7 +9,7 @@
 
 import { EngineError, type EngineState } from '@e2e-dev/core/engine';
 import type { Network, Storage } from 'webdriver-bidi-protocol';
-import type { BidiConnection } from './protocol/connection.ts';
+import { BidiError, type BidiConnection } from './protocol/connection.ts';
 
 const STATE_FORMAT = 'e2e-bidi-storage';
 const STATE_VERSION = 1;
@@ -25,9 +25,14 @@ export async function captureState(connection: BidiConnection, userContext: stri
   const { cookies } = await connection.send('storage.getCookies', { partition: { type: 'storageKey', userContext } });
   const origins = new Map<string, (readonly [string, string])[]>();
   for (const context of contexts) {
-    const read = await readLocalStorage(connection, context).catch(() => undefined);
+    // A read that fails throws, since a snapshot missing a tab's storage would restore a session the setup test never saved; a tab that closed meanwhile shows nothing to save.
+    const read = await readLocalStorage(connection, context).catch((cause: unknown) => {
+      if (cause instanceof BidiError && cause.error === 'no such frame') return undefined;
+      throw cause;
+    });
+    if (read === undefined) continue;
     // An opaque origin (about:blank, data:) keeps no storage a restore could put back.
-    if (read === undefined || !/^https?:\/\//.test(read.origin) || origins.has(read.origin)) continue;
+    if (!/^https?:\/\//.test(read.origin) || origins.has(read.origin)) continue;
     origins.set(read.origin, read.entries);
   }
   const data: StoredState = {
@@ -122,17 +127,18 @@ async function loadBlank(connection: BidiConnection, context: string, url: strin
   }
 }
 
-/** The origin a context shows and its `localStorage` entries. */
-async function readLocalStorage(connection: BidiConnection, context: string): Promise<{ readonly origin: string; readonly entries: (readonly [string, string])[] } | undefined> {
+/** The origin a context shows and its `localStorage` entries, none for a page outside http(s), whose storage the page cannot read. */
+async function readLocalStorage(connection: BidiConnection, context: string): Promise<{ readonly origin: string; readonly entries: (readonly [string, string])[] }> {
   const answer = await connection.send('script.callFunction', {
-    functionDeclaration: '() => { const entries = []; for (let index = 0; index < localStorage.length; index += 1) { const key = localStorage.key(index); entries.push([key, localStorage.getItem(key) ?? ""]); } return [location.origin, entries]; }',
+    functionDeclaration: '() => { if (!/^https?:\\/\\//.test(location.origin)) return [location.origin, []]; const entries = []; for (let index = 0; index < localStorage.length; index += 1) { const key = localStorage.key(index); entries.push([key, localStorage.getItem(key) ?? ""]); } return [location.origin, entries]; }',
     target: { context },
     awaitPromise: false,
     resultOwnership: 'none',
   });
-  if (answer.type !== 'success' || answer.result.type !== 'array') return undefined;
+  const unreadable = new EngineError('ENGINE_FAILURE', "a tab's localStorage could not be read for the saved session", { retryable: false });
+  if (answer.type !== 'success' || answer.result.type !== 'array') throw unreadable;
   const [origin, entries] = answer.result.value ?? [];
-  if (origin?.type !== 'string' || entries?.type !== 'array') return undefined;
+  if (origin?.type !== 'string' || entries?.type !== 'array') throw unreadable;
   const pairs: (readonly [string, string])[] = [];
   for (const entry of entries.value ?? []) {
     if (entry.type !== 'array') continue;
