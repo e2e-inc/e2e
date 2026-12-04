@@ -278,6 +278,8 @@ async function attach(run: Run, name: string, image: RgbaImage): Promise<string>
   run.context.engine.signal.throwIfAborted();
   const { artifacts } = run.store;
   const relative = await writeNumberedArtifact(artifacts.dir, name.endsWith('.png') ? name : path.join('screenshots', `${name}.png`), png);
+  // The write awaits, so a cancelled step can end meanwhile; it registers nothing then.
+  run.context.engine.signal.throwIfAborted();
   run.context.steps.attachArtifact(artifacts.register('screenshot', relative));
   return path.relative(run.store.projectRoot, path.join(artifacts.dir, relative)).split(path.sep).join('/');
 }
