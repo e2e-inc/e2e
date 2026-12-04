@@ -33,10 +33,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** Starts the agent-device daemon in `request.stateDir` with `env`, from a separate process so the runner's own environment is untouched. */
-export function startDaemon(request: DriverRequest, env: NodeJS.ProcessEnv): Promise<void> {
+export function startDaemon(request: DriverRequest, env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
   const entry = new URL(import.meta.url.endsWith('.ts') ? './driver.ts' : './driver.js', import.meta.url);
   return new Promise((resolve, reject) => {
     const child = fork(entry, [], { env, execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    const abort = () => child.kill();
+    signal.addEventListener('abort', abort, { once: true });
     let answered = false;
     child.once('error', reject);
     child.once('message', (reply: { ok?: boolean; error?: string }) => {
@@ -45,7 +48,8 @@ export function startDaemon(request: DriverRequest, env: NodeJS.ProcessEnv): Pro
       else reject(new Error(reply.error ?? 'the Argent driver returned no answer'));
     });
     child.once('exit', () => {
-      if (!answered) reject(new Error('the Argent driver exited before the daemon started'));
+      signal.removeEventListener('abort', abort);
+      if (!answered) reject(signal.aborted ? signal.reason : new Error('the Argent driver exited before the daemon started'));
     });
     child.send(request);
   });

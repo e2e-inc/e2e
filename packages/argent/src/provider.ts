@@ -30,6 +30,9 @@ interface Held {
   readonly session: CloudSession;
   readonly daemonEnv: NodeJS.ProcessEnv;
   keepalive?: NodeJS.Timeout;
+  /** The keepalive call in flight, which release aborts and waits for. */
+  keepaliveCall?: Promise<void> | undefined;
+  readonly keepaliveAbort: AbortController;
   daemonStarted?: boolean;
 }
 
@@ -46,6 +49,8 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
 
   async function release(id: string, resource: Held, signal: AbortSignal): Promise<void> {
     clearInterval(resource.keepalive);
+    resource.keepaliveAbort.abort();
+    await resource.keepaliveCall;
     const errors: unknown[] = [];
     if (resource.daemonStarted) await stopDaemon(resource.stateDir, resource.daemonEnv, signal).catch((error: unknown) => errors.push(error));
     // The runner's xcodebuild shim tears its tunnel down through the session's daemon, and a sim-remote
@@ -53,6 +58,8 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
     for (const deadline = Date.now() + 10_000; Date.now() < deadline && !signal.aborted && await shimRunning(resource.dir);) {
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
+    // From here on the shim's teardown makes no sim-remote call; the tunnel goes with the session's daemon.
+    await writeFile(path.join(resource.dir, 'released'), '').catch(() => {});
     // Logging out releases the machine; the orchestrator erases its simulators for the next tenant.
     const loggedOut = await logout(resource.session, signal).then(() => true, (error: unknown) => { errors.push(error); return false; });
     for (const kept of ['home', 'state']) {
@@ -101,6 +108,7 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
         dir,
         stateDir: path.join(dir, 'state'),
         session,
+        keepaliveAbort: new AbortController(),
         daemonEnv: {
           ...withoutAgentDeviceSettings(session.env),
           PATH: `${binDir}:${hostPath}`,
@@ -129,7 +137,9 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
       try {
         const machine = await login(session, options.acquireTimeout ?? 600, request.signal);
         request.log(`${name}: acquired ${machine}`);
-        resource.keepalive = setInterval(() => { void simRemote(session, ['keepalive']).catch(() => {}); }, 60_000);
+        resource.keepalive = setInterval(() => {
+          resource.keepaliveCall ??= simRemote(session, ['keepalive'], resource.keepaliveAbort.signal).then(() => {}, () => {}).finally(() => { resource.keepaliveCall = undefined; });
+        }, 60_000);
         resource.keepalive.unref();
 
         const simulator = pickSimulator(await simulators(session, request.signal), options.device);
@@ -151,7 +161,7 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
         for (const port of options.reversePorts ?? []) await reverse(session, simulator.udid, port, request.signal);
 
         resource.daemonStarted = true;
-        await startDaemon({ stateDir: resource.stateDir, udid: simulator.udid }, resource.daemonEnv);
+        await startDaemon({ stateDir: resource.stateDir, udid: simulator.udid }, resource.daemonEnv, request.signal);
         request.log(`${name}: ${simulator.name} (${simulator.udid})`);
         const lease = { id: name, client: { stateDir: resource.stateDir }, deviceId: simulator.udid };
         if (request.appPath === undefined) return lease;

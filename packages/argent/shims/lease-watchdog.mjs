@@ -7,7 +7,7 @@
 // and then this exits without doing anything. The API key comes in the
 // environment, as for every sim-remote call.
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const env = process.env;
@@ -46,6 +46,8 @@ if (existsSync(dir)) {
     } catch { return false; }
   });
   for (let waited = 0; waited < 10_000 && shimRunning(); waited += 250) await sleep(250);
+  // As release(): from here on the shim's teardown makes no sim-remote call.
+  try { writeFileSync(path.join(dir, 'released'), ''); } catch { /* removed meanwhile */ }
   // Releases the machine, and makes a `login` still waiting for one fail.
   let loggedOut = false;
   for (let attempt = 1; attempt <= 3 && !loggedOut; attempt++) {

@@ -136,14 +136,23 @@ function runnerTarget(xctestrun) {
   return targets.find((target) => target?.EnvironmentVariables?.AGENT_DEVICE_RUNNER_PORT);
 }
 
+/**
+ * Whether the lease is being released: then its session is logging out, and a sim-remote call
+ * would start another daemon for it. Its machine is erased, and the tunnel goes with the daemon.
+ */
+function released() {
+  const dir = env.ARGENT_LEASE_DIR;
+  return dir !== undefined && (!existsSync(dir) || existsSync(path.join(dir, 'released')));
+}
+
 /** Undoes what the state file records: the tunnel, the runner, the log stream. Idempotent. */
 function cleanup(statePath) {
   if (!existsSync(statePath)) return;
   const current = JSON.parse(readFileSync(statePath, 'utf8'));
   // Every step tolerates its target being gone, and the state goes last with the work directory,
   // so a janitor that finds the shim killed mid-teardown redoes all of it.
-  if (current.tunnel) simRemote(['forward', 'stop', String(current.tunnel)], { allowFailure: true, timeoutMs: 20_000 });
-  if (current.launched) simRemote(['simctl', 'terminate', current.udid, current.runnerBundleId], { allowFailure: true, timeoutMs: 20_000 });
+  if (current.tunnel && !released()) simRemote(['forward', 'stop', String(current.tunnel)], { allowFailure: true, timeoutMs: 20_000 });
+  if (current.launched && !released()) simRemote(['simctl', 'terminate', current.udid, current.runnerBundleId], { allowFailure: true, timeoutMs: 20_000 });
   if (current.stream) try { process.kill(current.stream, 'SIGTERM'); } catch { /* already gone */ }
   rmSync(current.work, { recursive: true, force: true });
 }
