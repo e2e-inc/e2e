@@ -845,7 +845,7 @@ fn in_front(hwnd: HWND) -> bool {
 }
 
 /// Brings a window forward and makes it the one keys go to, or fails. Nothing waits on an app with no time limit: a
-/// window Windows reads as hung is not asked, it is restored without waiting for it (`ShowWindowAsync`), and the step
+/// window Windows reads as hung is refused, a minimized one is restored without waiting for it (`ShowWindowAsync`), and the step
 /// that shares the front app's input state runs bounded (`hang::bounded`), since that app may not respond either. The
 /// run is checked between the steps; a failure after Windows was asked to bring the window forward may yet reach the
 /// app.
