@@ -1109,6 +1109,8 @@ export class DesktopSurface {
       throw this.appProcess.pid === undefined ? invalidState('the app has no window to capture; open it with app.open()') : notActionable(`${this.appProcess.appName ?? 'the app'} runs but has no window to capture`);
     }
     const { pixels } = await this.pixelsFor(screen, operation);
+    // Masking runs off the event loop; a step cancelled meanwhile keeps no file.
+    if (operation.signal.aborted) throw new EngineError('CANCELLED', 'screenshot cancelled', { retryable: false });
     attempt.screenshots += 1;
     const relative = path.join('screenshots', `${String(attempt.screenshots).padStart(3, '0')}-${sanitizeFilename(label ?? 'screenshot')}.png`);
     await mkdir(path.join(attempt.artifactsDir, 'screenshots'), { recursive: true });
