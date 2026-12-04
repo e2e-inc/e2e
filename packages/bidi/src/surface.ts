@@ -10,6 +10,7 @@
  * protocol with no automation library between.
  */
 
+import { accessSync, constants, statSync } from 'node:fs';
 import path from 'node:path';
 import {
   Deadline,
@@ -117,6 +118,9 @@ export class BidiSurface {
   doctor(info: EngineDoctorInfo): Promise<readonly EngineDoctorCheck[]> {
     if (this.options.executablePath !== undefined) {
       const executable = path.resolve(info.projectRoot, this.options.executablePath);
+      if (!isExecutableFile(executable)) {
+        return Promise.resolve([{ id: 'browser', status: 'fail', message: `bidi({ executablePath }) names ${executable}, which is not an executable file` }]);
+      }
       return Promise.resolve([{ id: 'browser', status: 'pass', message: `${this.options.browser} at ${executable}` }]);
     }
     const found = describeBrowser(this.options.browser, info.env);
@@ -895,3 +899,13 @@ function unreachable(cause: unknown): unknown {
   return cause;
 }
 
+/** Whether a path names a file this process may run. */
+function isExecutableFile(file: string): boolean {
+  try {
+    if (!statSync(file).isFile()) return false;
+    accessSync(file, process.platform === 'win32' ? constants.F_OK : constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
