@@ -362,6 +362,28 @@ fn pressed<P: 'static>(
     }
 }
 
+/// Clicks a Win32 button with a posted `BM_CLICK`. A button in a window that is not its app's active one may ignore it,
+/// so that window is made the active one of its app first, in place (`in_app`), which leaves it behind the window in
+/// front. A hung app is not sent a click it would take only once it recovers.
+fn post_click(button: HWND, guard: &Guard) -> Outcome<()> {
+    const BM_CLICK: u32 = 0x00F5;
+    if hang::hung(button) {
+        return Err(hang::unresponsive("click: the app is not responding"));
+    }
+    guard.go("click")?;
+    let window = window_list::root(button);
+    let activated = window_list::active_window(window_list::owner_thread(window)) != Some(window)
+        && in_app(window, guard.deadline, "click", |window| unsafe {
+            let _ = SetActiveWindow(window);
+        })?;
+    // Activation waits for the app, which may outlast a cancel or the deadline.
+    guard.go("click").map_err(|failure| if activated { failure.delivered() } else { failure })?;
+    unsafe { PostMessageW(Some(button), BM_CLICK, WPARAM(0), LPARAM(0)) }.map_err(|error| {
+        let failure = Failure::refused(codes::ACTION_FAILED, format!("click: {}", error.message()));
+        if activated { failure.delivered() } else { failure }
+    })
+}
+
 /// The outcome of a press the app took and has not answered: done when its window closed (the press closed it) or the
 /// app still answers messages (a modal dialog it opened runs its own loop), else unconfirmed, as the app may be stuck
 /// in the press's handler.
@@ -376,7 +398,7 @@ fn settled(window: HWND) -> Outcome<()> {
 /// How long an app that took a press is given to answer a message, to tell a modal dialog from a stuck handler.
 const ANSWER_WAIT_MS: u32 = 300;
 
-/// A press: `Invoke` on a button, `Toggle` on a check box, `Select` on a list item or a tab, `Expand` or `Collapse` on
+/// A press: a posted `BM_CLICK` on a Win32 button, `Invoke` on any other button, `Toggle` on a check box, `Select` on a list item or a tab, `Expand` or `Collapse` on
 /// a combo box or a menu with a submenu, else the control's default action.
 fn click(entry: &Entry, guard: &Guard) -> Outcome<()> {
     let element = &entry.element;
@@ -394,6 +416,15 @@ fn click(entry: &Entry, guard: &Guard) -> Outcome<()> {
         choose(element, &item).map_err(|error| uia::failed(&error, "click"))?;
         notify_selection(parent(element).as_ref());
         return Ok(());
+    }
+    // A button that is a window of its own takes a posted `BM_CLICK`, as from a click on it, which leaves its window
+    // behind and is handled in the app's own time. A press through `IAccessible` or a pattern answers only once the app's
+    // click handler returns, which for one that opens a modal dialog is once the dialog closes; until then this
+    // driver's other calls to the app wait behind it, so the dialog could be neither read nor closed.
+    if control_type == Some(UIA_ButtonControlTypeId)
+        && let Some(hwnd) = element.native_window().filter(|hwnd| window_list::class_name(*hwnd).to_ascii_lowercase().contains("button"))
+    {
+        return post_click(hwnd, guard);
     }
     // A control UI Automation's proxies serve is pressed through its default action, which leaves its window behind.
     if default_action(element).is_some() {
