@@ -276,7 +276,8 @@ async function download(build: BuildRecord, file: string, signal: AbortSignal): 
       const { done, value } = await reader.read();
       if (done) break;
       hash.update(value);
-      await out.write(value);
+      // One `write` can write less than the chunk; `writeFile` writes all of it, from where the last one ended.
+      await out.writeFile(value);
     }
   } catch (cause) {
     await reader.cancel().catch(() => undefined);
