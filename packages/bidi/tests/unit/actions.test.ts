@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { performAtPoint, performOnNode } from '../../src/actions.ts';
+import { performAtPoint, performOnNode, typeText } from '../../src/actions.ts';
 import { Budget } from '../../src/budget.ts';
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
 import { Tab } from '../../src/tab.ts';
@@ -148,5 +148,21 @@ describe('dragTo', () => {
     const { tab, inputs } = scriptedTab((name) => ({ value: name === 'htmlDrag' ? answer : null }), () => ({ type: 'null' }));
     await performAtPoint(tab, { x: 10, y: 10 }, { kind: 'dragTo', target: { x: 50, y: 50 } }, budgetFor('dragTo'));
     expect(buttons(inputs)).toEqual([]);
+  });
+});
+
+describe('type with replace', () => {
+  const focusedOp = (selected: boolean) => (name: string, args: unknown[]) => ({ value: name !== 'focused' ? null : args[0] === 'takesText' ? true : selected ? true : null });
+
+  it('sends no key when focus left before the content was selected', async () => {
+    const { tab, inputs } = scriptedTab(focusedOp(false), () => ({ type: 'null' }));
+    await expect(typeText(tab, 'new', true, budgetFor('type'))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/did not keep keyboard focus/) });
+    expect(inputs).toEqual([]);
+  });
+
+  it('deletes the selection, then types', async () => {
+    const { tab, inputs } = scriptedTab(focusedOp(true), () => ({ type: 'null' }));
+    await typeText(tab, 'new', true, budgetFor('type'));
+    expect(inputs.length).toBeGreaterThan(1);
   });
 });

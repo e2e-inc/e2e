@@ -169,7 +169,8 @@ export async function typeText(tab: Tab, text: string, replace: boolean, budget:
   if ((await tab.focused('takesText')) !== true) throw notActionable('nothing that takes text has keyboard focus; tap the field first');
   if (replace) {
     // Selected in the page rather than with a shortcut, which a browser driven this way does not run on every platform.
-    await budget.send(() => tab.focused('selectAll'));
+    // Focus that left between the check and here would send the Delete to whatever holds it now.
+    if ((await budget.send(() => tab.focused('selectAll'))) !== true) throw lostFocus();
     await budget.send(() => tab.keyboard.press('Delete'));
   }
   await typeKeys(tab, text, 0, budget);

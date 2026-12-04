@@ -81,8 +81,8 @@ export interface NodeOps {
    * included; an element that lays out none (`display: none`) is not scrolled.
    */
   scrollIntoViewIfNeeded(): boolean;
-  /** Selects the whole content of the element, which holds focus: a field's value, or an editing host's text. */
-  selectAll(): void;
+  /** Selects the whole content of the element, which holds focus: a field's value, or an editing host's text. Always true, so a caller can tell it ran from an answer of no focused element. */
+  selectAll(): true;
   /**
    * Scrolls by a distance the element's scroll container along that axis:
    * the element when it scrolls, else its nearest ancestor that does, else
@@ -440,13 +440,14 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         } catch {
           // An input type with no selection (a number in some browsers) is replaced as a whole by the keys that follow.
         }
-        return;
+        return true;
       }
       const range = target.ownerDocument.createRange();
       range.selectNodeContents(target);
       const selection = target.ownerDocument.getSelection();
       selection?.removeAllRanges();
       selection?.addRange(range);
+      return true;
     },
     scrollBy(dx, dy) {
       const scrolls = (at: Element, horizontal: boolean): boolean => {
