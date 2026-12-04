@@ -538,9 +538,14 @@ export class BidiSurface {
     const data = readState(state);
     await withBudget(operation, 'state restore', async () => {
       await this.replaceUserContext();
+      const generation = this.generation;
       const userContext = this.requireUserContext();
       await restoreState(this.connection(), userContext, data, {
-        open: () => this.createContext(true),
+        // A restore that outlived its budget opens no seed tab in a later attempt's context.
+        open: async () => {
+          if (generation !== this.generation) throw superseded();
+          return await this.createContext(true);
+        },
         close: async (context) => {
           await this.connection()
             .send('browsingContext.close', { context, promptUnload: false })
