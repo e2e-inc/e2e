@@ -275,16 +275,17 @@ pub fn press_physical(combo: &Combo) -> Outcome<()> {
     send(&inputs)
 }
 
-/// One key event's worth of text to type: one UTF-16 unit, or Return or Tab.
+/// One key event's worth of text to type: one character, or Return or Tab.
 #[derive(Debug, PartialEq)]
 enum Piece {
-    Unit(u16),
+    Char(char),
     Return,
     Tab,
 }
 
 /// Cuts text into key events, one per character as a keyboard sends them; a line break is Return (`\r\n` is one) and a
-/// tab is Tab. A character outside the basic plane is its two UTF-16 units, which Windows sends as two characters too.
+/// tab is Tab. A character outside the basic plane goes as its two UTF-16 units, as Windows sends it, in one piece, so
+/// a cancel never falls between them.
 fn pieces(text: &str) -> Vec<Piece> {
     let mut out = Vec::new();
     let mut characters = text.chars().peekable();
@@ -296,10 +297,7 @@ fn pieces(text: &str) -> Vec<Piece> {
             }
             '\n' => out.push(Piece::Return),
             '\t' => out.push(Piece::Tab),
-            _ => {
-                let mut units = [0u16; 2];
-                out.extend(character.encode_utf16(&mut units).iter().map(|unit| Piece::Unit(*unit)));
-            }
+            _ => out.push(Piece::Char(character)),
         }
     }
     out
@@ -335,14 +333,27 @@ pub fn type_text(text: &str, route: Route, run: &TypingRun, deadline: Instant, s
         let key = match piece {
             Piece::Return => Some(VK_RETURN),
             Piece::Tab => Some(VK_TAB),
-            Piece::Unit(_) => None,
+            Piece::Char(_) => None,
         };
         let outcome = match (route, piece, key) {
-            (Route::Window(hwnd), Piece::Unit(unit), _) => post(hwnd, WM_CHAR, usize::from(unit), LPARAM(1)),
+            (Route::Window(hwnd), Piece::Char(character), _) => {
+                let mut units = [0u16; 2];
+                let units = character.encode_utf16(&mut units);
+                // Once the first unit went, the character is under way: a failure of the second reached the app.
+                units.iter().enumerate().try_for_each(|(index, unit)| {
+                    post(hwnd, WM_CHAR, usize::from(*unit), LPARAM(1)).map_err(|failure| if index > 0 { failure.delivered() } else { failure })
+                })
+            }
             (Route::Window(hwnd), _, Some(key)) => post(hwnd, WM_KEYDOWN, usize::from(key.0), key_lparam(key, true))
                 .and_then(|()| post(hwnd, WM_KEYUP, usize::from(key.0), key_lparam(key, false)).map_err(Failure::delivered)),
-            (Route::Physical, Piece::Unit(unit), _) => {
-                send(&[keyboard(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE), keyboard(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)])
+            (Route::Physical, Piece::Char(character), _) => {
+                let mut units = [0u16; 2];
+                let events: Vec<INPUT> = character
+                    .encode_utf16(&mut units)
+                    .iter()
+                    .flat_map(|unit| [keyboard(VIRTUAL_KEY(0), *unit, KEYEVENTF_UNICODE), keyboard(VIRTUAL_KEY(0), *unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)])
+                    .collect();
+                send(&events)
             }
             (Route::Physical, _, Some(key)) => {
                 send(&[keyboard(key, scan_code(key), key_flags(key, false)), keyboard(key, scan_code(key), key_flags(key, true))])
@@ -464,7 +475,9 @@ mod tests {
 
     #[test]
     fn types_a_windows_line_break_as_one_return() {
-        assert_eq!(pieces("a\r\nb\tc"), [Piece::Unit(u16::from(b'a')), Piece::Return, Piece::Unit(u16::from(b'b')), Piece::Tab, Piece::Unit(u16::from(b'c'))]);
+        assert_eq!(pieces("a\r\nb\tc"), [Piece::Char('a'), Piece::Return, Piece::Char('b'), Piece::Tab, Piece::Char('c')]);
+        // A character outside the basic plane is one piece, though it goes as two UTF-16 units.
+        assert_eq!(pieces("x😀"), [Piece::Char('x'), Piece::Char('😀')]);
         assert_eq!(pieces("😀").len(), 2);
     }
 }
