@@ -1,0 +1,28 @@
+import { describe, expect, it } from 'vitest';
+import { DialogRouter, type OpenedDialog } from '../../src/dialogs.ts';
+
+const opened = (message: string): OpenedDialog => ({ type: 'alert', message, defaultValue: '', answer: () => Promise.resolve() });
+
+describe('DialogRouter', () => {
+  it('latches an unhandled dialog for the next step, once', () => {
+    const router = new DialogRouter();
+    router.dispatch(opened('hello'));
+    expect(router.take()?.message).toMatch(/unhandled alert dialog: hello/);
+    expect(router.take()).toBeUndefined();
+  });
+
+  it('keeps a handler of an earlier attempt out of the next one', async () => {
+    const router = new DialogRouter();
+    let fail: (error: Error) => void = () => undefined;
+    router.add(() => new Promise<void>((_resolve, reject) => {
+      fail = reject;
+    }));
+    router.dispatch(opened('slow'));
+    router.reset();
+    // The next attempt's settle does not wait on the earlier attempt's handler.
+    await router.settled();
+    fail(new Error('late failure'));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(router.take()).toBeUndefined();
+  });
+});

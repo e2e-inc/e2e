@@ -35,7 +35,9 @@ export interface OpenedDialog {
 export class DialogRouter {
   private handlers: { readonly handler: DialogHandler }[] = [];
   private failure: Error | undefined;
-  private readonly running = new Set<Promise<void>>();
+  private running = new Set<Promise<void>>();
+  /** Bumped by `reset`: a handler of an earlier attempt that is still running reports into none of the next one's state. */
+  private generation = 0;
 
   /** Registers a handler (the newest wins) and returns its unsubscribe. */
   add(handler: DialogHandler): () => void {
@@ -58,26 +60,29 @@ export class DialogRouter {
     while (this.running.size > 0) await Promise.allSettled(this.running);
   }
 
-  /** Forgets every handler and failure: a new attempt starts with none. */
+  /** Forgets every handler, failure, and running handler: a new attempt starts with none. */
   reset(): void {
     this.handlers = [];
     this.failure = undefined;
+    this.running = new Set();
+    this.generation += 1;
   }
 
   /** Routes one dialog to the newest handler. */
   dispatch(dialog: OpenedDialog): void {
-    const work = this.route(dialog).finally(() => this.running.delete(work));
-    this.running.add(work);
-  }
-
-  private latch(error: Error): void {
-    this.failure ??= error;
+    const { running } = this;
+    const work = this.route(dialog).finally(() => running.delete(work));
+    running.add(work);
   }
 
   private async route(dialog: OpenedDialog): Promise<void> {
     const handler = this.handlers.at(-1)?.handler;
+    const { generation } = this;
+    const latch = (error: Error): void => {
+      if (this.generation === generation) this.failure ??= error;
+    };
     if (handler === undefined) {
-      this.latch(new EngineError('INVALID_STATE', `unhandled ${dialog.type} dialog: ${dialog.message}`, { retryable: false }));
+      latch(new EngineError('INVALID_STATE', `unhandled ${dialog.type} dialog: ${dialog.message}`, { retryable: false }));
       await dialog.answer(false).catch(() => undefined);
       return;
     }
@@ -105,11 +110,11 @@ export class DialogRouter {
         await handler(shown);
         if (!decided) {
           await dialog.answer(false).catch(() => undefined);
-          this.latch(new EngineError('INVALID_STATE', `dialog handler returned without calling accept or dismiss for ${dialog.type} dialog: ${dialog.message}`, { retryable: false }));
+          latch(new EngineError('INVALID_STATE', `dialog handler returned without calling accept or dismiss for ${dialog.type} dialog: ${dialog.message}`, { retryable: false }));
         }
       }
     } catch (cause) {
-      this.latch(isE2EError(cause) || cause instanceof EngineError ? cause : new EngineError('ENGINE_FAILURE', `dialog handler failed: ${cause instanceof Error ? cause.message : String(cause)}`, { retryable: false, cause }));
+      latch(isE2EError(cause) || cause instanceof EngineError ? cause : new EngineError('ENGINE_FAILURE', `dialog handler failed: ${cause instanceof Error ? cause.message : String(cause)}`, { retryable: false, cause }));
       if (!answered) await dialog.answer(false).catch(() => undefined);
     }
   }
