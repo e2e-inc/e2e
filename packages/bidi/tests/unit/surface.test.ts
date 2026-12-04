@@ -223,6 +223,8 @@ describe('BidiSurface tabs', () => {
 });
 
 describe('BidiSurface budgets', () => {
+  /** Long enough that the first command goes out before the budget ends on a loaded machine; the stalled answer is what ends it. */
+  const BUDGET_MS = 400;
   const cookie = (name: string) => ({ name, value: 'v', domain: 'localhost', path: '/' });
 
   it('sends no more cookies once the step timed out, and says one may have reached the browser', async () => {
@@ -230,7 +232,7 @@ describe('BidiSurface budgets', () => {
     const surface = await started(fake);
     const stalled = deferred<Answer>();
     fake.answers.set('storage.setCookie', () => stalled.promise);
-    await expect(surface.setCookies([cookie('a'), cookie('b'), cookie('c')], operation(50))).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+    await expect(surface.setCookies([cookie('a'), cookie('b'), cookie('c')], operation(BUDGET_MS))).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
     fake.answers.delete('storage.setCookie');
     stalled.resolve({ result: {} });
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -242,7 +244,7 @@ describe('BidiSurface budgets', () => {
     const surface = await started(fake);
     const stalled = deferred<Answer>();
     fake.answers.set('storage.deleteCookies', () => stalled.promise);
-    await expect(surface.clearCookies([cookie('a'), cookie('b')], operation(50))).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+    await expect(surface.clearCookies([cookie('a'), cookie('b')], operation(BUDGET_MS))).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
     fake.answers.delete('storage.deleteCookies');
     stalled.resolve({ result: {} });
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -256,7 +258,7 @@ describe('BidiSurface budgets', () => {
     const before = fake.calls('browsingContext.setViewport').length;
     const stalled = deferred<Answer>();
     fake.answers.set('browsingContext.setViewport', () => stalled.promise);
-    await expect(surface.resize({ width: 800, height: 600 }, operation(50))).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+    await expect(surface.resize({ width: 800, height: 600 }, operation(BUDGET_MS))).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
     fake.answers.delete('browsingContext.setViewport');
     stalled.resolve({ result: {} });
     await new Promise((resolve) => setTimeout(resolve, 20));
