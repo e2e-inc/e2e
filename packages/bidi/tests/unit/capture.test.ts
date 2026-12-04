@@ -18,8 +18,8 @@ interface Scripted {
 
 const CLEAN: MaskState = { count: 0, boxes: '', placed: true };
 
-/** A tab whose browser answers the mask calls of each context as `scripted` says, with `frames` as the tree before and after. */
-function fakeTab(scripted: Record<string, Scripted>, frames: { before: string[]; after: string[] }): Tab {
+/** A tab whose browser answers the mask calls of each context as `scripted` says, with `frames` as the tree before and after (`null`: the tree cannot be read). */
+function fakeTab(scripted: Record<string, Scripted>, frames: { before: string[]; after: string[] | null }): Tab {
   let receive: (message: string) => void = () => undefined;
   let trees = 0;
   const answer = (id: number, result: unknown): void => queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result })));
@@ -27,8 +27,13 @@ function fakeTab(scripted: Record<string, Scripted>, frames: { before: string[];
     send: (message) => {
       const command = JSON.parse(message) as { id: number; method: string; params: { target?: { context: string }; arguments?: { value: string }[] } };
       if (command.method === 'browsingContext.getTree') {
-        const children = (trees === 0 ? frames.before : frames.after).map((context) => ({ context, children: [] }));
+        const tree = trees === 0 ? frames.before : frames.after;
         trees += 1;
+        if (tree === null) {
+          queueMicrotask(() => receive(JSON.stringify({ type: 'error', id: command.id, error: 'unknown error', message: 'the tree is gone' })));
+          return;
+        }
+        const children = tree.map((context) => ({ context, children: [] }));
         answer(command.id, { contexts: [{ context: 'top', children }] });
         return;
       }
@@ -75,6 +80,53 @@ describe('masked capture', () => {
   it('withholds a capture when a password-free frame still on the page cannot be read after it', async () => {
     const tab = fakeTab({ top: { place: CLEAN, remove: CLEAN }, frame: { place: CLEAN, remove: undefined } }, { before: ['frame'], after: ['frame'] });
     await expect(shoot(tab)).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+  });
+
+  const PASSWORD: MaskState = { count: 1, boxes: '10,10,100,20', placed: true };
+
+  it('withholds a capture whose mask did not cover its password field', async () => {
+    const tab = fakeTab({ top: { place: { ...PASSWORD, placed: false }, remove: PASSWORD } }, { before: [], after: [] });
+    await expect(shoot(tab)).rejects.toMatchObject({ code: 'POLICY_DENIED', message: /did not cover/ });
+  });
+
+  it("withholds a capture when the tab's frames cannot be read after it", async () => {
+    const tab = fakeTab({ top: { place: CLEAN, remove: CLEAN } }, { before: [], after: null });
+    await expect(shoot(tab)).rejects.toMatchObject({ code: 'POLICY_DENIED', message: /frames could not be read/ });
+  });
+
+  it('withholds a capture while a frame that took no masks is still on the page', async () => {
+    const tab = fakeTab({ top: { place: CLEAN, remove: CLEAN }, frame: { place: undefined, remove: CLEAN } }, { before: ['frame'], after: ['frame'] });
+    await expect(shoot(tab)).rejects.toMatchObject({ code: 'POLICY_DENIED', message: /could not be masked/ });
+  });
+
+  it('withholds a capture when a frame with a password field appeared under it', async () => {
+    const tab = fakeTab({ top: { place: CLEAN, remove: CLEAN }, late: { place: CLEAN, remove: PASSWORD } }, { before: [], after: ['late'] });
+    await expect(shoot(tab)).rejects.toMatchObject({ code: 'POLICY_DENIED', message: /frame appeared/ });
+  });
+
+  it('keeps a capture when a frame with no password field appeared under it', async () => {
+    const tab = fakeTab({ top: { place: CLEAN, remove: CLEAN }, late: { place: CLEAN, remove: CLEAN } }, { before: [], after: ['late'] });
+    await expect(shoot(tab)).resolves.toBe('screenshots/shot.png');
+  });
+
+  it('withholds a capture when a document with a masked password field cannot be read after it', async () => {
+    const tab = fakeTab({ top: { place: CLEAN, remove: CLEAN }, frame: { place: PASSWORD, remove: undefined } }, { before: ['frame'], after: [] });
+    await expect(shoot(tab)).rejects.toMatchObject({ code: 'POLICY_DENIED', message: /masked password field could not be read/ });
+  });
+
+  it('withholds a capture when a password field appeared after its masks were placed', async () => {
+    const tab = fakeTab({ top: { place: PASSWORD, remove: { ...PASSWORD, count: 2 } } }, { before: [], after: [] });
+    await expect(shoot(tab)).rejects.toMatchObject({ code: 'POLICY_DENIED', message: /password field appeared/ });
+  });
+
+  it('withholds a capture when a password field moved out from under its mask', async () => {
+    const tab = fakeTab({ top: { place: PASSWORD, remove: { ...PASSWORD, boxes: '10,300,100,20' } } }, { before: [], after: [] });
+    await expect(shoot(tab)).rejects.toMatchObject({ code: 'POLICY_DENIED', message: /password field moved/ });
+  });
+
+  it('keeps a capture whose password field stayed under its mask', async () => {
+    const tab = fakeTab({ top: { place: PASSWORD, remove: PASSWORD } }, { before: [], after: [] });
+    await expect(shoot(tab)).resolves.toBe('screenshots/shot.png');
   });
 
   it('keeps a capture when a password-free frame went away under it', async () => {
