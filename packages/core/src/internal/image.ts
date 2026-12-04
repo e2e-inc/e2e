@@ -38,8 +38,8 @@ let addon: typeof AnyformatImage | undefined;
  * no screenshot (`--version`, `--help`, `doctor`) still runs without its
  * native binding. npm leaves that binding out with `--omit=optional`, and
  * from a lockfile written on another platform (npm/cli#4828); the package
- * publishes bindings for macOS, Windows, and Linux (glibc and musl) on x64
- * and arm64 only. The error names the binding and the way back.
+ * publishes no binding for Linux on ppc64, s390x, or riscv64. The error
+ * names the binding and the way back.
  */
 function codec(): typeof AnyformatImage {
   if (addon !== undefined) return addon;
@@ -50,7 +50,7 @@ function codec(): typeof AnyformatImage {
     const platform = `${process.platform}-${process.arch}`;
     // napi-rs's loader says so when no platform package is installed.
     const fix = message.includes('Cannot find native binding')
-      ? `its native binding for ${platform} (@swc/anyformat-image-${platform}*) is not installed. npm skips it with --omit=optional, or when package-lock.json was written on another platform (npm/cli#4828): install again without --omit=optional, or delete package-lock.json and node_modules and run npm install. The package has bindings for macOS, Windows, and Linux on x64 and arm64 only`
+      ? `its native binding for ${platform} (@swc/anyformat-image-${platform}*) is not installed. npm skips it with --omit=optional, or when package-lock.json was written on another platform (npm/cli#4828): install again without --omit=optional, or delete package-lock.json and node_modules and run npm install. The package has no binding for Linux on ppc64, s390x, or riscv64`
       : `it could not be loaded (${message.split('\n', 1)[0]})`;
     throw new InfrastructureError('IMAGE_CODEC_UNAVAILABLE', `e2e reads and writes screenshots with @swc/anyformat-image, and ${fix}`, { cause });
   }
