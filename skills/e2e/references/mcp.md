@@ -24,7 +24,8 @@ screen where it failed.
 ## Setup
 
 The server ships with the project's `e2e` dependency. The e2e plugin for
-Codex and Cursor registers it; the Claude Code plugin does not. Otherwise
+Claude Code, Codex, and Cursor registers it; a project registration beside
+the plugin's gives the agent every tool twice, so keep one. Otherwise
 `e2e init` offers to register it for Claude Code, Cursor, and Codex. Reuse
 an existing registration, and start the MCP client in the project so the
 command uses the installed e2e version. Use the project's package manager: `pnpm
