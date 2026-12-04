@@ -145,7 +145,7 @@ Planned gaps are on the roadmap, and Not yet gaps have no date. Not planned gaps
 | `cypress run --record --parallel`, Cypress Cloud | `--shard` on each CI job, the `junit` and `github()` reporters, `.e2e` uploaded as an artifact |
 | `cy.visit()` failing on a 4xx or 5xx page | `app.open` ignores the status. Assert on the page content |
 | `cy.stub()`, `cy.spy()`, `cy.clearLocalStorage()` | Wrap the function in `browser.addInitScript`; read calls or clear storage with `browser.evaluate` |
-| `.selectFile(file, { action: 'drag-drop' })` | `.setInputFiles(path)`, or the in-memory form, on the dropzone's file input or on the control that opens the file chooser. A dropzone with neither has no workaround: leave that test in Cypress |
+| `.selectFile(file, { action: 'drag-drop' })` | `.setInputFiles(path)`, or the in-memory form, on the dropzone's file input or on the control that opens the file chooser. This skips the drop handlers: to test the drop itself, or a dropzone with neither, leave the test in Cypress |
 
 ### Not planned
 
