@@ -186,6 +186,14 @@ describe('BidiSurface tabs', () => {
     expect(() => surface.shownTab()).toThrow(/no tab is open/);
   });
 
+  it('numbers a missing tab from 1 in its message, as the web engine does', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    await expect(surface.switchTab(1, operation())).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'there is no tab 2: 1 tab is open' });
+    await surface.openTab(operation());
+    await expect(surface.closeTab(2, operation())).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'there is no tab 3: 2 tabs are open' });
+  });
+
   it('keeps the shown tab when the one being shown closes', async () => {
     const fake = fakeBrowser();
     const surface = await started(fake);

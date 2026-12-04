@@ -718,11 +718,11 @@ export class BidiSurface {
   /** Shows the tab at `index`. */
   async switchTab(index: number, operation: OperationContext): Promise<void> {
     const tab = this.tabList[index];
-    if (tab === undefined) throw new TestError('ACTION_FAILED', `there is no tab ${index}; ${this.tabList.length} tab(s) are open`);
+    if (tab === undefined) throw noTab(index, this.tabList.length);
     await withBudget(operation, 'switch tab', async () => {
       // The engine acts on a tab by its context, so one the browser could not bring to the front can still be shown; one that closed cannot.
       await this.connection().send('browsingContext.activate', { context: tab.context }).catch(() => undefined);
-      if (tab.closed) throw new TestError('ACTION_FAILED', `tab ${index} closed while it was being shown`);
+      if (tab.closed) throw new TestError('ACTION_FAILED', `tab ${String(index + 1)} closed while it was being shown`);
       this.shown = tab;
     });
   }
@@ -730,7 +730,7 @@ export class BidiSurface {
   /** Closes the tab at `index`; the one before it is shown next. */
   async closeTab(index: number, operation: OperationContext): Promise<void> {
     const tab = this.tabList[index];
-    if (tab === undefined) throw new TestError('ACTION_FAILED', `there is no tab ${index}; ${this.tabList.length} tab(s) are open`);
+    if (tab === undefined) throw noTab(index, this.tabList.length);
     if (this.tabList.length === 1) throw new TestError('ACTION_FAILED', 'the last open tab cannot be closed');
     await withBudget(operation, 'close tab', async () => {
       const position = this.tabList.indexOf(tab);
@@ -985,6 +985,11 @@ function unreachable(cause: unknown): unknown {
 }
 
 /** The failure of work that outlived its operation: a newer attempt, or a newer clear of its state, holds the browser now. */
+/** A tab the step named by its 0-based index is not open; the message counts from 1, as the web engine's does, so the model reads one numbering. */
+function noTab(index: number, open: number): TestError {
+  return new TestError('ACTION_FAILED', `there is no tab ${String(index + 1)}: ${String(open)} tab${open === 1 ? ' is' : 's are'} open`);
+}
+
 function superseded(): EngineError {
   return invalidState("the attempt's browser context was replaced while a fresh one opened");
 }
