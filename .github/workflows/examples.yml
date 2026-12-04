@@ -426,7 +426,7 @@ jobs:
     strategy:
       fail-fast: false
       # The org gets five hosted Macs at once, and one push to a pull request
-      # or the merge queue takes four of them.
+      # or the merge queue takes two of them.
       max-parallel: 1
       matrix:
         include:
