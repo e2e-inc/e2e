@@ -478,6 +478,5 @@ mod tests {
         assert_eq!(pieces("a\r\nb\tc"), [Piece::Char('a'), Piece::Return, Piece::Char('b'), Piece::Tab, Piece::Char('c')]);
         // A character outside the basic plane is one piece, though it goes as two UTF-16 units.
         assert_eq!(pieces("x😀"), [Piece::Char('x'), Piece::Char('😀')]);
-        assert_eq!(pieces("😀").len(), 2);
     }
 }
