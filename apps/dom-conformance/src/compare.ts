@@ -139,6 +139,7 @@ export function compare(reference: Semantics, other: Semantics): Difference[] {
   }
   const sameNode = (difference: Difference): string => `${difference.field}\n${difference.node}\n${difference.under}`;
   // Counted, so two nodes of one label under one parent each need a raw difference of their own.
+  // A tree node carries no link to its raw node, so which of the two a count stands for is not known.
   const known = new Map<string, number>();
   for (const difference of raw) known.set(sameNode(difference), (known.get(sameNode(difference)) ?? 0) + 1);
   const tree: Difference[] = [];
