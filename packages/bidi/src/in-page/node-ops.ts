@@ -422,7 +422,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const element = live();
       const rect = element.getBoundingClientRect();
       const inside = rect.top >= 0 && rect.left >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth;
-      if (!inside) element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      // A box the window holds whole can still sit past the visible part of a scrolling ancestor.
+      const clipped = rect.width > 0 && rect.height > 0 && ops.viewportIntersection().ratio < 1;
+      if (!inside || clipped) element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
     },
     selectAll() {
       const target = live();
