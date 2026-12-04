@@ -15,7 +15,7 @@ There is no separate spec. The code is the contract, pinned in three places:
   by accident; it runs under the package `typecheck`, never under vitest.
 - Wire formats live in `packages/e2e/schema/*.schema.json` (report-1,
   session-1, agent-judgment-2, the engine protocol's engine-manifest-1,
-  `e2e doctor`'s doctor-1, the scheduler's advisory timings-1, and the deprecated agent-judgment-1) with a valid and an invalid fixture
+  `e2e doctor`'s doctor-1, the scheduler's advisory timings-1, `--since-last-run`'s advisory since-last-run-1, and the deprecated agent-judgment-1) with a valid and an invalid fixture
   each. Integration tests validate every generated report and session envelope
   against them; `tests/unit/schema-fixtures.test.ts` checks the fixtures. A
   wire change edits the schema, both fixtures, and the producer in one review.
@@ -57,7 +57,7 @@ the way a user would.
   at session close. A host shares its static secrets with every session in
   the process while it is open (`run/secrecy.ts`), and inside a test the
   running attempt takes charge of the host and its sessions, records their
-  steps, and keeps their video (`run/guest-steps.ts`), both through
+  steps, and keeps their screenshots and video (`run/guest-steps.ts`), both through
   `globalThis`, so they hold between two installed copies of the package. It
   imports
   nothing of `e2e`:
@@ -344,10 +344,15 @@ the way a user would.
   `tests-agent/` both gate PRs; the agentic one runs from its committed
   recordings, see "Committed recordings" under Gotchas). Scenario files are
   copies: keep diffs against the source minimal so scenarios port both ways,
-  and never fix a planted bug. The one exception is Control Inventory, ours
-  like the mobile benchmark's: plain controls, one exercise per agent verb the
-  hard scenarios never reach, with one agentic test per verb in
-  `tests-agent/control-inventory.e2e.ts`.
+  and never fix a planted bug. The exceptions are ours and say so in their
+  source: Control Inventory, like the mobile benchmark's (plain controls, one
+  exercise per agent verb the hard scenarios never reach, with one agentic
+  test per verb in `tests-agent/control-inventory.e2e.ts`), and the scenarios
+  added here to make the benchmark harder (Card Fields, Support Refund, Team
+  Directory, and the bug-book Profile Settings and Audit Log). A new agentic
+  test no keyed run has passed yet is declared with `skip: UNRECORDED`
+  (`tests-agent/recordings.ts`) until one passes it and the recordings of its
+  `act` steps, when it has any, are committed.
 - `apps/mobile-benchmark` (`@e2e-dev/mobile-benchmark`, private) — an Expo
   app of hard mobile surfaces (merged or hidden accessibility trees, native
   alerts over modals, keyboard-covered submits, virtualized lists, a WebView,
@@ -357,16 +362,22 @@ the way a user would.
   Both suites run in CI on an iOS simulator and an Android emulator
   (`.github/workflows/mobile.yml`; the Expo build is cached per native
   fingerprint and its JS repacked on a hit); the agentic one replays
-  committed recordings and calls the model for a step with none, see
+  committed recordings, see
   "Committed recordings" under Gotchas. Scenario files are copies: keep
   diffs against the source minimal, and name no company a scenario was
   distilled from.
 - `apps/desktop-testbed` (`@e2e-dev/desktop-testbed`, private) - a native
   AppKit app (`app/macos/main.swift`, built by `pnpm build:app` into
   `build/SignInForm.app`): a sign-in form, and a Controls window with one
-  control per engine capability the form does not reach. Its e2e suites on
-  `@e2e-dev/desktop`: `tests/` locators only, `tests-physical/` the physical
-  pointer and keyboard (`pnpm test:physical`, which moves your pointer), and
+  control per engine capability the form does not reach; and a SwiftUI app,
+  TaskBoard (`app/macos-swiftui/TaskBoard.swift`, `build/TaskBoard.app`),
+  for the surfaces AppKit's form has none of (sheets, alerts, popovers, a
+  stepper, a toolbar menu, a lazy 200-row list, tabs, a window with no
+  focusable control). Its e2e suites on `@e2e-dev/desktop`: `tests/`
+  locators only (`pnpm test`), `tests-swiftui/` TaskBoard
+  (`e2e.swiftui.config.ts`, `pnpm test:swiftui`; `pnpm test:all` runs both
+  whole, each into its own report), `tests-physical/` the physical pointer and
+  keyboard (`pnpm test:physical`, which moves your pointer), and
   `tests-agent/` one `agent.act`. Hand-run on a Mac with Accessibility
   permission and the native driver built; no CI job runs it yet.
 - `apps/electron-testbed` (`@e2e-dev/electron-testbed`, private) - a small
@@ -374,7 +385,7 @@ the way a user would.
   window, a closed-shadow password field) and the e2e suites on
   `@e2e-dev/electron` (`tests/` deterministic, `tests-agent/` with a model).
   Its windows stay hidden unless `E2E_ELECTRON_HEADED=1`. The `electron`
-  job in `spec.yml` runs it under xvfb, after the package's integration tests
+  job in `spec.yml` runs it under xvfb, beside the package's integration tests
   (`pnpm test:electron-testbed` by hand).
 - `examples/` — standalone user-facing projects, one per technology
   (`with-vite`, `with-next`, `with-astro`, `with-angular`, `with-expo`, `with-swiftui`,
@@ -461,9 +472,7 @@ the way a user would.
   e2e-inc/e2e page; `npx skills update` drops that line, so add it back.
 - `plugins/e2e/` — one package of skills for Codex, Claude Code, Cursor, and
   Devin, and the e2e MCP server (`mcp.json`, `npx -y e2e@<version> mcp`) for
-  all of them but Claude Code; Grok Build reads the Claude files. There is no
-  `.mcp.json`: Claude Code loads one from a plugin's root without being told,
-  and `pnpm plugins:check` fails when it appears. The root
+  all of them; Grok Build reads the Claude files. The root
   `.agents/plugins/marketplace.json`, `.claude-plugin/marketplace.json`, and
   `.cursor-plugin/marketplace.json` all point here. Edit skill Markdown in
   `skills/`, then run `pnpm plugins:sync`; `pnpm plugins:check` checks the
@@ -472,8 +481,8 @@ the way a user would.
   runner's (`version-packages` syncs it, so plugin
   installs update once per release; it does the same for
   `packages/e2e/server.json`, the MCP Registry entry). The Codex manifest's other fields
-  (its `mcpServers` path, `./mcp.json`, reaches the Cursor manifest too, and
-  the sync drops it from Claude's), assets, README, and
+  (its `mcpServers` path, `./mcp.json`, reaches the Claude and Cursor
+  manifests too), assets, README, and
   per-skill `agents/openai.yaml` are maintained in the plugin. Keep the
   package self-contained and leave the repository's development MCP
   configuration outside it. Example skills use `SKILL.example.md` so clients
@@ -539,18 +548,24 @@ thread handled, and labeled `Ready for Human Review`. "It compiles" and
   the `e2e` MCP server (`.mcp.json`), a scratch project for `init`, the docs
   site. If you cannot verify something, say so; never imply you did.
 - The PR body is the source of truth for the change (`writing-pr` skill):
-  `## What`, `## Why`, `## How it works` as numbered steps through the diff,
-  then `## Verified`. It describes the head commit. After every push to a
-  branch with an open PR, whatever the task was, run the `writing-pr`
-  skill's "After every push to an open PR" steps. A push that changes how
-  the PR works, its scope, or a measured number edits the body in the same
-  step and captures stale evidence again. Run the `unslop` pass on the
-  text you edit. A body and a diff that disagree are a review finding.
-- `## Verified` states whether the change was run locally and carries the
-  evidence: CLI output, a main-vs-branch table for fixes, the `pnpm bench:ab`
-  table for a perf claim or a runner, agent, or engine change, a
-  `pnpm record:terminal` recording when terminal output or UI changes, and
-  the run's video for on-screen behavior.
+  `## Why` first, in a newcomer's words, `## What` as a code sample and the
+  changes for existing users, `## Trade-offs` one line each when you
+  weighed an alternative or took on a cost, `## How it works`, `## Issue`
+  when there is one, then `## Verified`. The
+  flow, file paths, and command output sit in `<details>` folds. It is the reviewer's context, not a review: at most
+  180 visible words, and never an inventory of the diff. It describes the
+  head commit. After every push to a branch with an open PR, whatever the
+  task was, run the `writing-pr` skill's "After every push to an open PR"
+  steps. A push that changes how the PR works, its scope, or a measured
+  number edits the body in the same step, in place and never by appending,
+  and captures stale evidence again. Run the `unslop` pass on the text you
+  edit. A body and a diff that disagree are a review finding.
+- `## Verified` states whether the change was run locally, what was seen in
+  up to three bullets, and what was not run. The evidence: a main-vs-branch
+  table for fixes, the `pnpm bench:ab` output in a fold for a perf claim or
+  a runner, agent, or engine change, a `pnpm record:terminal` recording
+  when terminal output or UI changes, and the run's video for on-screen
+  behavior.
 - Open every PR through the `ship-pr` skill (`.dev/skills/ship-pr`):
   checks, verification, fresh-context self-review, the PR, then the
   `babysit` skill (`.dev/skills/babysit`) until the label is on. Asking
@@ -823,9 +838,10 @@ trees, on both platforms, without a device.
   cache (`apps/web-benchmark/.e2e/cache/`,
   `apps/mobile-benchmark/.e2e/cache/`; their `.gitignore`s leave it
   tracked, the testbed's ignores its own, since fixture-app recordings are
-  worth nothing to anyone). CI replays the entries read-only and calls the
-  model for a step with no recording, so those suites gate a pull request at
-  deterministic speed and cost. On a pull request they run for this
+  worth nothing to anyone). CI replays the entries read-only, so those
+  suites gate a pull request at deterministic speed and cost; a lenient run
+  (iOS, the `live` passes below) calls the model for a step with no
+  recording. On a pull request they run for this
   repository's branches only, since a fork's has no key; the merge queue runs
   them, with the key, for every queued pull request the change reaches.
   Re-record with the package's `test:agent` and commit the changed entries in
@@ -838,8 +854,14 @@ trees, on both platforms, without a device.
   (`cache/rekeyed.ts`). Only entries whose `recordedFor` names the whole step
   (params digest, occurrence, agent) count; a lenient `read-write` replay
   completes an older one. Such a change re-records every entry and deletes the
-  old ones in the same pull request. A step that was never recorded still runs
-  live. A strict run replays on retries too and never writes or deletes an
+  old ones in the same pull request. Strict spends no model call on `act`: a
+  step with no recording, a `gap` or `truncated` one, an unreadable store,
+  or an executor with `cache: 'off'` fails with `REPLAY_MISSING`, so a new
+  `agent.act` scenario lands with its recording. `--strict-cache` with the
+  cache off is `INVALID_CONFIG`. A test whose act cannot replay whole carries the `live` tag:
+  the strict pass leaves it out (`--exclude-tag live`) and a second pass
+  runs those tests alone with the model (`--tag live`). Judgments (`assert`, `waitFor`, `extract`) still call their
+  model. A strict run replays on retries too and never writes or deletes an
   entry, whatever the mode.
   The web benchmark's entries are in. The mobile benchmark's iOS and Android
   entries are recorded on a Mac; Android replays with `--strict-cache`, iOS
@@ -955,13 +977,18 @@ trees, on both platforms, without a device.
     enqueueing (auto-merge included) is the trust decision: review a fork's
     test, config, and engine changes before you enqueue it.
 
-- CI: `.github/workflows/spec.yml` runs lint, typecheck, and the testbed on
-  Node 26, `pnpm test` on the newest Node 22, 24, and 26 and on the
-  `engines.node` floors (22.22.3, 24.8.0), as two jobs per version
-  (`test:runner` for core and e2e, `test:packages` for the rest), the CLI on Bun 1.4.3 and the
+- CI: `.github/workflows/spec.yml` runs lint and typecheck on Node 26, the
+  testbed there as parts that run side by side (on a pull request the tests
+  Jev picks, or every test where the run has no model key, and the
+  Playwright ones; elsewhere three `--shard`s of every test), `pnpm test` on
+  the newest Node 22, 24, and 26 and on the `engines.node` floors (22.22.3,
+  24.8.0), as twelve jobs per version (eight
+  `vitest --shard`s of e2e's own suite, then the packages in four groups,
+  the last of them every package no other names; each job runs one or two of
+  the root `test:*` scripts that `pnpm test` runs in turn), the CLI on Bun 1.4.3 and the
   latest Bun, `scripts/install-smoke.ts`, a fresh install of the packed
-  packages with pnpm 11 and 12, and `native` on `blacksmith-6vcpu-macos-26`
-  (the desktop driver's `cargo fmt --check`, clippy, and `cargo test`, a
+  packages with pnpm 11 and 12, and `crates` and `native` on `blacksmith-6vcpu-macos-26`
+  (the desktop driver's `cargo fmt --check`, clippy, and `cargo test`, then a
   build for both Mac architectures with each one's architecture checked by
   `lipo`, a load of the arm64 build, also
   through the engine's loader test, and a load of the x64 build in the
@@ -1021,6 +1048,15 @@ trees, on both platforms, without a device.
   runner major is the one legitimate rewrite (`>=1.0.0 <2.0.0`, engines
   patched): `version-packages` runs `scripts/restore-peer-ranges.ts` after
   `changeset version`, which puts that in shape and leaves a wide range alone.
+  The same check fails when a package that depends on `agent-device` or an
+  `@agent-device/*` plugin pins another version than `@e2e-dev/mobile`, has
+  no `@e2e-dev/mobile` peer, or peers on it with a range that admits an
+  engine release on another pin: a tagged `@e2e-dev/mobile` release at or
+  above the floor pinning another agent-device, or a floor past the release
+  being cut (`scripts/agent-device-pins.ts`, reading the tags). A floor a
+  minor release skipped is fine. The engine's own pin must be an exact
+  version. An agent-device bump moves every pin and every such floor in one
+  change.
 - The root `release` script publishes with no `--tag`, so versioned releases
   land on `latest`. `changeset publish` passes `--tag` through to the publish
   tool when given one, so `publishConfig.tag: "latest"` on every package is

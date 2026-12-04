@@ -431,6 +431,8 @@ await expect(browser).toHaveURL('/dashboard');   // relative to the base URL, or
 expect(order).toMatchObject({ id: expect.any(Number), lines: [{ sku: 'a' }] });
 expect(response).toBeOK();                                  // status 200-299
 const users = expect(await response.json()).toMatchSchema(z.array(User)); // any Standard Schema; typed output
+expect(() => parsePrice('abc')).toThrow(/not a price/);     // a string, RegExp, class, or error; none = any throw
+await expect(loadOrder(-1)).rejects.toThrow(NotFoundError); // resolves/rejects: every value matcher, awaited
 ```
 
 - `expect.poll(read)` re-reads a computed value until a value matcher
@@ -439,7 +441,9 @@ const users = expect(await response.json()).toMatchSchema(z.array(User)); // any
 - Screenshots: `await expect(screen).toHaveScreenshot('home.png')`. The
   first run writes the file and fails: look at it, commit it, rerun.
   Files are per target and OS, so write CI's from a CI job with `-u`
-  (docs/visual-testing.mdx).
+  (docs/visual-testing.mdx). `{ clip: { x, y, width, height } }` compares
+  one rectangle, and on the web and Electron `{ fullPage: true }` the whole page;
+  `app.screenshot(label, options)` takes the same two.
 
 Every matcher and option: Full reference: docs/reference/expect.mdx.
 

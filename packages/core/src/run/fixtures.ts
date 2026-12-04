@@ -8,7 +8,7 @@ import type { AgentContext, AgentSelection } from '../agent/invocation.ts';
 import type { ExecutorAttempt, StepExecutor } from '../agent/executor.ts';
 import type { AgentCacheContext } from '../cache/context.ts';
 import type { WorkerModels } from './worker-models.ts';
-import type { EngineCapability, EngineFixtureContext } from '../engine/index.ts';
+import type { EngineFixtureContext } from '../engine/index.ts';
 import type { OperationContext, TargetSession } from '../engine/surface.ts';
 import { expectationBrand } from '../internal/brands.ts';
 import type { DebugTrace } from '../internal/debug.ts';
@@ -16,6 +16,7 @@ import { ConfigurationError, errorMessage, InfrastructureError, TestError } from
 import { Deadline } from '../internal/time.ts';
 import { didYouMean } from '../internal/suggest.ts';
 import { createScreenshotContext, type ScreenshotContext, type WrittenScreenshots } from './screenshots.ts';
+import { captureAppScreenshot, describeAppScreenshot, parseAppScreenshotCall } from './app-screenshot.ts';
 import { sessionRecordings } from './recordings.ts';
 import { resolveSecretValue, sessionLedger } from './secrecy.ts';
 import { baseUrlOf, resolveNavigationUrl } from '../internal/urls.ts';
@@ -32,7 +33,7 @@ import {
 } from '../locator/screen.ts';
 import { engineAppInfo, joinLink, refusesLink } from '../config/app.ts';
 import type { ResolvedAgentConfig, ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
-import type { App, CommandConfig, Expectable, FixtureScope, RecordingOptions, SetupSession, TestFixtures } from '../types.ts';
+import type { App, AppScreenshotOptions, CommandConfig, Expectable, FixtureScope, RecordingOptions, SetupSession, TestFixtures } from '../types.ts';
 import type { StepRecord, StepRecorder } from './steps.ts';
 
 export interface ArtifactSink {
@@ -54,6 +55,8 @@ export interface ArtifactRegistration {
   readonly startedAt?: string;
   /** The session that produced it when it is not the test's own; see `StepRecord.actor`. */
   readonly actor?: string;
+  /** The step that produced it, when not the recorder's currently running own step. */
+  readonly stepId?: string;
 }
 
 export interface AttemptEnvironment {
@@ -232,7 +235,7 @@ export function createFixtures(environment: AttemptEnvironment): AttemptFixtures
 
   const agentRuntime: AgentContext = {
     engine,
-    engineCapabilities: environment.target.engine?.capabilities ?? new Set<EngineCapability>(),
+    engineCapabilities: environment.target.engine.capabilities,
     steps: environment.steps,
     select,
     reportUnservedModel: environment.models.unservedModel,
@@ -292,7 +295,7 @@ type CoreFixtureValues = AttemptFixtures['fixtures'];
  * scopes of every target.
  */
 export type BuiltInTarget = Pick<ResolvedTarget, 'name' | 'platform' | 'fixtureScopes'> & {
-  readonly engine?: Pick<NonNullable<ResolvedTarget['engine']>, 'name' | 'isolation' | 'fixtures'> | undefined;
+  readonly engine: Pick<ResolvedTarget['engine'], 'name' | 'isolation' | 'fixtures'>;
 };
 
 /** What a worker fixture is built from: the target and the worker's service values. */
@@ -392,8 +395,8 @@ export interface BuiltInFixtures {
 
 /** Returns the built-in fixtures for `target` with the worker's `services` values. */
 export function builtInFixtures(target: BuiltInTarget, services: Readonly<Record<string, unknown>> = {}): BuiltInFixtures {
-  const contributed = Object.keys(target.engine?.fixtures ?? {});
-  const engineScope: FixtureScope = target.engine?.isolation === 'worker' ? 'worker' : 'test';
+  const contributed = Object.keys(target.engine.fixtures ?? {});
+  const engineScope: FixtureScope = target.engine.isolation === 'worker' ? 'worker' : 'test';
   return {
     targetName: target.name,
     names: [...new Set([...Object.keys(CORE_FIXTURES), ...contributed, ...target.fixtureScopes.keys()])],
@@ -442,8 +445,8 @@ const FOREIGN_FIXTURE_HINTS: Readonly<Record<string, string>> = {
  * for a fixture another runner hands out, the e2e way of doing the same thing.
  */
 function unknownFixtureMessage(target: BuiltInTarget, property: string, available: readonly string[]): string {
-  const declared = Object.keys(target.engine?.fixtures ?? {});
-  const contributed = `engine ${target.engine?.name ?? 'none'} contributes ${declared.length === 0 ? 'no fixtures' : declared.join(', ')}`;
+  const declared = Object.keys(target.engine.fixtures ?? {});
+  const contributed = `engine ${target.engine.name} contributes ${declared.length === 0 ? 'no fixtures' : declared.join(', ')}`;
   const foreign = FOREIGN_FIXTURE_HINTS[property];
   const hint = foreign === undefined ? didYouMean(property, available) : `; ${foreign}`;
   return `target "${target.name}" has no "${property}" fixture; available: ${available.join(', ')} (${contributed})${hint}`;
@@ -513,7 +516,7 @@ function contributedFactories(
   engine: LocatorEngine,
   screenContext: ScreenContext,
 ): Record<string, () => unknown> {
-  const declared = environment.target.engine?.fixtures;
+  const declared = environment.target.engine.fixtures;
   if (declared === undefined) return {};
   const recorder = new FixtureRecorder(environment, () => engine.actionTimeout);
   const context = fixtureContext(environment, engine, screenContext, recorder);
@@ -713,16 +716,16 @@ export function createApp(
       }
       if (openPath !== undefined) {
         // Only an engine that opens links (a device) can take a path as one; any other launches its app and nothing more.
-        const linkAdvice = target.engine?.session?.openLink === undefined ? '' : '; declare app.linkBase to open a path as a link in it, or open one through device.openLink';
+        const linkAdvice = target.engine.session?.openLink === undefined ? '' : '; declare app.linkBase to open a path as a link in it, or open one through device.openLink';
         throw new ConfigurationError(
           'APP_URL_REQUIRED',
           `app.open("${openPath}") needs an app URL and target "${target.name}" has none: without one, app.open() launches the pinned app and takes no path${linkAdvice}`,
         );
       }
-      if (target.engine?.session?.restart === undefined) {
+      if (target.engine.session?.restart === undefined) {
         throw new ConfigurationError(
           'UNSUPPORTED_CAPABILITY',
-          `app.open() has nothing to open on target "${target.name}": it has no app URL, and engine ${target.engine?.name ?? 'none'} does not relaunch a pinned app`,
+          `app.open() has nothing to open on target "${target.name}": it has no app URL, and engine ${target.engine.name} does not relaunch a pinned app`,
         );
       }
       await engine.session.app.restart(engine.operation(lifecycleMs()));
@@ -741,9 +744,10 @@ export function createApp(
         await engine.session.app.back(engine.operation());
       });
     },
-    async screenshot(label?: string): Promise<string> {
-      return steps.run('app', 'app.screenshot', label ?? '', async () => {
-        const relative = await engine.session.artifacts.screenshot(label, engine.operation());
+    async screenshot(labelOrOptions?: string | AppScreenshotOptions, options?: AppScreenshotOptions): Promise<string> {
+      const call = parseAppScreenshotCall(labelOrOptions, options);
+      return steps.run('app', 'app.screenshot', describeAppScreenshot(call), async () => {
+        const relative = await captureAppScreenshot(engine, environment.artifacts.dir, call);
         environment.steps.attachArtifact(environment.artifacts.register('screenshot', relative));
         return path.join(environment.artifacts.dir, relative);
       });

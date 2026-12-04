@@ -6,7 +6,7 @@ import path from 'node:path';
 import { envFlag, envValue } from '../internal/env.ts';
 import { ConfigurationError } from '../internal/errors.ts';
 import { canonicalDigest, sha256Hex } from '../internal/ids.ts';
-import { realpathOfExisting } from '../internal/paths.ts';
+import { isStrictlyInside, realpathOfExisting } from '../internal/paths.ts';
 import { didYouMean } from '../internal/suggest.ts';
 import { isRecordingMode, legacyTraceSpelling, RECORDING_MODES, type RecordingKind, type ResolvedRecording } from '../internal/recording-modes.ts';
 import { isStepExecutor } from '../agent/executor.ts';
@@ -99,9 +99,9 @@ export interface ResolvedCacheConfig {
   /** Absolute file store directory. */
   readonly dir: string;
   /**
-   * A recording that no longer replays fails its step with `REPLAY_STALE`
-   * instead of handing off: false, or which knobs turned that on, since a
-   * re-recording has to turn each of them off.
+   * An `act` step the cache does not replay whole fails (`REPLAY_STALE`,
+   * `REPLAY_MISSING`) instead of handing off: false, or which knobs turned
+   * that on, since a re-recording has to turn each of them off.
    */
   readonly strict: false | CacheStrictSource;
 }
@@ -170,6 +170,7 @@ const TOP_LEVEL_KEYS = new Set([
   'cache',
   'credentials',
   'secrets',
+  'telemetry',
 ]);
 
 const CACHE_KEYS = new Set(['mode', 'store', 'dir', 'strict']);
@@ -437,6 +438,15 @@ function resolveCacheConfig(
   if (cli.cache !== undefined) mode = cli.cache;
   if (ci && mode === 'read-write' && !explicit && store === undefined) mode = 'read-only';
   const cliStrict = cli.cacheStrict === true;
+  // Strict promises a run that spends nothing on `act`, which a run with no
+  // cache cannot keep. `--no-cache` over a config's `strict` is the one-run
+  // override it always was.
+  if (mode === 'off' && (cliStrict || (strict && cli.cache === undefined))) {
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      `${cliStrict ? '--strict-cache' : 'cache.strict'} replays recordings, so it needs the replay cache: ${cli.cache === 'off' ? 'drop --no-cache' : "cache mode is 'off'"}`,
+    );
+  }
   const cacheDir = resolveCacheDir(projectRoot, dir, store, cli.cacheDir, env);
   return {
     cache: { mode, store, dir: cacheDir.dir, strict: strict || cliStrict ? { config: strict, flag: cliStrict } : false },
@@ -485,10 +495,12 @@ function expandHome(value: string): string {
 /** The directories under the output a run clears or owns, which nothing else may live in. */
 const OUTPUT_OWNED_DIRS = ['results', 'sessions', 'videos'] as const;
 
-/** Whether `inner` is `outer` or a path below it. */
+/**
+ * Whether `inner` is `outer` or a path below it. A name that merely starts
+ * with `..` (`..reports`, `..cache`) is an entry inside, not a way out.
+ */
 function isWithin(inner: string, outer: string): boolean {
-  const relative = path.relative(outer, inner);
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  return path.relative(outer, inner) === '' || isStrictlyInside(outer, inner);
 }
 
 /** The nearest of `target` and its ancestors that exists, or undefined when none does. */
@@ -948,7 +960,7 @@ function checkEngineSecrets(
   credentials: ResolvedConfig['credentials'],
 ): void {
   for (const target of targets) {
-    for (const secret of target.engine?.secrets ?? []) {
+    for (const secret of target.engine.secrets ?? []) {
       if (secrets.has(secret.name)) continue;
       const credential = credentialNamed(secret.name, credentials);
       const hint = credential === undefined
@@ -1029,7 +1041,7 @@ function resolveAgents(
 }
 
 function computeConfigDigest(
-  raw: ProjectConfig & { readonly reporters?: unknown; readonly filters?: unknown; readonly services?: unknown },
+  raw: ProjectConfig & { readonly reporters?: unknown; readonly filters?: unknown; readonly services?: unknown; readonly telemetry?: unknown },
   projectId: string,
   targets: readonly ResolvedTarget[],
 ): string {
@@ -1054,7 +1066,8 @@ function computeConfigDigest(
   // A test filter decides what runs before any worker starts and never
   // changes what a test does, so adding one leaves the replays valid, like
   // a reporter. A service is a dependency the app uses at runtime, so it
-  // isn't included in the digest either.
+  // isn't included in the digest either. `telemetry` decides only what the
+  // CLI sends about the run.
   // `targets` digest by declaration below and never enter the clone: an
   // engine holds `secrets.get()` handles, which refuse to serialize.
   const {
@@ -1063,6 +1076,7 @@ function computeConfigDigest(
     fullyParallel: _fullyParallel,
     filters: _filters,
     services: _services,
+    telemetry: _telemetry,
     artifacts: _artifacts,
     output: _output,
     trace: _trace,
