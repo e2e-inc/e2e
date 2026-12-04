@@ -7,14 +7,13 @@ import { envFlag, envValue } from '../internal/env.ts';
 import { ConfigurationError } from '../internal/errors.ts';
 import { canonicalDigest, sha256Hex } from '../internal/ids.ts';
 import { isStrictlyInside, realpathOfExisting } from '../internal/paths.ts';
-import type { ImageTolerance } from '../internal/image.ts';
 import { didYouMean } from '../internal/suggest.ts';
 import { isRecordingMode, legacyTraceSpelling, RECORDING_MODES, type RecordingKind, type ResolvedRecording } from '../internal/recording-modes.ts';
 import { isStepExecutor } from '../agent/executor.ts';
 import { compileGlob, compileGlobList, literalPrefix } from '../internal/globs.ts';
 import { isPlainObject, rejectUnknownKeys } from '../internal/options.ts';
 import { isRecord } from './command.ts';
-import { resolveScreenshotTolerance } from './screenshot-tolerance.ts';
+import { resolveExpectConfig, type ResolvedExpectConfig } from './expect-group.ts';
 import { boundedInt, checkIntervals, DEFAULT_PASS_OPTIONS, describeValue, optionalBoolean, timerMs } from './validate.ts';
 import type { ArtifactStore, ArtifactsConfig, CacheMode, ModelInstance, PassOptions, SecretProvider, SecretPurpose, RecordingMode, CacheStore, ProjectConfig } from '../types.ts';
 import { isModelInstance, resolveAgentConfig, runLimits, type ResolvedAgentConfig, type ResolvedLimits } from './agent.ts';
@@ -56,8 +55,8 @@ export interface ResolvedConfig {
   readonly actionTimeout: number;
   readonly assertionTimeout: number;
   readonly toPass: Readonly<Required<PassOptions>>;
-  /** The tolerance a `toHaveScreenshot` call starts from: the config's `toHaveScreenshot` over the defaults. */
-  readonly toHaveScreenshot: ImageTolerance;
+  /** The matcher defaults: the config's `expect` over the built-in ones. */
+  readonly expect: ResolvedExpectConfig;
   readonly cleanupTimeout: number;
   readonly retries: number;
   readonly failOnSkippedFailure: boolean;
@@ -160,7 +159,7 @@ const TOP_LEVEL_KEYS = new Set([
   'actionTimeout',
   'assertionTimeout',
   'toPass',
-  'toHaveScreenshot',
+  'expect',
   'cleanupTimeout',
   'retries',
   'failOnSkippedFailure',
@@ -276,7 +275,7 @@ export function resolveProjectConfig(
   const configActionTimeout = timerMs(raw.actionTimeout, 'actionTimeout');
   const configAssertionTimeout = timerMs(raw.assertionTimeout, 'assertionTimeout');
   const toPass = resolvePassOptions(raw.toPass);
-  const toHaveScreenshot = resolveScreenshotTolerance(raw.toHaveScreenshot);
+  const expect = resolveExpectConfig(raw.expect);
   const cleanupTimeout = timerMs(raw.cleanupTimeout, 'cleanupTimeout') ?? 30_000;
   const maxDuration = timerMs(raw.maxDuration, 'maxDuration');
 
@@ -324,7 +323,7 @@ export function resolveProjectConfig(
     actionTimeout,
     assertionTimeout,
     toPass,
-    toHaveScreenshot,
+    expect,
     cleanupTimeout,
     retries,
     failOnSkippedFailure,
@@ -1084,7 +1083,7 @@ function computeConfigDigest(
   // engine holds `secrets.get()` handles, which refuse to serialize.
   const {
     // How two images compare never changes what a step records.
-    toHaveScreenshot: _toHaveScreenshot,
+    expect: _expect,
     failOnSkippedFailure: _failOnSkippedFailure,
     maxDuration: _maxDuration,
     fullyParallel: _fullyParallel,

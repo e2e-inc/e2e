@@ -170,30 +170,37 @@ describe('resolveConfig', () => {
     expect(() => resolve(invalid({ toPass: value }))).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message }));
   });
 
-  it('defaults each toHaveScreenshot tolerance independently, and keeps it out of the config digest', () => {
+  it('defaults each expect.toHaveScreenshot tolerance independently, and keeps it out of the config digest', () => {
     const defaults = { threshold: 0.2, maxDiffPixels: undefined, maxDiffPixelRatio: undefined };
-    expect(resolve({}).toHaveScreenshot).toEqual(defaults);
-    expect(resolve({ toHaveScreenshot: {} }).toHaveScreenshot).toEqual(defaults);
-    expect(resolve({ toHaveScreenshot: { maxDiffPixels: 0 } }).toHaveScreenshot).toEqual({ ...defaults, maxDiffPixels: 0 });
-    const loose = resolve({ toHaveScreenshot: { threshold: 0, maxDiffPixels: 50, maxDiffPixelRatio: 1 } });
-    expect(loose.toHaveScreenshot).toEqual({ threshold: 0, maxDiffPixels: 50, maxDiffPixelRatio: 1 });
+    expect(resolve({}).expect.toHaveScreenshot).toEqual(defaults);
+    expect(resolve({ expect: { toHaveScreenshot: {} } }).expect.toHaveScreenshot).toEqual(defaults);
+    expect(resolve({ expect: { toHaveScreenshot: { maxDiffPixels: 0 } } }).expect.toHaveScreenshot).toEqual({ ...defaults, maxDiffPixels: 0 });
+    const loose = resolve({ expect: { toHaveScreenshot: { threshold: 0, maxDiffPixels: 50, maxDiffPixelRatio: 1 } } });
+    expect(loose.expect.toHaveScreenshot).toEqual({ threshold: 0, maxDiffPixels: 50, maxDiffPixelRatio: 1 });
     expect(loose.configDigest).toBe(resolve({}).configDigest);
   });
 
   it.each([
-    { value: null, message: 'toHaveScreenshot must be an object, got null' },
-    { value: 0.1, message: 'toHaveScreenshot must be an object, got 0.1' },
-    { value: { treshold: 0.1 }, message: 'toHaveScreenshot has unknown key "treshold"; did you mean "threshold"?' },
-    { value: { mask: [] }, message: 'toHaveScreenshot has unknown key "mask"; expected one of threshold, maxDiffPixels, maxDiffPixelRatio' },
-    { value: { threshold: 1.5 }, message: 'toHaveScreenshot.threshold must be a number from 0 to 1, got 1.5' },
-    { value: { threshold: '0.1' }, message: 'toHaveScreenshot.threshold must be a number from 0 to 1, got "0.1"' },
-    { value: { maxDiffPixelRatio: -0.1 }, message: 'toHaveScreenshot.maxDiffPixelRatio must be a number from 0 to 1, got -0.1' },
-    { value: { maxDiffPixelRatio: 1.5 }, message: 'toHaveScreenshot.maxDiffPixelRatio must be a number from 0 to 1, got 1.5' },
-    { value: { maxDiffPixelRatio: Number.NaN }, message: 'toHaveScreenshot.maxDiffPixelRatio must be a number from 0 to 1, got NaN' },
-    { value: { maxDiffPixels: 1.5 }, message: 'toHaveScreenshot.maxDiffPixels must be a whole number of pixels, 0 or more, got 1.5' },
-    { value: { maxDiffPixels: -1 }, message: 'toHaveScreenshot.maxDiffPixels must be a whole number of pixels, 0 or more, got -1' },
-  ])('refuses invalid toHaveScreenshot config with "$message"', ({ value, message }) => {
-    expect(() => resolve(invalid({ toHaveScreenshot: value }))).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message }));
+    { value: null, message: 'expect.toHaveScreenshot must be an object, got null' },
+    { value: 0.1, message: 'expect.toHaveScreenshot must be an object, got 0.1' },
+    { value: { treshold: 0.1 }, message: 'expect.toHaveScreenshot has unknown key "treshold"; did you mean "threshold"?' },
+    { value: { mask: [] }, message: 'expect.toHaveScreenshot has unknown key "mask"; expected one of threshold, maxDiffPixels, maxDiffPixelRatio' },
+    { value: { threshold: 1.5 }, message: 'expect.toHaveScreenshot.threshold must be a number from 0 to 1, got 1.5' },
+    { value: { threshold: '0.1' }, message: 'expect.toHaveScreenshot.threshold must be a number from 0 to 1, got "0.1"' },
+    { value: { maxDiffPixelRatio: -0.1 }, message: 'expect.toHaveScreenshot.maxDiffPixelRatio must be a number from 0 to 1, got -0.1' },
+    { value: { maxDiffPixelRatio: 1.5 }, message: 'expect.toHaveScreenshot.maxDiffPixelRatio must be a number from 0 to 1, got 1.5' },
+    { value: { maxDiffPixelRatio: Number.NaN }, message: 'expect.toHaveScreenshot.maxDiffPixelRatio must be a number from 0 to 1, got NaN' },
+    { value: { maxDiffPixels: 1.5 }, message: 'expect.toHaveScreenshot.maxDiffPixels must be a whole number of pixels, 0 or more, got 1.5' },
+    { value: { maxDiffPixels: -1 }, message: 'expect.toHaveScreenshot.maxDiffPixels must be a whole number of pixels, 0 or more, got -1' },
+  ])('refuses invalid expect.toHaveScreenshot config with "$message"', ({ value, message }) => {
+    expect(() => resolve(invalid({ expect: { toHaveScreenshot: value } }))).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message }));
+  });
+
+  it.each([
+    { value: null, message: 'expect must be an object, got null' },
+    { value: { toHaveScreenshots: {} }, message: 'expect has unknown key "toHaveScreenshots"; did you mean "toHaveScreenshot"?' },
+  ])('refuses invalid expect config with "$message"', ({ value, message }) => {
+    expect(() => resolve(invalid({ expect: value }))).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message }));
   });
 
   it('validates tests as globs at resolution, not at collection', () => {

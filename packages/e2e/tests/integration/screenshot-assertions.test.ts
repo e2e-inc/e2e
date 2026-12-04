@@ -276,9 +276,10 @@ test('looser pixels', async ({ app, screen }) => {
 });
 `;
       const pixels = BUTTON.width * BUTTON.height;
-      const under = (toHaveScreenshot: NonNullable<E2EConfig['toHaveScreenshot']>) => ({ appUrl: FAKE_APP_URL, config: fakeConfig(fake, { toHaveScreenshot }) });
+      type Tolerance = NonNullable<NonNullable<E2EConfig['expect']>['toHaveScreenshot']>;
+      const under = (toHaveScreenshot: Tolerance) => ({ appUrl: FAKE_APP_URL, config: fakeConfig(fake, { expect: { toHaveScreenshot } }) });
       /** Which of the four tests pass under a config tolerance. */
-      const passes = async (toHaveScreenshot: NonNullable<E2EConfig['toHaveScreenshot']>): Promise<boolean[]> => {
+      const passes = async (toHaveScreenshot: Tolerance): Promise<boolean[]> => {
         const outcome = await runExisting(project, under(toHaveScreenshot));
         return ['from the config', 'stricter pixels', 'stricter ratio', 'looser pixels'].map((title) => attemptOf(outcome, title).error === undefined);
       };

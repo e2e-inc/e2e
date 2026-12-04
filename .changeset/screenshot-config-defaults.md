@@ -3,4 +3,4 @@
 '@e2e-dev/core': patch
 ---
 
-`toHaveScreenshot` in `e2e.config.ts` sets the tolerance of every screenshot comparison once: `toHaveScreenshot: { maxDiffPixelRatio: 0.01 }`. It takes `threshold`, `maxDiffPixels`, and `maxDiffPixelRatio`, and a call's own tolerance replaces it. [toHaveScreenshot](https://e2e.com/docs/reference/config#tohavescreenshot)
+`expect.toHaveScreenshot` in `e2e.config.ts` sets the tolerance of every screenshot comparison once: `expect: { toHaveScreenshot: { maxDiffPixelRatio: 0.01 } }`. It takes `threshold`, `maxDiffPixels`, and `maxDiffPixelRatio`, and a call's own tolerance replaces it. [expect](https://e2e.com/docs/reference/config#expect)
