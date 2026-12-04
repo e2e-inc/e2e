@@ -71,7 +71,7 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
       const apiKey = request.env['ARGENT_CLOUD_API_KEY']?.trim();
       if (!apiKey) throw new ConfigurationError('INVALID_CONFIG', 'argent() requires ARGENT_CLOUD_API_KEY in the run environment');
       const installed = agentDevice().version;
-      if (installed !== request.agentDeviceVersion) throw new Error(`@e2e-dev/argent uses agent-device ${installed}, but @e2e-dev/mobile uses ${request.agentDeviceVersion}. Install matching versions.`);
+      if (installed !== request.agentDeviceVersion) throw new ConfigurationError('INVALID_CONFIG', `@e2e-dev/argent uses agent-device ${installed}, but @e2e-dev/mobile uses ${request.agentDeviceVersion}. Install matching versions.`);
       if (request.appPath !== undefined && !await stat(request.appPath).then(() => true, () => false)) {
         throw new ConfigurationError('INVALID_CONFIG', `argent(): the app at appPath ${request.appPath} does not exist; build it first`);
       }
