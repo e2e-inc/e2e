@@ -22,3 +22,16 @@ test('a web test reads its tabs as screens', async ({ context, screen }) => {
   await blank.goto('/');
   await blank.activate();
 });
+
+test('a context a web test makes is a web context', { session: 'author', sessions: ['reviewer'] }, async ({ context }) => {
+  const reviewer = await context.create({ name: 'reviewer', session: 'reviewer' });
+  void (reviewer satisfies WebContext);
+  void (reviewer.screen satisfies WebScreen);
+  void ((await reviewer.newScreen()) satisfies WebScreen);
+  void ((await reviewer.create({ name: 'third' })) satisfies WebContext);
+  await reviewer.close();
+  // @ts-expect-error A context needs a name.
+  await context.create({ session: 'reviewer' });
+  // @ts-expect-error sessions lists session names.
+  test('lists sessions', { sessions: 'reviewer' }, async () => undefined);
+});

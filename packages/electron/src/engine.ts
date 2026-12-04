@@ -95,6 +95,8 @@ export function electron(options: ElectronOptions = {}): ElectronEngine {
     members: {
       screen: (context) => createScreenMembers(surface, context),
     },
+    // Each launch gets a user-data directory of its attempt's own, so a second app process shares nothing with the first.
+    sibling: () => electron(options),
   });
 }
 

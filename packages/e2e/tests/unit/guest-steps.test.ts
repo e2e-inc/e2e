@@ -163,6 +163,32 @@ describe('what an attempt offers the hosts and sessions a test opens', () => {
     };
   }
 
+  it('tells a session opened under a name under that name, and leaves the launch-N count to the others', async () => {
+    const { steps, guests } = attempt();
+    const named = guests.offer.session('reviewer').take(session().session)!;
+    const launched = guests.offer.session().take(session().session)!;
+    await new StepRecorder('reviewer-attempt', { mirror: named.progress }).run('app', 'app.open', '/r', async () => undefined);
+    await new StepRecorder('launch-attempt', { mirror: launched.progress }).run('app', 'app.open', '/l', async () => undefined);
+    expect(steps.all().map((step) => [step.actor, step.label])).toEqual([['reviewer', '/r'], ['launch-1', '/l']]);
+  });
+
+  it('says where a session\'s step stands in the test\'s record, and lets its checks confirm what came before', async () => {
+    const { steps, guests } = attempt();
+    const guest = guests.offer.session('reviewer').take(session().session)!;
+    const theirs = new StepRecorder('reviewer-attempt', { mirror: guest.progress });
+    await steps.run('app', 'app.open', '/', async () => undefined);
+    await theirs.run('agent', 'agent.act', 'post a note', async () => undefined);
+    await steps.run('locator', 'locator.tap', 'Send', async () => undefined);
+    await theirs.run('assertion', 'expect.toBeVisible', 'note', async () => undefined, { verifies: true });
+    expect([guest.placed!(0), guest.placed!(1), guest.placed!(2)]).toEqual([1, 3, undefined]);
+    expect(steps.lastVerifiedStepIndex).toBe(-1);
+    guest.verified!(theirs.lastVerifiedStepIndex);
+    // The check is the session's second step and the test's fourth: everything before it is confirmed.
+    expect(steps.lastVerifiedStepIndex).toBe(3);
+    guest.verified!(7);
+    expect(steps.lastVerifiedStepIndex).toBe(3);
+  });
+
   it('closes the sessions and hosts the test opened, once each, and releases a host only at the attempt\'s own end', async () => {
     const { guests } = attempt();
     const idle = session();

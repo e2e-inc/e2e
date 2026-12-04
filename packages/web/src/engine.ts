@@ -186,6 +186,8 @@ export function web(options: WebOptions = {}): WebEngine<'web', 'attempt'> {
     members: {
       screen: (context) => createScreenMembers(surface, context),
     },
+    // A persistent context is the one the browser has: a second handle would attach to the same cookies and storage.
+    ...(recoverable ? {} : { sibling: () => web(options) }),
   });
   surfaces.set(handle, surface);
   return handle;

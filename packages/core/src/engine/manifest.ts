@@ -38,6 +38,7 @@ const KNOWN_KEYS = [
   'screens',
   'fixtures',
   'members',
+  'sibling',
   'isolation',
   'state',
   'artifacts',
@@ -89,6 +90,7 @@ const FUNCTION_MEMBERS = [
   'endAttempt',
   'dispose',
   'validateApp',
+  'sibling',
 ] as const;
 
 /** Universal fixture names a contribution may never shadow. */

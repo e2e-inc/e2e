@@ -660,6 +660,33 @@ export interface Context {
   readonly agent: Agent;
   /** The first screen of this context, for the whole test. */
   readonly screen: Screen;
+  /**
+   * Makes another context of the test on the same target: a second user,
+   * with cookies, storage, and app data of its own, and its own `app`,
+   * `screen`, and `agent`. It gets the target's app as configured, and
+   * starts no app process. It closes with the test, or earlier through its
+   * `close()`. Rejects with `UNSUPPORTED_CAPABILITY` on an engine that
+   * cannot host a second one, and outside a test.
+   */
+  create(options: ContextOptions): Promise<this>;
+  /** Closes a context `create()` made, and cancels the calls still running on it. Idempotent. The test's own context closes with the test, and throws here. */
+  close(): Promise<void>;
+}
+
+/** What `context.create()` takes. */
+export interface ContextOptions {
+  /**
+   * What the context is called: its steps in the report, its video, and its
+   * agent's recordings carry it. Unique among the test's open contexts, and
+   * never `default`. 1 through 64 ASCII letters, numbers, "_", "-", or ".".
+   */
+  name: string;
+  /**
+   * A session a setup test saved, which the context starts from. The test
+   * lists it in its `sessions` option, so that setup runs first. Without
+   * it the context starts signed out.
+   */
+  session?: string;
 }
 
 /** The context of an engine with more than one screen: the web, Electron, and the desktop. */
@@ -1006,6 +1033,12 @@ export interface TestOptions {
   targets?: readonly string[];
   /** Session a setup test saved, restored before the body runs. */
   session?: string;
+  /**
+   * Sessions setup tests saved that the test starts more contexts from, with
+   * `context.create({ name, session })`. Their setup tests run first, as the
+   * one of `session` does. Innermost wins.
+   */
+  sessions?: readonly string[];
   /** Extra context for agent steps; layers are concatenated outermost first. */
   agentContext?: string;
   /**
@@ -1051,7 +1084,7 @@ export interface DescribeConfigureOptions {
   parallel?: boolean;
 }
 
-export interface SetupOptions extends Omit<TestOptions, 'session' | 'only' | 'skip' | 'fail' | 'agent'> {
+export interface SetupOptions extends Omit<TestOptions, 'session' | 'sessions' | 'only' | 'skip' | 'fail' | 'agent'> {
   /** Session names this setup test MUST save. */
   sessions: readonly string[];
   /** A setup test runs once per target, so it pins at most one agent. */

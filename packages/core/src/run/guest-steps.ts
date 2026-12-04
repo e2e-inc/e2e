@@ -51,6 +51,14 @@ export interface GuestSteps {
    * another installed copy of the package.
    */
   screenshot?(capture: SessionScreenshot): Promise<void>;
+  /**
+   * Says a check passed on the session: the step at `index` of the session's
+   * own record confirms what every session of the test did before it.
+   * Optional, as `screenshot` is.
+   */
+  verified?(index: number): void;
+  /** Where the session's step at `index` of its own record stands in the test's record; undefined for one never told here. Optional, as `screenshot` is. */
+  placed?(index: number): number | undefined;
 }
 
 /**
@@ -82,8 +90,12 @@ export interface AttemptGuests {
   readonly video: boolean;
   /** Reserves a seat for a host the test is launching. */
   host(): GuestSeat<GuestHost, true>;
-  /** Reserves a seat, and the next name, for a session the test is opening. */
-  session(): GuestSeat<GuestSession, GuestSteps>;
+  /**
+   * Reserves a seat for a session the test is opening, under `name` (the
+   * context `context.create()` makes), else the next name of a `launch()`
+   * session.
+   */
+  session(name?: string): GuestSeat<GuestSession, GuestSteps>;
   /**
    * Says an opening failed because the attempt gave up its seat: the error is
    * the attempt's doing and already told, so a caller that never awaited the
@@ -129,6 +141,10 @@ export type GuestResult = Pick<StepRecord, TakenField>;
 export interface GuestRecord {
   /** The id the test's recorder gave this mirrored step. */
   readonly id: string;
+  /** The step's index in the test's record. */
+  readonly index: number;
+  /** Counts the step as a check that passed: it confirms the steps that began before it, of every session of the test. */
+  verified(): void;
   /** Attaches an artifact id from the test's artifact sink to this mirrored step. */
   attachArtifact(artifactId: string): void;
   /** Tells of the step's progress; an event is kept on the step's record. */
@@ -140,6 +156,10 @@ export interface GuestRecord {
 /** The mirror of one session's steps in a test's record. */
 export interface GuestMirror {
   progress: GuestSteps['progress'];
+  /** See `GuestSteps.verified`. */
+  verified(index: number): void;
+  /** See `GuestSteps.placed`. */
+  placed(index: number): number | undefined;
   /** The mirrored step currently running for the session's own step id, if any. */
   step(sessionStepId: string | undefined): GuestRecord | undefined;
   /** Ends the mirror: a step still running is told as cancelled, and what the session reports next is dropped. */
@@ -157,6 +177,8 @@ export interface GuestMirror {
 export function mirrorGuestSteps(steps: StepRecorder, actor: string, root: string): GuestMirror {
   /** The session's running steps, by the id its own recorder gave them, each with when it started here. */
   const running = new Map<string, { readonly filed: GuestRecord; readonly startedMs: number }>();
+  /** The session's steps told here, by their index in its own record. */
+  const filedAt = new Map<number, GuestRecord>();
   const redact = (text: string): string => steps.redactText(text);
   /** A line of the session's, read against the test's project root; nothing when it lies outside it. */
   const relocated = (source: SourceLocation | undefined): SourceLocation | undefined => {
@@ -188,6 +210,7 @@ export function mirrorGuestSteps(steps: StepRecorder, actor: string, root: strin
         if (cut) return;
         const filed = steps.guest({ kind: progress.kind, api: progress.api, label: progress.label, actor, source: relocated(record.source) });
         running.set(record.id, { filed, startedMs: Date.now() });
+        filedAt.set(record.index, filed);
         return;
       }
       const step = running.get(record.id);
@@ -206,6 +229,8 @@ export function mirrorGuestSteps(steps: StepRecorder, actor: string, root: strin
       running.delete(record.id);
       step.filed.end(resultOf(record));
     },
+    verified: (index) => filedAt.get(index)?.verified(),
+    placed: (index) => filedAt.get(index)?.index,
     step: (sessionStepId) => (sessionStepId === undefined ? undefined : running.get(sessionStepId)?.filed),
     cut: () => {
       cut = true;

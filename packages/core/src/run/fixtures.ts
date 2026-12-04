@@ -21,7 +21,7 @@ import { sessionRecordings } from './recordings.ts';
 import { resolveSecretValue, sessionLedger } from './secrecy.ts';
 import { baseUrlOf, resolveNavigationUrl } from '../internal/urls.ts';
 import { FixtureRecorder } from './fixture-recording.ts';
-import { createContext } from './context.ts';
+import { createContext, type ContextMaker } from './context.ts';
 import { FIRST_SCREEN } from '../engine/contract.ts';
 import { createRequest } from './request.ts';
 import type { AttemptBudget } from './budget.ts';
@@ -96,6 +96,14 @@ export interface AttemptEnvironment {
   readonly test?: { readonly file: string; readonly titlePath: readonly string[]; readonly writtenScreenshots: WrittenScreenshots };
   /** Values of services started by the worker's entry point for the `services` fixture. Empty when omitted. */
   readonly services?: Readonly<Record<string, unknown>> | undefined;
+  /**
+   * Makes the contexts `context.create()` asks for (`made-contexts.ts`).
+   * Absent where no test attempt could own one: a suite hook, an `e2e mcp`
+   * session, an `openHost` host.
+   */
+  readonly contexts?: ContextMaker | undefined;
+  /** The context these fixtures are of, when `context.create()` made it: its name, and what closes it. Absent for the test's own. */
+  readonly made?: { readonly name: string; close(): Promise<void> } | undefined;
 }
 
 /** Builds the lazy fixture graph for one attempt. */
@@ -349,9 +357,18 @@ export const CORE_FIXTURES: { readonly [Name in keyof CoreFixtureValues]: CoreFi
     create({ environment, screenContext, fixtures }) {
       const members = environment.target.engine.members;
       const recorder = new FixtureRecorder(environment, () => screenContext.engine.actionTimeout);
+      const { contexts, made } = environment;
       return createContext({
-        name: 'default',
+        name: made?.name ?? DEFAULT_CONTEXT,
         target: environment.target.name,
+        create: (options) =>
+          contexts === undefined
+            ? Promise.reject(new ConfigurationError('UNSUPPORTED_CAPABILITY', 'context.create() makes a context of a test that `e2e run` runs, which closes it with the test: nothing here would own one'))
+            : contexts.create(options),
+        close: () =>
+          made === undefined
+            ? Promise.reject(new TestError('INVALID_ARGUMENT', "context.close() closes a context that context.create() made: the test's own context closes with the test"))
+            : made.close(),
         app: fixtures.app,
         agent: () => fixtures.agent,
         screen: fixtures.screen,
@@ -386,6 +403,9 @@ export const CORE_FIXTURES: { readonly [Name in keyof CoreFixtureValues]: CoreFi
     }),
   },
 };
+
+/** The name of a test's own context, which no context `context.create()` makes may take. */
+export const DEFAULT_CONTEXT = 'default';
 
 /** The table by any name: `CORE_FIXTURES` typed for a lookup that may miss. */
 const CORE_FIXTURE: Readonly<Record<string, CoreFixture<unknown> | undefined>> = CORE_FIXTURES;
