@@ -124,6 +124,17 @@ describe('BidiSurface attempts', () => {
     expect(surface.shownTab().context).toBe(shown);
   });
 
+  it('forgets the tabs it opened once they closed or the attempt ended', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    const own = (surface as unknown as { ownContexts: Set<string> }).ownContexts;
+    await surface.openTab(operation());
+    fake.emit('browsingContext.contextDestroyed', { context: 'tab3', parent: null, url: 'about:blank', userContext: 'uc1', children: null, clientWindow: 'w', originalOpener: null });
+    expect([...own]).toEqual(['tab2']);
+    await surface.endAttempt(cleanup);
+    expect(own.size).toBe(0);
+  });
+
   it('asks again at the next teardown for a user context the browser did not remove', async () => {
     const fake = fakeBrowser();
     const surface = await started(fake);

@@ -234,6 +234,7 @@ export class BidiSurface {
       }),
       connection.on('browsingContext.contextDestroyed', (info) => {
         this.heldCreations = this.heldCreations.filter((held) => held.context !== info.context);
+        this.ownContexts.delete(info.context);
         const index = this.tabList.findIndex((tab) => tab.context === info.context);
         if (index < 0) {
           this.topLevelOf(info.context)?.dropFrame(info.context);
@@ -342,6 +343,7 @@ export class BidiSurface {
     }
     this.tabList = [];
     this.shown = undefined;
+    this.ownContexts.clear();
     this.attempt = undefined;
     this.dialogs.reset();
     if (userContext !== undefined) this.unremoved.add(userContext);
