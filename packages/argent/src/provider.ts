@@ -122,7 +122,6 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
           ...withoutAgentDeviceSettings(session.env),
           PATH: `${binDir}:${hostPath}`,
           ARGENT_HOST_PATH: hostPath,
-          ARGENT_SIM_REMOTE: bin,
           ARGENT_SIM_REMOTE_SHIMS: simRemoteShims,
           SIM_REMOTE_BIN: bin,
           ARGENT_LEASE_DIR: dir,
@@ -141,7 +140,7 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
       spawn(process.execPath, [path.join(SHIMS, 'lease-watchdog.mjs')], {
         detached: true,
         stdio: 'ignore',
-        env: { ...session.env, NODE_OPTIONS: undefined, ARGENT_LEASE_DIR: dir, ARGENT_LEASE_OWNER: String(process.pid), ARGENT_SIM_REMOTE: bin, ARGENT_SHIM_LOG: path.join(logs, `${name}.watchdog.log`) },
+        env: { ...session.env, NODE_OPTIONS: undefined, ARGENT_LEASE_DIR: dir, ARGENT_LEASE_OWNER: String(process.pid), SIM_REMOTE_BIN: bin, ARGENT_SHIM_LOG: path.join(logs, `${name}.watchdog.log`) },
       }).on('error', () => {}).unref();
       try {
         const machine = await login(session, options.acquireTimeout ?? 600, request.signal);
@@ -174,7 +173,10 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
         if (request.appPath === undefined) return lease;
         // Install the build here, as hosted providers do, so the suite needs no install fixture.
         await simRemote(session, ['simctl', 'install', simulator.udid, request.appPath], request.signal, 600_000);
-        const installedApp = request.app ?? await bundleId(request.appPath, resource.daemonEnv);
+        const installedApp = await bundleId(request.appPath, resource.daemonEnv).catch((error: unknown) => {
+          if (request.app === undefined) throw error;
+          return request.app;
+        });
         request.log(`${name}: installed ${installedApp}`);
         return { ...lease, installedApp };
       } catch (cause) {

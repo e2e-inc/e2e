@@ -5,11 +5,13 @@
 // agent-device builds its runner with `xcodebuild build-for-testing` and then
 // starts it with `xcodebuild test-without-building -xctestrun <file>
 // -destination ...id=<udid>`, holding the process until it is done with the
-// runner. The build runs here on the real xcodebuild. The run is replaced:
+// runner. Both are replaced.
 //
-// The build is replaced too: agent-device's release runner, which the
-// provider downloads into ARGENT_RUNNER_APP, is laid out in the derived data
-// path as if xcodebuild had built it, so no Xcode is needed on this machine.
+// The build: agent-device's release runner, which the provider downloads into
+// ARGENT_RUNNER_APP, is laid out in the derived data path as if xcodebuild had
+// built it, so no Xcode is needed on this machine.
+//
+// The run:
 //
 //   1. install the runner and its UI target app on the remote simulator;
 //   2. write an XCTest configuration naming their remote paths (a bare
@@ -29,7 +31,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const env = process.env;
-const SIM_REMOTE = env.ARGENT_SIM_REMOTE || 'sim-remote';
+const SIM_REMOTE = env.SIM_REMOTE_BIN || 'sim-remote';
 const HOST_PATH = env.ARGENT_HOST_PATH || env.PATH;
 // Xcode's iPhoneSimulator platform on the runner host, for the XCTest runtime.
 const REMOTE_SIM_DEV = env.ARGENT_REMOTE_XCODE_SIM_DEV || '/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer';
@@ -47,11 +49,6 @@ function delegate() {
   const args = process.argv.slice(2);
   if (args.includes('build-for-testing') && env.ARGENT_RUNNER_APP) return buildFromRelease(args);
   if (!existsSync(REAL_XCODEBUILD)) {
-    // Without Xcode here, answer what agent-device asks of the runner host's Xcode by its version.
-    if (args[0] === '-version' && env.ARGENT_XCODE_VERSION) {
-      process.stdout.write(`Xcode ${env.ARGENT_XCODE_VERSION}\nBuild version ${env.ARGENT_XCODE_BUILD ?? 'unknown'}\n`);
-      process.exit(0);
-    }
     log(`no local Xcode for: xcodebuild ${args.join(' ')}`);
     process.exit(72);
   }
