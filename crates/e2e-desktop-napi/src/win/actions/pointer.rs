@@ -23,7 +23,7 @@ fn point(x: f64, y: f64, kind: Pointer, guard: &Guard, target: Option<PointTarge
         Some(target) => {
             let hwnd = window_list::find(target.pid, target.window)?;
             guard.go("point")?;
-            bring_forward(hwnd)?;
+            bring_forward(hwnd, guard)?;
             Some((target, hwnd))
         }
         None => None,

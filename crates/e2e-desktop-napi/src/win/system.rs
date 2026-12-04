@@ -3,12 +3,13 @@
 //! so another window over it is never in the image, and the image is cut to
 //! the frame the window shows, which a snapshot measures its nodes from.
 
+use super::hang;
 use super::window_list::{self, Rect};
 use crate::failure::{Failure, Outcome, codes};
 use std::fs::File;
 use std::io::BufWriter;
 use std::time::Instant;
-use windows::Win32::Foundation::{E_ACCESSDENIED, HANDLE, RECT};
+use windows::Win32::Foundation::{E_ACCESSDENIED, HANDLE, HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, HGDIOBJ,
     ReleaseDC, SelectObject,
@@ -139,12 +140,18 @@ pub fn screenshot(window: u32, path: &str, deadline: Instant) -> Outcome<f64> {
         return Err(Failure::timeout("the capture"));
     }
     // `PrintWindow` waits for the window to draw itself, with no time limit: a window Windows already reads as not
-    // responding is not asked.
+    // responding is not asked, and one that stops responding during the call is waited for until the deadline only. The
+    // call then still runs, holding its bitmap, and no other capture of the window waits on it meanwhile.
     if unsafe { IsHungAppWindow(hwnd) }.as_bool() {
-        return Err(Failure::refused(codes::APP_UNRESPONSIVE, "the window is not responding, so it cannot draw itself for a capture")
-            .with_details(serde_json::json!({ "retryable": true })));
+        return Err(hang::unresponsive("the window is not responding, so it cannot draw itself for a capture"));
     }
-    let capture = print(hwnd, outer.width as i32, outer.height as i32)?;
+    let (window, width, height) = (hwnd.0 as isize, outer.width as i32, outer.height as i32);
+    let wait = deadline.saturating_duration_since(Instant::now());
+    let capture = match hang::bounded(hang::Kind::Capture, window, wait, move || print(HWND(window as *mut _), width, height)) {
+        hang::Bounded::Done(capture) => capture?,
+        hang::Bounded::Busy => return Err(hang::unresponsive("an earlier capture of the window still waits for it to draw itself")),
+        hang::Bounded::TimedOut => return Err(hang::unresponsive("the window did not draw itself for the capture in time")),
+    };
     let (width, height, rgba) = cut(&capture, outer, frame).ok_or_else(|| Failure::refused(codes::ACTION_FAILED, "the window moved while it was captured"))?;
     write_png(path, width, height, &rgba)?;
     Ok(1.0)

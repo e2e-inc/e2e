@@ -5,6 +5,7 @@
 //! the real pointer. Every action states whether a failure sent anything
 //! (`failure::Delivery`).
 
+use super::hang;
 use super::input::{self, Combo, Pointer, Route};
 use super::uia::{self, Element, UIA_E_TIMEOUT};
 use super::window_list::{self, Rect};
@@ -22,8 +23,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, SetActiveWind
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GWL_STYLE, GetDlgCtrlID, GetLastActivePopup, GetParent, GetScrollInfo, GetWindowLongW, IsChild, IsIconic, MSG, PM_NOREMOVE, PeekMessageW,
     PostMessageW, SB_ENDSCROLL, SB_HORZ, SB_THUMBPOSITION, SB_VERT, SC_CLOSE, SCROLLINFO, SIF_ALL, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW,
-    SetForegroundWindow, ShowWindow, WM_COMMAND, WM_CONTEXTMENU, WM_GETTEXT, WM_GETTEXTLENGTH, WM_HSCROLL, WM_SETTEXT, WM_SYSCOMMAND, WM_VSCROLL, WS_SYSMENU,
-    WindowFromPoint,
+    SetForegroundWindow, ShowWindowAsync, WM_COMMAND, WM_CONTEXTMENU, WM_GETTEXT, WM_GETTEXTLENGTH, WM_HSCROLL, WM_SETTEXT, WM_SYSCOMMAND, WM_VSCROLL,
+    WS_SYSMENU, WindowFromPoint,
 };
 use windows::core::{BSTR, Interface, PCWSTR};
 
@@ -194,11 +195,12 @@ fn focus(element: &Element, guard: &Guard, what: &str) -> Outcome<()> {
         return Ok(());
     }
     guard.go(what)?;
-    let moved = element.native_window().is_some_and(|hwnd| {
-        in_app(hwnd, guard.deadline, |hwnd| unsafe {
+    let moved = match element.native_window() {
+        Some(hwnd) => in_app(hwnd, guard.deadline, what, |hwnd| unsafe {
             let _ = SetFocus(Some(hwnd));
-        })
-    });
+        })?,
+        None => false,
+    };
     if !moved {
         unsafe { element.raw().SetFocus() }.map_err(|error| uia::failed(&error, what))?;
     }
@@ -214,32 +216,39 @@ fn focus(element: &Element, guard: &Guard, what: &str) -> Outcome<()> {
 /// front first, which takes the foreground window and the keyboard from the app the user has in front. Windows' focus
 /// and activation calls act on the calling thread's input state only, so a thread of its own shares the app's input
 /// state for the call (`AttachThreadInput`): the window becomes the active one of its app, and the foreground window
-/// and the keyboard stay where they were. The call waits for the app to handle its focus messages, so it is waited for
-/// as long as a press is (`INVOKE_WAIT`), and an app still busy then is left to finish; the caller checks the effect.
+/// and the keyboard stay where they were. The call waits for the app to handle its focus messages, which an app that
+/// stopped responding never does, so it is not made for an app Windows reads as hung, and is waited for as long as a
+/// press is (`INVOKE_WAIT`, `hang::bounded`). A call still running then may yet reach the app: it fails as
+/// unresponsive and delivered, and the helper thread stays attached until the app answers, the only one for that app.
 /// False when the app's input state cannot be shared (an app that runs as administrator refuses it), and nothing was
 /// sent.
-fn in_app(hwnd: HWND, deadline: Instant, call: fn(HWND)) -> bool {
+fn in_app(hwnd: HWND, deadline: Instant, what: &str, call: fn(HWND)) -> Outcome<bool> {
     let theirs = window_list::owner_thread(hwnd);
     if theirs == 0 {
-        return false;
+        return Ok(false);
+    }
+    if hang::hung(hwnd) {
+        return Err(hang::unresponsive(format!("{what}: the app is not responding")));
     }
     let window = hwnd.0 as isize;
-    let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || unsafe {
+    let wait = INVOKE_WAIT.min(deadline.saturating_duration_since(Instant::now()));
+    let attached = hang::bounded(hang::Kind::Focus, theirs as isize, wait, move || unsafe {
         // A thread needs a message queue to share input state; peeking at it makes one.
         let mut message = MSG::default();
         let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
         let ours = GetCurrentThreadId();
         if !AttachThreadInput(ours, theirs, true).as_bool() {
-            let _ = sender.send(false);
-            return;
+            return false;
         }
         call(HWND(window as *mut _));
         let _ = AttachThreadInput(ours, theirs, false);
-        let _ = sender.send(true);
+        true
     });
-    // A call still running then has reached the app, which may yet take it.
-    receiver.recv_timeout(INVOKE_WAIT.min(deadline.saturating_duration_since(Instant::now()))).unwrap_or(true)
+    match attached {
+        hang::Bounded::Done(attached) => Ok(attached),
+        hang::Bounded::Busy => Err(hang::unresponsive(format!("{what}: the app has not yet answered an earlier focus change"))),
+        hang::Bounded::TimedOut => Err(hang::unresponsive(format!("{what}: the app did not answer the focus change in time")).delivered()),
+    }
 }
 
 /// Whether UI Automation serves an element through one of its own proxies, which run in this process: the MSAA proxy
@@ -441,9 +450,9 @@ fn right_click(entry: &Entry, guard: &Guard) -> Outcome<()> {
     // of its app, which leaves it behind the window in front.
     let window = window_list::root(hwnd);
     let activated = window_list::active_window(window_list::owner_thread(window)) != Some(window)
-        && in_app(window, guard.deadline, |window| unsafe {
+        && in_app(window, guard.deadline, "right click", |window| unsafe {
             let _ = SetActiveWindow(window);
-        });
+        })?;
     // Activation waits for the app, which may outlast a cancel or the deadline.
     guard.go("right click").map_err(|failure| if activated { failure.delivered() } else { failure })?;
     let point = ((y as i32 as u32 & 0xFFFF) << 16) | (x as i32 as u32 & 0xFFFF);
@@ -470,9 +479,9 @@ fn set_text(element: &Element, text: &str, guard: &Guard, what: &str) -> Outcome
     match legacy {
         Some(legacy) => {
             if let Some(hwnd) = element.native_window() {
-                let focused = in_app(hwnd, guard.deadline, |hwnd| unsafe {
+                let focused = in_app(hwnd, guard.deadline, what, |hwnd| unsafe {
                     let _ = SetFocus(Some(hwnd));
-                });
+                })?;
                 // Focusing waits for the app, which may outlast a cancel or the deadline.
                 guard.go(what).map_err(|failure| if focused { failure.delivered() } else { failure })?;
             }
@@ -692,7 +701,7 @@ fn type_into(entry: &Entry, text: &str, physical: bool, guard: &Guard) -> Outcom
     let window = window_list::find(entry.pid, entry.window)?;
     if physical {
         guard.go("type")?;
-        bring_forward(window)?;
+        bring_forward(window, guard)?;
     }
     let focused_now = !holds_focus(element);
     if focused_now {
@@ -745,7 +754,7 @@ pub fn press(pid: i32, window: u32, combo: &str, physical: bool, focused_ref: Op
         let mut moved = false;
         if physical {
             moved = !in_front(hwnd);
-            bring_forward(hwnd)?;
+            bring_forward(hwnd, &guard)?;
         }
         let after = |failure: Failure| if moved { failure.delivered() } else { failure };
         // Activation takes time, and the app's handler may move its focus: the focus, the front window, and the run are
@@ -776,16 +785,25 @@ fn in_front(hwnd: HWND) -> bool {
     window_list::foreground().is_some_and(|foreground| window_list::root_owner(foreground) == window_list::root_owner(hwnd))
 }
 
-/// Brings a window forward and makes it the one keys go to, or fails sending nothing that reached the app.
-fn bring_forward(hwnd: HWND) -> Outcome<()> {
+/// Brings a window forward and makes it the one keys go to, or fails. Nothing waits on an app with no time limit: a
+/// window Windows reads as hung is not asked, it is restored without waiting for it (`ShowWindowAsync`), and the step
+/// that shares the front app's input state runs bounded (`hang::bounded`), since that app may not respond either. The
+/// run is checked between the steps; a failure after Windows was asked to bring the window forward may yet reach the
+/// app.
+fn bring_forward(hwnd: HWND, guard: &Guard) -> Outcome<()> {
+    const WHAT: &str = "bring the window forward";
+    if hang::hung(hwnd) {
+        return Err(hang::unresponsive(format!("{WHAT}: the app is not responding")));
+    }
     let forward = || {
         let foreground = window_list::foreground();
         foreground == Some(hwnd)
             || foreground.is_some_and(|foreground| window_list::root_owner(foreground) == hwnd || unsafe { GetLastActivePopup(hwnd) } == foreground)
     };
+    let within = |wait: u64| (Instant::now() + Duration::from_millis(wait)).min(guard.deadline);
     if unsafe { IsIconic(hwnd) }.as_bool() {
         unsafe {
-            let _ = ShowWindow(hwnd, SW_RESTORE);
+            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
         }
     }
     if forward() {
@@ -794,12 +812,21 @@ fn bring_forward(hwnd: HWND) -> Outcome<()> {
     unsafe {
         let _ = SetForegroundWindow(hwnd);
     }
-    if !until(Instant::now() + Duration::from_millis(300), forward) {
+    if !until(within(300), forward) {
+        guard.go(WHAT).map_err(Failure::delivered)?;
         // Windows lets only the app in front give the foreground away. A thread that shares the front app's input
-        // state may, which is how a tool brings another app forward.
-        let ours = unsafe { GetCurrentThreadId() };
-        let theirs = window_list::foreground().map(window_list::owner_thread).unwrap_or(0);
-        unsafe {
+        // state may, which is how a tool brings another app forward; calls made while it shares that state wait on the
+        // front app too.
+        let front = window_list::foreground();
+        if front.is_some_and(hang::hung) {
+            return Err(hang::unresponsive(format!("{WHAT}: the window in front is not responding, so it cannot give the foreground away")).delivered());
+        }
+        let theirs = front.map(window_list::owner_thread).unwrap_or(0);
+        let window = hwnd.0 as isize;
+        let wait = Duration::from_millis(1_000).min(guard.deadline.saturating_duration_since(Instant::now()));
+        let shared = hang::bounded(hang::Kind::Forward, 0, wait, move || unsafe {
+            let hwnd = HWND(window as *mut _);
+            let ours = GetCurrentThreadId();
             // A thread needs a message queue to share input state; peeking at it makes one.
             let mut message = MSG::default();
             let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
@@ -809,19 +836,25 @@ fn bring_forward(hwnd: HWND) -> Outcome<()> {
             if attached {
                 let _ = AttachThreadInput(ours, theirs, false);
             }
+        });
+        match shared {
+            hang::Bounded::Done(()) => {}
+            hang::Bounded::Busy => {
+                return Err(hang::unresponsive(format!("{WHAT}: an earlier attempt still waits on an app that does not respond")).delivered());
+            }
+            hang::Bounded::TimedOut => return Err(hang::unresponsive(format!("{WHAT}: an app did not answer in time")).delivered()),
         }
     }
-    if !until(Instant::now() + Duration::from_millis(500), forward)
-        && let Ok(automation) = uia::automation()
-        && let Ok(window) = unsafe { automation.ElementFromHandle(hwnd) }
-    {
-        let _ = unsafe { window.SetFocus() };
+    if !until(within(500), forward) {
+        guard.go(WHAT).map_err(Failure::delivered)?;
+        // UI Automation bounds its own calls (`uia::automation`'s timeouts).
+        if let Ok(automation) = uia::automation()
+            && let Ok(window) = unsafe { automation.ElementFromHandle(hwnd) }
+        {
+            let _ = unsafe { window.SetFocus() };
+        }
     }
-    if until(Instant::now() + Duration::from_millis(500), forward) {
-        Ok(())
-    } else {
-        Err(Failure::refused(codes::ACTION_FAILED, "Windows did not bring the window forward"))
-    }
+    if until(within(500), forward) { Ok(()) } else { Err(Failure::refused(codes::ACTION_FAILED, "Windows did not bring the window forward")) }
 }
 
 /// Brings a window and its app forward.
@@ -829,7 +862,7 @@ pub fn focus_window(pid: i32, window: u32, input_id: Option<u32>, deadline: Inst
     let guard = Guard::new(input_id, deadline);
     let hwnd = window_list::find(pid, window)?;
     guard.go("bring the window forward")?;
-    bring_forward(hwnd)
+    bring_forward(hwnd, &guard)
 }
 
 /// Closes a window as its close button does (the system menu's Close), and waits for it to go.

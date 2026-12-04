@@ -9,6 +9,7 @@
 //! share one space, and a capture's scale is 1.
 
 pub mod actions;
+mod hang;
 mod input;
 pub mod launch;
 pub mod process;
