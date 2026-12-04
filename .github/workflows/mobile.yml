@@ -133,7 +133,10 @@ jobs:
     name: ios ${{ matrix.suite }}
     needs: changes
     if: ${{ needs.changes.outputs.suites != '[]' }}
-    runs-on: macos-26
+    # The deterministic suite is the one billed job: on the standard Mac's
+    # 3 vCPUs and 7 GB a cold relaunch outran the 5-second waits and the first
+    # pass alone took 38 minutes.
+    runs-on: ${{ matrix.suite == 'deterministic' && 'macos-26-xlarge' || 'macos-26' }}
     timeout-minutes: 75
     strategy:
       fail-fast: false

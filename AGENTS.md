@@ -1023,7 +1023,9 @@ trees, on both platforms, without a device.
   `ubuntu-latest`). Never use a larger runner (`*-large`, `*-xlarge`) or a
   third-party runner service: both are billed, and npm Trusted Publishing
   rejects the OIDC token of a self-hosted runner, which is what a
-  third-party service registers as.
+  third-party service registers as. The one exception is `ios deterministic`
+  in `mobile.yml`, on `macos-26-xlarge` because the standard Mac is too slow
+  for that suite.
 - Commits follow Conventional Commits; PRs are squash-merged with the number in
   the subject.
 - PR titles and bodies follow the `writing-pr` skill
