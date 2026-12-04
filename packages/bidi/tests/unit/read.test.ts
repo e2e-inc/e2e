@@ -244,14 +244,14 @@ describe('locateInTab', () => {
     expect(sent).toBe(0);
   });
 
-  it('answers or() of locators through the same frame', async () => {
+  it('answers or() of locators through the same frame with the matches of both sides', async () => {
     const union: LocatorExpression = {
       kind: 'union',
-      left: { kind: 'frame', selector: '#f', source: { kind: 'selector', selector: 'article' } },
-      right: { kind: 'frame', selector: '#f', source: { kind: 'selector', selector: 'form' } },
+      left: { kind: 'frame', selector: '#f', source: { kind: 'selector', selector: 'form' } },
+      right: { kind: 'frame', selector: '#f', source: button },
     };
     const { nodes } = await locateInTab(new Tab(new BidiConnection(framedPage()), 'top'), readContext(), union, Date.now() + 5_000);
-    expect(nodes.map((found) => found.role)).toEqual(['form']);
+    expect(nodes.map((found) => found.name ?? found.role)).toEqual(['form', 'Pay', 'Cancel']);
   });
 
   it('answers a filter of a frame locator in the frame document', async () => {
