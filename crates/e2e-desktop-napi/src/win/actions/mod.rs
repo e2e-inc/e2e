@@ -816,7 +816,7 @@ pub fn press(pid: i32, window: u32, combo: &str, physical: bool, focused_ref: Op
     } else if combo.held() {
         return Err(Failure::refused(
             codes::ACTION_NOT_SUPPORTED,
-            "a key combo with a modifier (other than Shift with a letter) reaches an app in the background only through the real keyboard; use desktop({ physicalInput: true })",
+            "a key combo with a modifier (other than Shift with a letter) needs the real keyboard, which only desktop({ physicalInput: true }) uses",
         ));
     } else {
         guard.go("press")?;
