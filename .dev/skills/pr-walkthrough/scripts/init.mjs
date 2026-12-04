@@ -15,6 +15,10 @@ if (!match) {
 const [, owner, repo, number] = match;
 const slug = `${owner}/${repo}`;
 const cloneFlag = rest.indexOf('--clone');
+if (cloneFlag >= 0 && (rest[cloneFlag + 1] === undefined || rest[cloneFlag + 1].startsWith('--'))) {
+  console.error('--clone needs the path of a local clone');
+  process.exit(2);
+}
 
 const run = (cmd, args, opts = {}) =>
   execFileSync(cmd, args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, ...opts });
@@ -60,7 +64,7 @@ const localClone = cloneFlag >= 0 ? rest[cloneFlag + 1] : here && isThisRepo(her
 
 const headRef = `refs/pr-walkthrough/${number}/head`;
 const baseRef = `refs/pr-walkthrough/${number}/base`;
-const refspecs = [`+pull/${number}/head:${headRef}`, `+${pr.baseRefName}:${baseRef}`];
+const refspecs = [`+pull/${number}/head:${headRef}`, `+refs/heads/${pr.baseRefName}:${baseRef}`];
 // A second copy of the repo inside the worktree would be picked up by its
 // test runners and linters, so one is only ever made in /tmp.
 const spare = `/tmp/pr-walkthrough-${owner}-${repo}-${number}`;

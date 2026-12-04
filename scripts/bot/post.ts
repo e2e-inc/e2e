@@ -88,17 +88,20 @@ const submit = ({ body, comments }: Rendered): Promise<unknown> =>
   rest(`/pulls/${number}/reviews`, { method: 'POST', body: { commit_id: SHA, event: 'COMMENT', body, comments } });
 // Two CI workflows that finish together both get here, and so does a rerun
 // of a job that failed after the review went out.
-if (!repeat && (await reviewedHeads(number)).includes(SHA)) console.log(`${SHA} already has a review; not posting another`);
-else {
-  try {
-    await submit(rendered);
-  } catch (error) {
-    // GitHub refuses the whole review when one inline comment misses the diff,
-    // so the second try carries every finding in the body instead.
-    if (rendered.comments.length === 0 || !String(error).includes(': 422 ')) throw error;
-    console.log('GitHub refused the inline comments; posting the findings in the body');
-    await submit(render(review, repo, []));
-  }
+// The check is skipped with the review, or it would report this run's
+// findings next to the review of another.
+if (!repeat && (await reviewedHeads(number)).includes(SHA)) {
+  console.log(`${SHA} already has a review; not posting another`);
+  process.exit(0);
+}
+try {
+  await submit(rendered);
+} catch (error) {
+  // GitHub refuses the whole review when one inline comment misses the diff,
+  // so the second try carries every finding in the body instead.
+  if (rendered.comments.length === 0 || !String(error).includes(': 422 ')) throw error;
+  console.log('GitHub refused the inline comments; posting the findings in the body');
+  await submit(render(review, repo, []));
 }
 await rest('/check-runs', {
   method: 'POST',

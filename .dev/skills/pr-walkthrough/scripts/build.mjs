@@ -26,7 +26,8 @@ const MAX_LOG_LINES = 40;
 // Above this the page is too big to paste inline into a chat thread.
 const MAX_BYTES = 45_000;
 
-const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+// Quotes too: the result also lands inside attribute values, and a file name is the PR author's to choose.
+const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 const unesc = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
 const git = (...args) =>
   execFileSync('git', ['-C', meta.checkout, ...args], {
@@ -147,9 +148,16 @@ function renderCode(tag) {
       oldCount++;
     }
   }
+  // Lines deleted from the end of the file have no line after them to be shown in front of.
+  if (range.end === lines.length) {
+    for (const gone of diff.deletedBefore.get(range.end + 1) ?? []) {
+      rows.push(`-${gone}`);
+      oldCount++;
+    }
+  }
   const newCount = range.end - range.start + 1;
   // Shown without the indentation every line shares, so deep code does not start mid-box.
-  const indent = Math.min(...rows.filter((row) => row.trim().length > 1).map((row) => row.slice(1).match(/^[ \t]*/)[0].length));
+  const indent = Math.min(...rows.filter((row) => row.slice(1).trim() !== '').map((row) => row.slice(1).match(/^[ \t]*/)[0].length));
   if (Number.isFinite(indent) && indent > 0) rows.forEach((row, i) => (rows[i] = row[0] + row.slice(1 + Math.min(indent, row.length - 1))));
   const oldStart = oldLineFor(diff, range.start);
   const head = `@@ -${oldStart},${oldCount} +${range.start},${newCount} @@`;
