@@ -142,8 +142,7 @@ export class BidiSurface {
       }
       return Promise.resolve([{ id: 'browser', status: 'pass', message: `${this.options.browser} at ${executable}` }]);
     }
-    // A run is headless unless asked otherwise, so that is the build a run needs.
-    const found = describeBrowser(this.options.browser, false, info.env);
+    const found = describeBrowser(this.options.browser, info.headed, info.env);
     return Promise.resolve([{ id: 'browser', status: found.status, message: found.message }]);
   }
 

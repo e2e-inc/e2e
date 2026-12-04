@@ -40,8 +40,9 @@ Firefox 161) the first time a run needs it, checks the download's SHA-256,
 and caches it per user, or in `E2E_BIDI_BROWSERS_PATH` when you set it. Run
 `npx e2e doctor` to see whether it's installed.
 
-A headless Chromium run uses Chrome for Testing's `chrome-headless-shell`,
-as `@e2e-dev/web` does, and `--headed` uses full Chrome. Full Chrome runs
+Unless you set `executablePath`, a headless Chromium run uses Chrome for
+Testing's `chrome-headless-shell`, as `@e2e-dev/web` does, and `--headed`
+uses full Chrome. An `executablePath` is launched as given. Full Chrome runs
 its macOS window code even when headless, and on macOS that sometimes
 crashes it a few seconds after launch. If `executablePath` points at full
 Chrome, a headless run there can lose the browser the same way.

@@ -1,4 +1,6 @@
 import type { EngineAttemptContext, EngineInitInfo, OperationContext } from '@e2e-dev/core/engine';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { launchBrowser, type LaunchedBrowser } from '../../src/launch/launch.ts';
 import { resolveOptions } from '../../src/options.ts';
@@ -297,5 +299,14 @@ describe('BidiSurface.doctor', () => {
     const present = new BidiSurface(resolveOptions({ executablePath: process.execPath }));
     const [found] = await present.doctor({ targetName: 'web', projectRoot: process.cwd(), app: {}, env: {}, headed: false, signal, log: () => undefined });
     expect(found).toMatchObject({ id: 'browser', status: 'pass' });
+  });
+
+  it.runIf(['darwin-arm64', 'darwin-x64', 'linux-x64', 'linux-arm64', 'win32-x64'].includes(`${process.platform}-${process.arch}`))('describes the build the run takes: the headless shell, or full Chrome when headed', async () => {
+    const env = { E2E_BIDI_BROWSERS_PATH: path.join(tmpdir(), `e2e-bidi-doctor-${process.pid}`) };
+    const surface = new BidiSurface(resolveOptions({}));
+    const [headless] = await surface.doctor({ targetName: 'web', projectRoot: process.cwd(), app: {}, env, headed: false, signal, log: () => undefined });
+    expect(headless?.message).toContain('headless shell');
+    const [headed] = await surface.doctor({ targetName: 'web', projectRoot: process.cwd(), app: {}, env, headed: true, signal, log: () => undefined });
+    expect(headed?.message).not.toContain('headless shell');
   });
 });
