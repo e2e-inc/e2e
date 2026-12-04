@@ -60,6 +60,8 @@ describe.skipIf(process.platform === 'win32')('cancelling an install while it un
     } finally {
       // Cancelled even when the tool never said it started, so no stand-in keeps looping after the test.
       controller.abort();
+      // And settled before `afterAll` removes the files the tool is still using.
+      await install.catch(() => undefined);
     }
     await expect(install).rejects.toMatchObject({ category: 'infrastructure', code: 'CANCELLED' });
     expect(existsSync(exited)).toBe(true);
