@@ -343,12 +343,12 @@ fn pressed<P: 'static>(
         Ok(Detached::Held(failure)) => Err(failure),
         Ok(Detached::Sent(Ok(()))) => Ok(()),
         // The app did not answer the press in time: it has it.
-        Ok(Detached::Sent(Err(error))) if error.code() == UIA_E_TIMEOUT => settled(window),
+        Ok(Detached::Sent(Err(error))) if error.code() == UIA_E_TIMEOUT => settled(window, guard.deadline, "click", "the press"),
         Ok(Detached::Sent(Err(error))) => Err(uia::failed(&error, "click")),
         Err(_) => {
             if state.compare_exchange(WAITING, GIVEN_UP, Ordering::SeqCst, Ordering::SeqCst).is_err() {
                 // Sent, and still running: the app has it.
-                return settled(window);
+                return settled(window, guard.deadline, "click", "the press");
             }
             if guard.run.cancelled() {
                 Err(Failure::refused(codes::TIMEOUT, "click: the action was cancelled before its input was sent"))
@@ -384,18 +384,23 @@ fn post_click(button: HWND, guard: &Guard) -> Outcome<()> {
     })
 }
 
-/// The outcome of a press the app took and has not answered: done when its window closed (the press closed it) or the
-/// app still answers messages (a modal dialog it opened runs its own loop), else unconfirmed, as the app may be stuck
-/// in the press's handler.
-fn settled(window: HWND) -> Outcome<()> {
-    if !unsafe { IsWindow(Some(window)) }.as_bool() || hang::answers(window, ANSWER_WAIT_MS) {
+/// The outcome of input (`taken`, such as "the press") the app took and has not answered: done when its window closed
+/// (the input closed it) or the app still answers messages (a modal dialog it opened runs its own loop), else
+/// unconfirmed, as the app may be stuck in the input's handler. The app is asked within `deadline` only.
+fn settled(window: HWND, deadline: Instant, what: &str, taken: &str) -> Outcome<()> {
+    if !unsafe { IsWindow(Some(window)) }.as_bool() {
+        return Ok(());
+    }
+    let left = u32::try_from(deadline.saturating_duration_since(Instant::now()).as_millis()).unwrap_or(u32::MAX);
+    let wait = ANSWER_WAIT_MS.min(left);
+    if wait > 0 && hang::answers(window, wait) {
         Ok(())
     } else {
-        Err(Failure::unconfirmed(codes::APP_UNRESPONSIVE, "click: the app took the press and has answered nothing since"))
+        Err(Failure::unconfirmed(codes::APP_UNRESPONSIVE, format!("{what}: the app took {taken} and has answered nothing since")))
     }
 }
 
-/// How long an app that took a press is given to answer a message, to tell a modal dialog from a stuck handler.
+/// How long an app that took input is given to answer a message, to tell a modal dialog from a stuck handler.
 const ANSWER_WAIT_MS: u32 = 300;
 
 /// A press: a posted `BM_CLICK` on a Win32 button, `Invoke` on any other button, `Toggle` on a check box, `Select` on a list item or a tab, `Expand` or `Collapse` on
