@@ -68,6 +68,11 @@ describe('detectCiJob', () => {
       CIRCLE_JOB: 'e2e',
       CIRCLE_PULL_REQUEST: 'https://github.com/acme/shop/pull/31',
     })).toEqual({ provider: 'circleci', runId: 'wf-1', job: 'e2e', url: 'https://app.circleci.com/pipelines/workflows/wf-1', pullRequest: 31 });
+    expect((await detectCiJob({
+      CIRCLECI: 'true',
+      CIRCLE_WORKFLOW_ID: 'wf-2',
+      CIRCLE_PULL_REQUEST: 'https://bitbucket.org/acme/shop/pull-requests/32',
+    }))?.pullRequest).toBe(32);
     expect(await detectCiJob({
       BUILDKITE: 'true',
       BUILDKITE_BUILD_ID: 'b-1',

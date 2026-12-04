@@ -94,9 +94,9 @@ function positiveInt(text: string | undefined): number | undefined {
   return Number.isSafeInteger(number) && number > 0 ? number : undefined;
 }
 
-/** The number at the end of a pull request URL (`.../pull/123`). */
+/** The number at the end of a pull request URL: GitHub's `.../pull/123` or Bitbucket's `.../pull-requests/123`. */
 function pullFromUrl(url: string | undefined): number | undefined {
-  const match = url === undefined ? null : /\/pull\/(\d+)\/?$/.exec(url);
+  const match = url === undefined ? null : /\/pull(?:-requests)?\/(\d+)\/?$/.exec(url);
   return positiveInt(match?.[1]);
 }
 

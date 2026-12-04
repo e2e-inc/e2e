@@ -98,7 +98,7 @@ it('merges real shard runs and uses the merged report for a whole-run rerun', ()
 
 it('records the CI job of each shard and of the merging job, which share the CI run', () => {
   const fixture = project();
-  const gitlab = (job: string): NodeJS.ProcessEnv => ({ GITHUB_ACTIONS: '', GITLAB_CI: 'true', CI_PIPELINE_ID: '991', CI_JOB_NAME: job });
+  const gitlab = (job: string): NodeJS.ProcessEnv => ({ GITHUB_ACTIONS: '', GITLAB_CI: 'true', CI_PIPELINE_ID: '991', CI_JOB_NAME: job, CI_PIPELINE_URL: '', CI_MERGE_REQUEST_IID: '' });
   expect(shard(fixture, 1, gitlab('e2e 1/2')).status).toBe(0);
   expect(shard(fixture, 2, gitlab('e2e 2/2')).status).toBe(0);
   expect(report(fixture, 'shard-1').ciJob).toEqual({ provider: 'gitlab', runId: '991', job: 'e2e 1/2' });
