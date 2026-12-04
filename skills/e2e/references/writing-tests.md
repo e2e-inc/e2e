@@ -608,7 +608,8 @@ test('pays in the popup', async ({ app, screen, context }) => {
   `popup.activate()` before an `agent.act` that works in it.
   `browser.waitForPopup`, `electron.waitForWindow`, and
   `desktop.waitForWindow` make the new one active but do not move `screen`.
-- A mobile target has one screen and none of these members.
+- A mobile target has one screen and none of these members. Its
+  `screen.keyboard.dismiss()` hides the on-screen keyboard.
 
 A second user in the same test is `context.create()`: a second browser (or
 Electron app process) on the same target, with its own cookies, `app`,

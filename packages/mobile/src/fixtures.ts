@@ -1,12 +1,12 @@
 /** The fixtures a `mobile()` target contributes, as types only. */
 
-import type { Context, Keyboard, Screen } from '@e2e-dev/core';
+import type { ActionOptions, Context, Keyboard, Screen } from '@e2e-dev/core';
 import type { Device } from './device.ts';
 
 /** The keyboard of a phone's screen: the on-screen one can be put away. */
 export interface MobileKeyboard extends Keyboard {
   /** Hides the on-screen keyboard. Does nothing when none is shown. */
-  dismiss(): Promise<void>;
+  dismiss(options?: ActionOptions): Promise<void>;
 }
 
 /** `screen` on a mobile target: the app on the device. */
@@ -25,3 +25,9 @@ export interface MobileFixtures {
   readonly context: MobileContext;
   readonly screen: MobileScreen;
 }
+
+/** The fixtures of a `mobile()` target that last for a test: `context` is made per test, over the worker's device. */
+export type MobileTestFixtures = Pick<MobileFixtures, 'context'>;
+
+/** The fixtures of a `mobile()` target that a worker keeps between tests, as the device keeps its state. */
+export type MobileWorkerFixtures = Omit<MobileFixtures, 'context'>;

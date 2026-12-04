@@ -53,12 +53,13 @@ export interface GuestSteps {
   screenshot?(capture: SessionScreenshot): Promise<void>;
   /**
    * Says a check passed on the session: the step at `index` of the session's
-   * own record confirms what every session of the test did before it.
-   * Optional, as `screenshot` is.
+   * own record confirms what every session of the test did before it. Read
+   * only for a context the attempt made itself (`made-contexts.ts`), with
+   * the attempt's own copy of the package, so it is always there.
    */
-  verified?(index: number): void;
-  /** Where the session's step at `index` of its own record stands in the test's record; undefined for one never told here. Optional, as `screenshot` is. */
-  placed?(index: number): number | undefined;
+  verified(index: number): void;
+  /** Where the session's step at `index` of its own record stands in the test's record; undefined for one never told here. Read as `verified` is. */
+  placed(index: number): number | undefined;
 }
 
 /**

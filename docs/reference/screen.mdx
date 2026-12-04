@@ -742,9 +742,10 @@ Next: e2e run --step next to resume the test, or e2e run --step stop to end the 
 | --- | --- |
 | [`screen.keyboard.type`](#screen-keyboard-type) | `Promise<void>` |
 | [`screen.keyboard.press`](#screen-keyboard-press) | `Promise<void>` |
+| [`screen.keyboard.dismiss`](#screen-keyboard-dismiss) | `Promise<void>` |
 
 `screen.keyboard` sends keys to this screen, to whatever holds focus on it.
-It works on every engine, and each call is a recorded step. Prefer
+`type` and `press` work on every engine, and each call is a recorded step. Prefer
 [`locator.fill`](#fill) and [`locator.press`](#press) when there is an element
 to name. A locator has no `keyboard`.
 
@@ -778,6 +779,22 @@ await screen.keyboard.press('Escape');
 | --- | --- |
 | `INVALID_ARGUMENT` | `key` is not a string or names no key, or an option other than `timeout`. |
 | `UNSUPPORTED_CAPABILITY` | The engine declares no keyboard. |
+
+#### `screen.keyboard.dismiss`
+
+Mobile only. Hides the on-screen keyboard, as
+[`device.dismissKeyboard`](/reference/mobile#dismisskeyboard) does, and fails
+in the same cases.
+
+```ts
+await screen.keyboard.dismiss({ timeout: 10_000 }); // default: actionTimeout
+```
+
+`screen` has it when `test` comes from `@e2e-dev/mobile`.
+
+| Throws | When |
+| --- | --- |
+| `INVALID_ARGUMENT` | An option other than `timeout`. |
 
 ### Locator actions
 

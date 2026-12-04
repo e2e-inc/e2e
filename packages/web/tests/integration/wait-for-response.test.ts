@@ -327,8 +327,8 @@ describe('browser.waitForResponse and waitForRequest', () => {
   it('stops listening once the step is aborted', async () => {
     page = await surface.ensurePage();
     await page.goto(`${origin}/`);
-    // Playwright's client `Page` is an event emitter at runtime; its types leave `listenerCount` out.
-    const emitter = page as unknown as { listenerCount(event: string): number };
+    // The waits listen on the context, for every tab. Playwright's client `BrowserContext` is an event emitter at runtime; its types leave `listenerCount` out.
+    const emitter = surface.requireContext() as unknown as { listenerCount(event: string): number };
     const listening = () => emitter.listenerCount('response') + emitter.listenerCount('request');
     const before = listening();
     const step = new AbortController();

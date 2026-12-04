@@ -21,7 +21,7 @@ import { sessionRecordings } from './recordings.ts';
 import { resolveSecretValue, sessionLedger } from './secrecy.ts';
 import { baseUrlOf, resolveNavigationUrl } from '../internal/urls.ts';
 import { FixtureRecorder } from './fixture-recording.ts';
-import { createContext, windowScreen, type ContextMaker } from './context.ts';
+import { createContext, ownScreen, type ContextMaker, type OwnScreen } from './context.ts';
 import { FIRST_SCREEN } from '../engine/contract.ts';
 import { createRequest } from './request.ts';
 import type { AttemptBudget } from './budget.ts';
@@ -30,7 +30,6 @@ import {
   createLocator,
   ownedLocator,
   createScopedScreen,
-  createScreen,
   type ScreenContext,
   type SecretResolver,
 } from '../locator/screen.ts';
@@ -140,7 +139,7 @@ interface ScreenWiring {
  */
 export function createScreenContext(wiring: ScreenWiring): ScreenContext {
   const { config, steps } = wiring;
-  const engine = new LocatorEngine({
+  const engine = LocatorEngine.create({
     session: wiring.session,
     budget: wiring.budget,
     runId: wiring.runId,
@@ -195,6 +194,7 @@ export function createFixtures(environment: AttemptEnvironment): AttemptFixtures
             pathTemplate: environment.config.snapshotPathTemplate,
             file: environment.test.file,
             titlePath: environment.test.titlePath,
+            context: environment.made?.name,
             written: environment.test.writtenScreenshots,
             ignore: environment.config.ignoreSnapshots,
             artifacts: environment.artifacts,
@@ -274,7 +274,10 @@ export function createFixtures(environment: AttemptEnvironment): AttemptFixtures
   // A test's `screen` and `app` stay on the first screen; the agent and the engine's own fixtures go to the active one.
   const pinned: ScreenContext = environment.session.windows.addressable ? { ...screenContext, engine: engine.onScreen(FIRST_SCREEN) } : screenContext;
   const fixtures = {} as AttemptFixtures['fixtures'];
-  const context: CoreFixtureContext = { environment, engine, screenContext, pinned, agentRuntime, fixtures };
+  const context: CoreFixtureContext = {
+    environment, engine, screenContext, pinned, agentRuntime, fixtures,
+    builtInScreen: lazily(() => ownScreen(pinned, screenMembers(environment, pinned))),
+  };
   const factories: Record<string, () => unknown> = {};
   for (const [name, fixture] of Object.entries(CORE_FIXTURES)) {
     factories[name] = 'ofWorker' in fixture ? () => fixture.ofWorker({ target: environment.target, services: environment.services ?? {} }) : () => fixture.create(context);
@@ -302,6 +305,8 @@ interface CoreFixtureContext {
   readonly screenContext: ScreenContext;
   /** `screenContext` with every operation naming the first screen, where the engine addresses screens; else `screenContext` itself. */
   readonly pinned: ScreenContext;
+  /** The built-in `screen`, over `pinned`: built on first read and kept, so the `screen` fixture and `context.screen` are one object. */
+  readonly builtInScreen: () => OwnScreen;
   readonly agentRuntime: AgentContext;
   /** The attempt's fixtures, for a fixture made of others; read one only inside `create`'s result, never while building. */
   readonly fixtures: CoreFixtureValues;
@@ -338,7 +343,16 @@ type WorkerFixtureContext = {
  * `ofWorker` depend only on the target and the worker's service values, so
  * they don't need an attempt and can be read by code that outlives attempts.
  */
-type CoreFixture<Value> = { readonly scope: CoreFixtureScope } & (
+type CoreFixture<Value> = {
+  readonly scope: CoreFixtureScope;
+  /**
+   * Whether a session a `launch()` host opens holds it. Not what belongs to
+   * a test, or to what only `e2e run`, `e2e explore`, `e2e mcp`, and
+   * `openHost` start; `context` is test-scoped and held all the same, since
+   * `screen` stays on the first screen and the others are reached through it.
+   */
+  readonly launched: boolean;
+} & (
   | { create(context: CoreFixtureContext): Value }
   | { ofWorker(worker: WorkerFixtureContext): Value }
 );
@@ -352,23 +366,19 @@ type CoreFixture<Value> = { readonly scope: CoreFixtureScope } & (
 export const CORE_FIXTURES: { readonly [Name in keyof CoreFixtureValues]: CoreFixture<CoreFixtureValues[Name]> } = {
   agent: {
     scope: 'test',
+    launched: false,
     create({ agentRuntime }) {
       // The attempt's own agent is checked as the fixture is acquired.
       agentRuntime.select(undefined);
       return createAgentFixture(agentRuntime);
     },
   },
-  app: { scope: 'engine', create: ({ environment, pinned }) => createApp(environment, pinned.engine) },
-  screen: {
-    scope: 'engine',
-    create({ environment, pinned }) {
-      const screen = createScreen(pinned);
-      return environment.session.windows.addressable ? windowScreen(screen, pinned, FIRST_SCREEN, screenMembers(environment, pinned)) : screen;
-    },
-  },
+  app: { scope: 'engine', launched: true, create: ({ environment, pinned }) => createApp(environment, pinned.engine) },
+  screen: { scope: 'engine', launched: true, create: ({ builtInScreen }) => builtInScreen().screen },
   context: {
     scope: 'test',
-    create({ environment, screenContext, fixtures }) {
+    launched: true,
+    create({ environment, screenContext, fixtures, builtInScreen }) {
       const members = environment.target.engine.members;
       const recorder = new FixtureRecorder(environment, () => screenContext.engine.actionTimeout);
       const { contexts, made } = environment;
@@ -385,7 +395,7 @@ export const CORE_FIXTURES: { readonly [Name in keyof CoreFixtureValues]: CoreFi
             : made.close(),
         app: fixtures.app,
         agent: () => fixtures.agent,
-        screen: fixtures.screen,
+        screen: builtInScreen(),
         base: screenContext,
         members:
           members?.context === undefined
@@ -395,11 +405,12 @@ export const CORE_FIXTURES: { readonly [Name in keyof CoreFixtureValues]: CoreFi
       });
     },
   },
-  platform: { scope: 'worker', ofWorker: ({ target }) => target.platform },
-  request: { scope: 'test', create: ({ environment, engine }) => createRequest({ environment, actionTimeout: () => engine.actionTimeout }) },
-  services: { scope: 'worker', ofWorker: ({ services }) => services },
+  platform: { scope: 'worker', launched: true, ofWorker: ({ target }) => target.platform },
+  request: { scope: 'test', launched: false, create: ({ environment, engine }) => createRequest({ environment, actionTimeout: () => engine.actionTimeout }) },
+  services: { scope: 'worker', launched: false, ofWorker: ({ services }) => services },
   session: {
     scope: 'test',
+    launched: false,
     create: ({ environment }) => ({
       save: async (name: string) => {
         const saveSession = environment.saveSession;

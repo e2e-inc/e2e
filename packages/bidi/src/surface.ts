@@ -16,6 +16,7 @@ import path from 'node:path';
 import {
   Deadline,
   EngineError,
+  FIRST_SCREEN,
   pollCondition,
   sleep,
   TestError,
@@ -62,7 +63,7 @@ import { locateInTab, observeTab, type ReadContext } from './read.ts';
 import { captureState, readState, restoreState } from './state.ts';
 import type { ResolvedBidiOptions } from './options.ts';
 import { ROOT_ID, Tab, type NodeHome } from './tab.ts';
-import { TabSet } from './tab-set.ts';
+import { NO_TAB_OPEN, TabSet } from './tab-set.ts';
 
 /** How long launching the browser and opening its session may take. */
 const LAUNCH_TIMEOUT_MS = 60_000;
@@ -103,6 +104,8 @@ export class BidiSurface {
    */
   private creating = 0;
   private heldCreations: { readonly context: string; readonly url: string; readonly userContext: string | undefined }[] = [];
+  /** The tab being opened for a navigation that had none to go to, shared by the calls that wait for it. */
+  private pendingTab: Promise<Tab> | undefined;
   /** Tabs the engine opened for itself (a restore's storage seeding): never the attempt's. */
   private readonly ownContexts = new Set<string>();
   private readonly dialogs = new DialogRouter();
@@ -278,7 +281,7 @@ export class BidiSurface {
     if (info.userContext !== this.userContext || this.ownContexts.has(info.context)) return;
     if (this.tabs.open.some((tab) => tab.context === info.context)) return;
     const tab = new Tab(this.connection(), info.context);
-    this.tabs.add(tab);
+    this.tabs.add(tab, 'app');
     void this.sizeTab(tab).catch(() => undefined);
     this.attempt?.navigation(`the app opened a new tab${info.url === '' || info.url === 'about:blank' ? '' : ` at ${info.url}`}`);
   }
@@ -393,7 +396,7 @@ export class BidiSurface {
     const context = await this.createContext(background);
     if (generation !== this.generation) throw superseded();
     const tab = new Tab(this.connection(), context);
-    this.tabs.add(tab);
+    this.tabs.add(tab, 'attempt');
     await this.sizeTab(tab);
     // Firefox starts a new tab's pointer where the previous attempt left it, so the first page it loads sees a hover there; a move puts it at the corner, where `Mouse` says it is. A tab behind the others gets it when it comes to the front (`Foreground`): until then Firefox would move the pointer of the tab in front.
     if (!background) await tab.mouse.move(0, 0);
@@ -410,7 +413,7 @@ export class BidiSurface {
 
   /** `app.open(url)`: the operation's tab navigates there and the step ends once it loaded. */
   async open(url: string, operation: OperationContext): Promise<void> {
-    await this.navigate(this.tabFor(operation), url, 'complete', operation, 'navigation');
+    await this.navigate(url, 'complete', operation, 'navigation');
   }
 
   /** `app.back()`: the previous history entry of the operation's tab, once it loaded. */
@@ -644,8 +647,29 @@ export class BidiSurface {
     this.failOnDialog();
     if (operation.screen !== undefined) return this.tabs.named(operation.screen);
     const tab = this.tabs.shown;
-    if (tab === undefined || tab.closed) throw invalidState('no tab is open');
+    if (tab === undefined) throw invalidState(NO_TAB_OPEN);
     return tab;
+  }
+
+  /**
+   * The tab a navigation goes to: `tabFor`, but a call with none to go to
+   * (it names no screen and none is shown, or names the first and none is
+   * open) opens a blank one, shown, and the first where `TabSet.add` says so.
+   */
+  private async tabToNavigate(operation: OperationContext, budget: Budget): Promise<Tab> {
+    const none = operation.screen === undefined ? this.tabs.shown === undefined : operation.screen === FIRST_SCREEN && this.tabs.open.length === 0;
+    if (!none) return this.tabFor(operation);
+    if (this.pendingTab !== undefined) return await this.pendingTab;
+    const pending = budget.send(() => this.newTab()).then((tab) => {
+      this.tabs.show(tab);
+      return tab;
+    });
+    const settled = (): void => {
+      if (this.pendingTab === pending) this.pendingTab = undefined;
+    };
+    this.pendingTab = pending;
+    pending.then(settled, settled);
+    return await pending;
   }
 
   /**
@@ -655,7 +679,7 @@ export class BidiSurface {
    * the screen it left for the trace.
    */
   private async act(operation: OperationContext, label: string, tab: Tab, input: (budget: Budget) => Promise<void>): Promise<void> {
-    await withBudget(operation, label, (budget) => tab.exclusive(() => this.foreground.hold(tab, this.options.browser === 'firefox' && this.tabs.open.length > 1, budget, () => input(budget))));
+    await withBudget(operation, label, (budget) => tab.exclusive(() => this.foreground.hold(tab, this.options.browser === 'firefox' && this.tabs.open.length > 1, budget, () => this.tabs.shown, () => input(budget))));
     if (operation.origin === 'agent' && this.options.settleMs > 0) await sleep(Math.min(this.options.settleMs, operation.timeoutMs), operation.signal);
     await this.traceScreen(tab);
   }
@@ -727,7 +751,7 @@ export class BidiSurface {
       // The engine acts on a tab by its context, so one the browser could not bring to the front can still be shown; one that closed cannot.
       await this.connection().send('browsingContext.activate', { context: tab.context }).catch(() => undefined);
       if (tab.closed) throw new TestError('ACTION_FAILED', `${name} closed while it was being shown`);
-      this.tabs.shown = tab;
+      this.tabs.show(tab);
     });
   }
 
@@ -763,7 +787,7 @@ export class BidiSurface {
       const tab = await this.newTab(generation);
       // As in `restart`: a teardown after the tab's last check leaves nothing to show.
       if (generation !== this.generation) throw superseded();
-      this.tabs.shown = tab;
+      this.tabs.show(tab);
       return tab;
     });
   }
@@ -791,7 +815,7 @@ export class BidiSurface {
       onTimeout: () => new TestError('ACTION_FAILED', `no tab opened within ${operation.timeoutMs}ms`),
     });
     if (opened === undefined) throw invalidState('the tab was lost');
-    this.tabs.shown = opened;
+    this.tabs.show(opened);
     return opened;
   }
 
@@ -829,11 +853,12 @@ export class BidiSurface {
     await this.closeOne(this.tabFor({ screen: id }), operation);
   }
 
-  /** `context.newScreen()`: a blank tab behind the others, which no call goes to until one names it. */
+  /** `context.newScreen()`: a blank tab behind the others, which no call goes to until one names it. With no tab shown it is the one shown, as the first tab of an attempt is. */
   async openScreen(operation: OperationContext): Promise<EngineScreen> {
     this.failOnDialog();
     return await withBudget(operation, 'new screen', async () => {
-      const tab = await this.newTab(this.generation, true);
+      const tab = await this.newTab(this.generation, this.tabs.shown !== undefined);
+      if (this.tabs.shown === undefined) this.tabs.show(tab);
       return { id: this.tabs.idOf(tab), title: '', location: 'about:blank', active: this.tabs.shown === tab, first: this.tabs.isFirst(tab) };
     });
   }
@@ -852,11 +877,12 @@ export class BidiSurface {
     return contexts[0]?.url ?? '';
   }
 
-  /** `goto()` and `app.open()`: the tab navigates to `url` and the step named `label` ends once the page loaded (`complete`) or its DOM is parsed (`interactive`). */
-  async navigate(tab: Tab, url: string, wait: 'complete' | 'interactive', operation: OperationContext, label: string): Promise<void> {
+  /** `goto()` and `app.open()`: the operation's tab navigates to `url` and the step named `label` ends once the page loaded (`complete`) or its DOM is parsed (`interactive`). */
+  async navigate(url: string, wait: 'complete' | 'interactive', operation: OperationContext, label: string): Promise<void> {
     this.failOnDialog();
-    await withBudget(operation, label, (budget) =>
-      tab.exclusive(() =>
+    await withBudget(operation, label, async (budget) => {
+      const tab = await this.tabToNavigate(operation, budget);
+      await tab.exclusive(() =>
         tab.navigating(async () => {
           try {
             await budget.send(() => this.connection().send('browsingContext.navigate', { context: tab.context, url, wait }));
@@ -866,8 +892,8 @@ export class BidiSurface {
           tab.keyboard.reset();
           tab.mouse.reset();
         }),
-      ),
-    );
+      );
+    });
   }
 
   /** The title of the tab's document. */

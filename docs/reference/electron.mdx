@@ -459,6 +459,9 @@ const settings = await electron.waitForWindow(() =>
 ```
 
 - It takes the first window that was not open before the trigger ran.
+- `screen` stays on the first window: read the new one through
+  [`context.waitForScreen()`](/reference/context#waitforscreen) or
+  `context.screens()`.
 - The wait includes the trigger's own time. A trigger that throws fails with
   its own error.
 
@@ -771,7 +774,9 @@ await window.reload();
 - [`ElectronWindow`](#types) has the declaration.
 - A window's screen, from `context.screens()`, has `title`, `url`,
   `evaluate`, `isClosed`, `activate`, and `close` too, and takes `screen`
-  queries. It has no `reload` or `isActive`.
+  queries. It has no `reload` or `isActive`. Its `title`, `url`, and
+  `evaluate` fail with `ACTION_FAILED` once the window has closed, and on
+  `screen` while the app has no open window.
 
 | Throws | When |
 | --- | --- |

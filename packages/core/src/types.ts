@@ -634,7 +634,7 @@ export interface WindowScreen extends Screen {
   isClosed(): Promise<boolean>;
   /** Makes this the active screen, the one an engine fixture and the agent act on, and brings it to the front. */
   activate(): Promise<void>;
-  /** Closes the screen. */
+  /** Closes the screen. Idempotent: a screen that has closed stays as it is. */
   close(): Promise<void>;
 }
 
@@ -646,8 +646,9 @@ export interface ScreenMatcher {
 
 /**
  * One isolated client of the app: a browser context, an app process, a
- * device. A test's `app`, `screen`, and `agent` are the ones of its
- * `context`.
+ * device. Its `app`, `screen`, and `agent` are the built-in ones, which a
+ * test's `app`, `screen`, and `agent` fixtures are too unless `test.extend`
+ * overrides them: an override replaces the fixture, never the context's.
  */
 export interface Context {
   /** `default` for the test's own context. */
@@ -692,12 +693,15 @@ export interface ContextOptions {
 /** The context of an engine with more than one screen: the web, Electron, and the desktop. */
 export interface WindowContext extends Context {
   readonly screen: WindowScreen;
-  /** The open screens, in the order they opened, the first being `screen`; with `match`, only the ones it picks. */
+  /** The open screens: `screen` first while it is open, then the others in the order they opened; with `match`, only the ones it picks. */
   screens(match?: ScreenMatcher): Promise<readonly WindowScreen[]>;
   /**
    * Runs `trigger` and resolves with the screen it opened: a popup, a new
    * window. The new screen does not become the active one, and `screen`
    * stays the first. Rejects with `ACTION_FAILED` when none opens in time.
+   * `timeout` runs from the call and never cuts `trigger` short, whose
+   * calls keep their own timeouts: once `trigger` resolves, the screen is
+   * looked for at least once, and waited for only for what is left.
    */
   waitForScreen(trigger: () => Promise<void>, options?: ActionOptions): Promise<WindowScreen>;
 }

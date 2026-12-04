@@ -153,6 +153,7 @@ export interface SessionWindows {
   readonly addressable: boolean;
   /** Whether the engine opens a blank screen on request (`EngineScreens.open`). */
   readonly opens: boolean;
+  /** The open screens, the first one (`EngineScreen.first`) at the front, the rest in the engine's order. */
   list(operation: OperationContext): Promise<readonly EngineScreen[]>;
   activate(id: string, operation: OperationContext): Promise<void>;
   close(id: string, operation: OperationContext): Promise<void>;

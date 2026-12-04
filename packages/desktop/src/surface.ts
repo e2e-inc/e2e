@@ -46,7 +46,7 @@ import { ROOT_ID, projectSnapshot, type NodeBinding, type ProjectedScreen, type 
 import type { DesktopPlatform, ResolvedDesktopOptions } from './options.ts';
 import { describeCapture, encodePng, windowImage } from './png.ts';
 import { AppProcess, NOT_SENT, type LaunchTarget } from './app-process.ts';
-import { OpenWindows, UNKNOWN_SHEET, byPreference, closedWindow, isReadable, pointIn, sameSheet, sheetKey, type PointWindow } from './windows.ts';
+import { OpenWindows, PointWindows, UNKNOWN_SHEET, byPreference, closedWindow, isReadable, namedId, pointIn, sameSheet, sheetKey, type CallWindow } from './windows.ts';
 
 /** How far a swipe scrolls, in screens of the scrolled area, by its momentum: the web engine's strides, so a momentum means the same on every engine. */
 const SWIPE_PAGES = { slow: 0.75, none: 0.5, fast: 1.5 } as const;
@@ -175,14 +175,8 @@ export class DesktopSurface {
   private attempt: Attempt | undefined;
   /** The window a test made active with `window.activate()`, which every read and command then uses until it closes or the app quits. */
   private chosenWindow: string | undefined;
-  /**
-   * The window of the newest screen handed to the harness, by observe or locate: the one a point is measured in, the
-   * agent's as core hit-tests it, against the newest observation. `sheet` says whether a sheet held its focus then: one
-   * that opened since was not where the point was taken.
-   */
-  private pointWindow: PointWindow | undefined;
-  /** The same for each window a call named (`OperationContext.screen`): the sheet that held its focus when it was last read. */
-  private readonly namedPoints = new Map<string, string | undefined>();
+  /** Where a point is measured, for calls that name no screen and for each window a call named. */
+  private readonly points = new PointWindows();
   /** Which window is the first one, and the order the others opened in. */
   private readonly openWindows = new OpenWindows();
   /** The newest binding of every node id an observation or a locate handed out, newest last. */
@@ -373,7 +367,7 @@ export class DesktopSurface {
     if (!windows.some((window) => window.id === id)) throw notActionable('the window has closed; desktop.windows() lists the open ones');
     this.chosenWindow = id;
     // A point taken in the window read before is not in this one's coordinates: the next point action measures from the window now in use.
-    this.pointWindow = undefined;
+    this.points.forgetActive();
   }
 
   /**
@@ -421,25 +415,14 @@ export class DesktopSurface {
 
   /** The open window a screen id names; `ACTION_FAILED` for one that closed, and for the first one while the app has no window. */
   private async openScreen(screen: string, operation: OperationContext): Promise<string> {
-    const id = this.named({ screen }, await this.ownWindows(operation, true))?.id;
+    const id = namedId(this.named({ screen }, await this.ownWindows(operation, true)));
     if (id === undefined) throw closedWindow(screen);
     return id;
   }
 
-  /**
-   * The window a call names with `OperationContext.screen`, in a listing made
-   * for that call; undefined for a call that names none, which goes to the
-   * active window. `id` is undefined for the first window while the app has
-   * none: the next one to open is it. A named window that closed is
-   * `ACTION_FAILED`, never another window or an empty screen in its place.
-   */
-  private named({ screen }: Pick<OperationContext, 'screen'>, windows: readonly RawWindow[]): { readonly id: string | undefined } | undefined {
-    if (screen === undefined) return undefined;
-    const id = this.openWindows.named(screen);
-    if (id === undefined || windows.some((window) => window.id === id)) return { id };
-    // A locked screen lists no window, which is no proof that this one closed.
-    this.unlessLocked();
-    throw closedWindow(screen);
+  /** Where a call goes, by its `OperationContext.screen`, in a listing made for that call. */
+  private named({ screen }: Pick<OperationContext, 'screen'>, windows: readonly RawWindow[]): CallWindow {
+    return this.openWindows.resolve(screen, windows, () => this.unlessLocked());
   }
 
   /**
@@ -453,7 +436,7 @@ export class DesktopSurface {
     if (chosen === undefined || windows.some((window) => window.id === chosen)) return chosen;
     this.unlessLocked();
     this.chosenWindow = undefined;
-    this.pointWindow = undefined;
+    this.points.forgetActive();
     return undefined;
   }
 
@@ -470,9 +453,8 @@ export class DesktopSurface {
 
   /** Every binding of the screen before: after a launch or a quit, none names a control that still exists. */
   private forget(): void {
-    this.pointWindow = undefined;
+    this.points.clear();
     this.chosenWindow = undefined;
-    this.namedPoints.clear();
     this.openWindows.reset();
     this.bindings.clear();
     this.ids.clear();
@@ -554,17 +536,22 @@ export class DesktopSurface {
     throw new EngineError('NODE_STALE', `no window of ${this.appProcess.appName ?? 'the app'} could be read through accessibility, or each closed while it was read`, { retryable: true, cause: UNREADABLE });
   }
 
+  /** The window a read of a call goes to; undefined for the first by preference. */
+  private readTarget(operation: OperationContext, windows: readonly RawWindow[]): string | undefined {
+    const where = this.named(operation, windows);
+    // The first window while the app has none is whichever opens next: no window the test made active stands in for it.
+    return where.kind === 'active' ? this.activeChoice(windows) : namedId(where);
+  }
+
   /** One read for `capture`: the app's windows, and the first of those asked for that accessibility can read. */
   private async readWindows(operation: OperationContext, windowId?: string, forMask = false, whole = false): Promise<WindowsRead> {
     const windows = await this.ownWindows(operation, true);
-    const named = windowId === undefined ? this.named(operation, windows) : undefined;
-    // The first window while the app has none is whichever opens next: no window the test made active stands in for it.
-    const target = windowId ?? (named === undefined ? this.activeChoice(windows) : named.id);
+    const target = windowId ?? this.readTarget(operation, windows);
     if (windows.length === 0 && this.appProcess.pid !== undefined) this.unlessLocked();
     // A window the list no longer has is closed: its identities go, so windows opened and closed one after another do not pile them up.
     const open = new Set(windows.map((window) => window.id));
     for (const identity of this.ids.keys()) if (!open.has(identity.slice(0, identity.indexOf('|')))) this.ids.delete(identity);
-    for (const id of this.namedPoints.keys()) if (!open.has(id)) this.namedPoints.delete(id);
+    this.points.keep(open);
     const candidates = target === undefined ? byPreference(windows) : windows.filter((window) => window.id === target);
     const read = { windows, candidates: candidates.length };
     const failures: DriverFailure[] = [];
@@ -665,7 +652,7 @@ export class DesktopSurface {
       withheld = cause instanceof Error && cause.cause === UNMASKED;
       return undefined;
     }) : undefined;
-    this.pointTaken(operation, pointIn(screen));
+    this.points.taken(operation.screen !== undefined, pointIn(screen));
     // Pixels withheld for their secure fields still report the regions masked, none, so the harness reads masking it could not prove (MASKING_UNPROVEN), not a missing screenshot.
     return {
       ...this.snapshotOf(screen),
@@ -687,12 +674,6 @@ export class DesktopSurface {
   private locationOf(title: string | undefined): string | undefined {
     const app = this.appProcess.appName;
     return app === undefined ? title : title === undefined ? app : `${app} › ${title}`;
-  }
-
-  /** Records the window a read handed to the harness as where a point is measured: per window for a call that named one, else the one of calls that name none. */
-  private pointTaken(operation: OperationContext, point: PointWindow | undefined): void {
-    if (operation.screen === undefined) this.pointWindow = point;
-    else if (point !== undefined) this.namedPoints.set(point.id, point.sheet);
   }
 
   async locate(expression: LocatorExpression, context: OperationContext): Promise<readonly SemanticNode[]> {
@@ -726,22 +707,22 @@ export class DesktopSurface {
       );
     }
     const matches = resolveExpression(expression, [screen.root]);
-    this.pointTaken(operation, pointIn(screen));
+    this.points.taken(operation.screen !== undefined, pointIn(screen));
     this.remember(matches.flatMap((match) => screen.bindings.get(match.ref.id) ?? []));
     return matches;
   }
 
   // --- acting ---
 
-  /** The binding of a node, which must be in the window the call names (`named`), else in the one a test made active. */
-  private binding(ref: NodeRef, named?: { readonly id: string | undefined }): NodeBinding {
+  /** The binding of a node, which must be in the window the call names, else in the one a test made active. */
+  private binding(ref: NodeRef, where: CallWindow): NodeBinding {
     const binding = this.bindings.get(ref.id);
     if (binding === undefined) throw new EngineError('NODE_STALE', `node ${ref.id} is not on the screen`, { retryable: true });
-    if (named !== undefined && binding.windowId !== named.id) {
+    if (where.kind !== 'active' && binding.windowId !== namedId(where)) {
       throw new EngineError('NODE_STALE', `node ${ref.id} is in another window than the one the call names`, { retryable: true });
     }
     // A node read before a test made another window active is not on the screen in use: the harness locates it again there.
-    if (named === undefined && this.chosenWindow !== undefined && binding.windowId !== this.chosenWindow) {
+    if (where.kind === 'active' && this.chosenWindow !== undefined && binding.windowId !== this.chosenWindow) {
       throw new EngineError('NODE_STALE', `node ${ref.id} is in another window than the active one`, { retryable: true });
     }
     return binding;
@@ -806,7 +787,7 @@ export class DesktopSurface {
     const operation = withDeadline(context);
     // Only a call that names a window lists them here: one that names none acts on the node's own window, as read.
     const listed = operation.screen === undefined ? undefined : await this.ownWindows(operation, true);
-    const named = listed === undefined ? undefined : this.named(operation, listed);
+    const where: CallWindow = listed === undefined ? { kind: 'active' } : this.named(operation, listed);
     if (ref.id === ROOT_ID) {
       // The window is in view unless it is minimized: toHaveScreenshot on a window locator scrolls it into view first.
       if (action.kind === 'scrollIntoView') {
@@ -822,10 +803,10 @@ export class DesktopSurface {
       const target = screen?.scrollTargets?.[axis];
       if (target === undefined && screen?.cutShort === true) throw partialRead(`what in it scrolls ${axis === 'vertical' ? 'up and down' : 'sideways'}`);
       if (target === undefined) throw notActionable(`the window has nothing that scrolls ${axis === 'vertical' ? 'up and down' : 'sideways'}`);
-      await this.scroll(this.binding({ id: target, revision: '' }, named), action.direction, action.momentum, operation);
+      await this.scroll(this.binding({ id: target, revision: '' }, where), action.direction, action.momentum, operation);
       return this.settle(operation);
     }
-    const binding = this.binding(ref, named);
+    const binding = this.binding(ref, where);
     switch (action.kind) {
       case 'tap': {
         const scrolled = await this.shown(binding, 'tap', operation);
@@ -1030,7 +1011,7 @@ export class DesktopSurface {
       );
       if (other !== undefined) throw notActionable(`a ${other.role ?? 'control'} is at the center of node ${binding.id}, so a double-click there would press it; act on that control instead`);
     }
-    this.pointTaken(operation, { id: binding.windowId, sheet: now?.sheet });
+    this.points.taken(operation.screen !== undefined, { id: binding.windowId, sheet: now?.sheet });
     // Coming forward can reveal a control over the node: the driver checks after the move that none is under a double-click.
     await this.pointerAt(center, { kind }, operation, kind === 'doubleTap');
   }
@@ -1051,10 +1032,11 @@ export class DesktopSurface {
     }
     // The point is in the observed window's coordinates: find that window where it is now (it may have moved), or the app's own window before any observation.
     const windows = await this.ownWindows(operation, operation.screen !== undefined);
-    const named = this.named(operation, windows);
+    const where = this.named(operation, windows);
     // A call that names a window measures in that one, and from the sheet its last read there saw.
-    const observed = named === undefined ? this.pointWindow : named.id !== undefined && this.namedPoints.has(named.id) ? { id: named.id, sheet: this.namedPoints.get(named.id) } : undefined;
-    const target = named !== undefined ? windows.find((candidate) => candidate.id === named.id) : observed === undefined ? this.activeWindow(windows) : windows.find((candidate) => candidate.id === observed.id);
+    const observed = this.points.observed(where);
+    const measured = observed?.id ?? namedId(where);
+    const target = where.kind === 'active' && measured === undefined ? this.activeWindow(windows) : windows.find((candidate) => candidate.id === measured);
     const window = target?.bounds;
     if (target === undefined || window === undefined) throw notActionable('the window the point was taken from is no longer on screen; observe again');
     if (point.x < 0 || point.y < 0 || point.x >= window.width || point.y >= window.height) {
@@ -1168,7 +1150,7 @@ export class DesktopSurface {
   /** The window a call named for its keys, made the app's key window; undefined while the app has none. */
   private async keyWindow(label: string, operation: OperationContext): Promise<string | undefined> {
     const windows = await this.ownWindows(operation, true);
-    const window = this.named(operation, windows)?.id;
+    const window = namedId(this.named(operation, windows));
     if (window !== undefined) await this.makeKey(window, windows, label, operation);
     return window;
   }

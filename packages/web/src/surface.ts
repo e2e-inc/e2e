@@ -80,7 +80,7 @@ import { SECURE_FIELD_SELECTOR, type RawNodeData } from './read-node.ts';
 import { readSelector, takeReadsFunction } from './read-selector.ts';
 import { credentialOrigins, httpCredentials, installConfiguredHeaders, lowercaseNames, configuredHeadersFor } from './protected-app.ts';
 import { RefRegistry } from './refs.ts';
-import { NO_PAGE_OPEN, TabTarget } from './tab-target.ts';
+import { NO_PAGE_OPEN, type TabTarget } from './tab-target.ts';
 import {
   cancelled,
   DEFAULT_VIEWPORT,
@@ -384,10 +384,12 @@ export class PlaywrightSurface {
   private projectRoot = '';
   private headed = false;
   private artifactsDir = '';
-  /** Navigations the engine has in flight, which the app log leaves to the step that started them. */
-  private ownNavigations = 0;
-  /** One entry per navigation in flight, set to the URL of a document request a test route aborted during it. */
-  private readonly navigationAborts = new Set<NavigationWatch>();
+  /**
+   * One entry per navigation the engine has in flight: the app log leaves
+   * the tab's navigation to the step that started it, and the entry is set
+   * to the URL of a document request a test route aborted during it.
+   */
+  private readonly navigations = new Set<NavigationWatch>();
   /** What the attempt tells its trace beside the app log; absent between attempts. */
   private trace: TraceFeed | undefined;
   private artifactCounter = 0;
@@ -643,7 +645,7 @@ export class PlaywrightSurface {
         target.on('dialog', (dialog) => { void dialogs.dispatch(dialog); });
         installAppLog(target, context.appLog, {
           navigated: context.navigation,
-          ownNavigation: () => this.ownNavigations > 0,
+          ownNavigation: (page) => this.navigates(page) !== undefined,
           testPage: () => this.openPage(),
         });
         await installConfiguredHeaders(target, this.credentialScope, this.headers);
@@ -823,8 +825,9 @@ export class PlaywrightSurface {
    */
   onTab<T>(operation: OperationContext, work: (tab: TabTarget) => Promise<T>): Promise<T> {
     this.latch.throwPending();
-    const ready = this.requireSession().readyTarget(operation.screen);
-    return ready instanceof TabTarget ? work(ready) : ready.then(work);
+    const session = this.requireSession();
+    const shown = session.shownTarget(operation.screen);
+    return shown === undefined ? session.readyTarget(operation.screen).then(work) : work(shown);
   }
 
   requirePage(): Page {
@@ -1014,13 +1017,12 @@ export class PlaywrightSurface {
    * the step that asked for it. A navigation that fails after a test route
    * aborted its document request, or while the test holds the browser
    * offline, failed because of what the test did: an action failure, not an
-   * engine fault. `operation` names the tab that navigates, when it is not
-   * the one shown.
+   * engine fault. `operation` names the tab that navigates, or none for the
+   * one shown.
    */
-  async navigating<T>(work: () => Promise<T>, operation?: OperationContext): Promise<T> {
-    this.ownNavigations += 1;
-    const watch: NavigationWatch = { screen: operation?.screen };
-    this.navigationAborts.add(watch);
+  async navigating<T>(work: () => Promise<T>, operation: Pick<OperationContext, 'screen'>): Promise<T> {
+    const watch: NavigationWatch = { screen: operation.screen };
+    this.navigations.add(watch);
     try {
       const result = await work();
       this.trace?.tellEnvironment();
@@ -1035,9 +1037,16 @@ export class PlaywrightSurface {
       if (reason === undefined) throw cause;
       throw new TestError('ACTION_FAILED', `navigation failed: ${reason}: ${message(cause)}`, { cause });
     } finally {
-      this.navigationAborts.delete(watch);
-      this.ownNavigations -= 1;
+      this.navigations.delete(watch);
     }
+  }
+
+  /** A navigation the engine has in flight on the tab `page` is open in, if any. */
+  private navigates(page: Page): NavigationWatch | undefined {
+    for (const watch of this.navigations) {
+      if (this.openTarget(watch.screen)?.page === page) return watch;
+    }
+    return undefined;
   }
 
   /**
@@ -1045,10 +1054,10 @@ export class PlaywrightSurface {
    * document of a tab the engine is navigating. Never throws: the abort must follow.
    */
   noteRouteAbort(request: Request): void {
-    if (this.navigationAborts.size === 0 || !request.isNavigationRequest()) return;
+    if (this.navigations.size === 0 || !request.isNavigationRequest()) return;
     const frame = frameOf(request);
     if (frame === undefined) return;
-    for (const watch of this.navigationAborts) {
+    for (const watch of this.navigations) {
       if (this.openTarget(watch.screen)?.page.mainFrame() === frame) watch.url ??= request.url();
     }
   }
@@ -1479,7 +1488,7 @@ export class PlaywrightSurface {
 
   /** Redacted at the source: secure fields in every frame are masked, and the caret is hidden without editing styles, as in observation pixels. The whole page with `options`. */
   screenshot(label: string | undefined, operation: OperationContext, options?: EngineScreenshotOptions): Promise<string> {
-    return this.guard(operation, 'screenshot', (currentOperation) => this.onTab(operation, async () => {
+    return this.guard(operation, 'screenshot', (currentOperation) => this.onTab(operation, async ({ page }) => {
       const { relative, absolute } = this.artifactPath('screenshots', label, '.png');
       const deadline = new Deadline(currentOperation.timeoutMs);
       // The masks are resolved in the document showing when the capture
@@ -1488,7 +1497,6 @@ export class PlaywrightSurface {
       // step's own deadline.
       for (;;) {
         this.latch.throwPending();
-        const { page } = this.requireSession().target(operation.screen);
         const documents = watchDocuments(page);
         try {
           const masks = await secureFieldMasks(page);

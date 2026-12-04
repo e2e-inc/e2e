@@ -2,11 +2,19 @@
  * The tabs of one attempt, in the order they opened: which one is shown
  * (where a call that names no screen goes), which one is first
  * (`FIRST_SCREEN`, where the test's `screen` goes), and the id each has as a
- * screen of the engine contract.
+ * screen of the engine contract. `@e2e-dev/web` keeps the same rules in its
+ * own `tab-set.ts`.
  */
 
 import { FIRST_SCREEN, TestError } from '@e2e-dev/core/engine';
+import { invalidState } from './errors.ts';
 import type { Tab } from './tab.ts';
+
+/** What a call with no open tab fails with. */
+export const NO_TAB_OPEN = 'no tab is open; call app.open() or browser.goto() first';
+
+/** Who opened a tab: the attempt (its own page, `newTab`, `newScreen`), or the app (`window.open`, a link with a target). */
+export type TabOrigin = 'attempt' | 'app';
 
 export class TabSet {
   private list: Tab[] = [];
@@ -14,18 +22,28 @@ export class TabSet {
   private readonly byId = new Map<string, Tab>();
   /** Counts the tabs of the attempt, so an id is never given twice in it. */
   private ordinal = 0;
+  /** Kept once it has closed, so a call naming it fails instead of reading another tab. */
   private first: Tab | undefined;
-  /** The tab a call that names no screen reads and acts on. */
-  shown: Tab | undefined;
+  private current: Tab | undefined;
 
   /** The open tabs, in the order they opened. */
   get open(): readonly Tab[] {
     return this.list;
   }
 
-  /** Takes a tab that opened. With no other tab open it is the first one, whatever closed before it. */
-  add(tab: Tab): void {
-    if (this.list.length === 0) this.first = tab;
+  /** The tab a call that names no screen reads and acts on. */
+  get shown(): Tab | undefined {
+    return this.current;
+  }
+
+  /**
+   * Takes a tab that opened. One the attempt opened is the first when there
+   * has been none, or none is open, whatever closed before it. One the app
+   * opened never is: whether it opened before or after the last tab closed
+   * is the browser's event order, which decides nothing here.
+   */
+  add(tab: Tab, origin: TabOrigin): void {
+    if (origin === 'attempt' && (this.first === undefined || this.list.length === 0)) this.first = tab;
     this.ordinal += 1;
     const id = `tab-${String(this.ordinal)}`;
     this.ids.set(tab, id);
@@ -33,22 +51,29 @@ export class TabSet {
     this.list.push(tab);
   }
 
+  /** Shows an open tab: the calls that name no screen go to it from now on. */
+  show(tab: Tab): void {
+    if (!this.ids.has(tab)) throw notOpen();
+    this.current = tab;
+  }
+
   /** Shows a tab as the first of a fresh start: a restart's, which closes the ones before it. */
   startOver(tab: Tab): void {
+    this.show(tab);
     this.first = tab;
-    this.shown = tab;
   }
 
   /** Forgets a tab that closed, or is being closed. When it was shown, the one before it is shown next. */
   drop(tab: Tab): void {
     tab.closed = true;
     tab.forget();
-    this.byId.delete(this.idOf(tab));
+    const id = this.ids.get(tab);
+    if (id === undefined) return;
     this.ids.delete(tab);
+    this.byId.delete(id);
     const index = this.list.indexOf(tab);
-    if (index < 0) return;
     this.list.splice(index, 1);
-    if (this.shown === tab) this.shown = this.list[Math.max(0, index - 1)];
+    if (this.current === tab) this.current = this.list[Math.max(0, index - 1)];
   }
 
   /** Forgets every tab: the user context they were in is going away. */
@@ -60,7 +85,7 @@ export class TabSet {
     this.list = [];
     this.ids.clear();
     this.byId.clear();
-    this.shown = undefined;
+    this.current = undefined;
     this.first = undefined;
   }
 
@@ -70,21 +95,32 @@ export class TabSet {
     this.ordinal = 0;
   }
 
-  /** The open tab a screen id names, `FIRST_SCREEN` among them. A tab that closed is never answered with another. */
+  /**
+   * The open tab a screen id names, `FIRST_SCREEN` among them. A tab that
+   * closed is never answered with another. With no tab open the first one is
+   * not lost: the next one the attempt opens takes its place.
+   */
   named(screen: string): Tab {
+    if (screen === FIRST_SCREEN && (this.first === undefined || this.list.length === 0)) throw invalidState(NO_TAB_OPEN);
     const tab = screen === FIRST_SCREEN ? this.first : this.byId.get(screen);
-    if (tab === undefined || tab.closed) {
+    if (tab === undefined || !this.ids.has(tab)) {
       throw new TestError('ACTION_FAILED', screen === FIRST_SCREEN ? 'the first tab has closed; context.screens() lists the open ones' : `tab ${JSON.stringify(screen)} is not open: it closed, or the id names none`);
     }
     return tab;
   }
 
-  /** The id a tab has as a screen. */
+  /** The id an open tab has as a screen. */
   idOf(tab: Tab): string {
-    return this.ids.get(tab) ?? '';
+    const id = this.ids.get(tab);
+    if (id === undefined) throw notOpen();
+    return id;
   }
 
   isFirst(tab: Tab): boolean {
     return this.first === tab;
   }
+}
+
+function notOpen(): TestError {
+  return new TestError('ACTION_FAILED', 'the tab has closed');
 }
