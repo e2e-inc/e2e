@@ -58,18 +58,23 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
   /** One handle per tab, so the same tab is the same object for the attempt. */
   const handles = new WeakMap<Tab, BidiBrowserTab>();
   const tabAction: FixtureOperation = { kind: 'resource' };
+  /** Runs one fixture call after the dialog check every step makes first: a dialog nothing answered fails this call, as it fails an action. */
+  const guarded = async <T>(call: () => Promise<T>): Promise<T> => {
+    surface.failOnDialog();
+    return await call();
+  };
   const handle = (tab: Tab): BidiBrowserTab => {
     const known = handles.get(tab);
     if (known !== undefined) return known;
     const made = context.fixture<BidiBrowserTab>(
       'tab',
       {
-        url: () => surface.currentUrl(tab, context.operation()),
-        title: () => surface.titleOf(tab, context.operation()),
+        url: () => guarded(() => surface.currentUrl(tab, context.operation())),
+        title: () => guarded(() => surface.titleOf(tab, context.operation())),
         isActive: () => !tab.closed && surface.openTabs().includes(tab) && shown() === tab,
         isClosed: () => tab.closed,
-        activate: () => surface.showTab(tab, context.operation()),
-        close: () => surface.closeOne(tab, context.operation()),
+        activate: () => guarded(() => surface.showTab(tab, context.operation())),
+        close: () => guarded(() => surface.closeOne(tab, context.operation())),
       },
       { url: tabAction, title: tabAction, activate: tabAction, close: tabAction },
     );
@@ -246,7 +251,7 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
     },
     async cookies(urls) {
       const targets = resolveCookieUrls(urls, context.app.resolveUrl);
-      const all = await surface.cookies(context.operation());
+      const all = await guarded(() => surface.cookies(context.operation()));
       const kept = targets === undefined ? all : all.filter((cookie) => targets.some((url) => cookieMatchesUrl({ domain: cookie.domain, path: cookie.path ?? '/', secure: cookie.secure === true }, url)));
       return kept.map(
         (cookie): Cookie => ({
@@ -278,7 +283,7 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
           ...(cookie.sameSite === undefined ? {} : { sameSite: cookie.sameSite }),
         };
       });
-      await surface.setCookies(stored, context.operation());
+      await guarded(() => surface.setCookies(stored, context.operation()));
     },
     async clearCookies(options) {
       rejectUnknownOptions('browser.clearCookies', options, ['name', 'domain', 'path']);
@@ -287,15 +292,15 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
         if (value !== undefined && typeof value !== 'string' && !(value instanceof RegExp)) throw new TestError('INVALID_ARGUMENT', `browser.clearCookies ${field} must be a string or RegExp`);
       }
       if (options === undefined || (options.name === undefined && options.domain === undefined && options.path === undefined)) {
-        await surface.clearCookies(undefined, context.operation());
+        await guarded(() => surface.clearCookies(undefined, context.operation()));
         return;
       }
-      const all = await surface.cookies(context.operation());
+      const all = await guarded(() => surface.cookies(context.operation()));
       await surface.clearCookies(all.filter((cookie) => cookieFilterMatches(options, cookie)), context.operation());
     },
     async setViewport(size) {
       if (!isSize(size)) throw new TestError('INVALID_ARGUMENT', 'browser.setViewport takes { width, height }, whole CSS pixels above 0');
-      await surface.resize({ width: size.width, height: size.height }, context.operation());
+      await guarded(() => surface.resize({ width: size.width, height: size.height }, context.operation()));
       context.attachViewport({ width: size.width, height: size.height, scale: 1 });
     },
     // Async so the harness records the registration as a `browser.onDialog` step.
@@ -315,7 +320,7 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
       if (typeof trigger !== 'function') throw new TestError('INVALID_ARGUMENT', 'browser.waitForPopup() takes the function that opens the tab');
       return handle(await surface.waitForPopup(trigger, context.operation(stepTimeout(options?.timeout, 'browser.waitForPopup'))));
     },
-    newTab: async () => handle(await surface.openTab(context.operation())),
+    newTab: async () => handle(await guarded(() => surface.openTab(context.operation()))),
     keyboard: {
       press: (key) => surface.pressKey(plainText(key, 'press'), context.operation()),
       async down(key) {
