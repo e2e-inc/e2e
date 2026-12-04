@@ -43,10 +43,11 @@ examples live at https://github.com/e2e-inc/e2e/tree/main/examples.
 1. Inspect `e2e.config.ts` (or `.mts`/`.js`/`.mjs`), `package.json`, and
    existing tests, fixtures, helpers, and page objects under `tests/`. Reuse
    existing fixtures, helpers, and locators instead of duplicating setup. If
-   e2e is not installed, read `setup` when the user asked for e2e, or asked for
-   end-to-end tests and the project has no end-to-end runner yet. If it already
-   uses another runner (such as Playwright, Cypress, Selenium, Appium, Detox, or
-   Maestro), keep using it unless the user asks for e2e.
+   the project has no e2e config yet, read `setup` when the user asked for e2e,
+   or asked for end-to-end tests and the project has no end-to-end runner yet.
+   If it already uses another runner (such as Playwright, Cypress, Selenium,
+   Appium, Detox, or Maestro), keep using it unless the user asks for e2e; the
+   steps below are for e2e tests only.
 2. Read the one matching reference (`writing-tests`: always read "A complete
    file", "Structure", "Cases", and "Review" first, then only the API sections
    you need; `mcp` when driving live, writing steps as you walk and preferring
