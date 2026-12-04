@@ -471,10 +471,14 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       while (container !== null && !scrolls(container)) container = container.parentElement ?? ((container.getRootNode() as ShadowRoot).host ?? null);
       if (container === null) return { atEdge: true };
       const max = horizontal ? container.scrollWidth - container.clientWidth : container.scrollHeight - container.clientHeight;
-      const goal = edge === 'top' || edge === 'left' ? 0 : max;
-      if (horizontal) container.scrollLeft = goal;
-      else container.scrollTop = goal;
+      // Content that overflows leftward or upward (right-to-left text, a reversed flex column) scrolls over [-max, 0], not
+      // [0, max]. The scroll asks for a point past either range, the browser stops it at the edge, and where it stopped
+      // says which range it is. Instant, so a smooth-scrolling container is at the edge when it is read.
+      const toward = edge === 'top' || edge === 'left' ? -1 : 1;
+      const past = toward * 2 * (max + 1);
+      container.scrollTo(horizontal ? { left: past, behavior: 'instant' } : { top: past, behavior: 'instant' });
       const now = horizontal ? container.scrollLeft : container.scrollTop;
+      const goal = toward < 0 ? (now < -1 ? -max : 0) : now > 1 ? max : 0;
       return { atEdge: Math.abs(now - goal) <= 1 };
     },
     takesText() {

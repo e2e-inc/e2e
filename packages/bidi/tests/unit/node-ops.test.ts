@@ -99,6 +99,55 @@ class FakeSelect extends FakeHTMLElement {
   }
 }
 
+/** An element with a box, its computed style, and a scroll range of `[min, min + max]` on each axis. */
+class FakeBox extends FakeHTMLElement {
+  computed = { position: 'static', overflowX: 'visible', overflowY: 'visible' };
+  rect = { left: 0, top: 0, width: 0, height: 0 };
+  clientLeft = 0;
+  clientTop = 0;
+  clientWidth = 0;
+  clientHeight = 0;
+  scrollWidth = 0;
+  scrollHeight = 0;
+  /** The lowest scroll offset: negative for content that overflows leftward or upward. */
+  min = 0;
+  /** Whether a plain assignment starts an animation, as `scroll-behavior: smooth` makes it, rather than moving now. */
+  smooth = false;
+  scrolledIntoView = false;
+  private left = 0;
+  private top = 0;
+  constructor(owner: FakeDocument) {
+    super('DIV', owner);
+  }
+  getBoundingClientRect(): { left: number; top: number; right: number; bottom: number; width: number; height: number } {
+    const { left, top, width, height } = this.rect;
+    return { left, top, right: left + width, bottom: top + height, width, height };
+  }
+  get scrollLeft(): number {
+    return this.left;
+  }
+  set scrollLeft(value: number) {
+    if (!this.smooth) this.left = this.clamp(value, this.scrollWidth - this.clientWidth);
+  }
+  get scrollTop(): number {
+    return this.top;
+  }
+  set scrollTop(value: number) {
+    if (!this.smooth) this.top = this.clamp(value, this.scrollHeight - this.clientHeight);
+  }
+  scrollTo(options: { left?: number; top?: number; behavior?: string }): void {
+    if (this.smooth && options.behavior !== 'instant') return;
+    if (options.left !== undefined) this.left = this.clamp(options.left, this.scrollWidth - this.clientWidth);
+    if (options.top !== undefined) this.top = this.clamp(options.top, this.scrollHeight - this.clientHeight);
+  }
+  scrollIntoView(): void {
+    this.scrolledIntoView = true;
+  }
+  private clamp(value: number, max: number): number {
+    return Math.min(this.min + max, Math.max(this.min, value));
+  }
+}
+
 class FakeTextArea extends FakeHTMLElement {}
 class FakeSVGElement extends FakeElement {}
 
@@ -119,6 +168,10 @@ beforeEach(() => {
   vi.stubGlobal('HTMLSelectElement', FakeSelect);
   vi.stubGlobal('HTMLTextAreaElement', FakeTextArea);
   vi.stubGlobal('SVGElement', FakeSVGElement);
+  vi.stubGlobal('document', doc);
+  vi.stubGlobal('innerWidth', 800);
+  vi.stubGlobal('innerHeight', 600);
+  vi.stubGlobal('getComputedStyle', (element: FakeElement) => (element instanceof FakeBox ? element.computed : { position: 'static', overflowX: 'visible', overflowY: 'visible' }));
 });
 
 afterEach(() => {
@@ -174,6 +227,55 @@ describe('nodeOp', () => {
     expect(nodeOp(asNode(span), 'selectContents', [])).toBe(true);
     expect(doc.activeElement).toBe(host);
     expect(doc.selected).toEqual([span]);
+  });
+});
+
+describe('scrolling', () => {
+  /** A container 200 pixels wide over 1000 of content that scrolls sideways. */
+  function sideways(): FakeBox {
+    const scroller = new FakeBox(doc);
+    scroller.computed = { ...scroller.computed, overflowX: 'auto', overflowY: 'hidden' };
+    Object.assign(scroller, { clientWidth: 200, scrollWidth: 1000, clientHeight: 100, scrollHeight: 100 });
+    return scroller;
+  }
+
+  it('reaches both edges of content that overflows leftward', () => {
+    const scroller = sideways();
+    // Right-to-left content: the scroll offset runs from -800 at the left edge to 0 at the right.
+    scroller.min = -800;
+    expect(nodeOp(asNode(scroller), 'scrollToEdge', ['left'])).toEqual({ atEdge: true });
+    expect(scroller.scrollLeft).toBe(-800);
+    expect(nodeOp(asNode(scroller), 'scrollToEdge', ['right'])).toEqual({ atEdge: true });
+    expect(scroller.scrollLeft).toBe(0);
+  });
+
+  it('reaches the edge of a smooth-scrolling container before reading it', () => {
+    const scroller = sideways();
+    scroller.smooth = true;
+    expect(nodeOp(asNode(scroller), 'scrollToEdge', ['right'])).toEqual({ atEdge: true });
+    expect(scroller.scrollLeft).toBe(800);
+  });
+
+  it('scrolls a box into view that the window holds but its scrolling container hides', () => {
+    const scroller = new FakeBox(doc);
+    scroller.computed = { ...scroller.computed, overflowX: 'hidden', overflowY: 'auto' };
+    Object.assign(scroller, { rect: { left: 0, top: 0, width: 400, height: 200 }, clientWidth: 400, clientHeight: 200 });
+    const row = new FakeBox(doc);
+    row.parentElement = scroller;
+    row.rect = { left: 0, top: 300, width: 100, height: 20 };
+    nodeOp(asNode(row), 'scrollIntoViewIfNeeded', []);
+    expect(row.scrolledIntoView).toBe(true);
+  });
+
+  it('leaves a box in place that shows whole', () => {
+    const scroller = new FakeBox(doc);
+    scroller.computed = { ...scroller.computed, overflowX: 'hidden', overflowY: 'auto' };
+    Object.assign(scroller, { rect: { left: 0, top: 0, width: 400, height: 200 }, clientWidth: 400, clientHeight: 200 });
+    const row = new FakeBox(doc);
+    row.parentElement = scroller;
+    row.rect = { left: 0, top: 50, width: 100, height: 20 };
+    nodeOp(asNode(row), 'scrollIntoViewIfNeeded', []);
+    expect(row.scrolledIntoView).toBe(false);
   });
 });
 
