@@ -172,11 +172,11 @@ describe('resolveConfig', () => {
 
   it('defaults each expect.toHaveScreenshot tolerance independently, and keeps it out of the config digest', () => {
     const defaults = { threshold: 0.2, maxDiffPixels: undefined, maxDiffPixelRatio: undefined };
-    expect(resolve({}).expect.toHaveScreenshot).toEqual(defaults);
-    expect(resolve({ expect: { toHaveScreenshot: {} } }).expect.toHaveScreenshot).toEqual(defaults);
-    expect(resolve({ expect: { toHaveScreenshot: { maxDiffPixels: 0 } } }).expect.toHaveScreenshot).toEqual({ ...defaults, maxDiffPixels: 0 });
+    expect(resolve({}).toHaveScreenshot).toEqual(defaults);
+    expect(resolve({ expect: { toHaveScreenshot: {} } }).toHaveScreenshot).toEqual(defaults);
+    expect(resolve({ expect: { toHaveScreenshot: { maxDiffPixels: 0 } } }).toHaveScreenshot).toEqual({ ...defaults, maxDiffPixels: 0 });
     const loose = resolve({ expect: { toHaveScreenshot: { threshold: 0, maxDiffPixels: 50, maxDiffPixelRatio: 1 } } });
-    expect(loose.expect.toHaveScreenshot).toEqual({ threshold: 0, maxDiffPixels: 50, maxDiffPixelRatio: 1 });
+    expect(loose.toHaveScreenshot).toEqual({ threshold: 0, maxDiffPixels: 50, maxDiffPixelRatio: 1 });
     expect(loose.configDigest).toBe(resolve({}).configDigest);
   });
 
