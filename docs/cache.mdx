@@ -246,13 +246,18 @@ agent handles them instead:
 - calling a mutating [project tool](/tools),
 - typing a value the agent read off the screen (like a freshly generated
   one-time code or token), worked out from the current date, or read from a
-  screenshot.
+  screenshot. A single character or `Space` sent with `press` or `pressKey` counts as
+  typed text, so a shortcut key pressed after a screenshot, or one the
+  screen shows on its own (a `?` key hint, a `2` in "Step 2 of 3"), runs
+  live unless the instruction names it.
 
 Values passed in the instruction or `params` (as well as values composed by
 the agent) replay normally. In a one-time-code field, or the focused field
 in a step that showed one, only a whole value of two or more characters
 spelled out in the instruction or `params` replays; codes typed across
-separate digit boxes are a gap from the first character.
+separate digit boxes are a gap from the first character. A recording made by
+an earlier release that presses such a code one key at a time stops at the
+first key and the agent types the code.
 
 ## What a recording holds
 

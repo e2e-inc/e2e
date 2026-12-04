@@ -19,7 +19,7 @@ import { clampToViewport, requireFinitePoint, requireViewportSize, viewportShare
 import { resolveNavigationUrl } from '../internal/urls.ts';
 import type { ActionEvent, ActionHook, BeforeActionHook, ClickOptions, JsonValue, Momentum, ScrollDirection, Secret } from '../types.ts';
 import { PROJECT_TOOL_EVENT_PREFIX, READ_ONLY_GRAMMAR, type GrammarActionName } from './action-names.ts';
-import { actionEvent, containerKey, describeAction, type PlacedPoint, type Placement, type RecordableAction } from './actions.ts';
+import { actionEvent, containerKey, describeAction, keepsTypedRun, typedInput, type PlacedPoint, type Placement, type RecordableAction } from './actions.ts';
 import { describePosition, hasTwinsWithoutTestId } from '../cache/relocate.ts';
 import { appNavigation } from '../cache/route.ts';
 import { isTapActionName, type NodeActionName, type PointActionName, type RecordedAction } from '../cache/trace.ts';
@@ -98,16 +98,6 @@ const MAX_TYPED_RUN = 12;
 interface TypedValue {
   readonly index: number;
   readonly value: string;
-}
-
-/**
- * Whether an action leaves the step's typed run going: a tap or a press of
- * Tab only moves focus to the next field, the way a code is typed one box at
- * a time. Every other action ends the run.
- */
-function keepsTypedRun(action: RecordableAction): boolean {
-  if (action.name === 'tap' || action.name === 'tapAt') return true;
-  return (action.name === 'press' || action.name === 'pressKey') && action.key === 'Tab';
 }
 
 /** The engine action each node verb performs; also the name its engine event carries. */
@@ -808,19 +798,20 @@ export class ActionDispatcher {
     // than typing a value the app may not issue again. A value a replay
     // types is the recording's own data and stays: an app that kept the last
     // run's value shows it on the first screen, and no model chose it.
-    if (!this.accounting.replayingTrace && (action.name === 'type' || action.name === 'typeText')) {
-      const derived = derivedReason(action.value, this.options.instruction, this.options.params, {
+    const typed = this.accounting.replayingTrace ? undefined : typedInput(action);
+    if (typed !== undefined) {
+      const derived = derivedReason(typed.value, this.options.instruction, this.options.params, {
         shown: this.feed.shownText(),
         pixels: this.feed.pixelsShown,
-        // `typeText` names no field: in a step whose screens listed a one-time-code field, its value may be that code.
-        ...(action.name === 'type'
+        // Typing at the focus names no field: in a step whose screens listed a one-time-code field, its value may be that code.
+        ...('node' in action
           ? { inputPurpose: action.node.inputPurpose }
           : this.feed.oneTimeCodeShown ? { inputPurpose: 'one-time-code' as const } : {}),
       });
       const index = trace.recordedCount;
       if (derived === undefined) trace.record(action);
       else trace.recordDerivedGap(derived);
-      this.joinTyped(trace, index, action.value);
+      this.joinTyped(trace, index, typed.value);
       return;
     }
     if (!keepsTypedRun(action)) this.typedRun = [];

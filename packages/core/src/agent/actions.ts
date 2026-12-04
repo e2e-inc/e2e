@@ -22,7 +22,7 @@ import {
   type TracePosition,
 } from '../cache/trace.ts';
 import { sanitizeText } from '../internal/errors.ts';
-import type { KeyModifier } from '../engine/contract.ts';
+import { parseKey, type KeyModifier } from '../engine/contract.ts';
 import { bound, collapseText } from '../internal/text.ts';
 import type { ActionDetails, ActionEvent, ScrollDirection } from '../types.ts';
 
@@ -408,4 +408,39 @@ function describeForSummary(target: TraceTargetDescriptor | undefined): string {
 
 function quote(value: string): string {
   return JSON.stringify(bound(value, 40));
+}
+
+/**
+ * Whether an action leaves the step's typed run going: a tap or a press of
+ * Tab only moves focus to the next field, the way a code is typed one box at
+ * a time. Every other action ends the run.
+ */
+export function keepsTypedRun(action: RecordableAction): boolean {
+  if (action.name === 'tap' || action.name === 'tapAt') return true;
+  return (action.name === 'press' || action.name === 'pressKey') && action.key === 'Tab';
+}
+
+/**
+ * The text an action types, or undefined for one that types none: a `type`
+ * or `typeText` value, or the character a `press` or `pressKey` of one bare
+ * printable key or `Space` types. A code sent one key per box is typed
+ * text, judged like `type` so it cannot replay as last run's keys; any other
+ * named key or a chord (`Enter`, `Control+a`) types nothing.
+ */
+export function typedInput(action: RecordableAction): { readonly value: string } | undefined {
+  if (action.name === 'type' || action.name === 'typeText') return { value: action.value };
+  if (action.name !== 'press' && action.name !== 'pressKey') return undefined;
+  const value = typedKey(action.key);
+  return value === undefined ? undefined : { value };
+}
+
+/**
+ * The character a pressed key types: one bare printable key, or a space for
+ * a bare `Space`; undefined for any other named key or a chord.
+ */
+export function typedKey(key: string): string | undefined {
+  const parsed = parseKey(key);
+  if (parsed === undefined || parsed.modifiers.length > 0) return undefined;
+  if (parsed.key.kind === 'named') return parsed.key.name === 'Space' ? ' ' : undefined;
+  return parsed.key.char;
 }

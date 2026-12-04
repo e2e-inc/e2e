@@ -188,6 +188,51 @@ describe('replayTrace', () => {
     expect(outcome).toMatchObject({ completed: false, executed: 1, stopReason: 'gap', derived: 'minted-token' });
   });
 
+  describe('a one-time code recorded as keys by an earlier release', () => {
+    const digitBox: SemanticNode = { ref: { id: 'n3', revision: 'r1' }, role: 'textbox', name: 'Digit 1', inputPurpose: 'one-time-code' };
+    const box: TraceTargetDescriptor = { role: 'textbox', name: 'Digit 1', inputPurpose: 'one-time-code' };
+    const tapBox: RecordedAction = { name: 'tap', summary: 'tap textbox "Digit 1"', target: box };
+
+    it('never presses a digit into a one-time-code field, and hands the step on as a run-time value', async () => {
+      const host = makeHost({ nodes: [digitBox] });
+      const outcome = await replayTrace(host, trace([{ name: 'press', summary: 'press "4" on textbox "Digit 1"', target: box, key: '4' }]));
+      expect(outcome).toMatchObject({ completed: false, executed: 0, stopReason: 'gap', derived: 'minted-token' });
+      expect(host.calls).toEqual([]);
+    });
+
+    it('never presses a digit at the focus once a screen listed a one-time-code field', async () => {
+      const host = makeHost({ nodes: [digitBox] });
+      const outcome = await replayTrace(host, trace([tapBox, { name: 'pressKey', summary: 'press "4" on the focused field', key: '4' }]));
+      expect(outcome).toMatchObject({ completed: false, executed: 1, stopReason: 'gap', derived: 'minted-token' });
+      expect(host.calls).toEqual(['tap']);
+      const started = makeHost({ nodes: [digitBox] });
+      await expect(
+        replayTrace(started, trace([{ name: 'pressKey', summary: 'press "Space" on the focused field', key: 'Space' }]), { initial: screen([digitBox]) }),
+      ).resolves.toMatchObject({ completed: false, stopReason: 'gap', derived: 'minted-token' });
+      expect(started.calls).toEqual([]);
+    });
+
+    it('still replays keys that type nothing there, and printable keys on a screen with no such field', async () => {
+      const coded = makeHost({ nodes: [digitBox] });
+      await expect(
+        replayTrace(coded, trace([
+          tapBox,
+          { name: 'press', summary: 'press "Enter"', target: box, key: 'Enter' },
+          { name: 'pressKey', summary: 'press "Control+v"', key: 'Control+v' },
+        ])),
+      ).resolves.toMatchObject({ completed: true, executed: 3 });
+      const plain = makeHost({ nodes: [upgrade, email] });
+      await expect(
+        replayTrace(plain, trace([
+          { name: 'press', summary: 'press "?" on textbox "Email"', target: { role: 'textbox', name: 'Email' }, key: '?' },
+          tapUpgrade,
+          { name: 'pressKey', summary: 'press "4" on the focused field', key: '4' },
+        ])),
+      ).resolves.toMatchObject({ completed: true, executed: 3 });
+      expect(plain.calls).toEqual(['press', 'tap', 'pressKey']);
+    });
+  });
+
   it('hands off with action-failed when the look before the second action throws, leaving the first action done', async () => {
     const host = makeHost({});
     host.capture = async () => {
