@@ -30,14 +30,17 @@ Set `ARGENT_CLOUD_API_KEY` in the environment that starts e2e. In CI, store
 it as a secret.
 
 The provider talks to Argent Cloud through `sim-remote` 1.0.1 or newer.
-Download the binary for your platform from the
-[sim-remote releases](https://github.com/software-mansion/sim-remote-releases/releases/latest),
-rename it to `sim-remote`, and put it on `PATH`. Keep that name: sim-remote
+From the [latest sim-remote release](https://github.com/software-mansion/sim-remote-releases/releases/latest),
+download `sim-remote-aarch64-apple-darwin` (Apple silicon Mac),
+`sim-remote-x86_64-unknown-linux-gnu`, or `sim-remote-aarch64-unknown-linux-gnu`.
+Check it against the release's `SHA256SUMS`, rename it to `sim-remote`, make
+it executable, and put it on `PATH`. Keep that name: sim-remote
 starts its daemon by it. To use a binary elsewhere, set `SIM_REMOTE_BIN` to
-its path.
+its path. Without a `sim-remote`, the run fails with `INVALID_CONFIG`.
 
-The test runner works on macOS and Linux and needs no local Xcode or
-simulator. Build your app separately for an iOS simulator.
+The test runner works on Apple silicon Macs and on Linux (x86_64 or arm64)
+and needs no local Xcode or simulator. Leave `DEVELOPER_DIR` unset unless it
+names a full Xcode. Build your app separately for an iOS simulator.
 
 ## Configure a target
 
@@ -63,8 +66,11 @@ export default {
 } satisfies E2EConfig;
 ```
 
-Argent Cloud runs iOS simulators only. Paths resolve against the project
-root. The provider installs the build before tests start.
+Point `appPath` at the simulator `.app` from your build, such as
+`Build/Products/Debug-iphonesimulator/HelloApp.app` under the derived data
+path of an `xcodebuild -sdk iphonesimulator` build. Argent Cloud runs iOS
+simulators only. Paths resolve against the project root. The provider
+installs the build before tests start.
 
 ## Test an app flow
 
@@ -96,7 +102,7 @@ test('greets the name you type', async ({ app, screen }) => {
 | `reversePorts` | None | Local ports the simulator reaches, such as Metro's `8081`. |
 | `simRemote` | `SIM_REMOTE_BIN`, then `sim-remote` on `PATH` | The `sim-remote` executable. |
 
-Each worker gets its own `sim-remote` session, one Argent Cloud machine, and
+Each worker that runs tests gets its own `sim-remote` session, one Argent Cloud machine, and
 an isolated agent-device daemon on the test runner. The integration pins the
 same agent-device version as the mobile engine and checks that before
 allocation. On first use it downloads agent-device's prebuilt iOS runner from

@@ -1,7 +1,7 @@
 # @e2e-dev/argent
 
 Run `@e2e-dev/mobile` tests on [Argent Cloud](https://argent.swmansion.com) iOS simulators.
-Each worker gets its own cloud machine and simulator, and the build is installed on it.
+Each worker gets its own cloud machine and simulator, its build installed, and automatic cleanup.
 
 ```ts
 import { mobile } from '@e2e-dev/mobile';
@@ -11,60 +11,18 @@ const engine = mobile({ platform: 'ios', device: argent() });
 ```
 
 Set `ARGENT_CLOUD_API_KEY` in the run environment and put
-[`sim-remote`](https://github.com/software-mansion/sim-remote-releases/releases/latest) on
-`PATH` (or set `SIM_REMOTE_BIN`). The provider needs `sim-remote` 1.0.1 or newer, runs on
-macOS and Linux, and needs no Xcode. Keep the file named `sim-remote`: rename a downloaded
-`sim-remote-<target>`, because sim-remote 1.0.1 starts its daemon by that name.
+[`sim-remote`](https://github.com/software-mansion/sim-remote-releases/releases/latest)
+1.0.1 or newer on `PATH` (or set `SIM_REMOTE_BIN`). Keep the file named `sim-remote`:
+rename a downloaded `sim-remote-<target>`, because sim-remote starts its daemon by that
+name. The provider runs on Apple silicon Macs and on Linux (x86_64 or arm64) and needs no Xcode.
 
-## Options
-
-| Option | Default | What it does |
-| --- | --- | --- |
-| `device` | a booted iPhone, else the first iPhone on the newest iOS | Simulator to lease, by name, such as `'iPhone 17 Pro'`. |
-| `acquireTimeout` | `600` | Seconds to wait for a free machine. |
-| `reversePorts` | none | Local ports the simulator reaches, such as Metro's `8081`. |
-| `simRemote` | `SIM_REMOTE_BIN`, then `sim-remote` | The `sim-remote` executable. |
-
-`ARGENT_CLOUD_URL` overrides the router URL built into `sim-remote`.
+See the [integration guide](https://e2e.com/docs/integrations/argent) for setup and options.
 
 ## How it works
 
-The provider uses the same mechanism Argent Cloud uses for Maestro and Appium: tools
-that shell out to `xcrun simctl` and `xcodebuild` are pointed at shims that run those
-commands on the cloud machine.
-
-For each worker slot, `acquire`:
-
-1. logs in a separate `sim-remote` session, which acquires a machine;
-2. picks and boots a simulator on it;
-3. starts an agent-device daemon whose `PATH` starts with this package's `xcrun`,
-   `xcodebuild` and `plutil` shims, and returns the daemon's state directory and the
-   simulator's UDID as the lease.
-
-The `xcrun` shim sends `simctl` to the cloud through `sim-remote`. The `plutil` shim is
-the Mac's own plutil, or `sim-remote`'s elsewhere.
-
-agent-device's runner is not built. The provider downloads agent-device's own prebuilt
-runner from its GitHub release, checks it against the release's sha256, and caches it.
-When agent-device runs `build-for-testing`, the `xcodebuild` shim puts that runner where
-the build would have. When agent-device starts the runner with `test-without-building`,
-the shim does the following instead:
-
-1. installs the runner on the cloud simulator;
-2. stages an XCTest configuration on the machine;
-3. launches the runner on a remote port;
-4. forwards agent-device's local port to that remote port.
-
-`release` stops the daemon and logs out, which releases the machine.
-
-### Linux
-
-agent-device drives iOS simulators only when `process.platform` is `'darwin'`. A preload
-(`shims/agent-device-host.cjs`, added through `NODE_OPTIONS`) tells agent-device's
-daemon and CLI, and this package's driver, that they run on macOS. `sim-remote`
-preloads Appium the same way. Off macOS the provider also writes a stand-in Xcode
-that holds only the version files agent-device keys its runner cache on, and points
-`DEVELOPER_DIR` at it.
-
-This relies on agent-device internals, so pin the agent-device version this package
-was tested with.
+Each worker logs in its own `sim-remote` session, which acquires a machine, and starts a
+local agent-device daemon whose `xcrun`, `xcodebuild` and `plutil` are shims that run
+simulator commands on that machine, the way Argent Cloud runs Maestro and Appium. The
+daemon runs agent-device's prebuilt iOS runner from its GitHub release, checked against
+the release's sha256. Off macOS, a preload (`shims/agent-device-host.cjs`) tells
+agent-device it runs on a Mac.
