@@ -92,7 +92,7 @@ async function spawnBrowser(options: LaunchOptions, profile: string, watchdogs: 
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(options.env)) if (value !== undefined) env[key] = value;
   if (options.browser === 'firefox') {
-    // Firefox prints the endpoint line only with its remote agent's logging at info.
+    // A crash leaves no reporter dialog waiting on a headless run.
     env.MOZ_CRASHREPORTER_DISABLE = '1';
   }
   const child = spawn(options.executable, args, { env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });

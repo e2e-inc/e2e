@@ -23,7 +23,7 @@ export interface MaskState {
  * animation moves stays under the box measured for it.
  */
 export function placeMasks(selector: string): MaskState {
-  // The cleanup of masks still in place, kept on the isolated world's global between the two calls.
+  // The cleanup of masks still in place, kept on the page's global between the two calls: the masks run in the page's realm, where the closed shadow roots are registered, so the page can reach it too.
   const earlier: unknown = Reflect.get(globalThis, 'e2eRemoveMasks');
   if (typeof earlier === 'function') earlier();
   const elements: Element[] = [];
