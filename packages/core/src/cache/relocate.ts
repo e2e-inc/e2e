@@ -325,6 +325,19 @@ export function relocationGroupCounter(
 }
 
 /**
+ * How strict the tier a descriptor matches on `nodes` is: its place in
+ * `descriptorTiers`, 0 for the strict tier. Tiers are not nested (the
+ * semantic tier of a nameless target compares its text, the strict tier does
+ * not), so whether a match is on a weaker tier than another look's is read
+ * from this rank, never from whether that look's tier still matches.
+ * Nothing when no tier matches.
+ */
+export function matchedTierRank(descriptor: TraceTargetDescriptor, nodes: ReadonlyMap<string, RedactedNode>): number | undefined {
+  const { tier } = matchingIds(descriptor, nodes);
+  return tier === undefined ? undefined : descriptorTiers(descriptor).findIndex((rung) => rung.kind === tier.kind);
+}
+
+/**
  * Whether a node its test id tells apart has twins once the test id is set
  * aside: other controls in its container that its semantic tier
  * (`descriptorTiers`) also matches on the screen it was acted on. Replay

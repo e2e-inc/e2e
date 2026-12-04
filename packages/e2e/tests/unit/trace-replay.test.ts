@@ -574,6 +574,40 @@ describe('replayTrace: the recorded control is gone and a twin is left', () => {
     expect(drops).toEqual([{ source: { id: 'a' }, destination: { id: 'n2' } }]);
   });
 
+  it('holds a tap to the test id a look showed among too few controls, never tapping a look-alike without it', async () => {
+    const target = { role: 'button', name: 'Set up', testId: 'setup-primary', position: { index: 0, of: 2 } };
+    const tap: RecordedAction = { name: 'tap', summary: 'tap button "Set up"', target };
+    // The first look lists one of the two recorded controls; the next lists two same-named controls without the test id.
+    const host = makeHost({});
+    host.capture = async () => screen(host.looks.length === 1 ? [setUp('a', undefined, 'setup-primary')] : [setUp('b'), setUp('c')]);
+    expect(await replayTrace(host, trace([tap]))).toMatchObject({ completed: false, executed: 0, stopReason: 'target-ambiguous' });
+    expect(host.calls).toEqual([]);
+    expect(host.looks.length).toBeGreaterThan(2);
+  });
+
+  describe('a nameless drag source recorded by test id and text', () => {
+    // The strict tier of a nameless target ignores its text and the semantic tier compares it, so neither tier contains the other.
+    const source = { role: 'button', testId: 'card', text: 'Ready' };
+    const drag: RecordedAction = { name: 'drag', summary: 'drag', target: source, destination: { role: 'textbox', name: 'Email' } };
+    const card = (id: string, text: string, testId?: string): SemanticNode => ({ ref: { id, revision: 'r1' }, role: 'button', text, ...(testId === undefined ? {} : { testId }) });
+
+    it('stops on two controls with the test id after a look found one without it, as main does, and never drags a later look-alike', async () => {
+      const host = makeHost({});
+      host.capture = async () =>
+        screen(host.looks.length === 1 ? [card('other', 'Ready')] : host.looks.length === 2 ? [card('a', 'Loading', 'card'), card('b', 'Loading', 'card')] : [card('other', 'Ready'), email]);
+      expect(await replayTrace(host, trace([drag]))).toMatchObject({ completed: false, executed: 0, stopReason: 'target-ambiguous' });
+      expect(host.calls).toEqual([]);
+    });
+
+    it('drags the control with the test id after a look found one without it, whatever its text now says', async () => {
+      const drops: unknown[] = [];
+      const host = makeHost({ onAction: (name, detail) => void (name === 'drag' && drops.push(detail)) });
+      host.capture = async () => screen(host.looks.length === 1 ? [card('other', 'Ready')] : [card('a', 'Loading', 'card'), email]);
+      expect(await replayTrace(host, trace([drag]))).toMatchObject({ completed: true, executed: 1 });
+      expect(drops).toEqual([{ source: { id: 'a' }, destination: { id: 'n2' } }]);
+    });
+  });
+
   it('still hands off at once when two twins of a target recorded by test id are on screen', async () => {
     const host = makeHost({ nodes: [setUp('b', undefined, 'setup-secondary'), setUp('c', undefined, 'setup-tertiary')] });
     const outcome = await replayTrace(host, trace([{ name: 'tap', summary: 'tap button "Set up"', target: flagged }]));
