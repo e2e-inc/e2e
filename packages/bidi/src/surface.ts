@@ -205,6 +205,7 @@ export class BidiSurface {
         else this.adoptPopup(created);
       }),
       connection.on('browsingContext.contextDestroyed', (info) => {
+        this.heldCreations = this.heldCreations.filter((held) => held.context !== info.context);
         const index = this.tabList.findIndex((tab) => tab.context === info.context);
         if (index < 0) {
           this.topLevelOf(info.context)?.dropFrame(info.context);
