@@ -962,7 +962,7 @@ artifacts: {
 - A failed `put` or `putLink` never fails the run.
 - The attempt waits for each call at most 5 minutes. Then it aborts the
   call's `signal`, records no `ref`, and moves on, so a store that hangs
-  never holds a test. Retry inside that time.
+  delays its test by 5 minutes at most. Retry inside that time.
 
 The removed forms (a kinds list, `artifacts.kinds`, `artifacts.trace`, and
 `artifacts.video`) fail with `INVALID_CONFIG` naming the `trace` mode or

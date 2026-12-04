@@ -145,15 +145,15 @@ describe('createAttemptArtifacts with an ArtifactStore', () => {
     expect(record.sha256).toBeDefined();
   });
 
-  it('hands the store the file path and reads the deprecated bytes only when accessed', async () => {
-    const seen: { file: string; size: number }[] = [];
+  it('hands the store the file path, and the deprecated bytes still read the file', async () => {
+    const seen: { file: string; size: number; bytes: string }[] = [];
     const artifacts = createAttemptArtifacts({
       artifactsRoot: root(),
       segments: ['web', 't', 'attempt-0'],
       attemptId: 'a',
       store: {
         put: async (artifact) => {
-          seen.push({ file: artifact.file, size: readFileSync(artifact.file).byteLength });
+          seen.push({ file: artifact.file, size: readFileSync(artifact.file).byteLength, bytes: Buffer.from(artifact.bytes).toString('utf8') });
           return { ref: 'r' };
         },
       },
@@ -161,7 +161,7 @@ describe('createAttemptArtifacts with an ArtifactStore', () => {
     writeFileSync(path.join(artifacts.dir, 'video.webm'), 'webm bytes');
     artifacts.sink.register('video', 'video.webm');
     await artifacts.settle();
-    expect(seen).toEqual([{ file: path.join(artifacts.dir, 'video.webm'), size: 10 }]);
+    expect(seen).toEqual([{ file: path.join(artifacts.dir, 'video.webm'), size: 10, bytes: 'webm bytes' }]);
     expect(artifacts.records[0]!.ref).toBe('r');
   });
 

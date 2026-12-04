@@ -724,8 +724,10 @@ interface CollectedTestInfo {
   members emit it on each group attempt they execute.
 - Each attempt of an ordinary or setup test emits `attempt-started`, then
   `attempt-finished` with its outcome, before the next retry and before
-  `test-finished`. `index` counts from 0. An attempt whose worker died has
-  no `attempt-finished`. Serial members report through `serial-group`.
+  `test-finished`. `index` counts from 0. An attempt has no
+  `attempt-finished` when its worker died, a `beforeAll` or `beforeEach`
+  hook failed, or the test was gone on re-import: `test-finished` says why.
+  Serial members report through `serial-group`.
 - Use step progress [identity](#step-progress) to distinguish retries.
 - An attempt that fails before any step emits no step progress and appears
   in the final result.

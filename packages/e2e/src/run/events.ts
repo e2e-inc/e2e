@@ -336,7 +336,9 @@ export type RunEventFact =
       /**
        * An attempt of an ordinary or setup test ended, before the next retry
        * starts and before the test's `test-finished`, which carries every
-       * attempt in full. An attempt its worker died in has none.
+       * attempt in full. An attempt has none when its worker died, a
+       * `beforeAll` or `beforeEach` hook failed, or the test was gone on
+       * re-import; `test-finished` says why.
        */
       readonly type: 'attempt-finished';
       readonly testId: string;

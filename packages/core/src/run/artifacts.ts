@@ -341,12 +341,16 @@ const STORE_CALL_TIMEOUT_MS = 5 * 60_000;
  * aborted.
  */
 async function storeRef(timeoutMs: number, call: (options: ArtifactStoreCallOptions) => Promise<{ readonly ref: string }>): Promise<string | undefined> {
-  const signal = AbortSignal.timeout(timeoutMs);
+  // A held timer, unlike `AbortSignal.timeout`: a store that hangs with nothing else open must not let the process exit before the deadline.
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(), timeoutMs);
   try {
-    const { ref } = await withAbort(() => call({ signal }), signal, () => new Error('artifact store call timed out'));
+    const { ref } = await withAbort(() => call({ signal: deadline.signal }), deadline.signal, () => new Error('artifact store call timed out'));
     return typeof ref === 'string' && ref !== '' ? ref : undefined;
   } catch {
     return undefined;
+  } finally {
+    clearTimeout(timer);
   }
 }
 

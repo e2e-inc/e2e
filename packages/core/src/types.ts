@@ -2027,8 +2027,8 @@ export interface StoredArtifact {
  * `CacheStore` is for the replay cache. A failed `put` never fails the run: the
  * record simply carries no `ref`. The attempt waits for each call at most
  * five minutes, then aborts its `signal` and records no `ref`, so a store
- * that hangs never holds a test; a store that retries does so within that
- * time. Like every live value, a store never crosses a process boundary.
+ * that hangs delays its test by five minutes at most; a store that retries
+ * does so within that time. Like every live value, a store never crosses a process boundary.
  */
 export interface ArtifactStore {
   put(artifact: StoredArtifact, options: ArtifactStoreCallOptions): Promise<{ readonly ref: string }>;

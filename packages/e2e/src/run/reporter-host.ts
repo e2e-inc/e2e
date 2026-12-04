@@ -156,7 +156,8 @@ const FORCED_GRACE_MS = 5_000;
  * has `timeoutMs` and a signal that aborts on it. A forced stop leaves
  * `reportFiles` and `onRunFinished` a few seconds more in all, so the previous
  * run's file rarely stays beside this run's `report.json`, a reporter that
- * uploads can still say how the run ended, and the stop never hangs on one;
+ * uploads can still say how the run ended when the files are written in
+ * time, and the stop never hangs on one;
  * an interactive reporter's `onRunFinished`, whose output is local, is not
  * cut short. A reporter given up on is work left
  * behind, which the CLI does not wait for. A reporter that throws, runs out

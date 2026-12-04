@@ -93,9 +93,9 @@ export interface ReportFile {
  *   previous run rarely sits beside this run's `report.json`.
  * - `onRunFinished` runs once `report.json` and every report file are
  *   written; it is awaited within a fixed budget. Its `signal` aborts when
- *   that budget runs out or a few seconds after the run is forced to stop,
- *   so a reporter hands it to its requests and leaves nothing running
- *   behind.
+ *   that budget runs out or, unless the reporter is interactive, a few
+ *   seconds after the run is forced to stop, so a reporter hands it to its
+ *   requests and leaves nothing running behind.
  * - `onSummary` runs last, with the rows of every report file and every
  *   `onRunFinished`, the built-ins' first.
  *
