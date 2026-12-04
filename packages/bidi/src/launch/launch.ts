@@ -205,8 +205,25 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
       children.push(mapper.child);
       transport = mapper.transport;
     } else {
-      const socket = await openSocket(`${endpoint.replace(/\/$/, '')}/session`, options.signal);
-      transport = socketTransport(socket);
+      // Its own signal, so a handshake the launch stopped waiting for is cut, not left to open a socket no one closes.
+      const handshake = new AbortController();
+      try {
+        const socket = await raceAbort(
+          () =>
+            withTimeout(
+              openSocket(`${endpoint.replace(/\/$/, '')}/session`, handshake.signal).catch((cause: unknown) => {
+                throw launchFailed(cause instanceof Error ? cause.message : String(cause), cause);
+              }),
+              left(),
+              () => launchFailed(`${options.browser} did not accept a BiDi connection within ${options.timeoutMs}ms`),
+            ),
+          options.signal,
+          'browser launch',
+        );
+        transport = socketTransport(socket);
+      } finally {
+        handshake.abort();
+      }
     }
     connection = new BidiConnection(transport);
     const opened = connection;
