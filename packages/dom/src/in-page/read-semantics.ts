@@ -1941,19 +1941,20 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
 
   // The engine's node operations find an element again by its id, for as long as it lives in this document. An
   // entry goes when the browser collects its element, so a page that re-renders for hours keeps none for the dead.
-  const registry = ((): { refs: Map<string, WeakRef<Element>>; collected: FinalizationRegistry<string> } | undefined => {
+  // What drops it rides on the map, so the two are published as one value and a later read finds both or neither.
+  type Registry = Map<string, WeakRef<Element>> & { collected: FinalizationRegistry<string> };
+  const registry = ((): Registry | undefined => {
     if (options.registry !== true) return undefined;
     const REGISTRY_KEY = Symbol.for('e2e.dom.refs');
-    const COLLECTED_KEY = Symbol.for('e2e.dom.refs.collected');
-    const kept = Reflect.get(globalThis, REGISTRY_KEY) as Map<string, WeakRef<Element>> | undefined;
-    if (kept !== undefined) return { refs: kept, collected: Reflect.get(globalThis, COLLECTED_KEY) as FinalizationRegistry<string> };
+    const kept = Reflect.get(globalThis, REGISTRY_KEY) as Registry | undefined;
+    if (kept !== undefined) return kept;
     const refs = new Map<string, WeakRef<Element>>();
     const collected = new FinalizationRegistry<string>((id) => {
       if (refs.get(id)?.deref() === undefined) refs.delete(id);
     });
-    Object.defineProperty(globalThis, REGISTRY_KEY, { value: refs, enumerable: false, configurable: false, writable: false });
-    Object.defineProperty(globalThis, COLLECTED_KEY, { value: collected, enumerable: false, configurable: false, writable: false });
-    return { refs, collected };
+    const made = Object.assign(refs, { collected });
+    Object.defineProperty(globalThis, REGISTRY_KEY, { value: made, enumerable: false, configurable: false, writable: false });
+    return made;
   })();
   // The id lives on the element itself under a registry symbol: invisible to
   // application code (no attribute, no enumerable property), gone with the
@@ -1967,8 +1968,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
       nextId += 1;
       carrier[REF_KEY] = id;
     }
-    if (registry !== undefined && registry.refs.get(id)?.deref() !== el) {
-      registry.refs.set(id, new WeakRef(el));
+    if (registry !== undefined && registry.get(id)?.deref() !== el) {
+      registry.set(id, new WeakRef(el));
       registry.collected.register(el, id);
     }
     return id;
