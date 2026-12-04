@@ -82,6 +82,8 @@ interface FakeDocument {
   readonly selected?: Readonly<Record<string, readonly string[]>>;
   /** The browsing context of each iframe node, by its `frame` index. */
   readonly frames?: readonly string[];
+  /** A protocol error the read of this document answers instead of its nodes. */
+  readonly fails?: { readonly error: string; readonly message: string };
 }
 
 /** The selectors a `read` call asked for: its second argument is the JSON of `[options, selectors]`. */
@@ -99,6 +101,10 @@ function fakePage(documents: Readonly<Record<string, FakeDocument>>, urls: Reado
       let answer: unknown;
       if (method === 'script.callFunction') {
         const document = documents[params.target!.context]!;
+        if (document.fails !== undefined) {
+          queueMicrotask(() => receive(JSON.stringify({ type: 'error', id, ...document.fails })));
+          return;
+        }
         const meta = {
           nodes: document.nodes,
           ids: document.ids,
@@ -154,6 +160,27 @@ describe('observeTab and frames', () => {
     expect(snapshot.truncated).toBeUndefined();
     expect(snapshot.root.children?.[0]?.role).toBe('iframe');
     expect(snapshot.root.children?.[0]?.children).toBeUndefined();
+  });
+
+  /** A page whose frame holds a frame whose read answers `fails`. */
+  function nestedFramePage(fails: { error: string; message: string }): BidiTransport {
+    return fakePage({
+      top: { nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'iframe', ...IFRAME })], ids: ['1', '2'], frames: ['frame-1'] },
+      'frame-1': { nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'iframe', ...IFRAME })], ids: ['3', '4'], frames: ['frame-2'] },
+      'frame-2': { nodes: [], ids: [], fails },
+    });
+  }
+
+  it('marks the tree truncated when a nested frame closes under the read', async () => {
+    const page = nestedFramePage({ error: 'no such frame', message: 'Context frame-2 not found' });
+    const snapshot = await observeTab(new Tab(new BidiConnection(page), 'top'), readContext(), Date.now() + 5_000);
+    expect(snapshot.truncated).toBe(true);
+    expect(snapshot.root.children?.[0]?.children?.[0]?.children?.[0]?.role).toBe('iframe');
+  });
+
+  it('fails the read when a nested frame answers another protocol error', async () => {
+    const page = nestedFramePage({ error: 'unknown error', message: 'the script module crashed' });
+    await expect(observeTab(new Tab(new BidiConnection(page), 'top'), readContext(), Date.now() + 5_000)).rejects.toThrow(/the script module crashed/);
   });
 
   it('keeps siblings in document order', async () => {

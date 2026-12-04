@@ -20,7 +20,7 @@ import {
   type SemanticNode,
   type ViewportPoint,
 } from '@e2e-dev/core/engine';
-import { stale, unsupported } from './errors.ts';
+import { closedTab, isGone, stale, unsupported } from './errors.ts';
 import { SECURE_FIELD_SELECTOR, type RawNodeData, type RawObservedNode } from './in-page/read-types.ts';
 import { pageRead, type ReadAnswer, type ReadOptions } from './page-lib.ts';
 import { ROOT_ID, type Tab } from './tab.ts';
@@ -125,8 +125,8 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
     try {
       read = await capture(walk, child, [...framePath, raw.frameSelector], budget - nodeCount);
     } catch (cause) {
-      // A frame that navigated or closed under the read leaves the tree incomplete, not wrong; a lost connection fails the read at any depth.
-      if (cause instanceof BidiClosedError) throw cause;
+      // Only a frame that navigated or closed under the read leaves the tree incomplete, not wrong; a lost connection or any other failure fails the read at any depth.
+      if (cause instanceof BidiClosedError || !(isGone(cause) || closedTab(cause))) throw cause;
       truncated = true;
       continue;
     }
