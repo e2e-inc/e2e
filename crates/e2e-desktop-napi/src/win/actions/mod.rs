@@ -753,8 +753,8 @@ pub fn check_combo(combo: &str) -> Outcome<()> {
 
 /// Presses a key combo into a window. A key alone is posted to the control that holds the window's focus, which the
 /// app handles in the background, and so is a capital letter; any other combo with a modifier needs the keyboard's own
-/// state, so it goes through the real keyboard, into the window brought forward with physical input, else only while
-/// the window is already in front. `focused_ref` names a control that must still hold the focus when the key goes.
+/// state, so it goes only with physical input, through the real keyboard into the window brought forward. Without it,
+/// such a combo is refused even when the window happens to be in front, so a test does the same wherever it runs. `focused_ref` names a control that must still hold the focus when the key goes.
 /// The key is queued for the app when this returns, not yet handled; the engine's reads poll for its effect, as they
 /// do on macOS, where events posted to an app are handled later too.
 pub fn press(pid: i32, window: u32, combo: &str, physical: bool, focused_ref: Option<&str>, input_id: Option<u32>, deadline: Instant) -> Outcome<()> {
@@ -766,15 +766,11 @@ pub fn press(pid: i32, window: u32, combo: &str, physical: bool, focused_ref: Op
     if focused.as_ref().is_some_and(|entry| !holds_focus(&entry.element)) {
         return Err(lost_focus());
     }
-    let physically = physical || (combo.held() && in_front(hwnd));
-    if physically {
+    if physical {
         guard.go("press")?;
         // Bringing the window forward activates it, which the app hears of: a failure after that may have reached it.
-        let mut moved = false;
-        if physical {
-            moved = !in_front(hwnd);
-            bring_forward(hwnd, &guard)?;
-        }
+        let moved = !in_front(hwnd);
+        bring_forward(hwnd, &guard)?;
         let after = |failure: Failure| if moved { failure.delivered() } else { failure };
         // Activation takes time, and the app's handler may move its focus: the focus, the front window, and the run are
         // checked again right before the keys go, the run last, since the focus read can wait on UI Automation.

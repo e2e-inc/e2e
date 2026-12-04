@@ -92,8 +92,7 @@ test('signs in', async ({ app, screen }) => {
   leave your pointer, focus, and typing alone. On Windows, some actions can
   still bring the app forward, as in WPF and WinUI apps and in an app that
   runs as administrator. A shortcut with a modifier, other than Shift with a letter, fails as
-  unsupported there unless the app is already in front or `physicalInput`
-  is on.
+  unsupported there unless `physicalInput` is on.
   `desktop({ physicalInput: true })` brings the app forward and allows physical
   input: `doubleTap`, `hover`, point-addressed taps, and keys through the
   real keyboard.

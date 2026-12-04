@@ -19,7 +19,7 @@ import { DesktopSurface } from './surface.ts';
  * window's message queue on Windows), which reach its key window while it
  * stays in the background. On Windows a key combo with a modifier (other than
  * Shift with a letter) needs the real keyboard, so the driver refuses it
- * unless the app is already in front.
+ * without physical input.
  */
 const ACTIONS: readonly LocatorActionKind[] = ['tap', 'secondaryTap', 'fill', 'clear', 'check', 'uncheck', 'focus', 'scrollIntoView', 'selectOption', 'swipe', 'press'];
 

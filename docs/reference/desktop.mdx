@@ -515,12 +515,12 @@ is not the key window gets none.
   `physicalInput: true` for those.
 - On Windows without `physicalInput`, keys and text go into the focused
   control's message queue, so the app stays in the background. A shortcut
-  with a modifier needs the real keyboard: it's pressed only when the app's
-  window is already in front, and otherwise fails with
-  `UNSUPPORTED_CAPABILITY`, sending nothing. The one exception is `Shift`
-  with a letter, which goes as the capital letter. The window is checked
-  just before the shortcut goes, so a window that comes to the front in that
-  moment can still get the whole shortcut.
+  with a modifier needs the real keyboard, so it fails with
+  `UNSUPPORTED_CAPABILITY` and sends nothing, even when the app is in front.
+  The one exception is `Shift` with a letter, which goes as the capital
+  letter. With `physicalInput: true`, the app comes forward and the window is
+  checked just before the shortcut goes, so a window that comes to the front
+  in that moment can still get the whole shortcut.
 
 ### Select
 
