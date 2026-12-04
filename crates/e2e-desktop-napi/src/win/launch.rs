@@ -73,11 +73,13 @@ fn registry_text(root: HKEY, key: &str, value: Option<&str>) -> Option<String> {
 }
 
 /// The executable an installed app's name stands for: a registered `App Paths` entry (`msedge`, `winword`), else the
-/// first match on the environment's `PATH`, as `Win`+`R` finds one. A name that is a path is taken as it is.
+/// first match on the environment's `PATH`, as `Win`+`R` finds one. A name that is a path is taken as it is, when it
+/// names an `.exe`: `CreateProcessW` runs a `.bat` or `.cmd` through `cmd.exe`, which reads the command line by rules
+/// of its own, not the C runtime's ones the arguments are quoted for.
 fn installed(name: &str, environment: &[(String, String)]) -> Option<PathBuf> {
     if name.contains(['\\', '/']) {
         let path = PathBuf::from(name);
-        return path.is_file().then_some(path);
+        return (path.is_file() && is_exe(&path)).then_some(path);
     }
     let file = if name.to_ascii_lowercase().ends_with(".exe") { name.to_owned() } else { format!("{name}.exe") };
     let key = format!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\{file}");
@@ -88,6 +90,11 @@ fn installed(name: &str, environment: &[(String, String)]) -> Option<PathBuf> {
     }
     let path = environment.iter().find(|(variable, _)| variable.eq_ignore_ascii_case("PATH")).map(|(_, value)| value.as_str()).unwrap_or_default();
     std::env::split_paths(path).map(|directory| directory.join(&file)).find(|candidate| candidate.is_file())
+}
+
+/// Whether a path names an `.exe`, the only file a launch runs.
+fn is_exe(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
 }
 
 /// One argument as the C runtime splits a command line back into `argv`: quoted when it holds a space, a tab, or a
@@ -164,13 +171,17 @@ pub fn launch(request: LaunchRequest) -> Outcome<Launched> {
     let executable = match (&request.path, &request.bundle_id) {
         (Some(path), _) => {
             let path = PathBuf::from(path);
-            if !path.is_file() || !path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("exe")) {
+            if !path.is_file() || !is_exe(&path) {
                 return Err(Failure::refused(codes::APP_NOT_FOUND, format!("{} is not an .exe file", path.display())));
             }
             path
         }
         (None, Some(name)) => installed(name, &request.environment).ok_or_else(|| {
-            Failure::refused(codes::APP_NOT_FOUND, format!("no installed app is named \"{name}\": none is registered under App Paths or found on PATH"))
+            if name.contains(['\\', '/']) {
+                Failure::refused(codes::APP_NOT_FOUND, format!("{name} is not an .exe file"))
+            } else {
+                Failure::refused(codes::APP_NOT_FOUND, format!("no installed app is named \"{name}\": none is registered under App Paths or found on PATH"))
+            }
         })?,
         (None, None) => return Err(Failure::refused(codes::INVALID_ARGS, "a launch needs an executable path or an app name")),
     };
