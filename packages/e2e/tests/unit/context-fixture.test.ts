@@ -87,6 +87,28 @@ describe('context.screens', () => {
     expect(listed[1]).not.toBe(listed[2]);
   });
 
+  it('puts the screen fixture first whatever order the engine lists in', async () => {
+    const { fixtures, context, windows } = windowed();
+    windows.add('Receipt');
+    windows.add('Help');
+    // An engine that lists by window serial, where the first screen is not the lowest.
+    windows.relist((open) => open.toReversed());
+    const listed = await context.screens();
+    expect(listed[0]).toBe(fixtures.screen);
+    expect(await Promise.all(listed.map((screen) => screen.title()))).toEqual(['Main', 'Help', 'Receipt']);
+    expect((await context.screens({ title: /Main|Help/ }))[0]).toBe(fixtures.screen);
+  });
+
+  it('refuses a screen the engine lists under the id that names the first screen', async () => {
+    const { fake, context, windows } = windowed();
+    windows.add('Popup');
+    windows.relist((open) => open.map((screen) => (screen.first ? screen : { ...screen, id: FIRST_SCREEN })));
+    expect(await failure(() => context.screens())).toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: `engine ${fake.engine.name} reported a screen with the id "first", which names the first screen wherever a screen id goes and is never an id; the engine must give the screen another id`,
+    });
+  });
+
   it('filters by title, a string whole and a RegExp tested, and refuses any other option', async () => {
     const { fixtures, context, windows } = windowed();
     windows.add('Receipt');
@@ -179,6 +201,49 @@ describe('a screen of the context', () => {
     expect(await failure(() => popup.title())).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('the screen has closed') });
     expect(await context.screens()).toEqual([first]);
     expect(await failure(() => popup.activate())).toMatchObject({ code: 'ACTION_FAILED' });
+  });
+
+  it('closes a screen that has closed already as a no-op, the first screen too', async () => {
+    const { fake, fixtures, context, windows, steps } = windowed();
+    const id = windows.add('Popup');
+    const popup = (await context.screens())[1]!;
+    await popup.close();
+    await popup.close();
+    const first = fixtures.screen as WindowScreen;
+    await first.close();
+    await first.close();
+    expect(fake.operations.map((operation) => operation.method).filter((method) => method.startsWith('screens.close'))).toEqual([
+      `screens.close(${id})`,
+      `screens.close(${FIRST_SCREEN})`,
+    ]);
+    expect(apis(steps)).toEqual(['screen.close:passed', 'screen.close:passed', 'screen.close:passed', 'screen.close:passed']);
+  });
+
+  it('forgets what it remembered of a screen once the screen closed or is no longer listed', async () => {
+    const { fake, context, windows } = windowed({ actions: ['tap', 'swipe'] });
+    const id = windows.add('Popup');
+    const other = windows.add('Other');
+    const [, popup, last] = await context.screens();
+    /** The engine calls a viewport swipe on `screen` makes: an observation first only when the session holds no root of that screen. */
+    const swipeCalls = async (screen: WindowScreen): Promise<string[]> => {
+      fake.operations.length = 0;
+      await screen.swipe({ direction: 'up' });
+      return fake.operations.map((operation) => operation.method.replace(/\(.*$/, ''));
+    };
+    await popup!.tree();
+    await last!.tree();
+    expect(await swipeCalls(popup!)).toEqual(['perform']);
+    expect(await swipeCalls(last!)).toEqual(['perform']);
+
+    // The fake acts on any id, so what the session holds of a closed screen shows in the calls it makes.
+    await popup!.close();
+    expect(await swipeCalls(popup!)).toEqual(['observe', 'perform']);
+
+    windows.relist((open) => open.filter((screen) => screen.id !== other));
+    await context.screens();
+    windows.relist((open) => open);
+    expect(await swipeCalls(last!)).toEqual(['observe', 'perform']);
+    expect(id).not.toBe(other);
   });
 
   it('refuses a locator another screen made, and takes one that names no screen', async () => {

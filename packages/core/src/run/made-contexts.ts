@@ -10,15 +10,12 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
 import type { AgentCacheContext } from '../cache/context.ts';
 import type { ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
-import { ownedGuest, type SessionGuest } from '../core/internals.ts';
+import { ownedGuest, type OwnedGuest } from '../core/internals.ts';
 import { isEngineHandle } from '../engine/manifest.ts';
 import { protocolEngine } from '../engine/protocol/client.ts';
-import { classifyError, ConfigurationError, E2EError, TestError, withHint, type SerializedError } from '../internal/errors.ts';
+import { ConfigurationError, E2EError, TestError, withHint } from '../internal/errors.ts';
 import { rejectUnknownOptions } from '../internal/options.ts';
 import { MAX_TIMER_MS } from '../internal/time.ts';
 import type { Context, ContextOptions } from '../types.ts';
@@ -26,6 +23,7 @@ import type { ContextMaker } from './context.ts';
 import { EngineSessions, type RestoredState } from './engine-sessions.ts';
 import { createFixtures, DEFAULT_CONTEXT, type AttemptEnvironment } from './fixtures.ts';
 import type { AttemptGuests } from './guest-steps.ts';
+import { closeGuestSession, closeHost, openWithOutput, throwClosingErrors, type HostOutput } from './host-lifecycle.ts';
 import { openWorker, type StandaloneHost } from './standalone.ts';
 import type { LaunchedAttempt, StandaloneAttempt } from './standalone-attempt.ts';
 
@@ -58,11 +56,6 @@ const CONTEXT_NAME_PATTERN = /^(?!\.+$)[A-Za-z0-9_.-]{1,64}$/;
 /** The names the attempt gives the sessions a test opens with `launch()`. */
 const LAUNCH_NAME_PATTERN = /^launch-\d+$/;
 const OFF = { mode: 'off', source: 'default' } as const;
-
-function closingError(name: string, errors: readonly Pick<SerializedError, 'category' | 'code' | 'message'>[]): AggregateError {
-  const thrown = errors.map((error) => new E2EError(error.category, error.code, `context "${name}": ${error.message}`));
-  return new AggregateError(thrown, `closing context "${name}" failed: ${thrown.map((error) => error.message).join('; ')}`);
-}
 
 /** The contexts of one attempt: none for most tests. */
 export class MadeContexts implements ContextMaker {
@@ -149,33 +142,32 @@ export class MadeContexts implements ContextMaker {
       ...environment.target, engine, trace: OFF, video: OFF,
       app: { ...environment.target.app, command: undefined, readyUrl: undefined },
     };
-    let output: string | undefined;
-    let host: StandaloneHost<FixtureBase>;
     try {
       const state = session === undefined ? undefined : await hosting.restore(session);
-      output = await mkdtemp(path.join(os.tmpdir(), 'e2e-context-'));
-      // Only what the test's record lists goes to the artifact store: the copies the attempt takes of the context's video and screenshots.
-      const config: ResolvedConfig = { ...environment.config, output, artifactStore: undefined };
-      const notice = hosting.notice?.bind(hosting);
-      host = await openWorker<EngineSessions, FixtureBase>(
-        {
-          config, target, env: hosting.env, headed: hosting.headed, hostId: randomBytes(12).toString('hex'),
-          signal: cancelled,
-          services: environment.services,
-          ...(environment.debug === undefined ? {} : { debug: environment.debug }),
-          ...(notice === undefined ? {} : { notice: (_target: string, message: string) => notice(`context "${name}": ${message}`) }),
-        },
-        {
-          claimsEngine: true,
-          holdsRegistry: false,
-          sessions: (options) => new EngineSessions(options),
-          identity: () => ({ testId: environment.attempt.testId, segments: ['context', name] }),
-          launched: ({ fixtureBase }) => fixtureBase,
-        },
-      );
-      return await this.openSession(name, host, output, state, guest, cancelled);
+      const { opened } = await openWithOutput(undefined, 'e2e-context-', async (output) => {
+        // Only what the test's record lists goes to the artifact store: the copies the attempt takes of the context's video and screenshots.
+        const config: ResolvedConfig = { ...environment.config, output: output.dir, artifactStore: undefined };
+        const notice = hosting.notice?.bind(hosting);
+        const host = await openWorker<EngineSessions, FixtureBase>(
+          {
+            config, target, env: hosting.env, headed: hosting.headed, hostId: randomBytes(12).toString('hex'),
+            signal: cancelled,
+            services: environment.services,
+            ...(environment.debug === undefined ? {} : { debug: environment.debug }),
+            ...(notice === undefined ? {} : { notice: (_target: string, message: string) => notice(`context "${name}": ${message}`) }),
+          },
+          {
+            claimsEngine: true,
+            holdsRegistry: false,
+            sessions: (options) => new EngineSessions(options),
+            identity: () => ({ testId: environment.attempt.testId, segments: ['context', name] }),
+            launched: ({ fixtureBase }) => fixtureBase,
+          },
+        );
+        return this.openSession(name, host, output, state, guest, cancelled);
+      });
+      return opened;
     } catch (cause) {
-      if (output !== undefined) await rm(output, { recursive: true, force: true }).catch(() => undefined);
       guest.failed(cause);
       throw cause;
     }
@@ -185,9 +177,9 @@ export class MadeContexts implements ContextMaker {
   private async openSession(
     name: string,
     host: StandaloneHost<FixtureBase>,
-    output: string,
+    output: HostOutput,
     state: RestoredState | undefined,
-    guest: SessionGuest,
+    guest: OwnedGuest,
     cancelled: AbortSignal,
   ): Promise<Context> {
     const { environment, hosting } = this;
@@ -195,20 +187,16 @@ export class MadeContexts implements ContextMaker {
     let closing: Promise<void> | undefined;
     const close = (): Promise<void> => {
       closing ??= (async () => {
-        const errors: Pick<SerializedError, 'category' | 'code' | 'message'>[] = [];
-        const failed = (cause: unknown): void => void errors.push(classifyError(cause));
+        const opened = attempt;
         try {
-          if (attempt !== undefined) {
-            errors.push(...await attempt.close());
-            await guest.settleScreenshots().catch(failed);
-            await guest.videos(attempt.videos()).catch(failed);
-          }
-          errors.push(...await host.close());
-          await rm(output, { recursive: true, force: true }).catch(() => undefined);
+          throwClosingErrors(
+            await closeHost({ session: async () => (opened === undefined ? [] : closeGuestSession(opened, guest)), host, output }),
+            `closing context "${name}"`,
+            `context "${name}": `,
+          );
         } finally {
           this.names.delete(name);
         }
-        if (errors.length > 0) throw closingError(name, errors);
       })();
       return closing;
     };
@@ -237,8 +225,11 @@ export class MadeContexts implements ContextMaker {
       }
       const base = opened.extra;
       const cache = hosting.cache(name, guest.placed);
+      const { test } = environment;
       const { fixtures } = createFixtures({
         ...base,
+        // `toHaveScreenshot` keeps the context's screenshots beside the test file too; `made` names the unnamed ones apart from the test's own.
+        ...(test === undefined ? {} : { test }),
         attempt: { ...base.attempt, titlePath: environment.attempt.titlePath, index: environment.attempt.index },
         budget: opened.budget,
         agent: environment.agent,

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { collectFromRegistration, type Collection } from '../../src/collect/collect.ts';
 import { collectModule, test } from '../../src/collect/registry.ts';
-import { pairRecordings, repeatEach, resolveOptions, select, type SelectionFilters } from '../../src/collect/select.ts';
+import { consumesSession, pairRecordings, repeatEach, resolveOptions, select, type SelectionFilters } from '../../src/collect/select.ts';
 import { pairRecording } from '@e2e-dev/core/lib/internal/recording-modes';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
 import { defineEngine } from '@e2e-dev/core/lib/engine/index';
@@ -1263,5 +1263,24 @@ describe('positional file selection', () => {
       ['tests/b.e2e.ts'],
     );
     expect(() => select(col, config())).toThrow(/none is runnable: 1 file not selected by a positional argument, 1 skipped explicitly/);
+  });
+});
+
+describe('consumesSession', () => {
+  const consumes = async (body: () => void): Promise<boolean> => consumesSession(await collectModule(async () => body()));
+
+  it('is true for a session a test names in its own options, and false with none', async () => {
+    expect(await consumes(() => test('a', noop))).toBe(false);
+    expect(await consumes(() => test('a', { session: 'user' }, noop))).toBe(true);
+    expect(await consumes(() => test('a', { sessions: ['user'] }, noop))).toBe(true);
+  });
+
+  it('is true for a session a group around the test gives it, however deep', async () => {
+    expect(await consumes(() => test.describe('group', { sessions: ['user'] }, () => test.describe('inner', () => test('a', noop))))).toBe(true);
+    expect(await consumes(() => test.describe('group', { session: 'user' }, () => test('a', noop)))).toBe(true);
+  });
+
+  it('follows the nearest layer, so a test that empties its group\'s sessions consumes none', async () => {
+    expect(await consumes(() => test.describe('group', { sessions: ['user'] }, () => test('a', { sessions: [] }, noop)))).toBe(false);
   });
 });

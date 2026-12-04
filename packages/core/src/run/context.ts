@@ -28,17 +28,29 @@ export interface ContextParts {
   readonly app: App;
   /** Read on first use: acquiring an agent checks its model, which a test that never names one must not pay for. */
   readonly agent: () => Agent;
-  /** The context's own `screen`: the `screen` fixture, a window screen pinned to the first one where the engine addresses screens. */
-  readonly screen: Screen;
+  /** The context's own `screen`: the built-in `screen` fixture. */
+  readonly screen: OwnScreen;
   /** The screen context whose engine names no screen, which every other screen's is made from. */
   readonly base: ScreenContext;
-  /** What the engine adds to the context (`Engine.members.context`), already declared. */
+  /** What the engine adds to the context (`Engine.members.context`), already declared: a plain object, as `addMembers` copies own properties only. */
   readonly members?: (() => object) | undefined;
   /** What the engine adds to a screen (`Engine.members.screen`), declared over that screen's context. */
   readonly screenMembers?: ((context: ScreenContext) => object) | undefined;
 }
 
-/** Copies an engine's members onto a core object, refusing one that would replace a core member. */
+/**
+ * A context's own screen, pinned to the first one where the engine addresses
+ * screens: a window screen there (`windowed`), a plain one elsewhere.
+ */
+export type OwnScreen =
+  | { readonly windowed: false; readonly screen: Screen }
+  | { readonly windowed: true; readonly screen: WindowScreen };
+
+/**
+ * Copies an engine's members onto a core object, refusing one that would
+ * replace a core member. Own properties only: `members` is a plain object
+ * (`Engine.members`), and what a prototype holds stays behind.
+ */
 function addMembers<T extends object>(core: T, members: object, what: string): T {
   for (const [name, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(members))) {
     if (name in core) {
@@ -66,14 +78,25 @@ function asWindowScreen(screen: Screen, context: ScreenContext, id: string): Win
     },
     isClosed: async (): Promise<boolean> => (await find()) === undefined,
     activate: (): Promise<void> => steps.run('screen', 'screen.activate', '', () => windows.activate(id, engine.operation())),
-    close: (): Promise<void> => steps.run('screen', 'screen.close', '', () => windows.close(id, engine.operation())),
+    close: (): Promise<void> =>
+      steps.run('screen', 'screen.close', '', async () => {
+        // Engines refuse an id that names no open screen, and closing is idempotent everywhere else: a closed screen is already what was asked for.
+        if ((await find()) !== undefined) await windows.close(id, engine.operation());
+      }),
   });
 }
 
-/** `screen` as the window screen `id` names, with what the engine adds to a screen. */
-export function windowScreen(screen: Screen, context: ScreenContext, id: string, members: ((context: ScreenContext) => object) | undefined): WindowScreen {
-  const built = asWindowScreen(screen, context, id);
+/** The window screen `id` names over `context`, with what the engine adds to a screen. */
+function windowScreen(context: ScreenContext, id: string, members: ((context: ScreenContext) => object) | undefined): WindowScreen {
+  const built = asWindowScreen(createScreen(context), context, id);
   return members === undefined ? built : addMembers(built, members(context), 'screen');
+}
+
+/** The own screen of the context over `pinned`, the screen context that names the first screen where the engine addresses screens. */
+export function ownScreen(pinned: ScreenContext, members: ((context: ScreenContext) => object) | undefined): OwnScreen {
+  return pinned.engine.session.windows.addressable
+    ? { windowed: true, screen: windowScreen(pinned, FIRST_SCREEN, members) }
+    : { windowed: false, screen: createScreen(pinned) };
 }
 
 function matches(screen: EngineScreen, match: ScreenMatcher | undefined): boolean {
@@ -101,16 +124,16 @@ export function createContext(parts: ContextParts): Context {
     get agent() {
       return parts.agent();
     },
-    screen: parts.screen,
+    screen: parts.screen.screen,
     create: (options) => parts.create(options),
     close: () => parts.close(),
   };
   // Last, so an engine member cannot take the name of any core one, the window members included.
   const withOwn = <T extends Context>(built: T): T => (parts.members === undefined ? built : addMembers(built, parts.members(), 'context'));
-  if (!windows.addressable) return withOwn(context);
+  if (!parts.screen.windowed) return withOwn(context);
 
   // The `screen` fixture is already a window screen: a test reads its members without naming `context`.
-  const first = parts.screen as WindowScreen;
+  const first = parts.screen.screen;
   // One object per screen for the whole attempt, so a test can compare the screens two calls gave.
   const held = new Map<string, WindowScreen>();
   const screenOf = (listed: EngineScreen): WindowScreen => {
@@ -118,7 +141,7 @@ export function createContext(parts: ContextParts): Context {
     let screen = held.get(listed.id);
     if (screen === undefined) {
       const screenContext: ScreenContext = { ...base, engine: engine.onScreen(listed.id) };
-      screen = windowScreen(createScreen(screenContext), screenContext, listed.id, parts.screenMembers);
+      screen = windowScreen(screenContext, listed.id, parts.screenMembers);
       held.set(listed.id, screen);
     }
     return screen;

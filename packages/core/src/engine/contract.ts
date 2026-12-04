@@ -34,7 +34,9 @@ export type EngineSpiVersion = typeof ENGINE_SPI_VERSION;
  * (`OperationContext.screen`, `EngineScreens`): the one the app showed first
  * since the last launch, restart, or reset. A test's `screen` is pinned to
  * it. Once it has closed it stays closed, and a call that names it fails,
- * until the session has no open screen and opens one again.
+ * until the session has no open screen and opens one again. It shares the
+ * namespace of `EngineScreen.id` and is never one: no engine may give a
+ * screen this id.
  */
 export const FIRST_SCREEN = 'first';
 

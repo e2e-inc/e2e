@@ -5,9 +5,10 @@
  * Chrome). Firefox sends a pointer action to the tab in front, whichever
  * context the command names: a tap on a tab behind another one lands in the
  * other one. So on Firefox a tab that is hidden comes to the front before
- * its gesture, and stays there until the gesture ends. This is the browser's
- * front, not the tab the engine shows: a call that names no screen still
- * goes to that one.
+ * its gesture, and the shown tab takes the front back when the gesture
+ * ends: a document left hidden paints no frame and runs no animation frame,
+ * so a wait for it to settle, and every call that names no screen, would
+ * read a page that stands still.
  */
 
 import type { Budget } from './budget.ts';
@@ -23,15 +24,22 @@ export class Foreground {
    * Runs a gesture on `tab`. Where another tab can take its input (`shared`:
    * Firefox, with more than one tab open) the gesture takes its turn after
    * the gestures on every other tab, with its tab in front; else it runs as
-   * it is.
+   * it is. A tab the gesture took the front for gives it back, in the same
+   * turn, to the tab `shown` answers once the gesture ended.
    */
-  hold<T>(tab: Tab, shared: boolean, budget: Budget, gesture: () => Promise<T>): Promise<T> {
+  hold<T>(tab: Tab, shared: boolean, budget: Budget, shown: () => Tab | undefined, gesture: () => Promise<T>): Promise<T> {
     if (!shared) return gesture();
     const work = async (): Promise<T> => {
       // A gesture whose step ended while it waited its turn takes the front from no one.
       budget.check();
-      await bringForward(tab);
-      return await gesture();
+      const moved = await bringForward(tab);
+      try {
+        return await gesture();
+      } finally {
+        const back = shown();
+        // The gesture's outcome stands whether or not the browser gives the front back: the next gesture on that tab asks again.
+        if (moved && back !== undefined && back !== tab && !back.closed) await toFront(back).catch(() => undefined);
+      }
     };
     const run = this.turn.then(work, work);
     this.turn = run.catch(() => undefined);
@@ -39,9 +47,15 @@ export class Foreground {
   }
 }
 
-/** Brings a tab that is hidden to the front, with its pointer where `Mouse` says it is: the window's pointer was last moved in another tab. */
-async function bringForward(tab: Tab): Promise<void> {
-  if (!(await hidden(tab))) return;
+/** Brings a tab that is hidden to the front, and says whether it did. */
+async function bringForward(tab: Tab): Promise<boolean> {
+  if (!(await hidden(tab))) return false;
+  await toFront(tab);
+  return true;
+}
+
+/** Puts a tab in front, with its pointer where `Mouse` says it is: the window's pointer was last moved in another tab. */
+async function toFront(tab: Tab): Promise<void> {
   await tab.connection.send('browsingContext.activate', { context: tab.context });
   const { x, y } = tab.mouse.position;
   await tab.mouse.move(x, y);

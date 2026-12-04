@@ -124,13 +124,15 @@ interface Resolved {
 
 /** Per-attempt locator execution engine. */
 export class LocatorEngine {
-  private readonly shared: SharedOptions;
-  /** The screen every operation of this engine names; undefined for the active one. */
-  readonly screen: string | undefined;
+  private constructor(
+    private readonly shared: SharedOptions,
+    /** The screen every operation of this engine names; undefined for the active one. */
+    readonly screen: string | undefined,
+  ) {}
 
-  constructor(options: LocatorEngineOptions | SharedOptions, screen?: string) {
-    this.shared = 'current' in options ? options : { current: options };
-    this.screen = screen;
+  /** The engine of one attempt, whose operations name no screen. */
+  static create(options: LocatorEngineOptions): LocatorEngine {
+    return new LocatorEngine({ current: options }, undefined);
   }
 
   private get options(): LocatorEngineOptions {

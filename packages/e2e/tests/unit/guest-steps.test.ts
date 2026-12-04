@@ -5,6 +5,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import { publishAttempt } from '@e2e-dev/core/lib/expect/attempt';
 import { SoftFailures } from '@e2e-dev/core/lib/expect/soft';
 import { isAbandonedRejection } from '@e2e-dev/core/lib/internal/abandoned';
+import { InfrastructureError, TestError } from '@e2e-dev/core/lib/internal/errors';
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import type { ArtifactSink } from '@e2e-dev/core/lib/run/fixtures';
@@ -299,6 +300,20 @@ describe('what an attempt offers the hosts and sessions a test opens', () => {
     } finally {
       rmSync(srcDir, { recursive: true, force: true });
     }
+  });
+
+  it('keeps each failure a close found, with its own code, when the close throws them as one AggregateError', async () => {
+    const { guests } = attempt();
+    const stuck = new InfrastructureError('CLEANUP_TIMEOUT', 'the browser did not close');
+    const lost = new TestError('ACTION_FAILED', 'the video was not written');
+    const closing = { ...session().session, close: () => Promise.reject(new AggregateError([stuck, lost], 'closing the session failed')) };
+    guests.offer.session().take(closing);
+    guests.offer.host().take({ close: () => Promise.reject(new Error('the engine crashed')), release: () => undefined });
+    expect((await guests.settle('passed')).map((error) => [error.code, error.message])).toEqual([
+      ['CLEANUP_TIMEOUT', 'the browser did not close'],
+      ['ACTION_FAILED', 'the video was not written'],
+      ['ERROR', 'the engine crashed'],
+    ]);
   });
 
   it('follows a session of another copy of the package, as a project with two installs loads', async () => {

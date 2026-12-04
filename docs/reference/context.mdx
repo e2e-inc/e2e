@@ -63,7 +63,8 @@ the whole test.
 
 #### `screens`
 
-Returns the open screens in the order they opened. The first is `screen`.
+Returns the open screens: `screen` first, then the others in the order they
+opened. It reads once and does not wait for a screen to open.
 
 ```ts
 const all = await context.screens();
@@ -141,7 +142,7 @@ test('two users', { sessions: ['reviewer'] }, async ({ context }) => {
   Electron. It uses the target's app as configured and starts no app command.
 - It has its own `app`, `screen`, and `agent`, and the same screen members as
   the test's context. It has no `browser` or `electron` fixture: use its
-  screens' `goto`, `url`, and `evaluate`.
+  screens' `url` and `evaluate`, and on the web `goto`.
 - The report lists its steps under `name`. When the test records video, its
   video is kept as `video/<name>.webm`. Its agent steps have recordings of
   their own.
@@ -210,7 +211,8 @@ to the front. A recorded step named `screen.activate`.
 
 #### `screen.close`
 
-Closes the screen. A recorded step named `screen.close`.
+Closes the screen. Closing one that has already closed does nothing. A
+recorded step named `screen.close`.
 
 #### `screen.url`
 
@@ -274,6 +276,7 @@ await agent.act('Pay with the saved card');
 | `title`, `isClosed`, `activate`, `close` on a screen | yes | yes | yes | - |
 | `url`, `locator`, `evaluate` on a screen | yes | yes | - | - |
 | `goto` on a screen | yes | - | - | - |
+| [`keyboard.dismiss`](/reference/screen#screen-keyboard-dismiss) on a screen | - | - | - | yes |
 | `context.create` | yes | yes | - | - |
 | `context.create({ session })` | yes | - | - | - |
 
@@ -318,7 +321,8 @@ export interface ScreenMatcher {
 
 `@e2e-dev/web` exports `WebContext` and `WebScreen`, `@e2e-dev/bidi`
 `BidiContext` and `BidiScreen`, `@e2e-dev/electron` `ElectronContext` and
-`ElectronScreen`, and `@e2e-dev/desktop` `DesktopContext`.
+`ElectronScreen`, `@e2e-dev/desktop` `DesktopContext`, and `@e2e-dev/mobile`
+`MobileContext`, `MobileScreen`, and `MobileKeyboard`.
 
 ## Related
 

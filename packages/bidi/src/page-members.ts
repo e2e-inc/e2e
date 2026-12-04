@@ -52,7 +52,7 @@ export function pageMembers(surface: BidiSurface, context: EngineFixtureContext,
       }
       const resolved = context.app.resolveUrl(url);
       const operation = navigationOperation(context, api, options);
-      await surface.navigate(surface.tabFor(operation), resolved, waitUntil === 'load' ? 'complete' : 'interactive', operation, api);
+      await surface.navigate(resolved, waitUntil === 'load' ? 'complete' : 'interactive', operation, api);
     },
     async url() {
       const operation = context.operation();

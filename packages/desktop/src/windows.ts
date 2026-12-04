@@ -37,6 +37,62 @@ export function pointIn(screen: ProjectedScreen): PointWindow | undefined {
   return screen.windowId === undefined ? undefined : { id: screen.windowId, sheet: screen.sheet };
 }
 
+/**
+ * Where a call goes among the app's windows: the active one for a call that
+ * names no screen, the window a screen id names, or `pendingFirst` for
+ * `FIRST_SCREEN` while the app has no window, where the next one to open is it.
+ */
+export type CallWindow = { readonly kind: 'active' } | { readonly kind: 'window'; readonly id: string } | { readonly kind: 'pendingFirst' };
+
+/** The id of the window a call names; undefined for a call that names none, and for the first window still to open. */
+export function namedId(call: CallWindow): string | undefined {
+  return call.kind === 'window' ? call.id : undefined;
+}
+
+/**
+ * Where a point is measured: the window of the newest screen handed to the
+ * harness, by observe or locate, and the sheet that held its focus then (one
+ * that opened since was not where the point was taken). Kept once for calls
+ * that name no screen, and per window for calls that name one.
+ */
+export class PointWindows {
+  private active: PointWindow | undefined;
+  private readonly named = new Map<string, string | undefined>();
+
+  /** Records the window a read handed to the harness, for a call that named a screen or one that named none. */
+  taken(named: boolean, point: PointWindow | undefined): void {
+    if (!named) this.active = point;
+    else if (point !== undefined) this.named.set(point.id, point.sheet);
+  }
+
+  /** Where the last read of a call's window took its points; undefined before any. */
+  observed(call: CallWindow): PointWindow | undefined {
+    switch (call.kind) {
+      case 'active':
+        return this.active;
+      case 'window':
+        return this.named.has(call.id) ? { id: call.id, sheet: this.named.get(call.id) } : undefined;
+      case 'pendingFirst':
+        return undefined;
+    }
+  }
+
+  /** A point of a call that names no screen is no longer in the coordinates of the window in use. */
+  forgetActive(): void {
+    this.active = undefined;
+  }
+
+  /** Drops the windows a listing no longer has, so windows opened and closed one after another do not pile up. */
+  keep(open: ReadonlySet<string>): void {
+    for (const id of this.named.keys()) if (!open.has(id)) this.named.delete(id);
+  }
+
+  clear(): void {
+    this.active = undefined;
+    this.named.clear();
+  }
+}
+
 /** Stands for a sheet the driver gave no key: it is never known to be the same sheet as another. */
 export const UNKNOWN_SHEET = '?';
 
@@ -114,14 +170,22 @@ export class OpenWindows {
   }
 
   /**
-   * The window id a screen id names. `FIRST_SCREEN` is undefined while the
-   * app has no window, where the next one to open is the first, and
-   * `ACTION_FAILED` once the first window closed with another still open.
+   * Where a call goes, in a listing made for it. A named window that closed
+   * is `ACTION_FAILED`, never another window or an empty screen in its place:
+   * `FIRST_SCREEN` once the first window closed with another still open, and
+   * an id the listing lacks. `unlessLocked` throws for a locked screen, which
+   * lists no window: no proof that one closed.
    */
-  named(screen: string): string | undefined {
-    if (screen !== FIRST_SCREEN) return screen;
-    if (this.first === undefined && this.firstClosed) throw closedWindow(screen);
-    return this.first;
+  resolve(screen: string | undefined, windows: readonly RawWindow[], unlessLocked: () => void): CallWindow {
+    if (screen === undefined) return { kind: 'active' };
+    if (screen === FIRST_SCREEN && this.first === undefined) {
+      if (this.firstClosed) throw closedWindow(screen);
+      return { kind: 'pendingFirst' };
+    }
+    const id = screen === FIRST_SCREEN ? this.first : screen;
+    if (id !== undefined && windows.some((window) => window.id === id)) return { kind: 'window', id };
+    unlessLocked();
+    throw closedWindow(screen);
   }
 
   /** The windows a test can name, the first one first and the rest in the order they opened. */

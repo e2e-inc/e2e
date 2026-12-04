@@ -452,10 +452,12 @@ export class ElectronSurface {
     return open.map((window, index) => ({ id: screenId(window), title: titles[index] ?? '', location: window.page.url(), active: window === shown, first: window === first }));
   }
 
-  /** The window an operation goes to, for a read that is no step of its own: the one it names, else the shown one. */
+  /** The window an operation goes to, for a read of a screen that is no step of its own: `ACTION_FAILED` with no open window, as the screen's `title()` is. */
   windowOf(operation: OperationContext): AppWindow {
     if (!this.app.running) throw this.app.notRunning();
-    return this.windowList.requireTarget(operation.screen);
+    const window = this.windowList.target(operation.screen);
+    if (window === undefined) throw new TestError('ACTION_FAILED', 'the app has no open window; context.screens() lists the open ones');
+    return window;
   }
 
   /** The open window a screen id, or `FIRST_SCREEN`, names: `ACTION_FAILED` once it has closed. */

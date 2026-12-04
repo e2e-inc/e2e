@@ -23,8 +23,8 @@ import { requireKey } from '../internal/keys.ts';
 import { timestamp } from '../internal/ids.ts';
 import { bound } from '../internal/text.ts';
 import { pixelsProvenMasked } from '../run/secrecy.ts';
-import type { AppLogEntry, EngineHandle, EngineSnapshot, EngineTabs } from './index.ts';
-import type { OperationContext } from './contract.ts';
+import type { AppLogEntry, EngineHandle, EngineScreen, EngineSnapshot, EngineTabs } from './index.ts';
+import { FIRST_SCREEN, type OperationContext } from './contract.ts';
 import {
   type AppEvent,
   type AppLogRoute,
@@ -251,6 +251,9 @@ function declaredVerbs(engine: EngineHandle): ReadonlySet<GrammarVerb> {
   return verbs;
 }
 
+/** The key of what a session remembers for the calls that name no screen; no screen id is empty. */
+const ACTIVE_SCREEN = '';
+
 /**
  * Builds one session over an engine. One adapter per attempt; revisions are
  * minted per adapter, so refs can never leak across attempts.
@@ -272,13 +275,33 @@ export function createEngineSession(options: EngineSessionOptions): TargetSessio
   }
   const memories = new Map<string, ScreenMemory>();
   const memory = (operation: OperationContext): ScreenMemory => {
-    const key = operation.screen ?? '';
+    const key = operation.screen ?? ACTIVE_SCREEN;
     let held = memories.get(key);
     if (held === undefined) {
       held = { root: undefined, located: new Map() };
       memories.set(key, held);
     }
     return held;
+  };
+
+  /** Drops what is remembered of the screens `listed` no longer holds; the calls that name no screen keep theirs. */
+  const forgetClosedScreens = (listed: readonly EngineScreen[]): void => {
+    const open = new Set(listed.map((screen) => screen.id));
+    if (listed.some((screen) => screen.first)) open.add(FIRST_SCREEN);
+    for (const key of memories.keys()) {
+      if (key !== ACTIVE_SCREEN && !open.has(key)) memories.delete(key);
+    }
+  };
+  /** A screen the engine reported, refused when its id is the name of the first screen: a call naming it would go to another screen. */
+  const checkScreen = (screen: EngineScreen): EngineScreen => {
+    if (screen.id === FIRST_SCREEN) {
+      throw new EngineError(
+        'ENGINE_FAILURE',
+        `engine ${engine.name} reported a screen with the id "${FIRST_SCREEN}", which names the first screen wherever a screen id goes and is never an id; the engine must give the screen another id`,
+        { retryable: false },
+      );
+    }
+    return screen;
   };
 
   const unsupported = (what: string): never => {
@@ -321,6 +344,9 @@ export function createEngineSession(options: EngineSessionOptions): TargetSessio
     if (known !== undefined && known.ref.revision !== ref.revision) throw stale(ref);
   };
 
+  const listScreensRaw = guard('screens', engine.screens?.list);
+  const closeScreenRaw = guard('screens', engine.screens?.close);
+  const openScreenRaw = guard('opening a screen', engine.screens?.open);
   const locateRaw = guard('locators (screen)', engine.locate);
   const observeRaw = guard('observation', engine.observe);
   const readStyleRaw = guard('computed styles', engine.readStyle);
@@ -544,10 +570,18 @@ export function createEngineSession(options: EngineSessionOptions): TargetSessio
     windows: {
       addressable: engine.screens !== undefined,
       opens: engine.screens?.open !== undefined,
-      list: guard('screens', engine.screens?.list),
+      async list(operation) {
+        const listed = (await listScreensRaw(operation)).map(checkScreen);
+        forgetClosedScreens(listed);
+        const first = listed.findIndex((screen) => screen.first);
+        return first <= 0 ? listed : [listed[first]!, ...listed.slice(0, first), ...listed.slice(first + 1)];
+      },
       activate: guard('screens', engine.screens?.activate),
-      close: guard('screens', engine.screens?.close),
-      open: guard('opening a screen', engine.screens?.open),
+      async close(id, operation) {
+        await closeScreenRaw(id, operation);
+        memories.delete(id);
+      },
+      open: async (operation) => checkScreen(await openScreenRaw(operation)),
     },
     keyboard: {
       type: guard('keyboard input', engine.keyboard?.type),

@@ -10,7 +10,7 @@ import { attemptKeep, attemptVideo, pairRecording, type AttemptRecordings } from
 import type { RecordingMode, TestOptions } from '@e2e-dev/core/lib/types';
 import { excludingEntry, type Collection, type CollectedTest, type UncollectedFile } from './collect.ts';
 import { assertFixtureUse } from './fixture-use.ts';
-import { groupChain } from './registry.ts';
+import { groupChain, type ModuleRegistration } from './registry.ts';
 import { isOffTarget, type SkipInfo } from '@e2e-dev/core/lib/run/records';
 
 export interface ResolvedTestOptions {
@@ -228,6 +228,17 @@ export function resolveOptions(test: CollectedTest, config: ResolvedConfig): Res
 /** Every saved session a test starts a context from: its own (`session`), then the ones it makes more contexts from (`sessions`), each once. */
 export function consumedSessions(options: Pick<ResolvedTestOptions, 'session' | 'sessions'>): readonly string[] {
   return [...new Set([...(options.session === undefined ? [] : [options.session]), ...options.sessions])];
+}
+
+/** Whether a test of the registration consumes a session a setup test produces, by its own options or the ones a group around it gives it. */
+export function consumesSession(registration: Pick<ModuleRegistration, 'tests'>): boolean {
+  return registration.tests.some((test) => {
+    const layers = [...groupChain(test.group).map((group) => group.options), test.options];
+    // The nearest layer that sets an option wins, as `resolveOptions` resolves it.
+    const session = layers.findLast((layer) => layer.session !== undefined)?.session;
+    const sessions = layers.findLast((layer) => layer.sessions !== undefined)?.sessions ?? [];
+    return session !== undefined || sessions.length > 0;
+  });
 }
 
 /** What an attempt of a pair at `attemptIndex` captures: one keep decision for the trace and the video alike. */

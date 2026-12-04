@@ -8,6 +8,7 @@ import type { LeaseRecording } from './provider.ts';
 import { ProviderVideo } from './provider-video.ts';
 import type { WebMedia } from './media.ts';
 import { invalidState, translatePwError } from './support.ts';
+import { closedScreen, TabSet, type TabOrigin } from './tab-set.ts';
 import { NO_PAGE_OPEN, TabTarget } from './tab-target.ts';
 import type { WebScreencastOptions } from './surface.ts';
 import { VideoRecorder, type AttemptVideo } from './video.ts';
@@ -49,8 +50,6 @@ interface SessionOptions {
  * page of the same target on the new connection.
  */
 export interface AttemptTab {
-  /** Names the tab in `OperationContext.screen` while it is open; never given to another tab of the attempt. */
-  readonly id: string;
   page: Page;
   /** The tab it was opened from; undefined for the attempt's own page, a tab a test opened, and one whose opener closed before it loaded. */
   readonly opener: AttemptTab | undefined;
@@ -90,16 +89,8 @@ export class AttemptSession {
   private readonly emulated = new WeakMap<Page, Promise<void>>();
   /** The active page being opened for the current binding, shared by concurrent callers. */
   private pendingPage: { readonly binding: SessionBinding; readonly work: Promise<Page> } | undefined;
-  /** The attempt's open tabs, in the order they opened; the binding's page is the one shown. */
-  private tabs: AttemptTab[] = [];
-  /** How many tabs the attempt has had, for `AttemptTab.id`. */
-  private minted = 0;
-  /**
-   * The tab `FIRST_SCREEN` names: the first one opened while no other was
-   * open. Kept once it has closed, so a call naming it fails instead of
-   * reading another tab, until a tab opens with none open.
-   */
-  private first: AttemptTab | undefined;
+  /** The attempt's tabs, their ids, and the first one; the binding's page is the one shown. */
+  private readonly tabs = new TabSet();
   /** The setup of each background tab a call named, and the viewport request it was made for. */
   private readonly prepared = new WeakMap<Page, { readonly viewport: object | undefined; readonly work: Promise<void> }>();
   /** How many times a tab was shown, for `AttemptTab.shownAt`. */
@@ -145,14 +136,7 @@ export class AttemptSession {
   /** Invalidates every asynchronous read and every tab's references at a connection transition, or when the attempt's page opens or restarts. */
   private invalidate(): void {
     this.generation = {};
-    for (const tab of this.tabs) tab.refs.clear();
-  }
-
-  /** Forgets every tab, and with them the first: the next tab to open is the first one. */
-  private dropTabs(): void {
-    for (const tab of this.tabs) tab.refs.clear();
-    this.tabs = [];
-    this.first = undefined;
+    for (const tab of this.tabs.open) tab.refs.clear();
   }
 
   /** Opens a context for this attempt, publishing only after its handlers are installed. */
@@ -202,7 +186,7 @@ export class AttemptSession {
           return;
         }
         const previous = this.current();
-        for (const tab of this.tabs) tab.observed = false;
+        for (const tab of this.tabs.open) tab.observed = false;
         await this.transition(previous, remaining(), async () => {
           // The open documents keep their fake clock, but Playwright's clock
           // script and state belonged to the old connection: replaying the
@@ -300,7 +284,7 @@ export class AttemptSession {
       await this.video.pageOpened(page);
       this.check(token);
       this.state = { kind: 'ready', binding: { ...binding, page, ...(identity === undefined ? {} : { identity }) } };
-      this.adopt(page, undefined, identity?.target).shownAt = ++this.shown;
+      this.adopt(page, undefined, identity?.target, 'attempt').shownAt = ++this.shown;
       return page;
     } catch (cause) {
       await page.close().catch(() => undefined);
@@ -344,23 +328,28 @@ export class AttemptSession {
 
   /** The attempt's open tabs, in the order they opened. */
   openTabs(): readonly AttemptTab[] {
-    return this.tabs;
+    return this.tabs.open;
   }
 
   /** The tab the attempt shows, if a page is open. */
   shownTab(): AttemptTab | undefined {
     const page = this.state.kind === 'ready' ? this.state.binding.page : null;
-    return page === null ? undefined : this.tabs.find((tab) => tab.page === page);
+    return page === null ? undefined : this.tabs.open.find((tab) => tab.page === page);
   }
 
   /** Whether `tab` is one of the attempt's tabs and its page is open. */
   isOpen(tab: AttemptTab): boolean {
-    return this.tabs.includes(tab) && !tab.page.isClosed();
+    return this.tabs.has(tab) && !tab.page.isClosed();
   }
 
   /** Whether `FIRST_SCREEN` names `tab`. */
   isFirst(tab: AttemptTab): boolean {
-    return this.first === tab;
+    return this.tabs.isFirst(tab);
+  }
+
+  /** Names the tab in `OperationContext.screen` while it is open; never given to another tab of the attempt. */
+  idOf(tab: AttemptTab): string {
+    return this.tabs.idOf(tab);
   }
 
   /**
@@ -375,30 +364,35 @@ export class AttemptSession {
       if (tab === undefined) throw invalidState(NO_PAGE_OPEN);
       return new TabTarget(this, tab, false);
     }
-    const tab = screen === FIRST_SCREEN ? this.first : this.tabs.find((each) => each.id === screen);
-    // With no tab open the first screen is not lost: the next one to open takes its place.
-    if (screen === FIRST_SCREEN && (tab === undefined || this.tabs.length === 0)) throw invalidState(NO_PAGE_OPEN);
-    if (tab === undefined || !this.tabs.includes(tab) || this.tabClosed(tab.page)) {
-      throw new TestError('ACTION_FAILED', `${screen === FIRST_SCREEN ? 'the first screen' : `screen ${screen}`} has closed; context.screens() lists the open ones`);
-    }
+    const tab = this.tabs.named(screen);
+    // Its page closed, and the close is not read yet.
+    if (this.tabClosed(tab.page)) throw closedScreen(screen);
     if (tab.page.isClosed()) throw invalidState(NO_PAGE_OPEN);
     return new TabTarget(this, tab, true);
+  }
+
+  /**
+   * The target of a call that goes to the tab shown, which needs no setup:
+   * one that names no screen, or names that tab. Undefined for a tab in the
+   * background, which `readyTarget` sets up. Answered in the caller's own
+   * turn, so calls made together reach the shown page in the order they
+   * were made.
+   */
+  shownTarget(screen: string | undefined): TabTarget | undefined {
+    const target = this.target(screen);
+    return screen === undefined || this.shownTab() === target.tab ? target : undefined;
   }
 
   /**
    * `target`, with a named background tab set up as a shown one is. With
    * `opening`, for a navigation, the attempt's page is opened first when no
    * tab is open and the call names the first screen or none: it is then both.
-   * The tab shown needs no setup and is returned at once, so calls made in
-   * one turn reach its page in the order they were made.
    */
-  readyTarget(screen: string | undefined, opening = false): TabTarget | Promise<TabTarget> {
-    if (opening && (screen === undefined || (screen === FIRST_SCREEN && !this.tabs.some((tab) => this.isOpen(tab))))) {
-      return this.ensurePage().then(() => this.target(screen));
-    }
+  async readyTarget(screen: string | undefined, opening = false): Promise<TabTarget> {
+    if (opening && (screen === undefined || (screen === FIRST_SCREEN && !this.tabs.anyOpen))) await this.ensurePage();
     const target = this.target(screen);
-    if (screen === undefined || this.shownTab() === target.tab) return target;
-    return this.readied(target.tab).then(() => target);
+    if (screen !== undefined && this.shownTab() !== target.tab) await this.readied(target.tab);
+    return target;
   }
 
   /** Sets a background tab up once for each viewport a test asked for. */
@@ -416,7 +410,7 @@ export class AttemptSession {
   /** Shows one open tab: every read and action that names no screen is on its page from now on. */
   async showTab(tab: AttemptTab): Promise<void> {
     const open = (): void => {
-      if (!this.tabs.includes(tab) || tab.page.isClosed()) throw new TestError('ACTION_FAILED', 'the tab is closed');
+      if (!this.isOpen(tab)) throw new TestError('ACTION_FAILED', 'the tab is closed');
     };
     open();
     // Checked again in turn: a change queued before this one may be the tab closing.
@@ -434,7 +428,7 @@ export class AttemptSession {
   /** Closes the open tab at `index` in opening order, as the agent's `closeTab` counts them; the last open tab stays. */
   async closeTabAt(index: number): Promise<void> {
     const tab = this.tabAt(index);
-    const lastOpen = (): boolean => this.tabs.every((other) => other === tab || other.page.isClosed());
+    const lastOpen = (): boolean => this.tabs.open.every((other) => other === tab || other.page.isClosed());
     if (lastOpen()) throw new TestError('ACTION_FAILED', `tab ${String(index + 1)} is the only open tab`);
     // Checked again in turn: a change queued before this one may be another tab closing.
     await this.inTurn(async () => {
@@ -446,9 +440,9 @@ export class AttemptSession {
 
   /** The open tab at `index` in opening order, or an `ACTION_FAILED` the model reads. */
   private tabAt(index: number): AttemptTab {
-    const tab = this.tabs[index];
+    const tab = this.tabs.open[index];
     if (!Number.isSafeInteger(index) || tab === undefined) {
-      const open = this.tabs.length;
+      const open = this.tabs.open.length;
       throw new TestError('ACTION_FAILED', `there is no tab ${String(index + 1)}: ${String(open)} tab${open === 1 ? ' is' : 's are'} open`);
     }
     return tab;
@@ -457,7 +451,7 @@ export class AttemptSession {
   /** Opens a new tab in the attempt's context, as a test asks, and shows it. */
   async newTab(): Promise<AttemptTab> {
     const page = await this.createPage(this.current().context);
-    const tab = this.adopt(page, undefined, undefined);
+    const tab = this.adopt(page, undefined, undefined, 'attempt');
     try {
       await this.inTurn(() => this.show(tab), true);
     } catch (cause) {
@@ -480,7 +474,7 @@ export class AttemptSession {
       await this.ensurePage();
       return this.target(undefined).tab;
     }
-    const tab = this.adopt(await this.createPage(binding.context), undefined, undefined);
+    const tab = this.adopt(await this.createPage(binding.context), undefined, undefined, 'attempt');
     try {
       await this.readied(tab);
     } catch (cause) {
@@ -547,14 +541,12 @@ export class AttemptSession {
   }
 
   /** Records a page as one of the attempt's tabs and watches it for the tabs it opens and for its own close. */
-  private adopt(page: Page, opener: AttemptTab | undefined, target: TargetIdentity | undefined): AttemptTab {
-    this.minted += 1;
+  private adopt(page: Page, opener: AttemptTab | undefined, target: TargetIdentity | undefined, origin: TabOrigin): AttemptTab {
     const tab: AttemptTab = {
-      id: `tab-${String(this.minted)}`, page, opener, target, shownAt: 0,
+      page, opener, target, shownAt: 0,
       refs: new RefRegistry(this.ids), observed: true, observing: Promise.resolve(),
     };
-    if (this.tabs.every((open) => open.page.isClosed())) this.first = tab;
-    this.tabs.push(tab);
+    this.tabs.add(tab, origin);
     this.watchTab(tab);
     return tab;
   }
@@ -568,7 +560,7 @@ export class AttemptSession {
 
   /** A tab the app opened from one of the attempt's tabs joins the tabs. */
   private follow(popup: Page, opener: AttemptTab, from: Page): void {
-    if (opener.page !== from || !this.tabs.includes(opener)) return;
+    if (opener.page !== from || !this.tabs.has(opener)) return;
     this.claimed.add(popup);
     this.join(popup, opener);
   }
@@ -612,7 +604,7 @@ export class AttemptSession {
       this.state.work.then(() => { this.join(popup, opener, target); }, () => undefined);
       return;
     }
-    if (this.state.kind !== 'ready' || popup.isClosed() || this.tabs.some((tab) => tab.page === popup)) return;
+    if (this.state.kind !== 'ready' || popup.isClosed() || this.tabs.open.some((tab) => tab.page === popup)) return;
     if (popup.url() === '') {
       // No document committed yet: a link whose response was a download
       // leaves its tab so, where a person's browser closes it. It joins the
@@ -630,7 +622,7 @@ export class AttemptSession {
       targetIdentity(popup).then((read) => { this.join(popup, opener, read); }, () => undefined);
       return;
     }
-    const tab = this.adopt(popup, opener, target);
+    const tab = this.adopt(popup, opener, target, 'app');
     if (this.popupWaiters.size === 0) return;
     const shown = this.inTurn(() => this.show(tab));
     for (const waiter of this.popupWaiters) waiter(tab, shown);
@@ -645,9 +637,8 @@ export class AttemptSession {
   private closed(tab: AttemptTab, page: Page): void {
     setImmediate(() => {
       const binding = this.state.kind === 'ready' ? this.state.binding : undefined;
-      if (tab.page !== page || !this.tabs.includes(tab) || binding === undefined || !binding.browser.isConnected()) return;
-      this.tabs.splice(this.tabs.indexOf(tab), 1);
-      tab.refs.clear();
+      if (tab.page !== page || !this.tabs.has(tab) || binding === undefined || !binding.browser.isConnected()) return;
+      this.tabs.drop(tab);
       if (binding.page !== page) return;
       const next = this.returnTo(tab);
       if (next === undefined) {
@@ -670,9 +661,9 @@ export class AttemptSession {
   /** The tab shown when `closed` closes: its nearest open opener, else the open tab shown most recently. */
   private returnTo(closed: AttemptTab): AttemptTab | undefined {
     for (let opener = closed.opener; opener !== undefined; opener = opener.opener) {
-      if (this.tabs.includes(opener)) return opener;
+      if (this.tabs.has(opener)) return opener;
     }
-    return this.tabs.reduce<AttemptTab | undefined>((best, tab) => (best === undefined || tab.shownAt > best.shownAt ? tab : best), undefined);
+    return this.tabs.open.reduce<AttemptTab | undefined>((best, tab) => (best === undefined || tab.shownAt > best.shownAt ? tab : best), undefined);
   }
 
   /**
@@ -694,7 +685,7 @@ export class AttemptSession {
     const page = tab.page;
     await this.prepare(tab, binding);
     const now = this.state.kind === 'ready' ? this.state.binding : undefined;
-    if (now?.context !== binding.context || !this.tabs.includes(tab) || page.isClosed()) return;
+    if (now?.context !== binding.context || !this.tabs.has(tab) || page.isClosed()) return;
     this.publish(now, tab);
     await this.video.pageOpened(page);
   }
@@ -726,13 +717,17 @@ export class AttemptSession {
   private async remapTabs(candidate: SessionBinding): Promise<void> {
     const byTarget = new Map<string, Page>();
     for (const page of candidate.context.pages()) byTarget.set((await targetIdentity(page)).targetId, page);
-    this.tabs = this.tabs.filter((tab) => {
+    // `drop` removes from the live list, so walk a copy.
+    const tabs = Array.from(this.tabs.open);
+    for (const tab of tabs) {
       const page = tab.target === undefined ? undefined : byTarget.get(tab.target.targetId);
-      if (page === undefined) return false;
+      if (page === undefined) {
+        this.tabs.drop(tab);
+        continue;
+      }
       tab.page = page;
       this.watchTab(tab);
-      return true;
-    });
+    }
   }
 
   /** Sizes the open page, if any, and every page this attempt opens after it. */
@@ -820,7 +815,7 @@ export class AttemptSession {
     this.invalidate();
     const token = this.token();
     await this.video.pageClosing();
-    this.dropTabs();
+    this.tabs.dropAll();
     for (const page of binding.context.pages()) await page.close();
     this.check(token);
     this.state = { kind: 'ready', binding: { ...binding, page: null } };
@@ -831,7 +826,7 @@ export class AttemptSession {
   async replace(storageState: StorageState | undefined, operation: OperationContext): Promise<void> {
     const previous = this.current();
     await this.video.pageClosing();
-    this.dropTabs();
+    this.tabs.dropAll();
     await this.transition(previous, operation, async () => {
       await previous.context.close();
       const context = await previous.browser.newContext({ ...this.options.contextOptions, ...(storageState === undefined ? {} : { storageState }) });
@@ -846,7 +841,7 @@ export class AttemptSession {
     this.state = { kind: 'closed' };
     this.lifetime.abort();
     this.generation = {};
-    this.dropTabs();
+    this.tabs.dropAll();
     if (state.kind === 'pending') await withinCleanupBudget(state.work, budget);
     const binding = 'binding' in state ? state.binding : undefined;
     if (binding === undefined) return;

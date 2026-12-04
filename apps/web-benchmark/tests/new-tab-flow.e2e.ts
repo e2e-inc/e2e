@@ -8,7 +8,7 @@ test.describe('new tab flow', () => {
 
   test('reads the code in the tab the app opens and enters it back in the original tab', async ({ screen, context }) => {
     const verification = await context.waitForScreen(() => screen.getByTestId('open-tab-button').tap());
-    expect(await verification.title()).toBe('Verification');
+    await expect.poll(() => verification.title()).toBe('Verification');
     const code = await verification.getByText(/^TAB-\d+$/).textContent();
     await verification.close();
     await screen.getByTestId('code-input').fill(code ?? '');

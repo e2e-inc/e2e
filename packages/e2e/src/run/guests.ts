@@ -11,7 +11,7 @@ import { existsSync } from 'node:fs';
 import { copyFile, mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { markAbandonedRejection } from '@e2e-dev/core/lib/internal/abandoned';
-import { classifyError, InfrastructureError, TestError, withHint, type E2EError } from '@e2e-dev/core/lib/internal/errors';
+import { classifyError, classifyErrors, InfrastructureError, TestError, withHint, type E2EError } from '@e2e-dev/core/lib/internal/errors';
 import { keeps, type Keep } from '@e2e-dev/core/lib/internal/recording-modes';
 import { withTimeout } from '@e2e-dev/core/lib/internal/time';
 import type { ArtifactSink } from '@e2e-dev/core/lib/run/fixtures';
@@ -198,7 +198,8 @@ export class AttemptGuestSessions {
     if (closing === undefined) {
       closing = withTimeout(what.close(), this.options.cleanupTimeout, () => new InfrastructureError('CLEANUP_TIMEOUT', 'a host or session the test opened with launch() did not close')).catch(
         (cause: unknown) => {
-          this.failures.push(classifyError(cause));
+          // A close throws what it found as one `AggregateError`: each failure keeps its own code.
+          this.failures.push(...classifyErrors(cause));
         },
       );
       this.closing.set(what, closing);

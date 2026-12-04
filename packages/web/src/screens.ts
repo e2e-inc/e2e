@@ -34,8 +34,9 @@ async function titleOf(page: Page, operation: OperationContext): Promise<string>
 
 export function createScreens(surface: PlaywrightSurface): EngineScreens {
   const describe = async (session: AttemptSession, tab: AttemptTab, operation: OperationContext): Promise<EngineScreen> => {
+    const id = session.idOf(tab);
     const title = await titleOf(tab.page, operation);
-    return { id: tab.id, title, location: tab.page.url(), active: session.shownTab() === tab, first: session.isFirst(tab) };
+    return { id, title, location: tab.page.url(), active: session.shownTab() === tab, first: session.isFirst(tab) };
   };
   return {
     list: (operation) => surface.guard(operation, 'screens', async (current) => {

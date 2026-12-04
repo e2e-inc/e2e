@@ -184,7 +184,7 @@ export interface Electron extends Expectable<ElectronExpectation> {
  * `screen` has, on that window, whichever one is active.
  */
 export interface ElectronScreen extends WindowScreen {
-  /** The window's page's current URL. Rejects once the window has closed. */
+  /** The window's page's current URL. Rejects with `ACTION_FAILED` once the window has closed, and on `screen` while the app has no open window, as `title()` does. */
   url(): Promise<string>;
   /**
    * A locator for a CSS selector in this window, for an element no role,
@@ -195,6 +195,7 @@ export interface ElectronScreen extends WindowScreen {
    * Runs `fn` in the window's page, with the app's own globals, and returns
    * what it returns, which must be JSON. `fn` is sent as source text: it
    * cannot close over the test's variables, so pass them as `arg`.
+   * Rejects with `ACTION_FAILED` in the states `url()` does.
    */
   evaluate<R>(fn: () => R | Promise<R>): Promise<R>;
   /** Runs `fn` in the window's page with `arg`, which must be JSON. */

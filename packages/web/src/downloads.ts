@@ -8,23 +8,26 @@
 
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { Browser, CDPSession, Download, Page } from 'playwright-core';
+import type { Browser, BrowserContext, CDPSession, Download } from 'playwright-core';
 import { EngineError } from '@e2e-dev/core/engine';
 import type { LeaseDownloads } from './provider.ts';
 import { invalidState, message } from './support.ts';
+import { NO_PAGE_OPEN } from './tab-target.ts';
 
 /** One browser-level CDP session per connection: a download behavior lives as long as the session that set it. */
 const browserSessions = new WeakMap<Browser, Promise<CDPSession>>();
 
 /**
- * Has the browser behind `page` save the downloads of the page's context
+ * Has the browser behind `context` save the downloads of every tab of it
  * under `dir` on its own disk, each file named by its download id, with the
- * download events Playwright's waiter reads left on.
+ * download events Playwright's waiter reads left on. The browser names the
+ * context to one of its pages only, so one has to be open.
  */
-export async function saveDownloadsTo(page: Page, dir: string, signal?: AbortSignal): Promise<void> {
-  const context = page.context();
+export async function saveDownloadsTo(context: BrowserContext, dir: string, signal?: AbortSignal): Promise<void> {
   const browser = context.browser();
-  if (browser === null) throw invalidState('the page has no browser to set a download directory on');
+  if (browser === null) throw invalidState('the context has no browser to set a download directory on');
+  const page = context.pages().find((each) => !each.isClosed());
+  if (page === undefined) throw invalidState(NO_PAGE_OPEN);
   const pageSession = await context.newCDPSession(page);
   let browserContextId: string | undefined;
   try {

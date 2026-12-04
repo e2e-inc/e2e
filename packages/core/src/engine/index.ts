@@ -674,7 +674,7 @@ export interface EngineObserveOptions {
 
 /** One open screen of a session: a tab, or a window. */
 export interface EngineScreen {
-  /** Names the screen in `OperationContext.screen` for as long as it is open; never reused within an attempt. */
+  /** Names the screen in `OperationContext.screen` for as long as it is open; never reused within an attempt, and never `FIRST_SCREEN` (`first`), which is not an id: the harness refuses a screen listed under it. */
   readonly id: string;
   /** Its title as a user reads it: a document's title, a window's title bar. Empty when it has none. */
   readonly title: string;
@@ -958,7 +958,10 @@ export interface Engine {
    * give the same name and type works in one test on both. `screen` runs
    * once per screen, and `context.operation()` there names that screen
    * (`OperationContext.screen`); it requires `screens`. A member may not
-   * shadow a core one.
+   * shadow a core one. Return a plain object: only the surface's own
+   * properties are copied, so what a class keeps on its prototype is left
+   * behind, and a copied getter, or a method that is no declared operation,
+   * runs with the core object as `this`.
    */
   readonly members?: {
     readonly context?: EngineFixtureFactory;

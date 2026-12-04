@@ -35,6 +35,7 @@ const PAGES: Readonly<Record<string, string>> = {
   '/popup': `<!doctype html><title>Popup</title><h1>Popup</h1>
     <button id="count" onclick="this.dataset.taps = String(Number(this.dataset.taps ?? 0) + 1)">Count</button>
     <input aria-label="Note">
+    <a id="export" href="/export">Export</a>
     <div draggable="true" id="source" ondragstart="event.dataTransfer.setData('text/plain', 'moved')">Source</div>
     <div id="sink" ondragover="event.preventDefault()" ondrop="this.textContent = event.dataTransfer.getData('text/plain')" style="height: 40px">Sink</div>
     <div style="height: 3000px"></div>`,
@@ -73,6 +74,11 @@ describe('screens', () => {
 
   beforeAll(async () => {
     server = createServer((request, response) => {
+      if (request.url === '/export') {
+        response.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': 'attachment; filename="export.csv"' });
+        response.end('a,b\n');
+        return;
+      }
       const page = PAGES[request.url ?? ''];
       response.writeHead(page === undefined ? 404 : 200, { 'content-type': 'text/html' });
       response.end(page ?? '');
@@ -109,12 +115,15 @@ describe('screens', () => {
     readonly members: (screen: string) => Pick<WebScreen, 'url' | 'goto' | 'evaluate'> & { locator(selector: string): LocatorExpression };
     /** The screens the trace was told an action left. */
     readonly traced: EngineSnapshot[];
+    /** Where the trace was told the app went. */
+    readonly went: string[];
   }
 
   /** Runs `body` on one engine in a running attempt opened at `/opener`. */
   async function withAttempt(body: (attempt: Attempt) => Promise<void>): Promise<void> {
     const engine = web({});
     const traced: EngineSnapshot[] = [];
+    const went: string[] = [];
     await engine.init!({
       runId: 'run-screens', targetName: 'web', projectRoot: process.cwd(),
       app: { site: '127.0.0.1' }, env: {}, headed: false,
@@ -122,13 +131,14 @@ describe('screens', () => {
     });
     await engine.startAttempt!({
       attemptId: 's1', artifactsDir, signal: new AbortController().signal, resolveSecret: noSecrets,
-      ...ignoreTrace, screen: (snapshot) => { traced.push(snapshot); },
+      ...ignoreTrace, screen: (snapshot) => { traced.push(snapshot); }, navigation: (line) => { went.push(line); },
     });
     try {
       await engine.session!.open!(`${url}/opener`, operation(FIRST_SCREEN));
       await body({
         engine,
         traced,
+        went,
         browser: engine.fixtures!['browser']!(fixtureContext()) as Browser,
         members: (screen) => engine.members!.screen!(fixtureContext(screen)) as ReturnType<Attempt['members']>,
       });
@@ -336,6 +346,37 @@ describe('screens', () => {
       expect(reopened).toMatchObject({ title: 'Other', active: true, first: true });
       expect([opener!.id, popup.id]).not.toContain(reopened!.id);
       expect((await engine.observe!(operation(FIRST_SCREEN))).location).toBe(`${url}/other`);
+    });
+  });
+
+  it('the browser hears a response, a request, and a download from a tab that is not the active one', async () => {
+    await withAttempt(async ({ engine, browser, members }) => {
+      const popup = await openPopup(engine);
+      await engine.screens!.activate(popup.id, operation());
+      // The popup is the active tab; `screen` stays on the first one, where the request is made.
+      const [response, request] = await Promise.all([
+        browser.waitForResponse('**/other', { timeout: 10_000 }),
+        browser.waitForRequest((candidate) => candidate.url.endsWith('/other'), { timeout: 10_000 }),
+        members(FIRST_SCREEN).evaluate("fetch('/other').then((answer) => answer.status)"),
+      ]);
+      expect(response).toMatchObject({ url: `${url}/other`, status: 200 });
+      expect(await response.text()).toContain('Other');
+      expect(request).toMatchObject({ url: `${url}/other`, method: 'GET' });
+
+      await engine.screens!.activate(FIRST_SCREEN, operation());
+      const download = await browser.waitForDownload(() => tap(engine, { kind: 'selector', selector: '#export' }, popup.id), { timeout: 10_000 });
+      expect(download.suggestedFilename).toBe('export.csv');
+      expect(existsSync(download.absolutePath)).toBe(true);
+    });
+  });
+
+  it('the trace leaves a navigation the engine made in a background tab to its step, and tells one the app made there', async () => {
+    await withAttempt(async ({ engine, members, went }) => {
+      const popup = await openPopup(engine);
+      await members(popup.id).goto('/other');
+      await members(popup.id).evaluate("setTimeout(() => { location.href = '/popup'; }, 0)");
+      await expect.poll(() => [...went], { timeout: 10_000 }).toContain(`a background tab navigated to ${url}/popup`);
+      expect(went.filter((line) => line.endsWith('/other'))).toEqual([]);
     });
   });
 

@@ -5,12 +5,13 @@
  * name, and it closes with the test or through its own `close()`.
  */
 
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
+import { encodeSync } from '@swc/anyformat-image';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { StepExecutor, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
 import type { RunOutcome } from '../../src/run/runner.ts';
-import { createFakeEngine, type FakeEngineBehavior, type FakeEngineHandle } from '../helpers/fake-engine.ts';
+import { createFakeEngine, FAKE_APP, FAKE_APP_URL, type FakeEngineBehavior, type FakeEngineHandle } from '../helpers/fake-engine.ts';
 import { nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { engineConfig } from '../helpers/fixture-config.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
@@ -367,6 +368,46 @@ describe('a test that lists a session whose setup failed', { timeout: 60_000 }, 
       expect(result.status).toBe('skipped');
       expect(result.skip).toMatchObject({ cause: 'setup-failed', reason: 'setup for session "reviewer" failed' });
       expect(fake.siblings).toHaveLength(0);
+    } finally {
+      project.cleanup();
+    }
+  });
+});
+
+const SCREENSHOTS = `import { test, expect } from 'e2e';
+
+test('Both users see the counter', async ({ app, screen, context }) => {
+  const reviewer = await context.create({ name: 'Reviewer' });
+  await app.open('/');
+  await reviewer.app.open('/');
+  await expect(screen).toHaveScreenshot({ timeout: 1000 });
+  await expect(reviewer.screen).toHaveScreenshot({ timeout: 1000 });
+  await expect(reviewer.screen).toHaveScreenshot({ timeout: 1000 });
+  await expect(reviewer.screen).toHaveScreenshot('reviewer-home.png', { timeout: 1000 });
+});
+`;
+
+describe('toHaveScreenshot on a made context', { timeout: 60_000 }, () => {
+  it('keeps its screenshots beside the test file, the unnamed ones under the context\'s name', async () => {
+    const [width, height] = [1280, 720];
+    const data = new Uint8Array(encodeSync({ width, height, data: new Uint8Array(width * height * 4).fill(255) }, { format: 'png' }));
+    const fake = createFakeEngine({ platform: 'web', sibling: true, scene, pixels: () => ({ pixels: { data, mediaType: 'image/png', width, height, scale: 1 } }) });
+    const { outcome, project } = await runProject(
+      { 'tests/shots.e2e.ts': SCREENSHOTS },
+      { appUrl: FAKE_APP_URL, config: { targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }] }, runOptions: { updateSnapshots: true } },
+    );
+    try {
+      const attempt = resultByTitle(outcome, 'Both users see the counter').attempts[0]!;
+      expect(attempt.error).toBeUndefined();
+      expect(attempt.status).toBe('passed');
+      const suffix = `-fake-${process.platform}.png`;
+      expect(readdirSync(path.join(project.dir, 'tests', 'shots.e2e.ts-snapshots')).toSorted()).toEqual([
+        `both-users-see-the-counter--reviewer-1${suffix}`,
+        `both-users-see-the-counter--reviewer-2${suffix}`,
+        `both-users-see-the-counter-1${suffix}`,
+        `reviewer-home${suffix}`,
+      ]);
+      expect(attempt.steps.filter((step) => step.api === 'expect.toHaveScreenshot').map((step) => step.actor)).toEqual([undefined, 'Reviewer', 'Reviewer', 'Reviewer']);
     } finally {
       project.cleanup();
     }

@@ -17,6 +17,8 @@ export interface FakeScreens {
   add(title: string): string;
   /** The open screens, in the order they opened. */
   list(): readonly EngineScreen[];
+  /** Changes what the engine answers `screens.list` with from now on: another order, a screen left out, an id the contract refuses. */
+  relist(answer: (open: readonly EngineScreen[]) => readonly EngineScreen[]): void;
 }
 
 export function createFakeScreens(options: {
@@ -29,6 +31,7 @@ export function createFakeScreens(options: {
   const open: { readonly id: string; readonly title: string }[] = [{ id: first, title: 'Main' }];
   let active = first;
   let minted = 1;
+  let answer = (listed: readonly EngineScreen[]): readonly EngineScreen[] => listed;
 
   const add = (title: string): string => {
     minted += 1;
@@ -46,10 +49,13 @@ export function createFakeScreens(options: {
   return {
     add,
     list,
+    relist: (next) => {
+      answer = next;
+    },
     hooks: {
       async list(operation) {
         options.record('screens.list', operation);
-        return list();
+        return answer(list());
       },
       async activate(id, operation) {
         options.record(`screens.activate(${id})`, operation);

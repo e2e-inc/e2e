@@ -12,7 +12,7 @@
  * says which URLs a test may open.
  */
 
-import type { Download, Request, Response, Route } from 'playwright-core';
+import type { BrowserContext, Download, Page, Request, Response, Route } from 'playwright-core';
 import type { ActionOptions, Expectable, JsonValue, Locator, Screen, TextMatch, WebResponse } from '@e2e-dev/core';
 import {
   Deadline,
@@ -330,10 +330,10 @@ export interface BrowserTab {
 
 /**
  * The browser the attempt drives, showing one active tab. Navigation, reads,
- * `locator`, `frameLocator`, `evaluate`, `waitForResponse`, `waitForRequest`,
- * `waitForDownload`, the keyboard and mouse, and `expect(browser)` act on the active
- * tab, while `screen` stays on the first one; cookies, routes, and dialog handlers cover the whole browser, every
- * tab included. A tab the app opens (a `target="_blank"` link,
+ * `locator`, `frameLocator`, `evaluate`, the keyboard and mouse, and
+ * `expect(browser)` act on the active tab, while `screen` stays on the first
+ * one; cookies, routes, dialog handlers, `waitForResponse`, `waitForRequest`,
+ * and `waitForDownload` cover the whole browser, every tab included. A tab the app opens (a `target="_blank"` link,
  * `window.open`) joins `tabs()` but does not become active on its own:
  * `waitForPopup` makes the tab its trigger opens active, and `activate`
  * any other. When the active tab closes, the tab that opened it is active
@@ -409,7 +409,7 @@ export interface Browser extends Expectable<BrowserExpectation> {
   /** Removes all routes registered by this browser fixture, preserving the configured headers. */
   unrouteAll(): Promise<void>;
   /**
-   * Waits for a response on the active tab matching a URL pattern, a
+   * Waits for a response in any tab matching a URL pattern, a
    * `{ method, url }` matcher, or a predicate. The predicate runs per response
    * until one returns or resolves to a truthy value; throwing fails the wait
    * with the predicate's own error.
@@ -419,7 +419,7 @@ export interface Browser extends Expectable<BrowserExpectation> {
     options?: { timeout?: number },
   ): Promise<PageResponse>;
   /**
-   * Waits for a request on the active tab matching a URL pattern, a
+   * Waits for a request from any tab matching a URL pattern, a
    * `{ method, url }` matcher, or a predicate, and resolves when the page sends
    * it before any response arrives. Predicate matching and errors work the
    * same way as in `waitForResponse`.
@@ -470,12 +470,12 @@ export interface Browser extends Expectable<BrowserExpectation> {
   waitForPopup(trigger: () => Promise<void>, options?: { timeout?: number }): Promise<BrowserTab>;
   /** Opens a blank tab in the same browser context, sharing its cookies and storage, and makes it the active tab. */
   newTab(): Promise<BrowserTab>;
-  /** Runs a trigger and waits for its download. */
+  /** Runs a trigger and waits for its download, in whichever tab it starts. */
   waitForDownload(
     trigger: () => Promise<void>,
     options?: { timeout?: number },
   ): Promise<{ path: string; absolutePath: string; suggestedFilename: string }>;
-  /** Runs one trigger and waits for the requested number of completed downloads. */
+  /** Runs one trigger and waits for the requested number of completed downloads, in whichever tabs they start. */
   waitForDownloads(
     trigger: () => Promise<void>,
     options: { count: number; timeout?: number },
@@ -537,6 +537,25 @@ interface StoredRoute {
 type DownloadedFile = { path: string; absolutePath: string; suggestedFilename: string };
 
 /**
+ * Hears the downloads of every tab of a context, the ones that open later
+ * too, until what it returns is called. Playwright tells a download to its
+ * page only, and the trigger's tab need not be the active one.
+ */
+function onDownloads(context: BrowserContext, listener: (download: Download) => void): () => void {
+  const watched = new Set<Page>();
+  const watch = (page: Page): void => {
+    watched.add(page);
+    page.on('download', listener);
+  };
+  for (const page of context.pages()) watch(page);
+  context.on('page', watch);
+  return () => {
+    context.off('page', watch);
+    for (const page of watched) page.off('download', listener);
+  };
+}
+
+/**
  * Runs `trigger` once and saves the first `count` downloads it starts, in
  * start order, each attached as a `download` artifact. One budget bounds the
  * start, completion and save of every file; on failure the unfinished
@@ -574,9 +593,9 @@ async function collectDownloads(
   try {
     return await withTimeout(surface.guard({ ...operation, signal }, 'download', async (currentOperation) => {
       requireOpen();
-      const page = surface.requirePage();
+      const browserContext = surface.requireContext();
       const remote = surface.remoteDownloads();
-      if (remote !== undefined) await saveDownloadsTo(page, remote.dir, currentOperation.signal);
+      if (remote !== undefined) await saveDownloadsTo(browserContext, remote.dir, currentOperation.signal);
       requireOpen();
       let allStarted!: () => void;
       const received = new Promise<void>((resolve) => { allStarted = resolve; });
@@ -585,8 +604,7 @@ async function collectDownloads(
         started.push(download);
         if (started.length === count) allStarted();
       };
-      stopListening = () => { page.off('download', onDownload); };
-      page.on('download', onDownload);
+      stopListening = onDownloads(browserContext, onDownload);
       const triggerStart = Date.now();
       try {
         await trigger();
@@ -825,15 +843,15 @@ export function createBrowserFixture(surface: PlaywrightSurface, context: Engine
     reload: (options) =>
       navigation('browser.reload', options, (operation) => surface.navigating(async () => {
         await surface.requirePage().reload({ waitUntil: 'load', timeout: operation.timeoutMs });
-      })),
+      }, operation)),
     back: (options) =>
       navigation('browser.back', options, (operation) => surface.navigating(async () => {
         await surface.requirePage().goBack({ waitUntil: 'load', timeout: operation.timeoutMs });
-      })),
+      }, operation)),
     forward: (options) =>
       navigation('browser.forward', options, (operation) => surface.navigating(async () => {
         await surface.requirePage().goForward({ waitUntil: 'load', timeout: operation.timeoutMs });
-      })),
+      }, operation)),
     url: () => currentUrl(),
     title: () => currentTitle(),
     waitForURL: (url, options) => {
@@ -980,17 +998,19 @@ export function createBrowserFixture(surface: PlaywrightSurface, context: Engine
       const match = waitMatcher(toWaitPattern('browser.waitForResponse', pattern), (response: Response) => response.request(), failures);
       const operation = context.operation(stepTimeout(options?.timeout, 'browser.waitForResponse'));
       return surface.guard(operation, 'waitForResponse', async (currentOperation) => {
-        const page = await surface.ensurePage();
+        // On the context: the tab that answers need not be the active one, as `screen` stays on the first.
+        const browserContext = surface.requireContext();
         // Ends the body reads of the responses the wait passed over once it settles,
         // so a predicate still reading one stops instead of holding it for the attempt.
         const waited = new AbortController();
         const reads = AbortSignal.any([currentOperation.signal, waited.signal]);
         try {
           const view = viewOnce((response: Response) => responseView(response, reads));
-          const response = await page.waitForResponse(
-            match((candidate) => view(candidate).response),
-            { timeout: currentOperation.timeoutMs, signal: currentOperation.signal },
-          );
+          const response = await browserContext.waitForEvent('response', {
+            predicate: match((candidate) => view(candidate).response),
+            timeout: currentOperation.timeoutMs,
+            signal: currentOperation.signal,
+          });
           return view(response).settle();
         } finally {
           waited.abort();
@@ -1003,12 +1023,12 @@ export function createBrowserFixture(surface: PlaywrightSurface, context: Engine
       const match = waitMatcher(toWaitPattern('browser.waitForRequest', pattern), (request: Request) => request, failures);
       const operation = context.operation(stepTimeout(options?.timeout, 'browser.waitForRequest'));
       return surface.guard(operation, 'waitForRequest', async (currentOperation) => {
-        const page = await surface.ensurePage();
         const view = viewOnce(webRequest);
-        const request = await page.waitForRequest(
-          match(view),
-          { timeout: currentOperation.timeoutMs, signal: currentOperation.signal },
-        );
+        const request = await surface.requireContext().waitForEvent('request', {
+          predicate: match(view),
+          timeout: currentOperation.timeoutMs,
+          signal: currentOperation.signal,
+        });
         return view(request);
       }, failures.translate);
     },
