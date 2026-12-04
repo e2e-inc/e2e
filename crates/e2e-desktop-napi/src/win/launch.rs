@@ -125,7 +125,16 @@ fn command_line(executable: &Path, arguments: &[String]) -> String {
 
 /// The environment block of a launch: every variable given and the launch token, one entry per name (Windows reads
 /// names in any case), sorted as Windows keeps a block, each `NAME=value` NUL-terminated, and one more NUL to end it.
-fn environment_block(environment: &[(String, String)], token: &str) -> Vec<u16> {
+/// A name or a value with a NUL, or a name with `=`, is refused: it would end its entry early and start another, or
+/// end the block, which can drop the launch token.
+fn environment_block(environment: &[(String, String)], token: &str) -> Outcome<Vec<u16>> {
+    if let Some((name, _)) = environment.iter().find(|(name, value)| name.contains(['\0', '=']) || value.contains('\0')) {
+        let shown: String = name.chars().filter(|character| *character != '\0').collect();
+        return Err(Failure::refused(
+            codes::INVALID_ARGS,
+            format!("the environment variable \"{shown}\" has a NUL in its name or value, or a = in its name, which Windows cannot carry"),
+        ));
+    }
     let mut entries: Vec<(String, String)> =
         environment.iter().filter(|(name, _)| !name.is_empty() && !name.eq_ignore_ascii_case(TOKEN_VARIABLE)).cloned().collect();
     entries.push((TOKEN_VARIABLE.to_owned(), token.to_owned()));
@@ -137,7 +146,7 @@ fn environment_block(environment: &[(String, String)], token: &str) -> Vec<u16> 
         block.push(0);
     }
     block.push(0);
-    block
+    Ok(block)
 }
 
 /// The failure of a launch none of whose processes carries its token, with the copies that ran before it.
@@ -168,7 +177,7 @@ pub fn launch(request: LaunchRequest) -> Outcome<Launched> {
     let label = executable.display().to_string();
     let before = process::running_image(&label);
     let mut command = super::text_arg(&command_line(&executable, &request.arguments), "launch")?;
-    let block = environment_block(&request.environment, &request.token);
+    let block = environment_block(&request.environment, &request.token)?;
     let application = wide(&label);
     let directory = executable.parent().map(|parent| wide(&parent.to_string_lossy()));
     let startup = STARTUPINFOW {
@@ -270,8 +279,17 @@ mod tests {
 
     #[test]
     fn writes_one_entry_per_name_and_the_token() {
-        let block = environment_block(&[("Path".into(), "C:\\x".into()), ("PATH".into(), "C:\\y".into()), ("e2e_desktop_launch".into(), "old".into())], "new");
+        let block = environment_block(&[("Path".into(), "C:\\x".into()), ("PATH".into(), "C:\\y".into()), ("e2e_desktop_launch".into(), "old".into())], "new")
+            .expect("a valid environment");
         let text = String::from_utf16(&block).expect("utf-16");
         assert_eq!(text, "E2E_DESKTOP_LAUNCH=new\0Path=C:\\x\0\0");
+    }
+
+    #[test]
+    fn refuses_an_entry_that_would_end_early_or_split() {
+        for (name, value) in [("A\0B", "x"), ("A=B", "x"), ("A", "x\0B=y"), ("A", "x\0\0")] {
+            let refused = environment_block(&[(name.into(), value.into())], "token").expect_err(name);
+            assert_eq!(refused.code, crate::failure::codes::INVALID_ARGS);
+        }
     }
 }
