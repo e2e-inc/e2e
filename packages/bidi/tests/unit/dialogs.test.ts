@@ -42,6 +42,22 @@ describe('DialogRouter', () => {
     expect(router.take()?.message).toMatch(/already answered/);
   });
 
+  it('reports an answer a handler started without awaiting it, once that answer failed', async () => {
+    const router = new DialogRouter();
+    const answers: boolean[] = [];
+    router.add((dialog) => {
+      void dialog.accept();
+    });
+    router.dispatch({ ...opened('unawaited'), answer: async (accept) => {
+      answers.push(accept);
+      await new Promise((resolve) => setImmediate(resolve));
+      if (accept) throw new Error('the browser refused the answer');
+    } });
+    await router.settled();
+    expect(answers).toEqual([true, false]);
+    expect(router.take()?.message).toMatch(/refused/);
+  });
+
   it('keeps a handler of an earlier attempt out of the next one', async () => {
     const router = new DialogRouter();
     let fail: (error: Error) => void = () => undefined;

@@ -94,19 +94,27 @@ export class DialogRouter {
       given = dialog.answer(accept, text);
       await given;
     };
+    /** The handler's call: a handler that does not await it (`void dialog.accept()`) leaves no unhandled rejection; the router reports the failure. */
+    const call = (accept: boolean, text?: string): Promise<void> => {
+      const answering = decide(accept, text);
+      answering.catch(() => undefined);
+      return answering;
+    };
     const shown: Dialog = {
       type: dialog.type,
       message: dialog.message,
       defaultValue: dialog.defaultValue,
-      accept: (text) => decide(true, text),
-      dismiss: () => decide(false),
+      accept: (text) => call(true, text),
+      dismiss: () => call(false),
     };
     try {
       if (handler === 'accept') await dialog.answer(true);
       else if (handler === 'dismiss') await dialog.answer(false);
       else {
         await handler(shown);
-        if (given === undefined) {
+        // A handler can return before the answer it started settles: the dialog is answered only once that answer is.
+        if (given !== undefined) await given;
+        else {
           await dialog.answer(false).catch(() => undefined);
           latch(new EngineError('INVALID_STATE', `dialog handler returned without calling accept or dismiss for ${dialog.type} dialog: ${dialog.message}`, { retryable: false }));
         }
