@@ -174,14 +174,14 @@ jobs:
           path: ~/.agent-device/apple-runner/derived
           key: agent-device-runner-${{ inputs.agent-device-version }}-${{ runner.os }}-${{ hashFiles('packages/mobile/package.json') }}
       # `bootstatus -b` boots a device when it is not up yet and waits for it.
-      # Two simulators, the picked one and a clone of it, so the run drives
-      # two workers (e2e.config.ts reads the comma-separated UDIDs). The
+      # One simulator: the hosted Mac has 3 vCPUs and 7 GB, and with a second
+      # one booted beside it every engine call timed out. The
       # runtime is pinned: the accessibility bridge reports control state
       # differently from one iOS release to the next (on 26.2 a selected tab
       # or radio carries no `selected`, and an empty field reports its
       # placeholder as its value), and the suites are verified on 26.5. Bump
       # IOS_RUNTIME on purpose, with a local run on that runtime first.
-      - name: Boot two simulators
+      - name: Boot the simulator
         env:
           IOS_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-26-5
         run: |
@@ -201,15 +201,9 @@ jobs:
             process.exit(1);
           ')"
           UDID="${PICK%% *}"
-          SECOND="$(xcrun simctl clone "$UDID" "iPhone 17 Pro (2)")"
-          echo "booting ${PICK#* } ($UDID) and its clone ($SECOND)"
-          # Both boots start before either is waited on: one after the other
-          # took about 130 s on this runner.
-          xcrun simctl boot "$UDID"
-          xcrun simctl boot "$SECOND"
-          xcrun simctl bootstatus "$UDID"
-          xcrun simctl bootstatus "$SECOND"
-          echo "E2E_MOBILE_BENCHMARK_IOS_DEVICE=$UDID,$SECOND" >> "$GITHUB_ENV"
+          echo "booting ${PICK#* } ($UDID)"
+          xcrun simctl bootstatus "$UDID" -b
+          echo "E2E_MOBILE_BENCHMARK_IOS_DEVICE=$UDID" >> "$GITHUB_ENV"
       # A test that fails gets a second pass, alone, with the tests that
       # passed left out (`--last-failed` reads the report the first pass
       # wrote). agent-device's runtime has episodes of its own on a shared CI
