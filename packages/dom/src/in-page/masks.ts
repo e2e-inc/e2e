@@ -30,7 +30,8 @@ export function placeMasks(selector: string): MaskState {
   // The caret is hidden by a constructed sheet in the document and every shadow root: it changes no element's style, a
   // style-src policy does not block it, and a shadow root that resets inherited styles (`:host { all: initial }`) gets it too.
   const caret = new CSSStyleSheet();
-  caret.replaceSync('input, textarea, [contenteditable], [contenteditable] * { caret-color: transparent !important; }');
+  // Every element, not only fields and editing hosts: a document in design mode has a caret anywhere.
+  caret.replaceSync('* { caret-color: transparent !important; }');
   const adopted: (Document | ShadowRoot)[] = [];
   const visit = (root: Document | ShadowRoot): void => {
     adopted.push(root);
