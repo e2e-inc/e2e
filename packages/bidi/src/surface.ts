@@ -485,6 +485,13 @@ export class BidiSurface {
       const tab = await budget.send(() => this.newTab(generation));
       // A teardown can land between the tab's last check and here: then a later attempt holds the surface.
       if (generation !== this.generation) throw superseded();
+      try {
+        // The step may have ended while the tab opened: then it shows nothing and keeps no tab the step did not finish.
+        budget.check();
+      } catch (cause) {
+        await this.closeContext(tab).catch(() => undefined);
+        throw cause;
+      }
       this.shown = tab;
       for (const each of old) await budget.send(() => this.closeContext(each));
     });

@@ -251,6 +251,20 @@ describe('BidiSurface budgets', () => {
     expect(fake.calls('storage.deleteCookies')).toHaveLength(1);
   });
 
+  it('shows and keeps no tab a restart opened after its step timed out', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    const shown = surface.shownTab().context;
+    const created = deferred<Answer>();
+    fake.answers.set('browsingContext.create', () => created.promise);
+    await expect(surface.restart(operation(BUDGET_MS))).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+    fake.answers.delete('browsingContext.create');
+    created.resolve({ result: { context: 'late' } });
+    await vi.waitFor(() => expect(fake.calls('browsingContext.close').map((each) => each.params['context'])).toContain('late'));
+    expect(surface.shownTab().context).toBe(shown);
+    expect(surface.openTabs().map((tab) => tab.context)).toEqual([shown]);
+  });
+
   it('sizes no more tabs once the step timed out', async () => {
     const fake = fakeBrowser();
     const surface = await started(fake);
