@@ -62,6 +62,9 @@ systems, set [`snapshotPathTemplate`](/reference/config#snapshotpathtemplate):
 snapshotPathTemplate: '__screenshots__/{testFilePath}/{arg}-{target}{ext}',
 ```
 
+A workflow that uploads the screenshots, like the one under
+[In CI](#in-ci), then uploads that folder.
+
 When the app changes on purpose, rewrite the screenshots that differ and
 write the missing ones. The run then passes:
 
