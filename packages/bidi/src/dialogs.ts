@@ -122,7 +122,9 @@ export class DialogRouter {
         // A handler can return before the answer it started settles: the dialog is answered only once that answer is.
         if (given !== undefined) await given;
         else {
-          await dialog.answer(false).catch(() => undefined);
+          // The router's dismissal is the dialog's one answer: a callback the handler kept and calls later is refused and never reaches the browser, where it could answer a newer prompt.
+          given = dialog.answer(false);
+          await given.catch(() => undefined);
           latch(new EngineError('INVALID_STATE', `dialog handler returned without calling accept or dismiss for ${dialog.type} dialog: ${dialog.message}`, { retryable: false }));
         }
       }
@@ -130,7 +132,10 @@ export class DialogRouter {
       latch(isE2EError(cause) || cause instanceof EngineError ? cause : new EngineError('ENGINE_FAILURE', `dialog handler failed: ${cause instanceof Error ? cause.message : String(cause)}`, { retryable: false, cause }));
       // A handler that failed while its answer was in flight (a second call beside the first) has answered: dismiss only when the browser took none.
       const took = given === undefined ? false : await given.then(() => true, () => false);
-      if (!took) await dialog.answer(false).catch(() => undefined);
+      if (!took) {
+        given = dialog.answer(false);
+        await given.catch(() => undefined);
+      }
     }
   }
 }

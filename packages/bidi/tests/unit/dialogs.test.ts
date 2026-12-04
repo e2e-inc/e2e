@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DialogRouter, type OpenedDialog } from '../../src/dialogs.ts';
+import { DialogRouter, type Dialog, type OpenedDialog } from '../../src/dialogs.ts';
 
 const opened = (message: string): OpenedDialog => ({ type: 'alert', message, defaultValue: '', answer: () => Promise.resolve() });
 
@@ -72,6 +72,41 @@ describe('DialogRouter', () => {
     await router.settled();
     expect(answers).toEqual([true]);
     expect(router.take()?.message).toMatch(/already answered/);
+  });
+
+  it('refuses a kept callback once the router dismissed the dialog itself', async () => {
+    const router = new DialogRouter();
+    const answers: boolean[] = [];
+    let kept: Dialog | undefined;
+    router.add((dialog) => {
+      kept = dialog;
+    });
+    router.dispatch({ ...opened('kept'), answer: (accept) => {
+      answers.push(accept);
+      return Promise.resolve();
+    } });
+    await router.settled();
+    expect(router.take()?.message).toMatch(/returned without calling accept or dismiss/);
+    await expect(kept!.accept('late')).rejects.toThrow(/already answered/);
+    expect(answers).toEqual([false]);
+  });
+
+  it('refuses a kept callback once the router dismissed the dialog of a failed handler', async () => {
+    const router = new DialogRouter();
+    const answers: boolean[] = [];
+    let kept: Dialog | undefined;
+    router.add((dialog) => {
+      kept = dialog;
+      throw new Error('the handler broke');
+    });
+    router.dispatch({ ...opened('broken'), answer: (accept) => {
+      answers.push(accept);
+      return Promise.resolve();
+    } });
+    await router.settled();
+    expect(router.take()?.message).toMatch(/the handler broke/);
+    await expect(kept!.dismiss()).rejects.toThrow(/already answered/);
+    expect(answers).toEqual([false]);
   });
 
   it('keeps a handler of an earlier attempt out of the next one', async () => {
