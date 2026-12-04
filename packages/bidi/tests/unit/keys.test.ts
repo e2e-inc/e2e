@@ -45,6 +45,14 @@ describe('parseChord', () => {
     expect(parseChord('a+b')).toBeUndefined();
   });
 
+  it('refuses a name every object inherits, which is no key', () => {
+    for (const key of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      expect(hasKey(key)).toBe(false);
+      expect(parseChord(key)).toBeUndefined();
+      expect(parseChord(`Shift+${key}`)).toBeUndefined();
+    }
+  });
+
   it('knows the numpad and the sided modifiers', () => {
     for (const key of ['NumpadEnter', 'NumpadDecimal', 'Numpad0', 'ShiftLeft', 'ControlRight', 'Meta']) expect(hasKey(key)).toBe(true);
   });

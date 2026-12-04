@@ -122,7 +122,7 @@ function platformModifier(name: string): string {
  * protocol would read a private-use one as a raw WebDriver key code.
  */
 export function hasKey(name: string): boolean {
-  if (KEY_CODES[platformModifier(name)] !== undefined || CODE_KEYS[name] !== undefined || name === '\n' || name === '\r') return true;
+  if (own(KEY_CODES, platformModifier(name)) !== undefined || own(CODE_KEYS, name) !== undefined || name === '\n' || name === '\r') return true;
   return [...name].length === 1 && parseKey(name)?.key.kind === 'char';
 }
 
@@ -131,7 +131,12 @@ function keyValue(name: string): string {
   // A line break is the Enter key, as a person types it.
   if (name === '\n' || name === '\r') return KEY_CODES.Enter!;
   const resolved = platformModifier(name);
-  return KEY_CODES[resolved] ?? CODE_KEYS[resolved]?.[0] ?? resolved;
+  return own(KEY_CODES, resolved) ?? own(CODE_KEYS, resolved)?.[0] ?? resolved;
+}
+
+/** A table's own entry for a name: `constructor` and the other names every object inherits are no key. */
+function own<T>(table: Readonly<Record<string, T>>, name: string): T | undefined {
+  return Object.hasOwn(table, name) ? table[name] : undefined;
 }
 
 /**
@@ -153,7 +158,7 @@ export function parseChord(chord: string): { readonly key: string; readonly modi
     modifiers.push(part);
   }
   if (!hasKey(last)) return undefined;
-  const code = CODE_KEYS[last];
+  const code = own(CODE_KEYS, last);
   const key = code === undefined ? last : modifiers.includes('Shift') ? code[1] : code[0];
   return { key, modifiers };
 }
