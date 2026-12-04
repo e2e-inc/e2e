@@ -1,0 +1,90 @@
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { DeviceRequest } from '@e2e-dev/mobile';
+import { agentDevice } from '../../src/daemon.ts';
+import { argent } from '../../src/provider.ts';
+
+let root: string;
+let simRemote: string;
+let calls: string;
+
+// A sim-remote that records its arguments and answers like one whose machine has a booted iPhone.
+const FAKE = `#!/bin/sh
+echo "$*" >>"$FAKE_CALLS"
+case "$1 $2" in
+  "login "*) echo "Acquired machine m1." ;;
+  "simctl list") echo '{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-26-0":[{"udid":"U1","name":"'"$FAKE_SIMULATOR"'","state":"Booted"}]}}' ;;
+esac
+`;
+
+beforeEach(async () => {
+  root = await mkdtemp(path.join(tmpdir(), 'argent-provider-'));
+  simRemote = path.join(root, 'bin', 'sim-remote');
+  calls = path.join(root, 'calls');
+  await mkdir(path.dirname(simRemote));
+  await writeFile(simRemote, FAKE);
+  await chmod(simRemote, 0o755);
+  await writeFile(calls, '');
+  // Lease directories, the cache and sim-remote's socket all land under `root`.
+  vi.stubEnv('TMPDIR', root);
+  vi.stubEnv('HOME', root);
+  vi.stubEnv('XDG_CACHE_HOME', '');
+});
+
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  await rm(root, { recursive: true, force: true });
+});
+
+const request = (overrides: Partial<DeviceRequest> = {}, env: DeviceRequest['env'] = {}): DeviceRequest => ({
+  platform: 'ios', runId: 'run-a', targetName: 'ios', slot: 0, slots: 1, agentDeviceVersion: agentDevice().version,
+  projectRoot: root, signal: new AbortController().signal, log: vi.fn(),
+  env: { ARGENT_CLOUD_API_KEY: 'key', PATH: process.env['PATH'], SIM_REMOTE_BIN: simRemote, FAKE_CALLS: calls, FAKE_SIMULATOR: 'iPhone 17', ...env },
+  ...overrides,
+});
+
+const recorded = async () => (await readFile(calls, 'utf8')).split('\n').filter(Boolean);
+const leaseDirs = async () => (await readdir(root)).filter((entry) => entry.startsWith('e2e-argent-'));
+
+it.each<[string, Partial<DeviceRequest>, DeviceRequest['env']]>([
+  ['no API key', {}, { ARGENT_CLOUD_API_KEY: '' }],
+  ['an Android target', { platform: 'android' }, {}],
+  ['another agent-device version', { agentDeviceVersion: '0.0.1' }, {}],
+  ['a missing build', { appPath: '/nonexistent/App.app' }, {}],
+  ['no sim-remote', {}, { SIM_REMOTE_BIN: '/nonexistent/sim-remote' }],
+])('refuses %s as a configuration error before calling sim-remote', async (_, overrides, env) => {
+  await expect(argent().acquire(request(overrides, env))).rejects.toMatchObject({ name: 'ConfigurationError', code: 'INVALID_CONFIG' });
+  expect(await recorded()).toEqual([]);
+  expect(await leaseDirs()).toEqual([]);
+});
+
+it.each([{ acquireTimeout: 0 }, { acquireTimeout: Number.NaN }, { reversePorts: [70_000] }, { reversePorts: '8081' as unknown as number[] }])('refuses option %o as a configuration error', (options) => {
+  expect(() => argent(options)).toThrow(expect.objectContaining({ name: 'ConfigurationError', code: 'INVALID_CONFIG' }));
+});
+
+it('logs out, stops the session daemon and removes the lease when acquire fails after login, and keeps its logs', async () => {
+  const log = vi.fn();
+  await expect(argent({ device: 'iPhone 99' }).acquire(request({ log }))).rejects.toThrow(/no simulator named "iPhone 99"/);
+  const made = await recorded();
+  expect(made[0]).toMatch(/^login /);
+  expect(made.slice(-2)).toEqual(['logout', 'daemon stop']);
+  expect(await leaseDirs()).toEqual([]);
+  const kept = log.mock.calls.map(([line]) => /diagnostic logs in (\S+)/.exec(String(line))?.[1]).find(Boolean);
+  expect(kept).toBeDefined();
+  expect((await stat(path.dirname(kept!))).mode & 0o777).toBe(0o700);
+});
+
+it('rejects a runner archive that does not match the release sha256, and does not cache it', async () => {
+  const fetch = vi.fn(async (url: string) => (url.endsWith('.manifest.json')
+    ? Response.json({ sha256: 'a'.repeat(64), platform_target: 'iphonesimulator' })
+    : new Response('not the runner')));
+  vi.stubGlobal('fetch', fetch);
+  await expect(argent().acquire(request())).rejects.toThrow(/does not match its release sha256/);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect((await recorded()).slice(-2)).toEqual(['logout', 'daemon stop']);
+  const caches = path.join(root, ...(process.platform === 'darwin' ? ['Library', 'Caches'] : ['.cache']), 'e2e-argent');
+  expect((await readdir(caches)).filter((entry) => entry.includes('runner-'))).toEqual([]);
+});

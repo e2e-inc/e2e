@@ -45,6 +45,12 @@ const SHIMS = fileURLToPath(new URL('../shims/', import.meta.url));
  */
 export function argent(options: ArgentOptions = {}): DeviceProvider {
   rejectUnknownKeys('argent()', options, ['device', 'acquireTimeout', 'reversePorts', 'simRemote']);
+  if (options.acquireTimeout !== undefined && !(Number.isInteger(options.acquireTimeout) && options.acquireTimeout > 0)) {
+    throw new ConfigurationError('INVALID_CONFIG', `argent(): acquireTimeout must be a positive whole number of seconds, not ${String(options.acquireTimeout)}`);
+  }
+  if (options.reversePorts !== undefined && !(Array.isArray(options.reversePorts) && options.reversePorts.every((port) => Number.isInteger(port) && port > 0 && port < 65_536))) {
+    throw new ConfigurationError('INVALID_CONFIG', `argent(): reversePorts must be an array of port numbers, not ${JSON.stringify(options.reversePorts)}`);
+  }
   const held = new Map<string, Held>();
 
   /** `failed`: the lease's acquire failed, so its logs are kept. */
@@ -84,7 +90,10 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
       const hostPath = request.env['PATH'] ?? process.env['PATH'] ?? '';
       const bin = options.simRemote ?? request.env['SIM_REMOTE_BIN'] ?? 'sim-remote';
       const resolved = await resolveExecutable(bin, hostPath);
-      if (resolved !== undefined && path.basename(resolved) !== 'sim-remote') {
+      if (resolved === undefined) {
+        throw new ConfigurationError('INVALID_CONFIG', `argent() cannot find sim-remote: ${bin} is not an executable${bin.includes('/') ? '' : ' on PATH'}. Install sim-remote, or set SIM_REMOTE_BIN or the simRemote option to its path`);
+      }
+      if (path.basename(resolved) !== 'sim-remote') {
         // sim-remote 1.0.1 starts its daemon by that name: under another it runs whichever `sim-remote` is on PATH.
         throw new ConfigurationError('INVALID_CONFIG', `sim-remote must be installed under the name \`sim-remote\` (rename the downloaded sim-remote-<target> file), not ${resolved}: sim-remote 1.0.1 starts its daemon by that name`);
       }
