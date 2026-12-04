@@ -39,6 +39,8 @@ const EXAMPLES: Record<string, string> = {
   'docs/examples/runner/explore.ts': 'docs/reference/runner.mdx',
   'docs/examples/limrun/e2e.config.ts': 'docs/integrations/limrun.mdx',
   'docs/examples/limrun/greeting.e2e.ts': 'docs/integrations/limrun.mdx',
+  'docs/examples/argent/e2e.config.ts': 'docs/integrations/argent.mdx',
+  'docs/examples/argent/greeting.e2e.ts': 'docs/integrations/argent.mdx',
   'docs/examples/quickstart/e2e.config.ts': 'docs/quickstart.mdx',
   'docs/examples/quickstart/tests/example.e2e.ts': 'docs/quickstart.mdx',
   'docs/examples/quickstart/tests/agent.e2e.ts': 'docs/quickstart.mdx',

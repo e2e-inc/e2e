@@ -256,6 +256,9 @@ the way a user would.
   machines in both attempt and worker scopes with an app running in the VM.
 - `packages/limrun` — the Limrun hosted mobile device provider. Each worker
   leases one remote device, installs its app, and releases the device at exit.
+- `packages/argent` — the Argent Cloud hosted iOS simulator provider. Each
+  worker leases one cloud machine and simulator through `sim-remote`, installs
+  its app, and releases the machine at exit.
 - `packages/decision` — the published `@e2e-dev/decision` package: a
   `StepExecutor` (`decisionExecutor()`) that drives `agent.act` and
   `agent.assert` through an AI SDK *decision* model answering `choice`
@@ -387,6 +390,11 @@ the way a user would.
   Its windows stay hidden unless `E2E_ELECTRON_HEADED=1`. The `electron`
   job in `spec.yml` runs it under xvfb, beside the package's integration tests
   (`pnpm test:electron-testbed` by hand).
+- `apps/argent-testbed` (`@e2e-dev/argent-testbed`, private) - the
+  `with-swiftui` example's locator tests on an Argent Cloud simulator through
+  `@e2e-dev/argent`. Hand-run: build the app on a Mac (`pnpm build:app`), then
+  `pnpm test` with `ARGENT_CLOUD_API_KEY` set and `sim-remote` on `PATH`; no
+  CI job runs it.
 - `examples/` — standalone user-facing projects, one per technology
   (`with-vite`, `with-next`, `with-astro`, `with-angular`, `with-expo`, `with-swiftui`,
   `with-compose`, `with-kotlin-multiplatform`, `with-flutter`, `with-maui`), each the same

@@ -165,6 +165,25 @@ importers:
         specifier: 7.0.2
         version: 7.0.2
 
+  apps/argent-testbed:
+    dependencies:
+      '@e2e-dev/argent':
+        specifier: workspace:*
+        version: link:../../packages/argent
+      '@e2e-dev/mobile':
+        specifier: workspace:*
+        version: link:../../packages/mobile
+      e2e:
+        specifier: workspace:*
+        version: link:../../packages/e2e
+    devDependencies:
+      '@types/node':
+        specifier: 26.6.11
+        version: 26.6.11
+      typescript:
+        specifier: 7.0.2
+        version: 7.0.2
+
   apps/desktop-testbed:
     dependencies:
       '@e2e-dev/desktop':
@@ -382,6 +401,9 @@ importers:
       '@ai-sdk/typesafe-ai':
         specifier: 3.0.45
         version: 3.0.45(zod@4.6.7)
+      '@e2e-dev/argent':
+        specifier: workspace:*
+        version: link:../packages/argent
       '@e2e-dev/browser-run':
         specifier: workspace:*
         version: link:../packages/browser-run
@@ -464,6 +486,28 @@ importers:
       '@modelcontextprotocol/client':
         specifier: 2.4.0
         version: 2.4.0
+      '@types/node':
+        specifier: 26.6.11
+        version: 26.6.11
+      e2e:
+        specifier: workspace:*
+        version: link:../e2e
+      typescript:
+        specifier: 7.0.2
+        version: 7.0.2
+      vitest:
+        specifier: 5.1.2
+        version: 5.1.2(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7))
+
+  packages/argent:
+    dependencies:
+      agent-device:
+        specifier: 0.21.45
+        version: 0.21.45(ai@7.0.186(zod@4.6.7))
+    devDependencies:
+      '@e2e-dev/mobile':
+        specifier: workspace:*
+        version: link:../mobile
       '@types/node':
         specifier: 26.6.11
         version: 26.6.11
