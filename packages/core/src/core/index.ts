@@ -15,6 +15,7 @@ export type {
   AppScreenshotOptions,
   AppPermissionState,
   ClickOptions,
+  Context,
   Expectable,
   FilePayload,
   JsonPrimitive,
@@ -49,4 +50,6 @@ export type {
   TextMatch,
   TextMatchOptions,
   WebResponse,
+  WindowContext,
+  WindowScreen,
 } from '../types.ts';

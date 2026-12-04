@@ -67,17 +67,20 @@ import { maskOptions, secureFieldMasks } from './observe.ts';
 import { clipOutsidePage, regionOptions } from './screenshot-region.ts';
 import { SHOWN_SELECTOR } from './shown-selector.ts';
 import { withHiddenCaret } from './screenshot-caret.ts';
+import { NAVIGATION_EVENT_GRACE_MS, watchDocuments } from './document-watch.ts';
+import { measureViewportIntersection } from './viewport-measure.ts';
 import { withOperationDeadline, type OperationBound } from './operation-budget.ts';
 import { CLOSED_SHADOW_ROOTS_KEY } from './closed-shadow.ts';
 import { installReaderScripts } from './document-scripts.ts';
 import { scrollToEdge } from './scroll-to.ts';
 import { ConfiguredInitScripts, type WebInitScript } from './init-scripts.ts';
 import type { WebMedia } from './media.ts';
-import { applyClockCall, readClockNow, type ClockCall, type ClockHost } from './clock.ts';
+import { applyClockCall, readClockNow, type ClockCall } from './clock.ts';
 import { locatedNode, readSemanticsFunction, SECURE_FIELD_SELECTOR, type LocatedFrame, type RawNodeData } from '@e2e-dev/dom';
 import { readSelector, takeReadsFunction } from './read-selector.ts';
 import { credentialOrigins, httpCredentials, installConfiguredHeaders, lowercaseNames, configuredHeadersFor } from './protected-app.ts';
 import { RefRegistry } from './refs.ts';
+import { NO_PAGE_OPEN, TabTarget } from './tab-target.ts';
 import {
   cancelled,
   DEFAULT_VIEWPORT,
@@ -103,6 +106,12 @@ const STATE_FORMAT = 'playwright-storage-state';
 
 /** Default budget Playwright applies to context operations that carry no explicit timeout. */
 const CONTEXT_DEFAULT_TIMEOUT_MS = 30_000;
+
+/** One navigation in flight: the screen it named, and the document request a test route aborted during it. */
+interface NavigationWatch {
+  readonly screen: string | undefined;
+  url?: string;
+}
 
 type RoutePredicate = (url: URL) => boolean;
 type RouteHandler = (route: Route) => Promise<void>;
@@ -378,7 +387,7 @@ export class PlaywrightSurface {
   /** Navigations the engine has in flight, which the app log leaves to the step that started them. */
   private ownNavigations = 0;
   /** One entry per navigation in flight, set to the URL of a document request a test route aborted during it. */
-  private readonly navigationAborts = new Set<{ url?: string }>();
+  private readonly navigationAborts = new Set<NavigationWatch>();
   /** What the attempt tells its trace beside the app log; absent between attempts. */
   private trace: TraceFeed | undefined;
   private artifactCounter = 0;
@@ -591,7 +600,7 @@ export class PlaywrightSurface {
     const persistent = await this.persistentBinding(context);
     this.artifactsDir = context.artifactsDir;
     this.artifactCounter = 0;
-    this.trace = new TraceFeed(context, () => this.openPage(), () => this.session?.refs, { testIdAttribute: this.testIdAttribute, site: this.app.site });
+    this.trace = new TraceFeed(context, (screen) => this.openTarget(screen), { testIdAttribute: this.testIdAttribute, site: this.app.site });
     const routes: StoredRoute[] = [];
     const initScripts = this.configuredInitScripts.forAttempt();
     // `validateApp` admitted only grants.
@@ -697,8 +706,8 @@ export class PlaywrightSurface {
     if (failure !== undefined) throw translatePwError(failure.cause, 'dispose');
   }
 
-  /** Returns the active attempt, including its connection generation and references. */
-  private requireSession(): AttemptSession {
+  /** Returns the active attempt, including its connection generation and tabs. */
+  requireSession(): AttemptSession {
     if (this.session === undefined) {
       throw invalidState(this.started ? 'no attempt is running' : 'no attempt is running on this engine handle, which has not started in this process: use the handle the target runs on, not a new web(), from code a test runs');
     }
@@ -783,18 +792,44 @@ export class PlaywrightSurface {
    * the test's next operation to throw.
    */
   private openPage(): Page | undefined {
+    return this.openTarget(undefined)?.page;
+  }
+
+  /** The open tab `screen` names, or the one shown for none, without the error latch; undefined when it is not open. */
+  private openTarget(screen: string | undefined): TabTarget | undefined {
     try {
-      const page = this.session?.current().page ?? null;
-      return page === null || page.isClosed() ? undefined : page;
+      return this.session?.target(screen);
     } catch {
       return undefined;
     }
   }
 
+  /**
+   * The tab an operation reads or acts on: the one it names
+   * (`OperationContext.screen`), which stays in the background, else the
+   * tab shown. `opening` is for a navigation, which opens the attempt's page
+   * when it has none.
+   */
+  async targetOf(operation: OperationContext, opening = false): Promise<TabTarget> {
+    this.latch.throwPending();
+    return this.requireSession().readyTarget(operation.screen, opening);
+  }
+
+  /**
+   * Runs `work` on the tab an operation reads or acts on, in the caller's
+   * own turn when that is the tab shown: calls made together reach the page
+   * in the order they were made.
+   */
+  onTab<T>(operation: OperationContext, work: (tab: TabTarget) => Promise<T>): Promise<T> {
+    this.latch.throwPending();
+    const ready = this.requireSession().readyTarget(operation.screen);
+    return ready instanceof TabTarget ? work(ready) : ready.then(work);
+  }
+
   requirePage(): Page {
     this.latch.throwPending();
     const page = this.requireSession().current().page;
-    if (page === null || page.isClosed()) throw invalidState('no app page is open; call app.open() or browser.goto() first');
+    if (page === null || page.isClosed()) throw invalidState(NO_PAGE_OPEN);
     return page;
   }
 
@@ -874,17 +909,17 @@ export class PlaywrightSurface {
   open(url: string, operation: OperationContext): Promise<void> {
     return this.acted(operation, this.guard(operation, 'navigation', (currentOperation) =>
       this.navigating(async () => {
-        const page = await this.ensurePage();
+        const { page } = await this.targetOf(operation, true);
         await page.goto(url, { waitUntil: 'load', timeout: currentOperation.timeoutMs });
-      }),
+      }, operation),
     ));
   }
 
   back(operation: OperationContext): Promise<void> {
     return this.acted(operation, this.guard(operation, 'navigation', (currentOperation) =>
       this.navigating(async () => {
-        await this.requirePage().goBack({ waitUntil: 'load', timeout: currentOperation.timeoutMs });
-      }),
+        await this.onTab(operation, ({ page }) => page.goBack({ waitUntil: 'load', timeout: currentOperation.timeoutMs }));
+      }, operation),
     ));
   }
 
@@ -960,9 +995,17 @@ export class PlaywrightSurface {
     return this.requireSession().nextPopup(signal);
   }
 
-  /** Sets the viewport for the agent's `resize` verb, as `browser.setViewport` does, and shows the screen after it. */
+  /**
+   * Sets the viewport for the agent's `resize` verb, as `browser.setViewport`
+   * does, and shows the screen after it. The size is the attempt's, so a
+   * call that names a background tab sizes that tab now and every other one
+   * when it is next shown or named.
+   */
   resize(size: ViewportSize, operation: OperationContext): Promise<void> {
-    return this.acted(operation, this.guard(operation, 'resize', () => this.setViewport(size)));
+    return this.acted(operation, this.guard(operation, 'resize', async () => {
+      await this.setViewport(size);
+      if (operation.screen !== undefined) await this.targetOf(operation);
+    }));
   }
 
   /**
@@ -970,11 +1013,12 @@ export class PlaywrightSurface {
    * the step that asked for it. A navigation that fails after a test route
    * aborted its document request, or while the test holds the browser
    * offline, failed because of what the test did: an action failure, not an
-   * engine fault.
+   * engine fault. `operation` names the tab that navigates, when it is not
+   * the one shown.
    */
-  async navigating<T>(work: () => Promise<T>): Promise<T> {
+  async navigating<T>(work: () => Promise<T>, operation?: OperationContext): Promise<T> {
     this.ownNavigations += 1;
-    const watch: { url?: string } = {};
+    const watch: NavigationWatch = { screen: operation?.screen };
     this.navigationAborts.add(watch);
     try {
       const result = await work();
@@ -997,13 +1041,15 @@ export class PlaywrightSurface {
 
   /**
    * Records a request a test route is about to abort, when it loads the
-   * document of the attempt's page. Never throws: the abort must follow.
+   * document of a tab the engine is navigating. Never throws: the abort must follow.
    */
   noteRouteAbort(request: Request): void {
     if (this.navigationAborts.size === 0 || !request.isNavigationRequest()) return;
-    const main = this.openPage()?.mainFrame();
-    if (main === undefined || frameOf(request) !== main) return;
-    for (const watch of this.navigationAborts) watch.url ??= request.url();
+    const frame = frameOf(request);
+    if (frame === undefined) return;
+    for (const watch of this.navigationAborts) {
+      if (this.openTarget(watch.screen)?.page.mainFrame() === frame) watch.url ??= request.url();
+    }
   }
 
   /**
@@ -1055,8 +1101,8 @@ export class PlaywrightSurface {
   /** Reads computed styles from the element an observation ref names, without input or actionability waits. */
   async readStyle(ref: NodeRef, properties: readonly ComputedStyleProperty[], operation: OperationContext): Promise<ComputedStyleValues> {
     const requested = validateComputedStyleProperties(properties);
-    return this.guard(operation, 'read computed style', async (currentOperation) => {
-      const target = await this.requireSession().refs.lookup(ref);
+    return this.guard(operation, 'read computed style', (currentOperation) => this.onTab(operation, async ({ refs }) => {
+      const target = await refs.lookup(ref);
       if (target.kind !== 'element') {
         throw new EngineError('NODE_STALE', `node reference ${ref.id} is not from an observation`, { retryable: false });
       }
@@ -1069,7 +1115,7 @@ export class PlaywrightSurface {
       }, requested);
       if (style === null) throw new EngineError('NODE_STALE', 'node is detached; observe again before reading', { retryable: true });
       return style;
-    }, navigationStaleOr);
+    }), navigationStaleOr);
   }
 
   /**
@@ -1081,8 +1127,8 @@ export class PlaywrightSurface {
    * `IntersectionObserver` changes what it reads.
    */
   viewportIntersection(ref: NodeRef, operation: OperationContext): Promise<ViewportIntersection> {
-    return this.guard(operation, 'measure viewport intersection', (currentOperation) => this.readingTab(async () => {
-      const target = await this.requireSession().refs.lookup(ref);
+    return this.guard(operation, 'measure viewport intersection', (currentOperation) => this.readingTab(operation, async (tab) => {
+      const target = await tab.refs.lookup(ref);
       let element: ElementHandle;
       if (target.kind === 'element') {
         element = target.element;
@@ -1126,11 +1172,11 @@ export class PlaywrightSurface {
     return this.guard(
       operation,
       'locate',
-      (currentOperation) => this.readingTab(async () => {
+      (currentOperation) => this.readingTab(operation, async (tab) => {
         try {
-          return await this.locateNow(expression, currentOperation);
+          return await this.locateNow(tab, expression, currentOperation);
         } catch (cause) {
-          throw (await pageScriptFailure(this.frameScope(expression), cause, 'locate', currentOperation.timeoutMs)) ?? cause;
+          throw (await pageScriptFailure(frameScope(tab.page, expression), cause, 'locate', currentOperation.timeoutMs)) ?? cause;
         }
       }),
       staleOr,
@@ -1138,30 +1184,26 @@ export class PlaywrightSurface {
   }
 
   /**
-   * Runs a read of the tab the attempt shows. A tab the app closes under the
-   * read makes it stale, as a navigation does: nothing was dispatched, and
-   * the read repeats on the tab shown next.
+   * Runs a read of the tab the operation is on. A tab the app closes under
+   * the read makes it stale, as a navigation does: nothing was dispatched,
+   * and the read repeats on the tab shown next, or fails there for a tab the
+   * operation named.
    */
-  private async readingTab<T>(read: () => Promise<T>): Promise<T> {
-    const session = this.session;
-    const page = this.openPage();
-    try {
-      return await read();
-    } catch (cause) {
-      if (page !== undefined && session?.tabClosed(page) === true) {
-        throw new EngineError('NODE_STALE', 'the tab closed while it was read', { retryable: true, cause });
+  private readingTab<T>(operation: OperationContext, read: (tab: TabTarget) => Promise<T>): Promise<T> {
+    return this.onTab(operation, async (tab) => {
+      try {
+        return await read(tab);
+      } catch (cause) {
+        if (tab.closed()) throw new EngineError('NODE_STALE', 'the tab closed while it was read', { retryable: true, cause });
+        throw cause;
       }
-      throw cause;
-    }
+    });
   }
 
   /** The body of `locate`, inside its guard. */
-  private async locateNow(expression: LocatorExpression, currentOperation: OperationContext): Promise<readonly SemanticNode[]> {
-    const session = this.requireSession();
-    const token = session.token();
-    const refs = session.refs;
-    const page = this.requirePage();
-    const frame = await this.frameOf(expression);
+  private async locateNow(tab: TabTarget, expression: LocatorExpression, currentOperation: OperationContext): Promise<readonly SemanticNode[]> {
+    const { refs, page } = tab;
+    const frame = await this.frameOf(page, expression);
     const projected = projectExpression(page, expression, { testIdAttribute: this.testIdAttribute, frameHidden: frame.hidden });
     const { displayValue, name, steps } = projected;
     // Every match is read by the `e2e-read` selector engine in the task that finds it, so a
@@ -1224,7 +1266,7 @@ export class PlaywrightSurface {
       releaseHandles();
       throw cancelled('locate cancelled');
     }
-    try { session.check(token); } catch (cause) {
+    try { tab.check(); } catch (cause) {
       releaseHandles();
       throw cause;
     }
@@ -1248,13 +1290,6 @@ export class PlaywrightSurface {
     });
   }
 
-  /** The page or frame an expression's frame selectors lead to, unresolved. */
-  private frameScope(expression: LocatorExpression): Page | FrameLocator {
-    let scope: Page | FrameLocator = this.requirePage();
-    for (const selector of frameSelectors(expression)) scope = scope.frameLocator(selector);
-    return scope;
-  }
-
   /**
    * One action on a located or observed node. A `swipe` on the observation
    * root is the viewport swipe: a wheel gesture sized by the viewport, with no
@@ -1266,41 +1301,38 @@ export class PlaywrightSurface {
     return this.acted(operation, this.guard(
       operation,
       action.kind,
-      (currentOperation) => {
-        const page = this.requirePage();
+      (currentOperation) => this.onTab(operation, async (tab) => {
+        const { refs, page } = tab;
         if (action.kind === 'swipe' && ref.id === ROOT_NODE_ID) {
-          this.requireSession().requireObservation();
+          tab.requireObservation();
           return performViewportSwipe(page, action.direction, action.momentum ?? 'none');
         }
         if (action.kind === 'scrollTo' && ref.id === ROOT_NODE_ID) {
-          this.requireSession().requireObservation();
+          tab.requireObservation();
           return scrollToEdge(page, undefined, action.edge, currentOperation);
         }
-        const session = this.requireSession();
-        const { refs } = session;
         const character = action.kind === 'press' ? requireCharacterPress(action.key, this.browserName) : undefined;
-        return refs.lookup(ref).then(async (target) => {
-          currentOperation.signal.throwIfAborted();
-          try {
-            if (character === undefined) await dispatchLocatorAction(target, action, currentOperation, (other) => refs.lookup(other));
-            else await pressCharacterOn(target, page, character, currentOperation, session.checkpoint(currentOperation.signal, action.kind));
-          } catch (cause) {
-            // The input went out and its own tab closed: closing was what it did.
-            if (dispatchedInput(cause) && session.tabClosed(page)) return;
-            throw cause;
-          }
-        });
-      },
+        const target = await refs.lookup(ref);
+        currentOperation.signal.throwIfAborted();
+        try {
+          if (character === undefined) await dispatchLocatorAction(target, action, currentOperation, (other) => refs.lookup(other));
+          else await pressCharacterOn(target, page, character, currentOperation, tab.checkpoint(currentOperation.signal, action.kind));
+        } catch (cause) {
+          // The input went out and its own tab closed: closing was what it did.
+          if (dispatchedInput(cause) && tab.closed()) return;
+          throw cause;
+        }
+      }),
       (cause) => classifyActionError(cause, action),
     ));
   }
 
   /** One pointer action at a viewport point in CSS pixels, with nothing resolved behind it; see `dispatchPointerAction`. */
   performAt(point: ViewportPoint, action: PointerAction, operation: OperationContext): Promise<void> {
-    return this.acted(operation, this.guard(operation, `${action.kind} at point`, (currentOperation) => {
-      this.requireSession().requireObservation();
-      return dispatchPointerAction(this.requirePage(), point, action, currentOperation.signal);
-    }, classifyInputError));
+    return this.acted(operation, this.guard(operation, `${action.kind} at point`, (currentOperation) => this.onTab(operation, async (tab) => {
+      tab.requireObservation();
+      return dispatchPointerAction(tab.page, point, action, currentOperation.signal);
+    }), classifyInputError));
   }
 
   /**
@@ -1311,11 +1343,10 @@ export class PlaywrightSurface {
    * scoped by the browser to the whole editing host, so it is opt-in.
    */
   typeText(text: string, options: { readonly replace: boolean }, operation: OperationContext): Promise<void> {
-    return this.acted(operation, this.guard(operation, 'keyboard.type', async (currentOperation) => {
-      const session = this.requireSession();
-      session.requireObservation();
-      const checkpoint = session.checkpoint(currentOperation.signal, 'keyboard.type');
-      const page = this.requirePage();
+    return this.acted(operation, this.guard(operation, 'keyboard.type', (currentOperation) => this.onTab(operation, async (tab) => {
+      tab.requireObservation();
+      const checkpoint = tab.checkpoint(currentOperation.signal, 'keyboard.type');
+      const { page } = tab;
       await this.requireEditableFocus(page);
       checkpoint();
       if (options.replace) {
@@ -1325,18 +1356,17 @@ export class PlaywrightSurface {
         checkpoint();
       }
       await page.keyboard.type(text);
-    }, classifyInputError));
+    }), classifyInputError));
   }
 
   /** Sends one key to whatever holds focus, in the contract's key grammar Playwright shares. */
   pressKey(key: string, operation: OperationContext): Promise<void> {
-    return this.acted(operation, this.guard(operation, 'keyboard.press', (currentOperation) => {
-      const session = this.requireSession();
-      session.requireObservation();
+    return this.acted(operation, this.guard(operation, 'keyboard.press', (currentOperation) => this.onTab(operation, async (tab) => {
+      tab.requireObservation();
       const character = requireCharacterPress(key, this.browserName);
-      const page = this.requirePage();
-      return character === undefined ? page.keyboard.press(key) : pressCharacter(page, character, session.checkpoint(currentOperation.signal, 'keyboard.press'));
-    }, classifyInputError));
+      const { page } = tab;
+      return character === undefined ? page.keyboard.press(key) : pressCharacter(page, character, tab.checkpoint(currentOperation.signal, 'keyboard.press'));
+    }), classifyInputError));
   }
 
   /**
@@ -1395,8 +1425,8 @@ export class PlaywrightSurface {
    * state, read in the document around it, so a cross-origin frame reads too.
    * Every node in a hidden frame is hidden, and so are the frames under it.
    */
-  private async frameOf(expression: LocatorExpression): Promise<{ box: LocatedFrame; hidden: boolean }> {
-    let scope: Page | FrameLocator = this.requirePage();
+  private async frameOf(page: Page, expression: LocatorExpression): Promise<{ box: LocatedFrame; hidden: boolean }> {
+    let scope: Page | FrameLocator = page;
     let element: Locator | undefined;
     let hidden = false;
     for (const selector of frameSelectors(expression)) {
@@ -1454,7 +1484,7 @@ export class PlaywrightSurface {
 
   /** Redacted at the source: secure fields in every frame are masked, and the caret is hidden without editing styles, as in observation pixels. The whole page with `options`. */
   screenshot(label: string | undefined, operation: OperationContext, options?: EngineScreenshotOptions): Promise<string> {
-    return this.guard(operation, 'screenshot', async (currentOperation) => {
+    return this.guard(operation, 'screenshot', (currentOperation) => this.onTab(operation, async () => {
       const { relative, absolute } = this.artifactPath('screenshots', label, '.png');
       const deadline = new Deadline(currentOperation.timeoutMs);
       // The masks are resolved in the document showing when the capture
@@ -1462,7 +1492,8 @@ export class PlaywrightSurface {
       // is taken of the replacing one, masked by the same rule, within the
       // step's own deadline.
       for (;;) {
-        const page = this.requirePage();
+        this.latch.throwPending();
+        const { page } = this.requireSession().target(operation.screen);
         const documents = watchDocuments(page);
         try {
           const masks = await secureFieldMasks(page);
@@ -1495,7 +1526,7 @@ export class PlaywrightSurface {
           documents.stop();
         }
       }
-    });
+    }));
   }
 
   /** Starts the attempt's video. */
@@ -1557,29 +1588,18 @@ export class PlaywrightSurface {
     return this.guard(
       operation,
       'observe',
-      (currentOperation) => this.readingTab(() => this.captureObservation(currentOperation, options)),
+      (currentOperation) => this.readingTab(operation, (tab) => tab.observeInTurn(currentOperation, (turn) => this.captureInTurn(tab, turn, options))),
       navigationStaleOr,
     );
   }
 
-  /** Captures privately in the session's turn, then publishes only into the page and ref generation that requested it. */
-  private captureObservation(
-    operation: OperationContext,
-    options: EngineObserveOptions | undefined,
-  ): Promise<EngineSnapshot> {
-    const session = this.requireSession();
-    return session.observeInTurn(operation, (turn) => this.captureInTurn(session, turn, options));
-  }
-
-  /** One observation that holds the session's turn. */
+  /** One observation that holds its tab's turn: captured privately, then published only into the tab and connection that requested it. */
   private async captureInTurn(
-    session: AttemptSession,
+    tab: TabTarget,
     operation: OperationContext,
     options: EngineObserveOptions | undefined,
   ): Promise<EngineSnapshot> {
-    const token = session.token();
-    const refs = session.refs;
-    const page = this.requirePage();
+    const { refs, page } = tab;
     const capture = refs.beginCapture();
     const captured = await captureObservation(page, refs, {
       testIdAttribute: this.testIdAttribute, site: this.app.site,
@@ -1587,13 +1607,10 @@ export class PlaywrightSurface {
     const { snapshot, generation } = captured;
     try {
       if (operation.signal.aborted) throw cancelled('observe cancelled');
-      session.check(token);
-      if (this.requirePage() !== page) {
-        throw new EngineError('NODE_STALE', 'observation page was replaced', { retryable: true });
-      }
+      tab.check();
       refs.publish(capture, captured);
-      session.observedGeneration(token);
-      return withTabs(snapshot, session);
+      tab.observed();
+      return withTabs(snapshot, this.requireSession(), tab.tab);
     } catch (cause) {
       RefRegistry.dispose(generation);
       throw cause;
@@ -1601,55 +1618,18 @@ export class PlaywrightSurface {
   }
 }
 
-/** The snapshot with the attempt's tabs, when more than one is open; the snapshot as is otherwise. */
-function withTabs(snapshot: EngineSnapshot, session: AttemptSession): EngineSnapshot {
-  const tabs = session.openTabs();
-  const shown = session.shownTab();
-  const active = shown === undefined ? -1 : tabs.indexOf(shown);
-  return tabs.length < 2 || active === -1 ? snapshot : { ...snapshot, tabs: { count: tabs.length, active } };
+/** The page or frame an expression's frame selectors lead to, unresolved. */
+function frameScope(page: Page, expression: LocatorExpression): Page | FrameLocator {
+  let scope: Page | FrameLocator = page;
+  for (const selector of frameSelectors(expression)) scope = scope.frameLocator(selector);
+  return scope;
 }
 
-/**
- * How long a screenshot or a page call waits for the navigation event after Playwright has
- * already reported the document's context destroyed. The event is the commit
- * that destroyed the context, queued behind the capture's rejection.
- */
-const NAVIGATION_EVENT_GRACE_MS = 250;
-
-/** Watches `page` until `stop` for a frame that commits a new document or detaches, either of which replaces a document a capture is reading. */
-function watchDocuments(page: Page): {
-  readonly replaced: () => boolean;
-  readonly stop: () => void;
-  /** Resolves when a document has been replaced, or after `timeoutMs` if none was. */
-  readonly whenReplaced: (timeoutMs: number) => Promise<void>;
-} {
-  let replaced = false;
-  let notify: (() => void) | undefined;
-  const mark = (): void => {
-    replaced = true;
-    notify?.();
-  };
-  page.on('framenavigated', mark);
-  page.on('framedetached', mark);
-  return {
-    replaced: () => replaced,
-    whenReplaced: (timeoutMs) => {
-      if (replaced || timeoutMs <= 0) return Promise.resolve();
-      return new Promise((resolve) => {
-        const timer = setTimeout(done, timeoutMs);
-        notify = done;
-        function done(): void {
-          clearTimeout(timer);
-          notify = undefined;
-          resolve();
-        }
-      });
-    },
-    stop: () => {
-      page.off('framenavigated', mark);
-      page.off('framedetached', mark);
-    },
-  };
+/** The snapshot with the attempt's tabs and the place of the one observed, when more than one is open; the snapshot as is otherwise. */
+function withTabs(snapshot: EngineSnapshot, session: AttemptSession, observed: AttemptTab): EngineSnapshot {
+  const tabs = session.openTabs();
+  const active = tabs.indexOf(observed);
+  return tabs.length < 2 || active === -1 ? snapshot : { ...snapshot, tabs: { count: tabs.length, active } };
 }
 
 /** The frame a request belongs to; undefined for a popup's first navigation, which Playwright issues before the popup's frame exists. */
@@ -1659,42 +1639,4 @@ function frameOf(request: Request): Frame | undefined {
   } catch {
     return undefined;
   }
-}
-
-
-/**
- * The in-page half of `viewportIntersection`: one `IntersectionObserver`
- * callback, which reports the element's first intersection right after it
- * is observed. The empty animation frame makes Firefox deliver it. The
- * callback's own entry decides: an element the page replaced before it
- * fired is stale, and its box and ratio come from that one frame, since a
- * zero-area target that intersects reports a ratio of 1.
- */
-function measureViewportIntersection(element: Element): Promise<ViewportIntersection | 'detached' | 'unsupported'> {
-  if (!element.isConnected) return Promise.resolve('detached');
-  if (element.getClientRects().length === 0) return Promise.resolve({ intersects: false, ratio: 0 });
-  const view = element.ownerDocument.defaultView;
-  if (view === null || typeof view.IntersectionObserver !== 'function') return Promise.resolve('unsupported');
-  return new Promise((resolve) => {
-    const observer = new view.IntersectionObserver((entries) => {
-      observer.disconnect();
-      if (!element.isConnected) {
-        resolve('detached');
-        return;
-      }
-      const entry = entries.at(-1);
-      const box = entry?.boundingClientRect;
-      if (entry === undefined || box === undefined || box.width <= 0 || box.height <= 0) {
-        resolve({ intersects: false, ratio: 0 });
-        return;
-      }
-      // Clamped: a browser can round a fully visible box a hair past 1.
-      const ratio = Math.min(1, Math.max(0, entry.intersectionRatio));
-      resolve({ intersects: ratio > 0, ratio });
-    });
-    observer.observe(element);
-    // The native frame: under Playwright's clock, the page's own would queue a timer in the page's fake clock.
-    // oxlint-disable-next-line no-underscore-dangle -- Playwright's name for its page clock, which keeps the native timers
-    ((view as ClockHost).__pwClock?.builtins ?? view).requestAnimationFrame(() => {});
-  });
 }

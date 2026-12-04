@@ -43,5 +43,5 @@ export type {
 } from './browser.ts';
 export type { WebMcpTool } from './webmcp.ts';
 
-export type { WebApp, WebFixtures } from './fixtures.ts';
+export type { WebApp, WebContext, WebFixtures, WebScreen } from './fixtures.ts';
 

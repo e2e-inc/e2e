@@ -1,11 +1,12 @@
 /**
- * The `browser` fixture a `bidi()` target contributes, as types only: what
- * the package's public entries declare, apart from the engine's own modules.
- * It is a subset of `@e2e-dev/web`'s `browser`, with the same names and
- * signatures, so a test written for one reads the same on the other.
+ * The `browser` fixture a `bidi()` target contributes, and its `context` and
+ * `screen`, as types only: what the package's public entries declare, apart
+ * from the engine's own modules. `browser` is a subset of `@e2e-dev/web`'s,
+ * with the same names and signatures, so a test written for one reads the
+ * same on the other.
  */
 
-import type { App } from '@e2e-dev/core';
+import type { ActionOptions, App, ScreenMatcher, WindowContext, WindowScreen } from '@e2e-dev/core';
 import type { Expectable, JsonValue, Locator, Screen, TextMatch } from '@e2e-dev/core/engine';
 import type { DialogHandler } from './dialogs.ts';
 import type { BrowserName } from './install/index.ts';
@@ -16,10 +17,29 @@ export interface BidiApp extends App {
   readonly baseUrl: string;
 }
 
-/** What a session on a `bidi()` target holds beside `screen` and `app`. */
+/** What a session on a `bidi()` target holds, typed for it. */
 export interface BidiFixtures {
   readonly browser: BidiBrowser;
   readonly app: BidiApp;
+  readonly context: BidiContext;
+  readonly screen: BidiScreen;
+}
+
+/**
+ * One tab of the attempt as a screen: the test's `screen` is the first, and
+ * `context.screens()`, `waitForScreen`, and `newScreen` give the others.
+ * `url`, `goto`, `locator`, and `evaluate` are the `browser` fixture's, on
+ * this tab whichever one is active.
+ */
+export interface BidiScreen extends WindowScreen, Pick<BidiBrowser, 'url' | 'goto' | 'locator' | 'evaluate'> {}
+
+/** `context` on a bidi target: the attempt's tabs, each a screen of its own. */
+export interface BidiContext extends WindowContext {
+  readonly screen: BidiScreen;
+  screens(match?: ScreenMatcher): Promise<readonly BidiScreen[]>;
+  waitForScreen(trigger: () => Promise<void>, options?: ActionOptions): Promise<BidiScreen>;
+  /** Opens a blank tab of the attempt, sharing its cookies and storage. It does not become the active one, and `screen` stays the first. */
+  newScreen(): Promise<BidiScreen>;
 }
 
 /** A cookie's fields, apart from where it applies. */

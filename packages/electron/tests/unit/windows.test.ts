@@ -1,12 +1,12 @@
 import { EventEmitter } from 'node:events';
-import { stepTimeout, TestError, withTimeout, type EngineFixtureContext, type FixtureOperation, type OperationContext } from '@e2e-dev/core/engine';
+import { FIRST_SCREEN, stepTimeout, TestError, withTimeout, type EngineFixtureContext, type FixtureOperation, type OperationContext } from '@e2e-dev/core/engine';
 import { describe, expect, it, vi } from 'vitest';
 import { createElectronFixture } from '../../src/electron.ts';
 import type { PageTarget } from '../../src/page.ts';
 import { inDocument } from '../../src/locate.ts';
 import type { WindowMatcher } from '../../src/fixtures.ts';
 import type { ElectronSurface } from '../../src/surface.ts';
-import { nodeId, Windows, type AppWindow } from '../../src/windows.ts';
+import { nodeId, screenId, Windows, type AppWindow } from '../../src/windows.ts';
 
 /** The part of a page target the registry reads: its URL, whether it closed, and its close event. */
 class FakePage extends EventEmitter {
@@ -147,7 +147,7 @@ describe('Windows', () => {
     expect(windows.open()).toHaveLength(1);
   });
 
-  it('binds a ref to the shown window only, so a node of another window is stale', () => {
+  it('binds a ref to the shown window only when the call names none, so a node of another window is stale', () => {
     const windows = new Windows();
     const first = open(windows);
     const second = open(windows);
@@ -156,6 +156,79 @@ describe('Windows', () => {
     expect(() => windows.bind({ id: `${second.serial}.0.42`, revision: '' })).toThrow(/not shown now/);
     expect(() => windows.bind({ id: 'window', revision: '' })).toThrow(/not a node of this app/);
     expect(first.serial).not.toBe(second.serial);
+  });
+
+  it('binds a ref to the window the call names, shown or not, and refuses a ref of another window', () => {
+    const windows = new Windows();
+    const first = open(windows);
+    const second = open(windows);
+    const [shown, background] = windows.open();
+    const inBackground = { id: nodeId(background!, 0, 42), revision: '' };
+    expect(windows.bind(inBackground, screenId(background!))).toEqual({ window: background, backendNodeId: 42 });
+    expect(windows.current()).toBe(shown);
+    expect(() => windows.bind(inBackground, screenId(shown!))).toThrow(expect.objectContaining({ code: 'NODE_STALE', message: expect.stringMatching(/another window than the one the call names/) }));
+    expect(() => windows.bind(inBackground, FIRST_SCREEN)).toThrow(/another window than the one the call names/);
+    expect(() => windows.bind({ id: nodeId(shown!, 0, 7), revision: '' }, screenId(background!))).toThrow(/another window than the one the call names/);
+    // The first window stays the one FIRST_SCREEN binds in once another is shown.
+    windows.show(1);
+    expect(windows.bind({ id: nodeId(shown!, 0, 7), revision: '' }, FIRST_SCREEN)).toEqual({ window: shown, backendNodeId: 7 });
+    second.page.close();
+    expect(() => windows.bind(inBackground, String(second.serial))).toThrow(expect.objectContaining({ code: 'ACTION_FAILED' }));
+    expect(first.serial).not.toBe(second.serial);
+  });
+
+  it('names a window by its id for as long as it is open, and never another in its place', () => {
+    const windows = new Windows();
+    const first = open(windows);
+    const second = open(windows);
+    expect(windows.named(String(second.serial)).serial).toBe(second.serial);
+    expect(windows.target(String(second.serial))?.serial).toBe(second.serial);
+    // Naming a window never shows it.
+    expect(windows.current()?.serial).toBe(first.serial);
+    second.page.close();
+    expect(() => windows.named(String(second.serial))).toThrow(expect.objectContaining({ code: 'ACTION_FAILED', message: expect.stringMatching(/has closed/) }));
+    expect(() => windows.requireTarget(String(second.serial))).toThrow(expect.objectContaining({ code: 'ACTION_FAILED' }));
+    expect(() => windows.named('99')).toThrow(expect.objectContaining({ code: 'ACTION_FAILED' }));
+    // A window opened later gets an id of its own, never the closed one's.
+    expect(open(windows).serial).not.toBe(second.serial);
+    expect(windows.target(undefined)?.serial).toBe(first.serial);
+  });
+
+  it('keeps the first window first whichever is shown, closed once it closes, until a window opens with none open', () => {
+    const windows = new Windows();
+    expect(windows.target(FIRST_SCREEN)).toBeUndefined();
+    expect(() => windows.requireTarget(FIRST_SCREEN)).toThrow(expect.objectContaining({ code: 'INVALID_STATE', message: expect.stringMatching(/no open window/) }));
+    const first = open(windows);
+    const second = open(windows);
+    windows.show(1);
+    expect(windows.current()?.serial).toBe(second.serial);
+    expect(windows.first()?.serial).toBe(first.serial);
+    expect(windows.named(FIRST_SCREEN).serial).toBe(first.serial);
+    first.page.close();
+    expect(windows.first()).toBeUndefined();
+    expect(() => windows.named(FIRST_SCREEN)).toThrow(expect.objectContaining({ code: 'ACTION_FAILED', message: expect.stringMatching(/first window.*has closed/) }));
+    expect(() => windows.target(FIRST_SCREEN)).toThrow(expect.objectContaining({ code: 'ACTION_FAILED' }));
+    // A window that opens beside another does not become first.
+    const third = open(windows);
+    expect(() => windows.named(FIRST_SCREEN)).toThrow(expect.objectContaining({ code: 'ACTION_FAILED' }));
+    second.page.close();
+    third.page.close();
+    // No window is open: none has closed under the name, and the next to open takes it.
+    expect(windows.target(FIRST_SCREEN)).toBeUndefined();
+    const fourth = open(windows);
+    expect(windows.named(FIRST_SCREEN).serial).toBe(fourth.serial);
+  });
+
+  it('takes the window a launch ended on as the first, and forgets it when the app quits', () => {
+    const windows = new Windows();
+    open(windows);
+    const loaded = open(windows);
+    windows.startOn(windows.show(1));
+    expect(windows.named(FIRST_SCREEN).serial).toBe(loaded.serial);
+    windows.clear();
+    expect(windows.first()).toBeUndefined();
+    const next = open(windows);
+    expect(windows.named(FIRST_SCREEN).serial).toBe(next.serial);
   });
 
   it('refuses a ref from a document the window has left, whose node numbers the next document reuses', () => {

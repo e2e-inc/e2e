@@ -5,6 +5,7 @@
  */
 
 import type { Expectable, Locator, TextMatch } from '@e2e-dev/core/engine';
+import type { ActionOptions, ScreenMatcher, WindowContext, WindowScreen } from '@e2e-dev/core';
 import type { DialogHandler } from './dialogs.ts';
 
 /**
@@ -17,7 +18,7 @@ export interface ElectronWindow {
   title(): Promise<string>;
   /** The page's current URL. */
   url(): Promise<string>;
-  /** Whether this is the active window, the one `screen`, `expect`, and the agent act on. */
+  /** Whether this is the active window, the one the `electron` fixture and the agent act on. A test's `screen` stays on the first window. */
   isActive(): boolean;
   /** Whether the window has closed. */
   isClosed(): boolean;
@@ -116,7 +117,7 @@ export interface Electron extends Expectable<ElectronExpectation> {
    * to them.
    */
   launch(options?: ElectronLaunchOptions): Promise<void>;
-  /** The active window, the one `screen`, `expect`, and the agent act on. Throws `INVALID_STATE` when the app has no open window. */
+  /** The active window, the one the `electron` fixture and the agent act on. Throws `INVALID_STATE` when the app has no open window. */
   activeWindow(): ElectronWindow;
   /**
    * Waits for the active window's URL to match: a string is an absolute URL,
@@ -170,7 +171,7 @@ export interface Electron extends Expectable<ElectronExpectation> {
    */
   onDialog(handler: DialogHandler): Promise<() => Promise<void>>;
   /**
-   * A locator for a CSS selector in the window `screen` reads, for an element
+   * A locator for a CSS selector in the active window, for an element
    * no role, label, text, or test id names. It matches in the window's
    * document and in each open shadow root, one root at a time, and never
    * enters a frame.
@@ -178,7 +179,45 @@ export interface Electron extends Expectable<ElectronExpectation> {
   locator(selector: string): Locator;
 }
 
-/** What a session on an `electron()` target holds beside `screen` and `app`: the `electron` fixture. */
+/**
+ * One window of the app as a screen of the test's `context`: everything
+ * `screen` has, on that window, whichever one is active.
+ */
+export interface ElectronScreen extends WindowScreen {
+  /** The window's page's current URL. Rejects once the window has closed. */
+  url(): Promise<string>;
+  /**
+   * A locator for a CSS selector in this window, for an element no role,
+   * label, text, or test id names. It matches as `electron.locator` does.
+   */
+  locator(selector: string): Locator;
+  /**
+   * Runs `fn` in the window's page, with the app's own globals, and returns
+   * what it returns, which must be JSON. `fn` is sent as source text: it
+   * cannot close over the test's variables, so pass them as `arg`.
+   */
+  evaluate<R>(fn: () => R | Promise<R>): Promise<R>;
+  /** Runs `fn` in the window's page with `arg`, which must be JSON. */
+  evaluate<R, A>(fn: (arg: A) => R | Promise<R>, arg: A): Promise<R>;
+}
+
+/** The test's `context` on an `electron()` target: the app, and each of its windows as a screen. */
+export interface ElectronContext extends WindowContext {
+  /** The first window the app showed, for the whole test: it stays this one when another window is active. */
+  readonly screen: ElectronScreen;
+  /** The open windows, in the order they opened; with `match`, only the ones it picks. */
+  screens(match?: ScreenMatcher): Promise<readonly ElectronScreen[]>;
+  /**
+   * Runs `trigger` and resolves with the window it opened. The new window
+   * does not become the active one. Rejects with `ACTION_FAILED` when none
+   * opens in time.
+   */
+  waitForScreen(trigger: () => Promise<void>, options?: ActionOptions): Promise<ElectronScreen>;
+}
+
+/** What a session on an `electron()` target holds beside `app`: the `electron` fixture, and `context` and `screen` with each window's own members. */
 export interface ElectronFixtures {
   readonly electron: Electron;
+  readonly context: ElectronContext;
+  readonly screen: ElectronScreen;
 }

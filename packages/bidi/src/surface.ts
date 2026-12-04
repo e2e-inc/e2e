@@ -3,7 +3,8 @@
  * context per attempt, made in `startAttempt` and removed in `endAttempt`,
  * so every test starts with no cookies, storage, or tabs of an earlier one.
  * Its tabs are the attempt's top-level browsing contexts, in the order they
- * opened; `screen` reads and acts on the one shown.
+ * opened. A call reads and acts on the one its operation names
+ * (`OperationContext.screen`), else on the one shown.
  *
  * Everything goes through the engine contract of `@e2e-dev/core/engine` and
  * WebDriver BiDi itself: the engine starts the browser and speaks the
@@ -11,7 +12,6 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { accessSync, closeSync, constants, openSync, readSync, statSync } from 'node:fs';
 import path from 'node:path';
 import {
   Deadline,
@@ -31,6 +31,7 @@ import {
   type EngineInitInfo,
   type EngineObserveOptions,
   type EnginePrepareInfo,
+  type EngineScreen,
   type EngineScreenshotOptions,
   type EngineSnapshot,
   type EngineState,
@@ -47,11 +48,13 @@ import {
 import { performAtPoint, performOnNode, pressKey, scrollTabTo, swipeTab, typeText, type ActionContext } from './actions.ts';
 import { Budget, answerWithin, withBudget } from './budget.ts';
 import { screenshotFile, screenshotName, withPixels } from './capture.ts';
-import { sameSiteOf } from './cookies.ts';
+import { deleteCookies, storeCookies, storedCookies, type BrowserCookie } from './cookie-store.ts';
 import { DialogRouter, type DialogHandler } from './dialogs.ts';
 import type { LocalValue } from './evaluation.ts';
-import { closedTab, invalidState, notActionable, stale } from './errors.ts';
+import { closedTab, invalidState, isGone, noTab, notActionable, stale, superseded, unreachable } from './errors.ts';
+import { Foreground } from './foreground.ts';
 import { describeBrowser, ensureBrowser, installedExecutable, pinnedVersion } from './install/index.ts';
+import { isExecutableFile } from './launch/executable.ts';
 import { launchBrowser, type LaunchedBrowser } from './launch/launch.ts';
 import { installPreloadScripts } from './page-lib.ts';
 import { BidiError } from './protocol/connection.ts';
@@ -59,6 +62,7 @@ import { locateInTab, observeTab, type ReadContext } from './read.ts';
 import { captureState, readState, restoreState } from './state.ts';
 import type { ResolvedBidiOptions } from './options.ts';
 import { ROOT_ID, Tab, type NodeHome } from './tab.ts';
+import { TabSet } from './tab-set.ts';
 
 /** How long launching the browser and opening its session may take. */
 const LAUNCH_TIMEOUT_MS = 60_000;
@@ -82,21 +86,16 @@ const MARK_DOCUMENT = "(mark) => { globalThis.e2eTraversal = mark; addEventListe
 /** `here` while the marked document shows the entry it was marked on, else the readiness of the document that shows. */
 const TRAVERSAL_STATE = "(mark) => (globalThis.e2eTraversal === mark ? 'here' : document.readyState)";
 
-/** Navigation failures that mean nothing listens where the app should be, in the words the runner's hint reads. */
-const UNREACHABLE: readonly [RegExp, string][] = [
-  [/NS_ERROR_CONNECTION_REFUSED/, 'ERR_CONNECTION_REFUSED'],
-  [/NS_ERROR_UNKNOWN_HOST/, 'ERR_NAME_NOT_RESOLVED'],
-  [/NS_ERROR_NET_TIMEOUT/, 'ERR_CONNECTION_TIMED_OUT'],
-];
-
 export class BidiSurface {
   private projectRoot = process.cwd();
   private appInfo: EngineAppInfo = {};
   private browser: LaunchedBrowser | undefined;
   private attempt: EngineAttemptContext | undefined;
   private userContext: string | undefined;
-  private tabList: Tab[] = [];
-  private shown: Tab | undefined;
+  /** Set from an attempt's start to its end: a second start would replace the user context of the first and leave it running. */
+  private inAttempt = false;
+  private readonly tabs = new TabSet();
+  private readonly foreground = new Foreground();
   /**
    * How many tabs the engine is creating itself. The created event can come
    * before `browsingContext.create` answers, so while one is pending the
@@ -235,16 +234,12 @@ export class BidiSurface {
       connection.on('browsingContext.contextDestroyed', (info) => {
         this.heldCreations = this.heldCreations.filter((held) => held.context !== info.context);
         this.ownContexts.delete(info.context);
-        const index = this.tabList.findIndex((tab) => tab.context === info.context);
-        if (index < 0) {
+        const tab = this.tabs.open.find((each) => each.context === info.context);
+        if (tab === undefined) {
           this.topLevelOf(info.context)?.dropFrame(info.context);
           return;
         }
-        const [tab] = this.tabList.splice(index, 1);
-        if (tab === undefined) return;
-        tab.closed = true;
-        tab.forget();
-        if (this.shown === tab) this.shown = this.tabList[Math.max(0, index - 1)] ?? this.tabList[0];
+        this.tabs.drop(tab);
       }),
       connection.on('browsingContext.userPromptOpened', (info) => {
         if (this.topLevelOf(info.context) === undefined) return;
@@ -258,17 +253,17 @@ export class BidiSurface {
         });
       }),
       connection.on('browsingContext.navigationStarted', (info) => {
-        this.tabList.find((tab) => tab.context === info.context)?.navigationStarted(info.navigation);
+        this.tabs.open.find((tab) => tab.context === info.context)?.navigationStarted(info.navigation);
       }),
       connection.on('browsingContext.load', (info) => {
-        const tab = this.tabList.find((each) => each.context === info.context);
+        const tab = this.tabs.open.find((each) => each.context === info.context);
         if (tab === undefined) {
           // A frame's load, as @e2e-dev/web tells it; a blank or data: document is no place.
           if (this.topLevelOf(info.context) !== undefined && info.url !== 'about:blank' && info.url !== 'about:srcdoc' && !info.url.startsWith('data:')) this.attempt?.navigation(`frame loaded ${info.url}`);
           return;
         }
         if (!tab.loaded(info.navigation, info.url)) return;
-        this.attempt?.navigation(tab === this.shown ? `navigated to ${info.url}` : `a background tab navigated to ${info.url}`);
+        this.attempt?.navigation(tab === this.tabs.shown ? `navigated to ${info.url}` : `a background tab navigated to ${info.url}`);
       }),
       connection.on('log.entryAdded', (entry) => {
         if (this.attempt === undefined || this.topLevelOf(entry.source.context ?? '') === undefined) return;
@@ -281,9 +276,9 @@ export class BidiSurface {
   /** A top-level context nothing of the engine's created: a tab the app opened (window.open, a link with a target), the attempt's, shown only when asked. */
   private adoptPopup(info: { readonly context: string; readonly url: string; readonly userContext: string | undefined }): void {
     if (info.userContext !== this.userContext || this.ownContexts.has(info.context)) return;
-    if (this.tabList.some((tab) => tab.context === info.context)) return;
+    if (this.tabs.open.some((tab) => tab.context === info.context)) return;
     const tab = new Tab(this.connection(), info.context);
-    this.tabList.push(tab);
+    this.tabs.add(tab);
     void this.sizeTab(tab).catch(() => undefined);
     this.attempt?.navigation(`the app opened a new tab${info.url === '' || info.url === 'about:blank' ? '' : ` at ${info.url}`}`);
   }
@@ -309,7 +304,7 @@ export class BidiSurface {
 
   /** The attempt's tab a browsing context belongs to, its own or a frame's. */
   private topLevelOf(context: string): Tab | undefined {
-    return this.tabList.find((tab) => tab.holds(context));
+    return this.tabs.open.find((tab) => tab.holds(context));
   }
 
   private connection(): LaunchedBrowser['connection'] {
@@ -320,6 +315,8 @@ export class BidiSurface {
 
   /** Opens the attempt's user context and its first tab, launching the browser again if it went away. */
   async startAttempt(context: EngineAttemptContext): Promise<void> {
+    if (this.inAttempt) throw invalidState('an attempt is already running');
+    this.inAttempt = true;
     const generation = (this.generation += 1);
     await this.ensureRunning();
     // A relaunch that outlived the launch timeout: the harness has ended this attempt, so nothing of it is installed.
@@ -335,14 +332,10 @@ export class BidiSurface {
   /** Removes the attempt's user context with its tabs, and asks again for every one an earlier removal left. */
   async endAttempt(context: EngineCleanupContext): Promise<void> {
     this.generation += 1;
+    this.inAttempt = false;
     const userContext = this.userContext;
     this.userContext = undefined;
-    for (const tab of this.tabList) {
-      tab.closed = true;
-      tab.forget();
-    }
-    this.tabList = [];
-    this.shown = undefined;
+    this.tabs.endAttempt();
     this.ownContexts.clear();
     this.attempt = undefined;
     this.dialogs.reset();
@@ -391,19 +384,19 @@ export class BidiSurface {
     await installPreloadScripts(connection, userContext);
     const tab = await this.newTab(generation);
     if (generation !== this.generation) throw superseded();
-    this.shown = tab;
+    this.tabs.startOver(tab);
   }
 
-  /** Opens a blank tab in the attempt's user context, while `generation` holds it. */
-  private async newTab(generation = this.generation): Promise<Tab> {
+  /** Opens a blank tab in the attempt's user context, while `generation` holds it; behind the others in the browser when `background`. */
+  private async newTab(generation = this.generation, background = false): Promise<Tab> {
     if (generation !== this.generation) throw superseded();
-    const context = await this.createContext(false);
+    const context = await this.createContext(background);
     if (generation !== this.generation) throw superseded();
     const tab = new Tab(this.connection(), context);
-    this.tabList.push(tab);
+    this.tabs.add(tab);
     await this.sizeTab(tab);
-    // Firefox starts a new tab's pointer where the previous attempt left it, so the first page it loads sees a hover there; a move puts it at the corner, where `Mouse` says it is.
-    await tab.mouse.move(0, 0);
+    // Firefox starts a new tab's pointer where the previous attempt left it, so the first page it loads sees a hover there; a move puts it at the corner, where `Mouse` says it is. A tab behind the others gets it when it comes to the front (`Foreground`): until then Firefox would move the pointer of the tab in front.
+    if (!background) await tab.mouse.move(0, 0);
     // A teardown while the tab was set up closed it; a later attempt holds the surface now.
     if (generation !== this.generation) throw superseded();
     return tab;
@@ -415,29 +408,14 @@ export class BidiSurface {
 
   // --- the app ---
 
-  /** `app.open(url)`: the shown tab navigates there and the step ends once it loaded. */
+  /** `app.open(url)`: the operation's tab navigates there and the step ends once it loaded. */
   async open(url: string, operation: OperationContext): Promise<void> {
-    this.failOnDialog();
-    const tab = this.requireTab();
-    await withBudget(operation, 'navigation', (budget) =>
-      tab.exclusive(() =>
-        tab.navigating(async () => {
-          try {
-            await budget.send(() => this.connection().send('browsingContext.navigate', { context: tab.context, url, wait: 'complete' }));
-          } catch (cause) {
-            throw unreachable(cause);
-          }
-          tab.keyboard.reset();
-          tab.mouse.reset();
-        }),
-      ),
-    );
+    await this.navigate(this.tabFor(operation), url, 'complete', operation, 'navigation');
   }
 
-  /** `app.back()`: the shown tab's previous history entry, once it loaded. */
+  /** `app.back()`: the previous history entry of the operation's tab, once it loaded. */
   async back(operation: OperationContext): Promise<void> {
-    this.failOnDialog();
-    const tab = this.requireTab();
+    const tab = this.tabFor(operation);
     await withBudget(operation, 'back', (budget) => tab.exclusive(() => tab.navigating(() => this.traverseHistory(tab, -1, budget))));
   }
 
@@ -481,7 +459,7 @@ export class BidiSurface {
     this.failOnDialog();
     await withBudget(operation, 'app.restart', async (budget) => {
       const { generation } = this;
-      const old = [...this.tabList];
+      const old = [...this.tabs.open];
       // Each command goes through the budget: once the step ended, nothing more reaches the browser.
       const tab = await budget.send(() => this.newTab(generation));
       // A teardown can land between the tab's last check and here: then a later attempt holds the surface.
@@ -493,7 +471,7 @@ export class BidiSurface {
         await this.closeContext(tab).catch(() => undefined);
         throw cause;
       }
-      this.shown = tab;
+      this.tabs.startOver(tab);
       for (const each of old) await budget.send(() => this.closeContext(each));
     });
   }
@@ -508,12 +486,7 @@ export class BidiSurface {
   private async replaceUserContext(): Promise<void> {
     const generation = (this.generation += 1);
     const old = this.userContext;
-    for (const tab of this.tabList) {
-      tab.closed = true;
-      tab.forget();
-    }
-    this.tabList = [];
-    this.shown = undefined;
+    this.tabs.dropAll();
     this.ownContexts.clear();
     this.userContext = undefined;
     // A removal that fails stays in `unremoved`, which the attempt's teardown asks again.
@@ -525,14 +498,12 @@ export class BidiSurface {
   async resize(size: ViewportSize, operation: OperationContext): Promise<void> {
     this.viewport = size;
     await withBudget(operation, 'resize', async (budget) => {
-      for (const tab of this.tabList) await budget.send(() => this.sizeTab(tab));
+      for (const tab of this.tabs.open) await budget.send(() => this.sizeTab(tab));
     });
   }
 
   private async closeContext(tab: Tab): Promise<void> {
-    tab.closed = true;
-    tab.forget();
-    this.tabList = this.tabList.filter((each) => each !== tab);
+    this.tabs.drop(tab);
     await this.connection()
       .send('browsingContext.close', { context: tab.context, promptUnload: false })
       .catch((cause: unknown) => {
@@ -545,7 +516,7 @@ export class BidiSurface {
   /** `session.save`: the attempt's cookies and the storage of the origins its tabs show. */
   async captureState(operation: OperationContext): Promise<EngineState> {
     const userContext = this.requireUserContext();
-    return await withBudget(operation, 'state capture', () => captureState(this.connection(), userContext, this.tabList.filter((tab) => !tab.closed).map((tab) => tab.context)));
+    return await withBudget(operation, 'state capture', () => captureState(this.connection(), userContext, this.tabs.open.filter((tab) => !tab.closed).map((tab) => tab.context)));
   }
 
   /** A restored session: a fresh user context with the snapshot's cookies and storage, replacing everything of the attempt's. */
@@ -586,26 +557,33 @@ export class BidiSurface {
   }
 
   private tabsFact(tab: Tab): EngineSnapshot['tabs'] {
-    const active = this.tabList.indexOf(tab);
-    return this.tabList.length > 1 && active >= 0 ? { count: this.tabList.length, active } : undefined;
+    const { open } = this.tabs;
+    const active = open.indexOf(tab);
+    return open.length > 1 && active >= 0 ? { count: open.length, active } : undefined;
   }
 
-  /** Reads the shown tab's screen, with its pixels when asked. */
+  /** The tab a read goes to: the one its operation names, else the shown one, which may be none. */
+  private readTab(operation: OperationContext): Tab | undefined {
+    if (operation.screen !== undefined) return this.tabs.named(operation.screen);
+    return this.tabs.shown?.closed === false ? this.tabs.shown : undefined;
+  }
+
+  /** Reads the screen of the operation's tab, with its pixels when asked. */
   async observe(operation: OperationContext, options?: EngineObserveOptions): Promise<EngineSnapshot> {
     return await withBudget(operation, 'observe', async (budget) => {
-      const tab = this.shown;
-      if (tab === undefined || tab.closed) return { root: { ref: { id: ROOT_ID, revision: '' }, role: 'document' }, viewport: this.viewport };
+      const tab = this.readTab(operation);
+      if (tab === undefined) return { root: { ref: { id: ROOT_ID, revision: '' }, role: 'document' }, viewport: this.viewport };
       const snapshot = await observeTab(tab, this.readContext(), Date.now() + budget.deadline.remaining(), this.tabsFact(tab));
       return options?.pixels === true ? await withPixels(tab, snapshot, options.fullPage === true) : snapshot;
     });
   }
 
-  /** Finds the nodes a locator matches in the shown tab, handing the trace the screen it read. */
+  /** Finds the nodes a locator matches in the operation's tab, handing the trace the screen it read. */
   async locate(expression: LocatorExpression, operation: OperationContext): Promise<readonly SemanticNode[]> {
     this.failOnDialog();
     return await withBudget(operation, 'locate', async (budget) => {
-      const tab = this.shown;
-      if (tab === undefined || tab.closed) return [];
+      const tab = this.readTab(operation);
+      if (tab === undefined) return [];
       const { nodes, screen } = await locateInTab(tab, this.readContext(), expression, Date.now() + budget.deadline.remaining());
       const sink = this.attempt?.screen;
       if (sink !== undefined) {
@@ -633,15 +611,21 @@ export class BidiSurface {
 
   // --- acting ---
 
-  private actions(): ActionContext {
-    return { projectRoot: this.projectRoot, home: (ref) => this.home(ref) };
+  private actions(operation: OperationContext): ActionContext {
+    return { projectRoot: this.projectRoot, home: (ref) => this.home(ref, operation) };
   }
 
-  /** Where a node of the attempt lives; stale when no tab of the attempt has it. */
-  private home(ref: { readonly id: string }): NodeHome {
-    if (ref.id === ROOT_ID) return this.requireTab().home(ROOT_ID);
-    const tab = this.tabList.find((each) => each.owns(ref.id));
+  /**
+   * Where a node of the attempt lives; stale when no tab of the attempt has
+   * it, or when the operation names another tab than the one that has it: a
+   * call that names a screen never acts on a node of another one.
+   */
+  private home(ref: { readonly id: string }, operation: OperationContext): NodeHome {
+    if (ref.id === ROOT_ID) return this.tabFor(operation).home(ROOT_ID);
+    const named = operation.screen === undefined ? undefined : this.tabs.named(operation.screen);
+    const tab = this.tabs.open.find((each) => each.owns(ref.id));
     if (tab === undefined) throw stale(`node ${ref.id} is in no open tab`);
+    if (named !== undefined && named !== tab) throw stale(`node ${ref.id} is in another tab than the one the call names`);
     return tab.home(ref.id);
   }
 
@@ -651,20 +635,27 @@ export class BidiSurface {
     if (unhandled !== undefined) throw unhandled;
   }
 
-  private requireTab(): Tab {
+  /**
+   * The tab a call reads or acts on: the one its operation names
+   * (`OperationContext.screen`), else the shown one. Naming a tab never
+   * shows it.
+   */
+  tabFor(operation: Pick<OperationContext, 'screen'>): Tab {
     this.failOnDialog();
-    const tab = this.shown;
+    if (operation.screen !== undefined) return this.tabs.named(operation.screen);
+    const tab = this.tabs.shown;
     if (tab === undefined || tab.closed) throw invalidState('no tab is open');
     return tab;
   }
 
   /**
    * Every action goes through here: its input within the operation's budget,
-   * one gesture at a time per tab, then time for the UI to settle when an
-   * agent acts, then the screen it left for the trace.
+   * one gesture at a time per tab, with the tab in front where the browser
+   * needs it there, then time for the UI to settle when an agent acts, then
+   * the screen it left for the trace.
    */
   private async act(operation: OperationContext, label: string, tab: Tab, input: (budget: Budget) => Promise<void>): Promise<void> {
-    await withBudget(operation, label, (budget) => tab.exclusive(() => input(budget)));
+    await withBudget(operation, label, (budget) => tab.exclusive(() => this.foreground.hold(tab, this.options.browser === 'firefox' && this.tabs.open.length > 1, budget, () => input(budget))));
     if (operation.origin === 'agent' && this.options.settleMs > 0) await sleep(Math.min(this.options.settleMs, operation.timeoutMs), operation.signal);
     await this.traceScreen(tab);
   }
@@ -673,37 +664,37 @@ export class BidiSurface {
   async perform(ref: NodeRef, action: LocatorAction, operation: OperationContext): Promise<void> {
     this.failOnDialog();
     if (ref.id === ROOT_ID) {
-      const tab = this.requireTab();
+      const tab = this.tabFor(operation);
       if (action.kind === 'scrollIntoView') return;
       if (action.kind === 'swipe') return await this.act(operation, 'swipe', tab, (budget) => swipeTab(tab, action, budget));
       if (action.kind === 'scrollTo') return await this.act(operation, 'scrollTo', tab, (budget) => scrollTabTo(tab, action.edge, budget));
       throw notActionable(`the page takes swipe, scrollTo, and scrollIntoView only, not ${action.kind}; act on a node`);
     }
-    const home = this.home(ref);
-    await this.act(operation, action.kind, home.tab, (budget) => performOnNode(this.actions(), home, action, budget));
+    const home = this.home(ref, operation);
+    await this.act(operation, action.kind, home.tab, (budget) => performOnNode(this.actions(operation), home, action, budget));
   }
 
-  /** Runs one pointer action at a point of the shown tab's viewport. */
+  /** Runs one pointer action at a point of the viewport of the operation's tab. */
   async performAt(point: ViewportPoint, action: PointerAction, operation: OperationContext): Promise<void> {
-    const tab = this.requireTab();
+    const tab = this.tabFor(operation);
     await this.act(operation, action.kind, tab, (budget) => performAtPoint(tab, point, action, budget));
   }
 
-  /** Types text into the shown tab's focused element. */
+  /** Types text into the focused element of the operation's tab. */
   async typeText(text: string, options: { readonly replace: boolean }, operation: OperationContext): Promise<void> {
-    const tab = this.requireTab();
+    const tab = this.tabFor(operation);
     await this.act(operation, 'keyboard.type', tab, (budget) => typeText(tab, text, options.replace, budget));
   }
 
-  /** Presses one key chord in the shown tab. */
+  /** Presses one key chord in the operation's tab. */
   async pressKey(key: string, operation: OperationContext): Promise<void> {
-    const tab = this.requireTab();
+    const tab = this.tabFor(operation);
     await this.act(operation, 'keyboard.press', tab, (budget) => pressKey(tab, key, budget));
   }
 
-  /** The fixture's keyboard and mouse: input to the shown tab, taking its turn after the gestures before it. */
+  /** The fixture's keyboard and mouse: input to the operation's tab, taking its turn after the gestures before it. */
   async input(label: string, send: (tab: Tab, budget: Budget) => Promise<void>, operation: OperationContext): Promise<void> {
-    const tab = this.requireTab();
+    const tab = this.tabFor(operation);
     await this.act(operation, label, tab, (budget) => send(tab, budget));
   }
 
@@ -712,13 +703,13 @@ export class BidiSurface {
   /** Reads computed style properties of a node. */
   async readStyle(ref: NodeRef, properties: readonly ComputedStyleProperty[], operation: OperationContext): Promise<ComputedStyleValues> {
     const requested = validateComputedStyleProperties(properties);
-    const home = this.home(ref);
+    const home = this.home(ref, operation);
     return await withBudget(operation, 'read computed style', () => home.tab.op(home, 'readStyle', requested) as Promise<ComputedStyleValues>);
   }
 
   /** Measures how much of a node is inside its tab's viewport. */
   async viewportIntersection(ref: NodeRef, operation: OperationContext): Promise<ViewportIntersection> {
-    const home = this.home(ref);
+    const home = this.home(ref, operation);
     return await withBudget(operation, 'measure viewport intersection', () => home.tab.op(home, 'viewportIntersection'));
   }
 
@@ -726,41 +717,41 @@ export class BidiSurface {
 
   /** Shows the tab at `index`. */
   async switchTab(index: number, operation: OperationContext): Promise<void> {
-    const tab = this.tabList[index];
-    if (tab === undefined) throw noTab(index, this.tabList.length);
+    const tab = this.tabs.open[index];
+    if (tab === undefined) throw noTab(index, this.tabs.open.length);
+    await this.show(tab, operation, `tab ${String(index + 1)}`);
+  }
+
+  private async show(tab: Tab, operation: OperationContext, name: string): Promise<void> {
     await withBudget(operation, 'switch tab', async () => {
       // The engine acts on a tab by its context, so one the browser could not bring to the front can still be shown; one that closed cannot.
       await this.connection().send('browsingContext.activate', { context: tab.context }).catch(() => undefined);
-      if (tab.closed) throw new TestError('ACTION_FAILED', `tab ${String(index + 1)} closed while it was being shown`);
-      this.shown = tab;
+      if (tab.closed) throw new TestError('ACTION_FAILED', `${name} closed while it was being shown`);
+      this.tabs.shown = tab;
     });
   }
 
   /** Closes the tab at `index`; the one before it is shown next. */
   async closeTab(index: number, operation: OperationContext): Promise<void> {
-    const tab = this.tabList[index];
-    if (tab === undefined) throw noTab(index, this.tabList.length);
-    if (this.tabList.length === 1) throw new TestError('ACTION_FAILED', 'the last open tab cannot be closed');
-    await withBudget(operation, 'close tab', async () => {
-      const position = this.tabList.indexOf(tab);
-      await this.closeContext(tab);
-      if (this.shown === tab) this.shown = this.tabList[Math.max(0, position - 1)];
-    });
+    const tab = this.tabs.open[index];
+    if (tab === undefined) throw noTab(index, this.tabs.open.length);
+    if (this.tabs.open.length === 1) throw new TestError('ACTION_FAILED', 'the last open tab cannot be closed');
+    await this.closeOne(tab, operation);
   }
 
   /** The attempt's open tabs, in the order they opened. */
   openTabs(): readonly Tab[] {
-    return this.tabList;
+    return this.tabs.open;
   }
 
-  /** The tab `screen` reads. */
+  /** The tab a call that names no screen reads. */
   shownTab(): Tab {
-    return this.requireTab();
+    return this.tabFor({});
   }
 
   /** Shows one of the attempt's tabs. */
   async showTab(tab: Tab, operation: OperationContext): Promise<void> {
-    const index = this.tabList.indexOf(tab);
+    const index = this.tabs.open.indexOf(tab);
     if (index < 0) throw new TestError('ACTION_FAILED', 'the tab has closed');
     await this.switchTab(index, operation);
   }
@@ -772,7 +763,7 @@ export class BidiSurface {
       const tab = await this.newTab(generation);
       // As in `restart`: a teardown after the tab's last check leaves nothing to show.
       if (generation !== this.generation) throw superseded();
-      this.shown = tab;
+      this.tabs.shown = tab;
       return tab;
     });
   }
@@ -780,16 +771,12 @@ export class BidiSurface {
   /** Closes one tab, any one: the shown one next is the one before it. */
   async closeOne(tab: Tab, operation: OperationContext): Promise<void> {
     if (tab.closed) return;
-    const position = this.tabList.indexOf(tab);
-    await withBudget(operation, 'close tab', async () => {
-      await this.closeContext(tab);
-      if (this.shown === tab) this.shown = this.tabList[Math.max(0, position - 1)] ?? this.tabList[0];
-    });
+    await withBudget(operation, 'close tab', () => this.closeContext(tab));
   }
 
   /** Runs `trigger` and waits for a tab the app opens, then shows it. */
   async waitForPopup(trigger: () => Promise<void>, operation: OperationContext): Promise<Tab> {
-    const before = new Set(this.tabList);
+    const before = new Set(this.tabs.open);
     const deadline = new Deadline(operation.timeoutMs);
     await trigger();
     let opened: Tab | undefined;
@@ -798,14 +785,57 @@ export class BidiSurface {
       signal: operation.signal,
       negated: false,
       evaluate: () => {
-        opened = this.tabList.find((tab) => !before.has(tab));
+        opened = this.tabs.open.find((tab) => !before.has(tab));
         return Promise.resolve(opened !== undefined);
       },
       onTimeout: () => new TestError('ACTION_FAILED', `no tab opened within ${operation.timeoutMs}ms`),
     });
     if (opened === undefined) throw invalidState('the tab was lost');
-    this.shown = opened;
+    this.tabs.shown = opened;
     return opened;
+  }
+
+  // --- screens: the tabs as the engine contract names them ---
+
+  /** The open tabs as screens, in the order they opened. A tab that closes while it is read is left out. */
+  async listScreens(operation: OperationContext): Promise<readonly EngineScreen[]> {
+    this.failOnDialog();
+    return await withBudget(operation, 'screens', async () => {
+      const read = await Promise.all(this.tabs.open.map((tab) => this.describe(tab)));
+      return read.filter((screen) => screen !== undefined);
+    });
+  }
+
+  /** One tab as a screen, or undefined once it closed. A document a navigation is replacing has no title to read yet. */
+  private async describe(tab: Tab): Promise<EngineScreen | undefined> {
+    const id = this.tabs.idOf(tab);
+    try {
+      const [location, title] = await Promise.all([this.urlOf(tab), this.readTitle(tab).catch((cause: unknown) => (isGone(cause) ? '' : Promise.reject(cause)))]);
+      if (tab.closed) return undefined;
+      return { id, title, location, active: this.tabs.shown === tab, first: this.tabs.isFirst(tab) };
+    } catch (cause) {
+      if (tab.closed || closedTab(cause)) return undefined;
+      throw cause;
+    }
+  }
+
+  /** `screen.activate()`: shows the tab an id names. */
+  async activateScreen(id: string, operation: OperationContext): Promise<void> {
+    await this.show(this.tabFor({ screen: id }), operation, 'the tab');
+  }
+
+  /** `screen.close()`: closes the tab an id names, the last open one too. */
+  async closeScreen(id: string, operation: OperationContext): Promise<void> {
+    await this.closeOne(this.tabFor({ screen: id }), operation);
+  }
+
+  /** `context.newScreen()`: a blank tab behind the others, which no call goes to until one names it. */
+  async openScreen(operation: OperationContext): Promise<EngineScreen> {
+    this.failOnDialog();
+    return await withBudget(operation, 'new screen', async () => {
+      const tab = await this.newTab(this.generation, true);
+      return { id: this.tabs.idOf(tab), title: '', location: 'about:blank', active: this.tabs.shown === tab, first: this.tabs.isFirst(tab) };
+    });
   }
 
   // --- what the fixture asks ---
@@ -822,10 +852,10 @@ export class BidiSurface {
     return contexts[0]?.url ?? '';
   }
 
-  /** `browser.goto()`: the tab navigates to `url` and the step ends once the page loaded (`complete`) or its DOM is parsed (`interactive`). */
-  async navigate(tab: Tab, url: string, wait: 'complete' | 'interactive', operation: OperationContext): Promise<void> {
+  /** `goto()` and `app.open()`: the tab navigates to `url` and the step named `label` ends once the page loaded (`complete`) or its DOM is parsed (`interactive`). */
+  async navigate(tab: Tab, url: string, wait: 'complete' | 'interactive', operation: OperationContext, label: string): Promise<void> {
     this.failOnDialog();
-    await withBudget(operation, 'browser.goto', (budget) =>
+    await withBudget(operation, label, (budget) =>
       tab.exclusive(() =>
         tab.navigating(async () => {
           try {
@@ -842,12 +872,12 @@ export class BidiSurface {
 
   /** The title of the tab's document. */
   async titleOf(tab: Tab, operation: OperationContext): Promise<string> {
-    return await withBudget(operation, 'title', async (budget) => {
-      const answer = await budget.send(() =>
-        this.connection().send('script.evaluate', { expression: 'document.title', target: { context: tab.context }, awaitPromise: false, resultOwnership: 'none' }),
-      );
-      return answer.type === 'success' && answer.result.type === 'string' ? answer.result.value : '';
-    });
+    return await withBudget(operation, 'title', (budget) => budget.send(() => this.readTitle(tab)));
+  }
+
+  private async readTitle(tab: Tab): Promise<string> {
+    const answer = await this.connection().send('script.evaluate', { expression: 'document.title', target: { context: tab.context }, awaitPromise: false, resultOwnership: 'none' });
+    return answer.type === 'success' && answer.result.type === 'string' ? answer.result.value : '';
   }
 
   /** The URL the tab shows, within the operation's budget. */
@@ -870,11 +900,11 @@ export class BidiSurface {
   /**
    * Runs test code in the tab's page behind the boundary of
    * `evaluationDeclaration` and answers the JSON text it resolved to, which
-   * `decodeEvaluation` reads.
+   * `decodeEvaluation` reads. `api` names the call in its failures.
    */
-  async evaluate(tab: Tab, declaration: string, arg: LocalValue, operation: OperationContext): Promise<string> {
+  async evaluate(tab: Tab, declaration: string, arg: LocalValue, operation: OperationContext, api: string): Promise<string> {
     this.failOnDialog();
-    return await withBudget(operation, 'browser.evaluate', async (budget) => {
+    return await withBudget(operation, api, async (budget) => {
       const answer = await budget.send(() =>
         this.connection().send('script.callFunction', {
           functionDeclaration: declaration,
@@ -885,7 +915,7 @@ export class BidiSurface {
           userActivation: true,
         }),
       );
-      if (answer.type === 'exception') throw new TestError('EVALUATE_FAILED', `browser.evaluate: ${answer.exceptionDetails.text}`);
+      if (answer.type === 'exception') throw new TestError('EVALUATE_FAILED', `${api}: ${answer.exceptionDetails.text}`);
       const { result } = answer;
       if (result.type !== 'string') throw new TestError('EVALUATE_FAILED', 'page evaluation returned an unreadable result');
       return result.value;
@@ -895,56 +925,19 @@ export class BidiSurface {
   /** The attempt's cookies, as the browser stores them for its user context. */
   async cookies(operation: OperationContext): Promise<readonly BrowserCookie[]> {
     const userContext = this.requireUserContext();
-    return await withBudget(operation, 'browser.cookies', async () => {
-      const { cookies } = await this.connection().send('storage.getCookies', { partition: { type: 'storageKey', userContext } });
-      return cookies.map((cookie) => ({
-        name: cookie.name,
-        value: cookie.value.type === 'string' ? cookie.value.value : Buffer.from(cookie.value.value, 'base64').toString('utf8'),
-        domain: cookie.domain,
-        path: cookie.path,
-        httpOnly: cookie.httpOnly,
-        secure: cookie.secure,
-        ...sameSiteOf(cookie.sameSite, this.options.browser),
-        ...(cookie.expiry === undefined ? {} : { expires: cookie.expiry }),
-      }));
-    });
+    return await withBudget(operation, 'browser.cookies', () => storedCookies(this.connection(), userContext, this.options.browser));
   }
 
   /** Sets cookies in the attempt's user context. */
   async setCookies(cookies: readonly BrowserCookie[], operation: OperationContext): Promise<void> {
     const userContext = this.requireUserContext();
-    await withBudget(operation, 'browser.setCookies', async (budget) => {
-      for (const cookie of cookies) {
-        await budget.send(() => this.connection().send('storage.setCookie', {
-          partition: { type: 'storageKey', userContext },
-          cookie: {
-            name: cookie.name,
-            value: { type: 'string', value: cookie.value },
-            domain: cookie.domain,
-            ...(cookie.path === undefined ? {} : { path: cookie.path }),
-            ...(cookie.httpOnly === undefined ? {} : { httpOnly: cookie.httpOnly }),
-            ...(cookie.secure === undefined ? {} : { secure: cookie.secure }),
-            ...(cookie.sameSite === undefined ? {} : { sameSite: cookie.sameSite === 'Strict' ? 'strict' : cookie.sameSite === 'Lax' ? 'lax' : 'none' }),
-            ...(cookie.expires === undefined ? {} : { expiry: Math.round(cookie.expires) }),
-          },
-        }));
-      }
-    });
+    await withBudget(operation, 'browser.setCookies', (budget) => storeCookies(this.connection(), userContext, cookies, budget));
   }
 
   /** Deletes cookies of the attempt's user context: every one, or those listed. */
   async clearCookies(only: readonly BrowserCookie[] | undefined, operation: OperationContext): Promise<void> {
     const userContext = this.requireUserContext();
-    await withBudget(operation, 'browser.clearCookies', async (budget) => {
-      const partition = { type: 'storageKey', userContext } as const;
-      if (only === undefined) {
-        await budget.send(() => this.connection().send('storage.deleteCookies', { partition }));
-        return;
-      }
-      for (const cookie of only) {
-        await budget.send(() => this.connection().send('storage.deleteCookies', { partition, filter: { name: cookie.name, domain: cookie.domain, ...(cookie.path === undefined ? {} : { path: cookie.path }) } }));
-      }
-    });
+    await withBudget(operation, 'browser.clearCookies', (budget) => deleteCookies(this.connection(), userContext, only, budget));
   }
 
   private requireUserContext(): string {
@@ -959,70 +952,14 @@ export class BidiSurface {
 
   // --- pixels ---
 
-  /** Writes the shown tab's screenshot into the attempt's artifacts. */
+  /** Writes the screenshot of the operation's tab into the attempt's artifacts. */
   async screenshot(label: string | undefined, operation: OperationContext, options?: EngineScreenshotOptions): Promise<string> {
-    const tab = this.requireTab();
+    const tab = this.tabFor(operation);
     const attempt = this.attempt;
     if (attempt === undefined) throw invalidState('a screenshot is taken inside a test');
     return await withBudget(operation, 'screenshot', async () => {
       this.artifactCounter += 1;
       return await screenshotFile(tab, attempt.artifactsDir, screenshotName(this.artifactCounter, label), options);
     });
-  }
-}
-
-/** A cookie, as the fixture reads and writes it. */
-export interface BrowserCookie {
-  readonly name: string;
-  readonly value: string;
-  readonly domain: string;
-  readonly path?: string;
-  /** Seconds since the epoch; absent for a session cookie. */
-  readonly expires?: number;
-  readonly httpOnly?: boolean;
-  readonly secure?: boolean;
-  readonly sameSite?: 'Strict' | 'Lax' | 'None';
-}
-
-/** A navigation failure with the browser's words for nothing listening said the way the runner's hint reads them. */
-function unreachable(cause: unknown): unknown {
-  if (!(cause instanceof Error)) return cause;
-  for (const [pattern, word] of UNREACHABLE) {
-    if (pattern.test(cause.message)) return new EngineError('ENGINE_FAILURE', `navigation failed: ${word} (${cause.message.split('\n')[0]})`, { retryable: false, cause });
-  }
-  return cause;
-}
-
-/** The failure of work that outlived its operation: a newer attempt, or a newer clear of its state, holds the browser now. */
-/** A tab the step named by its 0-based index is not open; the message counts from 1, as the web engine's does, so the model reads one numbering. */
-function noTab(index: number, open: number): TestError {
-  return new TestError('ACTION_FAILED', `there is no tab ${String(index + 1)}: ${String(open)} tab${open === 1 ? ' is' : 's are'} open`);
-}
-
-function superseded(): EngineError {
-  return invalidState("the attempt's browser context was replaced while a fresh one opened");
-}
-
-/**
- * Whether a path names a file this process may run: on Windows, a file that
- * opens with the `MZ` signature of an executable, which a shortcut or a
- * script does not, as `@e2e-dev/electron` checks it.
- */
-function isExecutableFile(file: string): boolean {
-  try {
-    if (!statSync(file).isFile()) return false;
-    if (process.platform !== 'win32') {
-      accessSync(file, constants.X_OK);
-      return true;
-    }
-    const handle = openSync(file, 'r');
-    try {
-      const signature = Buffer.alloc(2);
-      return readSync(handle, signature, 0, 2, 0) === 2 && signature.toString('latin1') === 'MZ';
-    } finally {
-      closeSync(handle);
-    }
-  } catch {
-    return false;
   }
 }

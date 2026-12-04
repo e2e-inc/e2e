@@ -86,6 +86,8 @@ export interface ConnectEngineOptions {
    * their own.
    */
   readonly fixtures?: Engine['fixtures'];
+  /** What this process adds to `context` and each `screen`; see `Engine.members`. They run on the client, as fixtures do. */
+  readonly members?: Engine['members'];
   /** Checks the target's app at config load, on the client; see `Engine.validateApp`. */
   readonly validateApp?: Engine['validateApp'];
   /**
@@ -181,6 +183,7 @@ export function protocolEngine(engine: EngineHandle): EngineClientHandle {
         transport: loopbackTransport(engine),
         secrets: engine.secrets,
         fixtures: engine.fixtures,
+        members: engine.members,
         validateApp: engine.validateApp,
       }),
     );
@@ -251,6 +254,7 @@ class EngineClient {
         isolation: manifest.isolation,
         secrets: this.#options.secrets,
         fixtures: this.#options.fixtures,
+        members: this.#options.members,
         validateApp: this.#options.validateApp,
         prepare: runs ? (info: EnginePrepareInfo) => this.#prepare(info) : undefined,
         finish: runs ? (info: EngineFinishInfo) => this.#finish(info) : undefined,
