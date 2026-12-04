@@ -106,6 +106,24 @@ describe('BidiSurface attempts', () => {
     expect(surface.openTabs().map((tab) => tab.context)).toEqual([shown]);
   });
 
+  it('removes the user context a clear created after the next attempt took over', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    const created = deferred<Answer>();
+    fake.answers.set('browser.createUserContext', () => created.promise);
+    await expect(surface.reset(operation(50))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    fake.answers.delete('browser.createUserContext');
+    await surface.endAttempt(cleanup);
+    await surface.startAttempt(attempt);
+    const shown = surface.shownTab().context;
+    created.resolve({ result: { userContext: 'late' } });
+    await vi.waitFor(() => expect(fake.calls('browser.removeUserContext').map((each) => each.params['userContext'])).toContain('late'));
+    // The clear's context got no preload, no tab, and did not replace the running attempt's.
+    expect(fake.calls('script.addPreloadScript').map((each) => each.params['userContexts'])).not.toContainEqual(['late']);
+    expect(fake.calls('browsingContext.create').map((each) => each.params['userContext'])).not.toContain('late');
+    expect(surface.shownTab().context).toBe(shown);
+  });
+
   it('asks again at the next teardown for a user context the browser did not remove', async () => {
     const fake = fakeBrowser();
     const surface = await started(fake);
