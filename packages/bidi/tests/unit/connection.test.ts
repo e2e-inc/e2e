@@ -42,6 +42,15 @@ describe('BidiConnection', () => {
     expect(error).toMatchObject({ error: 'no such frame', method: 'browsingContext.close' });
   });
 
+  it('drops a line that is JSON but no message, and keeps serving', async () => {
+    const fake = fakeTransport();
+    const connection = new BidiConnection(fake.transport);
+    const pending = connection.send('session.status', {});
+    for (const line of [null, 1, 'text', true]) expect(() => fake.receive(line)).not.toThrow();
+    fake.receive({ type: 'success', id: fake.sent[0]!.id, result: { ready: true, message: '' } });
+    await expect(pending).resolves.toEqual({ ready: true, message: '' });
+  });
+
   it('delivers events to listeners until they unsubscribe', () => {
     const fake = fakeTransport();
     const connection = new BidiConnection(fake.transport);

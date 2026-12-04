@@ -125,13 +125,16 @@ export class BidiConnection {
   }
 
   private receive(text: string): void {
-    let message: { type?: unknown; id?: unknown; method?: unknown; params?: unknown; result?: unknown; error?: unknown; message?: unknown };
+    let parsed: unknown;
     try {
       // oxlint-disable-next-line e2e/no-unchecked-json -- a BiDi message; its shape is checked field by field below
-      message = JSON.parse(text) as typeof message;
+      parsed = JSON.parse(text);
     } catch {
       return;
     }
+    // A line that is no message, such as `null` on the mapper's stdout, is dropped like one that is no JSON.
+    if (typeof parsed !== 'object' || parsed === null) return;
+    const message: { type?: unknown; id?: unknown; method?: unknown; params?: unknown; result?: unknown; error?: unknown; message?: unknown } = parsed;
     if (typeof message.id === 'number') {
       const pending = this.pending.get(message.id);
       if (pending === undefined) return;
