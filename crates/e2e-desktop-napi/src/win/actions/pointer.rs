@@ -53,10 +53,10 @@ fn point(x: f64, y: f64, kind: Pointer, guard: &Guard, target: Option<PointTarge
 }
 
 /// Fails, sending nothing, unless the window under a point is the target's (`over`); and, for a point on content with no
-/// ref, unless no control is under it.
+/// ref, unless no control is under it, read or not.
 fn covered(x: f64, y: f64, kind: Pointer, target: &PointTarget, hwnd: HWND) -> Outcome<()> {
     // UI Automation can wait on the app, so the window under the point is read after it.
-    if target.content && kind != Pointer::Hover && control_at(x, y) {
+    if target.content && kind != Pointer::Hover && control_at(x, y)? {
         return Err(Failure::refused(codes::ACTION_FAILED, "a control is now under the point"));
     }
     over(x, y, target, hwnd)
@@ -81,12 +81,29 @@ fn over(x: f64, y: f64, target: &PointTarget, hwnd: HWND) -> Outcome<()> {
     Ok(())
 }
 
-/// Whether the element under a point is a control that takes a press of its own.
-fn control_at(x: f64, y: f64) -> bool {
-    let Ok(automation) = uia::automation() else { return false };
-    let Ok(element) = (unsafe { automation.ElementFromPoint(POINT { x: x.round() as i32, y: y.round() as i32 }) }) else { return false };
-    let invokes = uia::current(&element, UIA_IsInvokePatternAvailablePropertyId).ok().and_then(|value| value.boolean()).unwrap_or(false);
-    let toggles = uia::current(&element, UIA_IsTogglePatternAvailablePropertyId).ok().and_then(|value| value.boolean()).unwrap_or(false);
-    let edits = uia::current(&element, UIA_ControlTypePropertyId).ok().and_then(|value| value.int()) == Some(UIA_EditControlTypeId.0);
-    invokes || toggles || edits
+/// Whether the element under a point is a control that takes a press of its own, by the patterns the snapshot gives a
+/// ref for a press (invoke, toggle, select, expand) or by being a text field. An element that cannot be read may be
+/// one, so it fails, as on macOS.
+fn control_at(x: f64, y: f64) -> Outcome<bool> {
+    let unread = |error: windows::core::Error| {
+        if uia::stalled(error.code()) {
+            hang::unresponsive("the app did not answer what is under the point, so no click was sent")
+        } else {
+            Failure::refused(codes::ACTION_FAILED, format!("what is under the point could not be read, so no click was sent: {}", error.message()))
+        }
+    };
+    let automation = uia::automation()?;
+    let element = unsafe { automation.ElementFromPoint(POINT { x: x.round() as i32, y: y.round() as i32 }) }.map_err(unread)?;
+    let flag = |property| uia::current(&element, property).map(|value| value.boolean().unwrap_or(false)).map_err(unread);
+    for property in [
+        UIA_IsInvokePatternAvailablePropertyId,
+        UIA_IsTogglePatternAvailablePropertyId,
+        UIA_IsSelectionItemPatternAvailablePropertyId,
+        UIA_IsExpandCollapsePatternAvailablePropertyId,
+    ] {
+        if flag(property)? {
+            return Ok(true);
+        }
+    }
+    Ok(uia::current(&element, UIA_ControlTypePropertyId).map_err(unread)?.int() == Some(UIA_EditControlTypeId.0))
 }
