@@ -114,6 +114,8 @@ class FakeBox extends FakeHTMLElement {
   /** Whether a plain assignment starts an animation, as `scroll-behavior: smooth` makes it, rather than moving now. */
   smooth = false;
   scrolledIntoView = false;
+  /** Whether the element lays out a box, as `display: none` makes it not. */
+  rendered = true;
   private left = 0;
   private top = 0;
   constructor(owner: FakeDocument) {
@@ -122,6 +124,9 @@ class FakeBox extends FakeHTMLElement {
   getBoundingClientRect(): { left: number; top: number; right: number; bottom: number; width: number; height: number } {
     const { left, top, width, height } = this.rect;
     return { left, top, right: left + width, bottom: top + height, width, height };
+  }
+  getClientRects(): { left: number; top: number; right: number; bottom: number; width: number; height: number }[] {
+    return this.rendered ? [this.getBoundingClientRect()] : [];
   }
   get scrollLeft(): number {
     return this.left;
@@ -276,6 +281,21 @@ describe('scrolling', () => {
     row.rect = { left: 0, top: 50, width: 100, height: 20 };
     nodeOp(asNode(row), 'scrollIntoViewIfNeeded', []);
     expect(row.scrolledIntoView).toBe(false);
+  });
+
+  it('scrolls an element of no size into view, which counts as laid out', () => {
+    const empty = new FakeBox(doc);
+    empty.rect = { left: 0, top: 2020, width: 1280, height: 0 };
+    expect(nodeOp(asNode(empty), 'scrollIntoViewIfNeeded', [])).toBe(true);
+    expect(empty.scrolledIntoView).toBe(true);
+  });
+
+  it('scrolls nothing for an element that lays out no box', () => {
+    const hidden = new FakeBox(doc);
+    hidden.rendered = false;
+    hidden.rect = { left: 0, top: 2020, width: 0, height: 0 };
+    expect(nodeOp(asNode(hidden), 'scrollIntoViewIfNeeded', [])).toBe(false);
+    expect(hidden.scrolledIntoView).toBe(false);
   });
 });
 

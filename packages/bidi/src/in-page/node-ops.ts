@@ -75,8 +75,12 @@ export interface NodeOps {
   viewportIntersection(): { readonly intersects: boolean; readonly ratio: number };
   /** The element's first box with an area, in its document's viewport; null when it lays out none. */
   box(): { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null;
-  /** Scrolls the element to the viewport's centre unless its whole box is in view already. */
-  scrollIntoViewIfNeeded(): void;
+  /**
+   * Scrolls the element to the viewport's centre unless its whole box is in
+   * view already. Whether the element lays out a box, one of no size
+   * included; an element that lays out none (`display: none`) is not scrolled.
+   */
+  scrollIntoViewIfNeeded(): boolean;
   /** Selects the whole content of the element, which holds focus: a field's value, or an editing host's text. */
   selectAll(): void;
   /**
@@ -420,11 +424,13 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     },
     scrollIntoViewIfNeeded() {
       const element = live();
+      if (element.getClientRects().length === 0) return false;
       const rect = element.getBoundingClientRect();
       const inside = rect.top >= 0 && rect.left >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth;
       // A box the window holds whole can still sit past the visible part of a scrolling ancestor.
       const clipped = rect.width > 0 && rect.height > 0 && ops.viewportIntersection().ratio < 1;
       if (!inside || clipped) element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      return true;
     },
     selectAll() {
       const target = live();

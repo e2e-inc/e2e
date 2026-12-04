@@ -301,17 +301,19 @@ async function focus(step: Step): Promise<void> {
   if ((await step.budget.send(() => op(step, 'focus'))) === 'moved') throw lostFocus();
 }
 
-/** Scrolls the element into view, waiting until it has a box to scroll to. */
+/**
+ * Scrolls the element into view once it lays out a box, as Playwright does:
+ * one of no size counts, and it is scrolled once. Waiting for a box with an
+ * area instead scrolled again whenever the first scroll made the page grow,
+ * such as a lazy loader that fills the element when it comes into view.
+ */
 async function scrollIntoView(step: Step): Promise<void> {
   await pollCondition({
     deadline: step.deadline,
     signal: step.operation.signal,
     negated: false,
-    evaluate: async () => {
-      await op(step, 'scrollIntoViewIfNeeded');
-      return (await op(step, 'box')) !== null;
-    },
-    onTimeout: () => notActionable('the element cannot be scrolled into view: it has no box on screen (hidden, or empty)'),
+    evaluate: async () => await op(step, 'scrollIntoViewIfNeeded'),
+    onTimeout: () => notActionable('the element cannot be scrolled into view: it lays out no box (display: none, or not in the page)'),
   });
 }
 
