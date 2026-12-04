@@ -26,8 +26,8 @@ export function resolveCookieUrl(url: string, resolveUrl: (url: string) => strin
 /** The absolute URLs `browser.cookies` filters by, or `undefined` for no filter. */
 export function resolveCookieUrls(urls: unknown, resolveUrl: (url: string) => string): string[] | undefined {
   if (urls === undefined) return undefined;
-  const list: readonly unknown[] = Array.isArray(urls) ? urls : [urls];
-  return list.map((url) => {
+  // Array.from reads a hole of a sparse array as undefined, which is refused like any other non-string.
+  return Array.from<unknown, string>(Array.isArray(urls) ? urls : [urls], (url) => {
     if (typeof url !== 'string') {
       throw new TestError('INVALID_ARGUMENT', `browser.cookies takes a URL or an array of URLs, got ${describe(url)}`);
     }
@@ -123,7 +123,7 @@ function describe(value: unknown): string {
  * Whether a request to `url` would carry the cookie: its domain matches the
  * URL's host (a leading dot, or a cookie the browser stored for a parent
  * domain, takes every subdomain), its path is a prefix of the URL's path on a
- * segment boundary, and a secure cookie goes only to https.
+ * segment boundary, and a secure cookie goes only to https or a loopback host.
  */
 export function cookieMatchesUrl(cookie: { readonly domain: string; readonly path: string; readonly secure: boolean }, url: string): boolean {
   const target = new URL(url);
@@ -133,5 +133,5 @@ export function cookieMatchesUrl(cookie: { readonly domain: string; readonly pat
   const path = target.pathname === '' ? '/' : target.pathname;
   const prefix = cookie.path === '' ? '/' : cookie.path;
   if (path !== prefix && !(path.startsWith(prefix) && (prefix.endsWith('/') || path[prefix.length] === '/'))) return false;
-  return !cookie.secure || target.protocol === 'https:' || host === 'localhost' || host === '127.0.0.1';
+  return !cookie.secure || target.protocol === 'https:' || host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
 }
