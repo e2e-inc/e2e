@@ -149,7 +149,8 @@ function renderCode(tag) {
     }
   }
   // Lines deleted from the end of the file have no line after them to be shown in front of.
-  if (range.end === lines.length) {
+  // `lines` ends with the empty piece after the file's last newline.
+  if (range.end === (lines.at(-1) === '' ? lines.length - 1 : lines.length)) {
     for (const gone of diff.deletedBefore.get(range.end + 1) ?? []) {
       rows.push(`-${gone}`);
       oldCount++;

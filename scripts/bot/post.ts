@@ -89,7 +89,9 @@ const submit = ({ body, comments }: Rendered): Promise<unknown> =>
 // Two CI workflows that finish together both get here, and so does a rerun
 // of a job that failed after the review went out.
 // The check is skipped with the review, or it would report this run's
-// findings next to the review of another.
+// findings next to the review of another. A run that posted its review and
+// then failed on the check therefore leaves the commit without one: the
+// review is what counts, and the check only mirrors it.
 if (!repeat && (await reviewedHeads(number)).includes(SHA)) {
   console.log(`${SHA} already has a review; not posting another`);
   process.exit(0);
