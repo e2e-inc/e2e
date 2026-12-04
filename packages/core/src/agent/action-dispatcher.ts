@@ -10,7 +10,7 @@
  * and queue as `runTool`.
  */
 
-import { isKeyModifier, KEY_MODIFIERS, parseKey, type KeyModifier } from '../engine/contract.ts';
+import { isKeyModifier, KEY_MODIFIERS, type KeyModifier } from '../engine/contract.ts';
 import type { LocatorAction, LocatorActionKind, SemanticNode, ViewportPoint, ViewportSize } from '../engine/surface.ts';
 import { asEngineError, TestError } from '../internal/errors.ts';
 import { requireKey } from '../internal/keys.ts';
@@ -19,7 +19,7 @@ import { clampToViewport, requireFinitePoint, requireViewportSize, viewportShare
 import { resolveNavigationUrl } from '../internal/urls.ts';
 import type { ActionEvent, ActionHook, BeforeActionHook, ClickOptions, JsonValue, Momentum, ScrollDirection, Secret } from '../types.ts';
 import { PROJECT_TOOL_EVENT_PREFIX, READ_ONLY_GRAMMAR, type GrammarActionName } from './action-names.ts';
-import { actionEvent, containerKey, describeAction, type PlacedPoint, type Placement, type RecordableAction } from './actions.ts';
+import { actionEvent, containerKey, describeAction, keepsTypedRun, typedInput, type PlacedPoint, type Placement, type RecordableAction } from './actions.ts';
 import { describePosition, hasTwinsWithoutTestId } from '../cache/relocate.ts';
 import { appNavigation } from '../cache/route.ts';
 import { isTapActionName, type NodeActionName, type PointActionName, type RecordedAction } from '../cache/trace.ts';
@@ -98,30 +98,6 @@ const MAX_TYPED_RUN = 12;
 interface TypedValue {
   readonly index: number;
   readonly value: string;
-}
-
-/**
- * Whether an action leaves the step's typed run going: a tap or a press of
- * Tab only moves focus to the next field, the way a code is typed one box at
- * a time. Every other action ends the run.
- */
-function keepsTypedRun(action: RecordableAction): boolean {
-  if (action.name === 'tap' || action.name === 'tapAt') return true;
-  return (action.name === 'press' || action.name === 'pressKey') && action.key === 'Tab';
-}
-
-/**
- * The text an action types, or undefined for one that types none: a `type`
- * or `typeText` value, or the character a `press` or `pressKey` of one bare
- * printable key types. A code sent one key per box is typed text, judged
- * like `type` so it cannot replay as last run's keys; a named key or a
- * chord (`Enter`, `Control+a`) types nothing.
- */
-function typedInput(action: RecordableAction): { readonly value: string } | undefined {
-  if (action.name === 'type' || action.name === 'typeText') return { value: action.value };
-  if (action.name !== 'press' && action.name !== 'pressKey') return undefined;
-  const parsed = parseKey(action.key);
-  return parsed?.key.kind === 'char' && parsed.modifiers.length === 0 ? { value: parsed.key.char } : undefined;
 }
 
 /** The engine action each node verb performs; also the name its engine event carries. */

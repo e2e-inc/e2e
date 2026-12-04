@@ -135,6 +135,25 @@ function keyCodeExecutor(via: 'press' | 'pressKey'): (record: CodeRecord) => Ste
   });
 }
 
+/**
+ * Taps the first box, then sends keys that type no text (named keys, a
+ * chord, a space) and a bare shortcut key the screen does not show, after a
+ * look with or without a screenshot. No model.
+ */
+function shortcutExecutor(pixels: boolean): (record: CodeRecord) => StepExecutor {
+  return (record) => ({
+    name: `shortcut-executor-${String(pixels)}`,
+    version: 'test',
+    async runStep(context: StepExecutorContext) {
+      record.calls += 1;
+      const observation = await context.observe({ pixels });
+      await context.actions.tap({ id: nodeIdFor(observation.text, /textbox "Part 1"/) });
+      for (const key of ['Enter', 'Control+a', ' ', 'j']) await context.actions.pressKey(key);
+      return { status: 'passed' as const, summary: 'pressed the keys' };
+    },
+  });
+}
+
 /** Reads the code off the page and types it one digit per box, as a model does. No model. */
 function codeExecutor(record: CodeRecord): StepExecutor {
   return {
@@ -407,6 +426,38 @@ describe('trace cache: a code typed across boxes that declare no purpose', () =>
     expect(first.exitCode).toBe(0);
     const { actions } = readEntries(project)[0]!.entry.payload;
     expect(actions.map((action) => ('value' in action ? `${action.name} ${action.value}` : action.name))).toEqual(['type 482', 'pressKey', 'type 913']);
+  }, 240_000);
+
+  const SHORTCUT_SUITE = `import { test, expect } from 'e2e';
+
+test('confirms with the code', async ({ app, agent, screen }) => {
+  await app.open('/one-time-code-plain?parts=2');
+  await agent.act('press the shortcut keys');
+  await expect(screen.getByRole('status')).toHaveText('waiting');
+});
+`;
+
+  const keyNames = (project: FixtureProject) =>
+    readEntries(project)[0]!.entry.payload.actions.map((action) => ('key' in action ? `${action.name} ${String(action.key)}` : action.name));
+
+  it('records named keys, a chord, and a space as keys after a screenshot, where a bare shortcut key is a gap', async () => {
+    const project = projectFor(SHORTCUT_SUITE);
+    const first = await runExisting(project, options(shortcutExecutor(true)));
+    expect(first.exitCode).toBe(0);
+    // A screenshot makes any typed text a possible read off the image; these keys type none.
+    expect(keyNames(project)).toEqual(['tap', 'pressKey Enter', 'pressKey Control+a', 'pressKey  ', 'tool']);
+  }, 240_000);
+
+  it('replays a bare shortcut key pressed with no screenshot', async () => {
+    const project = projectFor(SHORTCUT_SUITE);
+    const first = await runExisting(project, options(shortcutExecutor(false)));
+    expect(first.exitCode).toBe(0);
+    expect(keyNames(project)).toEqual(['tap', 'pressKey Enter', 'pressKey Control+a', 'pressKey  ', 'pressKey j']);
+
+    const second = await runExisting(project, options(shortcutExecutor(false)));
+    expect(second.exitCode).toBe(0);
+    expect(records.at(-1)!.calls).toBe(0);
+    expect(actStep(second).cache).toMatchObject({ mode: 'self-finalized', replayedActions: 5, totalActions: 5 });
   }, 240_000);
 
   it('replays a code the instruction spells out, piece by piece', async () => {
