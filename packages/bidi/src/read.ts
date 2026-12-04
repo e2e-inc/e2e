@@ -369,6 +369,8 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
   };
   const resolved = framed ? rewrite(expression, tab.context) : expression;
   const nodes = resolveExpression(resolved, [read.tree], { textQuery: 'text', selector: answerIn(documentIn(resolved) ?? tab.context) });
+  // A read cut at its node cap (or a frame that closed under it) can leave the one match out: no match is not proof of absence, so the locator reads again until its deadline.
+  if (read.truncated && nodes.length === 0) throw stale(`the page was read only in part (more than ${MAX_LOCATE_NODES} elements, or a frame that changed under the read), so no match does not show the element is absent`);
   const screen: EngineSnapshot = { location: read.answer.href, root: read.tree, viewport: read.answer.viewport, ...(read.truncated ? { truncated: true } : {}) };
   return { nodes, screen };
 }
