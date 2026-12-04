@@ -373,6 +373,7 @@ snapshotPathTemplate: '__screenshots__/{testFilePath}/{arg}-{target}{ext}',
   name.
 - Without `{target}`, every target compares against the same file. Without
   `{platform}`, so does every operating system.
+- Keep it out of [`output`](#output): a run clears the results there.
 - [`decisionFilter`](/filters) finds a test's changed screenshots only at
   the default path.
 - It doesn't change the replay cache.
