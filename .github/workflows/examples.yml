@@ -425,8 +425,9 @@ jobs:
     timeout-minutes: 75
     strategy:
       fail-fast: false
-      # The org gets five hosted Macs at once, shared with the merge gates.
-      max-parallel: 2
+      # The org gets five hosted Macs at once, and one push to a pull request
+      # or the merge queue takes four of them.
+      max-parallel: 1
       matrix:
         include:
           # Its macos target is run by hand only: the desktop engine needs
