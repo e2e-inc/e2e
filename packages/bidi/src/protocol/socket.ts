@@ -16,20 +16,22 @@ const MAX_MESSAGE = 256 * 1024 * 1024;
 /** Opens a WebSocket to the browser at `url`, offering no compression. Resolves once it is open. */
 export function openSocket(url: string, signal: AbortSignal): Promise<WebSocket> {
   return new Promise((resolve, reject) => {
-    const socket = new WebSocket(url, { perMessageDeflate: false, maxPayload: MAX_MESSAGE });
-    const aborted = (): void => {
-      socket.terminate();
-      reject(signal.reason instanceof Error ? signal.reason : new Error('the connection was cancelled'));
-    };
+    const cancelled = (): Error => (signal.reason instanceof Error ? signal.reason : new Error('the connection was cancelled'));
     if (signal.aborted) {
-      aborted();
+      reject(cancelled());
       return;
     }
-    signal.addEventListener('abort', aborted, { once: true });
+    const socket = new WebSocket(url, { perMessageDeflate: false, maxPayload: MAX_MESSAGE });
+    // Listening before anything can terminate the socket: `ws` emits an error for a handshake cut short, which would otherwise go unhandled.
     socket.once('error', (cause) => {
       signal.removeEventListener('abort', aborted);
       reject(new Error(`the browser's WebSocket at ${url} failed to open: ${cause.message}`));
     });
+    const aborted = (): void => {
+      reject(cancelled());
+      socket.terminate();
+    };
+    signal.addEventListener('abort', aborted, { once: true });
     socket.once('open', () => {
       signal.removeEventListener('abort', aborted);
       socket.removeAllListeners('error');
