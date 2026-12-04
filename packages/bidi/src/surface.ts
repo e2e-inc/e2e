@@ -196,14 +196,20 @@ export class BidiSurface {
     await connection.send('session.subscribe', { events: ['input.fileDialogOpened'] }).catch(() => undefined);
     this.stopListening.push(
       connection.on('browsingContext.contextCreated', (info) => {
-        if (info.parent !== null && info.parent !== undefined) return;
+        if (info.parent !== null && info.parent !== undefined) {
+          this.topLevelOf(info.parent)?.addFrame(info.context);
+          return;
+        }
         const created = { context: info.context, url: info.url, userContext: info.userContext };
         if (this.creating > 0) this.heldCreations.push(created);
         else this.adoptPopup(created);
       }),
       connection.on('browsingContext.contextDestroyed', (info) => {
         const index = this.tabList.findIndex((tab) => tab.context === info.context);
-        if (index < 0) return;
+        if (index < 0) {
+          this.topLevelOf(info.context)?.dropFrame(info.context);
+          return;
+        }
         const [tab] = this.tabList.splice(index, 1);
         if (tab === undefined) return;
         tab.closed = true;
@@ -220,6 +226,14 @@ export class BidiSurface {
             await connection.send('browsingContext.handleUserPrompt', { context: info.context, accept, ...(text === undefined ? {} : { userText: text }) });
           },
         });
+      }),
+      connection.on('browsingContext.navigationStarted', (info) => {
+        this.tabList.find((tab) => tab.context === info.context)?.navigationStarted(info.navigation);
+      }),
+      connection.on('browsingContext.load', (info) => {
+        const tab = this.tabList.find((each) => each.context === info.context);
+        if (tab === undefined || !tab.loaded(info.navigation, info.url)) return;
+        this.attempt?.navigation(tab === this.shown ? `navigated to ${info.url}` : `a background tab navigated to ${info.url}`);
       }),
       connection.on('log.entryAdded', (entry) => {
         if (this.attempt === undefined || this.topLevelOf(entry.source.context ?? '') === undefined) return;
@@ -260,7 +274,7 @@ export class BidiSurface {
 
   /** The attempt's tab a browsing context belongs to, its own or a frame's. */
   private topLevelOf(context: string): Tab | undefined {
-    return this.tabList.find((tab) => tab.context === context || tab.owns(context)) ?? this.tabList.find((tab) => tab.context === context);
+    return this.tabList.find((tab) => tab.holds(context));
   }
 
   private connection(): LaunchedBrowser['connection'] {
@@ -333,15 +347,17 @@ export class BidiSurface {
     this.failOnDialog();
     const tab = this.requireTab();
     await withBudget(operation, 'navigation', (budget) =>
-      tab.exclusive(async () => {
-        try {
-          await budget.send(() => this.connection().send('browsingContext.navigate', { context: tab.context, url, wait: 'complete' }));
-        } catch (cause) {
-          throw unreachable(cause);
-        }
-        tab.keyboard.reset();
-        tab.mouse.reset();
-      }),
+      tab.exclusive(() =>
+        tab.navigating(async () => {
+          try {
+            await budget.send(() => this.connection().send('browsingContext.navigate', { context: tab.context, url, wait: 'complete' }));
+          } catch (cause) {
+            throw unreachable(cause);
+          }
+          tab.keyboard.reset();
+          tab.mouse.reset();
+        }),
+      ),
     );
   }
 
@@ -350,25 +366,29 @@ export class BidiSurface {
     this.failOnDialog();
     const tab = this.requireTab();
     await withBudget(operation, 'back', (budget) =>
-      tab.exclusive(async () => {
-        const before = await tab.call('metrics').then(() => tab.connection.send('browsingContext.getTree', { root: tab.context, maxDepth: 0 }));
-        const from = before.contexts[0]?.url;
-        await budget.send(() => this.connection().send('browsingContext.traverseHistory', { context: tab.context, delta: -1 })).catch((cause: unknown) => {
-          if (cause instanceof Error && /no such history entry/i.test(cause.message)) throw notActionable('the tab has no page to go back to');
-          throw cause;
-        });
-        await pollCondition({
-          deadline: budget.waits,
-          signal: operation.signal,
-          negated: false,
-          evaluate: async () => {
-            const { contexts } = await tab.connection.send('browsingContext.getTree', { root: tab.context, maxDepth: 0 });
-            if (contexts[0]?.url === from) return false;
-            return (await tab.call('readyState').catch(() => 'loading')) === 'complete';
-          },
-          onTimeout: () => new EngineError('OPERATION_TIMEOUT', 'the tab did not show its previous page in time', { retryable: false }),
-        });
-      }),
+      tab.exclusive(() =>
+        tab.navigating(async () => {
+          const before = await tab.call('metrics').then(() => tab.connection.send('browsingContext.getTree', { root: tab.context, maxDepth: 0 }));
+          const from = before.contexts[0]?.url;
+          const loads = tab.loads;
+          await budget.send(() => this.connection().send('browsingContext.traverseHistory', { context: tab.context, delta: -1 })).catch((cause: unknown) => {
+            if (cause instanceof Error && /no such history entry/i.test(cause.message)) throw notActionable('the tab has no page to go back to');
+            throw cause;
+          });
+          // The old document can still answer `complete` after the command returned: a new URL says the tab moved, and so does a load, for an entry at the same URL.
+          await pollCondition({
+            deadline: budget.waits,
+            signal: operation.signal,
+            negated: false,
+            evaluate: async () => {
+              const { contexts } = await tab.connection.send('browsingContext.getTree', { root: tab.context, maxDepth: 0 });
+              if (contexts[0]?.url === from && tab.loads === loads) return false;
+              return (await tab.call('readyState').catch(() => 'loading')) === 'complete';
+            },
+            onTimeout: () => new EngineError('OPERATION_TIMEOUT', 'the tab did not show its previous page in time', { retryable: false }),
+          });
+        }),
+      ),
     );
   }
 
@@ -688,15 +708,17 @@ export class BidiSurface {
   async navigate(tab: Tab, url: string, wait: 'complete' | 'interactive', operation: OperationContext): Promise<void> {
     this.failOnDialog();
     await withBudget(operation, 'browser.goto', (budget) =>
-      tab.exclusive(async () => {
-        try {
-          await budget.send(() => this.connection().send('browsingContext.navigate', { context: tab.context, url, wait }));
-        } catch (cause) {
-          throw unreachable(cause);
-        }
-        tab.keyboard.reset();
-        tab.mouse.reset();
-      }),
+      tab.exclusive(() =>
+        tab.navigating(async () => {
+          try {
+            await budget.send(() => this.connection().send('browsingContext.navigate', { context: tab.context, url, wait }));
+          } catch (cause) {
+            throw unreachable(cause);
+          }
+          tab.keyboard.reset();
+          tab.mouse.reset();
+        }),
+      ),
     );
   }
 
@@ -718,23 +740,25 @@ export class BidiSurface {
   /** `browser.reload()`: the tab's document loaded again. */
   async reload(tab: Tab, operation: OperationContext): Promise<void> {
     this.failOnDialog();
-    await withBudget(operation, 'browser.reload', (budget) => tab.exclusive(() => budget.send(() => this.connection().send('browsingContext.reload', { context: tab.context, wait: 'complete' }))));
+    await withBudget(operation, 'browser.reload', (budget) => tab.exclusive(() => tab.navigating(() => budget.send(() => this.connection().send('browsingContext.reload', { context: tab.context, wait: 'complete' })))));
   }
 
   /** `browser.forward()`: the tab's next history entry. */
   async traverse(tab: Tab, delta: number, operation: OperationContext): Promise<void> {
     this.failOnDialog();
     await withBudget(operation, delta < 0 ? 'browser.back' : 'browser.forward', (budget) =>
-      tab.exclusive(async () => {
-        await budget.send(() => this.connection().send('browsingContext.traverseHistory', { context: tab.context, delta }));
-        await pollCondition({
-          deadline: budget.waits,
-          signal: operation.signal,
-          negated: false,
-          evaluate: async () => (await tab.call('readyState').catch(() => 'loading')) === 'complete',
-          onTimeout: () => new EngineError('OPERATION_TIMEOUT', 'the tab did not load the page in time', { retryable: false }),
-        });
-      }),
+      tab.exclusive(() =>
+        tab.navigating(async () => {
+          await budget.send(() => this.connection().send('browsingContext.traverseHistory', { context: tab.context, delta }));
+          await pollCondition({
+            deadline: budget.waits,
+            signal: operation.signal,
+            negated: false,
+            evaluate: async () => (await tab.call('readyState').catch(() => 'loading')) === 'complete',
+            onTimeout: () => new EngineError('OPERATION_TIMEOUT', 'the tab did not load the page in time', { retryable: false }),
+          });
+        }),
+      ),
     );
   }
 

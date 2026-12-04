@@ -35,9 +35,17 @@ export class Tab {
   closed = false;
   /** The page id of the document element the root id stands for, from the newest read. */
   rootPageId: string | undefined;
+  /** How many times the browser said the tab's own document loaded. */
+  loads = 0;
   private readonly homes = new Map<string, string>();
   private readonly frames = new Map<string, FrameLink>();
+  /** Browsing contexts of the frames inside the tab, at any depth, as the browser reported them created. */
+  private readonly frameContexts = new Set<string>();
   private turn: Promise<unknown> = Promise.resolve();
+  /** How many navigations the engine is making in the tab right now. */
+  private engineNavigations = 0;
+  /** The newest navigation that started while the engine navigated: its own, which the step that asked for it tells. */
+  private ownNavigation: string | undefined;
 
   constructor(
     readonly connection: BidiConnection,
@@ -69,9 +77,55 @@ export class Tab {
     this.frames.set(child, { parent, selector });
   }
 
+  /** Records a frame the browser created inside the tab. */
+  addFrame(context: string): void {
+    this.frameContexts.add(context);
+  }
+
+  /** Forgets a frame the browser destroyed. */
+  dropFrame(context: string): void {
+    this.frameContexts.delete(context);
+    this.frames.delete(context);
+  }
+
+  /** Whether a browsing context is the tab's own or a frame's inside it. */
+  holds(context: string): boolean {
+    return context === this.context || this.frameContexts.has(context) || this.frames.has(context);
+  }
+
   /** Whether an id was minted in this tab. */
   owns(id: string): boolean {
     return id === ROOT_ID || this.homes.has(id);
+  }
+
+  /** Runs a navigation the engine makes in the tab, so the trace leaves it to the step that asked for it. */
+  async navigating<T>(work: () => Promise<T>): Promise<T> {
+    this.engineNavigations += 1;
+    try {
+      return await work();
+    } finally {
+      this.engineNavigations -= 1;
+    }
+  }
+
+  /** Takes a navigation that started in the tab's own document. */
+  navigationStarted(navigation: string | null): void {
+    if (navigation !== null && this.engineNavigations > 0) this.ownNavigation = navigation;
+  }
+
+  /**
+   * Takes a load of the tab's own document, and answers whether the app made
+   * it on its own to a place worth telling: not a navigation the engine made,
+   * and not a blank or `data:` document.
+   */
+  loaded(navigation: string | null, url: string): boolean {
+    this.loads += 1;
+    if (navigation !== null && navigation === this.ownNavigation) {
+      this.ownNavigation = undefined;
+      return false;
+    }
+    if (this.engineNavigations > 0) return false;
+    return url !== '' && url !== 'about:blank' && !url.startsWith('data:');
   }
 
   /** Where a node of this tab lives; stale when no read of this tab listed it. */
@@ -118,6 +172,7 @@ export class Tab {
   forget(): void {
     this.homes.clear();
     this.frames.clear();
+    this.frameContexts.clear();
     this.rootPageId = undefined;
   }
 }
