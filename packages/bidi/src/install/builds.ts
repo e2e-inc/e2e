@@ -318,6 +318,9 @@ async function unpack(build: BuildRecord, archive: string, staging: string, moun
   }
 }
 
+/** How long a cancelled unpacking tool may take to stop on SIGTERM before it is killed. */
+const KILL_GRACE_MS = 5000;
+
 /**
  * Runs one system tool to completion, rejecting with its stderr when it fails
  * and naming it when it is not on PATH. Settles only once the tool has exited,
@@ -337,7 +340,17 @@ function run(command: string, args: readonly string[], what: string, build: Buil
       if (cause.code === 'ENOENT') failure = installFailed(`${command} is not on PATH; it is needed to ${what}. Install ${command}, or set executablePath to a browser on this machine`, cause);
       else failure = installFailed(`${command} could not start to ${what}: ${cause.message}`, cause);
     });
+    // A tool that ignores the cancel's SIGTERM is killed after a grace period; `close` still settles the promise, after it exited.
+    let forceKill: NodeJS.Timeout | undefined;
+    const escalate = (): void => {
+      forceKill = setTimeout(() => child.kill('SIGKILL'), KILL_GRACE_MS);
+      forceKill.unref();
+    };
+    if (signal?.aborted === true) escalate();
+    else signal?.addEventListener('abort', escalate, { once: true });
     child.once('close', (code, signalName) => {
+      clearTimeout(forceKill);
+      signal?.removeEventListener('abort', escalate);
       if (signal?.aborted === true) reject(cancelled(build, signal));
       else if (failure !== undefined) reject(failure);
       else if (code === 0) resolve();
