@@ -218,7 +218,6 @@ export class DesktopSurface {
     await this.appProcess.open(driver);
     const status = driver.status();
     this.driverVersion = driver.version;
-    // Windows asks for no permission: `status` answers true for both there.
     if (!status.accessibility) {
       throw new EngineError(
         'ENGINE_FAILURE',
@@ -233,8 +232,7 @@ export class DesktopSurface {
   /**
    * What `app.open()` launches. An `appPath` on macOS is an `.app` bundle,
    * which is what gets launched even when `bundleId` is set too, and its
-   * `CFBundleIdentifier` must then equal `bundleId`. On Windows it is an
-   * `.exe`, which `bundleId` must then name.
+   * `CFBundleIdentifier` must then equal `bundleId`. On Windows: an `.exe`, named so.
    */
   private async resolveLaunchTarget(signal: AbortSignal): Promise<LaunchTarget | undefined> {
     if (this.app.appPath === undefined) return this.app.bundleId === undefined ? undefined : { bundleId: this.app.bundleId, label: this.app.bundleId };
@@ -286,8 +284,7 @@ export class DesktopSurface {
     if (driver !== undefined) {
       const status = driver.status();
       checks.push({ id: 'desktop-driver', status: 'pass', message: `desktop driver ${driver.version}` });
-      // Windows asks for neither permission: UI Automation and window capture need none.
-      if (this.platform === 'macos') checks.push(
+      if (this.platform === 'macos') checks.push( // Windows asks for neither permission: UI Automation and capture need none.
         status.accessibility
           ? { id: 'accessibility', status: 'pass', message: 'Accessibility permission granted' }
           : { id: 'accessibility', status: 'fail', message: 'Allow the app that starts e2e in System Settings > Privacy & Security > Accessibility' },
@@ -1036,11 +1033,10 @@ export class DesktopSurface {
 
   /**
    * Selects all the text of the focused field. Through accessibility first:
-   * Cmd+A sent to a Mac app in the background goes to its menu bar, not the
-   * field, and selects nothing, so the delete after it would remove one
-   * character; Windows takes Ctrl+A from the real keyboard only. A field whose
-   * selection cannot be set gets the key only with `physicalInput`, through
-   * the real keyboard; without it, nothing is sent.
+   * Cmd+A sent to a Mac app in the background goes to its menu bar, and
+   * Windows takes Ctrl+A from the real keyboard only, so the delete after it
+   * would remove one character. A field whose selection cannot be set gets
+   * the key only with `physicalInput`; without it, nothing is sent.
    */
   private async selectAll(focused: NodeBinding, window: string, operation: OperationContext): Promise<void> {
     try {
