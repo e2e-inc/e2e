@@ -23,9 +23,21 @@ if (existsSync(dir)) {
   let daemon;
   try { daemon = JSON.parse(readFileSync(path.join(dir, 'state', 'daemon.json'), 'utf8')).pid; } catch { /* never started */ }
   // As daemon.ts reap(): the daemon, then its process group (a recorder it left), only if that pid
-  // is still the agent-device daemon, and the group only if the daemon leads it.
-  const group = typeof daemon === 'number' ? spawnSync('ps', ['-o', 'pgid=,command=', '-p', String(daemon)], { encoding: 'utf8' }).stdout ?? '' : '';
-  if (group.includes('agent-device')) {
+  // is still the agent-device daemon, and the group only if the daemon leads it. As daemon.ts
+  // identify(): /proc on Linux, where `ps` may be missing.
+  let group = '';
+  let command = '';
+  if (typeof daemon === 'number' && process.platform === 'linux') {
+    try {
+      const stat = readFileSync(`/proc/${daemon}/stat`, 'utf8');
+      group = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[2];
+      command = readFileSync(`/proc/${daemon}/cmdline`, 'utf8');
+    } catch { /* gone */ }
+  } else if (typeof daemon === 'number') {
+    command = spawnSync('ps', ['-o', 'pgid=,command=', '-p', String(daemon)], { encoding: 'utf8' }).stdout ?? '';
+    group = command;
+  }
+  if (command.includes('agent-device')) {
     const leadsGroup = Number.parseInt(group.trim(), 10) === daemon;
     // The daemon never idles out in a lease; the runner it started exits with it.
     try { process.kill(daemon, 'SIGTERM'); } catch { /* gone */ }

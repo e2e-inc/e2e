@@ -1,5 +1,6 @@
 import { execFile, fork } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -66,13 +67,29 @@ export async function stopDaemon(stateDir: string, env: NodeJS.ProcessEnv, signa
   }
   const pid = daemonPid(stateDir);
   // agent-device starts its daemon detached, so it leads its own process group, and a shim child it
-  // left running (a recorder) is still in that group. The group is signalled only when that agent-device
-  // daemon leads it, never one that could hold this process; checked while the daemon still runs.
-  const { stdout: group } = pid === undefined ? { stdout: '' } : await exec('ps', ['-o', 'pgid=,command=', '-p', String(pid)]).catch(() => ({ stdout: '' }));
+  // left running (a recorder) is still in that group. The pid is signalled only while it is still that
+  // agent-device daemon, and the group only when the daemon leads it; checked while the daemon still runs.
+  const daemon = pid === undefined ? undefined : await identify(pid);
   try {
     await exec(process.execPath, [agentDevice().bin, 'daemon', 'stop', '--state-dir', stateDir, '--clean', '--json'], { env, signal });
   } finally {
-    if (pid !== undefined) await reap(pid, Number.parseInt(group.trim(), 10) === pid && group.includes('agent-device'));
+    if (pid !== undefined && daemon?.command.includes('agent-device')) await reap(pid, daemon.group === pid);
+  }
+}
+
+/** The process group and command line of `pid`: from /proc on Linux, where `ps` may be missing, else from `ps`. */
+async function identify(pid: number): Promise<{ group: number; command: string } | undefined> {
+  try {
+    if (process.platform === 'linux') {
+      const stat = await readFile(`/proc/${pid}/stat`, 'utf8');
+      // pid (comm) state ppid pgrp ...: comm may hold spaces and parentheses.
+      const group = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[2]);
+      return { group, command: (await readFile(`/proc/${pid}/cmdline`, 'utf8')).replaceAll('\0', ' ') };
+    }
+    const { stdout } = await exec('ps', ['-o', 'pgid=,command=', '-p', String(pid)]);
+    return { group: Number.parseInt(stdout.trim(), 10), command: stdout };
+  } catch {
+    return undefined;
   }
 }
 

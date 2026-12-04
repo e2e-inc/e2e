@@ -1,0 +1,55 @@
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, expect, it } from 'vitest';
+import { agentDevice } from '../../src/daemon.ts';
+
+const shims = fileURLToPath(new URL('../../shims/', import.meta.url));
+const roots: string[] = [];
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+});
+
+// On a Mac the platform is darwin already.
+it.runIf(process.platform === 'linux')('tells agent-device and the lease driver they run on a Mac, and no other node script', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'argent-preload-'));
+  roots.push(root);
+  const printer = path.join(root, 'print-platform.cjs');
+  await writeFile(printer, 'console.log(process.platform); process.exit(0);\n');
+  // The printer exits before the entry runs, so the entry is only named.
+  const platform = (entry: string) => execFileSync(process.execPath, ['--require', path.join(shims, 'agent-device-host.cjs'), '--require', printer, entry], { encoding: 'utf8' }).trim();
+  expect(platform(agentDevice().bin)).toBe('darwin');
+  expect(platform(fileURLToPath(new URL('../../src/driver.ts', import.meta.url)))).toBe('darwin');
+  expect(platform(printer)).toBe('linux');
+});
+
+// Only Linux has /proc to read a process group from without `ps`.
+it.runIf(process.platform === 'linux')('stops the lease\'s agent-device daemon after the owner died, without `ps`', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'argent-watchdog-'));
+  roots.push(root);
+  const lease = path.join(root, 'lease');
+  await mkdir(path.join(lease, 'state'), { recursive: true });
+  const simRemote = path.join(root, 'sim-remote');
+  await writeFile(simRemote, '#!/bin/sh\nexit 0\n');
+  await chmod(simRemote, 0o755);
+  // Named like the daemon, leading its own process group as agent-device's does.
+  const daemon = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', 'agent-device'], { detached: true, stdio: 'ignore' });
+  const daemonExit = new Promise((resolve) => daemon.once('exit', resolve));
+  try {
+    await writeFile(path.join(lease, 'state', 'daemon.json'), JSON.stringify({ pid: daemon.pid }));
+    const owner = spawnSync(process.execPath, ['-e', '']).pid;
+    const watchdog = spawn(process.execPath, [path.join(shims, 'lease-watchdog.mjs')], {
+      stdio: 'ignore',
+      // No `ps` on PATH, as in a slim container.
+      env: { PATH: root, HOME: root, ARGENT_LEASE_DIR: lease, ARGENT_LEASE_OWNER: String(owner), SIM_REMOTE_BIN: simRemote, SIM_REMOTE_SESSION: 'test' },
+    });
+    await new Promise((resolve) => watchdog.once('exit', resolve));
+    expect(await Promise.race([daemonExit.then(() => 'stopped'), new Promise((resolve) => setTimeout(resolve, 1000, 'running'))])).toBe('stopped');
+    expect(existsSync(lease)).toBe(false);
+  } finally {
+    daemon.kill('SIGKILL');
+  }
+});
