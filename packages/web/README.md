@@ -101,7 +101,7 @@ every `startAttempt` and releases it in `endAttempt`, reattaching through the
 lease's `reconnectEndpoint` after a transport drop, with the limits of
 `connect.reconnectEndpoint`. A provider implies chromium and excludes
 `connect`; no vendor ships in the package. See
-[Hosted browsers](../../docs/browser.mdx#hosted-browsers) for the contract
+[Hosted browsers](../../docs/reference/web.mdx#hosted-browsers) for the contract
 and an example against a generic session API.
 
 ```ts
@@ -117,7 +117,7 @@ engine: web({
 ## The `browser` fixture
 
 The engine contributes `browser`: navigation, routes, cookies, dialogs, frames,
-downloads, keyboard and mouse, plus `expect(browser).toHaveURL()` and
+downloads, keyboard and mouse, the page clock (`browser.clock`), plus `expect(browser).toHaveURL()` and
 `toHaveTitle()` and `toHaveClass()`. Import `test` from this package to have it
 typed; it is the same runtime `test` as `e2e`'s.
 

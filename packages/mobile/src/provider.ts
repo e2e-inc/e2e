@@ -9,11 +9,11 @@
  * a machine down the hall are each one small provider in user code.
  */
 
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import {
   ConfigurationError,
   EngineError,
+  isE2EError,
   isProviderRecording,
   obj,
   type EngineFinishInfo,
@@ -23,6 +23,7 @@ import {
 } from '@e2e-dev/core/engine';
 import { isSlotBinding, type DeviceClientConfig, type DeviceDaemon, type DeviceSource, type SlotBinding } from './bindings.ts';
 import { message } from './errors.ts';
+import { installedPackage } from './lease/package.ts';
 import { isLink } from './links.ts';
 import { cancelled } from './support.ts';
 import type { MobileOptions, MobilePlatform } from './options.ts';
@@ -112,6 +113,8 @@ export interface DeviceReleaseContext {
   readonly env: Readonly<Record<string, string | undefined>>;
   /** Aborts when the cleanup budget is spent. */
   readonly signal: AbortSignal;
+  /** Remaining cleanup budget in milliseconds when `release` starts. */
+  readonly timeoutMs?: number | undefined;
   readonly log: (line: string) => void;
 }
 
@@ -196,8 +199,12 @@ export async function recordLease(provider: RecordingDeviceProvider, lease: Devi
   return recording;
 }
 
-/** The agent-device this package pins exactly, read from its manifest: the version every worker's client is. */
-const AGENT_DEVICE_VERSION = (createRequire(import.meta.url)('../package.json') as { dependencies: Record<string, string> }).dependencies['agent-device']!;
+let resolvedAgentDeviceVersion: string | undefined;
+
+/** The installed agent-device version, resolved when a provider first needs it. */
+function agentDeviceVersion(): string {
+  return resolvedAgentDeviceVersion ??= installedPackage(import.meta.resolve('agent-device')).version;
+}
 
 /** An object with a lease id: something the provider granted and `release` is owed, whatever the field check makes of it. */
 function isGrantedLease(value: unknown): value is Pick<DeviceLease, 'id'> {
@@ -220,6 +227,11 @@ async function allOrFirstFailure<T>(tasks: readonly (() => Promise<T>)[], descri
   const settled = await Promise.allSettled(tasks.map(async (task) => task()));
   const failed = settled.find((result) => result.status === 'rejected');
   if (failed !== undefined) {
+    // A provider's configuration error (a missing key, an unknown device) stays one, so the run exits with its code.
+    // `isE2EError`, not `instanceof`: a provider package with its own copy of `@e2e-dev/core` throws another class.
+    if (isE2EError(failed.reason) && failed.reason.category === 'configuration') {
+      throw new ConfigurationError(failed.reason.code, `${describe}: ${failed.reason.message}`, { cause: failed.reason });
+    }
     throw new EngineError('ENGINE_FAILURE', `${describe}: ${message(failed.reason)}`, { retryable: false, cause: failed.reason });
   }
   return settled.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []));
@@ -261,7 +273,7 @@ export class LeasedDevices implements DeviceSource {
           targetName: info.targetName,
           slot,
           slots: info.slots,
-          agentDeviceVersion: AGENT_DEVICE_VERSION,
+          agentDeviceVersion: agentDeviceVersion(),
           app,
           appPath,
           projectRoot: info.projectRoot,
@@ -296,7 +308,7 @@ export class LeasedDevices implements DeviceSource {
     const leases = this.held.get(info.targetName);
     this.held.delete(info.targetName);
     if (leases === undefined || leases.length === 0) return;
-    const context = { runId: info.runId, targetName: info.targetName, env: info.env, signal: info.signal, log: (line: string) => info.log(`${provider.name}: ${line}`) };
+    const context = { runId: info.runId, targetName: info.targetName, env: info.env, signal: info.signal, timeoutMs: info.timeoutMs, log: (line: string) => info.log(`${provider.name}: ${line}`) };
     await allOrFirstFailure(
       leases.map((lease) => () => provider.release(lease, context)),
       `device provider "${provider.name}" could not release a device`,

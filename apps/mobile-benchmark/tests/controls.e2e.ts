@@ -5,7 +5,7 @@
  * assertion pairs with the status line the app prints.
  */
 
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import type { Screen } from 'e2e';
 import { expect, openScenario, test } from './fixtures.ts';
@@ -58,6 +58,19 @@ test.describe('control inventory', () => {
     await expect(screen.getByPlaceholder('Type your name')).toHaveValue('Ada Lovelace');
     await expect(screen.getByTestId('name-input')).toHaveAttribute('placeholder', 'Type your name');
     expect(await screen.getByTestId('name-input').getAttribute('placeholder')).toBe('Type your name');
+  });
+
+  test('getAttribute reads the label, resource id, and class an Appium suite asks for', async ({ platform, screen }) => {
+    const field = screen.getByTestId('name-input');
+    expect(await field.getAttribute('resource-id')).toBe('name-input');
+    await expect(field).toHaveAttribute('label', 'Name field');
+    if (platform === 'ios') {
+      await expect(field).toHaveAttribute('class', 'TextField');
+      expect(await field.getAttribute('content-desc')).toBeNull();
+    } else {
+      await expect(field).toHaveAttribute('class', 'android.widget.EditText');
+      await expect(field).toHaveAttribute('content-desc', 'Name field');
+    }
   });
 
   // The keyboard stays up on purpose: Return on a secure field makes iOS
@@ -396,6 +409,23 @@ test.describe('control inventory', () => {
     await showSection(screen, 'Gestures');
     const ambiguous = await rejection(screen.getByTestId('fruit-row').tap());
     expect(ambiguous?.code).toBe('LOCATOR_AMBIGUOUS');
+  });
+
+  test('a clip cuts the screen as a locator screenshot cuts its match, and a full page is refused', async ({ app, screen }) => {
+    const header = screen.getByTestId('inventory-header');
+    // Both are cut from the device's screenshot at its own density, so a still header comes out the same bytes. Right
+    // after the scenario opens, its push transition can still move and repaint the header, so each round measures it again.
+    await expect.poll(async () => {
+      const box = await header.boundingBox();
+      if (box === null) return false;
+      const clipped = await app.screenshot('header-clip', { clip: box });
+      const matched = await header.screenshot('header-match');
+      return readFileSync(clipped).equals(readFileSync(matched));
+    }, { timeout: 15_000 }).toBe(true);
+    expect(await rejection(app.screenshot({ clip: { x: 0, y: 100_000, width: 10, height: 10 } }))).toMatchObject({ code: 'INVALID_ARGUMENT' });
+    // A device screen has no page past it to capture.
+    expect(await rejection(app.screenshot({ fullPage: true }))).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(await rejection(expect(screen).toHaveScreenshot('inventory-page', { fullPage: true }))).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
   });
 
   test('screenshot, restart, and clearState reopen the app on its home list', async ({ app, screen }) => {

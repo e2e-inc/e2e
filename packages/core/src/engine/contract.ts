@@ -12,6 +12,10 @@
 
 /** A swipe or scroll direction. */
 export type ScrollDirection = 'up' | 'down' | 'left' | 'right';
+/** Every scroll edge, in a fixed order; `ScrollEdge` is derived from it. */
+export const SCROLL_EDGES = ['top', 'bottom', 'left', 'right'] as const;
+/** An edge of a scroll container, which `scrollTo` scrolls to. */
+export type ScrollEdge = (typeof SCROLL_EDGES)[number];
 /** Fling strength of a swipe. */
 export type Momentum = 'none' | 'slow' | 'fast';
 /** One option of a select: its label (a bare string too), its `value` attribute, or its zero-based index. */
@@ -88,6 +92,17 @@ export interface SemanticQuery {
  * selector string (CSS or XPath on a document platform, a predicate on a
  * device platform); `frame` scopes a query inside one nested document;
  * `union` matches either side, each node once, in document order.
+ *
+ * A `selector` with a `scope` runs from each node the scope matches, the way
+ * the platform chains one selector after another (Playwright's
+ * `scope.locator(selector)` on a document platform), each match once. The
+ * order is the platform's: Playwright returns the matches under the first
+ * scope match, then the new ones under the next. A position inside the
+ * selector (Playwright's `>> nth=`) picks from those combined matches, not
+ * from each scope match's. A tree-only resolver (`resolveExpression`)
+ * answers it over the scope's descendants, in document order, and
+ * `expressionSelectors` lists the scope's selectors too. An engine that resolves expressions itself must honor `scope`:
+ * ignoring it matches the whole screen.
  */
 export type LocatorExpression =
   | {
@@ -111,6 +126,7 @@ export type LocatorExpression =
   | {
       readonly kind: 'selector';
       readonly selector: string;
+      readonly scope?: LocatorExpression;
     }
   | {
       readonly kind: 'frame';
@@ -296,6 +312,13 @@ export interface ObservationPixels {
   readonly height: number;
   /** Image pixels per CSS pixel; 1 for a CSS-scale capture. */
   readonly scale: number;
+  /**
+   * How far the page is scrolled, in CSS pixels, on a capture of the whole
+   * page (`EngineObserveOptions.fullPage`): where the viewport's top-left
+   * corner, and so every node rect, sits in the image. Absent means the
+   * image starts at the viewport's corner.
+   */
+  readonly scroll?: { readonly x: number; readonly y: number };
 }
 
 /**
@@ -354,6 +377,22 @@ export type LocatorAction =
       readonly kind: 'swipe';
       readonly direction: ScrollDirection;
       readonly momentum?: Momentum;
+    }
+  | {
+      /**
+       * Scrolls a container to one of its edges, as far as it goes. On a
+       * node: the node when it scrolls along the edge's axis, else its
+       * nearest ancestor that does; an engine that cannot tell which node
+       * scrolls drags inside the node's own box. On the observation root:
+       * the screen's main scrolling content, else what is under the
+       * viewport's center. The engine resolves once the container
+       * cannot scroll further toward `edge`, at once when it is there already
+       * or nothing scrolls along that axis, and stops when the operation's
+       * budget runs out. Not a kind of SPI v1, so an engine lists it
+       * explicitly.
+       */
+      readonly kind: 'scrollTo';
+      readonly edge: ScrollEdge;
     };
 
 /** Every action kind; what an engine declares in `actions`. */
@@ -380,7 +419,7 @@ export const LOCATOR_ACTION_KINDS = [
 ] as const satisfies readonly LocatorActionKind[];
 
 /** Every action kind understood by this version of core. */
-export const KNOWN_LOCATOR_ACTION_KINDS = [...LOCATOR_ACTION_KINDS, 'blur', 'setInputFilePayloads', 'multiTap'] as const satisfies readonly LocatorActionKind[];
+export const KNOWN_LOCATOR_ACTION_KINDS = [...LOCATOR_ACTION_KINDS, 'blur', 'setInputFilePayloads', 'multiTap', 'scrollTo'] as const satisfies readonly LocatorActionKind[];
 
 /**
  * One action `performAt` carries out at a viewport point, with no node

@@ -10,7 +10,7 @@ import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AppError } from 'agent-device';
+import { AppError, formatPinnedRef } from 'agent-device';
 import { decodePng, encodePng } from '../helpers/png.ts';
 import type { EngineFixtureContext, EngineSnapshot, FixtureOperations, LocatorExpression, OperationContext, SemanticNode } from '@e2e-dev/core/engine';
 import { describeEngine } from '@e2e-dev/core/engine';
@@ -24,6 +24,13 @@ import { tvTools } from '../../src/tools.ts';
 import { ANDROID_APP_PACKAGE, ANDROID_ID_SNAPSHOT, createFakeClient, SETTINGS_NODES, SETTINGS_SNAPSHOT, type FakeClient } from '../helpers/fake-client.ts';
 import { boot, harness, poolVariableIn, PROJECT_ROOT, type Harness } from '../helpers/harness.ts';
 import { ignoreTrace, noSecrets } from '../helpers/secrets.ts';
+
+// The harness's project root, `/project`, is not on disk: a build under it
+// counts as present, so `installApp` reaches the fake client.
+vi.mock('node:fs', async (original) => {
+  const fs = await original<typeof import('node:fs')>();
+  return { ...fs, existsSync: (file: import('node:fs').PathLike) => String(file).startsWith('/project/') || fs.existsSync(file) };
+});
 
 /** An agent's operation: the agent reads the screen right after acting, so its actions settle. */
 function operation(signal = new AbortController().signal): OperationContext {
@@ -107,7 +114,7 @@ describe('manifest', () => {
     expect(Object.keys(pinned.session!).toSorted()).toEqual(['back', 'openLink', 'reset', 'restart']);
     // No `open`: a device app has no URL. No select verb either: the touch surface has no option lists to pick from.
     expect(pinned.session!.open).toBeUndefined();
-    expect(pinned.actions).toEqual(['tap', 'doubleTap', 'multiTap', 'longPress', 'fill', 'clear', 'press', 'check', 'uncheck', 'focus', 'hover', 'dragTo', 'swipe']);
+    expect(pinned.actions).toEqual(['tap', 'doubleTap', 'multiTap', 'longPress', 'fill', 'clear', 'press', 'check', 'uncheck', 'focus', 'hover', 'dragTo', 'swipe', 'scrollTo']);
     expect(pinned.state).toBeUndefined();
   });
 
@@ -2447,6 +2454,36 @@ describe('device fixture', () => {
     expect(h.fake.methods()).toContain('command.tvRemote');
   });
 
+  it.each(['volume-up', 'volume-down', 'power'] as const)('device.pressButton(%j) presses that agent-device hardware button on the selected device', async (button) => {
+    const h = harness({ platform: 'android', device: 'emulator-5554', bundleId: 'com.example.app' });
+    await openAttempt(h);
+    const before = h.fake.calls.length;
+    await expect(fixture(h).pressButton(button)).resolves.toBeUndefined();
+    expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([['command.hardwareButton', { platform: 'android', serial: 'emulator-5554', button }]]);
+  });
+
+  it.each(['VolumeUp', 'volume up', 'mute', 'sleep', 'media-play-pause', 'toString', '', 3])('device.pressButton refuses %j, a name outside the list, before any device call', async (button) => {
+    const h = harness();
+    await openAttempt(h);
+    const before = h.fake.calls.length;
+    await expect(fixture(h).pressButton(button as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('not a hardware button; press one of volume-up, volume-down, power') });
+    expect(h.fake.calls).toHaveLength(before);
+    // The recorder labels the step before the method runs, and redacts the label as text.
+    expect(declared?.pressButton?.label?.(button as never)).toBe(String(button));
+  });
+
+  it('maps agent-device\'s refusal of a simulator\'s hardware button to UNSUPPORTED_CAPABILITY with its hint', async () => {
+    const h = harness();
+    await openAttempt(h);
+    // agent-device 0.21.42's own refusal on an iOS simulator, as an iPhone 18 Pro simulator returned it.
+    const hint = 'hardware-button volume is supported on physical iPhone and iPad; iOS Simulators refuse because XCUIDevice exposes no volume press there.';
+    h.fake.respond('command.hardwareButton', () => {
+      throw new AppError('UNSUPPORTED_OPERATION', 'hardware-button is not supported on this device', { reason: 'unsupported-device-kind', hint });
+    });
+    await expect(fixture(h).pressButton('volume-up')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining(hint) });
+    expect(h.fake.methods()).toContain('command.hardwareButton');
+  });
+
   describe('viewport', () => {
     it.each(['ios', 'android'] as const)('reads the %s viewport as a recorded resource without capturing pixels', async (platform) => {
       const h = harness({ platform });
@@ -3188,7 +3225,7 @@ describe('device fixture', () => {
     expect(h.fake.lastArgs('interactions.scroll')).toEqual({ direction: 'down', postGestureStabilization: false });
   });
 
-  it('counts a back, home, remote press, shake, alert, keyboard, rotation, or fold as an action, so a control that arrives with it waits out the transition budget', async () => {
+  it('counts a back, home, remote or hardware button press, shake, lock, unlock, alert, keyboard, rotation, or fold as an action, so a control that arrives with it waits out the transition budget', async () => {
     autoAdvanceTimers();
     const h = harness({ transition: 120 });
     await openAttempt(h);
@@ -3199,7 +3236,10 @@ describe('device fixture', () => {
       () => device.home(),
       () => device.pressRemote('menu'),
       () => remoteTool(h, 'select'),
+      () => device.pressButton('volume-up'),
       () => device.shake(),
+      () => device.lock(),
+      () => device.unlock(),
       () => device.alert('accept'),
       () => device.dismissKeyboard(),
       () => device.setOrientation('landscape-left'),
@@ -3260,18 +3300,34 @@ describe('device fixture', () => {
     const device = fixture(h);
     const before = h.fake.calls.length;
     expect(await device.installApp('./b/App.app')).toEqual({ app: 'com.example.app', bundleId: 'com.example.app' });
-    expect(await device.installApp('/b/App.app', { reinstall: true })).toEqual({ app: 'Settings' });
-    expect(await device.installApp('/b/App.app', { app: 'com.other', reinstall: true })).toEqual({ app: 'com.other' });
+    expect(await device.installApp('/project/b/App.app', { reinstall: true })).toEqual({ app: 'Settings' });
+    expect(await device.installApp('/project/b/App.app', { app: 'com.other', reinstall: true })).toEqual({ app: 'com.other' });
     expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
       ['apps.install', { platform: 'ios', appPath: '/project/b/App.app' }],
-      ['apps.reinstall', { platform: 'ios', app: 'Settings', appPath: '/b/App.app' }],
-      ['apps.reinstall', { platform: 'ios', app: 'com.other', appPath: '/b/App.app' }],
+      ['apps.reinstall', { platform: 'ios', app: 'Settings', appPath: '/project/b/App.app' }],
+      ['apps.reinstall', { platform: 'ios', app: 'com.other', appPath: '/project/b/App.app' }],
     ]);
 
     const free = harness({}, false);
     await openAttempt(free);
-    await expect(fixture(free).installApp('/b/App.app', { reinstall: true })).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await expect(fixture(free).installApp('/project/b/App.app', { reinstall: true })).rejects.toMatchObject({ code: 'INVALID_STATE' });
     expect(free.fake.methods()).toEqual(['devices.boot']);
+  });
+
+  it('refuses a build path with nothing at it as INVALID_ARGUMENT before any device command', async () => {
+    const h = harness({ appPath: '../elsewhere/Missing.app' });
+    await openAttempt(h);
+    const device = fixture(h);
+    const before = h.fake.calls.length;
+    for (const missing of ['../missing/App.app', '/missing/App.app']) {
+      await expect(device.installApp(missing)).rejects.toMatchObject({
+        code: 'INVALID_ARGUMENT',
+        message: `device.installApp(${JSON.stringify(missing)}): no build at /missing/App.app; the path resolves against the project root`,
+      });
+      await expect(device.installApp(missing, { reinstall: true })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    }
+    await expect(device.installApp('')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(h.fake.calls.slice(before)).toEqual([]);
   });
 
   it('uninstalls and looks up apps by id or listed name, the pinned app by default', async () => {
@@ -3329,6 +3385,8 @@ describe('device fixture', () => {
     await device.home();
     await device.back();
     await device.shake();
+    await device.lock();
+    await device.unlock();
     await device.alert('accept');
     await device.dismissKeyboard();
     expect(await device.clipboard()).toBe('pasted');
@@ -3350,6 +3408,8 @@ describe('device fixture', () => {
       ['command.home', { platform: 'ios' }],
       ['command.back', { settle: true, settleQuietMs: 150 }],
       ['command.shake', { platform: 'ios' }],
+      ['command.lockScreen', { platform: 'ios', action: 'lock' }],
+      ['command.lockScreen', { platform: 'ios', action: 'unlock' }],
       ['command.alert', { platform: 'ios', action: 'accept' }],
       ['command.keyboard', { action: 'dismiss' }],
       ['command.clipboard', { platform: 'ios', action: 'read' }],
@@ -3433,6 +3493,34 @@ describe('device fixture', () => {
       ['settings.update', { platform: 'android', setting: 'location', state: 'set', latitude: 52.2297, longitude: 21.0122 }],
       ['settings.update', { platform: 'android', setting: 'location', state: 'off' }],
     ]);
+  });
+
+  it('refuses coordinates out of range or not finite as INVALID_ARGUMENT before any device command', async () => {
+    const h = harness({ platform: 'android', bundleId: 'com.android.settings' });
+    await openAttempt(h);
+    const device = fixture(h);
+    const before = h.fake.calls.length;
+    const refused: [unknown, string][] = [
+      [{ latitude: 152.5, longitude: 21.01 }, 'latitude must be a finite number from -90 to 90, got 152.5'],
+      [{ latitude: -90.5, longitude: 21.01 }, 'latitude must be a finite number from -90 to 90, got -90.5'],
+      [{ latitude: Number.NaN, longitude: 21.01 }, 'latitude must be a finite number from -90 to 90, got NaN'],
+      [{ latitude: 52.23, longitude: 181 }, 'longitude must be a finite number from -180 to 180, got 181'],
+      [{ latitude: 52.23, longitude: Number.POSITIVE_INFINITY }, 'longitude must be a finite number from -180 to 180, got Infinity'],
+      [{ latitude: '52.23', longitude: 21.01 }, 'latitude must be a finite number from -90 to 90, got "52.23"'],
+      [{ latitude: {}, longitude: 21.01 }, 'latitude must be a finite number from -90 to 90, got type object'],
+      [{ latitude: 52.23 }, 'longitude must be a finite number from -180 to 180, got undefined'],
+      [undefined, 'latitude must be a finite number from -90 to 90, got undefined'],
+    ];
+    for (const [coordinates, message] of refused) {
+      await expect(device.setLocation(coordinates as { latitude: number; longitude: number })).rejects.toMatchObject({
+        code: 'INVALID_ARGUMENT',
+        message: `device.setLocation: ${message}`,
+      });
+    }
+    expect(h.fake.calls.slice(before)).toEqual([]);
+    // The edges themselves are valid.
+    await device.setLocation({ latitude: -90, longitude: 180 });
+    expect(h.fake.lastArgs('settings.update')).toEqual({ platform: 'android', setting: 'location', state: 'set', latitude: -90, longitude: 180 });
   });
 
   it('opens a link into the pinned app or a named one, and the location follows the app it landed in', async () => {
@@ -3540,6 +3628,7 @@ describe('device fixture', () => {
       // A remote reaches the launcher, so a test presses it with no app open.
       () => selected.pressRemote('home'),
       () => remoteTool(h, 'home'),
+      () => selected.pressButton('volume-up'),
       // iOS refuses going offline before any command, so the radios are Android's.
       ...(platform === 'ios' ? [
         () => selected.enrollBiometrics('touchid', true),
@@ -3812,6 +3901,89 @@ describe('device fixture', () => {
     });
   });
 
+  it('locks and unlocks the selected device through agent-device\'s one lock-screen command', async () => {
+    const android = harness({ platform: 'android', device: 'emulator-5554', bundleId: 'com.example.app' });
+    await openAttempt(android);
+    android.fake.respond('command.lockScreen', (args) => ({
+      action: 'lock-screen',
+      state: (args as { action: string }).action === 'lock' ? 'locked' : 'unlocked',
+      message: 'done',
+    }));
+    const before = android.fake.calls.length;
+    await expect(fixture(android).lock()).resolves.toBeUndefined();
+    await expect(fixture(android).unlock()).resolves.toBeUndefined();
+    expect(android.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
+      ['command.lockScreen', { platform: 'android', serial: 'emulator-5554', action: 'lock' }],
+      ['command.lockScreen', { platform: 'android', serial: 'emulator-5554', action: 'unlock' }],
+    ]);
+  });
+
+  it('maps agent-device\'s lock-screen refusals to UNSUPPORTED_CAPABILITY with a message that names the cause and the way out', async () => {
+    // agent-device 0.21.43's own refusals, as its daemon and the iOS runner raise them.
+    const refusals = [
+      {
+        platform: 'ios' as const,
+        method: 'lock' as const,
+        error: new AppError('UNSUPPORTED_OPERATION', 'Runtime operation lock-screen is unavailable', {
+          reason: 'unsupported-device-kind',
+          hint: 'lock-screen is supported on iPhone and iPad simulators only.',
+        }),
+        cause: 'lock-screen is supported on iPhone and iPad simulators only.',
+      },
+      {
+        platform: 'android' as const,
+        method: 'lock' as const,
+        error: new AppError('UNSUPPORTED_OPERATION', 'The screen lock of Pixel 9 is set to None, so there is no lock screen to show', {
+          reason: 'lock-screen-disabled',
+          dispatched: 'no',
+          hint: 'Set a screen lock other than None in Settings > Security > Screen lock (Swipe needs no credential), then retry.',
+        }),
+        cause: 'set to None',
+      },
+      {
+        platform: 'android' as const,
+        method: 'unlock' as const,
+        error: new AppError('UNSUPPORTED_OPERATION', 'The screen lock of Pixel 9 asks for a credential (pin), which lock-screen unlock does not enter', {
+          reason: 'lock-screen-secure',
+          credentialType: 'pin',
+          dispatched: 'no',
+          hint: 'unlock never enters a credential. Unlock the device by hand, or remove its screen lock in Settings > Security, then retry.',
+        }),
+        cause: 'asks for a credential (pin)',
+      },
+      {
+        platform: 'ios' as const,
+        method: 'unlock' as const,
+        error: new AppError('UNSUPPORTED_OPERATION', 'The simulator asks for a passcode, which lock-screen unlock does not enter', {
+          runnerErrorCode: 'LOCK_SCREEN_SECURE',
+          reason: 'lock-screen-secure',
+          dispatched: 'unknown',
+          hint: 'Enter the passcode by hand, or turn it off in Settings > Face ID & Passcode, then retry.',
+        }),
+        cause: 'asks for a passcode',
+      },
+    ];
+    for (const refusal of refusals) {
+      const h = harness(refusal.platform === 'android' ? { platform: 'android', bundleId: 'com.example.app' } : {});
+      await openAttempt(h);
+      h.fake.respond('command.lockScreen', () => {
+        throw refusal.error;
+      });
+      const failure = fixture(h)[refusal.method]();
+      await expect(failure).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining(refusal.cause) });
+      await expect(failure).rejects.toMatchObject({ message: expect.stringContaining(`Hint: ${String(refusal.error.details?.hint)}`) });
+    }
+  });
+
+  it('reports a lock state the device never confirmed as ENGINE_FAILURE, with agent-device\'s message', async () => {
+    const h = harness({ platform: 'android', bundleId: 'com.example.app' });
+    await openAttempt(h);
+    h.fake.respond('command.lockScreen', () => {
+      throw new AppError('COMMAND_FAILED', 'Pixel 9 still reports the keyguard hidden', { reason: 'lock-screen-unverified', dispatched: 'unknown' });
+    });
+    await expect(fixture(h).lock()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('still reports the keyguard hidden') });
+  });
+
   it('measures toBeInViewport against the unfolded screen after fold', async () => {
     const h = harness({ platform: 'android', bundleId: 'com.example.app' });
     // A real device's screenshot reports no logical size, so the tree's size stands once it changes.
@@ -3898,7 +4070,8 @@ describe('reference lifetime and cancellation', () => {
 describe('snapshot generations', () => {
   /**
    * agent-device's ref admission: every capture starts a new generation, and
-   * a ref pinned with `~s<generation>` is refused unless it names the newest.
+   * a pinned ref is refused unless it names the newest capture. The installed
+   * SDK owns the pin grammar; the fake must not accept an adapter's old spelling.
    */
   function generations(h: Harness, nodes: () => readonly RawNode[] = () => SETTINGS_NODES): void {
     let generation = 6;
@@ -3907,8 +4080,8 @@ describe('snapshot generations', () => {
       return { ...SETTINGS_SNAPSHOT, nodes: nodes(), refsGeneration: generation };
     });
     const admit = (ref: string): void => {
-      const pinned = /~s(\d+)$/.exec(ref);
-      if (pinned !== null && Number(pinned[1]) !== generation) {
+      const current = new Set(nodes().map((node) => formatPinnedRef(node.ref!, generation)));
+      if (!current.has(ref)) {
         throw new AppError('COMMAND_FAILED', `Ref ${ref} was minted from a superseded snapshot generation`, { reason: 'ref_generation_mismatch', dispatched: 'no' });
       }
     };
@@ -3933,9 +4106,9 @@ describe('snapshot generations', () => {
     await h.engine.perform!(toggle!.ref, { kind: 'check' }, op);
     await h.engine.perform!(about!.ref, { kind: 'dragTo', target: back!.ref }, op);
     expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
-      ['interactions.press', { ref: '@e4~s7', settle: true, settleQuietMs: 150 }],
-      ['interactions.press', { ref: '@e6~s7', settle: true, settleQuietMs: 150 }],
-      ['interactions.drag', { source: '@e4~s7', destination: '@e3~s7' }],
+      ['interactions.press', { ref: formatPinnedRef('@e4', 7), settle: true, settleQuietMs: 150 }],
+      ['interactions.press', { ref: formatPinnedRef('@e6', 7), settle: true, settleQuietMs: 150 }],
+      ['interactions.drag', { source: formatPinnedRef('@e4', 7), destination: formatPinnedRef('@e3', 7) }],
     ]);
   });
 
@@ -3946,7 +4119,7 @@ describe('snapshot generations', () => {
     const about = await observed(h, 'About');
     await h.engine.locate!(testIdQuery('BackButton'), operation());
     await expect(h.engine.perform!(about.ref, { kind: 'tap' }, operation())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
-    expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: '@e4~s7' });
+    expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: formatPinnedRef('@e4', 7) });
   });
 
   it('drags between nodes located in separate captures from the newest one', async () => {
@@ -3957,7 +4130,7 @@ describe('snapshot generations', () => {
     const [about] = await h.engine.locate!(testIdQuery('ABOUT'), step);
     const [back] = await h.engine.locate!(testIdQuery('BackButton'), step);
     await h.engine.perform!(about!.ref, { kind: 'dragTo', target: back!.ref }, step);
-    expect(h.fake.lastArgs('interactions.drag')).toEqual({ source: '@e4~s8', destination: '@e3~s8' });
+    expect(h.fake.lastArgs('interactions.drag')).toEqual({ source: formatPinnedRef('@e4', 8), destination: formatPinnedRef('@e3', 8) });
   });
 
   it('pins a control found again after a transition to the capture it was found in', async () => {
@@ -3968,7 +4141,7 @@ describe('snapshot generations', () => {
     const step: OperationContext = { ...operation(), origin: 'test' };
     const about = await observed(h, 'About');
     await h.engine.perform!(about.ref, { kind: 'tap' }, step);
-    expect(h.fake.lastArgs('interactions.press')).toEqual({ ref: '@e4~s8' });
+    expect(h.fake.lastArgs('interactions.press')).toEqual({ ref: formatPinnedRef('@e4', 8) });
   });
 
   it('drags from a source found again after a transition to a target located before it', async () => {
@@ -3981,7 +4154,7 @@ describe('snapshot generations', () => {
     const [back] = await h.engine.locate!(testIdQuery('BackButton'), step);
     await h.engine.perform!(about!.ref, { kind: 'dragTo', target: back!.ref }, step);
     // The launch leaves the source in transition, so it is found again in a third capture.
-    expect(h.fake.lastArgs('interactions.drag')).toEqual({ source: '@e4~s9', destination: '@e3~s9' });
+    expect(h.fake.lastArgs('interactions.drag')).toEqual({ source: formatPinnedRef('@e4', 9), destination: formatPinnedRef('@e3', 9) });
   });
 
   it('refuses a drag whose source a newer capture lists nowhere it was, before sending it', async () => {
@@ -4029,6 +4202,7 @@ describe('video', () => {
       path: path.join(artifactsDir, 'video', 'video.mp4'),
       quality: 'medium',
       recordingScope: 'device',
+      hideTouches: true,
     });
     const segments = await h.engine.artifacts!.stopVideo!(operation());
     expect(h.fake.lastArgs('recording.record')).toEqual({ platform: 'ios', action: 'stop' });
@@ -4073,13 +4247,14 @@ describe('video', () => {
       path: path.join(artifactsDir, 'video', 'video.mp4'),
       quality: 'medium',
       recordingScope: 'device',
+      hideTouches: true,
     });
     await h.engine.artifacts!.stopVideo!(operation());
     expect(h.fake.lastArgs('recording.record')).toEqual({ ...selection, action: 'stop' });
   });
 
-  it('records without the touch indicator when videoTouches is false', async () => {
-    const h = harness({ videoTouches: false });
+  it('draws the touch indicator only when videoTouches is true', async () => {
+    const h = harness({ videoTouches: true });
     recorder(h);
     await openAttempt(h);
     await h.engine.artifacts!.startVideo!(operation());
@@ -4089,7 +4264,6 @@ describe('video', () => {
       path: path.join(artifactsDir, 'video', 'video.mp4'),
       quality: 'medium',
       recordingScope: 'device',
-      hideTouches: true,
     });
   });
 
@@ -4984,8 +5158,8 @@ describe('deterministic actions', () => {
         hint: 'Use the coordinate units snapshot reports: points on Apple platforms, not screenshot pixels.',
       });
     };
-    const swipe = (durationMs?: number) =>
-      h.engine.performAt!({ x: 201, y: 261 }, { kind: 'swipeTo', target: { x: 201, y: 610 }, ...(durationMs === undefined ? {} : { durationMs }) }, test());
+    const swipe = (durationMs?: number, context = test()) =>
+      h.engine.performAt!({ x: 201, y: 261 }, { kind: 'swipeTo', target: { x: 201, y: 610 }, ...(durationMs === undefined ? {} : { durationMs }) }, context);
     const refusedWith = async (respond: () => never, durationMs: number | undefined, hint: RegExp) => {
       h.fake.respond('interactions.swipe', respond);
       h.fake.respond('interactions.pan', respond);
@@ -4999,6 +5173,9 @@ describe('deterministic actions', () => {
     // No observation before the swipe: the screen is read when the refusal needs it.
     await refusedWith(refuse({ width: 390, height: 500 }, { x: 201, y: 610 }), undefined, keyboardHint);
     await refusedWith(refuse({ width: 390, height: 500 }, { x: 201, y: 610 }), 100, ownHint);
+    // The agent's swipe_at takes no duration, so its hint names what it can do.
+    h.fake.respond('interactions.swipe', refuse({ width: 390, height: 500 }, { x: 201, y: 610 }));
+    await expect(swipe(undefined, operation())).rejects.toThrow(/soft keyboard cuts the 844-point screen .*dismiss the keyboard first, or end the swipe above it\.$/);
     await refusedWith(refuse({ width: 390, height: 500 }, { x: 0, y: 400 }), undefined, ownHint);
     await refusedWith(refuse({ width: 390, height: 500 }, { x: 603, y: 1800 }), undefined, ownHint);
     await refusedWith(refuse({ width: 390, height: 844 }, { x: 201, y: 5000 }), undefined, ownHint);

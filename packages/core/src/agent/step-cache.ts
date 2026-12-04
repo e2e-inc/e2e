@@ -93,19 +93,9 @@ type EntryRead =
   | {
       readonly status: 'miss';
       readonly reason: 'retry' | 'no-entry' | 'invalid-entry';
-      /** The store's read rejected: nothing says a recording exists, so `cache.strict` runs the step live. */
+      /** The store's read rejected: nothing says whether a recording exists. */
       readonly unavailable?: true;
     };
-
-/**
- * What the start capture is for, which decides how far it settles. The path
- * alone reads the screen as it is. A baseline (the end anchors are the delta
- * from it) and a replay start (the first relocation reads it) must be a
- * settled screen. A hit the decision then refuses has paid that settle for
- * nothing in read-only mode, a rarer case than the replay it saves a
- * capture on.
- */
-type StartPurpose = 'path-only' | 'baseline' | 'replay-start';
 
 /**
  * What staging a passed step's recording came to: `staged` for attempt-end
@@ -119,21 +109,24 @@ type StageOutcome = 'staged' | 'no-change' | 'skipped';
 const MAX_CACHE_DETAIL_CHARS = 600;
 
 /**
- * The reasons a recording that exists no longer replays: the app or the
- * entry changed under it. The others describe the step (a value read off
- * the screen, a flow too long to record) or the absence of a recording, and
- * run live under `cache.strict` too.
+ * Why `cache.strict` ends a step with `REPLAY_MISSING` rather than
+ * `REPLAY_STALE`, and what to do about it: nothing changed under these
+ * recordings, the cache never covered the step. A `gap` or `truncated`
+ * recording is as the step made it, so recording it again changes nothing.
  */
-const STALE_REASONS: ReadonlySet<StepCacheInfo['reason']> = new Set<StepCacheInfo['reason']>([
-  'invalid-entry',
-  'wrong-context',
-  'target-not-found',
-  'target-ambiguous',
-  'viewport-changed',
-  'action-failed',
-  'action-uncertain',
-  'end-mismatch',
-]);
+const UNCOVERED: Partial<Record<NonNullable<StepCacheInfo['reason']>, { readonly what: string; readonly fix?: string }>> = {
+  'no-entry': { what: 'this step has no recording' },
+  gap: {
+    what: 'the recording of this step reaches an action that never replays (gap)',
+    fix: 'pass the value it types in the instruction or params, or drive that part with screen calls',
+  },
+  truncated: {
+    what: 'the recording of this step is incomplete and never replays (truncated)',
+    fix: 'split the step into smaller goals, or pass secrets as Secret handles',
+  },
+};
+
+const STRICT_HANDS_OFF_NOTHING = 'cache.strict hands no step to the agent';
 
 /** Margin added to a recorded step's duration when replay waits for its end state. */
 const END_WAIT_MARGIN_MS = 10_000;
@@ -182,12 +175,19 @@ export class StepTraceSession {
    * nothing and an unconfirmed one still evicts.
    */
   private replayedWhole = false;
+  /** The start screen gave no tree to replay against: the miss reads `truncated`, but the recording is whole. */
+  private unreadableScreen = false;
   /** True once a cached entry's actions were run this step, fully or partly. */
   private consumedReplay = false;
   /** True once the store returned an entry for this step, whether or not it replayed. */
   private readEntryHit = false;
-  /** Grammar actions recorded so far when an end-mismatch hand-off happened. */
-  private actionsAtEndMismatch: number | undefined;
+  /**
+   * Actions and gaps the executor recorded after an end-mismatch hand-off;
+   * undefined without one. Counted here, not read off the recording: a
+   * scroll that repeats the replayed one folds into it and leaves the
+   * recording's length as it was.
+   */
+  private actionsAfterEndMismatch: number | undefined;
 
   constructor(host: StepCacheHost, options: StepCacheOptions) {
     this.host = host;
@@ -219,16 +219,19 @@ export class StepTraceSession {
   /** Records one committed grammar action into the step trace. */
   record(action: RecordableAction): void {
     this.recorder?.record(action);
+    this.countAfterEndMismatch();
   }
 
   /** Records one mutating project-tool call as a replay-ending gap. */
   recordGap(toolName: string): void {
     this.recorder?.recordGap(toolName);
+    this.countAfterEndMismatch();
   }
 
   /** Records a fill whose value was this run's data as a replay-ending gap, with the rule that said so. */
   recordDerivedGap(reason: DerivedReason): void {
     this.recorder?.recordDerivedGap(reason);
+    this.countAfterEndMismatch();
   }
 
   /** How many actions the step's recording holds, gaps included; undefined when this step records nothing. */
@@ -242,9 +245,9 @@ export class StepTraceSession {
   }
 
   /**
-   * Opens the step: reads the cache entry, captures the write-side
-   * preconditions — the start path and, when this step may write, the
-   * baseline screen — then attempts a zero-turn replay of a hit. Returns the
+   * Opens the step: reads the cache entry, captures the start screen when
+   * this step may write or has a hit to replay, then attempts a zero-turn
+   * replay of a hit. Returns the
    * self-finalized verdict on a full replay whose postcondition holds;
    * undefined dispatches the executor — after a miss from the top, after a
    * divergence mid-step with `replayedPrefix` set. Every failure to replay is
@@ -259,10 +262,13 @@ export class StepTraceSession {
       ? await this.readEntry()
       : { status: 'miss', reason: 'retry' };
     if (read.status === 'miss') {
-      await this.captureStart(this.recorder === undefined ? 'path-only' : 'baseline');
+      // A miss that records nothing reads nothing from the start screen, so it
+      // captures none: the executor's own first look is the step's only one,
+      // as with the cache off.
+      if (this.recorder !== undefined) await this.captureStart();
       this.info = this.missed(read.reason, 0);
-      if (read.unavailable !== true) this.failIfStale();
-      if (read.reason === 'no-entry') await this.failIfRekeyed();
+      const unlisted = read.reason === 'no-entry' && (await this.failIfRekeyed()) === 'unlisted';
+      this.failIfStrict(read.unavailable === true || unlisted);
       return undefined;
     }
     // With an entry in hand the step is the cache's from its first moment: the
@@ -275,24 +281,39 @@ export class StepTraceSession {
     const verdict = await this.replayEntry(read.entry);
     if (verdict === undefined) {
       this.host.replaying(false);
-      this.failIfStale();
+      this.failIfStrict();
     }
     return verdict;
   }
 
   /**
-   * Under `cache.strict`, ends the step when its recording exists but no
-   * longer replays, rather than handing it to the executor: a committed
-   * recording that went stale is a change to re-record in review, not a
-   * model call to absorb on every run. The report keeps the cache detail.
+   * Under `cache.strict`, ends every step the cache did not finish on its
+   * own, rather than handing it to the executor: a strict run spends no
+   * model call on `act`. A recording that went stale is a change to
+   * re-record in review (`REPLAY_STALE`); a step the cache never covered is
+   * one to record or rewrite (`REPLAY_MISSING`). A store that could not be
+   * read says so: the recording may be intact, and access is what to
+   * restore. The report keeps the cache detail.
    */
-  private failIfStale(): void {
-    const reason = this.info?.reason;
+  private failIfStrict(unavailable = false): void {
     const { strict } = this.cache;
-    if (strict === false || !STALE_REASONS.has(reason)) return;
+    if (strict === false) return;
+    // The hand-off a partial replay decided never happens: the executor does not run the step.
+    if (this.info?.mode === 'agent-concluded') this.info = { ...this.info, mode: 'missed' };
+    if (unavailable) {
+      throw new AgentError('REPLAY_MISSING', `the cache store could not be read, and ${STRICT_HANDS_OFF_NOTHING}; restore access to the store, then rerun`);
+    }
+    if (this.unreadableScreen) {
+      throw new AgentError('REPLAY_MISSING', `the screen gave no accessibility tree to replay the recording of this step against, and ${STRICT_HANDS_OFF_NOTHING}`);
+    }
+    const reason = this.info?.reason ?? 'no-entry';
+    const uncovered = UNCOVERED[reason];
+    if (uncovered !== undefined) {
+      throw new AgentError('REPLAY_MISSING', `${uncovered.what}, and ${STRICT_HANDS_OFF_NOTHING}; ${uncovered.fix ?? strict.recordAdvice}`);
+    }
     throw new AgentError(
       'REPLAY_STALE',
-      `the recording of this step no longer replays (${reason}), and cache.strict hands no step to the agent; ${strict.advice}`,
+      `the recording of this step no longer replays (${reason}), and ${STRICT_HANDS_OFF_NOTHING}; ${strict.advice}`,
     );
   }
 
@@ -301,18 +322,20 @@ export class StepTraceSession {
    * store holds a recording made for the same step under another key: the
    * runner, the engine, the app, or the agent's context changed since, and
    * the recording no longer replays as surely as one that diverged. A step
-   * whose instruction or params changed is a new step and still runs live.
+   * whose instruction or params changed is a new step, which has no
+   * recording (`failIfStrict`). `unlisted` when the store could not be
+   * listed, so nothing says whether the step was ever recorded.
    */
-  private async failIfRekeyed(): Promise<void> {
+  private async failIfRekeyed(): Promise<'unlisted' | undefined> {
     const { strict } = this.cache;
-    if (strict === false || strict.recordings === undefined) return;
+    if (strict === false || strict.recordings === undefined) return undefined;
     const previous = await strict.recordings.underAnotherKey(this.keyHash, recordedProvenance(this.claim.step, this.options.redact));
-    if (previous === undefined) return;
+    if (previous === undefined || previous === 'unlisted') return previous;
     const changes = keyContextChanges(previous.keyedBy, this.claim.context);
     const why = changes.length === 0 ? "the runner, the engine, the app, or the agent's context changed after it was recorded" : `${changes.join(', ')} changed after it was recorded`;
     throw new AgentError(
       'REPLAY_STALE',
-      `the recording of this step no longer replays: the store holds it under another cache key (${previous.keyHash}.json), since ${why}, and cache.strict hands no step to the agent; ${strict.advice}`,
+      `the recording of this step no longer replays: the store holds it under another cache key (${previous.keyHash}.json), since ${why}, and ${STRICT_HANDS_OFF_NOTHING}; ${strict.advice}`,
     );
   }
 
@@ -359,7 +382,7 @@ export class StepTraceSession {
         if (this.consumedReplay) await this.evict();
         return;
       case 'passed':
-        if (this.repairedAfterEndMismatch(recorder)) await this.evict();
+        if (this.repairedAfterEndMismatch()) await this.evict();
         else if (this.replayedWhole) {
           this.cache.staged.push({
             kind: 'keep',
@@ -403,12 +426,16 @@ export class StepTraceSession {
   }
 
   /**
-   * The write-side preconditions, captured before any action: the start path,
-   * doubling as the replay decision's current path, and the baseline screen
-   * when this step may write. Settled as far as the capture's purpose asks.
+   * The start screen, captured before any action: its path is the replay
+   * decision's current path, and when this step may write it is the baseline
+   * (the end anchors are the delta from it). Held still, since a baseline and
+   * a replay's first relocation both need a settled screen, and it serves the
+   * executor's first look. A hit the decision then refuses has paid that
+   * settle for nothing in read-only mode, a rarer case than the replay it
+   * saves a capture on.
    */
-  private async captureStart(purpose: StartPurpose): Promise<ObservedScreen | undefined> {
-    const observation = await probeScreen(this.host, purpose === 'path-only' ? 'raw' : 'held-still', true);
+  private async captureStart(): Promise<ObservedScreen | undefined> {
+    const observation = await probeScreen(this.host, 'held-still', true);
     this.startPath = observation?.path;
     if (this.recorder !== undefined && observation?.kind === 'semantic') this.startNodes = observation.nodes;
     return observation;
@@ -424,11 +451,12 @@ export class StepTraceSession {
    * capturing the same screen again.
    */
   private async replayEntry(entry: TraceEntry): Promise<StepVerdict | undefined> {
-    const start = await this.captureStart('replay-start');
+    const start = await this.captureStart();
     const trace = entry.payload;
     this.recordedBy = trace.recordedBy;
     if (!this.host.traceEligible) {
       this.info = this.missed('truncated', trace.actions.length);
+      this.unreadableScreen = true;
       return undefined;
     }
     const decision = decideTraceReplay(entry, this.startPath);
@@ -564,7 +592,7 @@ export class StepTraceSession {
 
   private handOff(outcome: ReplayOutcome, stopReason: HandOffReason, detail: string | undefined): void {
     this.handedOffMs = Date.now();
-    if (stopReason === 'end-mismatch') this.actionsAtEndMismatch = this.recorder?.recordedCount ?? 0;
+    if (stopReason === 'end-mismatch') this.actionsAfterEndMismatch = 0;
     this.prefix = {
       replayedActions: outcome.summaries,
       totalActions: outcome.total,
@@ -668,8 +696,12 @@ export class StepTraceSession {
     if (deleted) this.cache.staged.push({ kind: 'decided', outcome: 'evicted', keyHash: this.keyHash, stepIndex: this.options.stepIndex });
   }
 
-  private repairedAfterEndMismatch(recorder: TraceRecorder): boolean {
-    return this.actionsAtEndMismatch !== undefined && recorder.recordedCount > this.actionsAtEndMismatch;
+  private countAfterEndMismatch(): void {
+    if (this.actionsAfterEndMismatch !== undefined) this.actionsAfterEndMismatch += 1;
+  }
+
+  private repairedAfterEndMismatch(): boolean {
+    return this.actionsAfterEndMismatch !== undefined && this.actionsAfterEndMismatch > 0;
   }
 
   /** Cache detail as the report keeps it: redacted, then cut to the schema's bound. */

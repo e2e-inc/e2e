@@ -10,6 +10,7 @@ import { resolveConfig } from '../../src/config/resolve-run.ts';
 import { defineEngine } from '@e2e-dev/core/lib/engine/index';
 import { resultId } from '@e2e-dev/core/lib/internal/ids';
 import type { E2EConfig } from '../../src/run-types.ts';
+import { stubEngine } from '../helpers/fake-engine.ts';
 
 const noop = async () => {};
 /** A project root that does not exist, so the diagnostics that stat a positional find nothing, on every host. */
@@ -45,13 +46,16 @@ function emptyCollection(nearMisses: readonly string[] = []): Collection {
   return { files: [], tests: [], nearMisses, unmatchedPositionals: [], uncollected: [] };
 }
 
+/** The web target's engine: it saves and restores sessions, as the setups these tests select need. */
+const WEB_ENGINE = defineEngine({ name: 'toy', version: '1.0.0', spiVersion: 1, platform: 'web', state: { capture: async () => ({ format: 'toy', version: 1, data: {} }), restore: async () => undefined } });
+
 function config(raw: Partial<E2EConfig> = {}, env: NodeJS.ProcessEnv = ENV) {
-  return resolveConfig({ targets: [{ name: 'web', platform: 'web' }], ...raw }, { projectRoot: ROOT, env });
+  return resolveConfig({ targets: [{ name: 'web', engine: WEB_ENGINE }], ...raw }, { projectRoot: ROOT, env });
 }
 
 /** `config()` with command-line overrides, the way `--agent` reaches selection. */
 function configWith(raw: Partial<E2EConfig>, cli: NonNullable<Parameters<typeof resolveConfig>[1]['cli']>) {
-  return resolveConfig({ targets: [{ name: 'web', platform: 'web' }], ...raw }, { projectRoot: ROOT, env: ENV, cli });
+  return resolveConfig({ targets: [{ name: 'web', engine: WEB_ENGINE }], ...raw }, { projectRoot: ROOT, env: ENV, cli });
 }
 
 /** The titles of the pairs `selection` runs, in order. */
@@ -348,6 +352,96 @@ describe('select', () => {
     expect(focused.disposition).toBe('run');
   });
 
+  it('focuses the tests of a describe.only group, alongside a test.only elsewhere', async () => {
+    const col = await collection(() => {
+      test('outside', noop);
+      test.describe.only('checkout', () => {
+        test('pays', noop);
+        test.describe('nested', () => test('refunds', noop));
+        test.skip('skipped inside', noop);
+        test.fixme('fixme inside', noop);
+        test.todo('todo inside');
+      });
+      test.describe('profile', { only: true }, () => test('renames', noop));
+      test.describe('settings', { only: false }, () => {
+        test('sibling', noop);
+        test.only('focused elsewhere', noop);
+      });
+    });
+    const selection = select(col, config());
+    expect(selection.pairs.map((pair) => [pair.test.title, pair.disposition, pair.skip?.cause])).toEqual([
+      ['outside', 'filtered', 'filtered'],
+      ['pays', 'run', undefined],
+      ['refunds', 'run', undefined],
+      // A skipped test in a focused group is focused, so it reports its own skip.
+      ['skipped inside', 'skip', 'explicit'],
+      ['fixme inside', 'skip', 'fixme'],
+      ['todo inside', 'skip', 'todo'],
+      ['renames', 'run', undefined],
+      ['sibling', 'filtered', 'filtered'],
+      ['focused elsewhere', 'run', undefined],
+    ]);
+    expect(() => select(col, config({}, { ...ENV, CI: '1' } as NodeJS.ProcessEnv))).toThrow(/\.only is rejected in CI/);
+  });
+
+  it('narrows a focused group to the .only inside it, as Playwright does', async () => {
+    const col = await collection(() => {
+      test.describe.only('outer', () => {
+        test('dropped', noop);
+        test.only('kept', noop);
+        test.describe.only('inner', () => {
+          test('kept too', noop);
+          test.describe('deeper', () => test('kept deeper', noop));
+        });
+      });
+      test.describe.only('through a plain group', () => {
+        test('dropped as well', noop);
+        test.describe('mid', () => {
+          test('dropped in mid', noop);
+          test.only('kept in mid', noop);
+        });
+      });
+      test.describe.only('untouched', () => {
+        test('kept beside', noop);
+        // only: false opts nothing out; it is the same as no only.
+        test.describe('opted out?', { only: false }, () => test('kept anyway', noop));
+      });
+    });
+    expect(running(select(col, config()))).toEqual(['kept', 'kept too', 'kept deeper', 'kept in mid', 'kept beside', 'kept anyway']);
+  });
+
+  it('keeps a focused group that holds only skipped tests focused, so CI and the empty run still see it', async () => {
+    const skippedOnly = await collection(() => {
+      test('other', noop);
+      test.describe.only('focused', () => test.skip('skipped', noop));
+    });
+    expect(() => select(skippedOnly, config())).toThrow(
+      '2 tests were collected but none is runnable: 1 not focused by .only, 1 skipped explicitly; pass --pass-with-no-tests to allow this',
+    );
+    const inSkippedGroup = await collection(() => {
+      test('other', noop);
+      test.describe('broken', { skip: 'broken' }, () => test.describe.only('focused', () => test('x', noop)));
+    });
+    expect(select(inSkippedGroup, config(), {}, { passWithNoTests: true }).pairs.map((pair) => pair.skip)).toEqual([
+      { cause: 'filtered', reason: 'not focused by .only' },
+      { cause: 'explicit', reason: 'broken' },
+    ]);
+    for (const col of [skippedOnly, inSkippedGroup]) {
+      expect(() => select(col, config({}, { ...ENV, CI: '1' } as NodeJS.ProcessEnv))).toThrow(/\.only is rejected in CI/);
+    }
+  });
+
+  it('focuses a serial group whole', async () => {
+    const col = await collection(() => {
+      test('other', noop);
+      test.describe.only('unit', { serial: true }, () => {
+        test('first', noop);
+        test('second', noop);
+      });
+    });
+    expect(running(select(col, config()))).toEqual(['first', 'second']);
+  });
+
   it('rejects .only in CI', async () => {
     const col = await collection(() => {
       test.only('focused', noop);
@@ -617,6 +711,95 @@ describe('select', () => {
     expect(selection.pairs.find((pair) => pair.test.title === 'web too')!.disposition).toBe('run');
   });
 
+  it('runs a test only on the targets its targets option names, innermost winning', async () => {
+    const col = await collection(() => {
+      test('clean only', { targets: ['clean'] }, noop);
+      test.describe('devtools', { targets: ['devtools'] }, () => {
+        test('panel', noop);
+        test('both', { targets: ['devtools', 'clean'] }, noop);
+      });
+      test('everywhere', noop);
+    });
+    const cfg = config({ targets: [{ name: 'devtools', engine: WEB_ENGINE }, { name: 'clean', engine: WEB_ENGINE }] });
+    const selection = select(col, cfg);
+    expect(selection.pairs.map((pair) => [pair.target.name, pair.test.title, pair.disposition, pair.skip?.cause])).toEqual([
+      ['devtools', 'clean only', 'filtered', 'target-unavailable'],
+      ['devtools', 'panel', 'run', undefined],
+      ['devtools', 'both', 'run', undefined],
+      ['devtools', 'everywhere', 'run', undefined],
+      ['clean', 'clean only', 'run', undefined],
+      ['clean', 'panel', 'filtered', 'target-unavailable'],
+      ['clean', 'both', 'run', undefined],
+      ['clean', 'everywhere', 'run', undefined],
+    ]);
+    expect(selection.pairs[0]!.skip?.reason).toBe('test declares targets [clean]');
+    // A test scoped to a target `--target` left out of the run is valid, and nothing runs.
+    expect(() => select(col, cfg, { targetIds: ['clean'], grep: [/panel/] })).toThrow(
+      /4 tests were collected but none is runnable: 3 have titles matching none of \/panel\/, 1 declare targets other than clean;/,
+    );
+  });
+
+  it('runs a test with targets and platforms only where both match', async () => {
+    const col = await collection(() => {
+      test('both', { targets: ['web', 'phone'], platforms: ['ios'] }, noop);
+    });
+    const cfg = config({ targets: [{ name: 'web', engine: WEB_ENGINE }, { name: 'phone', engine: stubEngine('ios') }, { name: 'tablet', engine: stubEngine('ios') }] });
+    expect(select(col, cfg).pairs.map((pair) => [pair.target.name, pair.disposition, pair.skip?.cause])).toEqual([
+      ['web', 'filtered', 'platform-unavailable'],
+      ['phone', 'run', undefined],
+      ['tablet', 'filtered', 'target-unavailable'],
+    ]);
+  });
+
+  it('keeps the reason of a long targets list inside the report limit', async () => {
+    const names = Array.from({ length: 400 }, (_, index) => `target-${String(index).padStart(3, '0')}-${'x'.repeat(20)}`);
+    const col = await collection(() => {
+      test('most', { targets: names.slice(1) }, noop);
+    });
+    const selection = select(col, config({ targets: names.map((name) => ({ name, engine: WEB_ENGINE })) }));
+    const reason = selection.pairs[0]!.skip!.reason;
+    expect(reason.startsWith(`test declares targets [${names[1]}, ${names[2]}`)).toBe(true);
+    expect(Buffer.byteLength(reason)).toBe(8192);
+  });
+
+  it('rejects a targets option naming a target the config does not declare', async () => {
+    const col = await collection(() => {
+      test('typo', { targets: ['wbe'] }, noop);
+    });
+    expect(() => select(col, config())).toThrow(
+      /test "typo" in tests\/a\.e2e\.ts names target "wbe", which targets does not define; configured: web; did you mean "web"\?/,
+    );
+  });
+
+  it('rejects a targets option that is not a list of distinct names', async () => {
+    await expect(collection(() => { test('x', { targets: [] }, noop); })).rejects.toThrow(/targets must be a non-empty list of target names/);
+    await expect(collection(() => { test('x', { targets: 'web' as never }, noop); })).rejects.toThrow(/targets must be a non-empty list of target names/);
+    await expect(collection(() => { test('x', { targets: ['web', 'web'] }, noop); })).rejects.toThrow(/targets lists each name once/);
+    await expect(
+      collection(() => {
+        test.describe('flow', { serial: true }, () => {
+          test('x', { targets: ['web'] }, noop);
+        });
+      }),
+    ).rejects.toThrow(/test option "targets" cannot be overridden inside a serial group/);
+    await expect(
+      collection(() => {
+        test.describe('flow', { serial: true }, () => {
+          test.describe('inner', { targets: ['web'] }, () => { test('x', noop); });
+        });
+      }),
+    ).rejects.toThrow(/describe option "targets" cannot be set inside a serial group/);
+  });
+
+  it('fails when the consumed session\'s producer is kept off the target by its targets list', async () => {
+    const col = await collection(() => {
+      test.setup('auth', { sessions: ['member'], targets: ['other'] }, noop);
+      test('uses session', { session: 'member' }, noop);
+    });
+    const cfg = config({ targets: [{ name: 'web', engine: WEB_ENGINE }, { name: 'other', engine: WEB_ENGINE }] });
+    expect(() => select(col, cfg)).toThrow(/cannot run on target "web": test declares targets \[other\]/);
+  });
+
   it('selects the session producer for consumers regardless of filters', async () => {
     const col = await collection(() => {
       test.setup('auth', { sessions: ['member'] }, noop);
@@ -640,12 +823,12 @@ describe('select', () => {
       test.setup('auth', { sessions: ['member'] }, noop);
       test('uses session', { session: 'member' }, noop);
     });
-    const stateless = defineEngine({ name: 'toy', version: '1.0.0', spiVersion: 1 });
-    expect(() => select(col, config({ targets: [{ name: 'web', platform: 'web', engine: stateless }] }))).toThrow(
+    const stateless = defineEngine({ name: 'toy', version: '1.0.0', spiVersion: 1, platform: 'web' });
+    expect(() => select(col, config({ targets: [{ name: 'web', engine: stateless }] }))).toThrow(
       /^setup test .+ saves session "member" for a selected test, but target "web" cannot save or restore a session: engine toy, as configured, has no state capability$/,
     );
-    const stateful = defineEngine({ name: 'toy', version: '1.0.0', spiVersion: 1, state: { capture: async () => ({ format: 'toy', version: 1, data: {} }), restore: async () => undefined } });
-    const selection = select(col, config({ targets: [{ name: 'web', platform: 'web', engine: stateful }] }));
+    const stateful = defineEngine({ name: 'toy', version: '1.0.0', spiVersion: 1, platform: 'web', state: { capture: async () => ({ format: 'toy', version: 1, data: {} }), restore: async () => undefined } });
+    const selection = select(col, config({ targets: [{ name: 'web', engine: stateful }] }));
     expect(selection.pairs.find((pair) => pair.test.kind === 'setup')!.disposition).toBe('run');
   });
 
@@ -780,7 +963,7 @@ describe('select with what the test filters left out', () => {
       test('refunds', noop);
     });
     const cfg = resolveConfig(
-      { targets: [{ name: 'web', platform: 'web' }, { name: 'web-2', platform: 'web' }], agents: { default: {}, admin: {} } },
+      { targets: [{ name: 'web', engine: WEB_ENGINE }, { name: 'web-2', engine: WEB_ENGINE }], agents: { default: {}, admin: {} } },
       { projectRoot: ROOT, env: ENV, cli: { agents: ['default', 'admin'] } },
     );
     const selection = select(col, cfg, { excluded: leftOut(col, [['refunds', 'areas', 'the diff misses it']]) });
@@ -859,8 +1042,8 @@ describe('select with what the test filters left out', () => {
       test('web only', { platforms: ['web'] }, noop);
       test('kept', noop);
     });
-    const engine = defineEngine({ name: 'toy', version: '1.0.0', spiVersion: 1, fixtures: { web: () => ({}) } });
-    const cfg = config({ targets: [{ name: 'web', platform: 'web', engine }, { name: 'ios', platform: 'ios' }] });
+    const engine = defineEngine({ name: 'toy', version: '1.0.0', spiVersion: 1, platform: 'web', fixtures: { web: () => ({}) } });
+    const cfg = config({ targets: [{ name: 'web', engine }, { name: 'ios', engine: stubEngine('ios') }] });
     const filtered = select(col, cfg, { excluded: leftOut(col, [['web only', 'areas', 'unaffected']]) });
     /** The pair of the test titled `title` on `target`. */
     const pair = (title: string, target: string) => filtered.pairs.find((entry) => entry.test.title === title && entry.target.name === target)!;
@@ -936,6 +1119,25 @@ describe('positional file selection', () => {
       ['third', 'filtered'],
     ]);
     expect(selection.pairs[0]!.skip?.reason).toBe('not declared at a line a positional named');
+  });
+
+  it('decides focus after the lines, so a test.only they leave out does not narrow its group', async () => {
+    const col = await collectionAtLines(
+      () => {
+        test.describe.only('group', () => {
+          test('a', noop);
+          test.only('b', noop);
+        });
+        test('c', noop);
+      },
+      (declared) => [declared[0]!, declared[2]!],
+    );
+    expect(select(col, config()).pairs.map((pair) => [pair.test.title, pair.disposition, pair.skip?.cause])).toEqual([
+      ['a', 'run', undefined],
+      ['b', 'filtered', 'filtered'],
+      ['c', 'filtered', 'filtered'],
+    ]);
+    expect(() => select(col, config({}, { ...ENV, CI: '1' } as NodeJS.ProcessEnv))).toThrow(/\.only is rejected in CI/);
   });
 
   it('names the file:line that found no test and the lines the file declares tests at', async () => {

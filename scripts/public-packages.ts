@@ -20,16 +20,24 @@ export interface PackageManifest {
   name: string;
   version?: string;
   private?: boolean;
+  dependencies?: Record<string, string>;
+  optionalDependencies?: Record<string, string>;
   peerDependencies?: Record<string, string>;
 }
 
-const WIDE_RANGE = /^>=(\d+)\.\d+\.\d+ <(\d+)$/;
+const WIDE_RANGE = /^>=(\d+)\.(\d+)\.(\d+) <(\d+)$/;
 
-/** Every publishable package under `packages/`: a named manifest without `private: true`. */
+/**
+ * Every publishable package under `packages/`: a named manifest without
+ * `private: true`, in `packages/<name>` or, for the platform packages of a
+ * native addon, `packages/<name>/npm/<platform>` (`pnpm-workspace.yaml`).
+ */
 export function publicPackages(): { path: string; manifest: PackageManifest }[] {
   const packages: { path: string; manifest: PackageManifest }[] = [];
-  for (const dir of readdirSync(join(REPO_ROOT, 'packages'))) {
-    const path = join(REPO_ROOT, 'packages', dir, 'package.json');
+  const root = join(REPO_ROOT, 'packages');
+  const dirs = readdirSync(root).flatMap((dir) => [join(root, dir), ...subdirectories(join(root, dir, 'npm'))]);
+  for (const dir of dirs) {
+    const path = join(dir, 'package.json');
     let manifest: Partial<PackageManifest>;
     try {
       manifest = JSON.parse(readFileSync(path, 'utf8')) as Partial<PackageManifest>;
@@ -40,6 +48,15 @@ export function publicPackages(): { path: string; manifest: PackageManifest }[] 
     packages.push({ path, manifest: manifest as PackageManifest });
   }
   return packages;
+}
+
+/** The directories in `dir`, or none when it does not exist. */
+function subdirectories(dir: string): string[] {
+  try {
+    return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? [join(dir, entry.name)] : []));
+  } catch {
+    return [];
+  }
 }
 
 /** The peer range on a sibling at `version`, its prerelease suffix dropped: `>=0.15.0 <1` for `0.15.0-canary-x`. */
@@ -53,7 +70,13 @@ export function widePeerRange(version: string): string {
 /** Whether `range` has the shape `widePeerRange` produces, whatever its floor. */
 export function isWidePeerRange(range: string): boolean {
   const match = WIDE_RANGE.exec(range);
-  return match !== null && Number(match[2]) === Number(match[1]) + 1;
+  return match !== null && Number(match[4]) === Number(match[1]) + 1;
+}
+
+/** The floor of a range `widePeerRange` produces, as `major.minor.patch`; undefined for any other shape. */
+export function wideRangeFloor(range: string): string | undefined {
+  const match = WIDE_RANGE.exec(range);
+  return match === null || Number(match[4]) !== Number(match[1]) + 1 ? undefined : `${match[1]}.${match[2]}.${match[3]}`;
 }
 
 /** The peers in `peers` that name another public package, with the range each declares. */

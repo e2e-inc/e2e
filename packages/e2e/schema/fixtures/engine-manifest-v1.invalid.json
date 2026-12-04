@@ -5,5 +5,10 @@
   "methods": [
     "engine/viewportIntersection"
   ],
-  "fileApps": "yes"
+  "fileApps": "yes",
+  "fullPageScreenshots": "yes",
+  "actions": [
+    "scrollTo",
+    "scrollToEdge"
+  ]
 }

@@ -22,10 +22,9 @@ export interface ResolvedTarget {
   readonly platform: string;
   /**
    * The engine as the harness drives it, always a protocol client (an
-   * engine in this process is served over `loopbackTransport`); undefined
-   * for an agent-tools-only target.
+   * engine in this process is served over `loopbackTransport`).
    */
-  readonly engine: EngineClientHandle | undefined;
+  readonly engine: EngineClientHandle;
   /** The app under test, on the run's port once it was assigned. */
   readonly app: ResolvedApp;
   /** The app as declared and checked: what `bindTargets` resolves again on the run's port, and what the digest reads. */
@@ -34,6 +33,8 @@ export interface ResolvedTarget {
   readonly trace: ResolvedRecording;
   /** Which attempts on the target record a video: `--video`, else the target's `video`, else the config's, else `off`. A test's own `video` wins over it. */
   readonly video: ResolvedRecording;
+  /** Whether the target runs the tests of one file in parallel: `--fully-parallel`, else the target's `fullyParallel`, else the config's, else false. */
+  readonly fullyParallel: boolean;
   /**
    * Engine fixture scopes shared by all targets in the config. On a target
    * without the fixture, the scope is `worker` if `isolation: 'worker'` is
@@ -46,15 +47,15 @@ export interface ResolvedTarget {
 export const TARGET_NAME_PATTERN = /^(?!\.+$)[A-Za-z0-9_.-]+$/;
 
 /**
- * Resolves `targets`: each target's name, platform, engine, recordings, and
- * app, without the run's ports. An engine in this process is served over
+ * Resolves `targets`: each target's name, platform, engine, recordings,
+ * `fullyParallel`, and app, without the run's ports. An engine in this process is served over
  * the engine protocol, so each call crosses the wire format a remote engine
  * would receive.
  */
 export function resolveTargets(
   declared: unknown,
   projectRoot: string,
-  recordings: (target: Target, where: string) => Pick<ResolvedTarget, 'trace' | 'video'>,
+  settings: (target: Pick<Target, 'trace' | 'video' | 'fullyParallel'>, where: string) => Pick<ResolvedTarget, 'trace' | 'video' | 'fullyParallel'>,
 ): readonly ResolvedTarget[] {
   if (declared === undefined) {
     throw new ConfigurationError(
@@ -70,23 +71,36 @@ export function resolveTargets(
   const fixtureScopes = new Map<string, FixtureScope>();
   const targets = (declared as readonly unknown[]).map((entry, index): ResolvedTarget => {
     if (!isRecord(entry)) throw new ConfigurationError('INVALID_CONFIG', `targets[${index}] must be an object, got ${describeValue(entry)}`);
-    const target = entry as Target;
+    const target = entry as Partial<Target>;
     // Errors raised before the name settles point at the entry itself.
     const where = typeof target.name === 'string' ? `target "${target.name}"` : `targets[${index}]`;
+    // What `e2e init --engine none` wrote, `{ platform }` and no engine: one error that says where the platform goes.
+    if ('platform' in entry && target.engine === undefined) {
+      throw new ConfigurationError(
+        'INVALID_CONFIG',
+        `${where} needs an engine, and the engine sets the platform. For tests that do not drive a UI, use engine: defineEngine({ name: 'empty', version: '1.0.0', spiVersion: 1, platform: ${describeValue(entry['platform'])} }) from e2e/engine`,
+      );
+    }
     for (const key of Object.keys(target)) {
       if (!TARGET_KEYS.has(key)) throw unknownTargetKey(where, key);
     }
-    if (target.engine !== undefined && !isEngineHandle(target.engine)) {
+    if (target.engine === undefined) {
+      throw new ConfigurationError(
+        'INVALID_CONFIG',
+        `${where} needs an engine: name the one that drives it, such as web() from @e2e-dev/web, mobile({ platform }) from @e2e-dev/mobile, or your own defineEngine(...)`,
+      );
+    }
+    if (!isEngineHandle(target.engine)) {
       const got = typeof target.engine === 'string' ? `the string ${JSON.stringify(target.engine)}` : `a ${typeof target.engine}`;
       throw new ConfigurationError(
         'INVALID_CONFIG',
         `${where} engine must be an engine handle, got ${got}; call the engine's factory: web() from @e2e-dev/web, mobile({ platform }) from @e2e-dev/mobile, or your own defineEngine(...)`,
       );
     }
-    const platform = resolvePlatform(target, where);
+    const { platform } = target.engine;
     const name = targetName(target, platform);
     if (typeof name !== 'string' || !TARGET_NAME_PATTERN.test(name)) {
-      const source = target.name === undefined ? ' (defaulted from the platform)' : '';
+      const source = target.name === undefined ? " (defaulted from the engine's platform)" : '';
       throw new ConfigurationError(
         'INVALID_CONFIG',
         `invalid target name ${JSON.stringify(name)}${source}; target names are limited to ASCII letters, numbers, "_", "-", and ".", and cannot be only dots`,
@@ -95,13 +109,13 @@ export function resolveTargets(
     if (seen.has(name)) {
       const hint =
         target.name === undefined || defaulted.has(name)
-          ? '; a target without a name is named after its platform, so name one of them'
+          ? "; a target without a name is named after its engine's platform, so name one of them"
           : '';
       throw new ConfigurationError('INVALID_CONFIG', `duplicate target name "${name}"${hint}`);
     }
     seen.add(name);
     if (target.name === undefined) defaulted.add(name);
-    const engine = target.engine === undefined ? undefined : protocolEngine(target.engine);
+    const engine = protocolEngine(target.engine);
     const declaredApp = checkTargetApp(name, engine, target.app);
     return {
       name,
@@ -110,14 +124,14 @@ export function resolveTargets(
       engine,
       app: resolveTargetApp(name, declaredApp, projectRoot),
       declaredApp,
-      ...recordings(target, where),
+      ...settings(target, where),
       fixtureScopes,
     };
   });
 
   for (const { engine } of targets) {
-    for (const fixture of Object.keys(engine?.fixtures ?? {})) {
-      if (fixtureScopes.get(fixture) !== 'test') fixtureScopes.set(fixture, engine?.isolation === 'worker' ? 'worker' : 'test');
+    for (const fixture of Object.keys(engine.fixtures ?? {})) {
+      if (fixtureScopes.get(fixture) !== 'test') fixtureScopes.set(fixture, engine.isolation === 'worker' ? 'worker' : 'test');
     }
   }
 
@@ -140,7 +154,7 @@ export function bindTargets(targets: readonly ResolvedTarget[], projectRoot: str
  * session launch it before their first observation, the way a test does.
  */
 export function launchesPinnedApp(target: ResolvedTarget): boolean {
-  const session = target.engine?.session;
+  const { session } = target.engine;
   return target.app.base === undefined && session?.open === undefined && session?.restart !== undefined;
 }
 
@@ -157,52 +171,18 @@ export function digestTargets(targets: readonly ResolvedTarget[]) {
     name,
     platform,
     app: digestTargetApp(declaredApp),
-    ...(engine === undefined
-      ? {}
-      : {
-          engine: {
-            name: engine.name,
-            ...(engine.version === undefined ? {} : { version: engine.version }),
-            spiVersion: engine.spiVersion,
-            ...(engine.platform === undefined ? {} : { platform: engine.platform }),
-            ...(engine.workers === undefined ? {} : { workers: engine.workers }),
-            capabilities: [...engine.capabilities].toSorted(),
-          },
-        }),
+    engine: {
+      name: engine.name,
+      ...(engine.version === undefined ? {} : { version: engine.version }),
+      spiVersion: engine.spiVersion,
+      platform: engine.platform,
+      ...(engine.workers === undefined ? {} : { workers: engine.workers }),
+      capabilities: [...engine.capabilities].toSorted(),
+    },
   }));
 }
 
-/** A target's name: its own, else its platform's, so one unnamed target per platform needs none. */
-export function targetName(target: Target, platform: string): unknown {
+/** A target's name: its own, else its engine's platform, so one unnamed target per platform needs none. */
+export function targetName(target: { readonly name?: unknown }, platform: string): unknown {
   return target.name === undefined ? platform : target.name;
-}
-
-/**
- * The target's platform: its own label, else the engine's declaration. Tool
- * packs are offered by the engine's platform while tests filter by the
- * target's, so a target that names one while its engine declares another is a
- * mistake, not an override.
- */
-export function resolvePlatform(target: Target, where: string): string {
-  const declared = target.platform;
-  if (declared !== undefined && (typeof declared !== 'string' || declared.trim() === '')) {
-    throw new ConfigurationError('INVALID_CONFIG', `${where} platform must be a non-empty string`);
-  }
-  const inherited = target.engine?.platform;
-  if (declared !== undefined && inherited !== undefined && declared !== inherited) {
-    throw new ConfigurationError(
-      'INVALID_CONFIG',
-      `${where} declares platform "${declared}" but its engine ${target.engine?.name} drives "${inherited}"; drop the target's platform or make them agree`,
-    );
-  }
-  const platform = declared ?? inherited;
-  if (platform === undefined) {
-    throw new ConfigurationError(
-      'INVALID_CONFIG',
-      `${where} needs a platform: ${
-        target.engine === undefined ? 'it has no engine to inherit one from' : `engine ${target.engine.name} declares none`
-      }; set platform on the target`,
-    );
-  }
-  return platform;
 }

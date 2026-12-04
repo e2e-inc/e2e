@@ -75,7 +75,7 @@ export class PollScope {
     const more = polls.length > 1 ? ` and ${polls.length - 1} more` : '';
     const error = new TestError(
       'STEP_NOT_AWAITED',
-      withHint(`${this.owner} returned before ${first.label}${more} finished`, 'put `await` in front of every expect.poll matcher and toPass call'),
+      withHint(`${this.owner} returned before ${first.label}${more} finished`, 'put `await` in front of every expect.poll, resolves, rejects, and toPass matcher'),
     );
     relocateStack(error, first.stack);
     return error;
@@ -183,6 +183,15 @@ export function pollRead<T>(run: () => T, signal: AbortSignal): T {
 export function outlivesTest(): boolean {
   const shared: Partial<PollScopes> | undefined = slot.get(globalThis);
   return typeof shared?.outlives === 'function' && shared.outlives();
+}
+
+/**
+ * Whether this async context is work its phase left running: a body past its
+ * timeout, a promise nobody awaited. A worker fixture's never is; it belongs
+ * to no phase.
+ */
+export function leftRunning(): boolean {
+  return currentPollScope()?.over === true && !outlivesTest();
 }
 
 /** Whether this async context is inside an `expect.poll` read or a `toPass` block. */

@@ -78,13 +78,29 @@ export function detailLines(error: ReportError | undefined): string[] {
 }
 
 /**
- * A step's label as the reader should see it: an agent step's is a sentence
- * the author wrote, quoted; any other step's is the locator or value it was
- * called with, which reads as code.
+ * A step's label as the reader should see it: an agent step's and a
+ * `test.step`'s is a sentence the author wrote, quoted; any other step's is
+ * the locator or value it was called with, which reads as code.
  */
 export function stepLabel(step: ReportStep, max = MAX_LABEL_CHARS): string {
   if (step.label === '') return '';
-  return step.kind === 'agent' ? `"${cell(step.label, max)}"` : code(step.label, max);
+  return hasAuthoredLabel(step) ? `"${cell(step.label, max)}"` : code(step.label, max);
+}
+
+/** Whether the step's label is a sentence the author wrote, not the arguments of a call. */
+export function hasAuthoredLabel(step: Pick<ReportStep, 'kind'>): boolean {
+  return step.kind === 'agent' || step.kind === 'step';
+}
+
+/**
+ * The mark a line of a numbered step list opens with: one `↳` per
+ * `test.step` the step ran inside, and nothing outside any. The numbers stay
+ * flat. A step follows the one it ran in, so one pass counts them.
+ */
+export function nestingMarks(steps: readonly { readonly index: number; readonly parent?: number | undefined }[]): (step: { readonly index: number }) => string {
+  const depths = new Map<number, number>();
+  for (const step of steps) depths.set(step.index, step.parent === undefined ? 0 : (depths.get(step.parent) ?? 0) + 1);
+  return (step) => '↳ '.repeat(depths.get(step.index) ?? 0);
 }
 
 /**
@@ -416,7 +432,9 @@ function cacheLine(cache: StepCacheRecord, cacheDir: string | undefined): string
       ? `replayed all ${plural(cache.totalActions, 'recorded action')}, no model call`
       : cache.mode === 'agent-concluded'
         ? `replayed ${cache.replayedActions} of ${plural(cache.totalActions, 'recorded action')}, then the agent took over: ${CACHE_REASON_TEXT[cache.reason ?? 'action-failed']}`
-        : `no replay: ${CACHE_REASON_TEXT[cache.reason ?? 'no-entry']}`;
+        : cache.replayedActions > 0
+          ? `replayed ${cache.replayedActions} of ${plural(cache.totalActions, 'recorded action')}, then stopped with no hand-off to the agent: ${CACHE_REASON_TEXT[cache.reason ?? 'action-failed']}`
+          : `no replay: ${CACHE_REASON_TEXT[cache.reason ?? 'no-entry']}`;
   const parts = [
     `cache: ${how}`,
     ...(cache.recordedBy === undefined ? [] : [`recorded with ${code(modelLabel({ provider: cache.recordedBy.provider, id: cache.recordedBy.model }), MAX_DETAIL_CHARS)}`]),
@@ -581,6 +599,7 @@ export function renderTracePage(report: Report1Document, result: ReportResult, f
   if (told.steps.length > 0) {
     const videos = timedVideos(told);
     lines.push('## Steps', '');
+    const nesting = nestingMarks(told.steps);
     told.steps.forEach((step, index) => {
       const own = step.source.file === 'unknown' ? '' : ` — ${code(`${step.source.file}:${step.source.line}`, MAX_PATH_CHARS)}`;
       const calls = step.metrics === undefined || step.metrics.modelCalls === 0 ? '' : `, ${plural(step.metrics.modelCalls, 'model call')}`;
@@ -589,7 +608,7 @@ export function renderTracePage(report: Report1Document, result: ReportResult, f
       const hook = step.phase === undefined ? '' : ` in ${step.phase}`;
       const label = stepLabel(step, MAX_CELL_CHARS);
       const call = withActor(step.actor === undefined ? undefined : cell(step.actor, MAX_ID_CHARS), code(step.api, MAX_ID_CHARS));
-      lines.push(`${index + 1}. ${STEP_GLYPH[step.status]} ${call}${label === '' ? '' : ` ${label}`} (${formatDuration(step.durationMs)}${calls}${offset}${hook})${failed}${own}`);
+      lines.push(`${index + 1}. ${STEP_GLYPH[step.status]} ${nesting(step)}${call}${label === '' ? '' : ` ${label}`} (${formatDuration(step.durationMs)}${calls}${offset}${hook})${failed}${own}`);
       if (step.status !== 'passed' && step.explanation !== undefined && step.explanation.trim() !== '') {
         lines.push(`   > ${cell(step.explanation, MAX_DETAIL_CHARS)}`);
       }
@@ -663,6 +682,16 @@ export function renderTracePage(report: Report1Document, result: ReportResult, f
   if (evidence.length > 0) {
     lines.push('## Evidence', '');
     for (const artifact of evidence) lines.push(`- ${artifactPath(artifact, options, artifact.id === failure?.screen ? 'screen' : artifact.kind)}`);
+    lines.push('');
+  }
+
+  const setupAttempts = result.kind === 'setup' ? result.attempts.filter((attempt) => attempt.shard !== undefined) : [];
+  if (setupAttempts.length > 1) {
+    lines.push('## Shard executions', '');
+    for (const attempt of setupAttempts) {
+      lines.push(`- Shard ${attempt.shard}, attempt ${attempt.index + 1} · ${STATUS_WORD[attempt.status]}`);
+      for (const artifact of attempt.artifacts) lines.push(`  - ${artifactPath(artifact, options)}`);
+    }
     lines.push('');
   }
 

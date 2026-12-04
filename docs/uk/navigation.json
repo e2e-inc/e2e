@@ -1,0 +1,28 @@
+{
+  "tabs": {
+    "Documentation": "Документація",
+    "Reference": "Довідник",
+    "Examples": "Приклади"
+  },
+  "groups": {
+    "Get started": "Початок роботи",
+    "Platforms": "Платформи",
+    "Frameworks": "Фреймворки",
+    "Features": "Можливості",
+    "Models and agents": "Моделі та агенти",
+    "Run in CI": "Запуск у CI",
+    "Integrations": "Інтеграції",
+    "Extend": "Розширення",
+    "Engines": "Рушії",
+    "Guides": "Посібники",
+    "Migrate": "Міграція",
+    "Test API": "API тестів",
+    "Project": "Проєкт",
+    "Browsers": "Браузери",
+    "Devices": "Пристрої",
+    "Browsers and devices": "Браузери та пристрої",
+    "Email": "Електронна пошта",
+    "API emulators": "Емулятори API",
+    "Ecosystem": "Екосистема"
+  }
+}

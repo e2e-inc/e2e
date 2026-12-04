@@ -11,14 +11,18 @@
     "Features": "Recursos",
     "Models and agents": "Modelos e agentes",
     "Run in CI": "Rodar na CI",
-    "Hosted browsers and devices": "Navegadores e dispositivos hospedados",
+    "Integrations": "Integrações",
     "Extend": "Estender",
     "Engines": "Engines",
-    "Deep dive": "Aprofundamento",
+    "Guides": "Guias",
     "Migrate": "Migrar",
     "Test API": "API de teste",
     "Project": "Projeto",
-    "Web": "Web",
-    "Mobile": "Mobile"
+    "Browsers": "Navegadores",
+    "Devices": "Dispositivos",
+    "Browsers and devices": "Navegadores e dispositivos",
+    "Email": "E-mail",
+    "API emulators": "Emuladores de API",
+    "Ecosystem": "Ecossistema"
   }
 }

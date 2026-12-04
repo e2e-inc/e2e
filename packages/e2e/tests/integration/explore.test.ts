@@ -11,15 +11,16 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { defineTool } from '@e2e-dev/core/lib/agent/public';
-import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
+import type { ExecutorExtension, StepExecutor } from '@e2e-dev/core/lib/agent/executor';
+import { createProjectTools } from '@e2e-dev/core/lib/agent/default-agent';
 import { explore, type ExploreOptions, type ExploreOutcome } from '../../src/explore/index.ts';
 import { FINDING_TOOL_NAME } from '../../src/explore/executor.ts';
-import type { RunEvent } from '../../src/index.ts';
+import { defineService, type RunEvent } from '../../src/index.ts';
 import type { ModelInstance } from '@e2e-dev/core/lib/types';
 import { installFakeLoopModel, loopCalls, nodeIdFor, type LoopCall, type LoopToolCall } from '../helpers/fake-loop-model.ts';
 import { extracted, fakeCalls, installFakeModel, type FakeCall } from '../helpers/fake-model.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { createFakeEngine } from '../helpers/fake-engine.ts';
+import { createFakeEngine, stubEngine } from '../helpers/fake-engine.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { commitFiles, initRepo, runGit } from '../helpers/git-repo.ts';
 import { createProject, type FixtureProject } from '../helpers/run-project.ts';
@@ -321,6 +322,38 @@ describe('e2e explore', () => {
     expect(outcome.notices).toEqual([]);
   }, 120_000);
 
+  it("starts the config's services before it explores and stops them after", async () => {
+    const events: string[] = [];
+
+    const model = installExploreModel({
+      plan: () => {
+        events.push('plan');
+
+        return { decision: 'finish', summary: 'Looked around.' };
+      },
+      loop: () => [{ toolName: 'complete_step', input: { status: 'passed', summary: 'unused' } }],
+    });
+
+    const outcome = await runExplore(project, app, model, {
+      rawConfig: {
+        targets: [{ name: 'web', engine: web(), app: { url: app.url } }] as never,
+        agents: { default: { model } },
+        services: {
+          inbox: defineService({
+            async *start() {
+              events.push('start inbox');
+              yield {};
+              events.push('stop inbox');
+            },
+          }),
+        },
+      },
+    });
+
+    expect(outcome.report.run.errors).toEqual([]);
+    expect(events).toEqual(['start inbox', 'plan', 'stop inbox']);
+  }, 120_000);
+
   it('redacts a registered secret value the goal spells out from the title, artifact names, report, and model input', async () => {
     const value = 'goal-Secret-5Tq8Wz';
     const goal = `Explore the home page with key ${value}`;
@@ -464,10 +497,10 @@ describe('e2e explore', () => {
       plan: () => ({ decision: 'finish', summary: 'Looked around.' }),
       loop: () => [{ toolName: 'complete_step', input: { status: 'passed', summary: 'unused' } }],
     });
-    const fake = createFakeEngine({ device: true, scene: () => [{ id: 'greet', role: 'button', name: 'Greet' }] });
+    const fake = createFakeEngine({ device: true, scene: () => [{ id: 'greet', role: 'button', name: 'Greet' }], platform: 'ios' });
     const outcome = await explore({
       cwd: project.dir,
-      rawConfig: { targets: [{ name: 'device', platform: 'ios', engine: fake.engine, app: {} }] as never, agents: { default: { model } } },
+      rawConfig: { targets: [{ name: 'device', engine: fake.engine, app: {} }] as never, agents: { default: { model } } },
       goal: 'Look around',
       maxSteps: 1,
       timeoutMs: 180_000,
@@ -558,6 +591,59 @@ describe('e2e explore', () => {
     expect(notices).toEqual(['agents.default is a custom executor ("house-brain"); explore runs the built-in agent instead, with the model that executor brought']);
   }, 120_000);
 
+  it('explores on a custom executor that takes an extension and answers the planner, with no model configured', async () => {
+    const questions: string[] = [];
+    const extensions: ExecutorExtension[] = [];
+    const steps: string[] = [];
+    const brain = (extension: ExecutorExtension | undefined): StepExecutor => ({
+      name: 'house-brain',
+      runStep: async (context) => {
+        steps.push(context.step.instruction);
+        const report = createProjectTools(context, extension?.tools ?? {})[FINDING_TOOL_NAME]!;
+        await report.execute!(COUNTER_FINDING as never, { toolCallId: 'call-1', messages: [] } as never);
+        return { status: 'passed', summary: 'Looked at the counter' };
+      },
+      answer: async (question) => {
+        questions.push(question.prompt);
+        const plan = questions.length === 1 ? { decision: 'step', title: 'Counter', instruction: 'Look at the counter', summary: '' } : { decision: 'finish', title: '', instruction: '', summary: 'One defect.' };
+        return { text: JSON.stringify(extracted(plan)), modelId: 'house-1' };
+      },
+      extend: (added) => {
+        extensions.push(added);
+        return brain(added);
+      },
+    });
+    const notices: string[] = [];
+    const outcome = await explore({
+      cwd: project.dir,
+      rawConfig: { targets: [{ name: 'web', engine: web(), app: { url: app.url } }] as never, agents: { default: { executor: brain(undefined) } } },
+      goal: 'Explore the home page and find bugs',
+      maxSteps: 2,
+      timeoutMs: 180_000,
+      notice: (message) => notices.push(message),
+    });
+    expect(notices).toEqual([]);
+    expect(steps).toEqual(['Look at the counter']);
+    expect(extensions).toHaveLength(1);
+    expect(extensions[0]!.system).toContain('Exploration mode');
+    expect(Object.keys(extensions[0]!.tools ?? {})).toEqual([FINDING_TOOL_NAME]);
+    // The planner's grammar travels in the question, since no provider enforces it.
+    expect(questions[0]).toContain('Response schema (JSON Schema):');
+    expect(outcome.report.run.explore).toMatchObject({ ended: 'finished', findings: [{ title: COUNTER_FINDING.title, step: 1 }] });
+    expect(outcome.report.run.explore!.steps.map((step) => step.title)).toEqual(['Counter']);
+    assertValidReport(outcome.report);
+  }, 120_000);
+
+  it('rejects a custom executor that takes an extension but answers no question, when no model plans for it', async () => {
+    const custom: StepExecutor = { name: 'mute-brain', runStep: async () => ({ status: 'passed', summary: 'never runs' }), extend: () => custom };
+    await expect(
+      explore({ cwd: project.dir, rawConfig: { targets: [{ name: 'web', engine: web(), app: { url: app.url } }] as never, agents: { default: { executor: custom } } } }),
+    ).rejects.toMatchObject({
+      code: 'MODEL_UNAVAILABLE',
+      message: expect.stringContaining('explore plans each step with a model, which the executor "mute-brain" does not answer for, and agents.default has none'),
+    });
+  }, 60_000);
+
   it('lets the explorer sign in with a configured credential through type_secret, never seeing the password', async () => {
     const planPrompts: string[] = [];
     let fillResult: string | undefined;
@@ -596,7 +682,7 @@ describe('e2e explore', () => {
 
   it('rejects a goal past the ceiling, a budget out of range, and a credential inventory that would not fit a step before anything starts', async () => {
     // A config that resolves, so only the flag can be what rejects.
-    const resolvable = { targets: [{ platform: 'web' }] };
+    const resolvable = { targets: [{ engine: stubEngine('web') }] };
     await expect(explore({ cwd: project.dir, rawConfig: resolvable, goal: 'x'.repeat(2_001) })).rejects.toMatchObject({ code: 'INVALID_CONFIG' });
     await expect(explore({ cwd: project.dir, rawConfig: resolvable, maxSteps: 101 })).rejects.toMatchObject({ code: 'INVALID_CONFIG' });
     await expect(explore({ cwd: project.dir, rawConfig: resolvable, timeoutMs: 7_200_001 })).rejects.toMatchObject({ code: 'INVALID_CONFIG' });
@@ -970,16 +1056,21 @@ try {
       return child;
     }
 
-    it('is redacted with the secrets the config declares', () => {
+    it.each([
+      { reporter: 'list', shown: 'stdout', quiet: 'stderr' },
+      { reporter: 'json', shown: 'stderr', quiet: 'stdout' },
+    ] as const)('is redacted with the secrets the config declares ($reporter)', ({ reporter, shown, quiet }) => {
       const child = runDriver(`import { defineEngine } from 'e2e/engine';
 const token = '${TOKEN}';
 console.log(\`config console.log: \${token}\`);
 export default {
-  targets: [{ name: 'headless', platform: 'test', engine: defineEngine({ name: 'noop', version: '1', spiVersion: 1 }) }],
+  targets: [{ name: 'headless', engine: defineEngine({ name: 'noop', version: '1', spiVersion: 1, platform: 'test' }) }],
   secrets: { apiToken: token },
+  reporters: ['${reporter}'],
 };
 `);
-      expect(child.stdout).toContain('config console.log: <secret:apiToken>');
+      expect(child[shown]).toContain('config console.log: <secret:apiToken>');
+      expect(child[quiet]).not.toContain('config console.log:');
       expect(child.stderr).toContain('explore rejected: UNKNOWN_TARGET');
       expect(`${child.stdout}\n${child.stderr}`).not.toContain(TOKEN);
     });

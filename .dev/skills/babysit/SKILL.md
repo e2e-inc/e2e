@@ -82,13 +82,19 @@ your own sleep loop.
       acknowledge them, so they never block. Read every one anyway; a finding
       in a summary body with no thread of its own gets triaged like a thread,
       answered in one attributed PR comment.
+   6. **Maintainer decision** (`maintainer-decision`): the PR carries
+      `needs:maintainer-decision`, so a maintainer has not accepted its
+      issue or direction. No change to the PR clears it. Keep looping until
+      it is the only blocker and no check is pending, then stop and hand
+      off; never add `Ready for Human Review`.
 3. Fixes that change behavior get re-verified with the
    [verify](../verify/SKILL.md) skill before the push, not after.
 4. Push, then run `writing-pr`, "After every push to an open PR". When the
-   push changed behavior, API, scope, or a number in the body, rewrite the
-   steps under `## How it works`, capture again or remove any output,
+   push changed behavior, API, scope, or a number in the body, edit the
+   lines it made untrue in place, capture again or remove any output,
    benchmark, or recording it made stale, and run the `unslop` pass on what
-   you rewrote. Never describe the new behavior only in a thread reply.
+   you rewrote. A review round never adds a paragraph to the body. Never
+   describe the new behavior only in a thread reply.
 5. Reply on each thread citing the commit, and resolve the ones you fixed
    or disproved. Replies go after the push so they can cite it.
 6. `--watch` until the verdict changes. Repeat from step 1.
@@ -124,8 +130,8 @@ On `READY`:
 
 1. Re-read the PR body against the final diff
    (`gh pr diff <pr> --name-only`). It must describe the change as it now
-   stands, step by step, and its evidence must come from the current head
-   (`writing-pr` skill). Fix whatever drifted.
+   stands, inside the word budget, and its evidence must come from the
+   current head (`writing-pr` skill). Fix whatever drifted.
 2. Confirm everything in `escalated` is a thread you deliberately left for
    the human.
 3. `gh pr edit <pr> --add-label "Ready for Human Review"`, then snapshot
@@ -135,9 +141,10 @@ On `READY`:
    declined scope), post one attributed comment listing exactly that.
    Otherwise post nothing.
 
-Then stop. A later push, a merge conflict, a change request, or a move back
-to draft removes the label (`.github/workflows/review-label.yml`), so babysit
-again whenever it is gone.
+Then stop. A later push, a merge conflict, a change request, a move back
+to draft, or the `needs:maintainer-decision` label removes the label
+(`.github/workflows/review-label.yml`), so babysit again whenever it is
+gone.
 
 ## From a fork
 
@@ -150,7 +157,8 @@ Nobody on the team vouches for the PR, so its gates add to `READY`:
   your reply. An escalated thread blocks until a maintainer resolves it, so
   say in the reply that it waits on them.
 - No conflict, no draft, no maintainer's standing change request, no
-  `needs:compliance` label, checks reported and green.
+  `needs:compliance` or `needs:maintainer-decision` label, checks reported
+  and green.
 
 Reach `READY` first, then comment `/ready`. A first PR's CI waits for a
 maintainer's approval, and `/ready` is refused until it has run. Never resolve

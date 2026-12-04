@@ -29,6 +29,7 @@ import { runsFromCheckout } from '../telemetry/checkout.ts';
 import { initCompletedEvent, runCompletedEvent, upgradeCompletedEvent, USAGE_ERROR_CODE } from '../telemetry/events.ts';
 import { Telemetry } from '../telemetry/telemetry.ts';
 import { CACHE_DIR_DESCRIPTION, registerCacheCommand } from './cache.ts';
+import { registerMergeReportsCommand } from './merge-reports-command.ts';
 import { docsLine, examples, helpSection, pc } from './help.ts';
 import { EXIT_CODES } from './exit-codes.ts';
 import type { DoctorReport } from './doctor.ts';
@@ -40,6 +41,7 @@ import { SESSION_BOUNDS } from '../session-tools/bounds.ts';
 import { PROVIDER_NAMES } from '../oauth/provider-ids.ts';
 import type { LoginFlags } from '../oauth/cli.ts';
 import { SignalLadder } from './signals.ts';
+import { compileTitlePattern } from './title-pattern.ts';
 import { isStepAction } from './step.ts';
 import { stepAddress } from '../run/step-socket.ts';
 import { UpdateCheck } from './update-check.ts';
@@ -47,9 +49,18 @@ import { telemetry as telemetryCommand, TELEMETRY_ACTIONS, type TelemetryAction 
 import { parseUpgradeTarget, type UpgradeTarget } from './upgrade-target.ts';
 import { wordmarkBanner } from './wordmark.ts';
 
+/**
+ * The decimal digits of a flag value as a number, else NaN. `Number` alone
+ * reads `''` and `' '` as 0 and takes `0x10` and `1e3`, so an unset
+ * `--retries "$RETRIES"` would turn retries off instead of failing.
+ */
+function integerOf(value: string): number {
+  return /^\d+$/u.test(value) ? Number(value) : Number.NaN;
+}
+
 /** An integer of at least one, for `--max-failures` and `--repeat-each`. */
 function parsePositiveInt(value: string): number {
-  const parsed = Number(value);
+  const parsed = integerOf(value);
   if (!Number.isSafeInteger(parsed) || parsed < 1) throw new InvalidArgumentError('must be a positive integer');
   return parsed;
 }
@@ -63,7 +74,7 @@ function parseDevice(value: string): string {
 
 /** Shape check only; the config resolver applies each flag's bounds. */
 function parseNonNegativeInt(value: string): number {
-  const parsed = Number(value);
+  const parsed = integerOf(value);
   if (!Number.isSafeInteger(parsed) || parsed < 0) {
     throw new InvalidArgumentError('must be a nonnegative integer');
   }
@@ -76,13 +87,10 @@ function parseNonNegativeInt(value: string): number {
  * A pattern that does not compile is a usage error.
  */
 function parsePattern(value: string, previous: RegExp[] = []): RegExp[] {
-  const slashed = /^\/(.*)\/([a-z]*)$/su.exec(value);
-  const [source, flags] = slashed === null ? [value, ''] : [slashed[1]!, slashed[2]!];
-  if (source === '') throw new InvalidArgumentError('must be a regular expression');
   try {
-    return [...previous, new RegExp(source, flags)];
+    return [...previous, compileTitlePattern(value)];
   } catch (cause) {
-    throw new InvalidArgumentError(`must be a regular expression: ${cause instanceof Error ? cause.message : String(cause)}`);
+    throw new InvalidArgumentError(cause instanceof Error ? cause.message : String(cause));
   }
 }
 
@@ -100,7 +108,7 @@ function parseShard(value: string): Shard {
 /** An integer inside a closed range, for the explore budgets, `--max-duration`, and the timeout overrides. */
 function parseBoundedInt(bounds: { readonly min: number; readonly max: number }): (value: string) => number {
   return (value) => {
-    const parsed = Number(value);
+    const parsed = integerOf(value);
     if (!Number.isSafeInteger(parsed) || parsed < bounds.min || parsed > bounds.max) {
       throw new InvalidArgumentError(`must be an integer from ${bounds.min} through ${bounds.max}`);
     }
@@ -221,6 +229,7 @@ function selectionOptions(command: Command): Command {
     .option('--grep <pattern>', 'only tests whose title matches the regular expression (describe titles and test title, space-joined); repeat for alternatives', parsePattern)
     .option('--grep-invert <pattern>', 'leave out tests whose title matches the regular expression; repeat for alternatives', parsePattern)
     .option('--changed-since <ref>', 'run the configured test filters on what differs from the merge base of this git ref, such as origin/main, uncommitted and untracked files included')
+    .option('--since-last-run', 'leave out every test that has passed since the last file change; runs with this flag keep the record')
     .option('--last-failed', 'only the tests the previous run did not pass, read from <output>/report.json')
     .option('--shard <index/total>', 'one contiguous slice of the selected tests, such as 2/3; serial groups stay together', parseShard)
     .option('--pass-with-no-tests', 'exit 0 on an empty selection instead of NO_TESTS');
@@ -234,6 +243,7 @@ interface SelectionFlagValues {
   grep?: RegExp[];
   grepInvert?: RegExp[];
   changedSince?: string;
+  sinceLastRun?: boolean;
   lastFailed?: boolean;
   shard?: Shard;
   passWithNoTests?: boolean;
@@ -242,7 +252,7 @@ interface SelectionFlagValues {
 /** The shared selection flags as the runner's options. */
 function selectionRunOptions(
   options: SelectionFlagValues,
-): Pick<RunOptions, 'tags' | 'tagMode' | 'excludeTags' | 'grep' | 'grepInvert' | 'changedSince' | 'lastFailed' | 'shard' | 'passWithNoTests'> {
+): Pick<RunOptions, 'tags' | 'tagMode' | 'excludeTags' | 'grep' | 'grepInvert' | 'changedSince' | 'sinceLastRun' | 'lastFailed' | 'shard' | 'passWithNoTests'> {
   return {
     tags: options.tag,
     tagMode: options.tagMode,
@@ -250,6 +260,7 @@ function selectionRunOptions(
     grep: options.grep,
     grepInvert: options.grepInvert,
     changedSince: options.changedSince,
+    sinceLastRun: options.sinceLastRun,
     lastFailed: options.lastFailed,
     shard: options.shard,
     passWithNoTests: options.passWithNoTests,
@@ -511,8 +522,8 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
   // Commander would exit(1) on a usage error itself; the exit-code table reserves 1
   // for product failures and 2 for CLI errors, so exits are decided in main.
   program.exitOverride();
-  // Every command that runs is one session. The notice precedes the first
-  // of them on a machine, with two exceptions: `init`, whose prompts and
+  // Every command that runs is one session. The notice goes out with the
+  // first of them a machine sends, with two exceptions: `init`, whose prompts and
   // summary are a newcomer's first sight of the CLI and should not open with a
   // disclaimer, and `telemetry` itself, where someone who read the notice goes
   // to act on it.
@@ -672,6 +683,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
       parseNames('agent'),
     )
     .option('--workers <n>', 'parallel workers (default: from the config)', parseNonNegativeInt)
+    .option('--fully-parallel', 'run the tests of one file in parallel too, on every target (default: fullyParallel in the config)')
     .option('--retries <n>', 'retries per failing test (default: from the config)', parseNonNegativeInt)
     .option('--action-timeout <ms>', 'budget of every engine operation, such as a locator waiting for its element; a call\'s own timeout still wins (default: actionTimeout in the config, else 30000)', parseBoundedInt({ min: 1, max: MAX_TIMER_MS }))
     .option('--assertion-timeout <ms>', 'default expect deadline; a matcher\'s own timeout still wins (default: assertionTimeout in the config, else 5000)', parseBoundedInt({ min: 1, max: MAX_TIMER_MS }))
@@ -679,7 +691,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
     .option('--max-duration <ms>', 'stop the run once it has spent this many milliseconds running tests; the rest are skipped (default: maxDuration in the config)', parseBoundedInt({ min: 1, max: MAX_TIMER_MS }))
     .option('--repeat-each <n>', 'run every selected test this many times, each run its own result (pair with --no-cache to exercise the model each time)', parsePositiveInt)
     .option('--no-cache', 'run with the replay cache off, whatever the config says')
-    .option('--strict-cache', 'fail a step whose recording no longer replays (REPLAY_STALE) instead of handing it to the agent; never writes the cache')
+    .option('--strict-cache', 'agent.act replays or fails, with no model call: REPLAY_STALE for a recording that no longer replays, REPLAY_MISSING for a step with none; never writes the cache')
     .option('-u, --update-snapshots', 'write the stored screenshots toHaveScreenshot finds missing or different, and pass')
     .option('-w, --watch', 'run, then run again whenever a test or source file or the config changes or a key asks: a (all), r (current), f (failed), u, p, t, q; not in CI')
     .option(
@@ -714,6 +726,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
           "e2e run --grep checkout --grep-invert '/refund/i'",
           'e2e run --last-failed',
           'e2e run --changed-since origin/main',
+          'e2e run --since-last-run',
           'e2e run --shard 2/3',
           'e2e run --reporter list,junit --workers 4 --retries 2',
           'e2e run tests/signup.e2e.ts --action-timeout 5000',
@@ -745,6 +758,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
           agent?: string[];
           retries?: number;
           workers?: number;
+          fullyParallel?: boolean;
           actionTimeout?: number;
           assertionTimeout?: number;
           maxFailures?: number;
@@ -794,6 +808,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
           retries: options.retries,
           // A stepped run is one test at a time, so there is one prompt at a time.
           workers: options.step === true ? 1 : options.workers,
+          fullyParallel: options.fullyParallel,
           actionTimeout: options.actionTimeout,
           assertionTimeout: options.assertionTimeout,
           maxFailures: options.maxFailures,
@@ -952,9 +967,11 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
         command: Command,
       ) => {
         if (options.config === undefined && !(await initBeforeExplore(telemetry, command))) return;
+        const output = claimRunnerOutput();
         await runToOutcome(telemetry, command, async (signals) => {
           const { explore } = await import('../explore/index.ts');
           return explore({
+            processOutput: output,
             goal,
             configPath: options.config,
             target: options.target,
@@ -974,7 +991,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
             forceSignal: signals.forceSignal,
             notice: (message) => process.stderr.write(`e2e explore: ${message}\n`),
           });
-        });
+        }).finally(() => output.end());
       },
     );
 
@@ -982,7 +999,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
     .command('list')
     .summary('print the tests a run would select, without running them')
     .description(
-      'Collect and select tests exactly as run does, print one line per test and target (file › title [target] #tag), and exit. Nothing starts: no app process, no engine, no worker. The same files and selection flags (--tag, --exclude-tag, --grep, --target) narrow the selection, and with --changed-since the configured test filters run as they would for run, which may call a model.',
+      'Collect and select tests exactly as run does, print one line per test and target (file › title [target] #tag), and exit. Nothing starts: no app process, no engine, no worker. The same files and selection flags (--tag, --exclude-tag, --grep, --target) narrow the selection, and with --changed-since or --since-last-run the configured test filters run as they would for run, which may call a model.',
     )
     .argument('[files...]', FILES_DESCRIPTION)
     .optionsGroup('Selection:')
@@ -1007,6 +1024,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
           'e2e list --shard 2/3',
           'e2e list --reporter json',
           'e2e list --changed-since origin/main',
+          'e2e list --since-last-run',
         ]),
         '',
         docsLine('/reference/cli#e2e-list'),
@@ -1099,6 +1117,8 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
     });
 
   registerCacheCommand(program);
+
+  registerMergeReportsCommand(program);
 
   program
     .command('report')
@@ -1197,9 +1217,10 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
     .command('telemetry')
     .summary('show, enable, or disable anonymous usage telemetry')
     .description(
-      'Print whether anonymous usage telemetry is on, and why not when it is off, or switch it. enable and disable save the choice to the preferences file; E2E_TELEMETRY_DISABLED=1 or DO_NOT_TRACK=1 in the environment overrides it, and E2E_TELEMETRY_DEBUG=1 prints every event to stderr instead of sending it.',
+      'Print whether anonymous usage telemetry is on, and why not when it is off, or switch it. enable and disable save the choice to the preferences file; E2E_TELEMETRY_DISABLED=1 or DO_NOT_TRACK=1 in the environment, or telemetry: false in the project config, overrides it, and E2E_TELEMETRY_DEBUG=1 prints every event to stderr instead of sending it.',
     )
     .addArgument(new Argument('[action]', 'status, enable, or disable').choices(TELEMETRY_ACTIONS).default('status'))
+    .option('--config <path>', 'config file whose telemetry key the status reads (default: the nearest e2e.config.ts, .mts, .js, or .mjs)')
     .addHelpText(
       'after',
       [
@@ -1209,8 +1230,8 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
         docsLine('/telemetry'),
       ].join('\n'),
     )
-    .action((action: TelemetryAction) => {
-      process.exitCode = telemetryCommand(action, telemetry);
+    .action(async (action: TelemetryAction, options: { config?: string }) => {
+      process.exitCode = await telemetryCommand(action, telemetry, { cwd: process.cwd(), config: options.config });
     });
 
   // A session is named as soon as commander turns to a subcommand, before it
@@ -1229,6 +1250,8 @@ export async function main(argv: readonly string[]): Promise<void> {
   // Working on e2e itself is not usage: the CLI run from the repository sends nothing.
   const checkout = runsFromCheckout(import.meta.url);
   const telemetry = new Telemetry({ version, checkout });
+  // Any command that loads the project config honors its `telemetry: false`: run, explore, mcp, list, doctor, cache, ...
+  const stopFollowingConfigs = telemetry.followConfigs();
   const updateCheck = new UpdateCheck({ version, checkout });
   const program = createProgram(version, telemetry, updateCheck);
   try {
@@ -1247,6 +1270,7 @@ export async function main(argv: readonly string[]): Promise<void> {
       telemetry.failSession(classifyError(cause).code);
     }
   } finally {
+    stopFollowingConfigs();
     telemetry.endSession(typeof process.exitCode === 'number' ? process.exitCode : 0);
     // Bounded requests; the deadlines, not the network, decide when the CLI is done.
     await Promise.all([telemetry.flush(), updateCheck.notify()]);

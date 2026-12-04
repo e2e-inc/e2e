@@ -1,7 +1,7 @@
 ---
 title: TestMu AI
 sidebarTitle: TestMu AI
-description: Run mobile targets on TestMu AI (formerly LambdaTest) emulators, simulators, and real devices, and web targets in its hosted Chrome and Edge, with @e2e-dev/testmu.
+description: "Run e2e mobile tests on TestMu AI (formerly LambdaTest) emulators, simulators, and real devices, and web tests in its hosted Chrome and Edge, with @e2e-dev/testmu."
 "og:image": "https://e2e.com/docs/images/og/integrations/testmu.png?v=4bc1e43b07"
 "twitter:image": "https://e2e.com/docs/images/og/integrations/testmu.png?v=4bc1e43b07"
 ---
@@ -10,7 +10,7 @@ description: Run mobile targets on TestMu AI (formerly LambdaTest) emulators, si
 [TestMu AI](https://www.lambdatest.com) (formerly LambdaTest). `testmu()` is
 a [device provider](/mobile#hosted-devices) for Android emulators, iOS
 simulators, and real devices. `testmuBrowsers()` from `@e2e-dev/testmu/web`
-is a [browser provider](/browser#hosted-browsers) for hosted Chrome and
+is a [browser provider](/reference/web#hosted-browsers) for hosted Chrome and
 Edge. Tests stay the same.
 
 ## Authenticate
@@ -228,9 +228,12 @@ An attempt that records [video](/reference/config#video) gets:
   command.
 - **Unconfirmed release fails the run.** A release fails the run when
   agent-device can't confirm it ended the device session, even when every
-  test passed: a forced daemon stop, a lost shutdown report, or a daemon that
-  exited during the run. Find the session on the dashboard by its `build` and
-  `sessionName`.
+  test passed. This happens when TestMu AI session cleanup fails (with more
+  than 20 seconds of `cleanupTimeout` remaining) or goes unconfirmed across
+  daemon stop, or when the daemon exits during the run. On Windows, ending the
+  session before daemon stop also requires more than 20 seconds of remaining
+  `cleanupTimeout` (keep the default 30 seconds). Find the session on the
+  dashboard by its `build` and `sessionName`.
 - **Device settings and logs.** Device settings (permissions, location,
   network, appearance), system alerts, recording and device logs through
   agent-device, and port reverse are not available. Read logs on the TestMu
@@ -252,7 +255,7 @@ An attempt that records [video](/reference/config#video) gets:
   <Card title="Hosted devices" icon="mobile" href="/mobile#hosted-devices">
     How a device provider leases devices.
   </Card>
-  <Card title="Hosted browsers" icon="globe" href="/browser#hosted-browsers">
+  <Card title="Hosted browsers" icon="globe" href="/reference/web#hosted-browsers">
     How a browser provider leases browsers.
   </Card>
 </CardGroup>

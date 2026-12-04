@@ -1,12 +1,16 @@
 /**
  * What the built-in agent tells the model about the screen, and how much.
  *
- * The first look at a screen goes out whole. Every look after it is compared
- * with the screen the model already holds and rendered as the difference:
+ * The first look at a screen goes out whole, unless the reader asks for
+ * listings itself (`unlisted`). Every look after it is compared with that
+ * screen and rendered as the difference:
  * the lines that appeared, the lines that changed, the lines that went away.
  * Node ids are stable for as long as an element exists, so a line the model
  * saw earlier still names the same element, and a diff is a complete update
  * rather than a hint. A screen that changed mostly goes out whole again.
+ * A presenter made with `fold` shows a whole screen folded (`screen-fold.ts`)
+ * for a reader that reads what folding leaves out in code; the diffs still
+ * compare every node.
  *
  * A screen may carry its pixels too. The presenter is where a screenshot
  * joins the text: it notes the image's size and coordinate space under the
@@ -21,6 +25,7 @@
 import type { ToolResultPart } from 'ai';
 import type { ExecutorObservation, ExecutorPixels } from './executor.ts';
 import { interactiveNodeCount, pixelDigest } from './observation.ts';
+import { foldListing } from './screen-fold.ts';
 import type { VisionDegradation } from '../run/steps.ts';
 
 /** A diff past this many lines goes out as the full screen instead. */
@@ -32,7 +37,7 @@ const MAX_DIFF_SHARE = 0.5;
 /** Every full screen is introduced by this phrase; the transcript elision looks for it. */
 export const FULL_SCREEN_PATTERN = /Current screen \(revision /;
 
-/** The screen as the model last received it, indexed for comparison. */
+/** The screen later updates are compared with: the last one sent, or the one `unlisted` named. */
 interface ShownScreen {
   readonly revision: string;
   /** Node lines in document order, without indentation or focus; the truncation marker is not a node. */
@@ -139,8 +144,19 @@ export function reportsScreenChange(text: string): boolean {
   return headline.startsWith(CHANGES_SINCE) && !headline.endsWith(`): ${NOTHING_LISTED_CHANGED}. ${TRUNCATED_ASSURANCE}`);
 }
 
+/** How a presenter shows a whole screen. */
+export interface ScreenPresenterOptions {
+  /**
+   * Fold every whole screen (`screen-fold.ts`), and say under a folded one
+   * how to read what it leaves out (`more`). Only for a reader that has a
+   * way to read it, such as `run_code`.
+   */
+  readonly fold?: { readonly more: string } | undefined;
+}
+
 /** Renders one step's screens for the model and remembers what it has seen. */
 export class ScreenPresenter {
+  private readonly fold: ScreenPresenterOptions['fold'];
   private shown: ShownScreen | undefined;
   private screenshot: ShownScreenshot | undefined;
   private screenshotDigest: string | undefined;
@@ -152,6 +168,10 @@ export class ScreenPresenter {
    * never opened reports no change on its first result.
    */
   private seen: { readonly tabs: ExecutorObservation['tabs']; readonly path: string | undefined } | undefined;
+
+  constructor(options: ScreenPresenterOptions = {}) {
+    this.fold = options.fold;
+  }
 
   /** True once a screenshot went to the model in this step. */
   get showingPixels(): boolean {
@@ -180,11 +200,43 @@ export class ScreenPresenter {
     return path !== undefined && this.seen?.path !== undefined && path !== this.seen.path;
   }
 
-  /** The step's first screen, whole. */
-  initial(observation: ExecutorObservation): string {
+  /** Takes a screen as the one later updates are compared with. */
+  private hold(observation: ExecutorObservation): void {
     this.shown = observation.treeUnavailable === true ? undefined : indexScreen(observation);
     this.seen = { tabs: observation.tabs, path: observation.path ?? this.seen?.path };
-    return renderFull(observation);
+  }
+
+  /** The step's first screen, whole. */
+  initial(observation: ExecutorObservation): string {
+    this.hold(observation);
+    return this.full(observation);
+  }
+
+  /**
+   * The step's first screen by revision, location, and size only, for a
+   * reader that asks for the listing when it wants one. Later updates report
+   * against it all the same, so the caller has to say it was not listed.
+   */
+  unlisted(observation: ExecutorObservation): string {
+    this.hold(observation);
+    return describeScreen(observation);
+  }
+
+  /**
+   * One whole screen, headed so the elision can find it later: every node,
+   * or folded when the presenter folds, with how many nodes it shows and how
+   * to read the rest. A screen whose folded listing and note would be no
+   * shorter (a hidden splitter on a small screen) goes out whole, unless it
+   * passes the limits the folded listing keeps to: such a screen never goes
+   * out whole.
+   */
+  private full(observation: ExecutorObservation): string {
+    const whole = `${CURRENT_SCREEN}${describeScreen(observation)}):\n${observation.text}`;
+    if (this.fold === undefined || observation.treeUnavailable === true) return whole;
+    const folded = foldListing(observation.text);
+    if (folded.shown === folded.total) return whole;
+    const shown = `${CURRENT_SCREEN}${describeScreen(observation)}, ${String(folded.shown)} shown):\n${folded.text}\n${this.fold.more}`;
+    return folded.overLimit || shown.length < whole.length ? shown : whole;
   }
 
   /**
@@ -208,7 +260,7 @@ export class ScreenPresenter {
       const notes = this.movedSinceSeen(observation);
       this.shown = next;
       this.seen = { tabs: next.tabs, path: next.path ?? this.seen?.path };
-      return `${lead}${notes}${renderFull(observation)}`;
+      return `${lead}${notes}${this.full(observation)}`;
     }
     this.shown = next;
     const located = this.newLocation(next.path);
@@ -216,7 +268,7 @@ export class ScreenPresenter {
     const closed = options.keyboardNote === false || options.lead === undefined ? '' : keyboardClosedNote(previous, next);
     const tabs = tabNote(previous.tabs, next.tabs);
     // Another tab is another document: its ids say nothing about the tab the model held.
-    if (tabs?.moved === true) return `${lead}${tabs.note} ${renderFull(observation)}${closed}`;
+    if (tabs?.moved === true) return `${lead}${tabs.note} ${this.full(observation)}${closed}`;
     const diff = diffScreens(previous, next);
     const changes = diff.length;
     // A new location with nothing listed changed (a save that only moved the URL) is said, not hidden.
@@ -230,7 +282,7 @@ export class ScreenPresenter {
       return `${lead}${renderUnchanged(previous.revision, observation, expectChange, pixels)}${closed}`;
     }
     if (changes >= MAX_DIFF_LINES || changes > MAX_DIFF_SHARE * next.order.length) {
-      return `${lead}${CHANGED_SUBSTANTIALLY}${previous.revision}. ${renderFull(observation)}${closed}`;
+      return `${lead}${CHANGED_SUBSTANTIALLY}${previous.revision}. ${this.full(observation)}${closed}`;
     }
     const assurance = observation.truncated
       ? TRUNCATED_ASSURANCE
@@ -331,13 +383,10 @@ function describeCounts(diff: readonly string[]): string {
   return counts === '' ? NOTHING_LISTED_CHANGED : counts;
 }
 
-/** One full screen, headed so the elision can find it later. */
-function renderFull(observation: ExecutorObservation): string {
-  if (observation.treeUnavailable === true) {
-    return `${CURRENT_SCREEN}revision ${observation.revision}${describeLocation(observation)}, ${NO_TREE}):\n${observation.text}`;
-  }
-  const nodes = indexScreen(observation).nodes;
-  return `${CURRENT_SCREEN}revision ${observation.revision}${describeLocation(observation)}, ${String(nodes)} nodes):\n${observation.text}`;
+/** A screen by its revision, where it is, and how much it lists. */
+function describeScreen(observation: ExecutorObservation): string {
+  const listed = observation.treeUnavailable === true ? NO_TREE : `${String(indexScreen(observation).nodes)} nodes`;
+  return `revision ${observation.revision}${describeLocation(observation)}, ${listed}`;
 }
 
 /**

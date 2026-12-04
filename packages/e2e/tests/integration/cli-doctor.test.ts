@@ -5,7 +5,7 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Ajv2020 } from 'ajv/dist/2020.js';
@@ -77,7 +77,7 @@ export default {
   secrets: { 'stripe-key': 'sk_live_generic_4242' },
   targets: [
     { name: 'checked', engine: checked, app: FAKE_APP },
-    { name: 'plain', platform: 'fake', engine: createFakeEngine({}).engine, app: FAKE_APP },
+    { name: 'plain', engine: createFakeEngine({}).engine, app: FAKE_APP },
   ],
   ${agents}
 } satisfies E2EConfig;
@@ -147,6 +147,45 @@ describe('e2e doctor', () => {
     expect(doctor({ 'e2e.config.ts': config() }, [], { TOOLCHAIN: 'leak' }).stdout).not.toContain('sk_live_generic_4242');
   });
 
+  it('starts no service and calls no env function', () => {
+    const { exitCode } = doctorJson({
+      'e2e.config.ts': `import { appendFileSync } from 'node:fs';
+import { defineConfig, defineService } from 'e2e';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
+
+const inbox = defineService({
+  async *start() {
+    appendFileSync('events.log', 'start inbox\\n');
+    yield {};
+  },
+});
+
+export default defineConfig({
+  services: { inbox },
+  targets: [
+    {
+      name: 'plain',
+      engine: createFakeEngine({}).engine,
+      app: {
+        url: 'http://127.0.0.1:4000',
+        command: {
+          executable: 'node',
+          env: () => {
+            appendFileSync('events.log', 'env\\n');
+            return {};
+          },
+        },
+      },
+    },
+  ],
+});
+`,
+    });
+
+    expect(exitCode).toBe(0);
+    expect(existsSync(path.join(projects.at(-1)?.dir ?? '', 'events.log'))).toBe(false);
+  });
+
   it('stops at a config that does not load, with its error code', () => {
     const missing = doctorJson({ 'README.md': '' });
     expect(missing.exitCode).toBe(2);
@@ -205,7 +244,7 @@ describe('e2e doctor', () => {
     const keyless = doctorJson(files, [], { AI_GATEWAY_API_KEY: '', VERCEL_OIDC_TOKEN: '' });
     expect(keyless.exitCode).toBe(0);
     expect(keyless.report.ok).toBe(true);
-    const warning = 'AI_GATEWAY_API_KEY is not set: agent steps that call the model fail with MODEL_PROVIDER_FAILED, unless the model signs in another way; --check-model calls it';
+    const warning = 'AI_GATEWAY_API_KEY is not set: agent steps that call the model fail with MODEL_UNAVAILABLE, unless the model signs in another way; --check-model calls it';
     expect(keyless.report.checks.filter((check) => check.id === 'model').map(({ agent, status, message }) => ({ agent, status, message }))).toEqual([
       { agent: 'default', status: 'warn', message: warning },
       { agent: 'split', status: 'warn', message: warning },
@@ -236,12 +275,12 @@ describe('e2e doctor', () => {
       exitCode: 0,
       status: 'warn',
       code: undefined,
-      message: 'OPENROUTER_API_KEY is not set: agent steps that call the model fail with MODEL_PROVIDER_FAILED, unless the model signs in another way; --check-model calls it',
+      message: 'OPENROUTER_API_KEY is not set: agent steps that call the model fail with MODEL_UNAVAILABLE, unless the model signs in another way; --check-model calls it',
     });
     expect(model({ OPENROUTER_API_KEY: undefined }, ['--check-model'])).toEqual({
       exitCode: 2,
       status: 'fail',
-      code: 'MODEL_PROVIDER_FAILED',
+      code: 'MODEL_UNAVAILABLE',
       message: 'the model has no credential: OPENROUTER_API_KEY is not set, so no request was sent. Set OPENROUTER_API_KEY, or pass the key where the model is constructed',
     });
     // OpenRouter sends an empty variable as the key, so the provider answers and doctor cannot tell how.

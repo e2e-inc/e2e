@@ -8,6 +8,7 @@
  * | SESSION_NOT_FOUND, or a session-or-device-selector refusal  | INVALID_STATE                |
  * | UNSUPPORTED_OPERATION, NOT_IMPLEMENTED, UNSUPPORTED_PLATFORM | UNSUPPORTED_CAPABILITY      |
  * | "not supported on this device" under any code                | UNSUPPORTED_CAPABILITY       |
+ * | a daemon with no runtime for the command (`details.reason`)  | UNSUPPORTED_CAPABILITY       |
  * | a stale-ref refusal by `details.reason` (action paths only)  | NODE_STALE (retryable)        |
  * | target_still_moving with `details.dispatched: no`            | NODE_STALE (retryable)        |
  * | a covered or keyboard-occluded target, `dispatched: no`      | NOT_ACTIONABLE, with the hint |
@@ -79,6 +80,14 @@ const UNSUPPORTED_PATTERN = /\b(?:is )?not supported\b|\bunsupported\b/i;
  * session and no device selector to fall back on (0.21.21).
  */
 const NO_SESSION_REASON = 'session_or_device_selector_required';
+
+/**
+ * The `details.reason` an agent-device daemon fails a command with when it
+ * has no runtime for it: a daemon older than the command, such as one a
+ * device provider pinned to an earlier version. The daemon reports it as
+ * `COMMAND_FAILED`, but nothing was sent and the backend cannot do it.
+ */
+const RUNTIME_MISSING_REASON = 'generic-route-runtime-missing';
 
 /**
  * The `details.reason` values agent-device refuses an `@ref` with: the ref
@@ -256,7 +265,7 @@ export function translateError(cause: unknown, operation: string, where?: string
   if (isNoSession(cause)) {
     return new EngineError('INVALID_STATE', text, options);
   }
-  if (UNSUPPORTED_CODES.has(normalized.code) || UNSUPPORTED_PATTERN.test(normalized.message)) {
+  if (UNSUPPORTED_CODES.has(normalized.code) || UNSUPPORTED_PATTERN.test(normalized.message) || details(cause).reason === RUNTIME_MISSING_REASON) {
     return new EngineError('UNSUPPORTED_CAPABILITY', text, options);
   }
   const state = runnerState(cause);
@@ -385,14 +394,22 @@ function rectIn(value: unknown): { readonly x: number; readonly y: number; reado
 /**
  * A `screen.swipe({ from, to })` agent-device refused for a path outside its
  * viewport: `NOT_ACTIONABLE`, since nothing was sent and the device is fine.
- * The hint names `duration` only when the keyboard is what refused it: an
+ * The keyboard hint shows only when the keyboard is what refused it. A test
+ * is told to pass `duration`; the agent, whose swipe takes none, is told to
+ * dismiss the keyboard or end the swipe above it. The keyboard refused it for an
  * untimed swipe whose refused point lies inside the screen (`screen`, read
  * fresh, with agent-device's 1-point inset) but below the viewport's cut
  * bottom edge, the only point a timed pan would take. Any other refusal keeps
  * agent-device's own hint (an edge point, screenshot pixels), and an error
  * with another reason is returned unchanged.
  */
-export async function refusedSwipePath(cause: unknown, operation: string, timed: boolean, screen: () => Promise<ViewportSize>): Promise<unknown> {
+export async function refusedSwipePath(
+  cause: unknown,
+  operation: string,
+  swipe: { readonly timed: boolean; readonly origin: 'test' | 'agent' },
+  screen: () => Promise<ViewportSize>,
+): Promise<unknown> {
+  const { timed, origin } = swipe;
   const { reason, viewport, sample } = details(cause);
   if (reason !== OUT_OF_BOUNDS_REASON) return cause;
   const checked = rectIn(viewport);
@@ -405,7 +422,7 @@ export async function refusedSwipePath(cause: unknown, operation: string, timed:
   const keyboardCut = size !== undefined && checked !== undefined && typeof y === 'number' &&
     checked.width === size.width && checked.height < size.height && y <= size.height - 1;
   const text = keyboardCut
-    ? `${message(cause)} Hint: Nothing was sent. The open soft keyboard cuts the ${size.height}-point screen to that viewport for a swipe with no duration; pass duration to send the path as given, across the keyboard.`
+    ? `${message(cause)} Hint: Nothing was sent. The open soft keyboard cuts the ${size.height}-point screen to that viewport for a swipe with no duration; ${origin === 'agent' ? 'dismiss the keyboard first, or end the swipe above it' : 'pass duration to send the path as given, across the keyboard'}.`
     : withHint(cause, message(cause));
   return new EngineError('NOT_ACTIONABLE', `${operation} failed: ${text}`, { retryable: false, cause });
 }

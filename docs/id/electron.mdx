@@ -1,0 +1,449 @@
+---
+title: Electron
+description: "Uji aplikasi Electron secara end-to-end dengan @e2e-dev/electron."
+keywords: [desktop app, Chromium]
+---
+
+`@e2e-dev/electron` meluncurkan aplikasi Electron Anda dan menggerakkan
+jendelanya. Tes memakai API `agent`, `screen`, dan `expect` yang sama seperti
+di platform lainnya.
+
+<Warning>
+  **Dukungan Electron masih eksperimental.** API dan perilakunya dapat berubah
+  di rilis mana pun, termasuk patch. Pin `@e2e-dev/electron` ke versi persis
+  dan baca [catatan rilis](https://github.com/e2e-inc/e2e/releases) sebelum
+  Anda memperbarui.
+</Warning>
+
+## Penyiapan
+
+Pasang runner, engine, dan Electron:
+
+<CodeGroup>
+```bash npm
+npm install --save-dev e2e @e2e-dev/electron electron
+```
+
+```bash pnpm
+pnpm add --save-dev e2e @e2e-dev/electron electron
+```
+
+```bash bun
+bun add --dev e2e @e2e-dev/electron electron
+```
+</CodeGroup>
+
+Pada proyek yang belum punya konfigurasi e2e, `npx e2e init --yes --engine electron`
+menulis konfigurasi dan tes contoh untuk Anda.
+`npx e2e init my-app --example with-electron` memulai proyek baru dari
+[contoh Electron](https://github.com/e2e-inc/e2e/tree/main/examples/with-electron)
+sebagai gantinya.
+
+Engine meluncurkan paket `electron` yang terpasang di proyek Anda. Jalankan
+`npx e2e doctor` untuk memeriksa penyiapan Anda.
+
+## Arahkan ke aplikasi Anda
+
+Atur `app.appPath` ke direktori aplikasi atau skrip utamanya. Setiap
+peluncuran mendapat argumen di `app.launchArguments`.
+
+```ts title="e2e.config.ts"
+import type { E2EConfig } from 'e2e';
+import { electron } from '@e2e-dev/electron';
+
+export default {
+  targets: [
+    {
+      name: 'electron',
+      engine: electron(),
+      app: { appPath: '.', launchArguments: ['--no-update-check'] },
+    },
+  ],
+  credentials: {
+    ada: { username: 'ada', password: process.env.ADA_PASSWORD ?? '' },
+  },
+} satisfies E2EConfig;
+```
+
+Blok `credentials` adalah pengguna tes untuk tes masuk di bawah. Lihat
+[Kredensial](/authentication#credentials).
+
+Aplikasi tidak mewarisi environment runner, sehingga kunci model dan token CI
+tidak ikut masuk. Teruskan apa pun yang dibutuhkan aplikasi dengan
+`electron({ env })`. Referensi mencantumkan setiap
+[opsi](/reference/electron#options),
+[variabel yang dimiliki aplikasi saat dimulai](/reference/electron#environment),
+dan [switch yang ditambahkan engine](/reference/electron#launch-arguments).
+
+## Tulis tes
+
+Impor `test` dari `@e2e-dev/electron`. `app.open()` meluncurkan aplikasi dan
+menunggu jendela dimuat. Setiap tes dimulai dengan direktori data pengguna yang
+kosong dan menutup aplikasi ketika berakhir. Panggil `app.restart()` untuk
+meluncurkan ulang dengan data yang sama, atau `app.clearState()` untuk
+meluncurkan ulang dengan data kosong.
+
+```ts title="tests/sign-in.e2e.ts"
+import { test } from '@e2e-dev/electron';
+import { credentials, expect } from 'e2e';
+
+test('signs in and opens settings', async ({ app, screen, electron }) => {
+  const ada = credentials.user('ada');
+  await app.open();
+  await screen.getByRole('textbox', 'Username').fill(ada.username);
+  await screen.getByRole('textbox', 'Password').fill(ada.password);
+  await screen.getByRole('button', 'Sign in').tap();
+  await expect(screen.getByTestId('status')).toContainText('Signed in as ada');
+
+  await electron.waitForWindow(() => screen.getByRole('button', 'Open settings').tap());
+  await expect(screen.getByRole('heading', 'Settings')).toBeVisible();
+
+  const userData = await electron.evaluate(({ app: main }) => main.getPath('userData'));
+  expect(userData).toContain('e2e-electron-');
+});
+```
+
+## Fixture electron
+
+Fixture `electron` mengendalikan aplikasi itu sendiri: peluncuran, jendela,
+proses utama, tombol, dialog, dan unduhannya. Bagian di bawah menunjukkan
+masing-masing. [Referensi engine Electron](/reference/electron#the-electron-fixture)
+mencantumkan setiap anggota beserta parameter, nilai bawaan, dan error-nya.
+
+## Luncurkan dengan argumen per tes
+
+`electron.launch()` meluncurkan aplikasi seperti `app.open()`, dan menambahkan
+argumen serta variabel environment untuk tes ini ke milik target. `cwd`
+menentukan direktori tempat proses dimulai. `app.open()`, `app.restart()`, dan
+`app.clearState()` mempertahankannya sampai tes berakhir. `launch()` lain
+menggantikannya.
+
+`electron.userDataDir` ada sebelum aplikasi diluncurkan, sehingga tes dapat
+menaruh data di dalamnya lebih dulu:
+
+```ts
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
+
+test('opens on saved settings', async ({ electron, screen }) => {
+  writeFileSync(path.join(electron.userDataDir, 'settings.json'), '{"theme":"dark"}');
+  await electron.launch({
+    launchArguments: ['--skip-onboarding'],
+    env: { APP_DATA_PATH: electron.userDataDir },
+  });
+  await expect(screen.getByRole('heading', 'Projects')).toBeVisible();
+});
+```
+
+Untuk meluncurkan dengan cara ini di setiap tes, panggil `electron.launch()`
+dari [fixture](/fixtures).
+
+## Bekerja dengan beberapa jendela
+
+Jendela bekerja seperti [tab pada tes browser](/reference/web#tabs). `screen`
+membaca satu jendela aktif, dimulai dari yang pertama dimuat. Jendela yang
+dibuka aplikasi tidak menjadi aktif dengan sendirinya:
+`electron.waitForWindow()` menjalankan langkah yang membukanya dan menjadikannya
+aktif. Ketika jendela aktif ditutup, jendela yang membukanya menjadi aktif
+lagi, atau jika tidak, yang aktif sebelumnya.
+
+```ts
+const settings = await electron.waitForWindow(() =>
+  screen.getByRole('button', 'Open settings').tap(),
+);
+await expect(screen.getByRole('heading', 'Settings')).toBeVisible();
+
+const [main] = electron.windows();
+await main.activate();
+await settings.close();
+```
+
+Untuk jendela yang dibuka aplikasi sendiri, seperti jendela utama setelah
+splash screen, temukan dengan `electron.window()`:
+
+```ts
+const main = await electron.window({ title: 'My App' });
+await main.activate();
+```
+
+`title` dan `url` menerima string persis atau `RegExp`. Agent melihat jendela
+sebagai tab dan berpindah di antaranya sendiri. Lihat
+[Jendela dan jendela aktif](/reference/electron#windows-and-the-active-window)
+untuk setiap metode jendela, termasuk [`evaluate()`](#run-code-in-a-window).
+
+## Jalankan kode di proses utama
+
+Gunakan `electron.evaluate()` untuk API proses utama yang tidak dapat dijangkau
+dari jendela, seperti memicu item menu atau men-stub dialog native:
+
+```ts
+// Trigger a menu item
+await electron.evaluate(({ Menu }) => {
+  Menu.getApplicationMenu()?.getMenuItemById('open-settings')?.click();
+});
+
+// Stub a native file dialog
+await electron.evaluate(({ dialog }, filePath) => {
+  dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] });
+}, '/tmp/report.csv');
+```
+
+`fn` dikirim sebagai teks, sehingga tidak dapat menangkap variabel dari tes:
+berikan nilai sebagai `arg` (hanya JSON biasa; secret ditolak) dan kembalikan
+data biasa. `require` tidak ada di cakupan dalam `fn`; gunakan argumen
+`electron` atau `process.getBuiltinModule('node:fs')`.
+
+## Jalankan kode di jendela
+
+`window.evaluate()` menjalankan fungsi di halaman jendela, tempat global milik
+aplikasi berada. Aturannya sama dengan `electron.evaluate()`: `fn` dikirim
+sebagai teks, dan `arg` serta hasilnya berupa JSON biasa.
+
+```ts
+const window = electron.activeWindow();
+const theme = await window.evaluate((key) => localStorage.getItem(key), 'theme');
+await window.reload();
+```
+
+## Tunggu dan lakukan assertion pada jendela
+
+`expect(electron)` melakukan assertion pada jendela aktif dan mencoba ulang
+sampai batas waktu assertion, seperti [`expect(browser)`](/reference/expect) di
+web:
+
+```ts
+await expect(electron).toHaveURL(/\/settings$/);
+await expect(electron).toHaveTitle('Settings');
+await expect(electron).toHaveClass(screen.getByRole('row', 'Draft'), /selected/);
+await expect(electron).not.toHaveTitle('Sign in');
+```
+
+- `toHaveURL` dan `waitForURL` menerima URL absolut atau `RegExp`. Aplikasi
+  Electron tidak punya base URL, jadi string tanpa skema, seperti
+  `'settings.html'` atau `'**/settings'`, adalah `INVALID_ARGUMENT`. String
+  tidak pernah berupa glob: gunakan `RegExp` untuk sebuah pola.
+- `toHaveClass` menerima locator lebih dulu. String adalah seluruh daftar
+  class. Elemen tanpa atribut `class` tidak cocok dengan string apa pun,
+  termasuk `''`.
+- Setiap matcher menerima `{ timeout }`, dan `toHaveURL` juga `{ ignoreCase }`.
+
+`electron.waitForURL()` menjalankan penantian yang sama sebagai langkah
+tersendiri:
+
+```ts
+await electron.waitForURL(/\/workspace\/[^/]+\/debug$/);
+```
+
+Untuk kondisi halaman lainnya, seperti style hasil komputasi, lakukan polling
+pada [`window.evaluate()`](#run-code-in-a-window) dengan
+[`expect.poll`](/reference/expect#polling-a-value).
+
+## Keyboard dan mouse
+
+`electron.keyboard` dan `electron.mouse` mengirim input ke jendela aktif, di
+mana pun fokus dan pointer-nya berada. Utamakan `locator.press()` dan
+`locator.fill()` bila ada elemen yang dapat disebut.
+
+```ts
+await electron.keyboard.press('Escape');
+await electron.keyboard.press('ControlOrMeta+P');
+await electron.keyboard.type('hello', { delay: 20 });
+await electron.mouse.move(0, 0);
+```
+
+- `keyboard` memiliki `press`, `down`, `up`, `type`, dan `insertText`. `mouse`
+  memiliki `move`, `down`, `up`, dan `wheel`. Lihat
+  [`keyboard`](/reference/electron#keyboard) dan
+  [`mouse`](/reference/electron#mouse).
+- Pintasan yang ditangani halaman berfungsi. Akselerator menu tidak: lihat
+  [Batasan](#limits).
+- `type` tidak pernah menerima secret. Isi secret dengan `locator.fill()`.
+
+## Tangani dialog alert dan confirm
+
+`electron.onDialog()` menjawab dialog yang dibuka aplikasi sejak saat itu,
+dengan cara yang sama seperti [`browser.onDialog()`](/reference/web#ondialog)
+di web. Berikan `'accept'`, `'dismiss'`, atau fungsi, dan panggil apa yang
+dikembalikannya untuk berhenti:
+
+```ts
+const off = await electron.onDialog('accept');
+await screen.getByRole('button', 'Delete').tap();
+await off();
+
+await electron.onDialog(async (dialog) => {
+  expect(dialog.message).toBe('Discard changes?');
+  await dialog.dismiss();
+});
+```
+
+Handler fungsi harus memanggil `accept()` atau `dismiss()`. Dialog yang tidak
+diambil handler mana pun ditutup (`confirm()` mengembalikan `false`) dan
+menggagalkan langkah berikutnya pada tes, atau tes itu sendiri bila langkah
+terakhirnya yang membukanya.
+
+## Unggah file
+
+`setInputFiles` melampirkan file berdasarkan jalur, diselesaikan dari root
+proyek, atau dari memori. Panggil pada `<input>` file atau pada tombol yang
+membuka pemilih file, dan berikan `[]` untuk mengosongkan input:
+
+```ts
+await screen.getByTestId('attachment').setInputFiles('fixtures/report.csv');
+await screen.getByRole('button', 'Choose file').setInputFiles('fixtures/report.csv');
+await screen.getByTestId('attachment').setInputFiles({
+  name: 'note.txt',
+  mimeType: 'text/plain',
+  buffer: Buffer.from('written in the test'),
+});
+await screen.getByTestId('attachment').setInputFiles([]);
+```
+
+## Unduhan
+
+`electron.waitForDownload()` menjalankan langkah yang memulai unduhan dan
+menunggu filenya. File disalin ke artifact tes:
+
+```ts
+const file = await electron.waitForDownload(() => screen.getByRole('link', 'Export').tap());
+expect(file.suggestedFilename).toBe('report.csv');
+// file.absolutePath is the saved file
+```
+
+Unduhan masuk ke direktori data pengguna milik tes, bukan folder Downloads
+Anda sendiri, kecuali aplikasi memilih jalurnya sendiri atau unduhan dimulai
+sebelum jendela pertamanya dimuat. Nama yang sudah dipakai di sana diberi
+nomor, seperti `note (1).txt` ([detail](/reference/electron#waitfordownload)).
+
+## Rekam video
+
+Jalankan dengan `--video on`, atau atur `video` di konfigurasi, untuk merekam
+setiap tes. Video mengikuti jendela yang dibaca `screen`, melewati
+`app.restart()` juga, dan disimpan sebagai satu `.webm` bersama hasil tes.
+Untuk merekam sebagian tes, panggil `app.startRecording()` dan
+`app.stopRecording()`.
+
+Encoding memerlukan ffmpeg: engine menemukannya, atau mengunduhnya pada
+rekaman pertama. Atur `E2E_FFMPEG_PATH` untuk memakai ffmpeg Anda sendiri.
+
+## Uji aplikasi yang dikemas
+
+Untuk menguji build yang dikemas, arahkan `executablePath` ke binarinya (bukan
+direktori `.app` di macOS) dan hilangkan `app.appPath`:
+
+```ts title="e2e.config.ts"
+{
+  name: 'electron-packaged',
+  engine: electron({
+    executablePath: 'dist/mac/MyApp.app/Contents/MacOS/MyApp',
+  }),
+}
+```
+
+Di Windows, sebut `.exe` aplikasi, bukan foldernya atau pintasan:
+
+```ts title="e2e.config.ts"
+{
+  name: 'electron-packaged',
+  engine: electron({
+    executablePath: 'dist/win-unpacked/MyApp.exe',
+  }),
+}
+```
+
+Aplikasi yang dipasang oleh penginstal Squirrel (`electron-winstaller`, bawaan
+Electron Forge) menyimpan launcher dengan nama yang sama di samping folder
+`app-<version>`. Sebut `.exe` di dalam folder versi.
+
+- Jika build menonaktifkan fuse `EnableNodeCliInspectArguments`, `screen`,
+  `expect`, dan agent tetap berfungsi, tetapi `electron.evaluate()` dan
+  `electron.waitForDownload()` gagal dan `electron.window({ title })` hanya
+  mencocokkan judul dokumen. Di Windows dan Linux, screenshot jendela yang
+  disembunyikan aplikasi dengan `hide()` juga melewati batas waktu, dan
+  rekamannya tidak memiliki frame.
+- Di macOS, build tanpa tanda tangan yang membaca keychain (`safeStorage`)
+  dapat tertahan pada prompt sistem. Tambahkan `--use-mock-keychain` ke
+  `app.launchArguments`.
+
+## Jalankan di CI pada Linux
+
+Electron memerlukan display server untuk membuka jendela. Di CI Linux,
+jalankan e2e di bawah `xvfb-run`:
+
+<CodeGroup>
+```bash npm
+xvfb-run --auto-servernum npx e2e run
+```
+
+```bash pnpm
+xvfb-run --auto-servernum pnpm exec e2e run
+```
+
+```bash bun
+xvfb-run --auto-servernum bunx e2e run
+```
+</CodeGroup>
+
+Engine menambahkan `--no-sandbox` di Linux secara otomatis.
+
+## Apa yang berbeda dari web
+
+| Area | Pada Electron |
+| --- | --- |
+| Menemukan elemen | Elemen di dalam subpohon `inert`, seperti halaman di balik modal, tidak punya role atau label: `getByRole` dan `getByLabel` tidak menemukannya. `getByText`, `getByTestId`, dan `electron.locator()` menemukannya, dan input ke elemen itu, seperti `tap()` atau `fill()`, gagal dengan `it is inert` |
+| Argumen peluncuran | Engine menambahkan [switch miliknya sendiri](/reference/electron#launch-arguments), seperti `--inspect=0` dan `--user-data-dir=...`. Parser argumen yang ketat harus mengizinkannya |
+| Worker paralel | Setiap tes mendapat direktori data pengguna sendiri, sehingga tes berjalan paralel. Jika aplikasi Anda menimpa `app.setPath('userData', ...)`, atur `workers: 1` |
+| Clipboard | Aplikasi memakai clipboard OS Anda, sehingga salinan dari tes menimpa milik Anda. Atur `workers: 1` untuk tes clipboard |
+| Tema dan lokal | `prefers-color-scheme` mengikuti `nativeTheme` dan OS. String UI Chromium mengikuti lokal OS; tambahkan `--lang=en-US` ke `app.launchArguments` untuk menetapkan bahasa Inggris |
+| Tekan lama | Menahan 800 ms secara bawaan, dibandingkan 500 ms di web |
+| Selector CSS | `electron.locator()` mencari dokumen jendela dan shadow root terbuka satu root pada satu waktu, dan tidak pernah masuk ke frame |
+| Renderer yang crash | Jendela yang crash menggagalkan pembacaan sampai Anda memuat ulang dengan `electron.evaluate()` atau memulai ulang aplikasi |
+
+[Perilaku di Electron](/reference/electron#behavior-on-electron) memuat daftar
+lengkapnya.
+
+## Keamanan
+
+Aplikasi berjalan di lingkungan terisolasi, field kata sandi tidak pernah
+dibaca dan dicat hitam di screenshot, dan jendela yang meninggalkan direktori
+aplikasi Anda menuju file lokal lain tidak diamati atau diambil gambarnya.
+Selama setiap tes, proses utama mendengarkan port loopback tanpa autentikasi
+untuk `electron.evaluate()`. Lihat [Keamanan](/reference/electron#security)
+untuk detailnya.
+
+## Batasan
+
+### Tidak ada di Electron
+
+- **`prompt()`:** Electron tidak mengimplementasikan `window.prompt()` dan
+  melempar error di halaman.
+- **Mode headless:** Electron selalu membuka jendela kecuali aplikasi
+  menyembunyikannya, dan `--headed` tidak berpengaruh. Gunakan `xvfb-run` di CI
+  Linux.
+- **Akselerator menu:** event keyboard langsung menuju halaman, sehingga
+  pintasan menu dan `before-input-event` tidak menerimanya. Picu item menu
+  dengan `electron.evaluate()`.
+- **Halaman yang sangat panjang:** screenshot `fullPage` yang lebih dari 16384
+  piksel gambar pada satu sisi ditolak, karena Chromium mengulang bagian atas
+  halaman melewati ukuran itu. Ambil `clip` dari halaman sebagai gantinya.
+
+### Belum didukung
+
+- Konten di dalam `iframe` atau `webview` (tamu `webview` tercantum sebagai jendela, jadi `electron.window()` menjangkaunya)
+- Route dan cookie (gunakan `session.defaultSession` di `electron.evaluate()` sebagai gantinya)
+- Menyimpan dan memulihkan sesi
+- Membaca konsol aplikasi dari tes
+
+## Selanjutnya
+
+<CardGroup cols={2}>
+  <Card title="Referensi engine Electron" icon="book" href="/reference/electron">
+    Setiap opsi dan anggota fixture `electron`, dengan nilai bawaan dan error.
+  </Card>
+  <Card title="Langkah agent" icon="robot" href="/agent-steps">
+    Biarkan agent mengisi formulir atau memeriksa layar.
+  </Card>
+  <Card title="Engine" icon="gears" href="/engines">
+    Tulis engine Anda sendiri.
+  </Card>
+</CardGroup>

@@ -232,7 +232,6 @@ targets: [
 | 选项 | 类型 | 默认值 |
 | --- | --- | --- |
 | [`name`](#name) | `string` | 平台名 |
-| [`platform`](#platform) | `string` | 引擎的平台 |
 | [`engine`](#engine) | `EngineHandle` | - |
 | [`app`](#the-app-under-test) | `TargetApp` | - |
 | [`trace`](#trace) | `RecordingMode` | 配置中的 `trace` |
@@ -253,17 +252,6 @@ name: 'chromium', // default: the platform
 
 - 可使用 ASCII 字母、数字、`_`、`-` 和 `.`，不能仅由点组成（`.` 和 `..` 是路径段）。
 - 在所有测试目标中唯一。同一平台上的两个测试目标需要设置名称。
-
-#### `platform`
-
-平台标签。
-
-```ts
-platform: 'web', // default: inherited from the engine
-```
-
-- 没有引擎的测试目标必须设置。
-- 测试目标和引擎都指定平台时，两者必须一致。
 
 #### `engine`
 
@@ -731,7 +719,7 @@ video: 'retain-on-failure', // default: 'off'
 | --- | --- |
 | 浏览器引擎，Playwright 屏幕录制 | `video/video.webm`，尝试中显示的每个页面各一个片段，后续片段为 `video/video-part<n>.webm`。[`web({ screencast })`](/reference/web#options) 设置帧尺寸和质量 |
 | 移动端引擎，agent-device | `video/video.mp4` |
-| 提供方自己的录制（[`BrowserProvider.record`](/browser#recording-on-the-provider)、[`DeviceProvider.record`](/mobile#hosted-devices)） | 提供方写入的文件，保存为 `video/<file>`：Kernel 的文件为 `video/replay.mp4`。也可以是服务保存的录制链接，以 `url` 代替 `path` 记录；运行器不会下载它 |
+| 提供方自己的录制（[`BrowserProvider.record`](/reference/web)、[`DeviceProvider.record`](/mobile#hosted-devices)） | 提供方写入的文件，保存为 `video/<file>`：Kernel 的文件为 `video/replay.mp4`。也可以是服务保存的录制链接，以 `url` 代替 `path` 记录；运行器不会下载它 |
 
 - 每个片段都带有 `startedAt`，因此 `step.startedAt - artifact.startedAt` 就是步骤在该片段中的时间偏移。
 - 录制不遮罩任何内容，并以 `redaction: 'incomplete'` 记录。
@@ -1195,7 +1183,7 @@ cache: { strict: true }, // default: false
 | `retries` | `0` | `1` |
 | `workers` | `max(1, floor(availableParallelism() / 2))` | `1` |
 | `cache` | `read-write` | 未设置时为 `read-only` |
-| `test.only` | 允许 | `ONLY_IN_CI`，退出码 2 |
+| `test.only`、`describe.only` | 允许 | `ONLY_IN_CI`，退出码 2 |
 | `command.reuseExisting` | 生效 | 忽略，并提示 |
 
 ## 加载
@@ -1340,10 +1328,8 @@ export interface E2EConfig {
 export interface Target {
   /** Label in reports and for `--target`; defaults to the platform. */
   name?: string;
-  /** Platform label; inherited from the engine when omitted. */
-  platform?: string;
   /** The engine driving the surface. */
-  engine?: EngineHandle;
+  engine: EngineHandle;
   /** The app under test: what it is, where it is served, and the command that starts it. */
   app?: TargetApp;
   /** Which tests on this target keep a trace page, in place of the config's `trace`. */

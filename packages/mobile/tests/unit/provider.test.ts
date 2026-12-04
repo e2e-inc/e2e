@@ -5,12 +5,13 @@
  * provider's own recording of an attempt.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { OperationContext, ProviderRecordContext, ProviderRecording, ProviderRecordingResult, ProviderRecordingStopContext } from '@e2e-dev/core/engine';
-import type { DeviceLease, DeviceProvider, DeviceRequest } from '../../src/provider.ts';
+import { ConfigurationError, type OperationContext, type ProviderRecordContext, type ProviderRecording, type ProviderRecordingResult, type ProviderRecordingStopContext } from '@e2e-dev/core/engine';
+import type { DeviceLease, DeviceProvider, DeviceReleaseContext, DeviceRequest } from '../../src/provider.ts';
+import { installedPackage } from '../../src/lease/package.ts';
 import { boot, harness, poolVariableIn, PROJECT_ROOT, type Harness } from '../helpers/harness.ts';
 import { ignoreTrace, noSecrets } from '../helpers/secrets.ts';
 
@@ -25,6 +26,7 @@ function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T | Promi
 function provider(options: { failSlot?: number; installedApp?: string; failRelease?: boolean } = {}) {
   const acquired: DeviceRequest[] = [];
   const released: DeviceLease[] = [];
+  const releaseContexts: DeviceReleaseContext[] = [];
   const impl: DeviceProvider = {
     name: 'toy-cloud',
     async acquire(request) {
@@ -38,13 +40,18 @@ function provider(options: { failSlot?: number; installedApp?: string; failRelea
         ...(options.installedApp === undefined ? {} : { installedApp: options.installedApp }),
       };
     },
-    async release(lease) {
+    async release(lease, context) {
       released.push(lease);
+      releaseContexts.push(context);
       if (options.failRelease === true) throw new Error('stop failed');
     },
   };
-  return { impl, acquired, released };
+  return { impl, acquired, released, releaseContexts };
 }
+
+/** What a provider package with its own copy of `@e2e-dev/core` throws: marked as an e2e error, but failing `instanceof`. */
+const foreignError = (category: string, code: string, text: string) =>
+  Object.assign(new Error(text), { [Symbol.for('e2e.error.v1')]: true, category, code, retryable: false });
 
 const prepareInfo = (env: NodeJS.ProcessEnv, slots: number, log: (line: string) => void = () => undefined) => ({
   runId: 'run-1',
@@ -93,8 +100,8 @@ describe('device provider', () => {
     ]);
     expect(cloud.acquired[0]!.env).toEqual({ DEVICE_SERVICE_TOKEN: 't' });
     expect(cloud.acquired[0]!.projectRoot).toBe(PROJECT_ROOT);
-    // The agent-device the package pins, so a provider can start a daemon of the same version.
-    expect(cloud.acquired[0]!.agentDeviceVersion).toBe((JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { dependencies: Record<string, string> }).dependencies['agent-device']);
+    // The provider gets the agent-device version actually resolved for this install.
+    expect(cloud.acquired[0]!.agentDeviceVersion).toBe(installedPackage(import.meta.resolve('agent-device')).version);
     expect(lines).toEqual([
       'leasing 2 ios device(s) from toy-cloud',
       'toy-cloud (1 of 2): starting',
@@ -205,6 +212,7 @@ describe('device provider', () => {
     expect(cloud.released).toEqual([
       { id: 'lease-0', device: 'sim-0', daemon: { baseUrl: 'https://0.example', authToken: 'token-0' } },
     ]);
+    expect(cloud.releaseContexts.map((releaseContext) => releaseContext.timeoutMs)).toEqual([5_000]);
   });
 
   it.each(['missing', 'revoked'] as const)('closes a leased session when reuse permission is %s', async (permission) => {
@@ -440,6 +448,79 @@ describe('device provider', () => {
     });
   });
 
+  it('keeps a provider\'s configuration error as one, so the run exits INVALID_CONFIG instead of ENGINE_FAILURE', async () => {
+    const unconfigured: DeviceProvider = {
+      name: 'unconfigured',
+      async acquire() {
+        throw new ConfigurationError('INVALID_CONFIG', 'TOY_API_KEY is not set');
+      },
+      async release() {},
+    };
+    const h = harness({ device: unconfigured });
+    const rejection = h.prepare(prepareInfo({}, 1));
+    await expect(rejection).rejects.toBeInstanceOf(ConfigurationError);
+    await expect(rejection).rejects.toMatchObject({
+      code: 'INVALID_CONFIG',
+      message: 'device provider "unconfigured" could not lease a device: TOY_API_KEY is not set',
+    });
+  });
+
+  it('keeps a configuration error from another copy of @e2e-dev/core, with its own code', async () => {
+    const foreign = foreignError('configuration', 'MISSING_KEY', 'LIMRUN_API_KEY is not set');
+    const unconfigured: DeviceProvider = {
+      name: 'unconfigured',
+      async acquire() {
+        throw foreign;
+      },
+      async release() {},
+    };
+    const h = harness({ device: unconfigured });
+    const rejection = h.prepare(prepareInfo({}, 1));
+    await expect(rejection).rejects.toBeInstanceOf(ConfigurationError);
+    await expect(rejection).rejects.toMatchObject({
+      code: 'MISSING_KEY',
+      message: 'device provider "unconfigured" could not lease a device: LIMRUN_API_KEY is not set',
+      cause: foreign,
+    });
+  });
+
+  it('keeps only a marked configuration error: another category, or an unmarked look-alike, is ENGINE_FAILURE', async () => {
+    const lookAlike = Object.assign(new Error('not from e2e'), { category: 'configuration', code: 'INVALID_CONFIG' });
+    for (const thrown of [foreignError('infrastructure', 'QUOTA_EXCEEDED', 'no devices left'), lookAlike]) {
+      const failing: DeviceProvider = {
+        name: 'failing',
+        async acquire() {
+          throw thrown;
+        },
+        async release() {},
+      };
+      const rejection = harness({ device: failing }).prepare(prepareInfo({}, 1));
+      await expect(rejection).rejects.not.toBeInstanceOf(ConfigurationError);
+      await expect(rejection).rejects.toMatchObject({
+        code: 'ENGINE_FAILURE',
+        message: `device provider "failing" could not lease a device: ${thrown.message}`,
+      });
+    }
+  });
+
+  it('keeps a configuration error from release as one, once every lease was tried', async () => {
+    const cloud = provider();
+    const release = cloud.impl.release;
+    cloud.impl.release = async (lease, context) => {
+      await release(lease, context);
+      throw new ConfigurationError('INVALID_CONFIG', 'TOY_API_KEY was revoked');
+    };
+    const h = harness({ device: cloud.impl });
+    await h.prepare(prepareInfo({}, 2));
+    const rejection = h.engine.finish!(finishInfo());
+    await expect(rejection).rejects.toBeInstanceOf(ConfigurationError);
+    await expect(rejection).rejects.toMatchObject({
+      code: 'INVALID_CONFIG',
+      message: 'device provider "toy-cloud" could not release a device: TOY_API_KEY was revoked',
+    });
+    expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0', 'lease-1']);
+  });
+
   it('reports a release failure once every lease was tried, and a slot outside the leases as an engine defect', async () => {
     const cloud = provider({ failRelease: true });
     const h = harness({ device: cloud.impl });
@@ -568,7 +649,7 @@ describe('device provider recording', () => {
   it('keeps the agent-device recording for a provider without record', async () => {
     const worker = await leasedWorker(provider().impl);
     await worker.engine.artifacts!.startVideo!(operation());
-    expect(worker.fake.lastArgs('recording.record')).toEqual({ platform: 'ios', device: 'sim-0', action: 'start', path: path.join(artifactsDir, 'video', 'video.mp4'), quality: 'medium', recordingScope: 'device' });
+    expect(worker.fake.lastArgs('recording.record')).toEqual({ platform: 'ios', device: 'sim-0', action: 'start', path: path.join(artifactsDir, 'video', 'video.mp4'), quality: 'medium', recordingScope: 'device', hideTouches: true });
     await worker.engine.artifacts!.stopVideo!(operation());
     expect(records(worker)).toHaveLength(2);
   });

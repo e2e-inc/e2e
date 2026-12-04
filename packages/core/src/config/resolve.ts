@@ -6,18 +6,20 @@ import path from 'node:path';
 import { envFlag, envValue } from '../internal/env.ts';
 import { ConfigurationError } from '../internal/errors.ts';
 import { canonicalDigest, sha256Hex } from '../internal/ids.ts';
-import { realpathOfExisting } from '../internal/paths.ts';
+import { isStrictlyInside, realpathOfExisting } from '../internal/paths.ts';
+import type { ImageTolerance } from '../internal/image.ts';
 import { didYouMean } from '../internal/suggest.ts';
 import { isRecordingMode, legacyTraceSpelling, RECORDING_MODES, type RecordingKind, type ResolvedRecording } from '../internal/recording-modes.ts';
 import { isStepExecutor } from '../agent/executor.ts';
 import { compileGlob, compileGlobList, literalPrefix } from '../internal/globs.ts';
-import { isPlainObject, rejectUnknownKeys } from '../internal/options.ts';
 import { isRecord } from './command.ts';
-import { boundedInt, checkIntervals, DEFAULT_PASS_OPTIONS, describeValue, timerMs } from './validate.ts';
+import { resolveExpectConfig } from './expect-group.ts';
+import { boundedInt, describeValue, optionalBoolean, timerMs } from './validate.ts';
 import type { ArtifactStore, ArtifactsConfig, CacheMode, ModelInstance, PassOptions, SecretProvider, SecretPurpose, RecordingMode, CacheStore, ProjectConfig } from '../types.ts';
 import { isModelInstance, resolveAgentConfig, runLimits, type ResolvedAgentConfig, type ResolvedLimits } from './agent.ts';
 import { bindTargets, digestTargets, resolveTargets, TARGET_NAME_PATTERN, type PortAssignments, type ResolvedTarget } from './targets.ts';
 import { credentialNamed, credentialSecretName, envName, isSecretValue, secretValueProblem } from './secrets.ts';
+import { resolveSnapshotPathTemplate } from './snapshot-path.ts';
 
 export type { ResolvedAgentConfig, ResolvedLimits } from './agent.ts';
 export type { ResolvedApp } from './app.ts';
@@ -53,6 +55,8 @@ export interface ResolvedConfig {
   readonly actionTimeout: number;
   readonly assertionTimeout: number;
   readonly toPass: Readonly<Required<PassOptions>>;
+  /** The tolerance a `toHaveScreenshot` call starts from: the config's `expect.toHaveScreenshot` over the defaults. */
+  readonly toHaveScreenshot: ImageTolerance;
   readonly cleanupTimeout: number;
   readonly retries: number;
   readonly failOnSkippedFailure: boolean;
@@ -63,6 +67,8 @@ export interface ResolvedConfig {
   readonly artifactStore: ArtifactStore | undefined;
   /** Absolute directory the run writes its results to: `--output`, else the config's `output`, else `<projectRoot>/.e2e`. */
   readonly output: string;
+  /** Where `toHaveScreenshot` keeps a stored screenshot, from the project root: the config's `snapshotPathTemplate`, else beside the test file. */
+  readonly snapshotPathTemplate: string;
   /**
    * The agents unpinned tests run as, one result each: `agents.default`, or
    * the names `--agent` gave, in order and deduplicated. Never empty.
@@ -99,9 +105,9 @@ export interface ResolvedCacheConfig {
   /** Absolute file store directory. */
   readonly dir: string;
   /**
-   * A recording that no longer replays fails its step with `REPLAY_STALE`
-   * instead of handing off: false, or which knobs turned that on, since a
-   * re-recording has to turn each of them off.
+   * An `act` step the cache does not replay whole fails (`REPLAY_STALE`,
+   * `REPLAY_MISSING`) instead of handing off: false, or which knobs turned
+   * that on, since a re-recording has to turn each of them off.
    */
   readonly strict: false | CacheStrictSource;
 }
@@ -120,6 +126,8 @@ export interface CacheStrictSource {
 export interface CliOverrides {
   retries?: number;
   workers?: number;
+  /** `--fully-parallel`: every target runs the tests of one file in parallel, over the config's and every target's `fullyParallel`. */
+  fullyParallel?: boolean;
   /** `--action-timeout <ms>`: the budget of every engine operation, over the config's `actionTimeout`. */
   actionTimeout?: number;
   /** `--assertion-timeout <ms>`: the default `expect` deadline, over the config's `assertionTimeout`. */
@@ -151,21 +159,26 @@ const TOP_LEVEL_KEYS = new Set([
   'actionTimeout',
   'assertionTimeout',
   'toPass',
+  'expect',
   'cleanupTimeout',
   'retries',
   'failOnSkippedFailure',
   'maxDuration',
   'workers',
+  'fullyParallel',
   'artifacts',
   'output',
+  'snapshotPathTemplate',
   'trace',
   'video',
   'reporters',
   'agents',
   'filters',
+  'services',
   'cache',
   'credentials',
   'secrets',
+  'telemetry',
 ]);
 
 const CACHE_KEYS = new Set(['mode', 'store', 'dir', 'strict']);
@@ -179,7 +192,7 @@ const REMOVED_TOP_LEVEL_KEYS: ReadonlyMap<string, string> = new Map([
   ['specVersion', 'delete it; the runner version is the format version'],
   [
     'limits',
-    'set maxInputTokens on each agent (it was limits.maxModelTokensPerCall); the runner fixes maxAgentContextBytes, maxLedgerBytes, and maxEventsPerStep',
+    'set maxInputTokens (it was limits.maxModelTokensPerCall) and maxContextBytes (it was limits.maxAgentContextBytes) on each agent; the runner fixes maxLedgerBytes and maxEventsPerStep',
   ],
 ]);
 
@@ -245,17 +258,22 @@ export function resolveProjectConfig(
   }
 
   const recordings = runRecordings(raw, cli);
-  const targets = resolveTargets(raw.targets, options.projectRoot, (target, where) => ({
-    trace: targetRecording(recordings.trace, target.trace, `${where} trace`, 'trace'),
-    video: targetRecording(recordings.video, target.video, `${where} video`, 'video'),
-  }));
+  const fullyParallel = optionalBoolean(raw.fullyParallel, 'fullyParallel');
+  const targets = resolveTargets(raw.targets, options.projectRoot, (target, where) => {
+    // Read before the flag is consulted, so a broken value fails with or without it.
+    const own = optionalBoolean(target.fullyParallel, `${where} fullyParallel`);
+    return {
+      trace: targetRecording(recordings.trace, target.trace, `${where} trace`, 'trace'),
+      video: targetRecording(recordings.video, target.video, `${where} video`, 'video'),
+      fullyParallel: cli.fullyParallel ?? own ?? fullyParallel ?? false,
+    };
+  });
   const tests = normalizeTests(raw.tests, options.projectRoot);
 
   const timeout = timerMs(raw.timeout, 'timeout') ?? 120_000;
   const launchTimeout = timerMs(raw.launchTimeout, 'launchTimeout') ?? 60_000;
   const configActionTimeout = timerMs(raw.actionTimeout, 'actionTimeout');
-  const configAssertionTimeout = timerMs(raw.assertionTimeout, 'assertionTimeout');
-  const toPass = resolvePassOptions(raw.toPass);
+  const { timeout: configAssertionTimeout, toPass, toHaveScreenshot } = resolveExpectConfig(raw);
   const cleanupTimeout = timerMs(raw.cleanupTimeout, 'cleanupTimeout') ?? 30_000;
   const maxDuration = timerMs(raw.maxDuration, 'maxDuration');
 
@@ -303,6 +321,7 @@ export function resolveProjectConfig(
     actionTimeout,
     assertionTimeout,
     toPass,
+    toHaveScreenshot,
     cleanupTimeout,
     retries,
     failOnSkippedFailure,
@@ -310,6 +329,7 @@ export function resolveProjectConfig(
     workers,
     artifactStore,
     output,
+    snapshotPathTemplate: resolveSnapshotPathTemplate(raw.snapshotPathTemplate),
     agentNames,
     agent,
     agents,
@@ -322,24 +342,6 @@ export function resolveProjectConfig(
     configDigest: computeConfigDigest(raw, projectId, targets),
   };
   return resolved;
-}
-
-/** Validates the `toPass` config and resolves its defaults before any test runs. */
-function resolvePassOptions(value: PassOptions | undefined): Readonly<Required<PassOptions>> {
-  if (value === undefined) return DEFAULT_PASS_OPTIONS;
-  if (!isPlainObject(value)) {
-    throw new ConfigurationError('INVALID_CONFIG', `toPass must be an object, got ${describeValue(value)}`);
-  }
-  rejectUnknownKeys('toPass', value, ['timeout', 'intervals']);
-
-  const { timeout, intervals } = value;
-  const timeoutMs = timeout === 0 ? 0 : timerMs(timeout, 'toPass.timeout');
-  checkIntervals('toPass.intervals', intervals);
-
-  return {
-    timeout: timeoutMs ?? DEFAULT_PASS_OPTIONS.timeout,
-    intervals: intervals === undefined ? DEFAULT_PASS_OPTIONS.intervals : [...intervals],
-  };
 }
 
 /**
@@ -427,6 +429,15 @@ function resolveCacheConfig(
   if (cli.cache !== undefined) mode = cli.cache;
   if (ci && mode === 'read-write' && !explicit && store === undefined) mode = 'read-only';
   const cliStrict = cli.cacheStrict === true;
+  // Strict promises a run that spends nothing on `act`, which a run with no
+  // cache cannot keep. `--no-cache` over a config's `strict` is the one-run
+  // override it always was.
+  if (mode === 'off' && (cliStrict || (strict && cli.cache === undefined))) {
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      `${cliStrict ? '--strict-cache' : 'cache.strict'} replays recordings, so it needs the replay cache: ${cli.cache === 'off' ? 'drop --no-cache' : "cache mode is 'off'"}`,
+    );
+  }
   const cacheDir = resolveCacheDir(projectRoot, dir, store, cli.cacheDir, env);
   return {
     cache: { mode, store, dir: cacheDir.dir, strict: strict || cliStrict ? { config: strict, flag: cliStrict } : false },
@@ -475,10 +486,12 @@ function expandHome(value: string): string {
 /** The directories under the output a run clears or owns, which nothing else may live in. */
 const OUTPUT_OWNED_DIRS = ['results', 'sessions', 'videos'] as const;
 
-/** Whether `inner` is `outer` or a path below it. */
+/**
+ * Whether `inner` is `outer` or a path below it. A name that merely starts
+ * with `..` (`..reports`, `..cache`) is an entry inside, not a way out.
+ */
 function isWithin(inner: string, outer: string): boolean {
-  const relative = path.relative(outer, inner);
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  return path.relative(outer, inner) === '' || isStrictlyInside(outer, inner);
 }
 
 /** The nearest of `target` and its ancestors that exists, or undefined when none does. */
@@ -785,59 +798,89 @@ function resolveProjectId(explicit: string | undefined, projectRoot: string): st
   return `unportable-${sha256Hex(projectRoot).slice(0, 32)}`;
 }
 
+type SecretConfig = Pick<ProjectConfig, 'credentials' | 'secrets'>;
+type ResolvedSecrets = Pick<ResolvedConfig, 'credentials' | 'secrets' | 'allSecrets'>;
+
+function resolveSecrets(raw: SecretConfig, env: NodeJS.ProcessEnv): ResolvedSecrets {
+  const { values, missing, invalid } = collectSecrets(raw, env);
+  const problem = missing[0] ?? invalid;
+  if (problem !== undefined) throw problem.cause;
+  return values;
+}
+
+/** Publisher jobs can redact each available value, including passwords without usernames. */
+export function resolveAvailableSecrets(raw: SecretConfig, env: NodeJS.ProcessEnv): ResolvedSecrets['allSecrets'] {
+  const { values, invalid } = collectSecrets(raw, env);
+  if (invalid !== undefined) throw invalid.cause;
+  return values.allSecrets;
+}
+
 /**
- * Credentials and secrets are separate namespaces, resolved side by side,
- * and joined once into `allSecrets`, the map `typeSecret`, the ledger, and
- * the trace key on: a credential's password joins as `<credential>.password`.
- * A credential and a secret may share a name; only a secret named exactly
- * like a password handle collides.
+ * Credentials and secrets have separate namespaces. A credential password
+ * also appears under its named handle in allSecrets for redaction.
  */
-function resolveSecrets(
-  raw: ProjectConfig,
-  env: NodeJS.ProcessEnv,
-): Pick<ResolvedConfig, 'credentials' | 'secrets' | 'allSecrets'> {
+function collectSecrets(raw: SecretConfig, env: NodeJS.ProcessEnv) {
   const credentials = new Map<string, ResolvedCredential>();
   const secrets = new Map<string, ResolvedSecret>();
   const allSecrets = new Map<string, ResolvedSecret>();
-  checkEnvNameCollisions('E2E_USER', 'credentials', Object.keys(raw.credentials ?? {}));
-  checkEnvNameCollisions('E2E_SECRET', 'secrets', Object.keys(raw.secrets ?? {}));
-  for (const [name, credential] of Object.entries(raw.credentials ?? {})) {
-    checkCredentialShape(name, credential);
-    const prefix = envName('E2E_USER', name);
-    const username = env[`${prefix}_USERNAME`] ?? credential.username;
-    if (typeof username !== 'string') {
-      throw new ConfigurationError(
-        'INVALID_CONFIG',
-        `credential "${name}" has no username; set username or ${prefix}_USERNAME`,
-      );
+  const values = { credentials, secrets, allSecrets };
+  const missing: { name: string; cause: ConfigurationError }[] = [];
+  const credentialOwners = new Map<string, string>();
+  try {
+    checkEnvNameCollisions('E2E_USER', 'credentials', Object.keys(raw.credentials ?? {}));
+    checkEnvNameCollisions('E2E_SECRET', 'secrets', Object.keys(raw.secrets ?? {}));
+    for (const [name, credential] of Object.entries(raw.credentials ?? {})) {
+      if (credential !== undefined) {
+        checkCredentialShape(name, credential);
+      }
+
+      const passwordName = credentialSecretName(name);
+      credentialOwners.set(passwordName, name);
+      const prefix = envName('E2E_USER', name);
+      const username = env[`${prefix}_USERNAME`] ?? credential?.username;
+      if (typeof username !== 'string') {
+        missing.push({
+          name,
+          cause: new ConfigurationError('INVALID_CONFIG', `credential "${name}" has no username; set username or ${prefix}_USERNAME`),
+        });
+      }
+      // An environment override wins, including over a provider.
+      const password = env[`${prefix}_PASSWORD`] ?? credential?.password;
+      if (isSecretValue(password)) {
+        const secret: ResolvedSecret = { name: passwordName, purpose: 'password', value: password };
+        allSecrets.set(secret.name, secret);
+        if (typeof username === 'string') credentials.set(name, { name, username, password: secret });
+      } else {
+        const cause = new ConfigurationError('INVALID_CONFIG', `credential "${name}" password ${secretValueProblem(password)}`);
+        if (password !== undefined) throw cause;
+        missing.push({ name: passwordName, cause });
+      }
     }
-    // An env override always wins, including over a provider: the operator
-    // rotating a credential must not need to know how it was configured.
-    const password = env[`${prefix}_PASSWORD`] ?? credential.password;
-    if (!isSecretValue(password)) {
-      throw new ConfigurationError('INVALID_CONFIG', `credential "${name}" password ${secretValueProblem(password)}`);
+    for (const [name, entry] of Object.entries(raw.secrets ?? {})) {
+      const owner = credentialOwners.get(name);
+      if (owner !== undefined) {
+        throw new ConfigurationError(
+          'INVALID_CONFIG',
+          `secret "${name}" has the name of credential "${owner}"'s password handle; rename the secret`,
+        );
+      }
+      const value = env[envName('E2E_SECRET', name)] ?? entry;
+      if (isSecretValue(value)) {
+        const secret: ResolvedSecret = { name, purpose: 'generic-secret', value };
+        secrets.set(name, secret);
+        allSecrets.set(name, secret);
+      } else {
+        const cause = new ConfigurationError('INVALID_CONFIG', `secret "${name}" ${secretValueProblem(value)}`);
+        if (value !== undefined) throw cause;
+        missing.push({ name, cause });
+      }
     }
-    const secret: ResolvedSecret = { name: credentialSecretName(name), purpose: 'password', value: password };
-    credentials.set(name, { name, username, password: secret });
-    allSecrets.set(secret.name, secret);
+    return { values, missing, invalid: undefined };
+  } catch (cause) {
+    // A normal run still reports an earlier missing value first. Publishers
+    // ignore missing values and surface an invalid declaration instead.
+    return { values, missing, invalid: { cause } };
   }
-  for (const [name, entry] of Object.entries(raw.secrets ?? {})) {
-    const owner = [...credentials.values()].find((credential) => credential.password.name === name);
-    if (owner !== undefined) {
-      throw new ConfigurationError(
-        'INVALID_CONFIG',
-        `secret "${name}" has the name of credential "${owner.name}"'s password handle; rename the secret`,
-      );
-    }
-    const value = env[envName('E2E_SECRET', name)] ?? entry;
-    if (!isSecretValue(value)) {
-      throw new ConfigurationError('INVALID_CONFIG', `secret "${name}" ${secretValueProblem(value)}`);
-    }
-    const secret: ResolvedSecret = { name, purpose: 'generic-secret', value };
-    secrets.set(name, secret);
-    allSecrets.set(name, secret);
-  }
-  return { credentials, secrets, allSecrets };
 }
 
 const CREDENTIAL_KEYS = new Set(['username', 'password']);
@@ -908,7 +951,7 @@ function checkEngineSecrets(
   credentials: ResolvedConfig['credentials'],
 ): void {
   for (const target of targets) {
-    for (const secret of target.engine?.secrets ?? []) {
+    for (const secret of target.engine.secrets ?? []) {
       if (secrets.has(secret.name)) continue;
       const credential = credentialNamed(secret.name, credentials);
       const hint = credential === undefined
@@ -961,6 +1004,10 @@ function resolveAgents(
   }
   const agents = new Map<string, ResolvedAgentConfig>();
   for (const [name, value] of Object.entries(raw ?? {})) {
+    if (value === undefined) {
+      continue;
+    }
+
     if (!AGENT_NAME_PATTERN.test(name)) {
       throw new ConfigurationError(
         'INVALID_CONFIG',
@@ -985,7 +1032,7 @@ function resolveAgents(
 }
 
 function computeConfigDigest(
-  raw: ProjectConfig & { readonly reporters?: unknown; readonly filters?: unknown },
+  raw: ProjectConfig & { readonly reporters?: unknown; readonly filters?: unknown; readonly services?: unknown; readonly telemetry?: unknown },
   projectId: string,
   targets: readonly ResolvedTarget[],
 ): string {
@@ -1005,15 +1052,25 @@ function computeConfigDigest(
   // enters the digest either; the built-in ids digest as they always have,
   // so adding a reporter to a config leaves its cache valid.
   // `failOnSkippedFailure` decides only the exit code, never what runs, and
-  // `maxDuration` only when the run stops. A test filter decides what runs
-  // before any worker starts and never changes what a test does, so adding
-  // one leaves the replays valid, like a reporter.
+  // `maxDuration` only when the run stops. `fullyParallel`, at the top or on
+  // a target, decides which worker runs a test, never what the test does.
+  // A test filter decides what runs before any worker starts and never
+  // changes what a test does, so adding one leaves the replays valid, like
+  // a reporter. A service is a dependency the app uses at runtime, so it
+  // isn't included in the digest either. `telemetry` decides only what the
+  // CLI sends about the run.
   // `targets` digest by declaration below and never enter the clone: an
   // engine holds `secrets.get()` handles, which refuse to serialize.
   const {
+    expect: matchers,
     failOnSkippedFailure: _failOnSkippedFailure,
     maxDuration: _maxDuration,
+    fullyParallel: _fullyParallel,
+    // Where a screenshot is stored never changes what a step records.
+    snapshotPathTemplate: _snapshotPathTemplate,
     filters: _filters,
+    services: _services,
+    telemetry: _telemetry,
     artifacts: _artifacts,
     output: _output,
     trace: _trace,
@@ -1033,13 +1090,18 @@ function computeConfigDigest(
       : { reporters: Array.isArray(reporters) ? reporters.filter((reporter) => typeof reporter === 'string') : structuredCloneJsonSafe(reporters) }),
     ...(agents === undefined ? {} : { agents: digestAgents(agents) }),
     ...(cache === undefined ? {} : { cache: digestCache(cache) }),
+    // A default digests as its top-level spelling, so moving it under `expect`
+    // keeps the recordings. How two images compare never changes what a step
+    // records, so `expect.toHaveScreenshot` stays out.
+    ...(matchers?.timeout === undefined ? {} : { assertionTimeout: matchers.timeout }),
+    ...(matchers?.toPass === undefined ? {} : { toPass: structuredCloneJsonSafe(matchers.toPass) }),
     projectId,
   };
   if (raw.credentials !== undefined) {
     sanitized['credentials'] = Object.fromEntries(
       Object.entries(raw.credentials).map(([name, credential]) => [
         name,
-        { username: credential.username, password: { secretName: name } },
+        { username: credential?.username, password: { secretName: name } },
       ]),
     );
   }
@@ -1055,31 +1117,34 @@ function computeConfigDigest(
 
 /**
  * The agents as the digest records them. Each entry passed `resolveAgents`,
- * so it is a plain options object: its plain options are cloned, its tools
- * named, and its executor reduced to what identifies it.
+ * so it is a plain options object, or `undefined`, which is left out like an
+ * `undefined` tool. Its plain options are cloned, its tools named, and its
+ * executor reduced to what identifies it.
  */
 function digestAgents(agents: NonNullable<ProjectConfig['agents']>): unknown {
   return Object.fromEntries(
-    Object.entries(agents).map(([name, entry]) => {
-      const { tools, executor, ...options } = entry ?? {};
-      return [
-        name,
-        {
-          ...(structuredCloneJsonSafe(options) as Record<string, unknown>),
-          ...(tools === undefined ? {} : { tools: Object.keys(tools).toSorted() }),
-          ...(executor === undefined
-            ? {}
-            : {
-                executor: {
-                  name: executor.name,
-                  ...(executor.version === undefined ? {} : { version: executor.version }),
-                  ...(executor.cache === undefined ? {} : { cache: executor.cache }),
-                  ...(executor.model === undefined ? {} : { model: modelIdentity(executor.model) }),
-                  ...(executor.judge === undefined ? {} : { judge: modelIdentity(executor.judge) }),
-                },
-              }),
-        },
-      ];
+    Object.entries(agents).flatMap(([name, entry]) => {
+      if (entry === undefined) {
+        return [];
+      }
+
+      const { tools, executor, ...options } = entry;
+      const digest = {
+        ...(structuredCloneJsonSafe(options) as Record<string, unknown>),
+        ...(tools === undefined ? {} : { tools: Object.keys(tools).filter((tool) => tools[tool] !== undefined).toSorted() }),
+        ...(executor === undefined
+          ? {}
+          : {
+              executor: {
+                name: executor.name,
+                ...(executor.version === undefined ? {} : { version: executor.version }),
+                ...(executor.cache === undefined ? {} : { cache: executor.cache }),
+                ...(executor.model === undefined ? {} : { model: modelIdentity(executor.model) }),
+                ...(executor.judge === undefined ? {} : { judge: modelIdentity(executor.judge) }),
+              },
+            }),
+      };
+      return [[name, digest]];
     }),
   );
 }

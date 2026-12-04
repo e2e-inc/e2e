@@ -18,6 +18,13 @@ export const STALE_LABEL = 'stale-cleanup';
  */
 export const TAKEOVER_LABEL = 'maintainer takeover';
 
+/**
+ * Label on a community PR whose issue or direction a maintainer has not
+ * decided yet. The stale sweep keeps it open: the wait is on the maintainers,
+ * not the author. `scripts/review-label/stale.ts` keeps its own copy.
+ */
+export const DECISION_LABEL = 'needs:maintainer-decision';
+
 /** Hidden marker that finds the takeover announcement. */
 export const TAKEOVER_MARKER = '<!-- pr-takeover -->';
 
@@ -131,7 +138,7 @@ export function problems(pr: PullRequest): string[] {
     found.push(`A \`${type}\` PR needs an existing issue. Open one if there is none, then add \`Fixes #123\` under \`## Issue\`.`);
   }
   if (!described(pr.body)) {
-    found.push('The description is empty. Fill in `## What`, `## Why`, and `## How it works`.');
+    found.push('The description is empty. Fill in `## Why` and `## What`.');
   }
   if (!filled(section(pr.body, 'Verified'))) {
     found.push('`## Verified` is missing or empty. Say how you checked the change works.');
@@ -253,13 +260,17 @@ export function positiveReactions(pr: Pick<OpenPullRequest, 'reactions'>): numbe
   return pr.reactions.filter(({ content }) => POSITIVE_REACTIONS.has(content)).reduce((total, { count }) => total + count, 0);
 }
 
-/** A community PR the stale sweep closes. Approved PRs, taken over PRs, and ones it closed before are kept. */
+/**
+ * A community PR the stale sweep closes. Approved PRs, taken over PRs, PRs
+ * waiting on a maintainer decision, and ones it closed before are kept.
+ */
 export function isStale(pr: OpenPullRequest, now: Date): boolean {
   return (
     isCommunity(pr.author) &&
     !pr.approved &&
     !pr.labels.includes(STALE_LABEL) &&
     !isTakenOver(pr.labels) &&
+    !pr.labels.includes(DECISION_LABEL) &&
     Date.parse(pr.createdAt) < monthBefore(now).getTime() &&
     positiveReactions(pr) < STALE_REACTIONS
   );

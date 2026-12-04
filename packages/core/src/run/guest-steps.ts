@@ -12,7 +12,7 @@
 import path from 'node:path';
 import { redactSerializedError } from '../internal/errors.ts';
 import { projectRelativePath, type SourceLocation } from '../internal/source.ts';
-import type { SessionVideo } from './records.ts';
+import type { SessionScreenshot, SessionVideo } from './records.ts';
 import type { StepProgress, StepProgressFact, StepRecord, StepRecorder } from './steps.ts';
 
 /** What a session offers the attempt it joins. */
@@ -34,7 +34,7 @@ export interface GuestHost {
   release(): void;
 }
 
-/** Where a joined session's steps and videos go. */
+/** Where a joined session's steps, videos, and screenshots go. */
 export interface GuestSteps {
   /** Takes one progress notification of the session's own recorder, with its record of the step. */
   progress(progress: StepProgress, record: StepRecord): void;
@@ -44,6 +44,13 @@ export interface GuestSteps {
    * closes.
    */
   video(recording: SessionVideo): Promise<void>;
+  /**
+   * Takes a screenshot the session captured. Resolves once the attempt holds
+   * its own copy of the file: the session's host removes the original when it
+   * closes. Optional, since the attempt offering the seat may come from
+   * another installed copy of the package.
+   */
+  screenshot?(capture: SessionScreenshot): Promise<void>;
 }
 
 /**
@@ -60,6 +67,13 @@ export interface GuestSeat<Opened, Taken> {
    * the seat up meanwhile, and what was opened is the caller's to close.
    */
   take(opened: Opened): Taken | undefined;
+  /**
+   * Gives the seat back after the opening failed and its rejection reached
+   * the caller: nothing was opened, so nothing of it is left running in the
+   * test. Optional, since the attempt offering the seat may come from
+   * another installed copy of the package.
+   */
+  release?(): void;
 }
 
 /** What an attempt offers the hosts and sessions a test opens beside its own with `launch()`. */
@@ -95,7 +109,7 @@ export interface AttemptGuests {
  * - `dropped`: counts in the session's own step indexes or artifact ids.
  */
 const FIELDS = {
-  id: 'own', index: 'own', actor: 'own', startedAt: 'own', phase: 'own',
+  id: 'own', index: 'own', actor: 'own', parent: 'own', startedAt: 'own', phase: 'own',
   kind: 'start', api: 'start', label: 'start', source: 'start',
   events: 'told',
   status: 'taken', durationMs: 'taken', observationRevision: 'taken', observationTruncated: 'taken', explanation: 'taken',
@@ -113,6 +127,10 @@ export type GuestResult = Pick<StepRecord, TakenField>;
 
 /** A step of the session as the test's recorder lets it be told, once filed there (`StepRecorder.guest`). */
 export interface GuestRecord {
+  /** The id the test's recorder gave this mirrored step. */
+  readonly id: string;
+  /** Attaches an artifact id from the test's artifact sink to this mirrored step. */
+  attachArtifact(artifactId: string): void;
   /** Tells of the step's progress; an event is kept on the step's record. */
   tell(progress: Exclude<StepProgressFact, { readonly phase: 'start' | 'end' }>): void;
   /** Ends the step with how it went. */
@@ -122,6 +140,8 @@ export interface GuestRecord {
 /** The mirror of one session's steps in a test's record. */
 export interface GuestMirror {
   progress: GuestSteps['progress'];
+  /** The mirrored step currently running for the session's own step id, if any. */
+  step(sessionStepId: string | undefined): GuestRecord | undefined;
   /** Ends the mirror: a step still running is told as cancelled, and what the session reports next is dropped. */
   cut(): void;
 }
@@ -186,6 +206,7 @@ export function mirrorGuestSteps(steps: StepRecorder, actor: string, root: strin
       running.delete(record.id);
       step.filed.end(resultOf(record));
     },
+    step: (sessionStepId) => (sessionStepId === undefined ? undefined : running.get(sessionStepId)?.filed),
     cut: () => {
       cut = true;
       for (const { filed, startedMs } of running.values()) filed.end({ status: 'cancelled', durationMs: Date.now() - startedMs });

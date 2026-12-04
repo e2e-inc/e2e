@@ -6,7 +6,7 @@
  * left a step running on, is closed with it.
  */
 
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { RunEvent } from '../../src/run/events.ts';
@@ -16,13 +16,16 @@ import { engineConfig } from '../helpers/fixture-config.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { resultByTitle, runProject, type FixtureProject } from '../helpers/run-project.ts';
 
-const SUITE = `import { test, describe } from 'e2e';
+const SUITE = `import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test, describe } from 'e2e';
 import { launch } from '@e2e-dev/core';
 import { createFakeEngine, FAKE_APP } from '../../../helpers/fake-engine.ts';
 
 const scene = () => [{ id: 'confirm', role: 'button', name: 'Confirm' }];
 const second = (extra = {}) => createFakeEngine({ video: true, scene, ...extra }).engine;
-const open = (extra) => launch(second(extra), { app: FAKE_APP, handleSignals: false, timeout: 5_000 });
+const open = (extra, options = {}) => launch(second(extra), { app: FAKE_APP, handleSignals: false, timeout: 5_000, ...options });
 
 // Opened while no test runs; each test opens its own session on it.
 const shared = await open();
@@ -70,6 +73,7 @@ test('uses it again', async ({ app }) => {
 test('uses the session opened at the top of the file', async ({ app }) => {
   await app.open();
   await visiting.app.open('/visit');
+  await visiting.app.screenshot('visiting');
 });
 
 test('uses that session again', async ({ app }) => {
@@ -115,6 +119,98 @@ test('never awaits the session it opens', async ({ app }) => {
   await app.open();
   const host = await open({ onStartAttempt: () => new Promise((resolve) => setTimeout(resolve, 300)) });
   host.newSession();
+});
+
+test('never awaits the host it launches', async ({ app }) => {
+  await app.open();
+  open({ onInit: () => new Promise((resolve) => setTimeout(resolve, 300)) });
+});
+
+// Each opening below is awaited and its rejection caught: the test meets the failure, so it has nothing of it left in flight.
+const refusal = async (opening) => {
+  try {
+    await opening;
+  } catch (cause) {
+    return cause.code;
+  }
+  return 'opened';
+};
+
+test('catches a launch refused for its options', async ({ app }) => {
+  await app.open();
+  globalThis.launchReportRefused = { options: await refusal(launch(second(), { app: FAKE_APP, handleSignals: false, bogus: true })) };
+});
+
+test('catches a launch whose engine fails to start', async ({ app }) => {
+  await app.open();
+  globalThis.launchReportRefused.init = await refusal(open({ onInit: () => { throw new Error('no device left'); } }));
+});
+
+test('catches a launch whose working directory cannot be resolved', async ({ app }) => {
+  await app.open();
+  globalThis.launchReportRefused.cwd = await refusal(open({}, { cwd: 42 }));
+});
+
+/** Calls launch with the temporary directory at root: launch names its output directory before its first await, so the variables are back at once. */
+const launchUnder = (root, launching) => {
+  const saved = { TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP };
+  Object.assign(process.env, { TMPDIR: root, TMP: root, TEMP: root });
+  try {
+    return launching();
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+};
+
+test('catches a launch whose options throw when read', async ({ app }) => {
+  await app.open();
+  // Handed to launch as is: spreading the options would call the getter before launch runs.
+  const options = { app: FAKE_APP, handleSignals: false, get artifactsDir() { throw Object.assign(new Error('the artifact mount is missing'), { code: 'NO_MOUNT' }); } };
+  globalThis.launchReportRefused.getter = await refusal(launch(second(), options));
+});
+
+test('catches a launch that cannot make its output directory', async ({ app }) => {
+  await app.open();
+  const scratch = mkdtempSync(path.join(os.tmpdir(), 'e2e-launch-root-'));
+  try {
+    globalThis.launchReportRefused.mkdtemp = await refusal(launchUnder(path.join(scratch, 'missing'), () => open()));
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test('catches a launch that fails to start and then to remove its output directory', async ({ app }) => {
+  await app.open();
+  const scratch = mkdtempSync(path.join(os.tmpdir(), 'e2e-launch-root-'));
+  const root = path.join(scratch, 'temp');
+  mkdirSync(root);
+  try {
+    // A file in place of the output directory's parent once the directory is made, so removing it fails with ENOTDIR, for root too.
+    globalThis.launchReportRefused.cleanup = await refusal(launchUnder(root, () => open({ onInit: () => {
+      renameSync(root, path.join(scratch, 'moved'));
+      writeFileSync(root, '');
+      throw Object.assign(new Error('no device left'), { code: 'NO_DEVICE' });
+    } })));
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test('catches a session refused for its state', async ({ app }) => {
+  await app.open();
+  const host = await open();
+  globalThis.launchReportRefused.state = await refusal(host.newSession({ state: 'not a state' }));
+  await host.close();
+});
+
+test('catches a session whose engine fails to start it', async ({ app }) => {
+  await app.open();
+  const host = await open({ onStartAttempt: () => { throw new Error('the app crashed on launch'); } });
+  globalThis.launchReportRefused.start = await refusal(host.newSession());
+  await host.close();
 });
 
 test('fails a locator on the second session', async ({ app }) => {
@@ -187,12 +283,43 @@ test('passes on its retry', { retries: 1 }, async ({ app }) => {
   if (tries === 1) throw new Error('the first try fails');
 });
 
+test('screenshots from a second session are attached without artifactsDir', { video: 'off' }, async ({ app }) => {
+  await app.open('/');
+  await app.screenshot('main');
+  const host = await open();
+  const second = await host.newSession();
+  await second.app.open('/');
+  await second.app.screenshot('second');
+  await second.app.screenshot('third');
+  await host.close();
+});
+
+test('screenshots from a second session are attached when artifactsDir is set', async ({ app }) => {
+  await app.open('/');
+  const customDir = mkdtempSync(path.join(os.tmpdir(), 'e2e-guest-artifacts-'));
+  globalThis.launchReportCustomArtifactsDir = customDir;
+  const host = await open({}, { artifactsDir: customDir });
+  const second = await host.newSession();
+  await second.app.open('/');
+  globalThis.launchReportCustomScreenshot = await second.app.screenshot('second');
+  await host.close();
+});
+
+test('screenshots from an unclosed second session are attached', async ({ app }) => {
+  await app.open('/');
+  const host = await open();
+  const second = await host.newSession();
+  await second.app.open('/');
+  await second.app.screenshot('left-open-shot');
+});
+
 describe('two members of a serial group', { serial: true }, () => {
   for (const member of ['first', 'second']) {
     test('the ' + member + ' opens a session', async () => {
       const host = await open();
       const session = await host.newSession();
       await session.app.open('/' + member);
+      await session.app.screenshot(member);
       await host.close();
     });
   }
@@ -215,7 +342,11 @@ describe('a launch() session opened inside a test, in the test\'s report', { tim
     ));
   }, 120_000);
 
-  afterAll(() => project?.cleanup());
+  afterAll(() => {
+    project?.cleanup();
+    const customDir = (globalThis as { launchReportCustomArtifactsDir?: string }).launchReportCustomArtifactsDir;
+    if (customDir !== undefined) rmSync(customDir, { recursive: true, force: true });
+  });
 
   const results = () => path.join(project.dir, '.e2e', 'results');
   const attemptsOf = (title: string) => resultByTitle(outcome, title).attempts;
@@ -282,7 +413,7 @@ describe('a launch() session opened inside a test, in the test\'s report', { tim
     // Every session video still on disk is one some attempt kept.
     const { results: ordinary, serialGroups } = outcome.report.run;
     const artifacts = [...ordinary, ...serialGroups].flatMap((result) => result.attempts.flatMap((each) => each.artifacts));
-    const kept = new Set(artifacts.flatMap((artifact) => (artifact.actor === undefined || artifact.path === undefined ? [] : [artifact.path])));
+    const kept = new Set(artifacts.flatMap((artifact) => (artifact.kind !== 'video' || artifact.actor === undefined || artifact.path === undefined ? [] : [artifact.path])));
     const onDisk = readdirSync(results(), { recursive: true, encoding: 'utf8' }).map((file) => file.split(path.sep).join('/')).filter((file) => /\/video\/[^/]*launch-\d/u.test(file));
     expect(onDisk.toSorted()).toEqual([...kept].toSorted());
   });
@@ -298,13 +429,20 @@ describe('a launch() session opened inside a test, in the test\'s report', { tim
   });
 
   it('records the steps a session opened outside every test runs in each test that uses it, and leaves its end to the file', () => {
-    for (const [title, label] of [['uses the session opened at the top of the file', '/visit'], ['uses that session again', '/visit-again']] as const) {
+    for (const [title, expected] of [
+      ['uses the session opened at the top of the file', [[undefined, '/'], ['launch-1', '/visit'], ['launch-1', 'visiting']]],
+      ['uses that session again', [[undefined, '/'], ['launch-1', '/visit-again']]],
+    ] as const) {
       const attempt = attemptOf(title);
       expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
-      expect(attempt.steps.map((step) => [step.actor, step.label])).toEqual([[undefined, '/'], ['launch-1', label]]);
+      expect(attempt.steps.map((step) => [step.actor, step.label])).toEqual(expected);
       // No test opened it, so no test recorded it.
       expect(sessionVideos(title)).toEqual([]);
     }
+    const visitingShots = attemptOf('uses the session opened at the top of the file').artifacts.filter((artifact) => artifact.kind === 'screenshot');
+    expect(visitingShots).toHaveLength(1);
+    expect(visitingShots[0]).toMatchObject({ kind: 'screenshot', actor: 'launch-1', redaction: 'complete' });
+    expect(existsSync(path.join(results(), visitingShots[0]!.path!))).toBe(true);
   });
 
   it('keeps a hosted recording of the session as a link under its name', () => {
@@ -327,6 +465,35 @@ describe('a launch() session opened inside a test, in the test\'s report', { tim
   it('fails the test for an opening the body left in flight, and cancels it without a stray rejection', () => {
     const attempt = attemptOf('never awaits the session it opens');
     expect(attempt.error).toMatchObject({ code: 'STEP_NOT_AWAITED', message: expect.stringContaining('host.newSession()') });
+    expect(attempt.secondaryErrors).toEqual([]);
+    expect(outcome.report.run.errors).toEqual([]);
+    expect(outcome.report.run.results.flatMap((result) => result.attempts).filter((each) => each.error?.code === 'UNHANDLED_REJECTION')).toEqual([]);
+  });
+
+  it('passes a test that awaited a launch or newSession and caught its rejection', () => {
+    const titles = [
+      'catches a launch refused for its options',
+      'catches a launch whose engine fails to start',
+      'catches a launch whose working directory cannot be resolved',
+      'catches a launch whose options throw when read',
+      'catches a launch that cannot make its output directory',
+      'catches a launch that fails to start and then to remove its output directory',
+      'catches a session refused for its state',
+      'catches a session whose engine fails to start it',
+    ];
+    expect(Object.fromEntries(titles.map((title) => [title, attemptOf(title).error?.code ?? attemptOf(title).status]))).toEqual(Object.fromEntries(titles.map((title) => [title, 'passed'])));
+    expect(titles.flatMap((title) => attemptOf(title).secondaryErrors)).toEqual([]);
+    // Each opening did fail, and the test caught what it failed with.
+    const refused = (globalThis as { launchReportRefused?: Record<string, string> }).launchReportRefused;
+    expect(refused).toEqual({ options: 'INVALID_ARGUMENT', init: expect.any(String), cwd: 'ERR_INVALID_ARG_TYPE', getter: 'NO_MOUNT', mkdtemp: 'ENOENT', cleanup: expect.any(String), state: 'INVALID_ARGUMENT', start: expect.any(String) });
+    // The engine's failure, not the cleanup's that came after it.
+    expect(refused!.cleanup).toBe(refused!.init);
+    expect(Object.values(refused!)).not.toContain('opened');
+  });
+
+  it('fails the test for a launch the body left in flight, and cancels it without a stray rejection', () => {
+    const attempt = attemptOf('never awaits the host it launches');
+    expect(attempt.error).toMatchObject({ code: 'STEP_NOT_AWAITED', message: expect.stringContaining('launch()') });
     expect(attempt.secondaryErrors).toEqual([]);
     expect(outcome.report.run.errors).toEqual([]);
     expect(outcome.report.run.results.flatMap((result) => result.attempts).filter((each) => each.error?.code === 'UNHANDLED_REJECTION')).toEqual([]);
@@ -380,15 +547,60 @@ describe('a launch() session opened inside a test, in the test\'s report', { tim
     expect(attempts.map((attempt) => attempt.steps.filter((step) => step.actor === 'launch-1').map((step) => step.label))).toEqual([['/try-1'], ['/try-2']]);
   });
 
-  it('keeps the videos of two serial members\' sessions apart, though they share a directory and a name', () => {
+  it('attaches screenshots taken on a second session to the test attempt and steps, even with video off', () => {
+    const attempt = attemptOf('screenshots from a second session are attached without artifactsDir');
+    expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
+    const shots = attempt.artifacts.filter((artifact) => artifact.kind === 'screenshot');
+    expect(shots.map((shot) => shot.actor)).toEqual([undefined, 'launch-1', 'launch-1']);
+    expect(new Set(shots.map((shot) => shot.path)).size).toBe(3);
+    for (const shot of shots) {
+      expect(shot.redaction).toBe('complete');
+      expect(shot.size).toBeGreaterThan(0);
+      expect(shot.sha256).toMatch(/^[a-f0-9]{64}$/);
+      expect(existsSync(path.join(results(), shot.path!))).toBe(true);
+    }
+    const secondSteps = attempt.steps.filter((step) => step.actor === 'launch-1' && step.api === 'app.screenshot');
+    expect(secondSteps).toHaveLength(2);
+    expect(secondSteps[0]!.artifacts).toEqual([shots[1]!.id]);
+    expect(secondSteps[1]!.artifacts).toEqual([shots[2]!.id]);
+    expect(shots[1]!.producer).toEqual({ kind: 'step', stepId: secondSteps[0]!.id });
+    expect(shots[2]!.producer).toEqual({ kind: 'step', stepId: secondSteps[1]!.id });
+    const trace = readFileSync(path.join(results(), path.dirname(path.dirname(path.dirname(shots[0]!.path!))), 'trace.md'), 'utf8');
+    expect(trace).toContain(path.posix.basename(shots[1]!.path!));
+    expect(trace).toContain(path.posix.basename(shots[2]!.path!));
+  });
+
+  it('attaches screenshots from a second session when artifactsDir is set, leaving the original on disk', () => {
+    const attempt = attemptOf('screenshots from a second session are attached when artifactsDir is set');
+    expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
+    const shots = attempt.artifacts.filter((artifact) => artifact.kind === 'screenshot' && artifact.actor === 'launch-1');
+    expect(shots).toHaveLength(1);
+    expect(existsSync(path.join(results(), shots[0]!.path!))).toBe(true);
+    const original = (globalThis as { launchReportCustomScreenshot?: string }).launchReportCustomScreenshot!;
+    expect(existsSync(original)).toBe(true);
+  });
+
+  it('attaches screenshots from a second session the test never closed', () => {
+    const attempt = attemptOf('screenshots from an unclosed second session are attached');
+    expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
+    const shots = attempt.artifacts.filter((artifact) => artifact.kind === 'screenshot' && artifact.actor === 'launch-1');
+    expect(shots).toHaveLength(1);
+    expect(existsSync(path.join(results(), shots[0]!.path!))).toBe(true);
+  });
+
+  it('keeps the videos and screenshots of two serial members\' sessions apart, though they share a directory and a name', () => {
     const [group] = outcome.report.run.serialGroups;
     const videos = group!.attempts[0]!.artifacts.filter((artifact) => artifact.kind === 'video' && artifact.actor !== undefined);
     expect(videos.map((video) => video.actor)).toEqual(['launch-1', 'launch-1']);
     expect(new Set(videos.map((video) => video.path)).size).toBe(2);
     for (const video of videos) expect(existsSync(path.join(results(), video.path!))).toBe(true);
+    const shots = group!.attempts[0]!.artifacts.filter((artifact) => artifact.kind === 'screenshot' && artifact.actor !== undefined);
+    expect(shots.map((shot) => shot.actor)).toEqual(['launch-1', 'launch-1']);
+    expect(new Set(shots.map((shot) => shot.path)).size).toBe(2);
+    for (const shot of shots) expect(existsSync(path.join(results(), shot.path!))).toBe(true);
     expect(group!.attempts[0]!.members.map((member) => member.steps.filter((step) => step.actor !== undefined).map((step) => [step.actor, step.label]))).toEqual([
-      [['launch-1', '/first']],
-      [['launch-1', '/second']],
+      [['launch-1', '/first'], ['launch-1', 'first']],
+      [['launch-1', '/second'], ['launch-1', 'second']],
     ]);
   });
 });
