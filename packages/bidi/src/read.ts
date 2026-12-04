@@ -249,6 +249,31 @@ function frameSelectors(expression: LocatorExpression, into: Set<string>): Set<s
   return into;
 }
 
+/**
+ * The frame selectors along an expression, outermost first, as the web
+ * engine reads them: an `or()` whose sides go through different frames is
+ * refused before anything is read, since no document holds both.
+ */
+function framesAlong(expression: LocatorExpression): readonly string[] {
+  switch (expression.kind) {
+    case 'union': {
+      const left = framesAlong(expression.left);
+      const right = framesAlong(expression.right);
+      if (left.length !== right.length || left.some((selector, index) => selector !== right[index])) throw unsupported('locator.or requires both branches in the same document');
+      return left;
+    }
+    case 'query':
+      return expression.scope === undefined ? [] : framesAlong(expression.scope);
+    case 'filter':
+    case 'index':
+      return framesAlong(expression.source);
+    case 'selector':
+      return [];
+    case 'frame':
+      return [expression.selector, ...framesAlong(expression.source)];
+  }
+}
+
 /** A selector name no page selector can be: it stands for one `frame` part's matches. */
 const FRAME_MARK = '\u0000frame:';
 
@@ -261,6 +286,7 @@ const FRAME_MARK = '\u0000frame:';
  */
 export async function locateInTab(tab: Tab, context: ReadContext, expression: LocatorExpression, deadline: number): Promise<{ readonly nodes: readonly SemanticNode[]; readonly screen: EngineSnapshot }> {
   const framed = hasFrame(expression);
+  if (framed) framesAlong(expression);
   const selectors = [...new Set([...expressionSelectors(expression), ...(framed ? frameSelectors(expression, new Set()) : [])])];
   const read = await capture({ tab, context, mode: 'all', enterFrames: framed, selectors, deadline }, tab.context, [], MAX_LOCATE_NODES);
   const order = new Map<string, number>();

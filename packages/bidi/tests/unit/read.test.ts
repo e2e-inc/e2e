@@ -225,6 +225,35 @@ describe('locateInTab', () => {
     await expect(locateInTab(new Tab(new BidiConnection(framedPage()), 'top'), readContext(), expression, Date.now() + 5_000)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
   });
 
+  it('refuses or() of locators through different frames before it reads the page', async () => {
+    let sent = 0;
+    const page = framedPage();
+    const counting: BidiTransport = {
+      ...page,
+      send: (message) => {
+        sent += 1;
+        page.send(message);
+      },
+    };
+    const union: LocatorExpression = {
+      kind: 'union',
+      left: { kind: 'frame', selector: '#f', source: { kind: 'selector', selector: 'div' } },
+      right: { kind: 'frame', selector: '#missing', source: { kind: 'selector', selector: 'span' } },
+    };
+    await expect(locateInTab(new Tab(new BidiConnection(counting), 'top'), readContext(), union, Date.now() + 5_000)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', retryable: false, message: /same document/ });
+    expect(sent).toBe(0);
+  });
+
+  it('answers or() of locators through the same frame', async () => {
+    const union: LocatorExpression = {
+      kind: 'union',
+      left: { kind: 'frame', selector: '#f', source: { kind: 'selector', selector: 'article' } },
+      right: { kind: 'frame', selector: '#f', source: { kind: 'selector', selector: 'form' } },
+    };
+    const { nodes } = await locateInTab(new Tab(new BidiConnection(framedPage()), 'top'), readContext(), union, Date.now() + 5_000);
+    expect(nodes.map((found) => found.role)).toEqual(['form']);
+  });
+
   it('answers a filter of a frame locator in the frame document', async () => {
     const expression: LocatorExpression = { kind: 'filter', source: { kind: 'frame', selector: '#f', source: { kind: 'selector', selector: 'form' } }, has: button };
     const { nodes } = await locateInTab(new Tab(new BidiConnection(framedPage()), 'top'), readContext(), expression, Date.now() + 5_000);
