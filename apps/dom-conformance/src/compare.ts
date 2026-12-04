@@ -90,15 +90,18 @@ function shown(value: string | undefined, against: string | undefined): string {
 /** A raw node's `parent` is an index, which moves whenever a node before it is added: the parent's label is compared in its place. */
 const POSITIONAL = new Set(['parent', 'depth']);
 
-/** A field value that says nothing about a node: unset, off, or a box, whose presence the label's node already implies. */
-const SILENT = new Set(['null', 'false', '""', '"none"', '"box"']);
+/** A field value that says nothing about a node: unset or off. */
+const SILENT = new Set(['null', 'false', '""']);
+
+/** A field's own way of saying nothing: a box stands for any measured box, and the label's node already implies one. */
+const SILENT_IN: Readonly<Record<string, string>> = { inputPurpose: '"none"', rect: '"box"', origin: '"box"' };
 
 /**
  * What a node only one side has says, beyond its label: a change to its text,
  * value, or states must change the difference it is listed as.
  */
 function saysOf(node: Placed): string {
-  const fields = [...fieldsOf(node.entry)].filter(([field, value]) => !POSITIONAL.has(field) && field !== 'role' && field !== 'name' && !SILENT.has(value));
+  const fields = [...fieldsOf(node.entry)].filter(([field, value]) => !POSITIONAL.has(field) && field !== 'role' && field !== 'name' && !SILENT.has(value) && SILENT_IN[field] !== value);
   return [`under ${node.parent}`, ...fields.map(([field, value]) => `${field}=${value}`)].join(' ');
 }
 
