@@ -1,0 +1,279 @@
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { FIRST_SCREEN, type EngineFixtureContext } from '@e2e-dev/core/lib/engine/index';
+import { protocolEngine } from '@e2e-dev/core/lib/engine/protocol/client';
+import type { Locator, WindowContext, WindowScreen } from '@e2e-dev/core/lib/types';
+import { ATTEMPT_TARGET, attemptFixtures } from '../helpers/attempt-fixtures.ts';
+import { createFakeEngine, type FakeEngineBehavior, type FakeEngineHandle } from '../helpers/fake-engine.ts';
+import { installFakeModel, judgment } from '../helpers/fake-model.ts';
+
+/** The context of an attempt on a fake engine that declares `screens`, with everything a test reads back. */
+function windowed(behavior: FakeEngineBehavior = {}, engineOf: (fake: FakeEngineHandle) => FakeEngineHandle['engine'] = (fake) => fake.engine) {
+  const fake = createFakeEngine({ screens: {}, ...behavior });
+  const { fixtures, steps } = attemptFixtures(engineOf(fake));
+  return {
+    fake,
+    fixtures,
+    steps,
+    windows: fake.screens!,
+    // Read on use: making the context is itself what some tests check.
+    get context(): WindowContext {
+      return fixtures.context as WindowContext;
+    },
+  };
+}
+
+/** What `act` threw or rejected with: some refusals are thrown before a promise exists. */
+async function failure(act: () => unknown): Promise<unknown> {
+  try {
+    await act();
+    return undefined;
+  } catch (error) {
+    return error;
+  }
+}
+
+/** The screens the engine calls named, for the calls whose method starts with `method`. */
+const screensNamed = (fake: FakeEngineHandle, method: string): (string | undefined)[] =>
+  fake.operations.filter((operation) => operation.method.startsWith(method)).map((operation) => operation.screen);
+
+const apis = (steps: { all(): readonly { api: string; status: string }[] }): string[] => steps.all().map((step) => `${step.api}:${step.status}`);
+
+describe('the context fixture', () => {
+  it('is named default, on the target, holding the same app and screen as the fixtures', () => {
+    const { fixtures, context } = windowed();
+    expect(context.name).toBe('default');
+    expect(context.target).toBe(ATTEMPT_TARGET);
+    expect(context.app).toBe(fixtures.app);
+    expect(context.screen).toBe(fixtures.screen);
+    expect(fixtures.context).toBe(context);
+  });
+
+  it('reads its agent on first use, not when the context is made', async () => {
+    // No agent is configured: the context is made all the same, and only reading its agent fails, as the fixture does.
+    const bare = windowed();
+    const refused = await failure(() => bare.fixtures.agent);
+    expect(refused).toBeInstanceOf(Error);
+    expect(await failure(() => bare.context.agent)).toEqual(refused);
+
+    const model = installFakeModel(() => judgment(true, 'it is'));
+    const fake = createFakeEngine({ screens: {} });
+    const { fixtures } = attemptFixtures(fake.engine, { config: { agents: { default: { model } } } });
+    expect(fixtures.context.agent).toBe(fixtures.agent);
+  });
+
+  it('has no screens of its own on an engine that declares none', () => {
+    const { fixtures } = attemptFixtures(createFakeEngine().engine);
+    const { context } = fixtures;
+    expect([context.name, context.target]).toEqual(['default', ATTEMPT_TARGET]);
+    expect(context.screen).toBe(fixtures.screen);
+    expect(Object.keys(context).filter((key) => ['screens', 'waitForScreen', 'newScreen'].includes(key))).toEqual([]);
+    expect('title' in context.screen || 'activate' in context.screen).toBe(false);
+  });
+});
+
+describe('context.screens', () => {
+  it('lists the screens in engine order, the first being the screen fixture, one object per screen', async () => {
+    const { fixtures, context, windows } = windowed();
+    expect(await context.screens()).toEqual([fixtures.screen]);
+    expect((await context.screens())[0]).toBe(fixtures.screen);
+    windows.add('Receipt');
+    windows.add('Help');
+    const listed = await context.screens();
+    expect(await Promise.all(listed.map((screen) => screen.title()))).toEqual(['Main', 'Receipt', 'Help']);
+    expect(listed[0]).toBe(fixtures.screen);
+    const again = await context.screens();
+    expect(again).toHaveLength(3);
+    again.forEach((screen, index) => expect(screen).toBe(listed[index]));
+    expect(listed[1]).not.toBe(listed[2]);
+  });
+
+  it('filters by title, a string whole and a RegExp tested, and refuses any other option', async () => {
+    const { fixtures, context, windows } = windowed();
+    windows.add('Receipt');
+    windows.add('Receipt 2');
+    const [, receipt, second] = await context.screens();
+    expect(await context.screens({ title: 'Receipt' })).toEqual([receipt]);
+    expect((await context.screens({ title: 'Receipt' }))[0]).toBe(receipt);
+    const matched = await context.screens({ title: /^Receipt/ });
+    expect(matched).toHaveLength(2);
+    expect(matched[0]).toBe(receipt);
+    expect(matched[1]).toBe(second);
+    expect((await context.screens({ title: 'Main' }))[0]).toBe(fixtures.screen);
+    expect(await context.screens({ title: 'receipt' })).toEqual([]);
+    expect(await failure(() => context.screens({ url: '/receipt' } as never))).toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('url') });
+    expect(await failure(() => context.screens({ title: 5 } as never))).toMatchObject({ code: 'INVALID_ARGUMENT' });
+  });
+});
+
+describe('context.waitForScreen', () => {
+  it('resolves with the screen that opened during the trigger, as a step', async () => {
+    const { fake, fixtures, context, windows, steps } = windowed();
+    windows.add('Already open');
+    const popup = await context.waitForScreen(async () => {
+      windows.add('Popup');
+    });
+    expect(await popup.title()).toBe('Popup');
+    expect(popup).not.toBe(fixtures.screen);
+    expect((await context.screens())[2]).toBe(popup);
+    expect(steps.all()[0]).toMatchObject({ api: 'context.waitForScreen', status: 'passed' });
+    // Waiting for it made no screen the active one.
+    expect(fake.operations.some((operation) => operation.method.startsWith('screens.activate'))).toBe(false);
+    expect(windows.list().map((screen) => screen.active)).toEqual([true, false, false]);
+  });
+
+  it('keeps looking after the trigger returned, for a screen that opens a little later', async () => {
+    const { context, windows } = windowed();
+    const popup = await context.waitForScreen(async () => {
+      setTimeout(() => windows.add('Late'), 30);
+    });
+    expect(await popup.title()).toBe('Late');
+  });
+
+  it('fails with ACTION_FAILED when no screen opens in time, and refuses a trigger that is no function', async () => {
+    const { context, steps } = windowed();
+    expect(await failure(() => context.waitForScreen(async () => undefined, { timeout: 60 }))).toMatchObject({
+      code: 'ACTION_FAILED',
+      message: expect.stringContaining('no screen opened in time'),
+    });
+    expect(steps.all().at(-1)).toMatchObject({ api: 'context.waitForScreen', status: 'failed' });
+    expect(await failure(() => context.waitForScreen(5 as never))).toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(await failure(() => context.waitForScreen(async () => undefined, { within: 5 } as never))).toMatchObject({ code: 'INVALID_ARGUMENT' });
+    // Neither refusal ran as a step.
+    expect(steps.all()).toHaveLength(1);
+  });
+});
+
+describe('a screen of the context', () => {
+  it('names itself on every engine call it makes', async () => {
+    const { fake, context, windows } = windowed();
+    const id = windows.add('Popup');
+    const popup = (await context.screens())[1]!;
+    fake.operations.length = 0;
+    await popup.getByRole('button').tap();
+    await popup.tree();
+    expect(fake.operations.map((operation) => operation.method)).toEqual(['locate', 'perform(node-1,tap)', 'observe']);
+    expect(new Set(fake.operations.map((operation) => operation.screen))).toEqual(new Set([id]));
+  });
+
+  it('reads its title and whether it closed from the engine, and activates and closes by its id', async () => {
+    const { fake, fixtures, context, windows, steps } = windowed();
+    const id = windows.add('Popup');
+    const [first, popup] = (await context.screens()) as [WindowScreen, WindowScreen];
+    expect([await first.title(), await popup.title()]).toEqual(['Main', 'Popup']);
+    expect([await first.isClosed(), await popup.isClosed()]).toEqual([false, false]);
+
+    await popup.activate();
+    expect(windows.list().map((screen) => screen.active)).toEqual([false, true]);
+    // The first screen is named by the constant, not by its id: it is another one after a relaunch.
+    await (fixtures.screen as WindowScreen).activate();
+    expect(windows.list().map((screen) => screen.active)).toEqual([true, false]);
+    await popup.close();
+    expect(fake.operations.map((operation) => operation.method).filter((method) => !method.startsWith('screens.list'))).toEqual([
+      `screens.activate(${id})`,
+      `screens.activate(${FIRST_SCREEN})`,
+      `screens.close(${id})`,
+    ]);
+    expect(apis(steps)).toEqual(['screen.activate:passed', 'screen.activate:passed', 'screen.close:passed']);
+
+    expect(await popup.isClosed()).toBe(true);
+    expect(await failure(() => popup.title())).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('the screen has closed') });
+    expect(await context.screens()).toEqual([first]);
+    expect(await failure(() => popup.activate())).toMatchObject({ code: 'ACTION_FAILED' });
+  });
+
+  it('refuses a locator another screen made, and takes one that names no screen', async () => {
+    const { fixtures, context, windows } = windowed({ fixtures: true });
+    windows.add('Popup');
+    const popup = (await context.screens())[1]!;
+    const foreign = { code: 'INVALID_LOCATOR', message: expect.stringContaining('belongs to another screen') };
+    expect(await failure(() => fixtures.screen.getByRole('button').dragTo(popup.getByRole('button')))).toMatchObject(foreign);
+    expect(await failure(() => popup.getByRole('button').or(fixtures.screen.getByRole('button')))).toMatchObject(foreign);
+    expect(await failure(() => popup.scrollUntilVisible(fixtures.screen.getByRole('button')))).toMatchObject(foreign);
+    // An engine fixture's locator is on the active screen, whichever that is, so it goes with any screen.
+    const gadget = (fixtures as unknown as { gadget: { frame(): { getByRole(role: string): Locator } } }).gadget;
+    expect(await failure(() => popup.getByRole('button').or(gadget.frame().getByRole('button')))).toBeUndefined();
+    expect(await failure(() => popup.getByRole('button').or(popup.getByText('Submit')))).toBeUndefined();
+  });
+});
+
+describe('context.newScreen', () => {
+  it('is there only when the engine opens screens, and returns the blank screen it opened', async () => {
+    expect('newScreen' in windowed().context).toBe(false);
+
+    const { fake, context, windows, steps } = windowed({ screens: { open: true } });
+    const opened = await (context as WindowContext & { newScreen(): Promise<WindowScreen> }).newScreen();
+    expect(await opened.title()).toBe('');
+    expect((await context.screens())[1]).toBe(opened);
+    expect(windows.list().map((screen) => screen.active)).toEqual([true, false]);
+    expect(steps.all()[0]).toMatchObject({ api: 'context.newScreen', status: 'passed' });
+    await opened.getByRole('button').tap();
+    expect(screensNamed(fake, 'perform')).toEqual([windows.list()[1]!.id]);
+  });
+});
+
+/** Members that say which target and which screen they were made for. */
+const members = (calls: string[]) => ({
+  context: (context: EngineFixtureContext) =>
+    context.fixture('context', {
+      async ping(): Promise<string> {
+        calls.push('ping');
+        return context.targetName;
+      },
+    }, { ping: { kind: 'resource' } }),
+  screen: (context: EngineFixtureContext) =>
+    context.fixture('screen', {
+      async whoami(): Promise<string | undefined> {
+        calls.push(`whoami:${context.operation().screen}`);
+        return context.operation().screen;
+      },
+    }, { whoami: { kind: 'resource' } }),
+});
+
+type WithMembers = Omit<WindowContext, 'screens'> & { ping(): Promise<string>; screens(): Promise<readonly (WindowScreen & { whoami(): Promise<string | undefined> })[]> };
+
+describe('engine members', () => {
+  it('adds the context members to the context, and the screen members to each screen over its own id', async () => {
+    const { fake, context, windows, steps } = windowed({ members });
+    const id = windows.add('Popup');
+    const own = context as WithMembers;
+    expect(await own.ping()).toBe(ATTEMPT_TARGET);
+    const [first, popup] = await own.screens();
+    expect(await first!.whoami()).toBe(FIRST_SCREEN);
+    expect(await popup!.whoami()).toBe(id);
+    expect(fake.fixtureCalls).toEqual(['ping', `whoami:${FIRST_SCREEN}`, `whoami:${id}`]);
+    expect(apis(steps)).toEqual(['context.ping:passed', 'screen.whoami:passed', 'screen.whoami:passed']);
+    // The core members are still there beside them.
+    expect(await popup!.title()).toBe('Popup');
+  });
+
+  it.each([
+    ['context', 'name', 'the engine\'s context member "name" would replace the core one'],
+    ['screen', 'getByRole', 'the engine\'s screen member "getByRole" would replace the core one'],
+    ['screen', 'title', 'the engine\'s screen member "title" would replace the core one'],
+  ] as const)('refuses a %s member named %s, which a core member already is', async (where, name, message) => {
+    const colliding = () => ({
+      [where]: (context: EngineFixtureContext) => context.fixture(where, { [name]: async () => 'engine' }, { [name]: { kind: 'resource' } } as never),
+    });
+    const { fixtures } = windowed({ members: colliding });
+    expect(await failure(() => fixtures.context)).toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining(message) });
+  });
+
+  it('reach the context and its screens of an engine served over the protocol, with the screen named on the wire', async () => {
+    const { fake, fixtures, context, windows } = windowed({ members }, (served) => protocolEngine(served.engine));
+    const signal = new AbortController().signal;
+    const served = protocolEngine(fake.engine);
+    await served.init!({ runId: 'run', targetName: ATTEMPT_TARGET, projectRoot: process.cwd(), app: {}, env: {}, headed: false, workerSlot: 0, signal, log: () => {} });
+    onTestFinished(() => served.dispose!({ signal, timeoutMs: 1_000 }));
+    expect(fixtures.context).toBe(context);
+    const id = windows.add('Popup');
+    const own = context as WithMembers;
+    expect(await own.ping()).toBe(ATTEMPT_TARGET);
+    const [first, popup] = await own.screens();
+    expect(await popup!.whoami()).toBe(id);
+    await first!.getByRole('button').tap();
+    await popup!.getByRole('button').tap();
+    await popup!.activate();
+    expect(screensNamed(fake, 'perform')).toEqual([FIRST_SCREEN, id]);
+    expect(fake.operations.at(-1)).toMatchObject({ method: `screens.activate(${id})` });
+  });
+});
