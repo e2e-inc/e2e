@@ -12,7 +12,7 @@ test.describe('permission prompt', () => {
   });
 
   const ALERT_PLATFORMS = process.env.CI === 'true' ? { platforms: ['android'] } : {};
-  // On the CI Mac (blacksmith-6vcpu-macos-26) the microphone alert makes the
+  // On the CI Mac the microphone alert makes the
   // iOS runner's main thread overrun its watchdog on `device.alert`, on every
   // run so far, and a wedged runner fails whatever follows; a Mac at a desk
   // passes. In CI both alert tests run on Android only until agent-device's
