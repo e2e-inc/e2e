@@ -318,8 +318,10 @@ export class BidiSurface {
 
   /** Opens the attempt's user context and its first tab, launching the browser again if it went away. */
   async startAttempt(context: EngineAttemptContext): Promise<void> {
-    await this.ensureRunning();
     const generation = (this.generation += 1);
+    await this.ensureRunning();
+    // A relaunch that outlived the launch timeout: the harness has ended this attempt, so nothing of it is installed.
+    if (generation !== this.generation || context.signal.aborted) throw superseded();
     this.attempt = context;
     this.artifactCounter = 0;
     this.dialogs.reset();
