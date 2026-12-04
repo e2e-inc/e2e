@@ -81,7 +81,7 @@ export interface NodeOps {
    * included; an element that lays out none (`display: none`) is not scrolled.
    */
   scrollIntoViewIfNeeded(): boolean;
-  /** Selects the whole content of the element, which holds focus: a field's value, or an editing host's text. False, with nothing selected, when the element takes no text: focus fell back to the page. */
+  /** Selects the whole content of the element, which holds focus: a field's value, or an editing host's text. False, with nothing selected, when the element takes no text (focus fell back to the page) or is a frame, whose content is another document's. */
   selectAll(): boolean;
   /**
    * Scrolls by a distance the element's scroll container along that axis:
@@ -433,8 +433,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       return true;
     },
     selectAll() {
-      if (!ops.takesText()) return false;
       const target = live();
+      // A frame takes the keys, but its content is another document's to select: a selection here would leave the Delete nothing to remove there.
+      if (!ops.takesText() || target.tagName === 'IFRAME' || target.tagName === 'WEBVIEW') return false;
       if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
         try {
           target.select();
