@@ -44,7 +44,7 @@ export function placeMasks(selector: string): MaskState {
 
   const resume: Animation[] = [];
   const layer = document.createElement('div');
-  /** Everything a placement changed in the page, taken back. */
+  /** Takes back what a placement left in the page: the sheets, the layer, and the animations it cancelled. One it finished stays at its end. */
   const undo = (): void => {
     for (const root of adopted) root.adoptedStyleSheets = root.adoptedStyleSheets.filter((sheet) => sheet !== caret);
     layer.remove();
