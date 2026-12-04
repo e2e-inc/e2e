@@ -143,6 +143,22 @@ const LIBRARY = `(() => {
     const ordered = new Set(found);
     return [...ordered].sort((a, b) => (a === b ? 0 : a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
   };
+  // An iframe the reader listed, by its selector: the path in the document, then the positions inside each shadow root
+  // on the way, joined by ' >>> '. A separator inside an attribute value has a quote after it; the positions have none.
+  const frameAt = (selector) => {
+    const [outer, ...inner] = selector.split(/ >>> (?=[^"]*$)/);
+    let found = document.querySelector(outer);
+    for (const segment of inner) {
+      let at = found === null ? null : shadowOf(found);
+      for (const step of segment.split(' > ')) {
+        const match = /^(.+):nth-child\\((\\d+)\\)$/.exec(step);
+        const child = at === null || match === null ? undefined : at.children[Number(match[2]) - 1];
+        at = child !== undefined && child.tagName.toLowerCase() === match[1] ? child : null;
+      }
+      found = at;
+    }
+    return found;
+  };
   const REF_KEY = Symbol.for('e2e.observation.ref');
   return {
     read(options, selectors) {
@@ -177,8 +193,8 @@ const LIBRARY = `(() => {
       return active === null ? null : nodeOp(active, name, args);
     },
     frameBox(selector, x, y) {
-      const frame = queryAll(selector)[0];
-      if (frame === undefined) return null;
+      const frame = frameAt(selector);
+      if (frame === null) return null;
       const box = frame.getBoundingClientRect();
       const style = getComputedStyle(frame);
       const left = box.left + frame.clientLeft + (parseFloat(style.paddingLeft) || 0);

@@ -1641,8 +1641,28 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
    * observation, and never stored. This is the one place a selector is
    * derived: each `namedSelectorOf` probe is a document-wide query, and no
    * runner consumes a per-node selector, so neither read mode pays for one.
+   *
+   * A selector stops at a shadow root, so an iframe inside one is found
+   * through its host: the host's path in the document, then, for each shadow
+   * root on the way, the positions from that root down, joined by ` >>> `
+   * (`frameAt` in `page-lib.ts` walks it). Two components with the same
+   * inside keep their iframes apart.
    */
-  const frameSelectorOf = (el: Element): string => pathTo(el).selector;
+  const frameSelectorOf = (el: Element): string => {
+    const segments: string[] = [];
+    let at = el;
+    for (let root = at.getRootNode(); root instanceof ShadowRoot; root = at.getRootNode()) {
+      const steps: string[] = [];
+      for (let current: Element | null = at; current !== null; current = current.parentElement) {
+        const siblings = current.parentElement?.children ?? root.children;
+        steps.unshift(`${current.tagName.toLowerCase()}:nth-child(${Array.prototype.indexOf.call(siblings, current) + 1})`);
+      }
+      segments.unshift(steps.join(' > '));
+      at = root.host;
+    }
+    segments.unshift(pathTo(at).selector);
+    return segments.join(' >>> ');
+  };
 
   /**
    * The role both read modes report for one element.
