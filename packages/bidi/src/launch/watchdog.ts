@@ -47,6 +47,19 @@ export function startWatchdog(pid: number, profile: string): Watchdog {
   };
 }
 
+/**
+ * When the process `pid` started, as `ps` prints it, or undefined when no
+ * such process runs (or on Windows, which has no `ps`). Two reads that agree
+ * name the same process: a process id another process took over has another
+ * start time.
+ */
+function startedAt(pid: number): string | undefined {
+  if (process.platform === 'win32') return undefined;
+  const answer = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' });
+  const started = answer.status === 0 ? answer.stdout.trim() : '';
+  return started === '' ? undefined : started;
+}
+
 /** Kills the process `pid` and, on POSIX, the group it leads. */
 function killGroup(pid: number): void {
   if (process.platform === 'win32') {
@@ -66,6 +79,8 @@ function killGroup(pid: number): void {
 
 /** Waits on stdin, then cleans up after a worker that went away without releasing the browser. */
 function watch(pid: number, profile: string): void {
+  // Read first, while the browser that was just spawned is surely the process at `pid`.
+  const browserStarted = startedAt(pid);
   let released = false;
   let exited = false;
   let heard = '';
@@ -84,7 +99,9 @@ function watch(pid: number, profile: string): void {
     if (done) return;
     done = true;
     if (!released) {
-      if (!exited) killGroup(pid);
+      // The worker may have died before it could say the browser exited: the process at `pid` is killed only while it is still the browser.
+      const stillBrowser = process.platform === 'win32' || (browserStarted !== undefined && startedAt(pid) === browserStarted);
+      if (!exited && stillBrowser) killGroup(pid);
       // The browser's helpers can hold files for a moment after the kill.
       rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }

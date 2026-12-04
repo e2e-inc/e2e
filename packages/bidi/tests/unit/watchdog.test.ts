@@ -34,11 +34,11 @@ function alive(pid: number): boolean {
  * its own with a helper in it, and that browser's watchdog, prints the two
  * process ids, then waits, or releases the watchdog and exits when `release`.
  */
-function worker(profile: string, release: boolean): Promise<{ readonly worker: number; readonly browser: number; readonly helper: number }> {
+function worker(profile: string, release: boolean, browserCommand = 'sleep 300 & echo $!; wait'): Promise<{ readonly worker: number; readonly browser: number; readonly helper: number }> {
   const script = `
     import { spawn } from 'node:child_process';
     const { startWatchdog } = await import(${JSON.stringify(WATCHDOG)});
-    const browser = spawn('/bin/sh', ['-c', 'sleep 300 & echo $!; wait'], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    const browser = spawn('/bin/sh', ['-c', ${JSON.stringify(browserCommand)}], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
     browser.stdout.once('data', (helper) => {
       const watchdog = startWatchdog(browser.pid, ${JSON.stringify(profile)});
       console.log(JSON.stringify({ worker: process.pid, browser: browser.pid, helper: Number(String(helper).trim()) }));
@@ -74,6 +74,15 @@ describe.skipIf(process.platform === 'win32')('the browser watchdog', () => {
       },
       { timeout: 10_000, interval: 100 },
     );
+  });
+
+  it('removes the profile but kills nothing when the browser had already exited', async () => {
+    const profile = profileDir('exited');
+    // The stand-in browser prints a helper id and exits at once, before the worker can say so.
+    const pids = await worker(profile, false, 'echo 0; exit 0');
+    await vi.waitFor(() => expect(alive(pids.browser)).toBe(false), { timeout: 10_000, interval: 50 });
+    spawnSync('kill', ['-9', String(pids.worker)]);
+    await vi.waitFor(() => expect(existsSync(profile)).toBe(false), { timeout: 10_000, interval: 100 });
   });
 
   it('leaves everything alone once the worker released it', async () => {

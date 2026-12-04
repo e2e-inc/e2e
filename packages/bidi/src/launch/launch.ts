@@ -98,11 +98,8 @@ async function spawnBrowser(options: LaunchOptions, profile: string, watchdogs: 
   const child = spawn(options.executable, args, { env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
   installExitHook();
   live.add(child);
-  if (child.pid !== undefined) {
-    const watchdog = startWatchdog(child.pid, profile);
-    watchdogs.push(watchdog);
-    child.once('exit', () => watchdog.exited());
-  }
+  const watchdog = child.pid === undefined ? undefined : startWatchdog(child.pid, profile);
+  if (watchdog !== undefined) watchdogs.push(watchdog);
   child.once('exit', () => {
     live.delete(child);
     // The browser leads its process group, and its helpers can outlive it when it crashes: the group goes with it, while its id still names this browser's group.
@@ -113,6 +110,8 @@ async function spawnBrowser(options: LaunchOptions, profile: string, watchdogs: 
         // No helper was left.
       }
     }
+    // Only once the group is gone: a worker killed before this line leaves the group to the watchdog.
+    watchdog?.exited();
   });
   let output = '';
   const endpoint = new Promise<string>((resolve, reject) => {
