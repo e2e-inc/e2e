@@ -109,6 +109,8 @@ async function loadBlank(connection: BidiConnection, context: string, url: strin
         headers: [{ name: 'content-type', value: { type: 'string', value: 'text/html; charset=utf-8' } }],
         body: { type: 'string', value: '<!doctype html><title></title>' },
       })
+      // A request left blocked would keep the navigation below waiting for good; failed, it ends the navigation with an error.
+      .catch(() => connection.send('network.failRequest', { request: event.request.request }))
       .catch(() => undefined);
   });
   try {
