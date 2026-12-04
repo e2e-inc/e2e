@@ -261,6 +261,8 @@ export interface ActionDetails {
   readonly hoverAt: { readonly point: Point };
   /** The dispatched start and end. Mobile engines have no `dragAt`. */
   readonly dragAt: { readonly from: Point; readonly to: Point };
+  /** The dispatched start and end. Only engines with the `swipeTo` pointer kind have `swipeAt`. */
+  readonly swipeAt: { readonly from: Point; readonly to: Point };
 }
 
 /** What every `onAction` event carries. */
@@ -927,6 +929,8 @@ export interface TestOptions {
   only?: boolean;
   /** Platforms the test runs on; other targets skip it. Innermost wins. */
   platforms?: readonly string[];
+  /** Names of the config's targets the test runs on; other targets skip it. A name the config does not declare is a `COLLECTION_ERROR`. Innermost wins. */
+  targets?: readonly string[];
   /** Session a setup test saved, restored before the body runs. */
   session?: string;
   /** Extra context for agent steps; layers are concatenated outermost first. */
