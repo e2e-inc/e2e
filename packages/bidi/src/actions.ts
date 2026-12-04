@@ -350,15 +350,39 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
       try {
         state = await op(step, 'readChecked');
       } catch (cause) {
-        // The app answered the click by replacing the control: the click did its work.
-        if (!read && isGone(cause)) return true;
-        throw cause;
+        // The control left the page before its state was read: a todo list removes a row once its box is checked, but an
+        // app can also cancel the click and render an unchecked copy. A native box is read as it left the page; a custom
+        // control, whose state no detached node keeps, is taken to have done its work, as the Electron engine does.
+        if (read || !isGone(cause)) throw cause;
+        if ((await leftChecked(step)) !== !want) return true;
+        throw notActionable(`clicking the element did not ${kind} it: it left the page ${want ? 'unchecked' : 'checked'}`);
       }
       read = true;
       return state === want;
     },
     onTimeout: () => notActionable(`clicking the element did not ${kind} it`),
   });
+}
+
+/**
+ * The checked state a native checkbox or radio had when it left the page, or
+ * null when the node is no such input or the page no longer holds it. Read
+ * from the page's registry directly: a node op refuses a detached node.
+ */
+async function leftChecked(step: Step): Promise<boolean | null> {
+  const answer = await step.home.tab.connection
+    .send('script.callFunction', {
+      functionDeclaration: `(id) => { const found = globalThis[Symbol.for('e2e.bidi.refs')]?.get(id)?.deref(); return found instanceof HTMLInputElement && (found.type === 'checkbox' || found.type === 'radio') ? found.checked : null; }`,
+      target: { context: step.home.context },
+      arguments: [{ type: 'string', value: step.home.pageId }],
+      awaitPromise: false,
+      resultOwnership: 'none',
+    })
+    .catch((cause: unknown) => {
+      if (isGone(cause)) return undefined;
+      throw cause;
+    });
+  return answer?.type === 'success' && answer.result.type === 'boolean' && typeof answer.result.value === 'boolean' ? answer.result.value : null;
 }
 
 async function press(step: Step, action: ActionOf<'press'>): Promise<void> {
