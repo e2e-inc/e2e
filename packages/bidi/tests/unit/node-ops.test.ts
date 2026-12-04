@@ -5,14 +5,28 @@ import { activeUnder, nodeOp } from '../../src/in-page/node-ops.ts';
 
 class FakeDocument {
   activeElement: FakeElement | null = null;
+  /** The node whose contents each range the selection holds covers. */
+  selected: unknown[] = [];
   createElement(tag: string): FakeElement {
     return tag === 'input' ? new FakeInput(this) : new FakeHTMLElement(tag, this);
   }
-  createRange(): { selectNodeContents(node: unknown): void } {
-    return { selectNodeContents: () => undefined };
+  createRange(): { contents: unknown; selectNodeContents(node: unknown): void } {
+    return {
+      contents: undefined,
+      selectNodeContents(node: unknown) {
+        this.contents = node;
+      },
+    };
   }
-  getSelection(): { removeAllRanges(): void; addRange(range: unknown): void } {
-    return { removeAllRanges: () => undefined, addRange: () => undefined };
+  getSelection(): { removeAllRanges(): void; addRange(range: { contents: unknown }): void } {
+    return {
+      removeAllRanges: () => {
+        this.selected = [];
+      },
+      addRange: (range) => {
+        this.selected.push(range.contents);
+      },
+    };
   }
 }
 
@@ -156,8 +170,10 @@ describe('nodeOp', () => {
     span.isContentEditable = true;
     span.focusable = false;
     span.parentElement = host;
+    doc.selected = [host];
     expect(nodeOp(asNode(span), 'selectContents', [])).toBe(true);
     expect(doc.activeElement).toBe(host);
+    expect(doc.selected).toEqual([span]);
   });
 });
 
