@@ -303,7 +303,7 @@ describe('explicit fixture operations', () => {
   });
 
   it('reads the expression behind a locator of this screen, and refuses anything else naming the api', () => {
-    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, observe: async () => snapshot([]), fixtures: {
+    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom', observe: async () => snapshot([]), fixtures: {
       gadget: (context) => context.fixture('gadget', { expressionOf: (locator: Locator) => context.expressionOf('gadget.scope', locator) }, {}),
     } });
     const { fixtures } = runtime(engine);

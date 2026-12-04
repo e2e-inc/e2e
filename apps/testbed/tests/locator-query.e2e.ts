@@ -33,6 +33,8 @@ test.describe('locator query', { platforms: ['web'], tags: ['playwright'] }, () 
     expect(await browser.locator('p', { within: browser.locator('div') }).count()).toBe(6);
     expect(await browser.locator('p', { within: browser.locator('div').first() }).count()).toBe(1);
     expect(await browser.locator('p', { within: browser.locator('div').last() }).count()).toBe(3);
+    expect(await browser.locator('div').first().getByText('A').count()).toBe(1);
+    expect(await browser.locator('div').last().getByText('A').count()).toBe(3);
   });
 
   test('should respect nth()', async ({ browser }) => {
@@ -40,6 +42,8 @@ test.describe('locator query', { platforms: ['web'], tags: ['playwright'] }, () 
     expect(await browser.locator('div >> p').nth(0).count()).toBe(1);
     expect(await browser.locator('p', { within: browser.locator('div').nth(1) }).count()).toBe(2);
     expect(await browser.locator('p', { within: browser.locator('div').nth(2) }).count()).toBe(3);
+    expect(await browser.locator('div').nth(1).getByText('A').count()).toBe(2);
+    expect(await browser.locator('div').nth(2).getByText('A').count()).toBe(3);
   });
 
   test('should throw on due to strictness', async ({ browser }) => {

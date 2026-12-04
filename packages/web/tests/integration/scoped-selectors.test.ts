@@ -17,6 +17,7 @@ import { surfaceOf, web } from '../../src/index.ts';
 import { ignoreTrace, noSecrets } from '../helpers/secrets.ts';
 
 const PAGE = `
+<div><li class="x" data-testid="loose">loose</li></div>
 <ul id="a" aria-label="Fruits" data-testid="a">
   <li class="x" data-testid="a1">apple</li>
   <li class="x" data-testid="a2">banana<ul data-testid="a2-list"><li class="x" data-testid="a2-inner">plantain</li></ul></li>
@@ -26,6 +27,8 @@ const PAGE = `
 <div role="group" aria-label="Billing" data-testid="billing"><span class="v" data-testid="billing-v">9.99</span></div>
 <div role="group" aria-label="Billing" data-testid="billing-2"><span class="v" data-testid="billing-2-v">19.99</span></div>
 <div role="group" aria-label="Billing address" data-testid="address"><span class="v" data-testid="address-v">Main St</span></div>
+<section data-testid="grouped"><div role="group"><span class="v">grouped</span></div></section>
+<section data-testid="bare"><span class="v">bare</span></section>
 <input value="draft" aria-label="Note" data-testid="note">
 <iframe id="frame" srcdoc="<ul aria-label='Framed'><li class='x' data-testid='f1'>fig</li></ul>"></iframe>
 <iframe id="hidden" style="visibility: hidden" srcdoc="<ul aria-label='Hidden'><li class='x' data-testid='h1'>hidden</li></ul>"></iframe>
@@ -120,6 +123,10 @@ describe('a selector scoped inside a locator', () => {
     const withInner: LocatorExpression = { kind: 'filter', source: css('#a > li'), has: css('li', css('ul')) };
     expect(await located(withInner)).toEqual(await playwright(page.locator('#a > li').filter({ has: page.locator('ul').locator('li') })));
     expect(await located(withInner)).toEqual(['a2']);
+    // Both sections hold a `.v`; only one holds it inside a group.
+    const withGrouped: LocatorExpression = { kind: 'filter', source: css('section'), has: css('.v', css('[role="group"]')) };
+    expect(await located(withGrouped)).toEqual(await playwright(page.locator('section').filter({ has: page.locator('[role="group"]').locator('.v') })));
+    expect(await located(withGrouped)).toEqual(['grouped']);
   });
 
   it('follows its scope into a frame, and finds nothing under a scope a hidden frame hides', async () => {
