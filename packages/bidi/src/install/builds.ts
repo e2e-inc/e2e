@@ -318,22 +318,28 @@ async function unpack(build: BuildRecord, archive: string, staging: string, moun
   }
 }
 
-/** Runs one system tool to completion, rejecting with its stderr when it fails and naming it when it is not on PATH. */
+/**
+ * Runs one system tool to completion, rejecting with its stderr when it fails
+ * and naming it when it is not on PATH. Settles only once the tool has exited,
+ * cancelled too, so the caller never removes files the tool is still writing.
+ */
 function run(command: string, args: readonly string[], what: string, build: BuildRecord, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, ...(signal === undefined ? {} : { signal }) });
     let stderr = '';
+    let failure: Error | undefined;
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk: string) => {
       stderr = (stderr + chunk).slice(-2000);
     });
+    // Node emits this for a tool that could not start, and as soon as it signals a cancelled one, before that one exits; `close` follows both.
     child.once('error', (cause: NodeJS.ErrnoException) => {
-      if (signal?.aborted === true) reject(cancelled(build, signal));
-      else if (cause.code === 'ENOENT') reject(installFailed(`${command} is not on PATH; it is needed to ${what}. Install ${command}, or set executablePath to a browser on this machine`, cause));
-      else reject(installFailed(`${command} could not start to ${what}: ${cause.message}`, cause));
+      if (cause.code === 'ENOENT') failure = installFailed(`${command} is not on PATH; it is needed to ${what}. Install ${command}, or set executablePath to a browser on this machine`, cause);
+      else failure = installFailed(`${command} could not start to ${what}: ${cause.message}`, cause);
     });
     child.once('close', (code, signalName) => {
       if (signal?.aborted === true) reject(cancelled(build, signal));
+      else if (failure !== undefined) reject(failure);
       else if (code === 0) resolve();
       else reject(installFailed(`${command} failed to ${what} (exit ${code ?? signalName ?? 'unknown'})${stderr.trim() === '' ? '' : `: ${stderr.trim()}`}`));
     });
