@@ -10,6 +10,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type {
+  Engine,
   EngineAttemptContext,
   EngineDisposeContext,
   EngineHandle,
@@ -29,6 +30,7 @@ import type {
   ViewportPoint,
 } from '@e2e-dev/core/lib/engine/index';
 import { defineEngine, ENGINE_SPI_VERSION, LOCATOR_ACTION_KINDS } from './engine-runtime.ts';
+import { createFakeScreens, type FakeScreens } from './fake-screens.ts';
 import { createScene, type Scene, type ScriptedNode, type Stage } from './scripted-scene.ts';
 
 /**
@@ -54,6 +56,9 @@ export interface RecordedOperation {
   readonly attemptId: string;
   readonly timeoutMs: number;
   readonly abortedAtCall: boolean;
+  readonly origin: OperationContext['origin'];
+  /** The screen the call named (`OperationContext.screen`); absent when it named none. */
+  readonly screen?: string;
 }
 
 export interface RecordedPerform {
@@ -142,8 +147,16 @@ export interface FakeEngineBehavior {
   actions?: readonly LocatorActionKind[];
   /** Declares `performAt` for these pointer kinds; every call is a `performAt` record. */
   pointerActions?: readonly PointerActionKind[];
-  /** Declares a keyboard; every call is a `keyboard` record. */
-  keyboard?: boolean;
+  /** Declares a keyboard; every call is a `keyboard` record. `'dismissible'` declares `keyboard.dismiss` too. */
+  keyboard?: boolean | 'dismissible';
+  /**
+   * Declares `screens`, tabs or windows each addressable on its own, held by
+   * the handle's `screens`: one titled `Main` to start with. `open` declares
+   * `screens.open` too.
+   */
+  screens?: { readonly open?: boolean };
+  /** What the engine adds to `context` and to each `screen` (`Engine.members`), given the list its factories record calls into. */
+  members?(calls: string[]): NonNullable<Engine['members']>;
   /** Declares `tapModifiers`, so modifiers on the tap actions reach `perform`. */
   tapModifiers?: boolean;
   /** Declares `fullPageScreenshots`, so a full-page observation reaches `pixels`; needs `artifacts`. */
@@ -203,10 +216,12 @@ export interface FakeEngineHandle {
   readonly operations: RecordedOperation[];
   readonly capturedStates: EngineState[];
   readonly restoredStates: EngineState[];
-  /** Calls the contributed `gadget` fixture received, in order. */
+  /** Calls the contributed `gadget` fixture and the engine's `members` received, in order. */
   readonly fixtureCalls: string[];
   /** The fakes `sibling` made, in order; each hosts one context a test made. */
   readonly siblings: FakeEngineHandle[];
+  /** The engine's tabs or windows, to open one as the app would; only with `screens`. */
+  readonly screens: FakeScreens | undefined;
   /** Every recorded call of one attempt in order, or only those of one kind. */
   callsOf(attemptId: string): RecordedCall[];
   callsOf<K extends RecordedCall['kind']>(attemptId: string, kind: K): Extract<RecordedCall, { kind: K }>[];
@@ -253,6 +268,8 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
       attemptId: operation.attemptId,
       timeoutMs: operation.timeoutMs,
       abortedAtCall: operation.signal.aborted,
+      origin: operation.origin,
+      ...(operation.screen === undefined ? {} : { screen: operation.screen }),
     });
   }
 
@@ -275,6 +292,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
   let videoStartedAt: string | undefined;
 
   const { preparedWorkers } = behavior;
+  const screens = behavior.screens === undefined ? undefined : createFakeScreens({ opens: behavior.screens.open === true, record });
   const engine = defineEngine({
     name: 'fake',
     version: '1.0.0',
@@ -409,7 +427,9 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
             calls.push({ kind: 'performAt', attemptId: operation.attemptId, point, action });
           },
         }),
-    ...(behavior.keyboard === true
+    ...(screens === undefined ? {} : { screens: screens.hooks }),
+    ...(behavior.members === undefined ? {} : { members: behavior.members(fixtureCalls) }),
+    ...(behavior.keyboard === true || behavior.keyboard === 'dismissible'
       ? {
           keyboard: {
             async type(text: string, options: { readonly replace: boolean }, operation: OperationContext) {
@@ -422,6 +442,13 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
               calls.push({ kind: 'keyboard', attemptId: operation.attemptId, method: 'press', text: key });
               sceneOf(operation)?.press(key);
             },
+            ...(behavior.keyboard === 'dismissible'
+              ? {
+                  async dismiss(operation: OperationContext) {
+                    record('keyboard.dismiss', operation);
+                  },
+                }
+              : {}),
           },
         }
       : {}),
@@ -549,6 +576,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
     restoredStates,
     fixtureCalls,
     siblings,
+    screens,
     callsOf,
     stats: () => ({
       inits: inits.length,
