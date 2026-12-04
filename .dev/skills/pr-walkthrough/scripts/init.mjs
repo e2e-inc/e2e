@@ -107,7 +107,8 @@ const cleanup =
   checkout !== spare
     ? `rm -rf ${quote(dir)}`
     : localClone
-      ? `git -C ${quote(localClone)} worktree remove --force ${quote(spare)} && rm -rf ${quote(dir)}`
+      ? // `spare` is a worktree of the local clone, or a clone an earlier run made: this removes either.
+        `rm -rf ${quote(spare)} ${quote(dir)} && git -C ${quote(localClone)} worktree prune`
       : `rm -rf ${quote(spare)} ${quote(dir)}`;
 
 console.log(`dir       ${dir}`);
