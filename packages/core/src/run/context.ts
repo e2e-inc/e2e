@@ -21,13 +21,22 @@ export interface ContextMaker {
 export interface ContextParts {
   readonly name: string;
   readonly target: string;
-  /** `context.create()`: makes a sibling of the test's own context, whichever context it is called on. */
-  readonly create: (options: ContextOptions) => Promise<Context>;
-  /** `context.close()`. */
-  readonly close: () => Promise<void>;
+  /**
+   * What a context has where something owns its agent and its end: a test,
+   * a hook, an `e2e mcp` or `openHost` session. Absent on a session a
+   * `launch()` host opens: an agent there is `agent()` of
+   * `@e2e-dev/core/agent`, another context is another `host.newSession()`,
+   * and the session's own `close()` ends it.
+   */
+  readonly owner?: {
+    /** `context.create()`: makes a sibling of the test's own context, whichever context it is called on. */
+    readonly create: (options: ContextOptions) => Promise<Context>;
+    /** `context.close()`. */
+    readonly close: () => Promise<void>;
+    /** Read on first use: acquiring an agent checks its model, which a test that never names one must not pay for. */
+    readonly agent: () => Agent;
+  } | undefined;
   readonly app: App;
-  /** Read on first use: acquiring an agent checks its model, which a test that never names one must not pay for. */
-  readonly agent: () => Agent;
   /** The context's own `screen`: the built-in `screen` fixture. */
   readonly screen: OwnScreen;
   /** The screen context whose engine names no screen, which every other screen's is made from. */
@@ -51,9 +60,9 @@ export type OwnScreen =
  * replace a core member. Own properties only: `members` is a plain object
  * (`Engine.members`), and what a prototype holds stays behind.
  */
-function addMembers<T extends object>(core: T, members: object, what: string): T {
+function addMembers<T extends object>(core: T, members: object, what: string, reserved: readonly string[] = []): T {
   for (const [name, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(members))) {
-    if (name in core) {
+    if (name in core || reserved.includes(name)) {
       throw new ConfigurationError('INVALID_CONFIG', `the engine's ${what} member "${name}" would replace the core one of that name; rename it`);
     }
     Object.defineProperty(core, name, descriptor);
@@ -112,24 +121,32 @@ function checkMatcher(api: string, match: ScreenMatcher | undefined): void {
   }
 }
 
-/** Builds the `context` fixture of one attempt. */
+/** The members a context has only with an owner (`ContextParts.owner`); an engine's member may take none of their names anywhere. */
+export const OWNER_MEMBERS = ['agent', 'create', 'close'] as const satisfies readonly (keyof Context)[];
+
+/** A context without the members of `ContextParts.owner`: what a session a `launch()` host opens holds. */
+export type OwnerlessContext<Of extends object = Context> = Omit<Of, (typeof OWNER_MEMBERS)[number]>;
+
+/**
+ * Builds the `context` fixture of one attempt. Typed as a test's, the one
+ * fixture it is: without an owner it is an `OwnerlessContext`, which
+ * `launch()` types its session's as.
+ */
 export function createContext(parts: ContextParts): Context {
-  const { base } = parts;
+  const { base, owner } = parts;
   const { engine, steps } = base;
   const { windows } = engine.session;
-  const context: Context = {
-    name: parts.name,
-    target: parts.target,
-    app: parts.app,
+  const ownerless: OwnerlessContext = { name: parts.name, target: parts.target, app: parts.app, screen: parts.screen.screen };
+  const owned: Pick<Context, (typeof OWNER_MEMBERS)[number]> | undefined = owner && {
     get agent() {
-      return parts.agent();
+      return owner.agent();
     },
-    screen: parts.screen.screen,
-    create: (options) => parts.create(options),
-    close: () => parts.close(),
+    create: (options) => owner.create(options),
+    close: () => owner.close(),
   };
+  const context = Object.defineProperties(ownerless, owned === undefined ? {} : Object.getOwnPropertyDescriptors(owned)) as Context;
   // Last, so an engine member cannot take the name of any core one, the window members included.
-  const withOwn = <T extends Context>(built: T): T => (parts.members === undefined ? built : addMembers(built, parts.members(), 'context'));
+  const withOwn = <T extends Context>(built: T): T => (parts.members === undefined ? built : addMembers(built, parts.members(), 'context', OWNER_MEMBERS));
   if (!parts.screen.windowed) return withOwn(context);
 
   // The `screen` fixture is already a window screen: a test reads its members without naming `context`.

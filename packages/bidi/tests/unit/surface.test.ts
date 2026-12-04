@@ -110,7 +110,7 @@ describe('BidiSurface tabs', () => {
     const endings = endAfterNewTab(surface);
     await expect(surface.openTab(operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
     await Promise.all(endings);
-    expect(() => surface.shownTab()).toThrow(/no tab is open/);
+    expect(() => surface.shownTab()).toThrow(/no app page is open/);
   });
 
   it('shows no tab a restart opened for an attempt that ended meanwhile', async () => {
@@ -119,7 +119,7 @@ describe('BidiSurface tabs', () => {
     const endings = endAfterNewTab(surface);
     await expect(surface.restart(operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
     await Promise.all(endings);
-    expect(() => surface.shownTab()).toThrow(/no tab is open/);
+    expect(() => surface.shownTab()).toThrow(/no app page is open/);
   });
 
   it('numbers a missing tab from 1 in its message, as the web engine does', async () => {

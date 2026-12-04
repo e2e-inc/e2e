@@ -4,7 +4,7 @@
  * the sheet that held a window's focus when a point was taken in it.
  */
 
-import { FIRST_SCREEN, TestError } from '@e2e-dev/core/engine';
+import { EngineError, FIRST_SCREEN, TestError } from '@e2e-dev/core/engine';
 import type { RawWindow } from './driver.ts';
 import type { ProjectedScreen } from './nodes.ts';
 
@@ -44,11 +44,6 @@ export function pointIn(screen: ProjectedScreen): PointWindow | undefined {
  */
 export type CallWindow = { readonly kind: 'active' } | { readonly kind: 'window'; readonly id: string } | { readonly kind: 'pendingFirst' };
 
-/** The id of the window a call names; undefined for a call that names none, and for the first window still to open. */
-export function namedId(call: CallWindow): string | undefined {
-  return call.kind === 'window' ? call.id : undefined;
-}
-
 /**
  * Where a point is measured: the window of the newest screen handed to the
  * harness, by observe or locate, and the sheet that held its focus then (one
@@ -59,9 +54,9 @@ export class PointWindows {
   private active: PointWindow | undefined;
   private readonly named = new Map<string, string | undefined>();
 
-  /** Records the window a read handed to the harness, for a call that named a screen or one that named none. */
-  taken(named: boolean, point: PointWindow | undefined): void {
-    if (!named) this.active = point;
+  /** Records the window a read of `call` handed to the harness; a call that named a screen records it under the window read, which is the one it named. */
+  taken(call: CallWindow, point: PointWindow | undefined): void {
+    if (call.kind === 'active') this.active = point;
     else if (point !== undefined) this.named.set(point.id, point.sheet);
   }
 
@@ -108,6 +103,24 @@ export function sameSheet(a: string | undefined, b: string | undefined): boolean
   return a !== UNKNOWN_SHEET && a === b;
 }
 
+/** Marks a failure as a read that could tell nothing of the app's windows, rather than one that found none. */
+export const UNREADABLE = new Error('no window of the app could be read');
+
+/**
+ * The retryable `NODE_STALE` of a locked screen: macOS then lists the app's
+ * windows as unreadable, or none of them, which must not read as a window
+ * that closed or an app with none open.
+ */
+export function lockedScreen(appName: string | undefined): EngineError {
+  return new EngineError('NODE_STALE', `the Mac's screen is locked, so no window of ${appName ?? 'the app'} can be read through accessibility; reading again`, { retryable: true, cause: UNREADABLE });
+}
+
+/** What `OpenWindows` asks of the Mac: whether its screen is locked, and the app's name for the failure that says so. */
+export interface ScreenLock {
+  locked(): boolean;
+  appName(): string | undefined;
+}
+
 /** The failure of a call that names a window no longer open: never a read of another window, nor an empty screen. */
 export function closedWindow(screen: string): TestError {
   return new TestError(
@@ -129,6 +142,8 @@ export class OpenWindows {
   private readonly ranks = new Map<string, number>();
   private rank = 0;
 
+  constructor(private readonly lock: ScreenLock) {}
+
   /** After a launch or a quit: the next window listed is the first. */
   reset(): void {
     this.first = undefined;
@@ -143,13 +158,13 @@ export class OpenWindows {
   }
 
   /**
-   * Takes in one listing of the app's windows. `locked` is asked only of a
+   * Takes in one listing of the app's windows. The lock is asked only of a
    * listing with no window of the app's own: a locked screen lists none of
    * the windows it hides, which is no proof that they closed.
    */
-  see(windows: readonly RawWindow[], locked: () => boolean): void {
+  see(windows: readonly RawWindow[]): void {
     if (windows.every((window) => window.system === true)) {
-      if ((this.first !== undefined || this.firstClosed || this.ranks.size > 0) && !locked()) this.reset();
+      if ((this.first !== undefined || this.firstClosed || this.ranks.size > 0) && !this.lock.locked()) this.reset();
       return;
     }
     const open = new Set(windows.map((window) => window.id));
@@ -173,10 +188,10 @@ export class OpenWindows {
    * Where a call goes, in a listing made for it. A named window that closed
    * is `ACTION_FAILED`, never another window or an empty screen in its place:
    * `FIRST_SCREEN` once the first window closed with another still open, and
-   * an id the listing lacks. `unlessLocked` throws for a locked screen, which
-   * lists no window: no proof that one closed.
+   * an id the listing lacks. A locked screen lists no window, which is no
+   * proof that one closed: it is the retryable `lockedScreen`.
    */
-  resolve(screen: string | undefined, windows: readonly RawWindow[], unlessLocked: () => void): CallWindow {
+  resolve(screen: string | undefined, windows: readonly RawWindow[]): CallWindow {
     if (screen === undefined) return { kind: 'active' };
     if (screen === FIRST_SCREEN && this.first === undefined) {
       if (this.firstClosed) throw closedWindow(screen);
@@ -184,7 +199,7 @@ export class OpenWindows {
     }
     const id = screen === FIRST_SCREEN ? this.first : screen;
     if (id !== undefined && windows.some((window) => window.id === id)) return { kind: 'window', id };
-    unlessLocked();
+    if (this.lock.locked()) throw lockedScreen(this.lock.appName());
     throw closedWindow(screen);
   }
 

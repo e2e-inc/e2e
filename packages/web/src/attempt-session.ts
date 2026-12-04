@@ -372,26 +372,26 @@ export class AttemptSession {
   }
 
   /**
-   * The target of a call that goes to the tab shown, which needs no setup:
-   * one that names no screen, or names that tab. Undefined for a tab in the
-   * background, which `readyTarget` sets up. Answered in the caller's own
-   * turn, so calls made together reach the shown page in the order they
-   * were made.
+   * `target`, and for a named tab in the background the setup that makes it
+   * what a shown one is, which the caller waits for. `ready` is undefined
+   * for the tab shown, which needs none: a call on it runs in its caller's
+   * own turn, so calls made together reach the page in the order they were
+   * made.
    */
-  shownTarget(screen: string | undefined): TabTarget | undefined {
+  resolved(screen: string | undefined): { readonly target: TabTarget; readonly ready: Promise<void> | undefined } {
     const target = this.target(screen);
-    return screen === undefined || this.shownTab() === target.tab ? target : undefined;
+    return { target, ready: screen === undefined || this.shownTab() === target.tab ? undefined : this.readied(target.tab) };
   }
 
   /**
-   * `target`, with a named background tab set up as a shown one is. With
-   * `opening`, for a navigation, the attempt's page is opened first when no
-   * tab is open and the call names the first screen or none: it is then both.
+   * `resolved`, once the tab is set up. With `opening`, for a navigation,
+   * the attempt's page is opened first when no tab is open and the call
+   * names the first screen or none: it is then both.
    */
   async readyTarget(screen: string | undefined, opening = false): Promise<TabTarget> {
     if (opening && (screen === undefined || (screen === FIRST_SCREEN && !this.tabs.anyOpen))) await this.ensurePage();
-    const target = this.target(screen);
-    if (screen !== undefined && this.shownTab() !== target.tab) await this.readied(target.tab);
+    const { target, ready } = this.resolved(screen);
+    await ready;
     return target;
   }
 

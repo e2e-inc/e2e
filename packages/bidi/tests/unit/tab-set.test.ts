@@ -17,9 +17,10 @@ describe('TabSet', () => {
     tabs.add(later, 'attempt');
     expect(tabs.isFirst(later)).toBe(false);
     for (const each of [app, own, later]) tabs.drop(each);
-    expect(() => tabs.named(FIRST_SCREEN)).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
+    expect(tabs.anyOpen).toBe(false);
+    expect(() => tabs.named(FIRST_SCREEN)).toThrow(expect.objectContaining({ code: 'INVALID_STATE', message: expect.stringContaining('no app page is open') }));
     tabs.add(app, 'app');
-    expect(() => tabs.named(FIRST_SCREEN)).toThrow(expect.objectContaining({ code: 'ACTION_FAILED' }));
+    expect(() => tabs.named(FIRST_SCREEN)).toThrow(expect.objectContaining({ code: 'ACTION_FAILED', message: 'the first screen has closed; context.screens() lists the open ones' }));
     tabs.drop(app);
     tabs.add(afterAll, 'attempt');
     expect(tabs.named(FIRST_SCREEN)).toBe(afterAll);
@@ -49,6 +50,10 @@ describe('TabSet', () => {
     // Dropped twice: once by the engine closing it, once by the browser saying it closed.
     tabs.drop(second);
     expect(() => tabs.idOf(second)).toThrow(expect.objectContaining({ code: 'ACTION_FAILED' }));
+    // A tab that closed and an id that never named one read the same.
+    for (const id of ['tab-2', 'tab-99']) {
+      expect(() => tabs.named(id)).toThrow(expect.objectContaining({ code: 'ACTION_FAILED', message: `screen "${id}" is not open: it closed, or the id names none; context.screens() lists the open ones` }));
+    }
     expect(() => tabs.idOf(tab('unknown'))).toThrow(expect.objectContaining({ code: 'ACTION_FAILED' }));
     expect(tabs.open).toEqual([first]);
   });

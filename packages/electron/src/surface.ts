@@ -55,7 +55,7 @@ import { locateIn, projectRead, readWindow, type ProjectionContext, type RawRead
 import { checkCwd, checkLaunchArguments, type ResolvedElectronOptions } from './options.ts';
 import type { WindowMatcher } from './fixtures.ts';
 import { Recorder } from './video.ts';
-import { ROOT_ID, screenId, Windows, type AppWindow } from './windows.ts';
+import { closedScreen, ROOT_ID, screenId, Windows, type AppWindow } from './windows.ts';
 
 /** How long a read waits for a crashed window to load again. */
 const CRASH_RELOAD_WAIT_MS = 2_000;
@@ -240,8 +240,10 @@ export class ElectronSurface {
   private async readTarget(screen: string | undefined, deadline: Deadline): Promise<RawRead | undefined> {
     let named: AppWindow | undefined;
     for (;;) {
-      const window = this.windowList.target(screen);
-      if (window === undefined) return undefined;
+      const where = this.windowList.resolve(screen);
+      if (where.kind === 'none') return undefined;
+      if (where.kind === 'closed') throw closedScreen(where.screen);
+      const { window } = where;
       // The first window closed and another became first while this read ran: not the window the read began on.
       if (named !== undefined && window !== named) throw new TestError('ACTION_FAILED', 'the window closed while it was read');
       if (screen !== undefined) named = window;
@@ -365,11 +367,18 @@ export class ElectronSurface {
     if (unhandled !== undefined) throw unhandled;
   }
 
-  /** The window an operation's input goes to: the one it names, else the shown one. */
+  /**
+   * The window an operation's input goes to: the one it names, else the shown
+   * one. `INVALID_STATE` while the app is not running or has no open window,
+   * and `ACTION_FAILED` for a window the operation names that has closed.
+   */
   private requireWindow(operation: OperationContext): AppWindow {
     this.failOnDialog();
     if (!this.app.running) throw this.app.notRunning();
-    return this.windowList.requireTarget(operation.screen);
+    const where = this.windowList.resolve(operation.screen);
+    if (where.kind === 'none') throw invalidState('the app has no open window');
+    if (where.kind === 'closed') throw closedScreen(where.screen);
+    return where.window;
   }
 
   /**
@@ -452,18 +461,22 @@ export class ElectronSurface {
     return open.map((window, index) => ({ id: screenId(window), title: titles[index] ?? '', location: window.page.url(), active: window === shown, first: window === first }));
   }
 
-  /** The window an operation goes to, for a read of a screen that is no step of its own: `ACTION_FAILED` with no open window, as the screen's `title()` is. */
-  windowOf(operation: OperationContext): AppWindow {
-    if (!this.app.running) throw this.app.notRunning();
-    const window = this.windowList.target(operation.screen);
-    if (window === undefined) throw new TestError('ACTION_FAILED', 'the app has no open window; context.screens() lists the open ones');
-    return window;
-  }
-
-  /** The open window a screen id, or `FIRST_SCREEN`, names: `ACTION_FAILED` once it has closed. */
-  screenWindow(id: string): AppWindow {
-    if (!this.app.running) throw this.app.notRunning();
-    return this.windowList.named(id);
+  /**
+   * The open window of a screen's own member (`url`, `evaluate`, `activate`,
+   * `close`), by the screen its operation names. No window is `ACTION_FAILED`
+   * whatever the reason, as the screen's `title()` is: it has closed, the app
+   * has none open, or the app is not running.
+   */
+  screenWindow(screen: string | undefined): AppWindow {
+    const where = this.windowList.resolve(screen);
+    switch (where.kind) {
+      case 'window':
+        return where.window;
+      case 'closed':
+        throw closedScreen(where.screen);
+      case 'none':
+        throw new TestError('ACTION_FAILED', this.app.running ? 'the app has no open window; context.screens() lists the open ones' : this.app.notRunning().message);
+    }
   }
 
   // --- what the fixture asks ---

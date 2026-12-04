@@ -597,17 +597,7 @@ function validateTestOptions(options: TestOptions, group: GroupNode | undefined,
   else validateCommonOptions(options, 'test options', TEST_OPTION_KEYS);
   validateFailOption(options.fail, 'test options');
   if (insideSerial(group)) {
-    const forbidden: (keyof TestOptions)[] = [
-      'retries',
-      'trace',
-      'video',
-      'session',
-      'platforms',
-      'targets',
-      'skip',
-      'fail',
-      'only',
-    ];
+    const forbidden: (keyof TestOptions)[] = ['retries', 'trace', 'video', 'session', 'sessions', 'platforms', 'targets', 'skip', 'fail', 'only'];
     for (const key of forbidden) {
       if (options[key] !== undefined) {
         throw new CollectionError(

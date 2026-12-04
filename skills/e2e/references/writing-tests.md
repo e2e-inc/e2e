@@ -596,7 +596,8 @@ test('pays in the popup', async ({ app, screen, context }) => {
 
 - `context.waitForScreen(() => trigger)` returns the tab or window the
   trigger opens; `context.screens({ title? })` lists the open ones, the
-  first being `screen`. Web only: `context.newScreen()` opens a blank tab.
+  first being `screen`. Web and bidi only: `context.newScreen()` opens a
+  blank tab.
 - A screen is driven in the background, with no switching. It adds
   `title()`, `isClosed()`, `activate()`, `close()`; on web also `url()`,
   `goto()`, `locator(css)`, `evaluate()`; on Electron `url()`,

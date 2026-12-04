@@ -15,7 +15,7 @@ export interface ScreenshotContext {
   readonly file: (stem: string) => string;
   /** The test's title path, which names a screenshot the test does not name. */
   readonly titlePath: readonly string[];
-  /** The name of the context `context.create()` made, when the screenshots are of one: it goes into the name of an unnamed screenshot, so none is a file of the test's own context. */
+  /** The key of the context `context.create()` made (`MadeContexts`), when the screenshots are of one: it goes into the name of an unnamed screenshot, so none is a file of the test's own context, or of a context that had the name before. */
   readonly context?: string;
   /** `--update-snapshots`: a missing or different stored screenshot is written, and the matcher passes. */
   readonly update: boolean;

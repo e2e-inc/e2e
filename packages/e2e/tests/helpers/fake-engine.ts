@@ -16,6 +16,7 @@ import type {
   EngineHandle,
   EngineInitInfo,
   EngineObserveOptions,
+  EngineScreen,
   EngineState,
   LocatorAction,
   LocatorActionKind,
@@ -279,12 +280,35 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
     return calls.filter((call) => call.attemptId === attemptId && (kind === undefined || call.kind === kind));
   }
 
-  /** The scene of the attempt an operation belongs to; absent without a `scene`, and never absent with one. */
+  /** The screen an operation goes to, on a fake that declares `screens`; throws for one that has closed. */
+  const screenOf = (operation: OperationContext): EngineScreen | undefined => screens?.resolve(operation.screen);
+
+  /**
+   * The scene an operation reads and acts on; absent without a `scene`, and
+   * never absent with one. Each screen has a scene of its own: the first
+   * screen's is the attempt's, which `app.open()` opens, and another
+   * screen's is built when a call first names it, already showing the app.
+   */
   const sceneOf = (operation: OperationContext): Scene | undefined => {
+    const screen = screenOf(operation);
     if (behavior.scene === undefined) return undefined;
-    const scene = scenes.get(operation.attemptId);
-    if (scene === undefined) throw new Error(`no attempt ${operation.attemptId} is open`);
+    const ofAttempt = scenes.get(operation.attemptId);
+    if (ofAttempt === undefined) throw new Error(`no attempt ${operation.attemptId} is open`);
+    if (screen === undefined || screen.first) return ofAttempt;
+    const key = `${operation.attemptId}\n${screen.id}`;
+    let scene = scenes.get(key);
+    if (scene === undefined) {
+      scene = createScene(behavior.scene, location);
+      scene.open(location);
+      scenes.set(key, scene);
+    }
     return scene;
+  };
+
+  /** `node` as the screen an operation goes to shows it, without a scene: its text is that screen's title, so a read says which screen it came from. */
+  const shownOn = (operation: OperationContext, node: SemanticNode): SemanticNode => {
+    const screen = screenOf(operation);
+    return screen === undefined ? node : { ...node, text: screen.title };
   };
 
   const tree = behavior.tree ?? FAKE_NODE;
@@ -337,9 +361,10 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
       attemptsEnded += 1;
       events.push(`endAttempt:${index}`);
       const attemptId = attempts[index]?.attemptId;
-      if (attemptId !== undefined) {
-        scenes.get(attemptId)?.dispose();
-        scenes.delete(attemptId);
+      for (const [key, scene] of scenes) {
+        if (attemptId === undefined || (key !== attemptId && !key.startsWith(`${attemptId}\n`))) continue;
+        scene.dispose();
+        scenes.delete(key);
       }
       await behavior.onEndAttempt?.(index);
     },
@@ -355,7 +380,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
       const captured = options?.pixels === true ? behavior.pixels?.(options, current) : undefined;
       return {
         location: scene?.location ?? location,
-        root: scene?.root() ?? tree,
+        root: scene?.root() ?? shownOn(operation, tree),
         viewport: FAKE_VIEWPORT,
         ...(captured?.pixels === undefined ? {} : { pixels: captured.pixels }),
         ...(captured?.maskedRegionCount === undefined ? {} : { maskedRegionCount: captured.maskedRegionCount }),
@@ -381,6 +406,8 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
     } : {
       async open(url, operation) {
         record(`session.open(${url})`, operation);
+        // With every screen closed, opening the app opens one, which is the first from then on.
+        if (screens !== undefined && screens.list().length === 0) screens.add('Main');
         calls.push({ kind: 'session', attemptId: operation.attemptId, method: 'open', url });
         sceneOf(operation)?.open(url);
         await behavior.onNavigate?.(url, current);
@@ -407,7 +434,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
     async locate(expression, operation) {
       record('locate', operation);
       if (behavior.locate !== undefined) return behavior.locate(expression, operation, current);
-      return sceneOf(operation)?.locate(expression) ?? [FAKE_NODE];
+      return sceneOf(operation)?.locate(expression) ?? [shownOn(operation, FAKE_NODE)];
     },
     async perform(ref, action, operation) {
       record(`perform(${ref.id},${action.kind})`, operation);
@@ -424,6 +451,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
           pointerActions: behavior.pointerActions,
           async performAt(point: ViewportPoint, action: PointerAction, operation: OperationContext) {
             record('performAt', operation);
+            screenOf(operation);
             calls.push({ kind: 'performAt', attemptId: operation.attemptId, point, action });
           },
         }),

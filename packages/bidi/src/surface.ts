@@ -11,7 +11,6 @@
  * protocol with no automation library between.
  */
 
-import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import {
   Deadline,
@@ -54,6 +53,7 @@ import { DialogRouter, type DialogHandler } from './dialogs.ts';
 import type { LocalValue } from './evaluation.ts';
 import { closedTab, invalidState, isGone, noTab, notActionable, stale, superseded, unreachable } from './errors.ts';
 import { Foreground } from './foreground.ts';
+import { traverseHistory } from './history.ts';
 import { describeBrowser, ensureBrowser, installedExecutable, pinnedVersion } from './install/index.ts';
 import { isExecutableFile } from './launch/executable.ts';
 import { launchBrowser, type LaunchedBrowser } from './launch/launch.ts';
@@ -79,13 +79,6 @@ const EVENTS: [string, ...string[]] = [
   'browsingContext.load',
   'log.entryAdded',
 ];
-
-/** The sandbox a history traversal marks the document it leaves in, where the page does not see the mark. */
-const TRAVERSAL_SANDBOX = 'e2e-traversal';
-/** Marks the document a traversal leaves: another document has no mark, and a traversal inside this one replaces it. */
-const MARK_DOCUMENT = "(mark) => { globalThis.e2eTraversal = mark; addEventListener('popstate', () => { globalThis.e2eTraversal = 'popped'; }, { once: true }); }";
-/** `here` while the marked document shows the entry it was marked on, else the readiness of the document that shows. */
-const TRAVERSAL_STATE = "(mark) => (globalThis.e2eTraversal === mark ? 'here' : document.readyState)";
 
 export class BidiSurface {
   private projectRoot = process.cwd();
@@ -397,9 +390,15 @@ export class BidiSurface {
     if (generation !== this.generation) throw superseded();
     const tab = new Tab(this.connection(), context);
     this.tabs.add(tab, 'attempt');
-    await this.sizeTab(tab);
-    // Firefox starts a new tab's pointer where the previous attempt left it, so the first page it loads sees a hover there; a move puts it at the corner, where `Mouse` says it is. A tab behind the others gets it when it comes to the front (`Foreground`): until then Firefox would move the pointer of the tab in front.
-    if (!background) await tab.mouse.move(0, 0);
+    try {
+      await this.sizeTab(tab);
+      // Firefox starts a new tab's pointer where the previous attempt left it, so the first page it loads sees a hover there; a move puts it at the corner, where `Mouse` says it is. A tab behind the others gets it when it comes to the front (`Foreground`): until then Firefox would move the pointer of the tab in front.
+      if (!background) await tab.mouse.move(0, 0);
+    } catch (cause) {
+      // A tab that could not be set up is no tab of the attempt: left open it would be listed, and could be the first, with nothing shown.
+      await this.closeContext(tab).catch(() => undefined);
+      throw cause;
+    }
     // A teardown while the tab was set up closed it; a later attempt holds the surface now.
     if (generation !== this.generation) throw superseded();
     return tab;
@@ -419,42 +418,7 @@ export class BidiSurface {
   /** `app.back()`: the previous history entry of the operation's tab, once it loaded. */
   async back(operation: OperationContext): Promise<void> {
     const tab = this.tabFor(operation);
-    await withBudget(operation, 'back', (budget) => tab.exclusive(() => tab.navigating(() => this.traverseHistory(tab, -1, budget))));
-  }
-
-  /**
-   * Moves the tab `delta` entries through its history and waits until it
-   * shows the entry it went to, loaded. The browser can answer the command
-   * while the document being left still says `complete`, so that document is
-   * marked first: the traversal happened once a document without the mark
-   * shows, or a `popstate` in the marked one says it moved to an entry of its
-   * own, which can have the same URL. Every read is bounded by the budget, so
-   * a reply that never comes holds the tab no longer than the operation.
-   */
-  private async traverseHistory(tab: Tab, delta: number, budget: Budget): Promise<void> {
-    const mark = randomUUID();
-    const inSandbox = (functionDeclaration: string): Promise<string | undefined> =>
-      this.connection()
-        .send('script.callFunction', {
-          functionDeclaration,
-          target: { context: tab.context, sandbox: TRAVERSAL_SANDBOX },
-          arguments: [{ type: 'string', value: mark }],
-          awaitPromise: false,
-          resultOwnership: 'none',
-        })
-        .then((answer) => (answer.type === 'success' && answer.result.type === 'string' ? answer.result.value : undefined));
-    await withTimeout(inSandbox(MARK_DOCUMENT), Math.max(1, budget.waits.remaining()), () => new EngineError('OPERATION_TIMEOUT', 'the tab did not answer before its history was traversed', { retryable: false }));
-    await budget.send(() => this.connection().send('browsingContext.traverseHistory', { context: tab.context, delta })).catch((cause: unknown) => {
-      if (cause instanceof Error && /no such history entry/i.test(cause.message)) throw notActionable(`the tab has no page to go ${delta < 0 ? 'back' : 'forward'} to`);
-      throw cause;
-    });
-    await pollCondition({
-      deadline: budget.waits,
-      signal: budget.operation.signal,
-      negated: false,
-      evaluate: async () => (await answerWithin(inSandbox(TRAVERSAL_STATE), budget.waits.remaining())) === 'complete',
-      onTimeout: () => new EngineError('OPERATION_TIMEOUT', `the tab did not show its ${delta < 0 ? 'previous' : 'next'} page in time`, { retryable: false }),
-    });
+    await withBudget(operation, 'back', (budget) => tab.exclusive(() => tab.navigating(() => traverseHistory(() => this.connection(), tab, -1, budget))));
   }
 
   /** `app.restart()`: closes every tab of the attempt and opens a blank one, keeping cookies and storage. */
@@ -497,7 +461,7 @@ export class BidiSurface {
     await this.openUserContext(generation);
   }
 
-  /** `resize`: the viewport of the shown tab and of every tab opened after it. */
+  /** `resize`: the viewport of every open tab, and of each one that opens after it. */
   async resize(size: ViewportSize, operation: OperationContext): Promise<void> {
     this.viewport = size;
     await withBudget(operation, 'resize', async (budget) => {
@@ -657,7 +621,7 @@ export class BidiSurface {
    * open) opens a blank one, shown, and the first where `TabSet.add` says so.
    */
   private async tabToNavigate(operation: OperationContext, budget: Budget): Promise<Tab> {
-    const none = operation.screen === undefined ? this.tabs.shown === undefined : operation.screen === FIRST_SCREEN && this.tabs.open.length === 0;
+    const none = operation.screen === undefined ? this.tabs.shown === undefined : operation.screen === FIRST_SCREEN && !this.tabs.anyOpen;
     if (!none) return this.tabFor(operation);
     if (this.pendingTab !== undefined) return await this.pendingTab;
     const pending = budget.send(() => this.newTab()).then((tab) => {
@@ -747,12 +711,15 @@ export class BidiSurface {
   }
 
   private async show(tab: Tab, operation: OperationContext, name: string): Promise<void> {
-    await withBudget(operation, 'switch tab', async () => {
+    // In turn with the gestures: one on a hidden tab gives the front back to the tab shown as it ends, which must not be decided while this is moving both.
+    await withBudget(operation, 'switch tab', (budget) => this.foreground.inTurn(async () => {
+      budget.check();
       // The engine acts on a tab by its context, so one the browser could not bring to the front can still be shown; one that closed cannot.
-      await this.connection().send('browsingContext.activate', { context: tab.context }).catch(() => undefined);
+      await answerWithin(this.connection().send('browsingContext.activate', { context: tab.context }), budget.deadline.remaining());
+      budget.check();
       if (tab.closed) throw new TestError('ACTION_FAILED', `${name} closed while it was being shown`);
       this.tabs.show(tab);
-    });
+    }));
   }
 
   /** Closes the tab at `index`; the one before it is shown next. */
@@ -920,7 +887,7 @@ export class BidiSurface {
   /** `browser.back()` and `browser.forward()`: the tab's history entry `delta` away, once it loaded. */
   async traverse(tab: Tab, delta: number, operation: OperationContext): Promise<void> {
     this.failOnDialog();
-    await withBudget(operation, delta < 0 ? 'browser.back' : 'browser.forward', (budget) => tab.exclusive(() => tab.navigating(() => this.traverseHistory(tab, delta, budget))));
+    await withBudget(operation, delta < 0 ? 'browser.back' : 'browser.forward', (budget) => tab.exclusive(() => tab.navigating(() => traverseHistory(() => this.connection(), tab, delta, budget))));
   }
 
   /**

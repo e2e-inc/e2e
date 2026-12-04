@@ -107,9 +107,9 @@ const STATE_FORMAT = 'playwright-storage-state';
 /** Default budget Playwright applies to context operations that carry no explicit timeout. */
 const CONTEXT_DEFAULT_TIMEOUT_MS = 30_000;
 
-/** One navigation in flight: the screen it named, and the document request a test route aborted during it. */
+/** One navigation in flight: the page it navigates, once its tab resolved, and the document request a test route aborted during it. */
 interface NavigationWatch {
-  readonly screen: string | undefined;
+  page?: Page;
   url?: string;
 }
 
@@ -645,7 +645,7 @@ export class PlaywrightSurface {
         target.on('dialog', (dialog) => { void dialogs.dispatch(dialog); });
         installAppLog(target, context.appLog, {
           navigated: context.navigation,
-          ownNavigation: (page) => this.navigates(page) !== undefined,
+          ownNavigation: (page) => this.navigates(page),
           testPage: () => this.openPage(),
         });
         await installConfiguredHeaders(target, this.credentialScope, this.headers);
@@ -825,9 +825,8 @@ export class PlaywrightSurface {
    */
   onTab<T>(operation: OperationContext, work: (tab: TabTarget) => Promise<T>): Promise<T> {
     this.latch.throwPending();
-    const session = this.requireSession();
-    const shown = session.shownTarget(operation.screen);
-    return shown === undefined ? session.readyTarget(operation.screen).then(work) : work(shown);
+    const { target, ready } = this.requireSession().resolved(operation.screen);
+    return ready === undefined ? work(target) : ready.then(() => work(target));
   }
 
   requirePage(): Page {
@@ -912,18 +911,13 @@ export class PlaywrightSurface {
   /** Opens one URL the harness resolved; the attempt's page is created on first use. */
   open(url: string, operation: OperationContext): Promise<void> {
     return this.acted(operation, this.guard(operation, 'navigation', (currentOperation) =>
-      this.navigating(async () => {
-        const { page } = await this.targetOf(operation, true);
-        await page.goto(url, { waitUntil: 'load', timeout: currentOperation.timeoutMs });
-      }, operation),
+      this.navigating(operation, (page) => page.goto(url, { waitUntil: 'load', timeout: currentOperation.timeoutMs }), true),
     ));
   }
 
   back(operation: OperationContext): Promise<void> {
     return this.acted(operation, this.guard(operation, 'navigation', (currentOperation) =>
-      this.navigating(async () => {
-        await this.onTab(operation, ({ page }) => page.goBack({ waitUntil: 'load', timeout: currentOperation.timeoutMs }));
-      }, operation),
+      this.navigating(operation, (page) => page.goBack({ waitUntil: 'load', timeout: currentOperation.timeoutMs })),
     ));
   }
 
@@ -1018,15 +1012,19 @@ export class PlaywrightSurface {
    * aborted its document request, or while the test holds the browser
    * offline, failed because of what the test did: an action failure, not an
    * engine fault. `operation` names the tab that navigates, or none for the
-   * one shown.
+   * one shown, which `opening` opens when no tab is open. The navigation
+   * stays that page's whichever tab is shown while it runs.
    */
-  async navigating<T>(work: () => Promise<T>, operation: Pick<OperationContext, 'screen'>): Promise<T> {
-    const watch: NavigationWatch = { screen: operation.screen };
+  async navigating(operation: OperationContext, work: (page: Page) => Promise<unknown>, opening = false): Promise<void> {
+    const watch: NavigationWatch = {};
+    const run = ({ page }: TabTarget): Promise<unknown> => {
+      watch.page = page;
+      return work(page);
+    };
     this.navigations.add(watch);
     try {
-      const result = await work();
+      await (opening ? this.targetOf(operation, true).then(run) : this.onTab(operation, run));
       this.trace?.tellEnvironment();
-      return result;
     } catch (cause) {
       if (isClassified(cause) || isPwTimeout(cause)) throw cause;
       const reason = watch.url !== undefined
@@ -1041,12 +1039,10 @@ export class PlaywrightSurface {
     }
   }
 
-  /** A navigation the engine has in flight on the tab `page` is open in, if any. */
-  private navigates(page: Page): NavigationWatch | undefined {
-    for (const watch of this.navigations) {
-      if (this.openTarget(watch.screen)?.page === page) return watch;
-    }
-    return undefined;
+  /** Whether the engine has a navigation in flight on `page`. */
+  private navigates(page: Page): boolean {
+    for (const watch of this.navigations) if (watch.page === page) return true;
+    return false;
   }
 
   /**
@@ -1058,7 +1054,7 @@ export class PlaywrightSurface {
     const frame = frameOf(request);
     if (frame === undefined) return;
     for (const watch of this.navigations) {
-      if (this.openTarget(watch.screen)?.page.mainFrame() === frame) watch.url ??= request.url();
+      if (watch.page?.mainFrame() === frame) watch.url ??= request.url();
     }
   }
 

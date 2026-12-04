@@ -184,7 +184,7 @@ export interface Electron extends Expectable<ElectronExpectation> {
  * `screen` has, on that window, whichever one is active.
  */
 export interface ElectronScreen extends WindowScreen {
-  /** The window's page's current URL. Rejects with `ACTION_FAILED` once the window has closed, and on `screen` while the app has no open window, as `title()` does. */
+  /** The window's page's current URL. Rejects with `ACTION_FAILED` once the window has closed, and on `screen` while the app has no open window or is not running, as `title()` does. */
   url(): Promise<string>;
   /**
    * A locator for a CSS selector in this window, for an element no role,
@@ -206,7 +206,7 @@ export interface ElectronScreen extends WindowScreen {
 export interface ElectronContext extends WindowContext {
   /** The first window the app showed, for the whole test: it stays this one when another window is active. */
   readonly screen: ElectronScreen;
-  /** The open windows, in the order they opened; with `match`, only the ones it picks. */
+  /** The open windows, `screen` first and the rest in the order they opened; with `match`, only the ones it picks. */
   screens(match?: ScreenMatcher): Promise<readonly ElectronScreen[]>;
   /**
    * Runs `trigger` and resolves with the window it opened. The new window

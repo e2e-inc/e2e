@@ -475,8 +475,9 @@ the page. For navigation, interactions, and checks, use `screen`, `app`, and
 
 - What reads or acts on a page acts on the active tab: `goto`, `reload`,
   `back`, `forward`, `url`, `title`, `waitForURL`, `locator`, `frameLocator`,
-  `evaluate`, `waitForResponse`, `waitForRequest`, `waitForDownload`,
-  `keyboard`, `mouse`, and the `expect(browser)` matchers.
+  `evaluate`, `keyboard`, `mouse`, and the `expect(browser)` matchers.
+- `waitForResponse`, `waitForRequest`, and `waitForDownload` hear every tab
+  of the browser.
 - `screen` and `app` do not follow the active tab. They stay on the first
   tab, and every other tab is a [screen of its own](#tabs).
 - What belongs to the browser covers every tab: `cookies`, `setCookies`,
@@ -914,8 +915,9 @@ await browser.unrouteAll();
 
 #### `waitForResponse`
 
-Waits for a response on the active tab matching a [`route`](#route) pattern or
-a predicate.
+Waits for a response in any tab of the browser matching a [`route`](#route)
+pattern or a predicate. It hears page requests only, not a service worker's
+own fetches.
 
 ```ts
 const [created] = await Promise.all([
@@ -984,9 +986,10 @@ export interface PageResponse extends WebResponse {
 
 #### `waitForRequest`
 
-Waits for a request on the active tab matching a [`route`](#route) pattern or
-a predicate. It resolves when the page sends the request, before any response
-arrives.
+Waits for a request from any tab of the browser matching a [`route`](#route)
+pattern or a predicate. It resolves when the page sends the request, before
+any response arrives. It hears page requests only, not a service worker's own
+fetches.
 
 ```ts
 const [order] = await Promise.all([

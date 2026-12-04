@@ -1387,13 +1387,15 @@ export interface EngineScreens {
 - `FIRST_SCREEN` names the screen the app showed first since the last
   launch, restart, or reset. A test's `screen` and `app` send it on every
   call. Every `id` parameter takes it too.
-- An `id` is never reused within an attempt.
+- An `id` is never reused within an attempt, and is never `FIRST_SCREEN`'s
+  value, `first`.
 - Once the first screen has closed it stays closed, until the session has no
   open screen and opens one again.
 
 | Throws | When |
 | --- | --- |
 | `ACTION_FAILED` | A call names a screen that is not open. Never read another screen in its place. |
+| `ENGINE_FAILURE` | From the harness: `list` or `open` returned a screen whose `id` is `first`. |
 | `INVALID_CONFIG` | From `defineEngine`: `screens` without `observe`, or `members.screen` without `screens`. |
 
 #### Context and screen members

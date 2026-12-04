@@ -13,7 +13,9 @@ import { SESSION_CONTROLS } from '../engine/manifest.ts';
 import { classifyErrors, ConfigurationError, E2EError, InfrastructureError, TestError } from '../internal/errors.ts';
 import { rejectUnknownKeys, rejectUnknownOptions } from '../internal/options.ts';
 import { MAX_TIMER_MS } from '../internal/time.ts';
+import type { OwnerlessContext } from '../run/context.ts';
 import { builtInFixtures, CORE_FIXTURES } from '../run/fixtures.ts';
+import type { GuestHost, GuestSeat } from '../run/guest-steps.ts';
 import { closeGuestSession, closeHost, openWithOutput, throwClosingErrors, type HostOutput } from '../run/host-lifecycle.ts';
 import { redactOpening } from '../run/redact-opening.ts';
 import { registerProviderKeys, sessionLedger, shareStaticSecrets } from '../run/secrecy.ts';
@@ -21,7 +23,7 @@ import { targetIdentity } from '../run/sessions.ts';
 import { openCoreHost, type StandaloneHost } from '../run/standalone.ts';
 import type { StandaloneAttempt } from '../run/standalone-attempt.ts';
 import { secretHandle } from '../secrets.ts';
-import type { App, Screen, Secret, TargetApp } from '../types.ts';
+import type { App, Context, Screen, Secret, TargetApp } from '../types.ts';
 import { currentGuests, FailureWatch, registerSession, sessionGuest, type SessionGuest } from './internals.ts';
 import { closeOnSignals, engineListeners } from './signals.ts';
 import { restoredStateFor, SessionState, type StateIdentity } from './state.ts';
@@ -34,7 +36,19 @@ export interface CoreFixtures {
   readonly app: App;
   /** The engine's platform label: `web`, `ios`, `android`, or an engine's own string. */
   readonly platform: string;
+  /** The session as a context: its name, target, `app`, and `screen`, and on an engine with more than one screen, the others. */
+  readonly context: SessionContext;
 }
+
+/**
+ * A session's `context`: a test's, without `agent`, `create`, and `close`.
+ * A session's agent is `agent()` from `@e2e-dev/core/agent`, another context
+ * is another `host.newSession()`, and the session's own `close()` ends it.
+ */
+export type SessionContext<Of extends object = Context> = OwnerlessContext<Of>;
+
+/** An engine's fixtures as a session holds them: its `context` a `SessionContext`. */
+type SessionFixtures<Fixtures extends object> = { [Name in keyof Fixtures]: Name extends 'context' ? (Fixtures[Name] extends object ? SessionContext<Fixtures[Name]> : Fixtures[Name]) : Fixtures[Name] };
 
 /** The app a host drives: what `app.open()` opens on a browser, or launches on a device. */
 export type LaunchApp = Pick<TargetApp, 'url' | 'bundleId' | 'appPath' | 'linkBase' | 'identity' | 'launchArguments' | 'permissions'>;
@@ -94,7 +108,7 @@ export interface NewSessionOptions {
  * `screen`, `app`, `platform`, and what the engine contributes (`browser`,
  * `device`).
  */
-export type Session<Fixtures extends object = {}> = CoreFixtures & Fixtures & SessionControls;
+export type Session<Fixtures extends object = {}> = CoreFixtures & SessionFixtures<Fixtures> & SessionControls;
 
 /** The methods every session has beside its fixtures. */
 export interface SessionControls extends AsyncDisposable {
@@ -131,7 +145,19 @@ const TEST_FIXTURES = new Set(Object.entries(CORE_FIXTURES).flatMap(([name, fixt
  * lease), initializes one worker, and returns the host that opens sessions
  * on it. Each `launch` needs its own engine instance: `launch(web())`.
  */
-export async function launch<Fixtures extends object = {}>(engine: EngineHandle<Fixtures>, options: LaunchOptions = {}): Promise<Host<Fixtures>> {
+export function launch<Fixtures extends object = {}>(engine: EngineHandle<Fixtures>, options: LaunchOptions = {}): Promise<Host<Fixtures>> {
+  const reserved: { seat?: HostSeat } = {};
+  const opening = launchHost(engine, options, reserved);
+  // Reserved before the opening first waits, so the seat is here by now when a test is launching.
+  reserved.seat?.wait?.(opening);
+  return opening;
+}
+
+/** The seat of a host in the test launching it. */
+type HostSeat = GuestSeat<GuestHost, true>;
+
+/** `launch`, leaving the seat it reserves in `reserved`: the test waits for an opening it cancels, and only the caller holds the opening's promise. */
+async function launchHost<Fixtures extends object>(engine: EngineHandle<Fixtures>, options: LaunchOptions, reserved: { seat?: HostSeat }): Promise<Host<Fixtures>> {
   if (!isEngineHandle(engine)) {
     const got = typeof engine === 'function' ? 'a function' : engine === null ? 'null' : typeof engine;
     throw new TestError('INVALID_ARGUMENT', `launch takes an engine as its first argument and got ${got}: call the engine's factory, such as launch(web()) with web from @e2e-dev/web/engine`);
@@ -162,6 +188,7 @@ export async function launch<Fixtures extends object = {}>(engine: EngineHandle<
    */
   const owner = currentGuests();
   const seat = owner?.host();
+  if (seat !== undefined) reserved.seat = seat;
   try {
     // A temporary directory is made inside the try, so a failure to make it gives the seat back too.
     ({ opened, output } = await openWithOutput(artifactsDir === undefined ? undefined : path.resolve(projectRoot, artifactsDir), 'e2e-core-', ({ dir }) => opening(async () => {
@@ -268,6 +295,7 @@ export async function launch<Fixtures extends object = {}>(engine: EngineHandle<
       redactThrown: true,
       retainSteps: RETAINED_STEPS,
       ...(state === undefined ? {} : { state }),
+      environment: () => ({ launchSession: true }),
     });
     failures.watch(attempt.steps);
     const session = coreSession<Fixtures>(attempt, config, identity, target, failures, guest, timeout, () => {
@@ -293,10 +321,12 @@ export async function launch<Fixtures extends object = {}>(engine: EngineHandle<
     },
     newSession: (sessionOptions = {}) => {
       const guest = sessionGuest();
-      return opening(() => openSession(sessionOptions, guest)).catch((cause: unknown) => {
+      const work = opening(() => openSession(sessionOptions, guest)).catch((cause: unknown) => {
         guest.failed(cause);
         throw cause;
       });
+      guest.opening(work);
+      return work;
     },
     close,
     [Symbol.asyncDispose]: close,
@@ -353,13 +383,13 @@ function coreSession<Fixtures extends object>(
     Object.defineProperty(session, name, { enumerable: true, get: () => Reflect.get(fixtures, name) as unknown });
   }
   Object.defineProperties(session, Object.getOwnPropertyDescriptors(controls));
-  const typed = Object.freeze(session);
-  registerSession(typed, {
+  Object.freeze(session);
+  registerSession(session, {
     attempt, config, target, closers,
     // A cancelled session implicates nothing, so its recordings are neither written nor evicted.
     settlement: () => attempt.budget.signal.aborted ? undefined : failures.settlement(attempt.steps),
   });
-  return typed;
+  return session;
 }
 
 /** A signal that aborts when any of the given ones does; one that never aborts when none is given. */

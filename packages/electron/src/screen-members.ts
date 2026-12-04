@@ -5,7 +5,8 @@
  * these onto the core screen.
  */
 
-import { ConfigurationError, isSecret, TestError, type EngineFixtureContext, type FixtureOperation, type Locator } from '@e2e-dev/core/engine';
+import { ConfigurationError, type EngineFixtureContext, type FixtureOperation } from '@e2e-dev/core/engine';
+import { holdsSecret, selectorLocator } from './fixture-arguments.ts';
 import type { ElectronScreen } from './fixtures.ts';
 import type { ElectronSurface } from './surface.ts';
 import type { AppWindow } from './windows.ts';
@@ -15,7 +16,7 @@ export type ElectronScreenMembers = Pick<ElectronScreen, 'url' | 'locator' | 'ev
 
 export function createScreenMembers(surface: ElectronSurface, context: EngineFixtureContext): ElectronScreenMembers {
   // Read per call: the first window is another one after a relaunch.
-  const window = (): AppWindow => surface.windowOf(context.operation());
+  const window = (): AppWindow => surface.screenWindow(context.operation().screen);
   const resource: FixtureOperation = { kind: 'resource' };
   return context.fixture<ElectronScreenMembers>('screen', {
     url: async () => window().page.url(),
@@ -25,18 +26,4 @@ export function createScreenMembers(surface: ElectronSurface, context: EngineFix
       return await surface.evaluateInWindow(window(), fn, arg as A, context.operation(), 'screen.evaluate');
     },
   }, { url: resource, evaluate: resource });
-}
-
-/** A locator for a CSS selector, in the window the context's operations go to. */
-export function selectorLocator(context: EngineFixtureContext, selector: string, api: string): Locator {
-  if (typeof selector !== 'string' || selector.trim() === '') throw new TestError('INVALID_ARGUMENT', `${api} takes a CSS selector string`);
-  return context.locator({ kind: 'selector', selector });
-}
-
-/** Whether a value is a secret handle or holds one in an array or a plain object, at any depth. */
-export function holdsSecret(value: unknown, seen = new Set<unknown>()): boolean {
-  if (isSecret(value)) return true;
-  if (typeof value !== 'object' || value === null || seen.has(value)) return false;
-  seen.add(value);
-  return (Array.isArray(value) ? value : Object.values(value)).some((item) => holdsSecret(item, seen));
 }

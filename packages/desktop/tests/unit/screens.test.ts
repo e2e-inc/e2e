@@ -334,6 +334,39 @@ describe('DesktopSurface: screens', () => {
     expect(fake.of('closeWindow')).toHaveLength(2);
   });
 
+  it('fails a listing that could not be made while the app runs, and never answers that no window is open', async () => {
+    const { surface, fake, scenario } = await launched([MAIN, PANEL]);
+    const unlisted = { code: 'NODE_STALE', retryable: true, message: expect.stringMatching(/could not be listed while it runs/) };
+    for (const code of ['WINDOW_NOT_FOUND', 'APP_NOT_FOUND']) {
+      fake.rescript({ ...scenario, listWindows: [failure(code, 'not_delivered')] });
+      await expect(surface.screens(operation())).rejects.toMatchObject(unlisted);
+    }
+    fake.rescript(scenario);
+    expect((await surface.screens(operation())).map((screen) => screen.id)).toEqual(['101', '102']);
+  });
+
+  it('fails while a locked screen hides every window, listed as none or as unreadable', async () => {
+    const { surface, fake, app } = await launched([MAIN, PANEL]);
+    const locked = { code: 'NODE_STALE', retryable: true, message: expect.stringMatching(/screen is locked/) };
+    fake.locked = true;
+    app.open = [];
+    await expect(surface.screens(operation())).rejects.toMatchObject(locked);
+    app.open = [{ ...MAIN, accessible: false }, { ...PANEL, accessible: false }];
+    await expect(surface.screens(operation())).rejects.toMatchObject(locked);
+    fake.locked = false;
+    app.open = [MAIN, PANEL];
+    expect((await surface.screens(operation())).map((screen) => [screen.id, screen.first])).toEqual([['101', true], ['102', false]]);
+  });
+
+  it('lists no screen for an app with no window, and for one that is not running, even behind a locked screen', async () => {
+    const { surface, fake, app } = await launched([MAIN]);
+    app.open = [];
+    expect(await surface.screens(operation())).toEqual([]);
+    await surface.closeApp(signal, 2_000);
+    fake.locked = true;
+    expect(await surface.screens(operation())).toEqual([]);
+  });
+
   it('declares screens with no open, since only the app opens a window', () => {
     const { screens } = desktop();
     expect(screens).toBeDefined();

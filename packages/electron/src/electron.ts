@@ -12,7 +12,7 @@ import { typeKeys } from './actions.ts';
 import { hasKey, type MouseButton } from './cdp/input.ts';
 import { unsupported } from './errors.ts';
 import { checkLaunchOptions } from './options.ts';
-import { holdsSecret, selectorLocator } from './screen-members.ts';
+import { holdsSecret, selectorLocator } from './fixture-arguments.ts';
 import type { ElectronSurface } from './surface.ts';
 import type { AppWindow } from './windows.ts';
 

@@ -83,6 +83,21 @@ export interface GuestSeat<Opened, Taken> {
    * another installed copy of the package.
    */
   release?(): void;
+  /**
+   * Hands over the opening itself, which settles once everything it started
+   * is ended: an opening the attempt cancels goes on closing what it had
+   * opened, and the attempt waits for that before it ends. Optional as
+   * `release` is.
+   */
+  wait?(opening: Promise<unknown>): void;
+}
+
+/** A context `context.create()` makes, as the attempt seats its session. */
+export interface MadeGuest {
+  /** The context's name, which its steps are told under. */
+  readonly name: string;
+  /** What its files are named after: the name, told apart from a context that had the name before it (`MadeContexts`). */
+  readonly key: string;
 }
 
 /** What an attempt offers the hosts and sessions a test opens beside its own with `launch()`. */
@@ -91,12 +106,8 @@ export interface AttemptGuests {
   readonly video: boolean;
   /** Reserves a seat for a host the test is launching. */
   host(): GuestSeat<GuestHost, true>;
-  /**
-   * Reserves a seat for a session the test is opening, under `name` (the
-   * context `context.create()` makes), else the next name of a `launch()`
-   * session.
-   */
-  session(name?: string): GuestSeat<GuestSession, GuestSteps>;
+  /** Reserves a seat for a session the test is opening: `made`, the context `context.create()` makes, else the next `launch()` session by name. */
+  session(made?: MadeGuest): GuestSeat<GuestSession, GuestSteps>;
   /**
    * Says an opening failed because the attempt gave up its seat: the error is
    * the attempt's doing and already told, so a caller that never awaited the

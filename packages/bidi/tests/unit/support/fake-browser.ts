@@ -16,15 +16,26 @@ interface Sent {
 /** What the fake browser answers a command with: a result, or a protocol error. */
 export type Answer = { readonly result: unknown } | { readonly error: string };
 
-/** A browser that answers each command, through `answers` where a test set one for its method; `emit` sends an event. */
+/**
+ * A browser that answers each command, through `answers` where a test set
+ * one for its method; `emit` sends an event. One tab is in front of its
+ * window, as in a browser: the last one created in front or activated, in
+ * the order the commands arrived, whenever they are answered. `front` names
+ * it, and `bringToFront` is the browser putting one there itself (a popup).
+ */
 export function fakeBrowser(name: LaunchedBrowser['name'] = 'chromium') {
   const sent: Sent[] = [];
   let receive: (message: string) => void = () => undefined;
   let nextContext = 0;
+  let front: string | undefined;
   const answers = new Map<string, (params: Record<string, unknown>) => Answer | Promise<Answer>>();
-  const fallback = (method: string): Answer => {
+  const fallback = (method: string, params: Record<string, unknown>): Answer => {
     if (method === 'browser.createUserContext') return { result: { userContext: `uc${(nextContext += 1)}` } };
-    if (method === 'browsingContext.create') return { result: { context: `tab${(nextContext += 1)}` } };
+    if (method === 'browsingContext.create') {
+      const context = `tab${(nextContext += 1)}`;
+      if (params['background'] !== true) front = context;
+      return { result: { context } };
+    }
     if (method === 'script.addPreloadScript') return { result: { script: 'preload' } };
     return { result: {} };
   };
@@ -32,7 +43,8 @@ export function fakeBrowser(name: LaunchedBrowser['name'] = 'chromium') {
     send: (text) => {
       const { id, method, params } = JSON.parse(text) as { id: number; method: string; params: Record<string, unknown> };
       sent.push({ method, params });
-      void Promise.resolve(answers.get(method)?.(params) ?? fallback(method)).then((answer) =>
+      if (method === 'browsingContext.activate') front = String(params['context']);
+      void Promise.resolve(answers.get(method)?.(params) ?? fallback(method, params)).then((answer) =>
         receive(JSON.stringify('error' in answer ? { type: 'error', id, error: answer.error, message: '' } : { type: 'success', id, result: answer.result })),
       );
     },
@@ -49,6 +61,10 @@ export function fakeBrowser(name: LaunchedBrowser['name'] = 'chromium') {
     answers,
     emit: (method: string, params: unknown) => receive(JSON.stringify({ type: 'event', method, params })),
     calls: (method: string) => sent.filter((each) => each.method === method),
+    front: () => front,
+    bringToFront: (context: string) => {
+      front = context;
+    },
   };
 }
 

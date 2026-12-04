@@ -5,8 +5,8 @@ import { Worker } from 'node:worker_threads';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { StepExecutor, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
 import { createAgent } from '@e2e-dev/core/agent';
-import { launch, SessionState, type Host, type Session } from '@e2e-dev/core';
-import { defineEngine, ENGINE_SPI_VERSION } from '@e2e-dev/core/engine';
+import { launch, SessionState, type Host, type Session, type SessionContext, type WindowContext } from '@e2e-dev/core';
+import { defineEngine, ENGINE_SPI_VERSION, type EngineFixtureContext } from '@e2e-dev/core/engine';
 import { publishAttempt } from '@e2e-dev/core/lib/expect/attempt';
 import { SoftFailures } from '@e2e-dev/core/lib/expect/soft';
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
@@ -101,6 +101,39 @@ describe('e2e/core', { timeout: 60_000 }, () => {
     await opened.close();
     expect(fake.stats()).toMatchObject({ inits: 1, attemptsStarted: 2, attemptsEnded: 2, disposes: 1 });
     await expect(opened.newSession()).rejects.toMatchObject({ code: 'WORKER_PROTOCOL' });
+  });
+
+  it('gives a session its context with the engine\'s screens, and without the agent, create, and close a test\'s has', async () => {
+    const fake = createFakeEngine({ scene: shop, screens: {} });
+    const session = await (await host(fake.engine, { app: FAKE_APP })).newSession();
+    const context = session.context as SessionContext<WindowContext>;
+    expect(context.name).toBe('default');
+    expect(context.app).toBe(session.app);
+    expect(context.screen).toBe(session.screen);
+    fake.screens!.add('Popup');
+    const [first, popup] = await context.screens();
+    expect(await Promise.all([first!.title(), popup!.title()])).toEqual(['Main', 'Popup']);
+    // Each screen is acted on and read by itself: the popup's cart opens, the first screen's stays shut.
+    await session.app.open('/');
+    await popup!.getByRole('button', 'Add to cart').tap();
+    expect([await popup!.getByRole('region', 'Cart').isVisible(), await session.screen.getByRole('region', 'Cart').isVisible()]).toEqual([true, false]);
+    // The session has no core `agent` fixture, its host opens the next session, and its own close() ends it.
+    expect(Object.keys(context).toSorted()).toEqual(['app', 'name', 'screen', 'screens', 'target', 'waitForScreen']);
+    // @ts-expect-error a session's context has no agent
+    expect(context.agent).toBeUndefined();
+    // @ts-expect-error nor create()
+    expect(context.create).toBeUndefined();
+    // @ts-expect-error nor close()
+    expect(session.context.close).toBeUndefined();
+  });
+
+  it('refuses an engine\'s context member named as one a test\'s context has, though a session\'s has none', async () => {
+    const fake = createFakeEngine({
+      scene: shop,
+      members: () => ({ context: (context: EngineFixtureContext) => context.fixture('context', { close: async () => undefined }, { close: { kind: 'resource' } }) }),
+    });
+    const session = await (await host(fake.engine, { app: FAKE_APP })).newSession();
+    expect(() => session.context).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('the engine\'s context member "close" would replace the core one') }));
   });
 
   it('closes a host whose failed launch could not end its attempt, and throws the cleanup failure from close', async () => {
@@ -342,7 +375,9 @@ describe('e2e/core', { timeout: 60_000 }, () => {
   it('closes a host, and a session, whose test gave up its seat while it was opening', async () => {
     const ended = new AbortController();
     let seats = 0;
-    const gaveUp = { signal: new AbortController().signal, take: () => undefined };
+    /** The openings each seat was handed, for the test to wait out: each settles once it has closed what it opened. */
+    const waited: Promise<unknown>[] = [];
+    const gaveUp = { signal: new AbortController().signal, take: () => undefined, wait: (opening: Promise<unknown>) => { waited.push(opening); } };
     const steps = { progress: () => undefined, video: () => Promise.resolve(), verified: () => undefined, placed: () => undefined };
     publishAttempt(
       {
@@ -355,11 +390,15 @@ describe('e2e/core', { timeout: 60_000 }, () => {
     try {
       const kept = createFakeEngine({ scene: shop });
       const opened = await host(kept.engine, { app: FAKE_APP });
-      await expect(opened.newSession()).rejects.toMatchObject({ code: 'CANCELLED', message: expect.stringContaining('ended before it was open') });
+      const opening = opened.newSession();
+      expect(waited).toEqual([opening]);
+      await expect(opening).rejects.toMatchObject({ code: 'CANCELLED', message: expect.stringContaining('ended before it was open') });
       expect(kept.stats()).toMatchObject({ attemptsStarted: 1, attemptsEnded: 1 });
 
       const dropped = createFakeEngine({ scene: shop });
-      await expect(launch(dropped.engine, { app: FAKE_APP, cwd: dir, env: {}, handleSignals: false })).rejects.toMatchObject({ code: 'CANCELLED', message: expect.stringContaining('ended before it was open') });
+      const launching = launch(dropped.engine, { app: FAKE_APP, cwd: dir, env: {}, handleSignals: false });
+      expect(waited).toEqual([opening, launching]);
+      await expect(launching).rejects.toMatchObject({ code: 'CANCELLED', message: expect.stringContaining('ended before it was open') });
       expect(dropped.stats()).toMatchObject({ inits: 1, disposes: 1 });
     } finally {
       ended.abort();
