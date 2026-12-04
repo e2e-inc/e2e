@@ -574,6 +574,25 @@ describe('replayTrace: the recorded control is gone and a twin is left', () => {
     expect(drops).toEqual([{ source: { id: 'a' }, destination: { id: 'n2' } }]);
   });
 
+  it('holds a drop target to its test id once a look found it, never dropping on a look-alike without it', async () => {
+    const destination = { role: 'button', name: 'Set up', testId: 'setup-primary' };
+    const drag: RecordedAction = { name: 'drag', summary: 'drag', target: { role: 'textbox', name: 'Email' }, destination };
+    const lookAlikes = [setUp('b'), setUp('c')];
+    // The test id leaves after the first look and never comes back: no drop, and the stop comes at the end of the wait.
+    const gone = makeHost({});
+    gone.capture = async () => screen(gone.looks.length === 1 ? [setUp('a', undefined, 'setup-primary')] : [...lookAlikes, email]);
+    expect(await replayTrace(gone, trace([drag]))).toMatchObject({ completed: false, executed: 0, stopReason: 'target-ambiguous' });
+    expect(gone.calls).toEqual([]);
+    expect(gone.looks.length).toBeGreaterThan(3);
+    // The test id comes back: the wait drops on the control that carries it.
+    const drops: unknown[] = [];
+    const back = makeHost({ onAction: (name, detail) => void (name === 'drag' && drops.push(detail)) });
+    back.capture = async () =>
+      screen(back.looks.length === 1 ? [setUp('a', undefined, 'setup-primary')] : back.looks.length === 2 ? [...lookAlikes, email] : [...lookAlikes, setUp('a', undefined, 'setup-primary'), email]);
+    expect(await replayTrace(back, trace([drag]))).toMatchObject({ completed: true, executed: 1 });
+    expect(drops).toEqual([{ source: { id: 'n2' }, destination: { id: 'a' } }]);
+  });
+
   it('holds a tap to the test id a look showed among too few controls, never tapping a look-alike without it', async () => {
     const target = { role: 'button', name: 'Set up', testId: 'setup-primary', position: { index: 0, of: 2 } };
     const tap: RecordedAction = { name: 'tap', summary: 'tap button "Set up"', target };
