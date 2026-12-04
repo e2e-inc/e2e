@@ -151,6 +151,36 @@ describe('dragTo', () => {
   });
 });
 
+describe('type', () => {
+  it('asks the frame that holds focus whether it takes text', async () => {
+    let receive: (message: string) => void = () => undefined;
+    const inputs: unknown[] = [];
+    const transport: BidiTransport = {
+      send: (message) => {
+        const { id, method, params } = JSON.parse(message) as { id: number; method: string; params: { target?: { context: string }; arguments?: { value: string }[] } };
+        const reply = (result: unknown): void => queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result })));
+        if (method === 'input.performActions') {
+          inputs.push(params);
+          return reply({});
+        }
+        const inFrame = params.target?.context === 'frame';
+        // The document of the tab holds focus in an iframe, and only the frame's own document has a field.
+        const result = params.arguments?.[0]?.value !== 'focusedFrame' ? { type: 'string', value: String(inFrame) } : inFrame ? { type: 'null' } : { type: 'window', value: { context: 'frame' } };
+        reply({ type: 'success', result, realm: 'r' });
+      },
+      onMessage: (handler) => {
+        receive = handler;
+      },
+      onClose: () => undefined,
+      close: () => undefined,
+    };
+    const tab = new Tab(new BidiConnection(transport), 'top');
+    tab.addFrame('frame');
+    await typeText(tab, 'a', false, budgetFor('type'));
+    expect(inputs).toHaveLength(1);
+  });
+});
+
 describe('type with replace', () => {
   const focusedOp = (selected: boolean) => (name: string, args: unknown[]) => ({ value: name !== 'focused' ? null : args[0] === 'takesText' ? true : selected ? true : null });
 
