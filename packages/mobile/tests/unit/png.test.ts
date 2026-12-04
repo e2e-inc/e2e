@@ -1,4 +1,3 @@
-import { FilterType, Transformer } from '@napi-rs/image';
 import { describe, expect, it } from 'vitest';
 import { maskPng } from '../../src/png.ts';
 import { decodePng, encodePng, rawPng, type DecodedPng } from '../helpers/png.ts';
@@ -10,7 +9,7 @@ function solid(width: number, height: number, channels: 3 | 4, value: number): D
 }
 
 describe('screenshot masking', () => {
-  it.each([FilterType.NoFilter, FilterType.Paeth])('masks and clips RGBA screenshots encoded with filter %i', (filter) => {
+  it.each(['none', 'paeth'] as const)('masks and clips RGBA screenshots encoded with filter %s', (filter) => {
     const masked = decodePng(maskPng(encodePng(solid(10, 10, 4, 255), filter), [{ x: 2, y: 2, width: 3, height: 2 }, { x: 8, y: 8, width: 50, height: 50 }]));
     const at = (x: number, y: number) => [...masked.pixels.subarray((y * 10 + x) * 4, (y * 10 + x) * 4 + 4)];
     expect(at(2, 2)).toEqual([0, 0, 0, 255]);
@@ -51,8 +50,8 @@ describe('screenshot masking', () => {
     const corrupt = Uint8Array.from(bytes);
     corrupt[20] = 255;
     expect(() => maskPng(corrupt, rects)).toThrow();
-    const jpeg = new Uint8Array(Transformer.fromRgbaPixels(new Uint8Array(16).fill(255), 2, 2).jpegSync());
-    expect(() => maskPng(jpeg, rects)).toThrow('not a PNG');
+    const jpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xff, 0xd9]);
+    expect(() => maskPng(jpeg, rects)).toThrow('the format jpeg is not supported');
     const masked = decodePng(maskPng(bytes, rects));
     expect([...masked.pixels.subarray(0, 4)]).toEqual([0, 0, 0, 255]);
     expect([...masked.pixels.subarray(4, 8)]).toEqual([9, 9, 9, 255]);

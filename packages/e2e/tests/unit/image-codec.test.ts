@@ -1,16 +1,16 @@
-/** `@napi-rs/image` loads when the first PNG is decoded or encoded, and a binding that is missing fails that call, and only that, as IMAGE_CODEC_UNAVAILABLE. */
+/** `@swc/anyformat-image` loads when the first PNG is decoded, encoded, or compared, and a binding that is missing fails that call, and only that, as IMAGE_CODEC_UNAVAILABLE. */
 
 import { registerHooks } from 'node:module';
 import { afterAll, describe, expect, it } from 'vitest';
 import { downscalePixels } from '@e2e-dev/core/lib/agent/pixels';
 import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
-import { clipBox, compareImages, cropImage, decodePng, encodePng, resampleImage, type RgbaImage } from '@e2e-dev/core/lib/internal/image';
+import { clipBox, compareImages, cropImage, decodePng, diffImage, encodePng, resampleImage, type RgbaImage } from '@e2e-dev/core/lib/internal/image';
 
 // What the loader reports when npm left the binding out. This file imports nothing that loads the addon, so no earlier test in the process has.
 let loaderFailure = new Error('Cannot find native binding. npm has a bug related to optional dependencies');
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (specifier === '@napi-rs/image') throw loaderFailure;
+    if (specifier === '@swc/anyformat-image') throw loaderFailure;
     return nextResolve(specifier, context);
   },
 });
@@ -34,12 +34,18 @@ function gray(width: number, height: number, level: number): RgbaImage {
   return { width, height, data };
 }
 
-const BINDING = `@napi-rs/image-${process.platform}-${process.arch}`;
+const BINDING = `@swc/anyformat-image-${process.platform}-${process.arch}`;
 const exact = { threshold: 0, maxDiffPixels: undefined, maxDiffPixelRatio: undefined };
 
-describe('without the @napi-rs/image binding', () => {
-  it('fails a decode and an encode as IMAGE_CODEC_UNAVAILABLE, naming the binding and the way back', () => {
-    for (const read of [() => decodePng(new Uint8Array(8)), () => encodePng(gray(1, 1, 0))]) {
+describe('without the @swc/anyformat-image binding', () => {
+  it('fails a decode, an encode, and a comparison as IMAGE_CODEC_UNAVAILABLE, naming the binding and the way back', () => {
+    const reads = [
+      () => decodePng(new Uint8Array(8)),
+      () => encodePng(gray(1, 1, 0)),
+      () => compareImages(gray(2, 2, 90), gray(2, 2, 200), exact),
+      () => diffImage(gray(2, 2, 90), gray(2, 2, 200), 0),
+    ];
+    for (const read of reads) {
       const error = failure(read);
       expect(error.code).toBe('IMAGE_CODEC_UNAVAILABLE');
       expect(error.category).toBe('infrastructure');
@@ -62,10 +68,9 @@ describe('without the @napi-rs/image binding', () => {
     expect(downscalePixels(pixels, 2000)).toBe(pixels);
   });
 
-  it('still runs the image operations that read no PNG', () => {
+  it('still runs the image operations that need no codec', () => {
     const image = gray(8, 8, 90);
-    expect(compareImages(image, gray(8, 8, 90), exact).kind).toBe('match');
-    expect(compareImages(image, gray(8, 8, 200), exact).kind).toBe('pixels');
+    expect(compareImages(image, gray(4, 4, 90), exact).kind).toBe('size');
     expect(resampleImage(image, 4, 4).data.length).toBe(4 * 4 * 4);
     expect(cropImage(image, clipBox(image, { x: 2, y: 2, width: 3, height: 3 })!).width).toBe(3);
   });

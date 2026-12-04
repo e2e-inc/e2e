@@ -1,9 +1,7 @@
-/** RGBA images in memory: PNG decoding and encoding, resampling, cropping, painting boxes, and comparing two images. */
+/** RGBA images in memory: PNG decoding and encoding and comparing two images (on `@swc/anyformat-image`), resampling, cropping, and painting boxes. */
 
 import { createRequire } from 'node:module';
-import { endianness } from 'node:os';
-import type * as NapiImage from '@napi-rs/image';
-import pixelmatch from 'pixelmatch';
+import type * as AnyformatImage from '@swc/anyformat-image';
 import { InfrastructureError } from './errors.ts';
 
 const ownRequire = createRequire(import.meta.url);
@@ -23,132 +21,60 @@ export interface ImageBox {
   readonly height: number;
 }
 
-const LITTLE_ENDIAN = endianness() === 'LE';
-
-/** `@napi-rs/image`, loaded on the first PNG decoded or encoded. */
-let addon: typeof NapiImage | undefined;
+/** `@swc/anyformat-image`, loaded on the first PNG decoded, encoded, or compared. */
+let addon: typeof AnyformatImage | undefined;
 
 /**
- * `@napi-rs/image`, loaded when the first PNG is decoded or encoded rather
- * than when e2e loads, so a command or a test that touches no screenshot
- * (`--version`, `--help`, `doctor`) still runs without its native binding.
- * npm leaves that binding out with `--omit=optional`, and from a lockfile
- * written on another platform (npm/cli#4828); the package publishes none for
- * Linux on ppc64, s390x, or riscv64. The error names the binding and the
- * way back.
+ * `@swc/anyformat-image`, loaded when the first PNG is decoded, encoded, or
+ * compared rather than when e2e loads, so a command or a test that touches
+ * no screenshot (`--version`, `--help`, `doctor`) still runs without its
+ * native binding. npm leaves that binding out with `--omit=optional`, and
+ * from a lockfile written on another platform (npm/cli#4828); the package
+ * publishes bindings for macOS, Windows, and Linux (glibc and musl) on x64
+ * and arm64 only. The error names the binding and the way back.
  */
-function napi(): typeof NapiImage {
+function codec(): typeof AnyformatImage {
   if (addon !== undefined) return addon;
   try {
-    addon = ownRequire('@napi-rs/image') as typeof NapiImage;
+    addon = ownRequire('@swc/anyformat-image') as typeof AnyformatImage;
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : String(cause);
     const platform = `${process.platform}-${process.arch}`;
     // napi-rs's loader says so when no platform package is installed.
     const fix = message.includes('Cannot find native binding')
-      ? `its native binding for ${platform} (@napi-rs/image-${platform}*) is not installed. npm skips it with --omit=optional, or when package-lock.json was written on another platform (npm/cli#4828): install again without --omit=optional, or delete package-lock.json and node_modules and run npm install. The package has no binding for Linux on ppc64, s390x, or riscv64`
+      ? `its native binding for ${platform} (@swc/anyformat-image-${platform}*) is not installed. npm skips it with --omit=optional, or when package-lock.json was written on another platform (npm/cli#4828): install again without --omit=optional, or delete package-lock.json and node_modules and run npm install. The package has bindings for macOS, Windows, and Linux on x64 and arm64 only`
       : `it could not be loaded (${message.split('\n', 1)[0]})`;
-    throw new InfrastructureError('IMAGE_CODEC_UNAVAILABLE', `e2e reads and writes screenshots with @napi-rs/image, and ${fix}`, { cause });
+    throw new InfrastructureError('IMAGE_CODEC_UNAVAILABLE', `e2e reads and writes screenshots with @swc/anyformat-image, and ${fix}`, { cause });
   }
   return addon;
 }
 
-/** Channels per pixel, and whether each is a 16-bit sample, for every color type `toRgba` is handed: 8-bit RGB is widened by the addon before that. */
-function layoutOf(colorType: NapiImage.JsColorType): { readonly channels: number; readonly wide: boolean } | undefined {
-  const { JsColorType } = napi();
-  switch (colorType) {
-    case JsColorType.L8:
-      return { channels: 1, wide: false };
-    case JsColorType.La8:
-      return { channels: 2, wide: false };
-    case JsColorType.Rgba8:
-      return { channels: 4, wide: false };
-    case JsColorType.L16:
-      return { channels: 1, wide: true };
-    case JsColorType.La16:
-      return { channels: 2, wide: true };
-    case JsColorType.Rgb16:
-      return { channels: 3, wide: true };
-    case JsColorType.Rgba16:
-      return { channels: 4, wide: true };
-    default:
-      return undefined;
-  }
-}
-
 /**
  * Decodes PNG bytes to 8-bit RGBA: any color type, at 1 to 16 bits or with a
- * palette; throws on anything else. A Chromium capture is 8-bit RGB, and the
- * addon widens that itself: opacity 1 keeps every sample and adds the opaque
- * alpha channel, several times faster than `spread` does it.
+ * palette; throws on anything else. The pixels are the ones the file stores,
+ * an EXIF orientation ignored, so they keep the size `IHDR` gives, the size
+ * every coordinate on a screenshot is relative to.
  */
 export function decodePng(bytes: Uint8Array): RgbaImage {
-  const { JsColorType, Transformer } = napi();
-  const decoder = new Transformer(bytes);
-  const { width, height, format, colorType } = decoder.metadataSync();
-  if (format !== 'png') throw new Error(`not a PNG: the bytes are ${format}`);
-  const rgb = colorType === JsColorType.Rgb8;
-  const raw = (rgb ? decoder.opacity(1) : decoder).rawPixelsSync();
-  return { width, height, data: toRgba(raw, rgb ? JsColorType.Rgba8 : colorType, width * height) };
+  const { width, height, data } = codec().decodeSync(bytes, { formats: ['png'], orientation: 'ignore' });
+  return { width, height, data: plain(data) };
 }
 
 /**
- * Encodes an image as PNG bytes, each row adaptively filtered: the addon's
- * default writes no filter, which makes screenshots markedly larger. The
- * addon also aborts the whole process on a pixel buffer longer than the
- * image, so a buffer of the wrong length throws here instead of reaching it.
+ * Encodes an image as PNG bytes, each row adaptively filtered. A pixel
+ * buffer of the wrong length throws here, with the sizes, before it reaches
+ * the addon.
  */
 export function encodePng(image: RgbaImage): Uint8Array {
   if (image.data.length !== image.width * image.height * 4) {
     throw new Error(`a ${image.width}x${image.height} image is ${image.width * image.height * 4} bytes of RGBA, not ${image.data.length}`);
   }
-  const { FilterType, Transformer } = napi();
-  return plain(Transformer.fromRgbaPixels(image.data, image.width, image.height).pngSync({ filterType: FilterType.Adaptive }));
+  return plain(codec().encodeSync(image, { format: 'png', filter: 'adaptive' }));
 }
 
 /** A native buffer's bytes as a plain `Uint8Array`, whose `slice` copies where a `Buffer`'s shares memory. */
 function plain(buffer: Buffer): Uint8Array {
   return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
-}
-
-/**
- * The decoder's pixels as 8-bit RGBA. The decoder has already expanded a
- * palette, sub-byte samples, and a transparent color, so what is left is a
- * layout: one to four channels at 8 or 16 bits, the 16-bit samples in native
- * byte order. Gray spreads to three channels, a missing alpha is opaque, and
- * 16-bit samples scale to 8 bits with rounding.
- */
-function toRgba(raw: Buffer, colorType: NapiImage.JsColorType, pixels: number): Uint8Array {
-  const layout = layoutOf(colorType);
-  if (layout === undefined) throw new Error(`unsupported PNG color type ${colorType}`);
-  const { channels, wide } = layout;
-  if (raw.length !== pixels * channels * (wide ? 2 : 1)) throw new Error('the decoded PNG pixels do not fill its size');
-  const bytes = plain(raw);
-  if (channels === 4 && !wide) return bytes;
-  return spread(wide ? narrow(bytes) : bytes, channels, pixels);
-}
-
-/** 16-bit samples in native byte order as 8-bit samples, rounded. */
-function narrow(bytes: Uint8Array): Uint8Array {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const samples = new Uint8Array(bytes.length / 2);
-  for (let at = 0; at < samples.length; at += 1) samples[at] = Math.round((view.getUint16(at * 2, LITTLE_ENDIAN) * 255) / 65535);
-  return samples;
-}
-
-/** 8-bit samples of `channels` per pixel (gray, gray and alpha, RGB) as RGBA. */
-function spread(samples: Uint8Array, channels: number, pixels: number): Uint8Array {
-  const out = new Uint8Array(pixels * 4);
-  const gray = channels <= 2;
-  const alpha = channels === 2 || channels === 4;
-  for (let pixel = 0, from = 0, to = 0; pixel < pixels; pixel += 1, from += channels, to += 4) {
-    const r = samples[from]!;
-    out[to] = r;
-    out[to + 1] = gray ? r : samples[from + 1]!;
-    out[to + 2] = gray ? r : samples[from + 2]!;
-    out[to + 3] = alpha ? samples[from + channels - 1]! : 255;
-  }
-  return out;
 }
 
 /** Resamples an image to `width` by `height` with a box filter; the input itself when it already has that size. */
@@ -268,7 +194,7 @@ export function compareImages(expected: RgbaImage, actual: RgbaImage, tolerance:
     };
   }
   const { width, height } = expected;
-  const diffPixels = pixelmatch(expected.data, actual.data, null, width, height, { threshold: tolerance.threshold });
+  const { diffPixels } = codec().compareImagesSync(expected, actual, { algorithm: 'pixelmatch8', threshold: tolerance.threshold });
   const total = width * height;
   const byRatio = tolerance.maxDiffPixelRatio === undefined ? undefined : total * tolerance.maxDiffPixelRatio;
   const allowed =
@@ -285,8 +211,6 @@ export function compareImages(expected: RgbaImage, actual: RgbaImage, tolerance:
  * painted over it.
  */
 export function diffImage(expected: RgbaImage, actual: RgbaImage, threshold: number): RgbaImage {
-  const { width, height } = expected;
-  const data = new Uint8Array(width * height * 4);
-  pixelmatch(expected.data, actual.data, data, width, height, { threshold });
-  return { width, height, data };
+  const { width, height, data } = codec().compareImagesSync(expected, actual, { algorithm: 'pixelmatch8', threshold, diff: 'raw' }).diffImage;
+  return { width, height, data: plain(data) };
 }

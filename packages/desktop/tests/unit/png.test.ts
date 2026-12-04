@@ -1,4 +1,4 @@
-import { Transformer } from '@napi-rs/image';
+import { encodeSync } from '@swc/anyformat-image';
 import { describe, expect, it } from 'vitest';
 import { encodePng, windowImage } from '../../src/png.ts';
 
@@ -12,7 +12,7 @@ function capture(width: number, height: number, window: { x: number; y: number; 
       data.set(inside ? [200, 200, 200, 255] : [0, 0, 0, 90], at);
     }
   }
-  const png = Transformer.fromRgbaPixels(data, width, height).pngSync();
+  const png = encodeSync({ width, height, data }, { format: 'png' });
   return new Uint8Array(png.buffer, png.byteOffset, png.byteLength);
 }
 
@@ -45,7 +45,7 @@ describe('windowImage', () => {
     for (let y = field.y; y < field.y + field.height; y += 1) {
       for (let x = field.x + 1; x < field.x + 1 + field.width; x += 1) data.set([255, 0, 0, 255], (y * width + x) * 4);
     }
-    const png = Transformer.fromRgbaPixels(data, width, height).pngSync();
+    const png = encodeSync({ width, height, data }, { format: 'png' });
     const image = windowImage(new Uint8Array(png.buffer, png.byteOffset, png.byteLength), { width: 100, height: 100 }, [field]);
     expect(image).toMatchObject({ width: 100, height: 100 });
     for (let at = 0; at < image!.data.length; at += 4) expect([...image!.data.subarray(at, at + 4)]).not.toEqual([255, 0, 0, 255]);
@@ -75,7 +75,7 @@ describe('windowImage', () => {
         data.set(margin ? [0, 0, 0, 0] : outline ? [90, 90, 90, 255] : [200, 200, 200, 255], at);
       }
     }
-    const png = Transformer.fromRgbaPixels(data, width, height).pngSync();
+    const png = encodeSync({ width, height, data }, { format: 'png' });
     const image = windowImage(new Uint8Array(png.buffer, png.byteOffset, png.byteLength), { width: 840, height: 704 }, [{ x: 100, y: 100, width: 50, height: 20 }]);
     expect(image).toMatchObject({ width: 840, height: 704 });
     // The window's own corner, not the outline.

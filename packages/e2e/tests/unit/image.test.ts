@@ -1,7 +1,6 @@
 /** The in-memory image operations `toHaveScreenshot` is built on: clipping, cropping, painting, the PNG round trip, and the comparison's tolerance. */
 
 import { crc32, deflateSync } from 'node:zlib';
-import { Transformer } from '@napi-rs/image';
 import { describe, expect, it } from 'vitest';
 import { clipBox, compareImages, cropImage, decodePng, diffImage, encodePng, fillBoxes, resampleImage, type RgbaImage } from '@e2e-dev/core/lib/internal/image';
 
@@ -119,13 +118,14 @@ describe('image', () => {
       0, 0, 0, 255, 255, 255, 255, 255, 136, 136, 136, 255,
       51, 51, 51, 255, 119, 119, 119, 255, 0, 0, 0, 255,
     ]],
+    // A pixel the transparent color matches decodes to 0, 0, 0, 0, as pngjs decodes it; a comparison blends it to white whatever its color.
     ['gray with a transparent color', png({ width: 3, height: 2, depth: 8, colorType: 0, transparency: [0, 90], rows: [[0, 90, 180], [255, 90, 60]] }), [
-      0, 0, 0, 255, 90, 90, 90, 0, 180, 180, 180, 255,
-      255, 255, 255, 255, 90, 90, 90, 0, 60, 60, 60, 255,
+      0, 0, 0, 255, 0, 0, 0, 0, 180, 180, 180, 255,
+      255, 255, 255, 255, 0, 0, 0, 0, 60, 60, 60, 255,
     ]],
     ['RGB with a transparent color', png({ width: 3, height: 2, depth: 8, colorType: 2, transparency: [0, 0, 0, 255, 0, 0], rows: [[255, 0, 0, 0, 255, 0, 0, 0, 255], [10, 20, 30, 0, 255, 0, 70, 80, 90]] }), [
-      255, 0, 0, 255, 0, 255, 0, 0, 0, 0, 255, 255,
-      10, 20, 30, 255, 0, 255, 0, 0, 70, 80, 90, 255,
+      255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 255, 255,
+      10, 20, 30, 255, 0, 0, 0, 0, 70, 80, 90, 255,
     ]],
     // Samples chosen where scaling 16 bits to 8 rounds both ways: 128 and 255 down, 129 and 32768 up.
     ['16-bit RGB', png({
@@ -180,11 +180,11 @@ describe('image', () => {
     const valid = png({ width: 2, height: 2, depth: 8, colorType: 2, rows: [[9, 9, 9, 9, 9, 9], [9, 9, 9, 9, 9, 9]] });
     const corrupt = Uint8Array.from(valid);
     corrupt[20] = 255;
-    const jpeg = new Uint8Array(Transformer.fromRgbaPixels(new Uint8Array(16).fill(255), 2, 2).jpegSync());
+    const jpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xff, 0xd9]);
     for (const bytes of [new Uint8Array(), new Uint8Array([1, 2, 3]), valid.subarray(0, valid.length - 10), valid.subarray(0, 40), corrupt, jpeg]) {
       expect(() => decodePng(bytes)).toThrow();
     }
-    expect(() => decodePng(jpeg)).toThrow('not a PNG');
+    expect(() => decodePng(jpeg)).toThrow('the format jpeg is not supported');
   });
 
   it('refuses pixels that do not fill the image, where the addon would abort the process', () => {
