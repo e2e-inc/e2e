@@ -46,6 +46,7 @@ describe.skipIf(process.platform === 'win32')("Firefox's BiDi handshake", () => 
     try {
       await expect(launch(fakeFirefox('silent', port), 500)).rejects.toMatchObject({ code: 'BROWSER_LAUNCH_FAILED', message: expect.stringContaining('did not accept a BiDi connection') });
       // The handshake the launch gave up on is cut, not left open.
+      expect(sockets.length).toBeGreaterThan(0);
       await expect.poll(() => closed).toBe(sockets.length);
     } finally {
       for (const socket of sockets) socket.destroy();
