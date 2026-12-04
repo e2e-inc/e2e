@@ -256,6 +256,9 @@ the way a user would.
   machines in both attempt and worker scopes with an app running in the VM.
 - `packages/limrun` — the Limrun hosted mobile device provider. Each worker
   leases one remote device, installs its app, and releases the device at exit.
+- `packages/argent` — the Argent Cloud hosted iOS simulator provider. Each
+  worker leases one cloud machine and simulator through `sim-remote`, installs
+  its app, and releases the machine at exit.
 - `packages/decision` — the published `@e2e-dev/decision` package: a
   `StepExecutor` (`decisionExecutor()`) that drives `agent.act` and
   `agent.assert` through an AI SDK *decision* model answering `choice`
