@@ -121,12 +121,18 @@ export interface ScreenLock {
   appName(): string | undefined;
 }
 
+/**
+ * What a listing of the app's windows comes to when there is none to give.
+ * `lenient`: none, for an app that quit and for a listing that failed.
+ * `appMustRun`, for a read of the screen: an app that quit is
+ * `INVALID_STATE`, never an empty screen. `whileRunning`: an app that quit
+ * has none. The last two take no failed listing of a running app for none.
+ */
+export type WindowListing = 'lenient' | 'appMustRun' | 'whileRunning';
+
 /** The failure of a call that names a window no longer open: never a read of another window, nor an empty screen. */
 export function closedWindow(screen: string): TestError {
-  return new TestError(
-    'ACTION_FAILED',
-    screen === FIRST_SCREEN ? 'the first window has closed; context.screens() lists the open ones' : `window ${JSON.stringify(screen)} is not open: it closed, or the id names none`,
-  );
+  return new TestError('ACTION_FAILED', `${screen === FIRST_SCREEN ? 'the first screen, the one `screen` stays on,' : 'the screen'} has closed; context.screens() lists the open ones`);
 }
 
 /**

@@ -19,15 +19,19 @@ export type Answer = { readonly result: unknown } | { readonly error: string };
 /**
  * A browser that answers each command, through `answers` where a test set
  * one for its method; `emit` sends an event. One tab is in front of its
- * window, as in a browser: the last one created in front or activated, in
- * the order the commands arrived, whenever they are answered. `front` names
- * it, and `bringToFront` is the browser putting one there itself (a popup).
+ * window, as in a browser: the last one created in front, or the last one
+ * whose `browsingContext.activate` was answered, since a browser has not
+ * moved a tab forward until it says so. `front` names it, `bringToFront` is
+ * the browser putting one there itself (a popup), and `landed` is the tab
+ * each pointer or key input reached: the one in front as it arrived, as on
+ * Firefox, whichever tab the command named.
  */
 export function fakeBrowser(name: LaunchedBrowser['name'] = 'chromium') {
   const sent: Sent[] = [];
   let receive: (message: string) => void = () => undefined;
   let nextContext = 0;
   let front: string | undefined;
+  const landed: (string | undefined)[] = [];
   const answers = new Map<string, (params: Record<string, unknown>) => Answer | Promise<Answer>>();
   const fallback = (method: string, params: Record<string, unknown>): Answer => {
     if (method === 'browser.createUserContext') return { result: { userContext: `uc${(nextContext += 1)}` } };
@@ -43,10 +47,11 @@ export function fakeBrowser(name: LaunchedBrowser['name'] = 'chromium') {
     send: (text) => {
       const { id, method, params } = JSON.parse(text) as { id: number; method: string; params: Record<string, unknown> };
       sent.push({ method, params });
-      if (method === 'browsingContext.activate') front = String(params['context']);
-      void Promise.resolve(answers.get(method)?.(params) ?? fallback(method, params)).then((answer) =>
-        receive(JSON.stringify('error' in answer ? { type: 'error', id, error: answer.error, message: '' } : { type: 'success', id, result: answer.result })),
-      );
+      if (method === 'input.performActions') landed.push(front);
+      void Promise.resolve(answers.get(method)?.(params) ?? fallback(method, params)).then((answer) => {
+        if (method === 'browsingContext.activate' && !('error' in answer)) front = String(params['context']);
+        receive(JSON.stringify('error' in answer ? { type: 'error', id, error: answer.error, message: '' } : { type: 'success', id, result: answer.result }));
+      });
     },
     onMessage: (handler) => {
       receive = handler;
@@ -62,6 +67,7 @@ export function fakeBrowser(name: LaunchedBrowser['name'] = 'chromium') {
     emit: (method: string, params: unknown) => receive(JSON.stringify({ type: 'event', method, params })),
     calls: (method: string) => sent.filter((each) => each.method === method),
     front: () => front,
+    landed,
     bringToFront: (context: string) => {
       front = context;
     },

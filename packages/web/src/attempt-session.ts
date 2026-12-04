@@ -9,7 +9,7 @@ import { ProviderVideo } from './provider-video.ts';
 import type { WebMedia } from './media.ts';
 import { invalidState, translatePwError } from './support.ts';
 import { closedScreen, TabSet, type TabOrigin } from './tab-set.ts';
-import { NO_PAGE_OPEN, TabTarget } from './tab-target.ts';
+import { NO_PAGE_OPEN, TabTarget, type OpenPage } from './tab-target.ts';
 import type { WebScreencastOptions } from './surface.ts';
 import { VideoRecorder, type AttemptVideo } from './video.ts';
 
@@ -384,12 +384,12 @@ export class AttemptSession {
   }
 
   /**
-   * `resolved`, once the tab is set up. With `opening`, for a navigation,
+   * `resolved`, once the tab is set up. With `openPage`, for a navigation,
    * the attempt's page is opened first when no tab is open and the call
    * names the first screen or none: it is then both.
    */
-  async readyTarget(screen: string | undefined, opening = false): Promise<TabTarget> {
-    if (opening && (screen === undefined || (screen === FIRST_SCREEN && !this.tabs.anyOpen))) await this.ensurePage();
+  async readyTarget(screen: string | undefined, options: OpenPage = {}): Promise<TabTarget> {
+    if (options.openPage === true && (screen === undefined || (screen === FIRST_SCREEN && !this.tabs.anyOpen))) await this.ensurePage();
     const { target, ready } = this.resolved(screen);
     await ready;
     return target;

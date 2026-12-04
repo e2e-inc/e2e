@@ -21,7 +21,7 @@ import { sessionRecordings } from './recordings.ts';
 import { resolveSecretValue, sessionLedger } from './secrecy.ts';
 import { baseUrlOf, resolveNavigationUrl } from '../internal/urls.ts';
 import { FixtureRecorder } from './fixture-recording.ts';
-import { createContext, ownScreen, type ContextMaker, type OwnScreen } from './context.ts';
+import { createContext, createSessionContext, ownScreen, type ContextMaker, type ContextParts, type OwnerlessContext, type OwnScreen } from './context.ts';
 import { FIRST_SCREEN } from '../engine/contract.ts';
 import { createRequest } from './request.ts';
 import type { AttemptBudget } from './budget.ts';
@@ -36,7 +36,7 @@ import {
 import { engineAppInfo, joinLink, refusesLink } from '../config/app.ts';
 import { resolveAgentTools } from '../config/agent.ts';
 import type { ResolvedAgentConfig, ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
-import type { AgentTool, App, AppScreenshotOptions, CommandConfig, Expectable, FixtureScope, RecordingOptions, SetupSession, TestFixtures } from '../types.ts';
+import type { AgentTool, App, AppScreenshotOptions, CommandConfig, Context, Expectable, FixtureScope, RecordingOptions, SetupSession, TestFixtures } from '../types.ts';
 import type { StepRecord, StepRecorder } from './steps.ts';
 
 export interface ArtifactSink {
@@ -96,17 +96,29 @@ export interface AttemptEnvironment {
   readonly test?: { readonly file: string; readonly titlePath: readonly string[]; readonly writtenScreenshots: WrittenScreenshots };
   /** Values of services started by the worker's entry point for the `services` fixture. Empty when omitted. */
   readonly services?: Readonly<Record<string, unknown>> | undefined;
-  /**
-   * Makes the contexts `context.create()` asks for (`made-contexts.ts`).
-   * Absent where no test attempt could own one: a suite hook, an `e2e mcp`
-   * session, an `openHost` host.
-   */
-  readonly contexts?: ContextMaker | undefined;
-  /** The context these fixtures are of, when `context.create()` made it: its name, the key its files are named after (`MadeContexts`), and what closes it. Absent for the test's own. */
-  readonly made?: { readonly name: string; readonly key: string; close(): Promise<void> } | undefined;
-  /** Set for a session a `launch()` host opens, whose `context` leaves out what the session and its host have their own of (`ContextParts.owner`). */
-  readonly launchSession?: true | undefined;
+  /** What owns the `context` these fixtures hold. */
+  readonly contextOwner: ContextOwner;
 }
+
+/**
+ * What owns an attempt's `context`: its agent, its end, and the contexts
+ * `context.create()` makes beside it.
+ * - `test`: the test's own context. `contexts` makes its siblings
+ *   (`made-contexts.ts`), and it closes with the test.
+ * - `made`: a context `context.create()` made, with the key its files are
+ *   named after (`MadeContexts`) and what closes it.
+ * - `none`: a suite hook, an `e2e mcp` session, an `openHost` host. No test
+ *   attempt could own a made context, so `create()` refuses.
+ * - `session`: a session a `launch()` host opens. Its `context` is a
+ *   `SessionContext`, without `agent`, `create`, and `close`: an agent there
+ *   is `agent()` of `@e2e-dev/core/agent`, another context is another
+ *   `host.newSession()`, and the session's own `close()` ends it.
+ */
+export type ContextOwner =
+  | { readonly kind: 'test'; readonly contexts: ContextMaker }
+  | { readonly kind: 'made'; readonly contexts: ContextMaker; readonly name: string; readonly key: string; close(): Promise<void> }
+  | { readonly kind: 'none' }
+  | { readonly kind: 'session' };
 
 /** Builds the lazy fixture graph for one attempt. */
 export interface AttemptFixtures {
@@ -197,7 +209,7 @@ export function createFixtures(environment: AttemptEnvironment): AttemptFixtures
             pathTemplate: environment.config.snapshotPathTemplate,
             file: environment.test.file,
             titlePath: environment.test.titlePath,
-            context: environment.made?.key,
+            context: environment.contextOwner.kind === 'made' ? environment.contextOwner.key : undefined,
             written: environment.test.writtenScreenshots,
             ignore: environment.config.ignoreSnapshots,
             artifacts: environment.artifacts,
@@ -315,7 +327,8 @@ interface CoreFixtureContext {
   readonly fixtures: CoreFixtureValues;
 }
 
-type CoreFixtureValues = AttemptFixtures['fixtures'];
+/** The attempt's fixtures as they are built: `context` is the trimmed one on a `launch()` session (`ContextOwner`), which reads its fixtures by name and types them itself. */
+type CoreFixtureValues = Omit<AttemptFixtures['fixtures'], 'context'> & { readonly context: Context | OwnerlessContext };
 
 /** What the engine adds to each screen (`Engine.members.screen`), declared over that screen's own context. */
 function screenMembers(environment: AttemptEnvironment, base: ScreenContext): ((own: ScreenContext) => object) | undefined {
@@ -385,25 +398,10 @@ export const CORE_FIXTURES: { readonly [Name in keyof CoreFixtureValues]: CoreFi
     create({ environment, screenContext, fixtures, builtInScreen }) {
       const members = environment.target.engine.members;
       const recorder = new FixtureRecorder(environment, () => screenContext.engine.actionTimeout);
-      const { contexts, made } = environment;
-      return createContext({
-        name: made?.name ?? DEFAULT_CONTEXT,
+      const owner = environment.contextOwner;
+      const parts: ContextParts = {
+        name: owner.kind === 'made' ? owner.name : DEFAULT_CONTEXT,
         target: environment.target.name,
-        ...(environment.launchSession === true
-          ? {}
-          : {
-              owner: {
-                create: (options) =>
-                  contexts === undefined
-                    ? Promise.reject(new ConfigurationError('UNSUPPORTED_CAPABILITY', 'context.create() makes a context of a test that `e2e run` runs, which closes it with the test: nothing here would own one'))
-                    : contexts.create(options),
-                close: () =>
-                  made === undefined
-                    ? Promise.reject(new TestError('INVALID_ARGUMENT', "context.close() closes a context that context.create() made: the test's own context closes with the test"))
-                    : made.close(),
-                agent: () => fixtures.agent,
-              },
-            }),
         app: fixtures.app,
         screen: builtInScreen(),
         base: screenContext,
@@ -412,6 +410,18 @@ export const CORE_FIXTURES: { readonly [Name in keyof CoreFixtureValues]: CoreFi
             ? undefined
             : () => recorder.require('context', members.context!(fixtureContext(environment, screenContext.engine, screenContext, recorder))),
         screenMembers: screenMembers(environment, screenContext),
+      };
+      if (owner.kind === 'session') return createSessionContext(parts);
+      return createContext(parts, {
+        create: (options) =>
+          owner.kind === 'none'
+            ? Promise.reject(new ConfigurationError('UNSUPPORTED_CAPABILITY', 'context.create() makes a context of a test that `e2e run` runs, which closes it with the test: nothing here would own one'))
+            : owner.contexts.create(options),
+        close: () =>
+          owner.kind === 'made'
+            ? owner.close()
+            : Promise.reject(new TestError('INVALID_ARGUMENT', "context.close() closes a context that context.create() made: the test's own context closes with the test")),
+        agent: () => fixtures.agent,
       });
     },
   },

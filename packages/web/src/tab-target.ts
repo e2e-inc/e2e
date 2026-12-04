@@ -14,6 +14,11 @@ import type { RefRegistry } from './refs.ts';
 /** What a call with no open page fails with. */
 export const NO_PAGE_OPEN = 'no app page is open; call app.open() or browser.goto() first';
 
+/** What a navigation asks of the tab it goes to: `openPage` opens the attempt's page when no tab is open. */
+export interface OpenPage {
+  readonly openPage?: boolean;
+}
+
 export class TabTarget {
   /** The tab's page when the call started; a reconnect gives the tab another. */
   readonly page: Page;

@@ -55,7 +55,7 @@ export type CallWindow = { readonly kind: 'window'; readonly window: AppWindow }
 
 /** The failure of a call that names a window no longer open: never a read of another window in its place. */
 export function closedScreen(screen: string): TestError {
-  return new TestError('ACTION_FAILED', `${screen === FIRST_SCREEN ? 'the first window, the one `screen` stays on,' : 'the window'} has closed; context.screens() lists the open ones`);
+  return new TestError('ACTION_FAILED', `${screen === FIRST_SCREEN ? 'the first screen, the one `screen` stays on,' : 'the screen'} has closed; context.screens() lists the open ones`);
 }
 
 export class Windows {

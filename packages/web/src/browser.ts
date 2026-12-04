@@ -50,7 +50,7 @@ import type { AttemptTab } from './attempt-session.ts';
 import type { DialogHandler } from './dialogs.ts';
 import { onDownloads, saveDownloadsTo, saveFromBrowser, saveLocally } from './downloads.ts';
 import { isTestErrorCode, message as causeMessage, translatePwError } from './support.ts';
-import { createPageMembers, requireSelector } from './page-members.ts';
+import { createPageMembers, requireSelector, type GotoOptions } from './page-members.ts';
 import { initScriptLabel, testInitScriptSource } from './init-scripts.ts';
 import { MEDIA_KEYS, mediaLabel, mediaProblem, type WebMedia } from './media.ts';
 import { lowercaseNames } from './protected-app.ts';
@@ -353,13 +353,7 @@ export interface Browser extends Expectable<BrowserExpectation> {
    */
   readonly version: string;
   /** Navigates to an allowed URL. */
-  goto(
-    url: string,
-    options?: {
-      waitUntil?: 'load' | 'domcontentloaded' | 'networkidle';
-      timeout?: number;
-    },
-  ): Promise<void>;
+  goto(url: string, options?: GotoOptions): Promise<void>;
   /** Reloads the current document. */
   reload(options?: ActionOptions): Promise<void>;
   /** Navigates browser history back once. */

@@ -37,7 +37,7 @@ describe('TabSet', () => {
       tabs.drop(own.tab);
       if (order === 'closed, then joined') tabs.add(app.tab, 'app');
       expect(tabs.isFirst(app.tab), order).toBe(false);
-      expect(() => tabs.named(FIRST_SCREEN), order).toThrow(expect.objectContaining({ code: 'ACTION_FAILED', message: 'the first screen has closed; context.screens() lists the open ones' }));
+      expect(() => tabs.named(FIRST_SCREEN), order).toThrow(expect.objectContaining({ code: 'ACTION_FAILED', message: 'the first screen, the one `screen` stays on, has closed; context.screens() lists the open ones' }));
     }
   });
 
@@ -66,7 +66,7 @@ describe('TabSet', () => {
     expect(() => tabs.idOf(second.tab)).toThrow(expect.objectContaining({ code: 'ACTION_FAILED' }));
     // A tab that closed and an id that never named one read the same.
     for (const id of ['tab-2', 'tab-99']) {
-      expect(() => tabs.named(id)).toThrow(expect.objectContaining({ code: 'ACTION_FAILED', message: `screen "${id}" is not open: it closed, or the id names none; context.screens() lists the open ones` }));
+      expect(() => tabs.named(id)).toThrow(expect.objectContaining({ code: 'ACTION_FAILED', message: 'the screen has closed; context.screens() lists the open ones' }));
     }
     tabs.add(third.tab, 'attempt');
     expect(tabs.idOf(third.tab)).toBe('tab-3');

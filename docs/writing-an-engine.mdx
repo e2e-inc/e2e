@@ -288,7 +288,8 @@ An engine with more than one tab or window declares `screens`, with `list`,
 `activate`, `close`, and optionally `open`. A test then reaches each one
 through [`context.screens()`](/reference/context), and its `screen` stays on
 the first. Each call names its screen in `OperationContext.screen`: an id
-your `list` returned, or `FIRST_SCREEN`. Read or act on that screen without
+your `list` returned, or `FIRST_SCREEN`. Never give a screen the id `first`,
+which is what `FIRST_SCREEN` is. Read or act on that screen without
 making it active. With no `screen`, the call goes to the active one, as the
 agent's calls do.
 

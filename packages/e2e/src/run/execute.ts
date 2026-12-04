@@ -778,7 +778,7 @@ export class TargetExecutor extends EngineSessions implements SerialHost {
       };
       const { fixtures: builtIns, agentRuntime } = createFixtures({
         ...environment,
-        contexts: new MadeContexts(environment, {
+        contextOwner: { kind: 'test', contexts: new MadeContexts(environment, {
           guests: guests.offer,
           sessions: consumedSessions(pair.options),
           restore: (name) => this.options.sessionStore.load(name, this.sessionIdentity),
@@ -786,7 +786,7 @@ export class TargetExecutor extends EngineSessions implements SerialHost {
           headed: this.options.headed,
           env: this.options.env,
           ...(this.options.events?.onNotice === undefined ? {} : { notice: this.options.events.onNotice }),
-        }),
+        }) },
       });
       if (hold !== undefined) {
         const tools = new HeldTestTools({

@@ -44,6 +44,7 @@ export function attemptFixtures(engine: EngineHandle, options: AttemptFixturesOp
     agentContext: undefined,
     saveSession: undefined,
     models: new WorkerModels(() => {}),
+    contextOwner: { kind: 'none' },
   });
   return { fixtures, steps, config };
 }

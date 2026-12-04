@@ -195,7 +195,7 @@ run only in a browser, so a test that uses it declares
 | `page.waitForResponse(urlOrPredicate)`, `page.waitForRequest(urlOrPredicate)` | `browser.waitForResponse` and `browser.waitForRequest` with a URL glob, `RegExp`, `{ method, url }`, or predicate. Only `body()`, `text()`, and `json()` are methods; `response.status`, `response.request.method`, and `request.postData` are properties. `timeout` is the only option |
 | `page.on('dialog')`, `page.waitForEvent('download')` | `browser.onDialog('accept')` or a handler; `browser.waitForDownload(() => trigger)` |
 | `page.waitForEvent('popup')` | `const popup = await context.waitForScreen(() => trigger)`, then `popup.getByRole(...)`. `screen` stays on the first tab, see [Tabs](/reference/web#tabs) |
-| `context.pages()`, `context.newPage()`, `page.bringToFront()` | `context.screens()`, `context.newScreen()`, `popup.activate()`; no `context.on('page')` event |
+| `context.pages()`, `context.newPage()`, `page.bringToFront()` | `context.screens()`, `context.newScreen()`, `popup.activate()`; no `context.on('page')` event. e2e's `context` has no cookies or routes; they are on `browser` |
 | `browser.newContext()` for a second user | `await context.create({ name: 'reviewer', session: 'reviewer' })`, see [Two users in one test](/authentication#two-users-in-one-test) |
 | `page.evaluate(fn, arg)` | `browser.evaluate(fn, arg)`, JSON in and out |
 | `page.webmcp.tools()`, `page.webmcp.callTool(name, input)` | the same on `browser.webmcp`, with `web({ webmcp: true })` in place of the launch argument or preferences; the main frame only, see [WebMCP](/reference/web#webmcp) |

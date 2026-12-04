@@ -14,8 +14,8 @@ export interface MobileScreen extends Screen {
   readonly keyboard: MobileKeyboard;
 }
 
-/** `context` on a mobile target: the app on one device, with its one screen. */
-export interface MobileContext extends Context {
+/** `context` on a mobile target: the app on one device, with its one screen. Without `create()`: the engine hosts one context per test. */
+export interface MobileContext extends Omit<Context, 'create'> {
   readonly screen: MobileScreen;
 }
 

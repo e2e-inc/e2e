@@ -26,8 +26,9 @@ export interface ElectronWindow {
   activate(): Promise<void>;
   /**
    * Runs `fn` in the window's page, with the app's own globals, and returns
-   * what it returns, which must be JSON. `fn` is sent as source text: it
-   * cannot close over the test's variables, so pass them as `arg`.
+   * what it returns as plain data: JSON, or `undefined` when it returns
+   * nothing. `fn` is sent as source text: it cannot close over the test's
+   * variables, so pass them as `arg`.
    */
   evaluate<R>(fn: () => R | Promise<R>): Promise<R>;
   /** Runs `fn` in the window's page with `arg`, which must be JSON. */
@@ -193,8 +194,9 @@ export interface ElectronScreen extends WindowScreen {
   locator(selector: string): Locator;
   /**
    * Runs `fn` in the window's page, with the app's own globals, and returns
-   * what it returns, which must be JSON. `fn` is sent as source text: it
-   * cannot close over the test's variables, so pass them as `arg`.
+   * what it returns as plain data: JSON, or `undefined` when it returns
+   * nothing. `fn` is sent as source text: it cannot close over the test's
+   * variables, so pass them as `arg`.
    * Rejects with `ACTION_FAILED` in the states `url()` does.
    */
   evaluate<R>(fn: () => R | Promise<R>): Promise<R>;

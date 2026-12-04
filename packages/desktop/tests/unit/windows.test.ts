@@ -58,7 +58,7 @@ describe('OpenWindows', () => {
   it('fails a call that names a window the listing lacks', () => {
     const { open } = openWindows();
     open.see([MAIN]);
-    expect(() => open.resolve('102', [MAIN])).toThrow(expect.objectContaining({ code: 'ACTION_FAILED', message: expect.stringMatching(/"102" is not open/) }));
+    expect(() => open.resolve('102', [MAIN])).toThrow(expect.objectContaining({ code: 'ACTION_FAILED', message: 'the screen has closed; context.screens() lists the open ones' }));
   });
 
   it('keeps the first window closed while another is open, until the app has none', () => {
@@ -66,7 +66,7 @@ describe('OpenWindows', () => {
     open.see([MAIN, PANEL]);
     open.see([PANEL]);
     expect(open.firstId).toBeUndefined();
-    expect(() => open.resolve(FIRST_SCREEN, [PANEL])).toThrow(expect.objectContaining({ code: 'ACTION_FAILED', message: expect.stringMatching(/first window has closed/) }));
+    expect(() => open.resolve(FIRST_SCREEN, [PANEL])).toThrow(expect.objectContaining({ code: 'ACTION_FAILED', message: 'the first screen, the one `screen` stays on, has closed; context.screens() lists the open ones' }));
     open.see([]);
     expect(open.resolve(FIRST_SCREEN, [])).toEqual({ kind: 'pendingFirst' });
     open.see([{ id: '103' }]);

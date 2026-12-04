@@ -583,7 +583,8 @@ Grow multi-screen tests one screen at a time locally with `--retries 0` (outside
 `screen` and `app` stay on the first screen for the whole test: the first
 tab on the web, the first window on Electron and the desktop. They never
 follow a popup or a new window, so a `screen` query for something in one
-fails with `LOCATOR_NOT_FOUND`. Take the new screen from `context`:
+fails with `LOCATOR_NOT_FOUND` and a hint that points at `context`. Take
+the new screen from `context`:
 
 ```ts
 test('pays in the popup', async ({ app, screen, context }) => {
@@ -631,7 +632,8 @@ test('a reviewer sees the comment', { session: 'author', sessions: ['reviewer'] 
   (or `session`), else `INVALID_CONFIG`. Without it the context starts
   signed out. Electron saves no sessions.
 - `name` labels the context's steps and video in the report: 1 to 64
-  letters, numbers, `_`, `-`, or `.`, unique in the test, never `default`.
+  letters, numbers, `_`, `-`, or `.`, unique in the test whatever the case,
+  never `default`, `video`, or `launch-<n>`.
 - It closes with the test, or earlier with `reviewer.close()`.
 - Web, bidi, and Electron only (`UNSUPPORTED_CAPABILITY` on mobile, desktop,
   and a web target on `connect.reconnectEndpoint` or an attempt-scoped

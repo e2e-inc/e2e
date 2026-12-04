@@ -46,7 +46,7 @@ import { ROOT_ID, projectSnapshot, type NodeBinding, type ProjectedScreen, type 
 import type { DesktopPlatform, ResolvedDesktopOptions } from './options.ts';
 import { describeCapture, encodePng, windowImage } from './png.ts';
 import { AppProcess, NOT_SENT, type LaunchTarget } from './app-process.ts';
-import { OpenWindows, PointWindows, UNKNOWN_SHEET, UNREADABLE, byPreference, closedWindow, isReadable, lockedScreen, pointIn, sameSheet, sheetKey, type CallWindow } from './windows.ts';
+import { OpenWindows, PointWindows, UNKNOWN_SHEET, UNREADABLE, byPreference, closedWindow, isReadable, lockedScreen, pointIn, sameSheet, sheetKey, type CallWindow, type WindowListing } from './windows.ts';
 
 /** How far a swipe scrolls, in screens of the scrolled area, by its momentum: the web engine's strides, so a momentum means the same on every engine. */
 const SWIPE_PAGES = { slow: 0.75, none: 0.5, fast: 1.5 } as const;
@@ -420,7 +420,7 @@ export class DesktopSurface {
 
   /** The open window a screen id names; `ACTION_FAILED` for one that closed, and for the first one while the app has no window. */
   private async openScreen(screen: string, operation: OperationContext): Promise<string> {
-    const where = this.named({ screen }, await this.ownWindows(operation, true));
+    const where = this.named({ screen }, await this.ownWindows(operation, 'appMustRun'));
     if (where.kind !== 'window') throw closedWindow(screen);
     return where.id;
   }
@@ -543,7 +543,7 @@ export class DesktopSurface {
 
   /** One read for `capture`: the app's windows, the first of those asked for that accessibility can read, and `where` the read went. */
   private async readWindows(operation: OperationContext, windowId?: string, forMask = false, whole = false): Promise<WindowsRead & { readonly where: CallWindow }> {
-    const windows = await this.ownWindows(operation, true);
+    const windows = await this.ownWindows(operation, 'appMustRun');
     const where: CallWindow = windowId === undefined ? this.named(operation, windows) : { kind: 'window', id: windowId };
     // The first window while the app has none is whichever opens next: no window the test made active stands in for it.
     const target = where.kind === 'active' ? this.activeChoice(windows) : where.kind === 'window' ? where.id : undefined;
@@ -597,17 +597,15 @@ export class DesktopSurface {
 
   /**
    * The windows of the process the engine launched; none before
-   * `app.open()` or after the app quit. `strict` is for a read of the
-   * screen, where an app that quit must not pass for an empty screen: it is
-   * `INVALID_STATE`. `'whileRunning'` lets an app that quit have none, and
-   * like `strict` takes no failed listing of a running app for none.
+   * `app.open()`. What an app that quit, and a listing that failed, come to
+   * is `listing`'s to say (`WindowListing`).
    */
-  private async ownWindows(operation: Pick<OperationContext, 'signal' | 'timeoutMs'>, strict: boolean | 'whileRunning' = false): Promise<readonly RawWindow[]> {
+  private async ownWindows(operation: Pick<OperationContext, 'signal' | 'timeoutMs'>, listing: WindowListing = 'lenient'): Promise<readonly RawWindow[]> {
     const { pid } = this.appProcess;
     if (pid === undefined) return [];
     // An id another process took over since the app quit names none of its windows.
     if (!(await this.appProcess.running(pid))) {
-      if (strict === true) await this.requireRunning();
+      if (listing === 'appMustRun') await this.requireRunning();
       return [];
     }
     try {
@@ -616,16 +614,18 @@ export class DesktopSurface {
       this.openWindows.see(own);
       return own;
     } catch (cause) {
-      if (cause instanceof DriverFailure && NO_WINDOW_CODES.has(cause.code)) {
-        if (strict !== false) {
-          if (strict === true) await this.requireRunning();
-          else if (!(await this.appProcess.running(pid))) return [];
-          // The process still runs, so the list failed, not the app: no empty screen, which would let a negative assertion pass.
-          throw new EngineError('NODE_STALE', `the windows of ${this.appProcess.appName ?? 'the app'} could not be listed while it runs; reading again`, { retryable: true, cause });
-        }
-        return [];
+      if (!(cause instanceof DriverFailure && NO_WINDOW_CODES.has(cause.code))) throw translate(cause, 'list windows', false);
+      switch (listing) {
+        case 'lenient':
+          return [];
+        case 'appMustRun':
+          await this.requireRunning();
+          break;
+        case 'whileRunning':
+          if (!(await this.appProcess.running(pid))) return [];
       }
-      throw translate(cause, 'list windows', false);
+      // The process still runs, so the list failed, not the app: no empty screen, which would let a negative assertion pass.
+      throw new EngineError('NODE_STALE', `the windows of ${this.appProcess.appName ?? 'the app'} could not be listed while it runs; reading again`, { retryable: true, cause });
     }
   }
 
@@ -750,7 +750,7 @@ export class DesktopSurface {
     const pid = this.appProcess.pid;
     if (pid === undefined) throw invalidState('the app is not running; open it with app.open()');
     await this.raise(pid, window, operation);
-    const forward = (await this.ownWindows(operation, true)).find((candidate) => candidate.id === window);
+    const forward = (await this.ownWindows(operation, 'appMustRun')).find((candidate) => candidate.id === window);
     if (forward === undefined) throw notActionable(`${label}: the window closed as it was brought forward; nothing was sent`);
     if (forward.is_focused !== true) {
       throw notActionable(`${label}: the window was brought forward but did not become the app's key window (another window, a sheet or a panel of the app, kept the keyboard), so a key would land elsewhere; nothing was sent`);
@@ -785,7 +785,7 @@ export class DesktopSurface {
   async perform(ref: NodeRef, action: LocatorAction, context: OperationContext): Promise<void> {
     const operation = withDeadline(context);
     // Only a call that names a window lists them here: one that names none acts on the node's own window, as read.
-    const listed = operation.screen === undefined ? undefined : await this.ownWindows(operation, true);
+    const listed = operation.screen === undefined ? undefined : await this.ownWindows(operation, 'appMustRun');
     const where: CallWindow = listed === undefined ? { kind: 'active' } : this.named(operation, listed);
     if (ref.id === ROOT_ID) {
       // The window is in view unless it is minimized: toHaveScreenshot on a window locator scrolls it into view first.
@@ -1030,7 +1030,7 @@ export class DesktopSurface {
       throw unsupported(`the desktop engine cannot perform ${action.kind} at a point`);
     }
     // The point is in the observed window's coordinates: find that window where it is now (it may have moved), or the app's own window before any observation.
-    const windows = await this.ownWindows(operation, operation.screen !== undefined);
+    const windows = await this.ownWindows(operation, operation.screen === undefined ? 'lenient' : 'appMustRun');
     const where = this.named(operation, windows);
     // A call that names a window measures in that one, and from the sheet its last read there saw.
     const observed = this.points.observed(where);
@@ -1151,7 +1151,7 @@ export class DesktopSurface {
   /** Where a call's keys go; a window it names is made the app's key window first. */
   private async keyWindow(label: string, operation: OperationContext): Promise<CallWindow> {
     if (operation.screen === undefined) return { kind: 'active' };
-    const windows = await this.ownWindows(operation, true);
+    const windows = await this.ownWindows(operation, 'appMustRun');
     const where = this.named(operation, windows);
     if (where.kind === 'window') await this.makeKey(where.id, windows, label, operation);
     return where;

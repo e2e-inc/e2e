@@ -3,8 +3,11 @@
 import type { WindowContext, WindowScreen } from '@e2e-dev/core';
 import type { Desktop } from './desktop.ts';
 
-/** A desktop test's `context`: the app, with every window it has open as a screen. */
-export type DesktopContext = WindowContext;
+/**
+ * A desktop test's `context`: the app, with every window it has open as a
+ * screen. Without `create()`: the engine hosts one context per test.
+ */
+export type DesktopContext = Omit<WindowContext, 'create'>;
 
 /**
  * What a session on a `desktop()` target holds: the `desktop` fixture, and

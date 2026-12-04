@@ -113,6 +113,13 @@ describe('BidiSurface screens', () => {
     expect((await surface.listScreens(operation())).map((screen) => screen.id)).toEqual(['tab-1']);
   });
 
+  it('lists a tab too busy to say its title with an empty one, holding no other tab back', async () => {
+    const { fake, surface, first, other } = await withTwoTabs();
+    const titles = fake.answers.get('script.evaluate')!;
+    fake.answers.set('script.evaluate', (params) => (contextOf(params) === other ? deferred<Answer>().promise : titles(params)));
+    expect((await surface.listScreens(operation(3_000))).map((screen) => screen.title)).toEqual([`title of ${first}`, '']);
+  });
+
   it('opens a blank tab behind the others that is neither shown nor first', async () => {
     const { fake, surface, second, first, other } = await withTwoTabs();
     expect(second).toEqual({ id: 'tab-2', title: '', location: 'about:blank', active: false, first: false });
@@ -214,9 +221,9 @@ describe('BidiSurface screens', () => {
     await expect(surface.activateScreen(second.id, operation())).rejects.toMatchObject(closed);
     await expect(surface.closeScreen(second.id, operation())).rejects.toMatchObject(closed);
     // An id that never named a tab says what one that closed does.
-    const notOpen = (id: string) => ({ code: 'ACTION_FAILED', message: `screen "${id}" is not open: it closed, or the id names none; context.screens() lists the open ones` });
-    await expect(surface.observe(named(second.id))).rejects.toMatchObject(notOpen(second.id));
-    await expect(surface.observe(named('tab-9'))).rejects.toMatchObject(notOpen('tab-9'));
+    const notOpen = { code: 'ACTION_FAILED', message: 'the screen has closed; context.screens() lists the open ones' };
+    await expect(surface.observe(named(second.id))).rejects.toMatchObject(notOpen);
+    await expect(surface.observe(named('tab-9'))).rejects.toMatchObject(notOpen);
     expect(fake.sent.slice(from)).toEqual([]);
     expect(surface.shownTab().context).toBe(first);
   });
@@ -227,7 +234,7 @@ describe('BidiSurface screens', () => {
     expect(fake.calls('browsingContext.close').map((each) => each.params['context'])).toEqual([first]);
     // The shown tab closed, so the one left is shown; it does not become the first.
     expect(surface.shownTab().context).toBe(other);
-    await expect(surface.observe(named(FIRST_SCREEN))).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/first screen has closed/) });
+    await expect(surface.observe(named(FIRST_SCREEN))).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'the first screen, the one `screen` stays on, has closed; context.screens() lists the open ones' });
     expect(await surface.listScreens(operation())).toMatchObject([{ id: second.id, active: true, first: false }]);
     await surface.closeScreen(second.id, operation());
     expect(await surface.listScreens(operation())).toEqual([]);
@@ -244,7 +251,7 @@ describe('BidiSurface screens', () => {
   });
 
   it('never makes a tab the app opened the first one, whichever of it opening and the last tab closing came first', async () => {
-    const closed = { code: 'ACTION_FAILED', message: expect.stringMatching(/first screen has closed/) };
+    const closed = { code: 'ACTION_FAILED', message: 'the first screen, the one `screen` stays on, has closed; context.screens() lists the open ones' };
     for (const order of ['opened, then closed', 'closed, then opened'] as const) {
       const fake = fakeBrowser();
       withPages(fake);
@@ -301,6 +308,18 @@ describe('BidiSurface screens', () => {
     const [only] = await surface.listScreens(operation());
     expect(only).toMatchObject({ id: 'tab-3', active: true, first: true });
     expect((await surface.observe(named(FIRST_SCREEN))).location).toBe(`http://app/${surface.shownTab().context}`);
+  });
+
+  it('shows the tab the browser put in front, though its step ended as the browser answered', async () => {
+    const { fake, surface, second, other } = await withTwoTabs();
+    const step = new AbortController();
+    fake.answers.set('browsingContext.activate', () => {
+      step.abort();
+      return { result: {} };
+    });
+    await expect(surface.activateScreen(second.id, { ...operation(), signal: step.signal })).rejects.toMatchObject({ code: 'CANCELLED' });
+    await vi.waitFor(() => expect(surface.shownTab().context).toBe(other));
+    expect(fake.front()).toBe(other);
   });
 
   it('shows the tab an id names, and closes one', async () => {
@@ -384,19 +403,43 @@ describe('BidiSurface input on Firefox', () => {
     expect(fake.sent.slice(from).filter((each) => each.method === 'script.evaluate')).toEqual([]);
   });
 
-  it('stops waiting for a front the browser never gives back, and places no pointer once it does', async () => {
-    const { fake, surface, second, first } = await withTwoTabs('firefox');
+  it('ends a gesture as it ends, and holds the next one until the browser gave the front back', async () => {
+    const { fake, surface, second, first, other } = await withTwoTabs('firefox');
+    const third = await surface.openScreen(operation());
+    const last = surface.openTabs()[2]!.context;
     const restored = deferred<Answer>();
     fake.answers.set('browsingContext.activate', (params) => (contextOf(params) === first ? restored.promise : { result: {} }));
-    await surface.pressKey('Enter', named(second.id));
-    // The next gesture has its turn, and asks for the front itself.
-    fake.answers.delete('browsingContext.activate');
-    await surface.pressKey('Enter', operation(500));
-    expect(fake.front()).toBe(first);
     const from = fake.sent.length;
-    restored.resolve({ result: {} });
+    // The step is over with its gesture: the front going back is not its to wait for.
+    await surface.pressKey('Enter', named(second.id));
+    expect(activations(fake, from)).toEqual([other, first]);
+    const before = fake.sent.length;
+    const next = surface.pressKey('Enter', named(third.id));
     await settled();
-    expect(fake.sent.slice(from)).toEqual([]);
+    // A browser still moving the first tab forward would send this gesture's input there.
+    expect(frontAndInput(fake, before)).toEqual([]);
+    restored.resolve({ result: {} });
+    await next;
+    expect(activations(fake, from)).toEqual([other, first, last, first]);
+    // Every input reached the tab it named.
+    expect(fake.landed.slice(-fake.sent.slice(from).filter((each) => each.method === 'input.performActions').length)).toEqual(targets(fake, 'input.performActions', from));
+    expect(fake.front()).toBe(first);
+  });
+
+  it('gives the front back after a tab that came forward later than its step waited', async () => {
+    const { fake, surface, second, first, other } = await withTwoTabs('firefox');
+    const forward = deferred<Answer>();
+    fake.answers.set('browsingContext.activate', (params) => (contextOf(params) === other ? forward.promise : { result: {} }));
+    const from = fake.sent.length;
+    await expect(surface.pressKey('Enter', operation(100, second.id))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    const next = surface.pressKey('Enter', operation());
+    await settled();
+    expect(frontAndInput(fake, from)).toEqual([['browsingContext.activate', other]]);
+    forward.resolve({ result: {} });
+    await next;
+    expect(activations(fake, from)).toEqual([other, first]);
+    expect(targets(fake, 'input.performActions', from)).toEqual([first, first]);
+    expect(fake.landed.slice(-2)).toEqual([first, first]);
   });
 
   it('gives the turn up when its tab does not come to the front in the time of the step, sending no input', async () => {

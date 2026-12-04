@@ -6,7 +6,7 @@
  */
 
 import type { Page } from 'playwright-core';
-import { Deadline, type EngineFixtureContext, type EngineScreen, type EngineScreens, type FixtureOperation, type OperationContext } from '@e2e-dev/core/engine';
+import { Deadline, withTimeout, type EngineFixtureContext, type EngineScreen, type EngineScreens, type FixtureOperation, type OperationContext } from '@e2e-dev/core/engine';
 import type { AttemptSession, AttemptTab } from './attempt-session.ts';
 import { createPageMembers } from './page-members.ts';
 import { isNavigationRace, isPwTimeout } from './support.ts';
@@ -16,20 +16,30 @@ import type { WebScreen } from './fixtures.ts';
 /** What `members.screen` adds to a core screen. */
 export type WebScreenMembers = Pick<WebScreen, 'url' | 'goto' | 'locator' | 'evaluate'>;
 
+/** How long a tab gets to say its document's title, as a window of `@e2e-dev/electron` does. */
+const TITLE_MS = 1_000;
+
 /**
  * The document title of a tab. A read that loses its document to a
- * navigation is made again of the document that replaced it, within the
- * operation's time: the title a user reads is the new one.
+ * navigation is made again of the document that replaced it: the title a
+ * user reads is the new one. A tab that does not say it within `TITLE_MS`
+ * (its page is busy) has an empty one, so it holds back no listing of the
+ * others.
  */
 async function titleOf(page: Page, operation: OperationContext): Promise<string> {
-  const deadline = new Deadline(operation.timeoutMs);
-  for (;;) {
-    try {
-      return await page.title();
-    } catch (cause) {
-      if (page.isClosed() || isPwTimeout(cause) || !isNavigationRace(cause) || operation.signal.aborted || deadline.expired()) throw cause;
+  const deadline = new Deadline(Math.min(TITLE_MS, operation.timeoutMs));
+  const unanswered = new Error('the tab did not say its title in time');
+  const read = async (): Promise<string> => {
+    for (;;) {
+      try {
+        return await page.title();
+      } catch (cause) {
+        if (page.isClosed() || isPwTimeout(cause) || !isNavigationRace(cause) || operation.signal.aborted) throw cause;
+        if (deadline.expired()) throw unanswered;
+      }
     }
-  }
+  };
+  return await withTimeout(read(), Math.max(1, deadline.remaining()), () => unanswered).catch((cause: unknown) => (cause === unanswered ? '' : Promise.reject(cause)));
 }
 
 export function createScreens(surface: PlaywrightSurface): EngineScreens {

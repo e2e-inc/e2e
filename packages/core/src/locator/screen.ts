@@ -6,7 +6,7 @@ import { isKeyModifier, KEY_MODIFIERS, SCROLL_EDGES, type KeyModifier, type Scro
 import type { LocatorAction, LocatorExpression, Observation, SemanticNode } from '../engine/surface.ts';
 import { locatorBrand } from '../internal/brands.ts';
 import { isSecret } from '../secrets.ts';
-import { TestError } from '../internal/errors.ts';
+import { TestError, withHint } from '../internal/errors.ts';
 import { isPercentage, requireFinitePoint } from '../internal/geometry.ts';
 import { isCheckable, isValueControl } from '../internal/roles.ts';
 import { isPlainObject, rejectUnknownOptions } from '../internal/options.ts';
@@ -772,6 +772,7 @@ class LocatorImpl extends ScreenImpl implements Locator {
       const { engine } = this.context;
       const deadline = engine.deadline(options?.timeout);
       const samples = new SampleHistory('waitFor', (text) => engine.redact(text));
+      let absent = false;
       await samples.record(engine, () =>
         pollReads({
           deadline,
@@ -781,11 +782,12 @@ class LocatorImpl extends ScreenImpl implements Locator {
           evaluate: async (reads) => {
             const { node, stale } = await engine.tryRead(this.expression, reads, ABSENCE_STATES.has(state) ? 'empty' : 'wait');
             if (stale) return undefined;
+            absent = node === null;
             samples.add(node === null ? 'absent' : isNodeVisible(node) ? 'visible' : 'hidden');
             return inWaitForState(node, state);
           },
-          onTimeout: (cause) =>
-            new TestError('LOCATOR_NOT_FOUND', `locator did not become ${state}: ${this.label}`, {
+          onTimeout: async (cause) =>
+            new TestError('LOCATOR_NOT_FOUND', withHint(`locator did not become ${state}: ${this.label}`, absent ? await engine.missHint() : ''), {
               details: locatorDetails(this.expression, deadline.elapsed()),
               ...(cause === undefined ? {} : { cause }),
             }),

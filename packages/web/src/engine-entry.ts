@@ -44,4 +44,5 @@ export type {
 export type { WebMcpTool } from './webmcp.ts';
 
 export type { WebApp, WebContext, WebFixtures, WebScreen } from './fixtures.ts';
+export type { GotoOptions } from './page-members.ts';
 
