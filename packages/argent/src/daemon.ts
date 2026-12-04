@@ -72,7 +72,10 @@ export async function stopDaemon(stateDir: string, env: NodeJS.ProcessEnv, signa
   // agent-device daemon, and the group only when the daemon leads it; checked while the daemon still runs,
   // with the other processes of its group then, by which a group whose leader is gone is still known.
   const daemon = pid === undefined ? undefined : await identify(pid);
-  const others = pid !== undefined && daemon?.group === pid ? await members(pid) : [];
+  const read = pid !== undefined && daemon?.group === pid ? await members(pid) : [];
+  // Trusted only if the daemon is still the same after: else they may be of a group that took over its id.
+  const again = read.length > 0 ? await identify(pid!) : undefined;
+  const others = again?.start === daemon?.start && again?.group === daemon?.group ? read : [];
   try {
     await exec(process.execPath, [agentDevice().bin, 'daemon', 'stop', '--state-dir', stateDir, '--clean', '--json'], { env, signal });
   } finally {

@@ -59,7 +59,9 @@ if (existsSync(dir)) {
       });
     } catch { return []; }
   };
-  const others = first?.group === daemon ? members() : [];
+  const read = first?.group === daemon ? members() : [];
+  // Trusted only if the daemon is still the same after: else they may be of a group that took over its id.
+  const others = read.length > 0 && same() ? read : [];
   // The group is the daemon's while its leader or one of those still runs: its id is not reused
   // before all of them exit. A leaderless group with none of them left may be another one.
   const ours = () => same() || others.some(([pid, then]) => same(pid, then));
