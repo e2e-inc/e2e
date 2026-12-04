@@ -7,7 +7,7 @@
  * moved into the tab's viewport through the frames between.
  */
 
-import { existsSync } from 'node:fs';
+import { statSync, type Stats } from 'node:fs';
 import path from 'node:path';
 import {
   EngineError,
@@ -380,8 +380,13 @@ async function selectOption(step: Step, action: ActionOf<'selectOption'>): Promi
  */
 async function setInputFiles(step: Step, action: ActionOf<'setInputFiles'>): Promise<void> {
   const files = action.paths.map((file) => path.resolve(step.context.projectRoot, file));
-  const missing = files.find((file) => !existsSync(file));
-  if (missing !== undefined) throw new TestError('INVALID_ARGUMENT', `setInputFiles: no file at ${missing}`);
+  // The protocol attaches a directory as a file named after it: only regular files go out.
+  for (const file of files) {
+    const stat = statOf(file);
+    if (stat === undefined) throw new TestError('INVALID_ARGUMENT', `setInputFiles: no file at ${file}`);
+    if (stat.isDirectory()) throw new TestError('INVALID_ARGUMENT', `setInputFiles: ${file} is a directory; pass the files themselves`);
+    if (!stat.isFile()) throw new TestError('INVALID_ARGUMENT', `setInputFiles: ${file} is not a regular file; pass the files themselves`);
+  }
   if (!(await op(step, 'isFileInput'))) return await chooseFiles(step, files);
   await waitReady(step, 'checkFileInput');
   const takes = await op(step, 'takesFiles', files.length);
@@ -392,6 +397,20 @@ async function setInputFiles(step: Step, action: ActionOf<'setInputFiles'>): Pro
   }
   const element = await sharedReference(step);
   await step.budget.send(() => step.home.tab.connection.send('input.setFiles', { context: step.home.context, element, files }));
+}
+
+/**
+ * What is at a path to upload, or undefined when nothing is. A path the file
+ * system refuses to read (too long, a link loop, no permission) is the test's
+ * argument to fix, as a missing file is.
+ */
+function statOf(file: string): Stats | undefined {
+  try {
+    return statSync(file, { throwIfNoEntry: false });
+  } catch (cause) {
+    const code = cause instanceof Error && 'code' in cause && typeof cause.code === 'string' ? cause.code : undefined;
+    throw new TestError('INVALID_ARGUMENT', `setInputFiles: cannot read ${file}${code === undefined ? '' : ` (${code})`}`, { cause });
+  }
 }
 
 /**
