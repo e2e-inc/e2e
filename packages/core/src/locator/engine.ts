@@ -20,11 +20,13 @@ import {
   isE2EError,
   TestError,
   translateEngineError,
+  withHint,
   type ErrorDetails,
 } from '../internal/errors.ts';
 import { requireKey } from '../internal/keys.ts';
 import { isPixelPoint, resolveScreenPoint } from '../internal/geometry.ts';
 import { describeExpression, expressionHints, filterSpine } from './expression.ts';
+import { pinnedScreenHint } from './pinned-hint.ts';
 import { abortError, cancelledError, Deadline, POLL_INTERVAL_MS, pollDelay, pollReads, ReadWindow, sleep, StepDeadline, stepTimeout } from '../internal/time.ts';
 import { timestamp } from '../internal/ids.ts';
 import { obj } from '../internal/objects.ts';
@@ -198,6 +200,11 @@ export class LocatorEngine {
     return this.operationWithin(this.capped(timeoutMs));
   }
 
+  /** What an error that found nothing on this engine's screen adds (`pinnedScreenHint`), read on the diagnostic budget; empty when nothing. */
+  missHint(): Promise<string> {
+    return pinnedScreenHint(this.session.windows, this.screen, () => this.operationWithin(Deadline.min(new Deadline(STEP_COUNT_BUDGET_MS), this.options.budget.deadline)));
+  }
+
   /** The reads of one wait on `deadline`: the last may run past it, up to the running phase's deadline. */
   reads(deadline: Deadline): ReadWindow {
     return new ReadWindow(deadline, this.options.budget.deadline);
@@ -339,7 +346,7 @@ export class LocatorEngine {
       // elsewhere, such as an assertion's, has only this resolve's.
       const waitedMs = deadline instanceof StepDeadline ? deadline.elapsed() : Date.now() - startedMs;
       const lines = await this.candidateCounts(expression);
-      return new TestError('LOCATOR_NOT_FOUND', `locator matched no nodes within ${describeExpression(expression)}${lines}`, {
+      return new TestError('LOCATOR_NOT_FOUND', withHint(`locator matched no nodes within ${describeExpression(expression)}${lines}`, await this.missHint()), {
         details: locatorDetails(expression, waitedMs),
         ...(cause === undefined ? {} : { cause }),
       });

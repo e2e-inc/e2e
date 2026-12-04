@@ -11,14 +11,12 @@
  * read a page that stands still.
  */
 
-import { Deadline, EngineError, withTimeout } from '@e2e-dev/core/engine';
-import { answerWithin, type Budget } from './budget.ts';
+import { EngineError, withTimeout } from '@e2e-dev/core/engine';
+import type { Budget } from './budget.ts';
 import type { Tab } from './tab.ts';
 
 /** The sandbox the visibility read runs in, where the page cannot have replaced `document.visibilityState`. */
 const SANDBOX = 'e2e-foreground';
-/** How long the shown tab may take to come back to the front once a gesture on another one ended: the step that made the gesture has its outcome by then, so the time is not its own. */
-const RESTORE_MS = 1_000;
 
 export class Foreground {
   private turn: Promise<unknown> = Promise.resolve();
@@ -27,7 +25,6 @@ export class Foreground {
    * Runs `work` once everything that took a turn before it has ended,
    * however it ended. A gesture that moves the front and a call that shows
    * another tab each take one, so neither moves the front under the other.
-   * What runs in a turn is bounded: every later turn waits for it.
    */
   inTurn<T>(work: () => Promise<T>): Promise<T> {
     const run = this.turn.then(work, work);
@@ -39,34 +36,37 @@ export class Foreground {
    * Runs a gesture on `tab`. Where another tab can take its input (`shared`:
    * Firefox, with more than one tab open) the gesture takes its turn after
    * the gestures on every other tab, with its tab in front; else it runs as
-   * it is. A tab the gesture took the front for gives it back, in the same
-   * turn, to the tab `shown` answers once the gesture ended.
+   * it is. A tab the gesture took the front for gives it back to the tab
+   * `shown` answers. The gesture's result is its caller's as the gesture
+   * ends: giving the front back is the turn's, not the step's, and the next
+   * turn starts once the browser answered it. A browser still moving one tab
+   * forward sends the next gesture's input there.
    */
   hold<T>(tab: Tab, shared: boolean, budget: Budget, shown: () => Tab | undefined, gesture: () => Promise<T>): Promise<T> {
     if (!shared) return gesture();
-    return this.inTurn(async () => {
+    let fronting: Promise<void> | undefined;
+    const run = this.inTurn(async () => {
       // A gesture whose step ended while it waited its turn takes the front from no one.
       budget.check();
       const sendable = (): boolean => !budget.deadline.expired() && !budget.operation.signal.aborted;
-      let moved = false;
       const forward = async (): Promise<void> => {
         if (!(await hidden(tab)) || !sendable()) return;
-        moved = true;
-        await toFront(tab, sendable);
+        fronting = toFront(tab, sendable);
+        await fronting;
       };
-      try {
-        await withTimeout(forward(), Math.max(1, budget.deadline.remaining()), () => new EngineError('OPERATION_TIMEOUT', `${budget.label} timed out before its tab came to the front`, { retryable: false }));
-        budget.check();
-        return await gesture();
-      } finally {
-        const back = shown();
-        if (moved && back !== undefined && back !== tab && !back.closed) {
-          const until = new Deadline(RESTORE_MS);
-          // The gesture's outcome stands whether or not the browser gives the front back: the next gesture on that tab asks again.
-          await answerWithin(toFront(back, () => !until.expired()), until.remaining());
-        }
-      }
+      await withTimeout(forward(), Math.max(1, budget.deadline.remaining()), () => new EngineError('OPERATION_TIMEOUT', `${budget.label} timed out before its tab came to the front`, { retryable: false }));
+      budget.check();
+      return await gesture();
     });
+    this.turn = this.turn.then(async () => {
+      if (fronting === undefined) return;
+      // A step that ended before its tab came forward left the browser moving it: the front goes back once that is answered.
+      await fronting.catch(() => undefined);
+      const back = shown();
+      // The gesture's outcome stands whether or not the browser gives the front back: the next gesture on that tab asks again.
+      if (back !== undefined && back !== tab && !back.closed) await toFront(back, () => !back.closed).catch(() => undefined);
+    });
+    return run;
   }
 }
 

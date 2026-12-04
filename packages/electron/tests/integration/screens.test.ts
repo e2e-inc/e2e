@@ -215,7 +215,7 @@ describe('screens', () => {
     await engine.screens!.close(first!.id, operation());
     const [left] = await screens(1);
     expect(left).toMatchObject({ title: 'Third', active: true, first: false });
-    await expect(engine.locate!(role('heading'), operation(FIRST_SCREEN))).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/first window.*has closed/) });
+    await expect(engine.locate!(role('heading'), operation(FIRST_SCREEN))).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'the first screen, the one `screen` stays on, has closed; context.screens() lists the open ones' });
     expect((await find('heading')).name).toBe('Third');
 
     // With no window left none has closed under the name: it reads as an app with no window does, and the next window to open is first.

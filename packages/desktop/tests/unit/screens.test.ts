@@ -170,7 +170,7 @@ describe('DesktopSurface: the screen a call names', () => {
     const [inPanel] = await surface.locate(testId('sign-in'), operation('102'));
     app.open = [MAIN];
     const snapshots = fake.of('snapshot').length;
-    const closed = { code: 'ACTION_FAILED', message: expect.stringMatching(/"102" is not open/) };
+    const closed = { code: 'ACTION_FAILED', message: 'the screen has closed; context.screens() lists the open ones' };
     await expect(surface.observe(operation('102'), undefined)).rejects.toMatchObject(closed);
     await expect(surface.locate(testId('nowhere'), operation('102'))).rejects.toMatchObject(closed);
     await expect(surface.perform(inPanel!.ref, { kind: 'tap' }, operation('102'))).rejects.toMatchObject(closed);
@@ -184,7 +184,7 @@ describe('DesktopSurface: the screen a call names', () => {
   it('keeps the first window closed while another is open, and names the next one once the app had none', async () => {
     const { surface, fake, app } = await launched([MAIN, PANEL]);
     app.open = [PANEL];
-    const closed = { code: 'ACTION_FAILED', message: expect.stringMatching(/first window has closed/) };
+    const closed = { code: 'ACTION_FAILED', message: 'the first screen, the one `screen` stays on, has closed; context.screens() lists the open ones' };
     await expect(surface.observe(operation(FIRST_SCREEN), undefined)).rejects.toMatchObject(closed);
     await expect(surface.locate(testId('nowhere'), operation(FIRST_SCREEN))).rejects.toMatchObject(closed);
     expect((await surface.screens(operation())).map((screen) => [screen.id, screen.first])).toEqual([['102', false]]);
@@ -319,7 +319,7 @@ describe('DesktopSurface: screens', () => {
     expect(read(fake)).toBe('102');
     await surface.activateScreen(FIRST_SCREEN, operation());
     expect(await active(surface)).toBe('101');
-    await expect(surface.activateScreen('404', operation())).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/"404" is not open/) });
+    await expect(surface.activateScreen('404', operation())).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'the screen has closed; context.screens() lists the open ones' });
   });
 
   it('closes a screen by id or as FIRST_SCREEN, and fails for one that is not open', async () => {

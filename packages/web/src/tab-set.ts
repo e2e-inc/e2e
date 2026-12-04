@@ -16,7 +16,7 @@ export type TabOrigin = 'attempt' | 'app';
 
 /** The failure of a call that names a tab that closed, or an id that names none: the two read the same once a tab is forgotten. */
 export function closedScreen(screen: string): TestError {
-  return new TestError('ACTION_FAILED', `${screen === FIRST_SCREEN ? 'the first screen has closed' : `screen ${JSON.stringify(screen)} is not open: it closed, or the id names none`}; context.screens() lists the open ones`);
+  return new TestError('ACTION_FAILED', `${screen === FIRST_SCREEN ? 'the first screen, the one `screen` stays on,' : 'the screen'} has closed; context.screens() lists the open ones`);
 }
 
 export class TabSet {

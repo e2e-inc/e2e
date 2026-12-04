@@ -1401,8 +1401,9 @@ export interface EngineScreens {
 #### Context and screen members
 
 `members` adds methods to the core `context` and to each `screen`, in place
-of a new fixture: `newScreen` on a browser's context, `url` and `goto` on
-its screens.
+of a new fixture: `url` and `goto` on a browser's screens.
+`context.newScreen()` comes from [`screens.open`](#screens), not from a
+member.
 
 ```ts title="src/index.ts"
 members: {
@@ -1419,6 +1420,8 @@ members: {
 - `screen` runs once per screen, and `context.operation()` there names that
   screen. It requires `screens`.
 - A member that has the name of a core one fails with `INVALID_CONFIG`.
+- Type them by adding `context` and `screen` to the fixtures type of
+  `defineEngine` and of the package's `test`.
 
 #### `sibling`
 

@@ -187,7 +187,10 @@ export function web(options: WebOptions = {}): WebEngine<'web', 'attempt'> {
       screen: (context) => createScreenMembers(surface, context),
     },
     // A persistent context is the one the browser has: a second handle would attach to the same cookies and storage.
-    ...(recoverable ? {} : { sibling: () => web(options) }),
+    sibling: () => {
+      if (recoverable) throw persistentContextLimit('context.create()', mode, provider !== undefined);
+      return web(options);
+    },
   });
   surfaces.set(handle, surface);
   return handle;
@@ -218,15 +221,22 @@ const WEB_OPTION_KEYS: readonly string[] = Object.keys({
 const CREATION_OPTION_KEYS = ['headers', 'basicAuth', 'userAgent', 'locale', 'timezoneId', 'deviceScaleFactor'] as const satisfies readonly (keyof WebOptions)[];
 
 /**
- * What a persistent context rules out, named with its cause: `what` replaces
- * the browser context, which `mode` never does. A per-attempt lease starts
- * every attempt on a fresh browser already, and worker scope has the reset.
+ * What a persistent context rules out, each with what it needs of the
+ * browser context, which no persistent one gives, and what a per-attempt
+ * lease has in its place: it starts every attempt on a fresh browser
+ * already, and worker scope has both.
  */
-function persistentContextLimit(what: string, mode: string, leased: boolean): ConfigurationError {
-  const remedy = leased ? '; every attempt already starts on a fresh browser, and scope "worker" can clear one mid-test' : '';
+const PERSISTENT_CONTEXT_LIMITS = {
+  'app.clearState()': { needs: 'it replaces the browser context', leased: 'every attempt already starts on a fresh browser, and scope "worker" can clear one mid-test' },
+  'context.create()': { needs: 'it makes a second browser context', leased: 'scope "worker" can make one' },
+} as const;
+
+/** The refusal of `what` on a persistent context, named with its cause: `mode`. */
+function persistentContextLimit(what: keyof typeof PERSISTENT_CONTEXT_LIMITS, mode: string, leased: boolean): ConfigurationError {
+  const limit = PERSISTENT_CONTEXT_LIMITS[what];
   return new ConfigurationError(
     'UNSUPPORTED_CAPABILITY',
-    `${what} is unavailable with ${mode}: it replaces the browser context, and the attempt rides one persistent context${remedy}`,
+    `${what} is unavailable with ${mode}: ${limit.needs}, and the attempt rides one persistent context${leased ? `; ${limit.leased}` : ''}`,
   );
 }
 

@@ -182,7 +182,7 @@ describe('AttemptSession', () => {
       const [joined] = owner.openTabs();
       expect(joined!.page, order).toBe(popup.page);
       expect(owner.isFirst(joined!), order).toBe(false);
-      expect(() => owner.target(FIRST_SCREEN), order).toThrow(expect.objectContaining({ code: 'ACTION_FAILED', message: expect.stringContaining('the first screen has closed') }));
+      expect(() => owner.target(FIRST_SCREEN), order).toThrow(expect.objectContaining({ code: 'ACTION_FAILED', message: 'the first screen, the one `screen` stays on, has closed; context.screens() lists the open ones' }));
       await owner.close(cleanup());
     }
   });

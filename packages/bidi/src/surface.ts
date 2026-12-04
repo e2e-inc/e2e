@@ -46,7 +46,7 @@ import {
   type ViewportSize,
 } from '@e2e-dev/core/engine';
 import { performAtPoint, performOnNode, pressKey, scrollTabTo, swipeTab, typeText, type ActionContext } from './actions.ts';
-import { Budget, answerWithin, withBudget } from './budget.ts';
+import { Budget, answerOr, answerWithin, withBudget } from './budget.ts';
 import { screenshotFile, screenshotName, withPixels } from './capture.ts';
 import { deleteCookies, storeCookies, storedCookies, type BrowserCookie } from './cookie-store.ts';
 import { DialogRouter, type DialogHandler } from './dialogs.ts';
@@ -69,6 +69,8 @@ import { NO_TAB_OPEN, TabSet } from './tab-set.ts';
 const LAUNCH_TIMEOUT_MS = 60_000;
 /** How long the read that hands the trace an action's screen may take. */
 const TRACE_READ_MS = 1_000;
+/** How long a tab gets to say its document's title, as a window of `@e2e-dev/electron` does. */
+const TITLE_MS = 1_000;
 
 /** The events the surface follows, for every user context. */
 const EVENTS: [string, ...string[]] = [
@@ -715,8 +717,9 @@ export class BidiSurface {
     await withBudget(operation, 'switch tab', (budget) => this.foreground.inTurn(async () => {
       budget.check();
       // The engine acts on a tab by its context, so one the browser could not bring to the front can still be shown; one that closed cannot.
-      await answerWithin(this.connection().send('browsingContext.activate', { context: tab.context }), budget.deadline.remaining());
-      budget.check();
+      const fronted = await answerWithin(this.connection().send('browsingContext.activate', { context: tab.context }).then(() => true), budget.deadline.remaining());
+      // A tab the browser put in front is the one shown, however late in the step it said so.
+      if (fronted !== true) budget.check();
       if (tab.closed) throw new TestError('ACTION_FAILED', `${name} closed while it was being shown`);
       this.tabs.show(tab);
     }));
@@ -792,16 +795,18 @@ export class BidiSurface {
   async listScreens(operation: OperationContext): Promise<readonly EngineScreen[]> {
     this.failOnDialog();
     return await withBudget(operation, 'screens', async () => {
-      const read = await Promise.all(this.tabs.open.map((tab) => this.describe(tab)));
+      const read = await Promise.all(this.tabs.open.map((tab) => this.describe(tab, operation)));
       return read.filter((screen) => screen !== undefined);
     });
   }
 
   /** One tab as a screen, or undefined once it closed. A document a navigation is replacing has no title to read yet. */
-  private async describe(tab: Tab): Promise<EngineScreen | undefined> {
+  private async describe(tab: Tab, operation: OperationContext): Promise<EngineScreen | undefined> {
     const id = this.tabs.idOf(tab);
     try {
-      const [location, title] = await Promise.all([this.urlOf(tab), this.readTitle(tab).catch((cause: unknown) => (isGone(cause) ? '' : Promise.reject(cause)))]);
+      // A tab whose page is busy does not say its title, and holds back no listing of the others: its title is empty, as a window's of `@e2e-dev/electron` is.
+      const said = this.readTitle(tab).catch((cause: unknown) => (isGone(cause) ? '' : Promise.reject(cause)));
+      const [location, title] = await Promise.all([this.urlOf(tab), answerOr(said, Math.min(TITLE_MS, operation.timeoutMs), '')]);
       if (tab.closed) return undefined;
       return { id, title, location, active: this.tabs.shown === tab, first: this.tabs.isFirst(tab) };
     } catch (cause) {

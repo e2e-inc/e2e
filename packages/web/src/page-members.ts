@@ -59,7 +59,7 @@ export function createPageMembers(surface: PlaywrightSurface, context: EngineFix
       return navigation(`${owner}.goto`, options, (operation) => surface.navigating(
         operation,
         (page) => page.goto(resolved, { waitUntil: options?.waitUntil ?? 'load', timeout: operation.timeoutMs }),
-        true,
+        { openPage: true },
       ));
     },
     url: (deadline) =>

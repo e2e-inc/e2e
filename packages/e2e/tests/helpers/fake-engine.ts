@@ -199,6 +199,8 @@ export interface FakeEngineBehavior {
   secrets?: readonly Secret[];
   /** Declares `sibling`: each call makes another fake of the same behavior, kept in `siblings`. */
   sibling?: boolean;
+  /** Throw to refuse a sibling, as an engine that has none for this target does; only with `sibling`. */
+  onSibling?(): void;
 }
 
 /** The app URL the fake serves: every observation reports it as its location. */
@@ -326,6 +328,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
     ...(behavior.sibling === true
       ? {
           sibling() {
+            behavior.onSibling?.();
             const made = createFakeEngine(behavior);
             siblings.push(made);
             return made.engine;

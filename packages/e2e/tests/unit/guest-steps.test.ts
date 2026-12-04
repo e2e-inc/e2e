@@ -293,12 +293,15 @@ describe('what an attempt offers the hosts and sessions a test opens', () => {
       const guests = new AttemptGuestSessions(new StepRecorder('test-attempt', { projectRoot: ROOT }), sink, { keep: 'always', videoPrefix: '', cleanupTimeout: 1_000 });
       const first = guests.offer.session({ name: 'guest', key: 'guest' }).take(session().session)!;
       const again = guests.offer.session({ name: 'guest', key: 'guest~2' }).take(session().session)!;
+      // A name a part's file had before parts were told apart by `~`.
+      const other = guests.offer.session({ name: 'guest-part2', key: 'guest-part2' }).take(session().session)!;
       const video = { path: recorded, startedAt: undefined };
       await first.video(video);
       await again.video(video);
+      await other.video(video);
       await first.video(video);
       expect(await guests.settle('passed')).toEqual([]);
-      expect(registered).toEqual([['video/guest.webm', 'guest'], ['video/guest~2.webm', 'guest'], ['video/guest-part2.webm', 'guest']]);
+      expect(registered).toEqual([['video/guest.webm', 'guest'], ['video/guest~2.webm', 'guest'], ['video/guest-part2.webm', 'guest-part2'], ['video/guest~part2.webm', 'guest']]);
       expect(registered.every(([file]) => existsSync(path.join(out, file)))).toBe(true);
     } finally {
       rmSync(out, { recursive: true, force: true });

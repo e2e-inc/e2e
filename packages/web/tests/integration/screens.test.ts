@@ -40,6 +40,8 @@ const PAGES: Readonly<Record<string, string>> = {
     <div id="sink" ondragover="event.preventDefault()" ondrop="this.textContent = event.dataTransfer.getData('text/plain')" style="height: 40px">Sink</div>
     <div style="height: 3000px"></div>`,
   '/other': '<!doctype html><title>Other</title><h1>Other</h1>',
+  // Its page stops answering once it has loaded.
+  '/busy': '<!doctype html><title>Busy</title><h1>Busy</h1><script>addEventListener("load", () => setTimeout(() => { for (;;); }, 0))</script>',
 };
 
 const role = (value: string): LocatorExpression => ({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value, exact: true } } });
@@ -322,7 +324,7 @@ describe('screens', () => {
       const [count] = await engine.locate!(COUNT, on);
       await engine.screens!.close(popup.id, operation());
       expect((await list(engine)).map((screen) => screen.title)).toEqual(['Opener']);
-      const closed = { code: 'ACTION_FAILED', message: `screen ${JSON.stringify(popup.id)} is not open: it closed, or the id names none; context.screens() lists the open ones` };
+      const closed = { code: 'ACTION_FAILED', message: 'the screen has closed; context.screens() lists the open ones' };
       await expect(engine.observe!(on)).rejects.toMatchObject(closed);
       await expect(engine.locate!(HEADING, on)).rejects.toMatchObject(closed);
       await expect(engine.perform!(count!.ref, { kind: 'tap' }, on)).rejects.toMatchObject(closed);
@@ -342,7 +344,7 @@ describe('screens', () => {
       const [opener] = await list(engine);
       await engine.screens!.close(FIRST_SCREEN, operation());
       expect(await list(engine)).toEqual([{ id: popup.id, title: 'Popup', location: `${url}/popup`, active: true, first: false }]);
-      const closed = { code: 'ACTION_FAILED', message: expect.stringContaining('the first screen has closed') };
+      const closed = { code: 'ACTION_FAILED', message: 'the first screen, the one `screen` stays on, has closed; context.screens() lists the open ones' };
       await expect(engine.observe!(operation(FIRST_SCREEN))).rejects.toMatchObject(closed);
       await expect(engine.session!.open!(`${url}/other`, operation(FIRST_SCREEN))).rejects.toMatchObject(closed);
       expect((await engine.observe!(operation())).location).toBe(`${url}/popup`);
@@ -426,6 +428,15 @@ describe('screens', () => {
       await members(opened.id).goto('/other');
       expect(await members(opened.id).url()).toBe(`${url}/other`);
       expect((await list(engine)).map((screen) => screen.active)).toEqual([true, false]);
+    });
+  });
+
+  it('lists a tab too busy to say its title with an empty one, holding no other tab back', async () => {
+    await withAttempt(async ({ engine, members }) => {
+      const opened = await engine.screens!.open!(operation());
+      await members(opened.id).goto('/busy');
+      const listed = await engine.screens!.list({ ...operation(), timeoutMs: 10_000 });
+      expect(listed.map(({ title, location }) => ({ title, location }))).toEqual([{ title: 'Opener', location: `${url}/opener` }, { title: '', location: `${url}/busy` }]);
     });
   });
 

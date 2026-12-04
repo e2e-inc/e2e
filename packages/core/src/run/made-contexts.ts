@@ -53,12 +53,13 @@ const CONTEXT_NAME_PATTERN = /^(?!\.+$)[A-Za-z0-9_.-]{1,64}$/;
 /**
  * The names a context may not take, each with why: a context's files are
  * named after it beside the test's own and its `launch()` sessions', on a
- * disk that may not tell case apart.
+ * disk that may not tell case apart. A later part of a video needs none: it
+ * is `<key>~part<n>`, and `~` is in no name.
  */
 const TAKEN_NAMES: readonly (readonly [RegExp, string])[] = [
+  [new RegExp(`^${DEFAULT_CONTEXT}$`, 'i'), "that is the test's own"],
   [/^launch-\d+$/i, 'a session opened with launch() is called that in the report'],
   [/^video$/i, "the test's own video is called that"],
-  [/-part\d+$/i, 'a later part of a video is called that'],
 ];
 const OFF = { mode: 'off', source: 'default' } as const;
 
@@ -69,8 +70,8 @@ export class MadeContexts implements ContextMaker {
   /** How many contexts the attempt made under each name, in lower case. */
   private readonly made = new Map<string, number>();
 
-  /** `environment` is the one the test's own fixtures are built from, without `contexts`. */
-  constructor(private readonly environment: Omit<AttemptEnvironment, 'contexts' | 'made'>, private readonly hosting: ContextHosting) {}
+  /** `environment` is the one the test's own fixtures are built from, without its owner, which holds this. */
+  constructor(private readonly environment: Omit<AttemptEnvironment, 'contextOwner'>, private readonly hosting: ContextHosting) {}
 
   create(options: ContextOptions): Promise<Context> {
     let name: string;
@@ -87,13 +88,13 @@ export class MadeContexts implements ContextMaker {
     // One seat for the host and its session: the context is both, and its close ends both.
     const made = this.take(name);
     const guest = ownedGuest(this.hosting.guests, made);
-    const opening = this.open(made, guest, options.session, handle).catch((cause: unknown) => {
+    return guest.opening(this.open(made, guest, options.session, handle).catch((cause: unknown) => {
       this.names.delete(name.toLowerCase());
+      // Nothing was recorded under the key of a context never seated, so the next of its name takes that key: a retry keeps its recordings' keys from run to run.
+      if (!guest.attached) this.giveBack(name);
       guest.failed(cause);
       throw cause;
-    });
-    guest.opening(opening);
-    return opening;
+    }));
   }
 
   /**
@@ -109,6 +110,12 @@ export class MadeContexts implements ContextMaker {
     return { name, key: count === 1 ? name : `${name}~${count}` };
   }
 
+  /** Uncounts the context `take` counted last under `name`. Only one of a name opens at a time, so it is the caller's. */
+  private giveBack(name: string): void {
+    const count = this.made.get(name.toLowerCase());
+    if (count !== undefined) this.made.set(name.toLowerCase(), count - 1);
+  }
+
   private checkOptions(options: ContextOptions): string {
     if (typeof options !== 'object' || options === null) {
       throw new TestError('INVALID_ARGUMENT', 'context.create() takes { name }, and { session } to start from a saved session');
@@ -118,7 +125,6 @@ export class MadeContexts implements ContextMaker {
     if (typeof name !== 'string' || !CONTEXT_NAME_PATTERN.test(name)) {
       throw new TestError('INVALID_ARGUMENT', `context.create() needs a name of 1 through 64 ASCII letters, numbers, "_", "-", or ".", got ${JSON.stringify(name)}: it names the context's steps, video, and recordings`);
     }
-    if (name === DEFAULT_CONTEXT) throw new TestError('INVALID_ARGUMENT', `context.create() cannot name a context "${DEFAULT_CONTEXT}": that is the test's own`);
     const taken = TAKEN_NAMES.find(([pattern]) => pattern.test(name));
     if (taken !== undefined) throw new TestError('INVALID_ARGUMENT', `context.create() cannot name a context "${name}": ${taken[1]}`);
     if (this.names.has(name.toLowerCase())) {
@@ -146,9 +152,10 @@ export class MadeContexts implements ContextMaker {
     if (engine.sibling === undefined) {
       throw new ConfigurationError(
         'UNSUPPORTED_CAPABILITY',
-        `context.create() is not supported on target "${target.name}": engine ${engine.name} hosts one context per test (it declares no sibling)`,
+        `context.create() is not supported on target "${target.name}": its engine runs one context per test. Open a second host with launch() from @e2e-dev/core.`,
       );
     }
+    // What it throws is the engine's own account of why it has none here, and reaches the test as it is.
     const sibling = engine.sibling();
     if (!isEngineHandle(sibling)) throw new ConfigurationError('INVALID_CONFIG', `engine "${engine.name}": sibling must return an engine handle`);
     // A saved session and a recording are keyed by these, and the test's `context` type is this engine's.
@@ -160,7 +167,7 @@ export class MadeContexts implements ContextMaker {
 
   private async open(made: MadeGuest, guest: OwnedGuest, session: string | undefined, engine: EngineClientHandle): Promise<Context> {
     const { environment, hosting } = this;
-    const { name } = made;
+    const { name, key } = made;
     // The app's processes run for the test's own target already; this host only drives the app.
     const target: ResolvedTarget = {
       ...environment.target, engine, trace: OFF, video: OFF,
@@ -183,7 +190,7 @@ export class MadeContexts implements ContextMaker {
           claimsEngine: true,
           holdsRegistry: false,
           sessions: (options) => new EngineSessions(options),
-          identity: () => ({ testId: environment.attempt.testId, segments: ['context', name] }),
+          identity: () => ({ testId: environment.attempt.testId, segments: ['context', key] }),
         },
       );
       return this.openSession(made, host, output, state, guest);
@@ -234,14 +241,13 @@ export class MadeContexts implements ContextMaker {
         environment: (own) => {
           const cache = hosting.cache(key, guest.placed);
           return {
-            // `toHaveScreenshot` keeps the context's screenshots beside the test file too; `made` names the unnamed ones apart from the test's own.
+            // `toHaveScreenshot` keeps the context's screenshots beside the test file too; the owner's key names the unnamed ones apart from the test's own.
             ...(test === undefined ? {} : { test }),
             attempt: { ...own.attempt, titlePath: environment.attempt.titlePath, index: environment.attempt.index },
             agentContext: environment.agentContext,
             models: environment.models,
             ...(cache === undefined ? {} : { cache }),
-            contexts: this,
-            made: { name, key, close },
+            contextOwner: { kind: 'made', contexts: this, name, key, close },
           };
         },
       });

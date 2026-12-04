@@ -64,7 +64,9 @@ the whole test.
 #### `screens`
 
 Returns the open screens: `screen` first, then the others in the order they
-opened. It reads once and does not wait for a screen to open.
+opened. It does not wait for a screen to open. A listing the engine could
+not make is retried until the call times out, as it is for `waitForScreen`,
+`screen.title`, and `screen.isClosed`.
 
 ```ts
 const all = await context.screens();
@@ -134,9 +136,9 @@ test('two users', { sessions: ['reviewer'] }, async ({ context }) => {
 | `session` | `string` | - |
 
 - `name` is what the report calls the context. It is 1 to 64 ASCII letters,
-  numbers, `_`, `-`, or `.`, and unique among the test's open contexts,
-  whatever the case: `Reviewer` and `reviewer` are one name.
-  `default` and names like `launch-1` are taken.
+  digits, `_`, `.`, or `-`, and unique among the test's open contexts.
+  Names are compared without case: `Reviewer` and `reviewer` are one name,
+  and `default`, `video`, and `launch-<n>` are refused.
 - `session` is a session a setup test saved. The test must list it in its
   [`sessions`](/reference/test#sessions) or `session` option, so the setup
   test runs first. Without `session` the context starts signed out.
@@ -146,8 +148,10 @@ test('two users', { sessions: ['reviewer'] }, async ({ context }) => {
   the test's context. It has no `browser` or `electron` fixture: use its
   screens' `url` and `evaluate`, and on the web `goto`.
 - The report lists its steps under `name`. When the test records video, its
-  video is kept as `video/<name>.webm`. Its agent steps have recordings of
-  their own.
+  video is kept as `video/<name>.webm`, with later parts as
+  `video/<name>~part<n>.webm`. Its agent steps have recordings of their own.
+- A name used again after its context closed keeps its files apart, under
+  `<name>~2`, then `<name>~3`.
 - It closes with the test, or earlier with [`close`](#close).
 
 | Throws | When |
@@ -200,7 +204,8 @@ await popup.close();
 #### `screen.title`
 
 The title as a user reads it: the document's title, or the window's title
-bar. It fails with `ACTION_FAILED` once the screen has closed.
+bar. Once the screen has closed it fails with `ACTION_FAILED`:
+`the screen has closed; context.screens() lists the open ones`.
 
 #### `screen.isClosed`
 
@@ -247,7 +252,10 @@ const theme = await popup.evaluate(() => localStorage.getItem('theme'));
 
 - `screen` and `app` stay on the first screen for the whole test: the first
   tab or window the app showed since the last launch, restart, or
-  `app.clearState()`. A popup or a second window never moves them.
+  `app.clearState()`. A popup or a second window never moves them. When a
+  locator or assertion on `screen` finds nothing while another screen is
+  active, its error has a hint that points at `context.waitForScreen()` and
+  `context.screens()`.
 - A screen from `context.screens()`, `waitForScreen()`, or `newScreen()`
   reads and acts on itself, whichever screen is active.
 - The agent, the engine's own fixture (`browser`, `electron`, `desktop`), and
@@ -255,11 +263,18 @@ const theme = await popup.evaluate(() => localStorage.getItem('theme'));
   screen. That is the first screen until `activate()`,
   `browser.waitForPopup()`, `electron.waitForWindow()`,
   `desktop.waitForWindow()`, or the agent's `switch_tab` changes it.
-- When the first screen closes while another is open, a `screen` call fails
-  with `ACTION_FAILED`. It never reads another screen in its place.
+- When the first screen closes while another is open, `screen` and `app`
+  calls fail with `ACTION_FAILED`. They never read another screen in its
+  place. `app.restart()` starts a new first screen. So does closing the
+  other screens: the next one to open is then the first.
 - A locator belongs to the screen that made it. Passing it to a method of
   another screen is `INVALID_LOCATOR`. A locator from the engine's fixture,
   such as `browser.locator()`, goes with any screen.
+
+Prefer `context.waitForScreen()` and `screen.activate()`. Use
+`browser.waitForPopup()` or `electron.waitForWindow()` only for what a tab
+or window handle has on its own, such as `isActive()` or an Electron
+window's `reload()`.
 
 To let the agent work in a popup, activate it first:
 
@@ -281,6 +296,10 @@ await agent.act('Pay with the saved card');
 | [`keyboard.dismiss`](/reference/screen#screen-keyboard-dismiss) on a screen | - | - | - | yes |
 | `context.create` | yes | yes | - | - |
 | `context.create({ session })` | yes | - | - | - |
+
+A member marked - is a type error when `test` comes from the engine's
+package. `context.create()` on a web target without a fresh browser context,
+and `close()` on the test's own context, compile and fail at run time.
 
 A mobile target has one screen. Electron and the desktop engine save no
 sessions.

@@ -21,6 +21,7 @@ import {
 } from '../internal/errors.ts';
 import { requireKey } from '../internal/keys.ts';
 import { timestamp } from '../internal/ids.ts';
+import { pollDelay, sleep } from '../internal/time.ts';
 import { bound } from '../internal/text.ts';
 import { pixelsProvenMasked } from '../run/secrecy.ts';
 import type { AppLogEntry, EngineHandle, EngineScreen, EngineSnapshot, EngineTabs } from './index.ts';
@@ -225,6 +226,28 @@ function leftSince(operation: OperationContext, startedMs: number): OperationCon
   const timeoutMs = operation.timeoutMs - (Date.now() - startedMs);
   if (timeoutMs <= 0) throw new EngineError('OPERATION_TIMEOUT', 'the first observation spent the whole budget; nothing was sent', { retryable: false });
   return { ...operation, timeoutMs };
+}
+
+/**
+ * An engine's `screens.list` answer, asked again while the engine says the
+ * failure is one to retry (a window that closed under the read) and the
+ * operation's budget lasts. Here, so every caller of every engine gets one
+ * contract: `context.screens()`, `waitForScreen`, and each screen's own reads.
+ */
+async function retryListing(list: (operation: OperationContext) => Promise<readonly EngineScreen[]>, operation: OperationContext): Promise<readonly EngineScreen[]> {
+  const startedMs = Date.now();
+  for (;;) {
+    const spentMs = Date.now() - startedMs;
+    try {
+      return await list(spentMs === 0 ? operation : { ...operation, timeoutMs: operation.timeoutMs - spentMs });
+    } catch (cause) {
+      const elapsedMs = Date.now() - startedMs;
+      const wait = pollDelay(elapsedMs);
+      // Only while a read can still follow the wait: at the end of the budget the failure being retried stands.
+      if (asEngineError(cause)?.retryable !== true || operation.timeoutMs - elapsedMs <= wait) throw cause;
+      await sleep(wait, operation.signal);
+    }
+  }
 }
 
 /** The grammar verbs an engine declaration can honor. */
@@ -571,7 +594,7 @@ export function createEngineSession(options: EngineSessionOptions): TargetSessio
       addressable: engine.screens !== undefined,
       opens: engine.screens?.open !== undefined,
       async list(operation) {
-        const listed = (await listScreensRaw(operation)).map(checkScreen);
+        const listed = (await retryListing(listScreensRaw, operation)).map(checkScreen);
         forgetClosedScreens(listed);
         const first = listed.findIndex((screen) => screen.first);
         return first <= 0 ? listed : [listed[first]!, ...listed.slice(0, first), ...listed.slice(first + 1)];

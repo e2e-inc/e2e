@@ -2,7 +2,9 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import { FIRST_SCREEN, type EngineFixtureContext } from '@e2e-dev/core/lib/engine/index';
 import { protocolEngine } from '@e2e-dev/core/lib/engine/protocol/client';
 import type { Locator, WindowContext, WindowScreen } from '@e2e-dev/core/lib/types';
+import { createEngineSession } from '@e2e-dev/core/lib/engine/session';
 import { ATTEMPT_TARGET, attemptFixtures } from '../helpers/attempt-fixtures.ts';
+import { engineFailure } from '../helpers/engine-runtime.ts';
 import { createFakeEngine, type FakeEngineBehavior, type FakeEngineHandle } from '../helpers/fake-engine.ts';
 import { installFakeModel, judgment } from '../helpers/fake-model.ts';
 
@@ -124,6 +126,64 @@ describe('context.screens', () => {
     expect(await context.screens({ title: 'receipt' })).toEqual([]);
     expect(await failure(() => context.screens({ url: '/receipt' } as never))).toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('url') });
     expect(await failure(() => context.screens({ title: 5 } as never))).toMatchObject({ code: 'INVALID_ARGUMENT' });
+  });
+});
+
+describe('a listing the engine says to retry', () => {
+  /** Fails the next `failures` listings with `error`, then answers. */
+  const failing = (windows: ReturnType<typeof windowed>['windows'], failures: number, error: () => Error): void => {
+    let left = failures;
+    windows.relist((open) => {
+      if (left === 0) return open;
+      left -= 1;
+      throw error();
+    });
+  };
+  const stale = (): Error => engineFailure('NODE_STALE', 'a window closed while the windows were listed', true);
+  const listings = (fake: FakeEngineHandle): number => fake.operations.filter((operation) => operation.method === 'screens.list').length;
+
+  it('is asked again for screens(), a screen\'s own reads, and waitForScreen', async () => {
+    const { fake, context, windows } = windowed();
+    windows.add('Popup');
+    failing(windows, 2, stale);
+    expect(await Promise.all((await context.screens()).map((screen) => screen.title()))).toEqual(['Main', 'Popup']);
+    expect(listings(fake)).toBe(5);
+
+    failing(windows, 1, stale);
+    expect(await context.screen.title()).toBe('Main');
+    failing(windows, 1, stale);
+    expect(await context.screen.isClosed()).toBe(false);
+
+    failing(windows, 1, stale);
+    const opened = await context.waitForScreen(async () => {
+      failing(windows, 1, stale);
+      windows.add('Late');
+    });
+    expect(await opened.title()).toBe('Late');
+  });
+
+  it('fails with the engine\'s error once the operation\'s time is up', async () => {
+    const { fake } = windowed();
+    const session = createEngineSession({ engine: fake.engine, targetName: ATTEMPT_TARGET });
+    fake.screens!.relist(() => {
+      throw stale();
+    });
+    const startedMs = Date.now();
+    const operation = { signal: new AbortController().signal, timeoutMs: 120, runId: 'run', attemptId: 'attempt', origin: 'test' as const };
+    expect(await failure(() => session.windows.list(operation))).toMatchObject({ code: 'NODE_STALE', message: 'a window closed while the windows were listed' });
+    expect(Date.now() - startedMs).toBeLessThan(1_000);
+    expect(listings(fake)).toBeGreaterThan(1);
+    // Each later try is told what is left of the budget, not the whole of it.
+    const budgets = fake.operations.filter((each) => each.method === 'screens.list').map((each) => each.timeoutMs);
+    expect(budgets[0]).toBe(120);
+    expect(budgets.slice(1).every((budget) => budget < 120)).toBe(true);
+  });
+
+  it('is not asked again for a failure the engine does not call retryable', async () => {
+    const { fake, context, windows } = windowed();
+    failing(windows, 1, () => engineFailure('ENGINE_FAILURE', 'the window server went away'));
+    expect(await failure(() => context.screens())).toMatchObject({ code: 'ENGINE_FAILURE' });
+    expect(listings(fake)).toBe(1);
   });
 });
 

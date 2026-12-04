@@ -208,7 +208,7 @@ describe('Windows', () => {
     first.page.close();
     expect(windows.first()).toBeUndefined();
     expect(windows.resolve(FIRST_SCREEN)).toEqual({ kind: 'closed', screen: FIRST_SCREEN });
-    expect(closedScreen(FIRST_SCREEN)).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/first window.*has closed/) });
+    expect(closedScreen(FIRST_SCREEN)).toMatchObject({ code: 'ACTION_FAILED', message: 'the first screen, the one `screen` stays on, has closed; context.screens() lists the open ones' });
     // A window that opens beside another does not become first.
     const third = open(windows);
     expect(windows.resolve(FIRST_SCREEN)).toEqual({ kind: 'closed', screen: FIRST_SCREEN });

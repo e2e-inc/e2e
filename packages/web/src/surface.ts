@@ -80,7 +80,7 @@ import { SECURE_FIELD_SELECTOR, type RawNodeData } from './read-node.ts';
 import { readSelector, takeReadsFunction } from './read-selector.ts';
 import { credentialOrigins, httpCredentials, installConfiguredHeaders, lowercaseNames, configuredHeadersFor } from './protected-app.ts';
 import { RefRegistry } from './refs.ts';
-import { NO_PAGE_OPEN, type TabTarget } from './tab-target.ts';
+import { NO_PAGE_OPEN, type OpenPage, type TabTarget } from './tab-target.ts';
 import {
   cancelled,
   DEFAULT_VIEWPORT,
@@ -810,12 +810,12 @@ export class PlaywrightSurface {
   /**
    * The tab an operation reads or acts on: the one it names
    * (`OperationContext.screen`), which stays in the background, else the
-   * tab shown. `opening` is for a navigation, which opens the attempt's page
+   * tab shown. `openPage` is for a navigation, which opens the attempt's page
    * when it has none.
    */
-  async targetOf(operation: OperationContext, opening = false): Promise<TabTarget> {
+  async targetOf(operation: OperationContext, options: OpenPage = {}): Promise<TabTarget> {
     this.latch.throwPending();
-    return this.requireSession().readyTarget(operation.screen, opening);
+    return this.requireSession().readyTarget(operation.screen, options);
   }
 
   /**
@@ -911,7 +911,7 @@ export class PlaywrightSurface {
   /** Opens one URL the harness resolved; the attempt's page is created on first use. */
   open(url: string, operation: OperationContext): Promise<void> {
     return this.acted(operation, this.guard(operation, 'navigation', (currentOperation) =>
-      this.navigating(operation, (page) => page.goto(url, { waitUntil: 'load', timeout: currentOperation.timeoutMs }), true),
+      this.navigating(operation, (page) => page.goto(url, { waitUntil: 'load', timeout: currentOperation.timeoutMs }), { openPage: true }),
     ));
   }
 
@@ -1012,10 +1012,10 @@ export class PlaywrightSurface {
    * aborted its document request, or while the test holds the browser
    * offline, failed because of what the test did: an action failure, not an
    * engine fault. `operation` names the tab that navigates, or none for the
-   * one shown, which `opening` opens when no tab is open. The navigation
+   * one shown, which `openPage` opens when no tab is open. The navigation
    * stays that page's whichever tab is shown while it runs.
    */
-  async navigating(operation: OperationContext, work: (page: Page) => Promise<unknown>, opening = false): Promise<void> {
+  async navigating(operation: OperationContext, work: (page: Page) => Promise<unknown>, options: OpenPage = {}): Promise<void> {
     const watch: NavigationWatch = {};
     const run = ({ page }: TabTarget): Promise<unknown> => {
       watch.page = page;
@@ -1023,7 +1023,7 @@ export class PlaywrightSurface {
     };
     this.navigations.add(watch);
     try {
-      await (opening ? this.targetOf(operation, true).then(run) : this.onTab(operation, run));
+      await (options.openPage === true ? this.targetOf(operation, options).then(run) : this.onTab(operation, run));
       this.trace?.tellEnvironment();
     } catch (cause) {
       if (isClassified(cause) || isPwTimeout(cause)) throw cause;

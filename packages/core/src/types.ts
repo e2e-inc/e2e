@@ -614,7 +614,7 @@ export interface Screen {
   readonly keyboard: Keyboard;
 }
 
-/** Keyboard input to one screen. An engine may add to it: key down and up on a browser, dismissing the on-screen keyboard on a device. */
+/** Keyboard input to one screen. On a device, `dismiss` hides the on-screen keyboard. */
 export interface Keyboard {
   /** Types plain text into whatever holds focus, as keystrokes. A secret goes through `locator.fill`, which never types it. */
   type(text: string, options?: ActionOptions): Promise<void>;
@@ -664,10 +664,10 @@ export interface Context {
   /**
    * Makes another context of the test on the same target: a second user,
    * with cookies, storage, and app data of its own, and its own `app`,
-   * `screen`, and `agent`. It gets the target's app as configured, and
-   * starts no app process. It closes with the test, or earlier through its
-   * `close()`. Rejects with `UNSUPPORTED_CAPABILITY` on an engine that
-   * cannot host a second one, and outside a test.
+   * `screen`, and `agent`. It gets the target's app as configured, and does
+   * not run the target's `app.command`. It closes with the test, or earlier
+   * through its `close()`. Rejects with `UNSUPPORTED_CAPABILITY` on an engine
+   * that cannot host a second one, and outside a test.
    */
   create(options: ContextOptions): Promise<this>;
   /** Closes a context `create()` made, and cancels the calls still running on it. Idempotent. The test's own context closes with the test, and throws here. */
@@ -679,7 +679,7 @@ export interface ContextOptions {
   /**
    * What the context is called: its steps in the report, its video, and its
    * agent's recordings carry it. 1 through 64 ASCII letters, numbers, "_", "-", or ".", unique among the test's open contexts by more than case.
-   * Never `default`, `video`, `launch-<n>`, or a name ending in `-part<n>`.
+   * Never `default`, `video`, or `launch-<n>`, in any letter case.
    */
   name: string;
   /**
@@ -690,11 +690,11 @@ export interface ContextOptions {
   session?: string;
 }
 
-/** The context of an engine with more than one screen: the web, Electron, and the desktop. */
-export interface WindowContext extends Context {
-  readonly screen: WindowScreen;
+/** The context of an engine with more than one screen: the web, Electron, and the desktop. `S` is the engine's screen. */
+export interface WindowContext<S extends WindowScreen = WindowScreen> extends Context {
+  readonly screen: S;
   /** The open screens: `screen` first while it is open, then the others in the order they opened; with `match`, only the ones it picks. */
-  screens(match?: ScreenMatcher): Promise<readonly WindowScreen[]>;
+  screens(match?: ScreenMatcher): Promise<readonly S[]>;
   /**
    * Runs `trigger` and resolves with the screen it opened: a popup, a new
    * window. The new screen does not become the active one, and `screen`
@@ -703,7 +703,7 @@ export interface WindowContext extends Context {
    * calls keep their own timeouts: once `trigger` resolves, the screen is
    * looked for at least once, and waited for only for what is left.
    */
-  waitForScreen(trigger: () => Promise<void>, options?: ActionOptions): Promise<WindowScreen>;
+  waitForScreen(trigger: () => Promise<void>, options?: ActionOptions): Promise<S>;
 }
 
 export interface Locator extends Omit<Screen, 'tree' | 'debug' | 'pause' | 'keyboard'> {

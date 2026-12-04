@@ -38,6 +38,14 @@ type HeldVideo = { readonly actor: string } & (
   | { readonly url: string; readonly mediaType: string; readonly startedAt: string }
 );
 
+/** A host or session the attempt closes, with what the test opened it with: a close that fails names it. */
+interface Held<Opened> {
+  readonly opened: Opened;
+  readonly label: string;
+  /** The close the attempt asked for: asked again, it is the same wait, not a second budget. */
+  closing?: Promise<void>;
+}
+
 export interface AttemptGuestOptions {
   /** The attempt's own video rule, undefined when it records none: a session's video is kept, or dropped, by the same rule. */
   readonly keep: Keep | undefined;
@@ -49,18 +57,14 @@ export interface AttemptGuestOptions {
 
 export class AttemptGuestSessions {
   /** The sessions the test opened, which the attempt closes. */
-  private readonly sessions: GuestSession[] = [];
+  private readonly sessions: Held<GuestSession>[] = [];
   /** The hosts the test launched, which the attempt closes. */
-  private readonly hosts: GuestHost[] = [];
+  private readonly hosts: Held<GuestHost>[] = [];
   private readonly mirrors: GuestMirror[] = [];
   /** The openings in flight: seats reserved and not taken yet, by what cancels each, with the call it is. */
   private readonly opening = new Map<AbortController, string>();
   /** The openings not settled yet, each with the call it is: a cancelled one is still closing what it had opened. */
   private readonly unsettled = new Map<Promise<void>, string>();
-  /** What each host and session the attempt closes was opened with, for a close that fails to name. */
-  private readonly openedWith = new Map<object, string>();
-  /** Each close this attempt asked for, by what it closes: asked again, it is the same wait, not a second budget. */
-  private readonly closing = new Map<object, Promise<void>>();
   private readonly videos: HeldVideo[] = [];
   /** Screenshot paths reserved under the attempt's artifacts so concurrent or repeated captures never collide. */
   private readonly screenshots = new Set<string>();
@@ -83,15 +87,13 @@ export class AttemptGuestSessions {
     this.offer = {
       video: options.keep !== undefined,
       host: () => this.seat('launch()', (host: GuestHost) => {
-        this.hosts.push(host);
-        this.openedWith.set(host, 'the host the test opened with launch()');
+        this.hosts.push({ opened: host, label: 'the host the test opened with launch()' });
         return true as const;
       }),
       session: (made) => {
         const name = made === undefined ? this.nextLaunch() : { actor: made.name, key: made.key };
         return this.seat(made === undefined ? 'host.newSession()' : 'context.create()', (session: GuestSession) => {
-          this.sessions.push(session);
-          this.openedWith.set(session, made === undefined ? 'the session the test opened with host.newSession()' : `the context "${made.name}" the test made with context.create()`);
+          this.sessions.push({ opened: session, label: made === undefined ? 'the session the test opened with host.newSession()' : `the context "${made.name}" the test made with context.create()` });
           return this.mirror(name, session.root);
         });
       },
@@ -107,8 +109,8 @@ export class AttemptGuestSessions {
    * naming them.
    */
   async abandonRunning(): Promise<E2EError[]> {
-    const errors: E2EError[] = this.sessions.flatMap((session) => {
-      const error = session.abandonRunning();
+    const errors: E2EError[] = this.sessions.flatMap(({ opened }) => {
+      const error = opened.abandonRunning();
       return error === undefined ? [] : [classifyError(error)];
     });
     // An opening still in flight was not awaited either; `quiesce` cancels it, and its rejection is expected.
@@ -128,7 +130,7 @@ export class AttemptGuestSessions {
    */
   async quiesce(): Promise<void> {
     this.cancelOpenings();
-    await Promise.all(this.sessions.filter((session) => session.busy()).map((session) => this.close(session)));
+    await Promise.all(this.sessions.filter(({ opened }) => opened.busy()).map((session) => this.close(session)));
   }
 
   /**
@@ -166,7 +168,7 @@ export class AttemptGuestSessions {
    * redacted with them.
    */
   release(): void {
-    for (const host of this.hosts) host.release();
+    for (const { opened } of this.hosts) opened.release();
   }
 
   private cancelOpenings(): void {
@@ -225,18 +227,14 @@ export class AttemptGuestSessions {
   }
 
   /** Closes a host or session within the cleanup budget, once; a failure is the attempt's cleanup failure, not a throw. */
-  private close(what: GuestHost | GuestSession): Promise<void> {
-    let closing = this.closing.get(what);
-    if (closing === undefined) {
-      closing = withTimeout(what.close(), this.options.cleanupTimeout, () => new InfrastructureError('CLEANUP_TIMEOUT', `${this.openedWith.get(what)} did not close`)).catch(
-        (cause: unknown) => {
-          // A close throws what it found as one `AggregateError`: each failure keeps its own code.
-          this.failures.push(...classifyErrors(cause));
-        },
-      );
-      this.closing.set(what, closing);
-    }
-    return closing;
+  private close(held: Held<GuestHost | GuestSession>): Promise<void> {
+    held.closing ??= withTimeout(held.opened.close(), this.options.cleanupTimeout, () => new InfrastructureError('CLEANUP_TIMEOUT', `${held.label} did not close`)).catch(
+      (cause: unknown) => {
+        // A close throws what it found as one `AggregateError`: each failure keeps its own code.
+        this.failures.push(...classifyErrors(cause));
+      },
+    );
+    return held.closing;
   }
 
   /** Takes a video a session recorded. A file is copied under the attempt's artifacts first: its host deletes the original when it closes. */
@@ -248,7 +246,8 @@ export class AttemptGuestSessions {
     }
     // By key, not by actor: a context made again under a closed one's name has its own video, not a later part of that one's.
     const earlier = this.videos.filter((video) => 'file' in video && video.key === key).length;
-    const name = `${this.options.videoPrefix}${key}${earlier === 0 ? '' : `-part${earlier + 1}`}${path.extname(recording.path)}`;
+    // `~` is in no session's name, so a part's file is no other session's: one named `guest-part2` keeps `guest-part2.webm`.
+    const name = `${this.options.videoPrefix}${key}${earlier === 0 ? '' : `~part${earlier + 1}`}${path.extname(recording.path)}`;
     const file = path.posix.join(VIDEO_DIR, name);
     // Counted before the copy starts, so a second part of the same session takes the next name.
     this.videos.push({ actor, key, file, startedAt: recording.startedAt });

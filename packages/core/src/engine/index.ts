@@ -951,8 +951,8 @@ export interface Engine {
   readonly fixtures?: Readonly<Record<string, EngineFixtureFactory>>;
   /**
    * What this engine adds to the core `context` and to each `screen`,
-   * instead of a fixture of its own: `newScreen` on a browser's context,
-   * `url` and `goto` on its screens. A factory declares its surface through
+   * instead of a fixture of its own: `url` and `goto` on a browser's
+   * screens. A factory declares its surface through
    * `context.fixture('context' | 'screen', ...)`, as a fixture does, and the
    * harness copies the members onto the core object, so a member two engines
    * give the same name and type works in one test on both. `screen` runs
