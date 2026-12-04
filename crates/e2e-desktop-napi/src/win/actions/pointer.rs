@@ -82,7 +82,7 @@ fn over(x: f64, y: f64, target: &PointTarget, hwnd: HWND) -> Outcome<()> {
 }
 
 /// Whether the element under a point is a control that takes a press of its own, by the patterns the snapshot gives a
-/// ref for a press (invoke, toggle, select, expand) or by being a text field. An element that cannot be read may be
+/// ref for a press (invoke, toggle, select, expand) or by its control type. An element that cannot be read may be
 /// one, so it fails, as on macOS.
 fn control_at(x: f64, y: f64) -> Outcome<bool> {
     let unread = |error: windows::core::Error| {
@@ -105,5 +105,25 @@ fn control_at(x: f64, y: f64) -> Outcome<bool> {
             return Ok(true);
         }
     }
-    Ok(uia::current(&element, UIA_ControlTypePropertyId).map_err(unread)?.int() == Some(UIA_EditControlTypeId.0))
+    // A control UI Automation's proxies serve may offer none of those patterns: a Windows Forms combo box offers no
+    // ExpandCollapse, yet a click on it opens its list. Its type names it a control all the same.
+    let control_type = uia::current(&element, UIA_ControlTypePropertyId).map_err(unread)?.int();
+    Ok(control_type.is_some_and(|control_type| PRESSED_TYPES.iter().any(|pressed| pressed.0 == control_type)))
 }
+
+/// The control types a click acts on, whatever patterns the control offers.
+const PRESSED_TYPES: [UIA_CONTROLTYPE_ID; 13] = [
+    UIA_ButtonControlTypeId,
+    UIA_CheckBoxControlTypeId,
+    UIA_ComboBoxControlTypeId,
+    UIA_EditControlTypeId,
+    UIA_HyperlinkControlTypeId,
+    UIA_ListItemControlTypeId,
+    UIA_MenuItemControlTypeId,
+    UIA_RadioButtonControlTypeId,
+    UIA_SliderControlTypeId,
+    UIA_SpinnerControlTypeId,
+    UIA_SplitButtonControlTypeId,
+    UIA_TabItemControlTypeId,
+    UIA_TreeItemControlTypeId,
+];
