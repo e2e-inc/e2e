@@ -21,10 +21,10 @@ use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, SetActiveWindow, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GWL_STYLE, GetDlgCtrlID, GetLastActivePopup, GetParent, GetScrollInfo, GetWindowLongW, IsChild, IsIconic, MSG, PM_NOREMOVE, PeekMessageW,
-    PostMessageW, SB_ENDSCROLL, SB_HORZ, SB_THUMBPOSITION, SB_VERT, SC_CLOSE, SCROLLINFO, SIF_ALL, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW,
-    SetForegroundWindow, ShowWindowAsync, WM_COMMAND, WM_CONTEXTMENU, WM_GETTEXT, WM_GETTEXTLENGTH, WM_HSCROLL, WM_SETTEXT, WM_SYSCOMMAND, WM_VSCROLL,
-    WS_SYSMENU, WindowFromPoint,
+    BringWindowToTop, GWL_STYLE, GetDlgCtrlID, GetLastActivePopup, GetParent, GetScrollInfo, GetWindowLongW, IsChild, IsIconic, IsWindow, MSG, PM_NOREMOVE,
+    PeekMessageW, PostMessageW, SB_ENDSCROLL, SB_HORZ, SB_THUMBPOSITION, SB_VERT, SC_CLOSE, SCROLLINFO, SIF_ALL, SMTO_ABORTIFHUNG, SW_RESTORE,
+    SendMessageTimeoutW, SetForegroundWindow, ShowWindowAsync, WM_COMMAND, WM_CONTEXTMENU, WM_GETTEXT, WM_GETTEXTLENGTH, WM_HSCROLL, WM_SETTEXT, WM_SYSCOMMAND,
+    WM_VSCROLL, WS_SYSMENU, WindowFromPoint,
 };
 use windows::core::{BSTR, Interface, PCWSTR};
 
@@ -295,11 +295,14 @@ enum Detached {
 
 /// Runs a press on a thread of its own: `read` gets the control's pattern there, and `write` sends the press, once the
 /// run is checked again right before it (still not cancelled, its deadline not passed, its caller still waiting). The
-/// press is waited for up to `INVOKE_WAIT`: one still running then has reached the app, which is busy with it (a press
-/// that opened a modal dialog answers once the dialog closes), and counts as sent. A wait that ends before the press
-/// was sent takes it back, so it never goes after its caller moved on.
+/// press is waited for up to `INVOKE_WAIT`. One still running then has reached the app: a press that opened a modal
+/// dialog answers only once the dialog closes, and the app goes on answering messages meanwhile, so it counts as
+/// done, as it does on macOS; an app that answers nothing more may be stuck in the press's handler, so the press is
+/// unconfirmed (`settled`). A wait that ends before the press was sent takes it back, so it never goes after its caller
+/// moved on.
 fn pressed<P: 'static>(
     element: &Element,
+    window: HWND,
     guard: &Guard,
     read: impl FnOnce(&Element) -> windows::core::Result<P> + Send + 'static,
     write: impl FnOnce(P) -> windows::core::Result<()> + Send + 'static,
@@ -339,13 +342,13 @@ fn pressed<P: 'static>(
         Ok(Detached::Unread(error)) => Err(uia::refused(&error, "click")),
         Ok(Detached::Held(failure)) => Err(failure),
         Ok(Detached::Sent(Ok(()))) => Ok(()),
-        // The app did not answer the press in time: it has it, and is busy with it.
-        Ok(Detached::Sent(Err(error))) if error.code() == UIA_E_TIMEOUT => Ok(()),
+        // The app did not answer the press in time: it has it.
+        Ok(Detached::Sent(Err(error))) if error.code() == UIA_E_TIMEOUT => settled(window),
         Ok(Detached::Sent(Err(error))) => Err(uia::failed(&error, "click")),
         Err(_) => {
             if state.compare_exchange(WAITING, GIVEN_UP, Ordering::SeqCst, Ordering::SeqCst).is_err() {
-                // Sent, and still running: the app is busy with it.
-                return Ok(());
+                // Sent, and still running: the app has it.
+                return settled(window);
             }
             if guard.run.cancelled() {
                 Err(Failure::refused(codes::TIMEOUT, "click: the action was cancelled before its input was sent"))
@@ -358,6 +361,20 @@ fn pressed<P: 'static>(
         }
     }
 }
+
+/// The outcome of a press the app took and has not answered: done when its window closed (the press closed it) or the
+/// app still answers messages (a modal dialog it opened runs its own loop), else unconfirmed, as the app may be stuck
+/// in the press's handler.
+fn settled(window: HWND) -> Outcome<()> {
+    if !unsafe { IsWindow(Some(window)) }.as_bool() || hang::answers(window, ANSWER_WAIT_MS) {
+        Ok(())
+    } else {
+        Err(Failure::unconfirmed(codes::APP_UNRESPONSIVE, "click: the app took the press and has answered nothing since"))
+    }
+}
+
+/// How long an app that took a press is given to answer a message, to tell a modal dialog from a stuck handler.
+const ANSWER_WAIT_MS: u32 = 300;
 
 /// A press: `Invoke` on a button, `Toggle` on a check box, `Select` on a list item or a tab, `Expand` or `Collapse` on
 /// a combo box or a menu with a submenu, else the control's default action.
@@ -383,6 +400,7 @@ fn click(entry: &Entry, guard: &Guard) -> Outcome<()> {
         guard.go("click")?;
         return pressed(
             element,
+            window_list::handle(entry.window),
             guard,
             |element| unsafe { element.raw().GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId) },
             |legacy| unsafe { legacy.DoDefaultAction() },
@@ -392,6 +410,7 @@ fn click(entry: &Entry, guard: &Guard) -> Outcome<()> {
         guard.go("click")?;
         return pressed(
             element,
+            window_list::handle(entry.window),
             guard,
             |element| unsafe { element.raw().GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) },
             |invoke| unsafe { invoke.Invoke() },

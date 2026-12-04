@@ -7,8 +7,8 @@
 use crate::failure::{Failure, codes};
 use std::sync::{Mutex, PoisonError, mpsc};
 use std::time::Duration;
-use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::IsHungAppWindow;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{IsHungAppWindow, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL};
 
 /// What a bounded call waits on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -67,6 +67,13 @@ pub fn bounded<T: Send + 'static>(kind: Kind, key: isize, wait: Duration, call: 
 /// for some seconds.
 pub fn hung(hwnd: HWND) -> bool {
     unsafe { IsHungAppWindow(super::window_list::root(hwnd)) }.as_bool()
+}
+
+/// Whether the thread of a window takes a message within `wait_ms`: an app inside a modal dialog does, one busy in a
+/// handler does not.
+pub fn answers(hwnd: HWND, wait_ms: u32) -> bool {
+    let mut result = 0usize;
+    unsafe { SendMessageTimeoutW(hwnd, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, wait_ms, Some(&mut result)) }.0 != 0
 }
 
 /// A refusal because the app does not respond, which is safe to try again once it does.
