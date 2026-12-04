@@ -28,7 +28,9 @@ describe('page library', () => {
     const call = await sentDeclaration((connection) => pageCall(connection, 'context', 'readyState'));
     const read = await sentDeclaration((connection) => pageRead(connection, 'context', { mode: 'agent', maxNodes: 10, testIdAttribute: 'data-testid' } as never, []));
     for (const declaration of [call, read]) {
-      expect(declaration).not.toBe('');
+      // A command that left the declaration out sends undefined, which parses as source too.
+      expect(typeof declaration).toBe('string');
+      expect(declaration.length).toBeGreaterThan(0);
       expect(() => new Function(`return (${declaration});`)).not.toThrow();
     }
   });
