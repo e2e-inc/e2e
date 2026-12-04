@@ -11,7 +11,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { accessSync, constants, statSync } from 'node:fs';
+import { accessSync, closeSync, constants, openSync, readSync, statSync } from 'node:fs';
 import path from 'node:path';
 import {
   Deadline,
@@ -971,12 +971,25 @@ function superseded(): EngineError {
   return invalidState("the attempt's browser context was replaced while a fresh one opened");
 }
 
-/** Whether a path names a file this process may run. */
+/**
+ * Whether a path names a file this process may run: on Windows, a file that
+ * opens with the `MZ` signature of an executable, which a shortcut or a
+ * script does not, as `@e2e-dev/electron` checks it.
+ */
 function isExecutableFile(file: string): boolean {
   try {
     if (!statSync(file).isFile()) return false;
-    accessSync(file, process.platform === 'win32' ? constants.F_OK : constants.X_OK);
-    return true;
+    if (process.platform !== 'win32') {
+      accessSync(file, constants.X_OK);
+      return true;
+    }
+    const handle = openSync(file, 'r');
+    try {
+      const signature = Buffer.alloc(2);
+      return readSync(handle, signature, 0, 2, 0) === 2 && signature.toString('latin1') === 'MZ';
+    } finally {
+      closeSync(handle);
+    }
   } catch {
     return false;
   }
