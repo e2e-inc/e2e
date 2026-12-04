@@ -27,6 +27,21 @@ describe('DialogRouter', () => {
     expect(router.take()?.message).toMatch(/already answered/);
   });
 
+  it('sends one answer when a handler calls accept and dismiss at once', async () => {
+    const router = new DialogRouter();
+    const answers: boolean[] = [];
+    router.add(async (dialog) => {
+      await Promise.all([dialog.accept(), dialog.dismiss()]);
+    });
+    router.dispatch({ ...opened('both'), answer: async (accept) => {
+      answers.push(accept);
+      await new Promise((resolve) => setImmediate(resolve));
+    } });
+    await router.settled();
+    expect(answers).toEqual([true]);
+    expect(router.take()?.message).toMatch(/already answered/);
+  });
+
   it('keeps a handler of an earlier attempt out of the next one', async () => {
     const router = new DialogRouter();
     let fail: (error: Error) => void = () => undefined;

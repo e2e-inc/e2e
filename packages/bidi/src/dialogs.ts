@@ -86,14 +86,13 @@ export class DialogRouter {
       await dialog.answer(false).catch(() => undefined);
       return;
     }
-    let decided = false;
-    let answered = false;
+    /** The handler's one answer once it gave it, still in flight or settled. */
+    let given: Promise<void> | undefined;
     /** Sends the handler's one answer: a second call fails, as the web engine's does, and never reaches the browser. */
     const decide = async (accept: boolean, text?: string): Promise<void> => {
-      if (decided) throw new EngineError('INVALID_STATE', `the ${dialog.type} dialog was already answered`, { retryable: false });
-      decided = true;
-      await dialog.answer(accept, text);
-      answered = true;
+      if (given !== undefined) throw new EngineError('INVALID_STATE', `the ${dialog.type} dialog was already answered`, { retryable: false });
+      given = dialog.answer(accept, text);
+      await given;
     };
     const shown: Dialog = {
       type: dialog.type,
@@ -107,14 +106,16 @@ export class DialogRouter {
       else if (handler === 'dismiss') await dialog.answer(false);
       else {
         await handler(shown);
-        if (!decided) {
+        if (given === undefined) {
           await dialog.answer(false).catch(() => undefined);
           latch(new EngineError('INVALID_STATE', `dialog handler returned without calling accept or dismiss for ${dialog.type} dialog: ${dialog.message}`, { retryable: false }));
         }
       }
     } catch (cause) {
       latch(isE2EError(cause) || cause instanceof EngineError ? cause : new EngineError('ENGINE_FAILURE', `dialog handler failed: ${cause instanceof Error ? cause.message : String(cause)}`, { retryable: false, cause }));
-      if (!answered) await dialog.answer(false).catch(() => undefined);
+      // A handler that failed while its answer was in flight (a second call beside the first) has answered: dismiss only when the browser took none.
+      const took = given === undefined ? false : await given.then(() => true, () => false);
+      if (!took) await dialog.answer(false).catch(() => undefined);
     }
   }
 }
