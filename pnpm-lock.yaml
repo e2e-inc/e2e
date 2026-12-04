@@ -401,6 +401,9 @@ importers:
       '@ai-sdk/typesafe-ai':
         specifier: 3.0.45
         version: 3.0.45(zod@4.6.7)
+      '@e2e-dev/argent':
+        specifier: workspace:*
+        version: link:../packages/argent
       '@e2e-dev/browser-run':
         specifier: workspace:*
         version: link:../packages/browser-run
