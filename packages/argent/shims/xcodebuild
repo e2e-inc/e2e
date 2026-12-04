@@ -249,6 +249,11 @@ async function run() {
   closeSync(out);
   state.stream = stream.pid;
   saveState();
+  // A pid freed when the stream exits may be reused: from then on the teardown has no stream to stop.
+  stream.once('exit', () => {
+    state.stream = undefined;
+    if (!stopping) saveState();
+  });
   await sleep(3000);
 
   const childEnv = {};
