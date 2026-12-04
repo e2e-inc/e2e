@@ -16,6 +16,11 @@ test.describe('context screens', { platforms: ['web'] }, () => {
     await app.open(CHECKOUT);
   });
 
+  test('fails as ACTION_FAILED when the trigger opens no screen', async ({ screen, context }) => {
+    const waiting = context.waitForScreen(() => screen.getByRole('status').tap(), { timeout: 400 });
+    await expect(waiting).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('no screen opened in time') });
+  });
+
   test('drives a popup as its own screen while screen stays on the opener', async ({ screen, context, browser }) => {
     const popup = await context.waitForScreen(() => screen.getByRole('button', 'Pay').tap());
     expect(await popup.title()).toBe('Receipt');

@@ -138,7 +138,8 @@ export function createContext(parts: ContextParts): Context {
         const before = new Set((await windows.list(engine.operationWithin(deadline))).map((each) => each.id));
         await trigger();
         for (;;) {
-          const opened = (await windows.list(engine.operationWithin(deadline))).find((each) => !before.has(each.id));
+          // On its own timeout: the read that finds the deadline passed must still finish, to say so as this call.
+          const opened = (await windows.list(engine.operation())).find((each) => !before.has(each.id));
           if (opened !== undefined) return screenOf(opened);
           if (deadline.remaining() <= 0) {
             throw new TestError('ACTION_FAILED', 'context.waitForScreen: no screen opened in time; the trigger must open a tab or a window');

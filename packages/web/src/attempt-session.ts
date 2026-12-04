@@ -376,7 +376,8 @@ export class AttemptSession {
       return new TabTarget(this, tab, false);
     }
     const tab = screen === FIRST_SCREEN ? this.first : this.tabs.find((each) => each.id === screen);
-    if (tab === undefined && screen === FIRST_SCREEN) throw invalidState(NO_PAGE_OPEN);
+    // With no tab open the first screen is not lost: the next one to open takes its place.
+    if (screen === FIRST_SCREEN && (tab === undefined || this.tabs.length === 0)) throw invalidState(NO_PAGE_OPEN);
     if (tab === undefined || !this.tabs.includes(tab) || this.tabClosed(tab.page)) {
       throw new TestError('ACTION_FAILED', `${screen === FIRST_SCREEN ? 'the first screen' : `screen ${screen}`} has closed; context.screens() lists the open ones`);
     }
