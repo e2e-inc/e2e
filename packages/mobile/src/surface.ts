@@ -2141,6 +2141,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       return undefined;
     }
     const redacted = await redactSecure(raw, secure, viewport);
+    // Masking runs off the event loop; a capture cancelled meanwhile is not returned.
+    if (operation.signal.aborted) throw new EngineError('CANCELLED', 'screenshot cancelled', { retryable: false });
     if (redacted === undefined) return undefined;
     const size = readPngSize(redacted.data);
     if (size === undefined) return undefined;

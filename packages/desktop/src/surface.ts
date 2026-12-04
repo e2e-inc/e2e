@@ -1180,7 +1180,10 @@ export class DesktopSurface {
         if (rects.length > 0) throw unmasked(`${mismatch}, so its secure fields cannot be placed`);
         throw new EngineError('ENGINE_FAILURE', mismatch, { retryable: false });
       }
-      return { pixels: { data: await encodePng(image), mediaType: 'image/png', width: image.width, height: image.height, scale }, masked: rects.length };
+      const data = await encodePng(image);
+      // Masking runs off the event loop; a capture cancelled meanwhile is not returned.
+      if (operation.signal.aborted) throw new EngineError('CANCELLED', 'screenshot cancelled', { retryable: false });
+      return { pixels: { data, mediaType: 'image/png', width: image.width, height: image.height, scale }, masked: rects.length };
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
