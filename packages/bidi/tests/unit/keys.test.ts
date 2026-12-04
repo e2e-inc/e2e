@@ -1,5 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import { hasKey, parseChord } from '../../src/input.ts';
+import { hasKey, Keyboard, parseChord } from '../../src/input.ts';
+import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
+
+/** A keyboard over a connection that answers every command with success. */
+function keyboard(): Keyboard {
+  let receive: (message: string) => void = () => undefined;
+  const transport: BidiTransport = {
+    send: (message) => {
+      const { id } = JSON.parse(message) as { id: number };
+      queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result: {} })));
+    },
+    onMessage: (handler) => {
+      receive = handler;
+    },
+    onClose: () => undefined,
+    close: () => undefined,
+  };
+  return new Keyboard(new BidiConnection(transport), () => 'context');
+}
 
 describe('parseChord', () => {
   it('reads a key alone and after modifiers', () => {
@@ -29,5 +47,29 @@ describe('parseChord', () => {
 
   it('knows the numpad and the sided modifiers', () => {
     for (const key of ['NumpadEnter', 'NumpadDecimal', 'Numpad0', 'ShiftLeft', 'ControlRight', 'Meta']) expect(hasKey(key)).toBe(true);
+  });
+
+  it('refuses a control or private-use character, which the protocol would read as a raw key code', () => {
+    for (const key of ['\uE008', '\uE006', '\u0007', '\u200B']) expect(hasKey(key)).toBe(false);
+    for (const key of ['a', 'é', '+', '\n', '\r']) expect(hasKey(key)).toBe(true);
+    expect(parseChord('Shift+\uE008')).toBeUndefined();
+  });
+});
+
+describe('Keyboard', () => {
+  it('holds a plain modifier while either side of it is down', async () => {
+    const keys = keyboard();
+    await keys.down('ShiftRight');
+    expect(keys.holds('Shift')).toBe(true);
+    expect(keys.holds('ShiftLeft')).toBe(false);
+    await keys.up('ShiftRight');
+    expect(keys.holds('Shift')).toBe(false);
+  });
+
+  it('forgets a held key once a press released it', async () => {
+    const keys = keyboard();
+    await keys.down('Shift');
+    await keys.press('Shift');
+    expect(keys.holds('Shift')).toBe(false);
   });
 });

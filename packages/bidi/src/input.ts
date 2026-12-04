@@ -5,6 +5,7 @@
  * is sent for exactly what went down.
  */
 
+import { parseKey } from '@e2e-dev/core/engine';
 import type { BidiConnection } from './protocol/connection.ts';
 
 /** A mouse button by name. */
@@ -105,15 +106,24 @@ const CODE_KEYS: Readonly<Record<string, readonly [string, string]>> = {
 /** The modifiers a chord may hold before its key. */
 const MODIFIERS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'ControlOrMeta']);
 
+/** The right-hand key of each modifier, by the left-hand key code its plain name sends. */
+const RIGHT_MODIFIERS: Readonly<Record<string, string>> = { '\uE008': '\uE050', '\uE009': '\uE051', '\uE00A': '\uE052', '\uE03D': '\uE053' };
+
 /** `ControlOrMeta` as the platform reads it: Meta on macOS, Control elsewhere. */
 function platformModifier(name: string): string {
   if (name !== 'ControlOrMeta') return name;
   return process.platform === 'darwin' ? 'Meta' : 'Control';
 }
 
-/** Whether the keyboard has a key of this name: a named key, a modifier, a key code, or any single character. */
+/**
+ * Whether the keyboard has a key of this name: a named key, a modifier, a key
+ * code, a line break (the Enter key), or a single character the contract's
+ * key grammar takes. A control or private-use character is refused, since the
+ * protocol would read a private-use one as a raw WebDriver key code.
+ */
 export function hasKey(name: string): boolean {
-  return KEY_CODES[platformModifier(name)] !== undefined || CODE_KEYS[name] !== undefined || [...name].length === 1;
+  if (KEY_CODES[platformModifier(name)] !== undefined || CODE_KEYS[name] !== undefined || name === '\n' || name === '\r') return true;
+  return [...name].length === 1 && parseKey(name)?.key.kind === 'char';
 }
 
 /** The value a key action sends for a key name or a character. */
@@ -164,9 +174,12 @@ export class Keyboard {
     private readonly context: () => string,
   ) {}
 
-  /** Whether a key (by name) is held down. */
+  /** Whether a key (by name) is held down; a plain modifier name is held when either side of it is. */
   holds(name: string): boolean {
-    return this.held.has(keyValue(name));
+    const value = keyValue(name);
+    if (this.held.has(value)) return true;
+    const right = MODIFIERS.has(name) ? RIGHT_MODIFIERS[value] : undefined;
+    return right !== undefined && this.held.has(right);
   }
 
   async down(name: string): Promise<void> {
@@ -188,6 +201,8 @@ export class Keyboard {
       { type: 'keyDown', value },
       { type: 'keyUp', value },
     ]);
+    // The keyUp released it in the protocol even when the test held it down before.
+    this.held.delete(value);
   }
 
   /** Types `text` as key presses, one per character, in one call. */
