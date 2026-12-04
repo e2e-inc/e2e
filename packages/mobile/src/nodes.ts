@@ -903,18 +903,21 @@ export function screenRoot(roots: readonly SemanticNode[], viewport: ViewportSiz
  * is never a title. An iOS tree with no navigation bar, as IDB's, takes the
  * first visible, non-blank heading with a nonzero frame on screen in the top
  * third of the screen that is not inside a web view; Android takes no heading.
- * `viewport` is the screen the caller resolved, which can differ from the capture's own.
+ * The snapshot's viewport is the screen its frames are measured against: a
+ * caller passes the one it resolved, or none when the frames are not screen
+ * positions, and then no heading is read.
  * Undefined when the screen has no title bar, which is the
  * honest answer for a launch screen, a full-screen sheet, or Android's
  * Settings home.
  */
-export function screenTitle(snapshot: ProjectedSnapshot, platform: MobilePlatform, viewport: ViewportSize | undefined = snapshot.viewport): string | undefined {
+export function screenTitle(snapshot: ProjectedSnapshot, platform: MobilePlatform): string | undefined {
   const bar =
     snapshot.index.find((entry) => entry.kind === 'navigation-bar') ??
     snapshot.index.find((entry) => ANDROID_TITLE_IDS.some((suffix) => entry.raw.identifier?.endsWith(suffix) === true));
   // Whitespace is not a title. Trimming stays here: nonEmpty feeds every node's name.
   const textOf = (value: string | undefined): string | undefined => (value === undefined || value.trim() === '' ? undefined : value);
   if (bar === undefined) {
+    const { viewport } = snapshot;
     if (platform !== 'ios' || viewport === undefined) return undefined;
     const top = viewport.height / 3;
     const heading = snapshot.index.find((entry) => {

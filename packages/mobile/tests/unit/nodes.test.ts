@@ -769,7 +769,7 @@ describe('snapshot projection', () => {
     // The top third is of the screen the caller resolved, not of a smaller capture viewport.
     const shortCapture = [{ ...app, rect: { x: 0, y: 0, width: 440, height: 300 } }, heading(241)];
     expect(titleOf(shortCapture)).toBeUndefined();
-    expect(screenTitle(project(shortCapture), 'ios', { width: 440, height: 956 })).toBe('Welcome');
+    expect(screenTitle({ ...project(shortCapture), viewport: { width: 440, height: 956 } }, 'ios')).toBe('Welcome');
     // Without a viewport there is no top third.
     expect(titleOf([{ ref: 'h', type: 'Heading', label: 'Welcome' }])).toBeUndefined();
     // A tree with a bar keeps the bar as its source.
