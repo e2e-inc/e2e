@@ -1277,7 +1277,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.generation = new Map(projected.index.map((entry) => [entry.id, this.bind(entry, projected)]));
     const viewport = await this.viewportFor(projected.viewport, operation.signal, budget);
     const location = screenLocation(raw.appBundleId ?? raw.appName ?? this.appIdentity, screenTitle(projected));
-    const capture = options?.pixels === true ? await this.capturePixels(operation, projected, viewport, { normalizeStatusBar: options.comparable === true }, budget) : undefined;
+    const capture = options?.pixels === true
+      ? await this.capturePixels(operation, projected, raw.truncated === true, viewport, { normalizeStatusBar: options.comparable === true }, budget, (screen) => this.rebindTo(screen))
+      : undefined;
     const keyboardVisible = measuredKeyboard(raw);
     return {
       root: screenRoot(projected.roots, viewport),
@@ -1410,15 +1412,34 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     };
   }
 
-  /** The same control in the newest capture: the binding itself when it came from that capture, else found there again where it was. */
+  /** The same control in the newest capture: the binding itself when it came from that capture, else found there again where it was, with the same input facts. */
   private current(entry: NodeBinding): NodeBinding {
     const latest = this.latestScreen;
     if (latest === undefined || entry.refsGeneration === latest.refsGeneration) return entry;
     const found = this.samePlace(entry, latest.index);
-    if (found === undefined) {
+    if (found === undefined || !sameInputFacts(entry.node, found.node)) {
       throw new EngineError('NODE_STALE', `node ${entry.id} changed since it was located; re-resolve`, { retryable: true });
     }
     return this.bind(found, latest);
+  }
+
+  /**
+   * Moves the observation's and the locator's bindings onto a later read of
+   * the screen, the one a pixel capture takes after its screenshot:
+   * agent-device admits refs from its newest capture only. A node no longer
+   * where it was, or whose input facts changed (secure, disabled, hidden,
+   * purpose), keeps its old binding, which agent-device then refuses as
+   * stale, so a change between the reads is never carried onto the new one.
+   */
+  private rebindTo(screen: ProjectedScreen): void {
+    this.latestScreen = screen;
+    const moved = (binding: NodeBinding): NodeBinding => {
+      const found = this.samePlace(binding, screen.index);
+      if (found === undefined || !sameInputFacts(binding.node, found.node)) return binding;
+      return { ...this.bind(found, screen), id: binding.id };
+    };
+    this.generation = new Map([...this.generation].map(([id, binding]) => [id, moved(binding)]));
+    for (const [id, binding] of this.located) this.located.set(id, moved(binding));
   }
 
   /** The node a binding stands for in a snapshot, when it is still where it was. */
@@ -1533,11 +1554,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const raw = await this.snapshotOrEmpty(operation, false, budget);
     const projected = this.project(raw);
     const found = this.refind(entry, projected.index);
-    if (input && (isTruncated(raw) || found === undefined ||
-      entry.node.inputPurpose !== found.node.inputPurpose ||
-      entry.node.states?.disabled !== found.node.states?.disabled ||
-      entry.node.states?.secure !== found.node.states?.secure ||
-      entry.node.states?.hidden !== found.node.states?.hidden)) {
+    if (input && (isTruncated(raw) || found === undefined || !sameInputFacts(entry.node, found.node))) {
       throw new EngineError('NODE_STALE', `input node ${entry.id} changed before mutation; observe and authorize it again`, { retryable: true });
     }
     if (found === undefined) {
@@ -2096,47 +2113,103 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
 
   /**
    * Screenshot with every secure node on the current screen painted over.
-   * Observes first so the regions describe the screen the pixels show;
-   * throws when a secure field cannot be covered, because an image that may
-   * hold a credential must not leave the engine.
+   * Reads the screen before and after the capture, and paints only when both
+   * reads place the secure fields alike, so the regions describe the screen
+   * the pixels show; throws when a secure field cannot be covered, because an
+   * image that may hold a credential must not leave the engine.
    */
   private async maskedScreenshot(operation: OperationContext, budget: InputBudget): Promise<{ data: Uint8Array; masked: number }> {
-    const secure = secureBounds(this.project(await this.snapshotOrEmpty(operation, false, budget)));
-    if (secure === undefined) {
-      throw new ConfigurationError('POLICY_DENIED', 'a secure field on screen has no bounds to mask, so the screenshot is withheld');
+    // A screen still moving gets one more read and capture before the screenshot is refused.
+    for (let capture = 1; ; capture += 1) {
+      const raw = await this.snapshotOrEmpty(operation, false, budget);
+      const projected = this.project(raw);
+      const secure = secureBounds(projected);
+      if (secure === undefined) {
+        throw new ConfigurationError('POLICY_DENIED', 'a secure field on screen has no bounds to mask, so the screenshot is withheld');
+      }
+      const data = await this.rawScreenshot(operation.signal, {}, budget);
+      // A read that fails after the capture fails the screenshot with its own error: the image it took is never written.
+      const after = await this.securePlacement(operation, false, budget);
+      if (!samePlacement({ secure, viewport: projected.viewport, truncated: raw.truncated === true }, after)) {
+        if (capture < SCREENSHOT_PLACEMENT_CAPTURES) continue;
+        if (raw.truncated === true || after.truncated) {
+          throw new ConfigurationError('POLICY_DENIED', 'the accessibility tree was cut short, so a secure field may be missing from it; screenshot withheld');
+        }
+        throw new ConfigurationError('POLICY_DENIED', 'the screen changed while it was captured, so its secure fields cannot be placed; screenshot withheld');
+      }
+      const masked = redactSecure(data, secure, this.knownViewport);
+      if (masked === undefined) {
+        throw new EngineError('ENGINE_FAILURE', 'the screenshot could not be read to mask the secure fields on screen; screenshot withheld', {
+          retryable: false,
+        });
+      }
+      return masked;
     }
-    const data = await this.rawScreenshot(operation.signal, {}, budget);
-    const masked = redactSecure(data, secure, this.knownViewport);
-    if (masked === undefined) {
-      throw new EngineError('ENGINE_FAILURE', 'the screenshot could not be read to mask the secure fields on screen; screenshot withheld', {
-        retryable: false,
-      });
-    }
-    return masked;
+  }
+
+  /**
+   * Where the secure fields are on the screen now, read for a check that a
+   * screenshot shows the screen its masks were placed on. It projects
+   * without minting the session's ids or replacing the screen it last
+   * observed, so the observation the check belongs to keeps its own.
+   */
+  private async securePlacement(operation: OperationContext, interactiveOnly: boolean, budget: InputBudget): Promise<SecurePlacement & { readonly screen: ProjectedScreen }> {
+    const raw = await this.snapshotOrEmpty(operation, interactiveOnly, budget);
+    const projected = projectSnapshot(raw.nodes ?? [], {
+      mintId: () => 'placement',
+      viewport: raw.viewport,
+      refsGeneration: raw.refsGeneration,
+      keyboard: keyboardBand(raw.nodes ?? [], raw.keyboard, raw.viewport),
+    });
+    return {
+      secure: secureBounds(projected),
+      viewport: projected.viewport,
+      truncated: raw.truncated === true,
+      screen: { ...projected, keyboardVisible: keyboardShowing(raw), originUnknown: raw.warnings?.includes(ORIGIN_WARNING) === true },
+    };
   }
 
   /**
    * Viewport pixels for an observation. Best-effort: a screenshot that cannot
    * be produced or redacted costs the observation its image, not the step,
    * unless the operation's budget ran out. A screen with a secure field that
-   * has no bounds to mask takes none and reports no regions masked, so the
-   * harness knows the pixels were withheld.
+   * has no bounds to mask, or whose tree was cut short so a secure field may
+   * be missing from it, takes none and reports no regions masked, so the
+   * harness knows the pixels were withheld. `reread` gets the screen read
+   * after the screenshot, which is agent-device's newest capture.
    */
   private async capturePixels(
     operation: OperationContext,
     projected: ProjectedSnapshot,
+    truncated: boolean,
     viewport: ViewportSize,
     capture: ScreenshotCapture,
     budget: InputBudget,
+    reread: (screen: ProjectedScreen) => void,
   ): Promise<{ pixels?: ObservationPixels; masked: number } | undefined> {
     const secure = secureBounds(projected);
-    if (secure === undefined) return { masked: 0 };
+    // A cut tree may have left a secure field out, so nothing proves the masks cover every credential on screen.
+    if (secure === undefined || truncated) return { masked: 0 };
     let raw: Uint8Array;
     try {
       raw = await this.rawScreenshot(operation.signal, capture, budget);
     } catch (cause) {
       if (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') throw cause;
       return undefined;
+    }
+    // The snapshot and the screenshot are two device calls: read again, and withhold the image when a secure field moved, came, or went between them.
+    let after: SecurePlacement & { readonly screen: ProjectedScreen };
+    try {
+      after = await this.securePlacement(operation, this.interactiveSnapshots, budget);
+    } catch (cause) {
+      if (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') throw cause;
+      return secure.length > 0 ? { masked: 0 } : undefined;
+    }
+    // The read after the screenshot is agent-device's newest capture, so the observation's refs move onto it.
+    reread(after.screen);
+    if (!samePlacement({ secure, viewport: projected.viewport, truncated }, after)) {
+      // Only a secure field, seen in either read or possibly left out of a cut one, makes the change a matter of masking.
+      return secure.length > 0 || after.truncated || after.secure === undefined || after.secure.length > 0 ? { masked: 0 } : undefined;
     }
     const redacted = redactSecure(raw, secure, viewport);
     if (redacted === undefined) return undefined;
@@ -2148,6 +2221,42 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       masked: redacted.masked,
     };
   }
+}
+
+/** How many screenshots an artifact takes before a screen that keeps moving its secure fields refuses it. */
+const SCREENSHOT_PLACEMENT_CAPTURES = 2;
+
+/** The secure fields of one read of the screen, the screen size they were read on, and whether the read was cut short. */
+interface SecurePlacement {
+  readonly secure: readonly Rect[] | undefined;
+  readonly viewport: ViewportSize | undefined;
+  readonly truncated: boolean;
+}
+
+/** Whether a node read again keeps the facts an input action is authorized on. */
+function sameInputFacts(before: SemanticNode, after: SemanticNode): boolean {
+  return before.inputPurpose === after.inputPurpose &&
+    before.states?.disabled === after.states?.disabled &&
+    before.states?.secure === after.states?.secure &&
+    before.states?.hidden === after.states?.hidden;
+}
+
+/**
+ * Whether two reads place the secure fields in the same spots on a screen
+ * of the same size: only then do masks taken from the first cover a
+ * screenshot taken between them. A read with an unbounded secure field, or
+ * one cut short, places nothing; a size only one read reports is not compared.
+ */
+function samePlacement(before: SecurePlacement, after: SecurePlacement): boolean {
+  if (before.truncated || after.truncated) return false;
+  const a = before.secure;
+  const b = after.secure;
+  if (a === undefined || b === undefined || a.length !== b.length) return false;
+  if (before.viewport !== undefined && after.viewport !== undefined && (before.viewport.width !== after.viewport.width || before.viewport.height !== after.viewport.height)) return false;
+  return a.every((rect, index) => {
+    const other = b[index]!;
+    return rect.x === other.x && rect.y === other.y && rect.width === other.width && rect.height === other.height;
+  });
 }
 
 /**
