@@ -87,6 +87,11 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
       if (request.appPath !== undefined && !await stat(request.appPath).then(() => true, () => false)) {
         throw new ConfigurationError('INVALID_CONFIG', `argent(): the app at appPath ${request.appPath} does not exist; build it first`);
       }
+      // agent-device sends a DEVELOPER_DIR from the run with every command, over the daemon's stand-in Xcode.
+      const developerDir = request.env['DEVELOPER_DIR']?.trim();
+      if (developerDir && !await xcodeReadable(developerDir)) {
+        throw new ConfigurationError('INVALID_CONFIG', `argent(): DEVELOPER_DIR is ${developerDir}, where agent-device finds no Xcode version files. Unset it: without an Xcode the provider uses a stand-in`);
+      }
       const hostPath = request.env['PATH'] ?? process.env['PATH'] ?? '';
       const bin = options.simRemote ?? request.env['SIM_REMOTE_BIN'] ?? 'sim-remote';
       const resolved = await resolveExecutable(bin, hostPath);

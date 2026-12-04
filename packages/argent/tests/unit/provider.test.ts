@@ -55,6 +55,7 @@ it.each<[string, Partial<DeviceRequest>, DeviceRequest['env']]>([
   ['another agent-device version', { agentDeviceVersion: '0.0.1' }, {}],
   ['a missing build', { appPath: '/nonexistent/App.app' }, {}],
   ['no sim-remote', {}, { SIM_REMOTE_BIN: '/nonexistent/sim-remote' }],
+  ['a DEVELOPER_DIR without Xcode', {}, { DEVELOPER_DIR: '/nonexistent/Developer' }],
 ])('refuses %s as a configuration error before calling sim-remote', async (_, overrides, env) => {
   await expect(argent().acquire(request(overrides, env))).rejects.toMatchObject({ name: 'ConfigurationError', code: 'INVALID_CONFIG' });
   expect(await recorded()).toEqual([]);
