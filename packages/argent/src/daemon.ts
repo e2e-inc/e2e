@@ -48,7 +48,8 @@ export function startDaemon(request: DriverRequest, env: NodeJS.ProcessEnv, sign
       if (reply.ok) resolve();
       else reject(new Error(reply.error ?? 'the Argent driver returned no answer'));
     });
-    child.once('exit', (code, exitSignal) => {
+    // 'close', not 'exit': it waits for the IPC channel to end, so a reply sent just before exiting is in.
+    child.once('close', (code, exitSignal) => {
       signal.removeEventListener('abort', abort);
       if (!answered) reject(signal.aborted ? signal.reason : new Error(`the Argent driver exited (${exitSignal ?? `code ${code}`}) before the daemon started`));
     });
