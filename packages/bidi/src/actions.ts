@@ -566,17 +566,21 @@ async function longPress(budget: Budget, tab: Tab, at: ViewportPoint, durationMs
 async function drag(budget: Budget, tab: Tab, from: ViewportPoint, target: () => Promise<ViewportPoint>, durationMs?: number, html = false): Promise<void> {
   const { mouse } = tab;
   await budget.send(() => mouse.move(from.x, from.y));
+  let measured: ViewportPoint | undefined;
   if (html) {
     const to = await target();
     const dragged = await budget.send(() => tab.call('htmlDrag', from.x, from.y, to.x, to.y));
-    if (dragged !== 'none') {
+    if (dragged === 'dropped' || dragged === 'refused') {
       await budget.send(() => mouse.move(to.x, to.y));
       return;
     }
+    // An app that cancels `dragstart` follows the pointer itself (a sortable list), so the drag is the pointer's, to the point already
+    // measured. The pointer's own drag fires `dragstart` once more, which the app cancels again.
+    if (dragged === 'cancelled') measured = to;
   }
   await budget.send(() => mouse.down());
   try {
-    const to = await target();
+    const to = measured ?? (await target());
     const steps = durationMs === undefined ? 2 : Math.max(2, Math.round(durationMs / FRAME_MS));
     for (let index = 1; index <= steps; index += 1) {
       await budget.send(() => mouse.move(from.x + ((to.x - from.x) * index) / steps, from.y + ((to.y - from.y) * index) / steps));
