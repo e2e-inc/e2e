@@ -1,6 +1,6 @@
 ---
 title: CLI
-description: Commands, flags, output formats, and exit codes.
+description: "Reference for the e2e CLI, with every command and flag for running, listing, and exploring tests, the output formats, and the exit codes."
 "og:image": "https://e2e.com/docs/images/og/reference/cli.png?v=e0e03be674"
 "twitter:image": "https://e2e.com/docs/images/og/reference/cli.png?v=e0e03be674"
 ---
@@ -33,8 +33,7 @@ bunx e2e run tests/signup.e2e.ts --headed  # one file, with a visible browser
 The CLI needs Node.js 24.8 or newer (22.22.3 or newer on Node.js 22), or
 [Bun](#bun) 1.4.3 or newer. Any package manager installs it: npm, pnpm, Yarn
 with or without Plug'n'Play, or Bun. Under Yarn Plug'n'Play on Node.js 24.8
-through 24.11.0, a `.cts` file fails to load: Node.js rejects the source
-Yarn's loader hands on. 24.11.1 and later load it.
+through 24.11.0, a `.cts` file fails to load.
 </Note>
 
 ## Reference
@@ -54,15 +53,11 @@ $ npx e2e --version
 - Output is colored on a terminal or in CI, and plain when piped or when
   `NO_COLOR` is set. `FORCE_COLOR` keeps the colors.
 - `e2e` without a command prints the help on stderr and exits 2.
-- On a terminal 52 or more columns wide, `e2e --help` opens with the e2e
-  logo in block characters. Piped output and
-  narrower terminals get the text alone.
 - When a newer `e2e` is on npm, a command run on a terminal ends with the
-  version, the [`e2e upgrade`](#e2e-upgrade) command for the project's
-  package manager, and a link to star e2e on GitHub. The
-  registry is checked once a day. Nothing prints in CI, when stderr is not a
-  terminal, for `e2e mcp` and `e2e upgrade`, or with
-  `E2E_UPDATE_CHECK_DISABLED=1`, `NO_UPDATE_NOTIFIER=1`,
+  version and the [`e2e upgrade`](#e2e-upgrade) command for the project's
+  package manager. The registry is checked once a day. Nothing prints in
+  CI, when stderr is not a terminal, for `e2e mcp` and `e2e upgrade`, or
+  with `E2E_UPDATE_CHECK_DISABLED=1`, `NO_UPDATE_NOTIFIER=1`,
   `E2E_TELEMETRY_DISABLED=1`, or `DO_NOT_TRACK=1` set.
 
 ### Commands
@@ -80,6 +75,7 @@ $ npx e2e --version
 | [`e2e list`](#e2e-list) | Prints the tests a run selects |
 | [`e2e doctor`](#e2e-doctor) | Checks that a run can start |
 | [`e2e cache`](#e2e-cache) | Inspects or clears the replay cache |
+| [`e2e merge-reports`](#e2e-merge-reports) | Merges finished shard reports and artifacts |
 | [`e2e report`](#e2e-report) | Opens the HTML report in a browser |
 | [`e2e upgrade`](#e2e-upgrade) | Upgrades e2e and its packages |
 | [`e2e feedback`](#e2e-feedback) | Sends feedback to the e2e team |
@@ -113,8 +109,8 @@ bunx e2e init --yes --gateway openrouter --skills .agents/skills --mcp .mcp.json
 | --- | --- |
 | `[directory]` | Where to scaffold; created when missing. Default: the working directory. |
 | `-y`, `--yes` | Skips the prompts. Each answer not given as a flag takes its default: Web engine, Vercel AI Gateway, skill and MCP config in both locations, no CI pipeline, no install. |
-| `--example [name]` | Starts from an example app: `with-vite`, `with-next`, `with-astro`, `with-angular`, `with-expo`, `with-swiftui`, `with-compose`, `with-kotlin-multiplatform`, `with-flutter`, or `with-maui`. The `with-` prefix is optional. Without a name, lists them to pick from. See [Starting from an example](#starting-from-an-example). |
-| `--engine <ids>` | The engines for a new config: `web`, `mobile`, or `none`. Comma-separated or repeated; `web,mobile` writes a target for each. Default: asked. |
+| `--example [name]` | Starts from an example app: `with-vite`, `with-next`, `with-astro`, `with-angular`, `with-expo`, `with-swiftui`, `with-compose`, `with-kotlin-multiplatform`, `with-flutter`, `with-maui`, or `with-electron`. The `with-` prefix is optional. Without a name, lists them to pick from. See [Starting from an example](#starting-from-an-example). |
+| `--engine <ids>` | The engines for a new config: `web`, `mobile`, `electron`, or `desktop`. Comma-separated or repeated; `web,mobile` writes a target for each. Default: asked. |
 | `--gateway <id>` | The model gateway for agent steps in a new config: `vercel`, `openrouter`, `openai-compatible`, `chatgpt`, `copilot`, `opencode-console`, `grok`, or `none`. Default: asked. |
 | `--endpoint <url>` | Base URL for `--gateway openai-compatible`, and implies it. HTTPS, or HTTP on a loopback host. Default: asked; `http://127.0.0.1:11434/v1` with `--yes`. |
 | `--skills <dirs>` | Where to install the agent skill: `.agents/skills`, `.claude/skills`, or `none`. `.agents/skills` also adds the skill line to `AGENTS.md`, and `.claude/skills` to `CLAUDE.md`; `none` leaves both files alone. Comma-separated or repeated. Default: asked. |
@@ -139,26 +135,20 @@ bunx e2e init --yes --gateway openrouter --skills .agents/skills --mcp .mcp.json
 
 ##### Prompts
 
-On a terminal 52 or more columns wide, the wizard opens with the e2e logo,
-shading in from ░ to █, top rows first, in about half a second. With
-`--yes`, in CI, on a dumb terminal, or on a terminal under 7 rows, it prints
-at once. Piped output and narrower terminals never show it.
-
-On a terminal outside CI, a finished scaffold ends with a link to star e2e on
-GitHub, unless init goes straight on to the command it was started for.
-
 For a new project, the wizard asks for:
 
-- **The engines.** Select one, both, or none. **Web** (Playwright, the
+- **The engines.** Select at least one. **Web** (Playwright, the
   default) adds `@e2e-dev/web`. **Mobile (iOS/Android)** adds
   `@e2e-dev/mobile`, defaults to iOS on macOS and Android elsewhere, and opens
-  Settings. Selecting none adds no engine, for HTTP tests or your own.
+  Settings. **Electron** adds `@e2e-dev/electron` and a target whose
+  `app.appPath` is the project directory. **Desktop (macOS)** adds
+  `@e2e-dev/desktop` and opens Calculator; off macOS, `init` says the target
+  doesn't run there.
 - **A model provider or subscription for agent steps:** Vercel AI Gateway,
   OpenRouter, an OpenAI-compatible or local endpoint, ChatGPT, GitHub
   Copilot, OpenCode Console, SuperGrok, or **Skip for now** (for tests that
-  use only locators). The wizard writes the config and packages without
-  asking for an API key. Subscription users sign in later with
-  [`e2e login`](#e2e-login). See [Models](/models) and
+  use only locators). The wizard asks for no API key. Subscription users
+  sign in later with [`e2e login`](#e2e-login). See [Models](/models) and
   [Subscriptions](/subscriptions).
 - **Where to install the agent skill** (see [e2e guide](#e2e-guide)).
   `.agents/skills/` serves Codex, Cursor, Copilot, Gemini CLI, OpenCode, and
@@ -172,24 +162,26 @@ For a new project, the wizard asks for:
   preselects the service the repository's remote, `.github/` folder, or
   `.gitlab-ci.yml` points to. See [CI pipeline](#ci-pipeline).
 
-In a Next.js app, the web target starts the app. See
-[Next.js apps](#nextjs-apps).
+In a Next.js or Vite app, the web target starts the app. See
+[Next.js apps](#nextjs-apps) and [Vite apps](#vite-apps).
 
 After you confirm the file changes, the wizard asks whether to install the
 selected dependencies. The installer follows the project's `packageManager`
-field or lockfile, then the invoking package manager, then npm.
+field or lockfile, or its workspace root's for a workspace member. The
+fallback is the invoking package manager, then npm. The install may change
+the lockfile, in CI too.
 
 ##### Files
 
 | Creates | Content |
 | --- | --- |
-| `package.json` | Created as a private ESM package when missing; otherwise gets only the missing dependencies and scripts. Sibling packages (`@e2e-dev/web`, `@e2e-dev/mobile`) get the caret range of the version released with the CLI, or that exact version when the CLI is a prerelease. Adds a `test:e2e` script that runs `e2e run`, unless one exists |
-| `e2e.config.ts` | One target per selected engine, with the app in its `app`. Playwright reads `APP_URL` (default `http://localhost:3000`) into `app.url` and shows `app.command` in a comment. In a Next.js app, it sets `app.url` and `app.command` instead; see [Next.js apps](#nextjs-apps). Mobile sets `app: { bundleId: 'Settings' }` on iOS and `com.android.settings` on Android, and `workers: 1`. With a gateway, `agents.default` is `{ model, system }` |
-| `tests/example.e2e.ts` | With a new config only. An app-open test that passes against any page, plus a commented agent test. Device setup gets a Settings check instead. With both engines, `tests/web.e2e.ts` and `tests/mobile.e2e.ts` instead, each test with `platforms` set to its own target's platform so the other target skips it |
+| `package.json` | Created as a private ESM package when missing; otherwise gets only the missing dependencies and scripts. Sibling packages (`@e2e-dev/core`, `@e2e-dev/web`, `@e2e-dev/mobile`, `@e2e-dev/electron`, `@e2e-dev/desktop`) get the caret range of the version released with the CLI, or that exact version when the CLI is a prerelease. Adds a `test:e2e` script that runs `e2e run`, unless one exists |
+| `e2e.config.ts` | One target per selected engine, with the app in its `app`. Playwright reads `APP_URL` (default `http://localhost:3000`) into `app.url` and shows `app.command` in a comment. In a Next.js or Vite app, it sets `app.url` and `app.command` instead; see [Next.js apps](#nextjs-apps) and [Vite apps](#vite-apps). Mobile sets `app: { bundleId: 'Settings' }` on iOS and `com.android.settings` on Android, and `workers: 1`. Desktop sets `app: { bundleId: 'com.apple.calculator' }`. With a gateway, `agents.default` is `{ model, system }` |
+| `tests/example.e2e.ts` | With a new config only. An app-open test that passes against any page, plus a commented agent test. Device setup gets a Settings check instead, and desktop a Calculator check. With several engines, one file per engine instead, such as `tests/web.e2e.ts` and `tests/electron.e2e.ts`, each test with `platforms` set to its own target's platform so the other target skips it |
 | `.gitignore` | Appends `node_modules/`, `.e2e/results/`, `.e2e/cache/`, `.e2e/sessions/`, `.e2e/report.json`, `.e2e/ai-trace.json`, `.e2e/timings.json`, `.e2e/junit.xml`, `.e2e/summary.md`, `.e2e/ctrf.json`, `.e2e/logs/`, and `.e2e/videos/`. Committing the cache is opt-in; see [commit the replay cache](/cache#commit-the-replay-cache) |
-| `.agents/skills/e2e/`, `.claude/skills/e2e/` | `SKILL.md` and one `references/<topic>.md` per `e2e guide` topic. With both chosen, the Claude Code directory is a relative symlink (`../../.agents/skills/e2e`) to the copy, the layout `npx skills add` produces |
+| `.agents/skills/e2e/`, `.claude/skills/e2e/` | `SKILL.md` and one `references/<topic>.md` per `e2e guide` topic. With both chosen, the Claude Code directory is a relative symlink (`../../.agents/skills/e2e`) to the copy |
 | `AGENTS.md`, `CLAUDE.md` | Appends `End-to-end tests use e2e; read .agents/skills/e2e/SKILL.md before writing or running one.` to `AGENTS.md` when the skill is in `.agents/skills/`, and the same line with `.claude/skills/e2e/SKILL.md` to `CLAUDE.md` when it is in `.claude/skills/`. Created when missing; the rest of an existing file is unchanged. Neither with `--skills none` |
-| `.mcp.json`, `.cursor/mcp.json`, `.codex/config.toml` | Registers `e2e mcp` without changing other servers |
+| `.mcp.json`, `.cursor/mcp.json`, `.codex/config.toml` | Registers `e2e mcp` with the project's package manager (`npx e2e mcp`, `pnpm exec e2e mcp`, `yarn exec e2e mcp`, `bunx e2e mcp`) without changing other servers |
 | `.github/workflows/e2e.yml`, `.gitlab-ci.yml` | With `--ci`: a job for each platform the targets run on. At the repository root, also for a project in a subfolder. See [CI pipeline](#ci-pipeline) |
 
 <a id="nextjs-apps" />
@@ -202,7 +194,7 @@ it wrote:
 
 - `app.url` is `http://localhost:<port>`, with the port from the `--port`
   or `-p` flag or `PORT=` variable of the `next` command in the `dev`
-  script, else 3000. It's never `127.0.0.1`, which
+  script, or 3000 by default. It's never `127.0.0.1`, which
   [doesn't hydrate](/frameworks/nextjs#fix-next-js-problems) on `next dev`.
 - Locally, `app.command` runs the `dev` script with `reuseExisting: true`.
 - When the app also has `build` and `start` scripts on the same port,
@@ -213,6 +205,24 @@ it wrote:
 Without a `dev` script, or with a port that isn't a fixed number (such as
 `$PORT`) or that another command in the script sets, the target reads
 `APP_URL` as in any other project, and `init` says what to set.
+
+<a id="vite-apps" />
+##### Vite apps
+
+`init` finds a Vite app when `package.json` has `vite` in `dependencies` or
+`devDependencies` (a project with `next` is a Next.js app). When the `dev`
+script starts the Vite dev server, the web target runs that script with the
+project's package manager, locally and in CI, at `http://localhost:<port>`:
+the `--port` of the `vite` command, else 5173. Vite reads no `PORT`
+variable. A local run reuses a dev server already on the port.
+
+Otherwise the target reads `APP_URL` as in any other project, and `init`
+prints what to set. The common cases:
+
+- The root `vite.config.*` sets another port.
+- A backend serves the app and Vite only serves its assets (Laravel,
+  Symfony, Rails, Django). Point `app.url` at the backend's server.
+- The dev server uses HTTPS.
 
 <a id="ci-pipeline" />
 ##### CI pipeline
@@ -253,9 +263,15 @@ bunx e2e init --yes --ci gitlab
   existing one the way `e2e run` does, after you confirm the changes and
   after the install. When an existing config still doesn't load, `init` says
   why and falls back to `package.json`: with only the web engine, one web job
-  runs every target; with the mobile engine, there's no pipeline.
-- The web job runs every target that isn't iOS or Android, HTTP tests
-  included, and all of them when the config has no mobile target.
+  runs every target; with the mobile, the Electron, or the desktop engine,
+  there's no pipeline.
+- The web job runs every target that isn't iOS, Android, Electron, or macOS,
+  and all of them when the config has none of those.
+- An Electron target gets no job, since it needs a display, and `init` says
+  so. See [Run in CI on Linux](/electron#run-in-ci-on-linux).
+- A macOS target gets no job either, and `init` says so: it needs a Mac
+  runner whose CI agent has the Accessibility permission. See
+  [Desktop](/desktop#set-up).
 - The mobile jobs build the app. An Expo app builds with `expo run:ios` and
   `expo prebuild` and Gradle. A bare React Native app builds its
   `ios/*.xcworkspace` with `xcodebuild` (through Bundler with a `Gemfile`)
@@ -268,9 +284,6 @@ bunx e2e init --yes --ci gitlab
 - GitLab's hosted runners can't run a simulator or an emulator, so its
   mobile jobs need self-managed runners: set their `tags`. See
   [GitLab CI/CD](/ci/gitlab#ios-and-android).
-- The file starts from a template the package ships in `templates/ci/`, a
-  complete pipeline for npm at the repository root and an Expo app. `init`
-  fills it in for your project and keeps its comments.
 - The jobs use the project's package manager, and the Node version in
   `.nvmrc` or `.node-version` (24 without one). GitHub reads the file, so it
   gets the exact version. GitLab runs the web job in the `node` image of the
@@ -303,8 +316,8 @@ bunx e2e init --yes --ci gitlab
 `--example` copies one of the
 [example apps](https://github.com/e2e-inc/e2e/tree/main/examples) into a
 new or empty directory, then runs the wizard in its e2e project. That is
-the directory itself for a web or Expo app, and its `e2e/` folder for a
-native app. Without a name, it lists the examples to pick from.
+the directory itself for a web, Expo, or Electron app, and its `e2e/`
+folder for a native app.
 
 <CodeGroup>
 ```bash npm
@@ -329,16 +342,44 @@ bunx e2e init my-app --example with-expo
   `.gitignore` entries and the skill line in `AGENTS.md` and `CLAUDE.md`. For
   a native app these files go in `e2e/`, so open your coding agent there.
 - The e2e project's `package.json` takes the directory's name (with `-e2e`
-  beside a native app). `e2e`, `@e2e-dev/web`, and `@e2e-dev/mobile` get the
-  ranges `init` writes for a new project.
+  beside a native app). `e2e` and the `@e2e-dev/*` packages, such as
+  `@e2e-dev/web` and `@e2e-dev/electron`, get the ranges `init` writes for a
+  new project.
 - The closing `Next:` line names the example's test script. A native app
   needs a build first; its `README.md` says how.
+
+<a id="skills-linked-by-pnpm" />
+
+##### Skills linked by pnpm
+
+pnpm 12.11 and later can link the skill from the installed `e2e` package
+instead of the copy `init` writes. Until you choose, every `pnpm install`
+lists `e2e skills` as awaiting approval. Choose in `pnpm-workspace.yaml` at
+the workspace root, where pnpm links skills:
+
+```yaml title="pnpm-workspace.yaml"
+permissions:
+  e2e:
+    skills: true # false keeps the copy
+```
+
+- **Keep the copy.** Set `skills: false`. The approval line goes away.
+- **Let pnpm link it.** Use pnpm 12.18 or later: older versions name the
+  link `pnpm-e2e-e2e`, not the `e2e` that `AGENTS.md` names. Delete
+  `.agents/skills/e2e` and `.claude/skills/e2e`, then set `skills: true` or
+  run `pnpm approve`. Each install links the skill into the root's skill
+  folders and adds the link to their `.gitignore`, so the skill follows
+  every `e2e` upgrade. Before the first install the skill is missing: an
+  agent that reads a fresh clone finds nothing at that path.
+- **A copy and a link.** When a copy is still there, pnpm links the skill
+  beside it as `pnpm-e2e-e2e`, and agents load two `e2e` skills. `init` and
+  `upgrade` warn about it: delete the copy, then run `pnpm install --force`
+  to rename the link to `e2e`. Both commands preserve pnpm's links.
 
 ##### Re-running init
 
 - An existing config and existing test files stay byte-for-byte unchanged.
-  The engine and gateway answers apply to a new config only. No example test
-  is written beside an existing config, so one you deleted stays deleted.
+  No example test is written beside an existing config.
 - `package.json` and `.gitignore` are still updated with what they lack: the
   `e2e` dev dependency, the `test:e2e` script, and the ignore entries.
   Existing dependencies, scripts, and entries stay as they are.
@@ -346,46 +387,45 @@ bunx e2e init my-app --example with-expo
   `package.json` lacks, at the ranges a new project gets: `@e2e-dev/web` and
   `@e2e-dev/mobile` with `@e2e-dev/core`, `ai` with `zod`, and the provider
   packages of a gateway `init` offers. Any other package the config imports
-  is yours to add, `zod` on its own included. An import that `tsconfig.json`
-  maps to a project file through `paths` or `baseUrl` is not a package.
+  is yours to add, `zod` on its own included.
 - Those ranges belong to the `e2e` that runs `init`. When `package.json`
   declares another `e2e`, such as an older pinned version under
   `npx e2e@latest init`, `init` names the missing packages and adds none.
   Install the dependencies and run the project's own `e2e init`, or add them
-  at versions that fit your `e2e`. An exact version and a `^` or `~` range
-  are compared with the running version; any other spec, such as
-  `workspace:*`, by the `e2e` under `node_modules`.
+  at versions that fit your `e2e`.
 - A config that does not parse gets a warning, and its packages are not
   checked.
 - MCP registration keeps extra settings on the e2e server, such as
   environment variables and client timeouts, even when it repairs the launch
   command. A current registration stays byte-for-byte unchanged.
 - Once a skill directory exists, later runs refresh copies that differ from
-  the installed version. They never add a directory the project did not
-  choose. `--skills` and `--mcp` name the exact locations instead and leave
-  the others as they are.
+  the installed version, and remove a file an earlier version shipped and
+  this one doesn't; a file you added stays. They never add a directory the
+  project did not choose. `--skills` and `--mcp` name the exact locations
+  instead and leave the others as they are.
+- When `init` finds a pnpm skill link in the project or at the workspace root
+  it detects ([Skills linked by pnpm](#skills-linked-by-pnpm)), it leaves the link
+  alone and skips creating new copies. It can repair a copy
+  missing `SKILL.md` in another skills directory and warns about a copy and
+  a link in one folder when agents can load two skills there.
 - A `.claude/skills/e2e/` copy from an earlier version becomes the symlink
   when it holds only the shipped files. A copy with other files stays a copy
   and is refreshed.
-- `init` never writes through a skill directory that is a symlink elsewhere,
-  or sits under one. `--yes` skips it with a warning naming the link and its
-  target. An interactive run offers to replace it with a copy, or with the
-  link where the link goes.
+- `init` never writes through a symlink: a skill directory that is a symlink
+  elsewhere or sits under one, a symlinked instructions file whose target
+  lacks the line, or an MCP config file reached through a symlink or under a
+  linked directory. It skips each with a warning naming the link and its
+  target. For a skill directory, an interactive run offers to replace it
+  with a copy, or with the link where the link goes.
 - `AGENTS.md` and `CLAUDE.md` stay as they are once they name an installed
   skill file. So does a `CLAUDE.md` that is a symlink to an `AGENTS.md` with
   the line, or imports it on a line of its own with `@AGENTS.md`, outside a
   code block. When `init` can't write `AGENTS.md`, that `CLAUDE.md` gets its
-  own line. A UTF-16 file that starts with a byte order mark gets the line in
-  UTF-16. `init` never writes through a symlinked instructions file: one
-  whose target lacks the line is skipped with a warning naming the link and
-  its target. A directory in the file's place, or a file `init` cannot read
-  or write, is skipped with a warning too.
-- A copy with a directory where a file goes, or a file where a directory
-  goes, is skipped with a warning naming the entry. `init` removes nothing to
-  repair it.
-- An MCP config file reached through a symlink, or under a linked directory,
-  is skipped with the same warning and left unchanged, so the server is not
-  registered there. A plain config is merged as usual.
+  own line. A directory in the file's place, or a file `init` cannot read
+  or write, is skipped with a warning.
+- A skill copy with a directory where a file goes, or a file where a
+  directory goes, is skipped with a warning naming the entry. `init` removes
+  nothing to repair it.
 
 #### `e2e login`
 
@@ -535,15 +575,14 @@ bunx e2e guide setup      # one topic
 | `[topic]` | One of `setup`, `writing-tests`, `agent`, `running`, `explore`, `debugging`, `mcp`, or `bug-bash`. Default: the overview. An unknown topic exits 2 and names the valid ones. |
 
 The guide goes to stdout and one line naming its version to stderr. That
-version follows the project, since `npx e2e guide` downloads the latest
-release when nothing is installed and a global install is its own version:
+version follows the project:
 
 | The project | `guide` prints |
 | --- | --- |
 | has another e2e version installed than the CLI that runs | the installed version's guide and topics |
 | has a version installed from before the guide shipped | the CLI's guide, and says the installed version ships none |
 | declares a version or range that leaves the CLI out, with nothing installed | the CLI's guide, and the commands that print the project's |
-| has a version installed that its `package.json` range leaves out | the CLI's guide when the range includes the CLI, else the installed one, and tells you to reinstall |
+| has a version installed that its `package.json` range leaves out | the CLI's guide when the range includes the CLI, otherwise the installed one, and tells you to reinstall |
 
 A range is read as npm reads it. A dist-tag, a workspace link, or an alias
 names no version, so the line adds nothing. With a range, install first: the
@@ -553,6 +592,77 @@ one in the range.
 ```text
 Guide for e2e 0.24.0, but package.json declares e2e 0.23.0 and no installed copy was found. For the matching guide, run `npm install` and then `npm exec -- e2e guide`, or run `npx e2e@0.23.0 guide`.
 ```
+
+<a id="plugins-and-skill-registries" />
+
+##### Plugins and skill registries
+
+The e2e plugin installs the `e2e`, `create-verification-skill`, and
+`migrate-to-e2e` skills across projects, not the npm package. The e2e
+repository is a plugin marketplace for Claude Code and Codex, and for Grok
+Build, which reads the Claude Code files. Cursor loads the plugin from its
+local plugins folder.
+
+<CodeGroup>
+```bash Claude
+claude plugin marketplace add e2e-inc/e2e
+claude plugin install e2e@e2e
+```
+
+```bash Codex
+codex plugin marketplace add e2e-inc/e2e
+codex plugin add e2e@e2e
+```
+
+```bash Cursor
+repo=$(mktemp -d)
+git clone --depth 1 https://github.com/e2e-inc/e2e "$repo"
+mkdir -p ~/.cursor/plugins/local
+rm -rf ~/.cursor/plugins/local/e2e
+cp -R "$repo/plugins/e2e" ~/.cursor/plugins/local/
+```
+</CodeGroup>
+
+- Start a new session after installing. In Cursor, run **Developer: Reload
+  Window**.
+- On Cursor Teams and Enterprise, local plugins need the admin setting
+  **Allow Local Plugin Imports**, or an admin imports `e2e-inc/e2e` as a
+  team marketplace.
+- Invoke the other two skills under the plugin's name: `/e2e:<skill>` in
+  Claude Code, `$e2e:<skill>` in Codex, and `/<skill>` in Cursor.
+- In Codex and Cursor the plugin also adds the
+  [MCP server](/reference/mcp#setup). In Claude Code and Grok Build,
+  register it in the project.
+
+The plugin's version follows e2e releases. To update it, run these and
+start a new session. In Cursor, run the install commands again.
+
+<CodeGroup>
+```bash Claude
+claude plugin marketplace update e2e
+claude plugin update e2e@e2e
+```
+
+```bash Codex
+codex plugin marketplace upgrade e2e
+```
+</CodeGroup>
+
+The three skills are also published on [ClawHub](https://clawhub.ai/) under
+`@e2e`, for OpenClaw. Hermes Agent reads the repository as a tap:
+
+<CodeGroup>
+```bash OpenClaw
+openclaw skills install @e2e/e2e
+openclaw skills install @e2e/create-verification-skill
+openclaw skills install @e2e/migrate-to-e2e
+```
+
+```bash Hermes
+hermes skills tap add e2e-inc/e2e
+hermes skills install e2e-inc/e2e/e2e
+```
+</CodeGroup>
 
 #### `e2e mcp`
 
@@ -592,54 +702,45 @@ Runs the tests the config discovers and writes `report.json` under the
 npx e2e run
 npx e2e run tests/signup.e2e.ts --tag smoke
 npx e2e run tests/signup.e2e.ts:12
-npx e2e run tests/agent
 npx e2e run 'tests/**/*.smoke.e2e.ts'
 npx e2e run --target web,webkit --tag smoke,billing --tag-mode all
-npx e2e run --tag smoke --exclude-tag slow
 npx e2e run --grep checkout --grep-invert '/refund/i'
 npx e2e run --last-failed
 npx e2e run --changed-since origin/main
+npx e2e run --since-last-run
 npx e2e run --shard 2/3
 npx e2e run --reporter json --workers 4 --retries 2
-npx e2e run --max-failures 3
 npx e2e run --repeat-each 5 --no-cache tests/checkout.e2e.ts
-npx e2e run --reporter list,junit
 ```
 
 ```bash pnpm
 pnpm exec e2e run
 pnpm exec e2e run tests/signup.e2e.ts --tag smoke
 pnpm exec e2e run tests/signup.e2e.ts:12
-pnpm exec e2e run tests/agent
 pnpm exec e2e run 'tests/**/*.smoke.e2e.ts'
 pnpm exec e2e run --target web,webkit --tag smoke,billing --tag-mode all
-pnpm exec e2e run --tag smoke --exclude-tag slow
 pnpm exec e2e run --grep checkout --grep-invert '/refund/i'
 pnpm exec e2e run --last-failed
 pnpm exec e2e run --changed-since origin/main
+pnpm exec e2e run --since-last-run
 pnpm exec e2e run --shard 2/3
 pnpm exec e2e run --reporter json --workers 4 --retries 2
-pnpm exec e2e run --max-failures 3
 pnpm exec e2e run --repeat-each 5 --no-cache tests/checkout.e2e.ts
-pnpm exec e2e run --reporter list,junit
 ```
 
 ```bash bun
 bunx e2e run
 bunx e2e run tests/signup.e2e.ts --tag smoke
 bunx e2e run tests/signup.e2e.ts:12
-bunx e2e run tests/agent
 bunx e2e run 'tests/**/*.smoke.e2e.ts'
 bunx e2e run --target web,webkit --tag smoke,billing --tag-mode all
-bunx e2e run --tag smoke --exclude-tag slow
 bunx e2e run --grep checkout --grep-invert '/refund/i'
 bunx e2e run --last-failed
 bunx e2e run --changed-since origin/main
+bunx e2e run --since-last-run
 bunx e2e run --shard 2/3
 bunx e2e run --reporter json --workers 4 --retries 2
-bunx e2e run --max-failures 3
 bunx e2e run --repeat-each 5 --no-cache tests/checkout.e2e.ts
-bunx e2e run --reporter list,junit
 ```
 </CodeGroup>
 
@@ -666,32 +767,26 @@ Test files, directories, or globs relative to the project root:
   whole. When no test is declared at a named line, `NO_TESTS` names the
   positional and the lines the file declares tests at. A positional that
   exists on disk as written is a path, even when it ends in `:12`.
-- **Globs.** Braces, character classes, and extglobs are `INVALID_GLOB` with a
-  hint, not a pattern that matches nothing. There is no expansion, so name one
-  glob per alternative. `./`, `..`, a trailing `/`, and an absolute path
-  inside the project resolve as for any positional path. An existing file or
-  directory is selected by its path, whatever characters its name holds.
+- **Globs.** Braces, character classes, and extglobs are `INVALID_GLOB`:
+  name one glob per alternative. `./`, `..`, a trailing `/`, and an absolute
+  path inside the project resolve as for any positional path. An existing
+  file or directory is selected by its path, whatever characters its name
+  holds.
 - Positionals narrow the config globs and the tag, platform, and capability
   filters; they never bypass them. Names and globs are case-sensitive on
   every OS. A path outside the project root is `COLLECTION_ERROR`.
-- The runner imports every discovered test file, even when you select a few,
-  so a selected test finds its session setup in another file. Other ordinary
-  tests stay unselected. A collection error fails the run when it is in a
-  selected file, or in any file of a run with no positionals. A file the
-  positionals left out that fails to import or register its tests is skipped
-  with a notice. So a half-written file elsewhere does not stop
-  `npx e2e run tests/login.e2e.ts`. If a selected test's session then has no
-  setup test, the error names that file as where the setup may be.
+- Every discovered test file is imported, even when you select a few, so a
+  selected test finds its session setup in another file. A collection error
+  fails the run when it is in a selected file, or in any file of a run with
+  no positionals. A file the positionals left out that fails to import or
+  register its tests is skipped with a notice. If a selected test's session
+  then has no setup test, the error names that file as where the setup may
+  be.
 - A positional that starts with `-` and names no file is a usage error, exit
-  2. `pnpm test:e2e -- --headed` produces it: the `--` reaches e2e, which
-  would otherwise take `--headed` for a file. The message names the direct
-  form, `pnpm exec e2e run --headed`. For npm it is
-  `npm exec -- e2e run --headed`; npm needs the separator before the binary
-  to pass its flags through.
-- When nothing is left to run, `NO_TESTS` names the cause: no file matched
-  the globs (with look-alikes such as `tests/login.test.ts`), a positional
-  matched nothing (with the nearest path), a matched file registered no
-  tests, or every test was filtered out.
+  2. `pnpm test:e2e -- --headed` produces it. The message names the direct
+  form: `pnpm exec e2e run --headed`, or `npm exec -- e2e run --headed`.
+- When nothing is left to run, the run fails with
+  [`NO_TESTS`](/reference/errors#runner-codes), which names the cause.
 
 <a id="flags" />
 
@@ -709,8 +804,9 @@ Test files, directories, or globs relative to the project root:
 | `--grep <pattern>` | Only tests whose title matches one of the regular expressions; repeatable. The title is the describe titles and the test title joined by one space (`checkout pays`), without the file or the tags. A bare pattern is case-sensitive; `'/pattern/i'` adds flags. A pattern that does not compile is a usage error, exit 2. |
 | `--grep-invert <pattern>` | Leaves out tests whose title matches one of the regular expressions; repeatable, with the text and forms of `--grep`. With both, the run keeps what `--grep` matches minus what `--grep-invert` matches. |
 | `--changed-since <ref>` | Runs the configured [test filters](/filters) on the change since the ref: every file that differs from the merge base of the ref and `HEAD`, uncommitted and untracked files included. Each target starts the files of the tests the filters score likeliest first. Without it, no filter runs. With no filters configured, a warning says every test runs. |
+| `--since-last-run` | Leaves out every test that has passed against the working tree as it is: only the tests that have not passed since the last file change run. No test filter is called; [the list after these tables](#since-last-run) says how. Not with `--changed-since`. |
 | `--last-failed` | Only the tests the previous run did not pass; the list after these tables says which. |
-| `--shard <index/total>` | Runs one contiguous slice of the selected tests, such as `2/3`, cut after every other flag. Slices differ by at most one test. A serial group counts as one and is never split. Each shard brings only the setup tests its own tests need. Skipped tests are not cut: the shard that runs the nearest test before one reports it, else the first shard, so only one shard does. Every shard runs the same command with a different index. The order is the report order, so a suite shards the same way on every machine. A shard with no test is `NO_TESTS` unless `--pass-with-no-tests`. The report records the shard as `run.shard`, and marks each test the cut gives another shard with `skip.otherShard`. With `--last-failed`, the cut slices the tests the last run did not pass. See [Sharding](/ci#sharding). |
+| `--shard <index/total>` | Runs one contiguous slice of the selected tests, such as `2/3`, cut after every other flag. Slices differ by at most one test. A serial group counts as one and is never split. Each shard brings only the setup tests its own tests need. Each skipped test is reported by one shard only. Every shard runs the same command with a different index, and a suite shards the same way on every machine. A shard with no test is `NO_TESTS` unless `--pass-with-no-tests`. The report records the shard as `run.shard`, and marks each test the cut gives another shard with `skip.otherShard`. With `--last-failed`, the cut slices the tests the last run did not pass. See [Sharding](/ci#sharding). |
 | `--pass-with-no-tests` | Exits 0 instead of `NO_TESTS` when nothing is selected. A run with nothing to run prepares no engine and starts no app or service command. |
 
 **Execution**
@@ -719,28 +815,28 @@ Test files, directories, or globs relative to the project root:
 | --- | --- |
 | `--headed` | Visible UI when the engine supports it. |
 | `--device <name>` | The simulator, emulator, or phone the selected mobile target runs on for this run, in place of its `device` option: a device name, a simulator UDID, or an emulator serial (`emulator-5554`). It applies to the one selected target that can take a device; the other selected targets (`web()`, or a target whose devices a provider leases) still run as configured. With several selected targets that can take one, pick one with `--target`, or the run fails with `TARGET_REQUIRED`. When none can, it is `UNSUPPORTED_CAPABILITY`. `e2e login --device` is a different flag. |
-| `--agent <names>` | Runs unpinned tests once per selected agent, comma-separated or repeated. Default: `default`. For a test with `{ agent }`, it selects the shared names when they overlap, else keeps the test's own. An unknown name is `INVALID_CONFIG`. |
+| `--agent <names>` | Runs unpinned tests once per selected agent, comma-separated or repeated. Default: `default`. For a test with `{ agent }`, it selects the shared names when they overlap, otherwise keeps the test's own. An unknown name is `INVALID_CONFIG`. |
 | `--retries <n>` | Replaces `config.retries`; an integer 0-10. Default: the config. |
 | `--workers <n>` | Replaces `config.workers`; an integer 1-1024. Default: the config. |
 | `--fully-parallel` | Runs the tests of one file in parallel on every target, over [`fullyParallel`](/reference/config#fullyparallel) in the config and on a target. |
-| `--action-timeout <ms>` | Replaces [`actionTimeout`](/reference/config#actiontimeout) for this run; an integer 1-2147483647, anything else is a usage error, exit 2. Default: the config, else `30000`. A call's own `timeout` still wins. While you write a test, a low value such as `5000` makes a wrong locator fail with `LOCATOR_NOT_FOUND` after 5 s instead of 30 s. |
+| `--action-timeout <ms>` | Replaces [`actionTimeout`](/reference/config#actiontimeout) for this run; an integer 1-2147483647, anything else is a usage error, exit 2. Default: the config, else `30000`. A call's own `timeout` still wins. |
 | `--assertion-timeout <ms>` | Replaces [`assertionTimeout`](/reference/config#assertiontimeout) for this run; an integer 1-2147483647, anything else is a usage error, exit 2. Default: the config, else `5000`. A matcher's own `timeout` still wins. |
-| `--max-failures <n>` | Stops the run once this many tests (at least 1) have failed or timed out. Nothing more is dispatched, and tests running on other workers end `interrupted`. Tests not started, including the rest of the file whose test reached the limit, are skipped with cause `failure-limit` and the reason `run stopped after 3 failures (--max-failures 3)`. Exits 1, the failures' own code, not 130. |
+| `--max-failures <n>` | Stops the run once this many tests (at least 1) have failed or timed out. Tests running on other workers end `interrupted`. Tests not started, including the rest of the file whose test reached the limit, are skipped with cause `failure-limit` and the reason `run stopped after 3 failures (--max-failures 3)`. Exits 1, the failures' own code, not 130. |
 | `--max-duration <ms>` | Overrides [`maxDuration`](/reference/config#maxduration) for one run; an integer 1-2147483647. Default: the config. Exits 1, not 130. |
 | `--repeat-each <n>` | Runs every selected test this many times, at least 1. Default: `1`. Each run is its own result, with `repeat` 0 through `n - 1` and its own `id`. The list reporter titles later runs `(repeat #1)`, `(repeat #2)`, and puts their artifacts under a `repeat-<n>` directory. Setup tests run once. With the replay cache on, the first run records and the rest replay; add `--no-cache` to call the model each time. The `list` summary adds a `Repeats` row (`1 of 2 tests passed all 5 runs`) and one line per test that did not pass every run, naming the failed runs. The `markdown` page has the same tally. |
 | `--no-cache` | Turns the replay cache off for this run, whatever `config.cache` says. |
 | `--strict-cache` | Turns on `cache.strict` for this run. A step whose recording exists but no longer replays fails with `REPLAY_STALE` instead of handing off to the agent. Retries replay too, and the run never writes the cache. See [Fail on a stale recording](/cache#fail-on-a-stale-recording). |
 | `-u`, `--update-snapshots` | Writes each stored screenshot [`toHaveScreenshot`](/reference/expect#screenshot-matchers) finds missing or different, and passes the matcher. Without it, a missing one is written and fails; in CI it is only attached to the results. |
 | `-w`, `--watch` | Runs, then reruns when a test file or the config changes, or on a key. See [Watch mode](#watch-mode). |
-| `--step` | Runs the first step, then holds each later step until a key at its prompt: Enter runs it, `s` shows the screen, `l` the app log, `n` runs the rest of the test, `a` the rest of the run, `h` lists the keys, `q` stops with exit 130. Held time counts toward no timeout. Without a terminal, the run goes on in the background and each command returns at the next held step with its screen: `--step next` runs it, `--step rest` runs the rest, `--step stop` ends the run. `--step next`, `rest`, and `stop` also resume or stop a test at a [`screen.pause()`](/debugging#pause-a-test). Runs one worker; refused in CI, with `--watch`, and `--workers` above 1 (exit 2); with the json reporter it needs a terminal. See [Step through a test](/debugging#step-through-a-test) and [without a terminal](/debugging#step-through-a-test-without-a-terminal). |
+| `--step` | Runs the first step, then holds each later step until a key at its prompt, or until `--step next` in a shell without a terminal. Runs one worker. See [Step mode](#step-mode) and [Step commands](#step-commands). |
 
 **Output**
 
 | Option | Description |
 | --- | --- |
 | `--reporter <ids>` | Replaces the built-in reporters in `config.reporters`, comma-separated: `list`, `dot`, `line`, `json`, `junit`, `markdown`, `ctrf`. Default: the config. A built-in the config configured, such as `junit({ outputFile })`, keeps its options. Beside `json`, `list`, `dot`, and `line` print to stderr. Two of `list`, `dot`, and `line` together are `INVALID_CONFIG`. [Other reporters](/reference/reporters) in the config keep running. |
-| `--output <dir>` | The results directory for this run, over the config's [`output`](/reference/config#output): the report, the reporter files, the AI trace, `results/`, and `sessions/`. Default: the config, else `.e2e`. Resolved from the project root, and must be a directory inside it, not the root itself; that and the other directories the run cannot own (listed there) are `INVALID_CONFIG`. `results/` is cleared once the tests start; a `--last-failed` rerun keeps what the previous report names. |
-| `--cache-dir <dir>` | The replay cache directory for this run, over [`E2E_CACHE_DIR`](/reference/environment#replay-cache) and [`cache.dir`](/reference/config#cache). Default: `E2E_CACHE_DIR`, else `cache.dir`, else `.e2e/cache`. Resolved from the project root; `~` or a leading `~/` is the home directory. The cache mode stays as configured. With a custom `cache.store` it is `INVALID_CONFIG`. |
+| `--output <dir>` | The results directory for this run, over the config's [`output`](/reference/config#output): the report, the reporter files, the AI trace, `results/`, and `sessions/`. Default: the config, or `.e2e`. Resolved from the project root, and must be a directory inside it, not the root itself; that and the other directories the run cannot own (listed there) are `INVALID_CONFIG`. `results/` is cleared once the tests start; a `--last-failed` rerun keeps what the previous report names. |
+| `--cache-dir <dir>` | The replay cache directory for this run, over [`E2E_CACHE_DIR`](/reference/environment#replay-cache) and [`cache.dir`](/reference/config#cache). Default: `E2E_CACHE_DIR`, then `cache.dir`, then `.e2e/cache`. Resolved from the project root; `~` or a leading `~/` is the home directory. The cache mode stays as configured. With a custom `cache.store` it is `INVALID_CONFIG`. |
 | `--timings <file>` | The [timings history](/ci#cache-the-timings-history) to update when the run ends, over `<output>/timings.json`. With more than one worker, files with no recorded time start first, then the rest longest first. Resolved from the project root. A missing or invalid file is no history, never an error. |
 | `--debug` | Phase timings and an agent step table on stderr after the run; see [Debug output](#debug-output). |
 | `--ai-trace` | Records every model call to `<output>/ai-trace.json`; see [Output](#output). |
@@ -753,13 +849,64 @@ keeps a page for every test. The value is optional and greedy:
 `--trace tests/a.e2e.ts` reads the file as a mode and fails. Write
 `--trace=<mode>`, or put test files before the flag.
 
-The removed `--artifacts <dir>` fails with the `--output` it maps to:
-`--artifacts out/artifacts` is `--output out`, and a directory whose parent is
-the project root or outside it maps to `--output .e2e`.
+The removed `--artifacts <dir>` fails and names the `--output` to pass
+instead.
+
+<a id="since-last-run" />
+
+`--since-last-run` leaves out every test that has passed against the working
+tree as it is, whatever ref the checkout is on. It is for the local loop: on
+a fresh checkout, as in CI, there is no record and every test runs.
+
+- Each run with the flag writes the working tree as a git tree object,
+  untracked files included, and `since-last-run.json` under the
+  [`output`](/reference/config#output): every test that has passed, per
+  target and agent, with the tree it passed against. The trees stay in the
+  repository's object store, unreferenced and never pushed, until `git gc`
+  prunes them: the contents of an untracked file that git does not ignore
+  are among them.
+- Without a record, with a file that is not one, or with the record of
+  another config, every test runs. Another config is another config file,
+  or one whose config digest (`run.configDigest` in the report) differs,
+  which not every option changes.
+- A test whose tree is the working tree as it is, is left out. The report
+  and the summary name `since-last-run` as the filter that left it out. A
+  run left with no test passes.
+- Every other selected test runs: one that passed against other files, did
+  not pass, was not reached, or is new. So after any edit, every test that
+  passed before it runs again.
+- No configured [test filter](/filters) is called, and the report has no
+  `run.changes`. To narrow a run by what a change can affect, pass
+  `--changed-since`.
+- A test enters the record, or moves to this run's tree, when it passes (a
+  retry included, every `--repeat-each` repeat) or skips itself. It leaves the record when it does not pass, when a
+  `beforeAll` or `afterAll` over it fails, when its cleanup or its serial
+  group's fails, when the setup that saves its session is owed a run, when
+  it skips itself after a failure under
+  [`failOnSkippedFailure`](/reference/config#failonskippedfailure), or when
+  collection no longer finds it. A run that ends with an error no test
+  carries, such as an unhandled rejection, an engine that fails to prepare,
+  or a report that can't be written, takes every test it selected out of the
+  record, with or without the flag. A run that `--max-duration` stops keeps
+  the tests that passed before it. A run without the flag adds nothing to the record, and takes
+  out the tests it saw fail or did not reach.
+- A test the run does not select, as under `--grep`, a positional,
+  `--target`, or `--last-failed`, keeps its tree, so a later run still runs
+  it once a file has changed since.
+- Only files count. Files git ignores are in no tree, and neither is
+  anything under the output or the [cache](/reference/config#cache)
+  directory, so a change to an ignored `.env`, an environment variable, a
+  run flag such as `--retries`, or the deployed app runs nothing. A submodule or a nested repository counts
+  by its commit: an edit inside it counts once committed there.
+- The project must be in a git repository, and `git add` must take every
+  file: otherwise `SINCE_LAST_RUN_UNAVAILABLE`. The run leaves the index
+  and the branch as they are.
+- [`e2e list`](#e2e-list) records the working tree in git too, and writes
+  no `since-last-run.json`.
 
 `--last-failed` selects the tests the previous run did not pass. It reads them
 from the `report.json` this run overwrites, `<output>/report.json` (`--output`,
-else the config's [`output`](/reference/config#output)):
+or the config's [`output`](/reference/config#output)):
 
 - Tests that failed, timed out, or were interrupted.
 - Tests skipped because a setup, a serial predecessor, a hook, or the worker
@@ -773,9 +920,8 @@ else the config's [`output`](/reference/config#output)):
   positional) leaves out of the rerun stays owed. The rerun's report carries
   its last result, and the hook failure whose scope holds it, under
   `run.carried`. The next `--last-failed` selects it again, and the
-  [`@e2e-dev/github`](/github) page stays red until it passes (⏹️ for a test
-  the run before interrupted). The rerun's own exit code and summary count
-  only what it ran.
+  [`@e2e-dev/github`](/github) page stays red until it passes. The rerun's
+  own exit code and summary count only what it ran.
 - The rerun keeps the artifacts the runs before it name and writes its own
   under each test's `rerun-<n>/`, so no attempt overwrites an earlier one's
   files.
@@ -783,13 +929,8 @@ else the config's [`output`](/reference/config#output)):
   run and every rerun since as one report-1 document, with the same run id
   as `report.json`. It keeps the first run's passes, and each test's
   attempts across the runs, so a test that failed and then passed is
-  `flaky`. If a test becomes a member of a serial group, an earlier
-  standalone failure still makes a later pass `flaky`. The history omits
-  that standalone attempt. The history drops tests that collection confirms
-  were removed. If a rerun of a sharded run reaches a test assigned to
-  another shard and the test fails, the history shows a run error and keeps
-  the test outside the shard's totals. A run without `--last-failed` removes
-  the history file.
+  `flaky`. The history drops tests that collection confirms were removed. A
+  run without `--last-failed` removes the history file.
 - A test is named per target and agent.
 - No report is `NO_LAST_RUN`. When nothing failed in the previous run, it
   selects nothing: `NO_TESTS` unless `--pass-with-no-tests`.
@@ -799,7 +940,10 @@ anything starts, as the config value would. `--target`, `--tag`,
 `--exclude-tag`, and `--agent` take each name once. An empty value (`--tag ''`,
 or `--tag "$TAGS"` with the variable unset) is a usage error, exit 2, never a
 wider selection. An empty `--reporter` is the same usage error, never a run
-with no reporters.
+with no reporters. A numeric flag (`--retries`, `--workers`,
+`--max-failures`, a timeout) takes decimal digits only: an empty value
+(`--retries "$RETRIES"` with the variable unset), `0x1`, or `1e3` is the same
+usage error, never read as some other number.
 
 Filters only narrow, and each applies after the one before: positionals, then
 `.only`, `--tag`, `--exclude-tag`, `--grep`, `--grep-invert`, `--last-failed`,
@@ -839,6 +983,8 @@ $ npx e2e run --debug
   assert "the list shows groceries"      1.2s    1.1s     88ms     0ms      1  3120/41        0% (0)       $0.0114
 ```
 
+Each planned agent step also saves its model transcript as an artifact.
+
 `cached` is the share of input tokens the provider served from its prompt
 cache, `-` when it reports no split. The report records the same per step
 (`model.cacheReadTokens`, `model.cacheWriteTokens`) and per run
@@ -850,7 +996,7 @@ cache, `-` when it reports no split. The report records the same per step
 
 | Reporter | Writes |
 | --- | --- |
-| `list` | Terminal progress, failures with code frames, and a run summary. On a TTY, live progress shows the current agent step, model turns, tool calls, and reasoning excerpts; when stdout is not a terminal (piped, redirected, most CI), each test prints as it finishes. The output ends with each failed test's file and line, first error line, and trace page when one was written. Untrusted fields are capped at 8 KiB and stripped of control characters. |
+| `list` | Terminal progress, failures with code frames, and a run summary. On a TTY, live progress shows the current agent step, model turns, tool calls, and reasoning excerpts; when stdout is not a terminal (piped, redirected, most CI), each test prints as it finishes. The output ends with each failed test's file and line, first error line, and trace page when one was written. |
 | `dot` | One mark per selected test result, followed by failure details and a run summary. See [`dot`](/reference/reporters#dot) for marks, colors, and wrapping. With `dot,json`, all terminal output goes to stderr. |
 | `line` | One row of progress, replaced in place on a TTY and printed per finished test elsewhere. A failure prints when it happens, and the run summary follows. See [`line`](/reference/reporters#line). With `line,json`, all terminal output goes to stderr. |
 | `json` | The report document to stdout, and nothing else there, so `e2e run --reporter json \| jq` works. It is the `<output>/report.json` document, described by `schema/report-v1.schema.json` in the package. The shape changes only with the `schemaVersion` field (`report-1` today). |
@@ -895,13 +1041,34 @@ too.
   failed predecessor, or the run's interrupt kept from starting did not.
 
 With `--ai-trace`, the run also writes `<output>/ai-trace.json`, an AI SDK
-devtools database. It holds one entry per model round trip: the exact prompt,
-tool definitions, response, usage, and provider metadata. Observations in it
-are already redacted, and inline image and file bytes become byte counts.
-Open it with [unbox-ai](https://github.com/e2e-inc/unbox-ai):
-`npx unbox-ai runs .e2e/ai-trace.json` lists its runs. See
-[Debugging a run](/debugging#agent-steps). A [test filter](/filters)'s model
-calls are not recorded.
+devtools database. It holds one run per agent step and one entry per model
+round trip: the exact prompt, tool definitions, response, usage, and provider
+metadata. Observations in it are already redacted, and inline image and file
+bytes become byte counts. Read it with
+[unbox-ai](https://github.com/e2e-inc/unbox-ai) to see prompts, tool calls,
+and token usage:
+
+<CodeGroup>
+```bash npm
+npx unbox-ai runs .e2e/ai-trace.json
+npx unbox-ai summary .e2e/ai-trace.json --run 0
+```
+
+```bash pnpm
+pnpm dlx unbox-ai runs .e2e/ai-trace.json
+pnpm dlx unbox-ai summary .e2e/ai-trace.json --run 0
+```
+
+```bash bun
+bunx unbox-ai runs .e2e/ai-trace.json
+bunx unbox-ai summary .e2e/ai-trace.json --run 0
+```
+</CodeGroup>
+
+- A replayed step makes no model call and leaves no AI trace. Add
+  `--no-cache` to trace the whole flow or rule out a stale
+  [recording](/cache).
+- A [test filter](/filters)'s model calls are not recorded.
 
 <a id="watch-mode" />
 
@@ -934,8 +1101,7 @@ bunx e2e run --watch tests/checkout.e2e.ts --headed
   saved config reruns the selection.
 - Both keep the command line's other filters and the `p` and `t` filters.
 - Changes during a run wait for it and run next, together. During the first
-  run only the config and its directory are watched, since the test
-  directories come from the config.
+  run only the config and its directory are watched.
 - On a terminal the screen clears before each rerun, and a banner names the
   trigger.
 - Each rerun reads the project's files afresh, including the helpers a test
@@ -950,7 +1116,7 @@ On a terminal, keys drive it as in vitest:
 | `f` | the tests the last run did not pass, read from its report as `--last-failed` does, wherever they are; the positionals and the `p` filter do not narrow it |
 | `u` | the current selection with `--update-snapshots` |
 | `p` | prompts for a positional (a file, a bare name, a glob) the next runs select with; empty clears it |
-| `t` | prompts for a title pattern, as `--grep`; empty clears it |
+| `t` | prompts for a title pattern, read as `--grep` reads one (`/refund/i` adds flags); empty clears it |
 | `h` | shows the keys |
 | `q` | quits |
 
@@ -963,17 +1129,147 @@ On a terminal, keys drive it as in vitest:
   `report.json` and the reporter files, and starts and stops the app command,
   unless it has nothing to run. To keep a dev server up across reruns, start it yourself and set
   [`reuseExisting`](/reference/config#command) on the command.
-- `--last-failed` and the test filters apply to the first run only, so a
+- `--last-failed`, `--since-last-run`, and the test filters apply to the first run only, so a
   rerun never calls a filter's model; a rerun that selects nothing passes
   empty.
 - On quit, the exit code is that of the last run that finished.
 - Without a terminal on stdin, only file changes rerun.
 
 <Note>
-`--watch` is not for CI: a process that never exits on its own hangs the job,
-so it is refused when `CI` is set. It is also refused with `--reporter json`, and
-exits 2 after the first run when the config's `reporters` include `json`.
+`--watch` is refused when `CI` is set and with `--reporter json`, and exits
+2 after the first run when the config's `reporters` include `json`.
 </Note>
+
+<a id="step-mode" />
+
+##### Step mode
+
+`--step` runs the first step, then holds each later step until you press a
+key. Add `--headed` to watch the browser between steps.
+
+<CodeGroup>
+```bash npm
+npx e2e run tests/checkout.e2e.ts --step --headed
+```
+
+```bash pnpm
+pnpm exec e2e run tests/checkout.e2e.ts --step --headed
+```
+
+```bash bun
+bunx e2e run tests/checkout.e2e.ts --step --headed
+```
+</CodeGroup>
+
+The held step shows under its test, below the steps that already ran:
+
+```text
+ ❯ |web| tests/checkout.e2e.ts 0/1
+   └── pays with a card (k3f9)
+       ✓ app.open "/checkout" 412ms
+       ⏸ step 2  locator.fill "getByLabel("Email")"  tests/checkout.e2e.ts:9
+
+ Test Files  0 passed (1)
+      Tests  0 passed (1)
+
+Paused (k3f9) at step 2
+  press enter to run this step, press h to show help, press q to quit
+```
+
+The keys follow [Watch mode](#watch-mode). These work at a prompt:
+
+| Key | Does |
+| --- | --- |
+| Enter | runs the held step and holds the next one |
+| `s` | shows the screen's accessibility tree |
+| `l` | shows the current attempt's app log, starting at the newest lines |
+| `n` | runs the rest of this test, retries included, and holds at the next test |
+| `a` | runs the rest of the run without holding steps |
+| `h` | shows every key under the prompt, or hides them |
+| `q`, Esc | stops the run as Ctrl-C does: the test ends `interrupted`, the rest are skipped, exit 130 |
+
+`s` and `l` open a viewer you can scroll while the test stays paused:
+
+| Viewer key | Does |
+| --- | --- |
+| Up, Down, `k`, `j` | Scroll one line |
+| Page Up, Page Down, `b`, Space | Scroll one page |
+| `g`, `G` | Go to the top or bottom |
+| `s`, `l` | Switch to the screen or log |
+| `p` | Close the viewer and print its text above the live summary |
+| `q`, Esc | Return to the prompt |
+
+- Brief accidental keypresses right after a prompt opens are ignored, while
+  Ctrl-C works at any time.
+- Paused time doesn't count against step, test, or run timeouts.
+- Setup tests, retries, `afterEach` hooks, fixture teardowns, and polling
+  callbacks run without pausing. Each `agent.act` counts as one step.
+- Concurrent steps (like `Promise.all`) share a single prompt, so a
+  `waitForResponse` paired with a click runs together.
+- Hosted browsers or devices may still close idle sessions if left paused
+  too long.
+- `--step` runs one test at a time. It is refused in CI, with `--watch`, and
+  with `--workers` above 1 (exit 2).
+- With the json reporter it needs stdin and stdout to be a terminal: the
+  prompt prints on stderr and the report on stdout at the end.
+- The same keys answer a [`screen.pause()`](/reference/screen#screen-pause).
+
+<a id="step-commands" />
+
+##### Step commands
+
+When stdin or stdout is not a terminal, as in a coding agent's shell,
+`--step` runs the test in the background. The command returns at the first
+held step, with the screen that step waits on.
+
+<CodeGroup>
+```bash npm
+npx e2e run tests/checkout.e2e.ts --step
+npx e2e run --step next
+```
+
+```bash pnpm
+pnpm exec e2e run tests/checkout.e2e.ts --step
+pnpm exec e2e run --step next
+```
+
+```bash bun
+bunx e2e run tests/checkout.e2e.ts --step
+bunx e2e run --step next
+```
+</CodeGroup>
+
+```text
+✓ app.open "/checkout" 124ms
+Paused (k3f9) before step 2 of pays with a card [web]:
+  locator.fill "getByLabel("Email")" (tests/checkout.e2e.ts:9)
+Screen:
+  http://localhost:3000/checkout
+  heading "Checkout"
+  textbox "Email"
+  button "Pay"
+Next: e2e run --step next to run it, e2e run --step rest to run the rest, or e2e run --step stop to end the run.
+```
+
+| Command | Does |
+| --- | --- |
+| `e2e run --step next` | runs the held step and returns at the next one |
+| `e2e run --step rest` | runs the rest of the run without holding steps |
+| `e2e run --step stop` | stops the run as `q` does, exit 130, even while another command waits |
+
+- Run each command from the directory the run started in.
+- A shell that gives commands a terminal gets the key prompt instead.
+  Redirect stdin from the null device (`< /dev/null`, or `< NUL` in Windows
+  `cmd`).
+- Each command prints everything that happened since the previous command,
+  along with the redacted accessibility tree of the current screen.
+- Only one stepped run can be active per directory at a time, and an idle
+  step automatically times out after 30 minutes.
+- If a file or directory is literally named `next`, `rest`, or `stop`, pass
+  it with a relative path like `./next`.
+- `--step next`, `rest`, and `stop` also resume or stop a test at a
+  [`screen.pause()`](/reference/screen#screen-pause), with or without a
+  terminal.
 
 ##### Signals
 
@@ -981,7 +1277,7 @@ Signals escalate.
 
 1. The first `SIGINT` or `SIGTERM` interrupts. The running test ends
    `interrupted`; its `afterEach` hooks and session close run within the
-   cleanup budget, and every worker disposes its engine. Tests not started
+   cleanup budget. Tests not started
    are skipped with cause `infrastructure-unavailable` and the reason
    `run interrupted before execution`. So the report lists every planned
    test, and `--last-failed` reruns the interrupted and the unstarted ones.
@@ -996,14 +1292,11 @@ Signals escalate.
    every app command the run started. A process attached through
    `reuseExisting` is left alone.
 
-A worker whose runner disappears disposes its engine and exits within the
-cleanup budget.
-
 #### `e2e explore`
 
 A run with no test file. The agent gets a goal, plans one exploration step at
 a time, reports defects through its `report_finding` tool, and ends with an
-assessment. See [Exploring without a test](/explore).
+assessment. See [Exploration and bug bashes](/explore).
 
 <CodeGroup>
 ```bash npm
@@ -1033,14 +1326,14 @@ bunx e2e explore 'Hunt for broken forms and dead links' --agent thorough --video
 | `[goal]` | What to explore, in a sentence. Default: `Explore the app and find bugs`. |
 | `--config <path>` | Explicit config path, with the errors of `run`. Default: discovered. When no config is found and both stdin and stdout are a terminal, the [`e2e init`](#e2e-init) wizard runs in the working directory first. The exploration follows when nothing is left to do by hand: dependencies installed, a model with its key set or its sign-in done, and a web target (it names the URL it explores). Otherwise init ends with the steps left, then the `e2e explore` command as typed. Without a terminal, no config is `CONFIG_NOT_FOUND`. |
 | `--target <id>` | The one target to explore. Default: the first configured target; with several targets and no flag, it explores the first and says so on stderr. An unknown name is `UNKNOWN_TARGET`. |
-| `--agent <name>` | The configured agent to explore as. Default: `default`. Its model, `system`, tools, and context are reused. The built-in agent replaces a hand-rolled `StepExecutor`, with a notice. An entry with no model, a custom executor's included, is `MODEL_UNAVAILABLE` before anything starts. An unknown name is `INVALID_CONFIG`. |
+| `--agent <name>` | The configured agent to explore as. Default: `default`. The built-in agent's model, `system`, tools, and context are reused. A `StepExecutor` with `extend`, such as `@e2e-dev/acp`'s, keeps running and gets the exploration rules and `report_finding`; the built-in agent replaces one without it, with a notice. `MODEL_UNAVAILABLE` before anything starts when the built-in agent has no model, or when a kept executor has no `answer` and neither it nor its entry a `judge` or `model` to plan the steps with. An unknown name is `INVALID_CONFIG`. |
 | `--session <name>` | Starts signed in. The setup test in the config's test files that declares this session runs first. The exploration restores what it saved, as a test with `{ session }` does. No other test runs. A name no setup test declares is `COLLECTION_ERROR`, naming the declared ones, before any app process starts. See [Start signed in](/explore#start-signed-in). |
 | `--changed-since <ref>` | Explores the change since the merge base of the ref and HEAD. The planner reads its commit messages and committed diff, and in a GitHub Actions `pull_request` job or a GitLab merge request pipeline, the pull request's title and description. With no goal, the goal is `Explore what this change affects and find bugs in it`, and the planner can skip a change no user can see; the run ends `skipped` and passes. An empty ref, one starting with `-`, or one git can't measure from is `INVALID_CHANGED_SINCE`. The report records the change as `run.explore.change`. See [Explore a pull request's change](/explore#explore-a-pull-requests-change), and [Security](/reference/security#mcp-and-explore) for what the model reads. |
 | `--max-steps <n>` | Exploration steps at most, an integer 1-100. Default: `8`. Out of range exits 2. |
 | `--timeout <ms>` | The run's wall clock, an integer 180000-7200000. Default: `600000`. The last minute is kept for the closing assessment. Out of range exits 2. |
 | `--headed` | Requests visible UI when the engine supports it. |
 | `--reporter <ids>` | As for `run`. Default: the resolved config value. `list` prints the exploration rows under its summary, `json` carries the record in the report, and `markdown` writes the findings to `<output>/summary.md`. |
-| `--output <dir>` | As for `run`. Default: the config, else `.e2e`. A finding's evidence screenshot is an attempt artifact under `<output>/results`. |
+| `--output <dir>` | As for `run`. Default: the config, or `.e2e`. A finding's evidence screenshot is an attempt artifact under `<output>/results`. |
 | `--debug` | As for `run`: phase timings and the agent step table. |
 | `--ai-trace` | As for `run`. |
 | `--trace [mode]` | As for `run`: a trace page of the exploration. Default: the config. |
@@ -1106,7 +1399,7 @@ finding do (`stuck`).
 
 A dry run: `list` selects tests exactly as `run` does, prints one line per
 test-target pair, and exits. It starts no app process, engine, or worker, and
-writes nothing.
+writes nothing, except the git objects `--since-last-run` records.
 
 <CodeGroup>
 ```bash npm
@@ -1116,6 +1409,7 @@ npx e2e list --tag smoke --target web
 npx e2e list --grep checkout --exclude-tag slow
 npx e2e list --reporter json
 npx e2e list --changed-since origin/main
+npx e2e list --since-last-run
 ```
 
 ```bash pnpm
@@ -1125,6 +1419,7 @@ pnpm exec e2e list --tag smoke --target web
 pnpm exec e2e list --grep checkout --exclude-tag slow
 pnpm exec e2e list --reporter json
 pnpm exec e2e list --changed-since origin/main
+pnpm exec e2e list --since-last-run
 ```
 
 ```bash bun
@@ -1134,13 +1429,14 @@ bunx e2e list --tag smoke --target web
 bunx e2e list --grep checkout --exclude-tag slow
 bunx e2e list --reporter json
 bunx e2e list --changed-since origin/main
+bunx e2e list --since-last-run
 ```
 </CodeGroup>
 
 | Option | Description |
 | --- | --- |
 | `[files...]` | As for [`run`](#positional-arguments). |
-| `--config`, `--target`, `--tag`, `--tag-mode`, `--exclude-tag`, `--grep`, `--grep-invert`, `--changed-since`, `--last-failed`, `--shard`, `--pass-with-no-tests` | As for [`run`](#flags). `--last-failed` reads `report.json` under the config's [`output`](/reference/config#output). The configured [test filters](/filters) run as for `run`, and their lines go to stderr. |
+| `--config`, `--target`, `--tag`, `--tag-mode`, `--exclude-tag`, `--grep`, `--grep-invert`, `--changed-since`, `--since-last-run`, `--last-failed`, `--shard`, `--pass-with-no-tests` | As for [`run`](#flags). `--last-failed` reads `report.json` under the config's [`output`](/reference/config#output). The configured [test filters](/filters) run as for `run`, and their lines go to stderr. |
 | `--reporter <id>` | `list` or `json`. Default: `list`. |
 
 | Reporter | Writes |
@@ -1187,7 +1483,7 @@ bunx e2e doctor --target web --headed
 | `--config <path>` | As for [`run`](#flags). |
 | `--target <ids>` | Checks only these targets. As for [`run`](#flags). |
 | `--headed` | Checks for what a headed run needs, such as the full Chromium build instead of the headless shell. |
-| `--check-model` | Calls each agent's model, and its judge when that is a different model, once with a short prompt and the agent's provider options. Agents that share a model, equal provider options, and `maxInputTokens` share the call. A reply that isn't the JSON asked for, or a refusal, still counts as an answer. |
+| `--check-model` | Calls each agent's model, and its judge when that is a different model, once with a short prompt and the agent's provider options. A reply that isn't the JSON asked for, or a refusal, still counts as an answer. |
 | `--json` | Prints the `doctor-1` report instead of one line per check. |
 
 | Check | Status |
@@ -1195,7 +1491,7 @@ bunx e2e doctor --target web --headed
 | `node` | `pass`: the Node.js or Bun version. On an unsupported runtime, `--json` still prints a report with `node` as `fail`. |
 | `config` | `pass` with `path` and `targets` (`name`, `platform`, `engine`), or `fail` with the `CONFIG_*` or `UNKNOWN_TARGET` code. A failed `config` is the last check. |
 | Engine checks, with `target` | What the target's engine reports, such as the web engine's `browser`: `pass` when installed, `warn` when the first run will download it, `fail` on Linux when the installed chromium or firefox cannot resolve its system libraries (the message names them and the [`--with-deps` install](/reference/web#installing-browsers)), `skip` with a browser provider or `connect`; or the mobile engine's agent-device checks (`agent-device`, `toolchain`, `ios-runner-cache`, `device` per configured device, `target-app`) and `app-path`, with only `device`, as `skip`, for a device provider. An engine that reports nothing adds no check. `engine` is `skip` when the engine has no `doctor` hook, and `fail` when the hook threw, timed out, or returned a malformed check. |
-| `model`, with `agent` | `model` and `judge` as `provider` and `modelId`, the names the AI SDK instance reports. `pass` or `fail` for a model on an [`e2e login`](/subscriptions), from the stored login or the provider's API key variable, with `login` set when the agent's models read one login. `warn` for a Vercel AI Gateway or OpenRouter model whose key variable is not set (`AI_GATEWAY_API_KEY` or `VERCEL_OIDC_TOKEN`; `OPENROUTER_API_KEY`): agent steps that call the model fail with `MODEL_PROVIDER_FAILED`, unless the model gets its key another way, such as a key passed where it is constructed or a linked Vercel project. `unknown` for any other model, because the model reads its own credential. With `--check-model`, `pass` when every model answered, else `fail` with the error code, its message prefixed `model:` or `judge:` when the agent has both. `skip` when the agent has no model. `unknown` with `executor` when a custom executor brings its own agent and declares no model or judge; any model it declares is checked like an agent's. |
+| `model`, with `agent` | `model` and `judge` as `provider` and `modelId`, the names the AI SDK instance reports. `pass` or `fail` for a model on an [`e2e login`](/subscriptions), from the stored login or the provider's API key variable, with `login` set when the agent's models read one login. `warn` for a Vercel AI Gateway or OpenRouter model whose key variable is not set (`AI_GATEWAY_API_KEY` or `VERCEL_OIDC_TOKEN`; `OPENROUTER_API_KEY`): agent steps that call the model fail with `MODEL_PROVIDER_FAILED`, unless the model gets its key another way, such as a key passed where it is constructed or a linked Vercel project. `unknown` for any other model, because the model reads its own credential. With `--check-model`, `pass` when every model answered, otherwise `fail` with the error code, its message prefixed `model:` or `judge:` when the agent has both. `skip` when the agent has no model. `unknown` with `executor` when a custom executor brings its own agent and declares no model or judge; any model it declares is checked like an agent's. |
 
 By default, doctor prints one line per check: a mark, the check id, the
 target or agent in brackets, and the details. The last line says whether a
@@ -1247,7 +1543,7 @@ bunx e2e cache ls --config packages/web/e2e.config.ts
 | Option | Description |
 | --- | --- |
 | `--config <path>` | Explicit config path. Default: the nearest `e2e.config.ts`, `.mts`, `.js`, or `.mjs` (see [Loading](/reference/config#loading)). |
-| `--cache-dir <dir>` | The store directory. Default: `E2E_CACHE_DIR`, else `cache.dir`, else `.e2e/cache/`. |
+| `--cache-dir <dir>` | The store directory. Default: `E2E_CACHE_DIR`, then `cache.dir`, then `.e2e/cache/`. |
 
 ```text
 TEST                             TARGET  INSTRUCTION   AGE  ACTIONS
@@ -1255,8 +1551,8 @@ tests/billing.e2e.ts::upgrades   web     4f1c0a9d3b62  2h   4
 tests/signup.e2e.ts::signs%20up  web     9ab7715ce004  3d   7 (truncated)
 ```
 
-- An entry recorded before entries carried provenance prints `-` in those
-  columns and still replays.
+- An entry with no recorded provenance prints `-` in those columns and still
+  replays.
 - A file the store cannot read (truncated, over the 1 MiB ceiling, or from a
   newer schema) is counted separately on stderr, treated as a miss by a run,
   and removed by `clear`.
@@ -1274,8 +1570,8 @@ moves the `@e2e-dev/*` packages in the same `package.json`, and installs
 them with the project's package manager. `e2e update` is the same command.
 
 <Note>
-`npx e2e` runs the installed version. When that version has no `upgrade`
-command yet, run `npx e2e@latest upgrade` one time.
+`npx e2e` runs the installed version. When that version doesn't have the
+`upgrade` command yet, run `npx e2e@latest upgrade` once.
 </Note>
 
 <CodeGroup>
@@ -1322,8 +1618,6 @@ Updated the agent skill in .agents/skills/e2e/ (12 files)
 
 - **The project.** The nearest `package.json` from the working directory up
   that lists `e2e`.
-- **On a terminal.** After a new `e2e` installs, the e2e logo and a link to
-  star e2e on GitHub follow. Not in CI or piped output.
 - **Sibling versions.** Each `@e2e-dev/*` package gets its release under the
   same dist-tag (`latest` for a named version), when that release's peer
   ranges accept the new versions. Otherwise it gets its newest release that
@@ -1341,8 +1635,7 @@ Updated the agent skill in .agents/skills/e2e/ (12 files)
 - **The install.** The new specs go into `package.json`, each in the
   section it was in, then one `install` resolves them together. pnpm gets
   `--no-frozen-lockfile`, and Yarn `YARN_ENABLE_IMMUTABLE_INSTALLS=false`,
-  so the lockfile can change in CI too. Ctrl-C reaches the package manager;
-  the command waits for it to stop.
+  so the lockfile can change in CI too.
 - **A failed install.** `package.json` and any lockfile the install changed
   go back as they were. `node_modules` can keep some new versions until the
   next install.
@@ -1357,11 +1650,14 @@ Updated the agent skill in .agents/skills/e2e/ (12 files)
   command installs nothing. Without `node_modules`, as under Yarn
   Plug'n'Play, it compares the specs in `package.json` instead.
 - **The registry.** `npm_config_registry` when the package manager sets it,
-  else `https://registry.npmjs.org/`.
+  otherwise `https://registry.npmjs.org/`.
 - **The agent skill.** A copy in `.agents/skills/e2e` or `.claude/skills/e2e`
   is updated to the installed version's after the install, and when
   everything was already up to date. A `.claude/skills/e2e` symlink to the
-  `.agents/skills` copy follows it. Files the new skill no longer ships stay.
+  `.agents/skills` copy follows it. A file an earlier version shipped and the
+  new one doesn't is removed; a file you added stays. A link pnpm keeps on
+  the installed skill is left alone, and a copy beside one is named as a
+  second skill ([Skills linked by pnpm](#skills-linked-by-pnpm)).
   A symlink to a copy outside the project isn't written through, and without
   `node_modules`, as under Yarn Plug'n'Play, the command names `e2e init`
   instead.
@@ -1428,7 +1724,7 @@ bunx e2e feedback --type feature -m "Need a way to set the viewport per test" --
   and submit it yourself.
 - **Outdated releases are refused.** Before sending, the command asks the npm
   registry for the latest e2e release. When yours is older, it exits 2 and
-  sends nothing, since the problem may be fixed already. Upgrade with
+  sends nothing. Upgrade with
   [`e2e upgrade`](#e2e-upgrade), check that it still happens, and send it
   again, or pass `--allow-outdated`. With an opt-out variable set, the
   command skips this check.
@@ -1438,10 +1734,8 @@ bunx e2e feedback --type feature -m "Need a way to set the viewport per test" --
 - **Opting out.** Feedback is sent only when you run the command, so a saved
   `e2e telemetry disable` does not stop it. `E2E_TELEMETRY_DISABLED=1` and
   `DO_NOT_TRACK=1` do: with either set, the command sends nothing, and a
-  report it would have sent exits 2. So a CI job or a fleet that opted out
-  sends nothing, even when an agent runs it. `--dry-run`,
-  `E2E_TELEMETRY_DEBUG=1` (prints the event like `--dry-run`), and a bug
-  without `--repro` send nothing anyway, so they exit 0.
+  report it would have sent exits 2. `E2E_TELEMETRY_DEBUG=1` prints the
+  event like `--dry-run`.
 
 | Exit code | When |
 | --- | --- |
@@ -1452,9 +1746,8 @@ bunx e2e feedback --type feature -m "Need a way to set the viewport per test" --
 <Warning>
 Before sending, the value of every environment variable whose name holds
 `KEY`, `TOKEN`, `SECRET`, `PASS`, `_PWD`, `CREDENTIAL`, `AUTH`, `COOKIE`, or
-`PRIVATE` becomes `<secret:NAME>` when it is six or more characters long. That
-is the minimum for a config secret; a shorter one would rewrite ordinary
-words. Bearer tokens, URL credentials, private keys, JWTs, and common API key
+`PRIVATE` becomes `<secret:NAME>` when it is six or more characters long.
+Bearer tokens, URL credentials, private keys, JWTs, and common API key
 shapes become `<redacted>`. Do not paste app data, page content, or test
 files.
 </Warning>
@@ -1486,16 +1779,65 @@ E2E_TELEMETRY_DEBUG=1 bunx e2e run
 
 | Command | Effect |
 | --- | --- |
-| `e2e telemetry`, `e2e telemetry status` | Prints `Status: enabled`, or `Status: disabled` with the reason: the variable that is set, the saved choice, or a preferences directory that cannot be written. `status` is the default. |
+| `e2e telemetry`, `e2e telemetry status` | Prints `Status: enabled`, or `Status: disabled` with the reason: the variable that is set, `telemetry: false` in the project config, the saved choice, or a preferences directory that cannot be written. `status` is the default. |
 | `e2e telemetry disable` | Saves the opt-out to `~/.config/e2e/telemetry.json` (`$XDG_CONFIG_HOME/e2e/` when set, `%APPDATA%\e2e\` on Windows) and prints the status. |
 | `e2e telemetry enable` | Saves the opt-in and prints the status. A variable set in the environment still wins, and the status says so. |
 
 - `E2E_TELEMETRY_DISABLED=1` and `DO_NOT_TRACK=1` turn telemetry off without
   touching the file.
+- The status reads the nearest config, or the one `--config <path>` names. A
+  nearest config that doesn't load is named on stderr, and the status leaves
+  it out. A `--config` that is missing or doesn't load exits 2, and nothing is
+  saved.
 - `E2E_TELEMETRY_DEBUG=1` prints every event to stderr and sends nothing.
-- The first command on a machine, other than `e2e init` and
-  `e2e telemetry`, prints a notice one time. In CI nothing is printed and no
+- The first command on a machine that sends telemetry, other than `e2e init`
+  and `e2e telemetry`, prints a notice once: when its config loads, or right
+  before it sends when it loads none. In CI nothing is printed and no
   file is written.
+
+#### `e2e merge-reports`
+
+```sh
+e2e merge-reports <directories...> --output <dir>
+```
+
+Pass one output directory from each shard of the same run. Relative input
+directories start at the working directory. Download the shards from the
+same workflow run and attempt. The reports carry no shared workflow run ID.
+A matching `report-with-reruns.json` takes precedence over
+`report.json`. The command checks the shard indexes and totals, project, runner version,
+recorded commits, targets and their environments, and test and agent
+selection. Fresh shards with runnable tests must have the same repeat
+count. A shard with no recorded commit can merge with shards that agree on
+a commit. Different config digests or engine metadata produce a warning.
+Shards with the same config can use different assigned ports on the same
+loopback address. A missing shard fails the merge. A shard that
+still owes results after a rerun requires its matching folded report.
+
+| Flag | Meaning |
+| --- | --- |
+| `--output <dir>` | Required. A new directory for `report.json`, copied local artifacts, trace pages, and reporter output. Relative to the project root. With `--config`, the project root is the directory containing that config. |
+| `--config <path>` | Config to load for finished-run reporters. Defaults to the nearest config, if present. With a config in a subdirectory, reporters use the closest default config at or above that directory as the root for source and trace paths. |
+| `--reporter <ids>` | Comma-separated finished-run reporters (`json`, `junit`, `markdown`, or `ctrf`). Overrides built-in choices in the config and keeps configured third-party reporters. `list`, `dot`, and `line` print from a run's live events, so the flag refuses them. One named in the config still loads, and prints only where the other reporters wrote their files. |
+
+Reporters must implement a finished-run hook. The command reads finished
+reports and does not replay live events. Its terminal verdict goes to
+stderr, so the JSON reporter can write the document alone to stdout.
+
+Download entire shard outputs. Referenced files must be present and match their
+recorded size and digest. The merge regenerates trace pages from recorded attempts,
+including earlier shard reruns and shards run with `--trace off`. The merged run
+counts each setup once, keeps its attempts by shard, and takes the worst
+setup verdict. An interrupted result carried from before a shard rerun gives
+the merged run exit code 130. A
+per-shard `--max-failures` or `--max-duration` stop keeps its failing verdict.
+The recorded duration spans the earliest shard start to the latest shard
+finish. The merged report leaves `run.shard` unset and records the source
+shards and the sum of their durations in
+[`run.merge`](/reference/reporters#merged-shard-reports). The command returns
+the merged run's [exit code](#exit-codes), or 2 if the merge could not be made.
+
+See [Sharding](/ci#sharding) for artifact upload and whole-run reruns.
 
 #### `e2e report`
 
@@ -1527,7 +1869,7 @@ bunx e2e report --output out
 | --- | --- |
 | `[path]` | HTML file or directory holding `report.html` (default: `<output>/report.html`; mutually exclusive with `--output`) |
 | `--config <path>` | Config file (default: the nearest `e2e.config.ts`, `.mts`, `.js`, or `.mjs`) |
-| `--output <dir>` | Results directory containing `report.html` (default: `output` in the config, else `.e2e`) |
+| `--output <dir>` | Results directory containing `report.html` (default: `output` in the config, or `.e2e`) |
 
 - If [`htmlReporter({ outputFile })`](/reference/reporters#htmlreporter) writes the page elsewhere, pass that path as `[path]`: `e2e report` checks `<output>/report.html` only.
 
@@ -1573,8 +1915,8 @@ that differs from Node.js:
   import to the file.
 - A legacy decorator in a `.cts` file fails to load. Move the class to a `.ts`
   file.
-- `e2e run --watch` and `e2e mcp` read `tsconfig.json` one time, and load a
-  file that an `import()` or `require()` names with a computed path one time.
+- `e2e run --watch` and `e2e mcp` read `tsconfig.json` once, and load a
+  file that an `import()` or `require()` names with a computed path once.
   Restart them after you edit either, or after you add a file that an import
   did not find.
 - `e2e mcp` opens one session at a time and ignores `--max-sessions`.

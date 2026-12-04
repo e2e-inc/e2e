@@ -14,6 +14,7 @@ import { defineEngine, type EngineCleanupContext, type EngineHandle } from '@e2e
 import { SessionStore } from '@e2e-dev/core/lib/run/sessions';
 import { TargetWorker } from '../../src/run/worker/session.ts';
 import { childProcessSpawner } from '../../src/run/worker/handle.ts';
+import { NO_SERVICES } from '../../src/run/services.ts';
 
 /** A promise the test releases after observing a lifecycle event. */
 function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T | PromiseLike<T>) => void } {
@@ -82,6 +83,8 @@ describe('ChildProcessRunner', () => {
         debug: false,
         aiTrace: false,
         holdSteps: false,
+        services: NO_SERVICES.wire,
+        callService: NO_SERVICES.call,
         envFor: () => ({ ...process.env, NODE_OPTIONS: `--import ${pathToFileURL(preload).href}` }),
       });
       let exit: string | undefined;
@@ -121,6 +124,7 @@ describe('TargetWorker disposal', () => {
     const finished = deferred<void>();
     const events: string[] = [];
     const engine = defineEngine({
+      platform: 'ios',
       name: 'cleanup', version: '1.0.0', spiVersion: 1,
       async dispose(context: EngineCleanupContext & { readonly reuseSignal?: AbortSignal }) {
         events.push(context.reuseSignal !== undefined && !context.reuseSignal.aborted ? 'dispose-reusable' : 'dispose-final');
@@ -130,7 +134,7 @@ describe('TargetWorker disposal', () => {
         events.push('disposed');
       },
     });
-    const config = resolveConfig({ targets: [{ name: 'fake', platform: 'ios', engine }], cache: 'off' }, { projectRoot: PACKAGE_ROOT, env: {} });
+    const config = resolveConfig({ targets: [{ name: 'fake', engine }], cache: 'off' }, { projectRoot: PACKAGE_ROOT, env: {} });
     await initialized(config.targets[0]!.engine!);
     const worker = new TargetWorker({
       emit: (message) => {
@@ -142,7 +146,7 @@ describe('TargetWorker disposal', () => {
     }, async () => ({
       config, target: config.targets[0]!, sessionStore: SessionStore.create('run', tmpdir()),
       runId: 'run', artifactsRoot: tmpdir(), rerunDir: undefined, headed: false,
-      workerSlot: 0, env: {}, isolated: true, holdSteps: false, resolvePairs: async () => ({ pairs: [], missing: [] }),
+      workerSlot: 0, env: {}, isolated: true, holdSteps: false, services: {}, resolvePairs: async () => ({ pairs: [], missing: [] }),
     }));
     worker.start();
     await ready.promise;
@@ -169,12 +173,13 @@ describe('TargetWorker disposal', () => {
     const finished = deferred<void>();
     const events: string[] = [];
     const engine = defineEngine({
+      platform: 'ios',
       name: 'cleanup', version: '1.0.0', spiVersion: 1,
       async dispose(context: EngineCleanupContext & { readonly reuseSignal?: AbortSignal }) {
         events.push(context.reuseSignal !== undefined && !context.reuseSignal.aborted ? 'reusable' : 'final');
       },
     });
-    const config = resolveConfig({ targets: [{ name: 'fake', platform: 'ios', engine }], cache: 'off' }, { projectRoot: PACKAGE_ROOT, env: {} });
+    const config = resolveConfig({ targets: [{ name: 'fake', engine }], cache: 'off' }, { projectRoot: PACKAGE_ROOT, env: {} });
     await initialized(config.targets[0]!.engine!);
     const worker = new TargetWorker({
       emit: (message) => { if (message.type === 'ready') ready.resolve(); },
@@ -182,7 +187,7 @@ describe('TargetWorker disposal', () => {
     }, async () => ({
       config, target: config.targets[0]!, sessionStore: SessionStore.create('run', tmpdir()),
       runId: 'run', artifactsRoot: tmpdir(), rerunDir: undefined, headed: false,
-      workerSlot: 0, env: {}, isolated: true, holdSteps: false, resolvePairs: async () => ({ pairs: [], missing: [] }),
+      workerSlot: 0, env: {}, isolated: true, holdSteps: false, services: {}, resolvePairs: async () => ({ pairs: [], missing: [] }),
     }));
     worker.start();
     await ready.promise;

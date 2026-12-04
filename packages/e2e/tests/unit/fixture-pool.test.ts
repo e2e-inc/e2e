@@ -235,7 +235,7 @@ describe('planning', () => {
     const chain = [logged([], 'a', 'A', { uses: ['b'] }), logged([], 'b', 'B', { uses: ['c'] }), logged([], 'c', 'C', { uses: ['a'] }), logged([], 'd', 'D', { uses: ['d'] })];
     expect(() => planAttempt(toyTarget(), testNaming(chain, ['b']), [])).toThrow(planError('fixtures depend on each other in a cycle: "b" -> "c" -> "a" -> "b"'));
     // A fixture that names itself extends the one before it, and here there is none.
-    expect(() => planAttempt(toyTarget(), testNaming(chain, ['d']), [])).toThrow(planError('fixture "d" names "d": target "toy" has no "d" fixture; available: a, agent, app, b, c, gadget, platform, request, screen, session'));
+    expect(() => planAttempt(toyTarget(), testNaming(chain, ['d']), [])).toThrow(planError('fixture "d" names "d": target "toy" has no "d" fixture; available: a, agent, app, b, c, gadget, platform, request, screen, services, session'));
     // Found where the fixtures are declared too, before any target is known.
     expect(() => checkDeclaredFixtures(chain, chain)).toThrow(planError('cycle: "a" -> "b" -> "c" -> "a"'));
     // A cycle nothing names is not this test's.
@@ -245,7 +245,7 @@ describe('planning', () => {
   it('refuses a name the target has no fixture for, with the nearest name or the e2e way', () => {
     const chain = [logged([], 'workspace', 'W')];
     expect(() => planAttempt(toyTarget(), testNaming(chain, ['workspce']), [])).toThrow(
-      planError('test "suite > case" names "workspce": target "toy" has no "workspce" fixture; available: agent, app, gadget, platform, request, screen, session, workspace (engine toy contributes gadget); did you mean "workspace"?'),
+      planError('test "suite > case" names "workspce": target "toy" has no "workspce" fixture; available: agent, app, gadget, platform, request, screen, services, session, workspace (engine toy contributes gadget); did you mean "workspace"?'),
     );
     expect(() => planAttempt(toyTarget(), testNaming(chain, ['page']), [])).toThrow(planError('there is no Playwright page: open the app with app.open()'));
     expect(() => planAttempt(toyTarget(), testNaming([], []), [hookNaming('beforeEach', chain, ['workspace'])])).toThrow(planError('beforeEach hook names "workspace": target "toy" has no "workspace" fixture'));
@@ -468,7 +468,7 @@ describe('fixtures that extend a built-in', () => {
     expect(planAttempt(toyTarget(), testNaming(chain, ['app']), []).order).toEqual([]);
     expect(() => checkDeclaredFixtures(chain, chain)).not.toThrow();
     expect(() => planAttempt(toyTarget(), testNaming(chain, ['device']), [])).toThrow(
-      planError('fixture "device" names "device": target "toy" has no "device" fixture; available: agent, app, gadget, platform, request, screen, session (engine toy contributes gadget)'),
+      planError('fixture "device" names "device": target "toy" has no "device" fixture; available: agent, app, gadget, platform, request, screen, services, session (engine toy contributes gadget)'),
     );
   });
 });
@@ -616,6 +616,82 @@ describe('worker fixtures', () => {
     expect(seen).toEqual(['toy:S']);
   });
 
+  describe('when a later extend() overrides a worker fixture another one names', () => {
+    /** A worker fixture that logs its setup and hands over what it was built from. */
+    const derived = (log: string[], name: string, from: string, layer = 0): FixtureDefinition =>
+      fixture(name, async (fixtures, use) => {
+        log.push(`setup:${name}`);
+        await use({ [from]: fixtures[from] });
+      }, { scope: 'worker', layer, uses: [from] });
+
+    /** Sets `chain` up for a test naming `names` on `pool`, and returns what the body was handed. */
+    async function body(pool: WorkerFixturePool, chain: readonly FixtureDefinition[], names: readonly string[]): Promise<Fixtures> {
+      const bound = attempt(chain, names, { pool, target: toyTarget() });
+      await bound.setUp();
+      return bound.body();
+    }
+
+    it('sets the fixture up again for the overriding chain, whichever chain runs first, and shares it within each', async () => {
+      for (const adminFirst of [false, true]) {
+        const log: string[] = [];
+        const pool = new WorkerFixturePool(toyTarget());
+        const base = [logged(log, 'account', 'customer', { scope: 'worker' }), derived(log, 'client', 'account')];
+        const admin = [...base, logged(log, 'account', 'admin', { scope: 'worker', layer: 1 })];
+        const runs = adminFirst ? [admin, base, admin, base] : [base, admin, base, admin];
+        for (const chain of runs) {
+          const { account, client } = await body(pool, chain, ['account', 'client']);
+          expect(client).toEqual({ account });
+        }
+        expect(log.toSorted()).toEqual(['setup:account', 'setup:account', 'setup:client', 'setup:client']);
+      }
+    });
+
+    it('reaches a fixture through the ones in between, and sets up the fixtures both chains share once', async () => {
+      const log: string[] = [];
+      const pool = new WorkerFixturePool(toyTarget());
+      const base = [logged(log, 'region', 'eu', { scope: 'worker' }), logged(log, 'account', 'customer', { scope: 'worker' }), derived(log, 'link', 'account'), derived(log, 'client', 'link')];
+      const admin = [...base, logged(log, 'account', 'admin', { scope: 'worker', layer: 1 })];
+      expect((await body(pool, base, ['client', 'region'])).client).toEqual({ link: { account: 'customer' } });
+      expect((await body(pool, admin, ['client', 'region'])).client).toEqual({ link: { account: 'admin' } });
+      expect(log).toEqual(['setup:region', 'setup:account', 'setup:link', 'setup:client', 'setup:account', 'setup:link', 'setup:client']);
+    });
+
+    it('gives an override that hands over the very value it extends instances of its own', async () => {
+      const log: string[] = [];
+      const pool = new WorkerFixturePool(toyTarget());
+      const shared = { id: 'customer' };
+      const base = [logged(log, 'account', shared, { scope: 'worker' }), derived(log, 'client', 'account')];
+      const passThrough = fixture('account', async ({ account }, use) => use(account), { scope: 'worker', layer: 1, uses: ['account'] });
+      const first = await body(pool, base, ['client']);
+      const second = await body(pool, [...base, passThrough], ['client']);
+      expect(second.client).toEqual(first.client);
+      expect(second.client).not.toBe(first.client);
+      expect(log).toEqual(['setup:account', 'setup:client', 'setup:client']);
+    });
+
+    it("forgets only the failing chain when setup throws, keeping another chain's instance intact", async () => {
+      const log: string[] = [];
+      let adminClientTries = 0;
+      const pool = new WorkerFixturePool(toyTarget());
+      const client = fixture('client', async ({ account }, use) => {
+        log.push(`setup:client:${String(account)}`);
+        if (account === 'admin' && ++adminClientTries === 1) throw new Error('admin client not ready');
+        await use({ account });
+      }, { scope: 'worker', uses: ['account'] });
+      const base = [logged(log, 'account', 'customer', { scope: 'worker' }), client];
+      const admin = [...base, logged(log, 'account', 'admin', { scope: 'worker', layer: 1 })];
+
+      const customerFirst = await body(pool, base, ['client']);
+      await expect(body(pool, admin, ['client'])).rejects.toThrow('admin client not ready');
+      const customerSecond = await body(pool, base, ['client']);
+      const adminRetry = await body(pool, admin, ['client']);
+
+      expect(customerSecond.client).toBe(customerFirst.client);
+      expect(adminRetry.client).toEqual({ account: 'admin' });
+      expect(log).toEqual(['setup:account', 'setup:client:customer', 'setup:account', 'setup:client:admin', 'setup:client:admin']);
+    });
+  });
+
   it('forwards a device-like built-in to whichever attempt is running, and marks the teardown as needing the engine', async () => {
     const target = toyTarget('worker');
     const pool = new WorkerFixturePool(target);
@@ -644,7 +720,7 @@ describe('suite hook fixtures', () => {
     const hook = suiteHook(chain, names);
     const bound = bindFixtures({
       plan: planSuiteHook(target, hook),
-      builtIns: builtIns === undefined ? attemptlessBuiltIns(target, noAttempt) : attemptBuiltIns(builtIns),
+      builtIns: builtIns === undefined ? attemptlessBuiltIns(target, {}, noAttempt) : attemptBuiltIns(builtIns),
       pool: new WorkerFixturePool(target),
     });
     return { ...bound, hook: () => call(bound, hook) };

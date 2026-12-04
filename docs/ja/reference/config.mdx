@@ -232,7 +232,6 @@ targets: [
 | オプション | 型 | デフォルト |
 | --- | --- | --- |
 | [`name`](#name) | `string` | プラットフォーム |
-| [`platform`](#platform) | `string` | エンジンのプラットフォーム |
 | [`engine`](#engine) | `EngineHandle` | - |
 | [`app`](#the-app-under-test) | `TargetApp` | - |
 | [`trace`](#trace) | `RecordingMode` | 設定の `trace` |
@@ -253,17 +252,6 @@ name: 'chromium', // default: the platform
 
 - ASCII の英字、数字、`_`、`-`、`.` を使えます。ただしドットだけにはできません（`.` と `..` はパスのセグメントです）。
 - ターゲット間で一意にします。同じプラットフォームに 2 つのターゲットがある場合は、名前が必要です。
-
-#### `platform`
-
-プラットフォームのラベルです。
-
-```ts
-platform: 'web', // default: inherited from the engine
-```
-
-- エンジンのないターゲットでは必須です。
-- ターゲットとエンジンの両方が指定する場合、一致している必要があります。
 
 #### `engine`
 
@@ -731,7 +719,7 @@ video: 'retain-on-failure', // default: 'off'
 | --- | --- |
 | ブラウザエンジン、Playwright スクリーンキャスト | `video/video.webm`。試行で表示したページごとに 1 セグメントで、2 つ目以降は `video/video-part<n>.webm` です。[`web({ screencast })`](/reference/web#options) でフレームのサイズと画質を設定します |
 | モバイルエンジン、agent-device | `video/video.mp4` |
-| プロバイダー自身の録画（[`BrowserProvider.record`](/browser#recording-on-the-provider)、[`DeviceProvider.record`](/mobile#hosted-devices)） | プロバイダーが書いたファイルを `video/<file>` として保存します。Kernel は `video/replay.mp4` です。またはサービス側が保持する録画へのリンクで、`path` の代わりに `url` を記録します。ランナーはダウンロードしません |
+| プロバイダー自身の録画（[`BrowserProvider.record`](/reference/web)、[`DeviceProvider.record`](/mobile#hosted-devices)） | プロバイダーが書いたファイルを `video/<file>` として保存します。Kernel は `video/replay.mp4` です。またはサービス側が保持する録画へのリンクで、`path` の代わりに `url` を記録します。ランナーはダウンロードしません |
 
 - 各セグメントには `startedAt` があり、`step.startedAt - artifact.startedAt` がそのセグメント内のステップの開始位置になります。
 - 録画は何もマスキングせず、`redaction: 'incomplete'` として記録します。
@@ -1341,10 +1329,8 @@ export interface E2EConfig {
 export interface Target {
   /** Label in reports and for `--target`; defaults to the platform. */
   name?: string;
-  /** Platform label; inherited from the engine when omitted. */
-  platform?: string;
   /** The engine driving the surface. */
-  engine?: EngineHandle;
+  engine: EngineHandle;
   /** The app under test: what it is, where it is served, and the command that starts it. */
   app?: TargetApp;
   /** Which tests on this target keep a trace page, in place of the config's `trace`. */

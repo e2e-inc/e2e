@@ -144,7 +144,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@9fd676a19091d4595eefd76e4bd31c97133911f1 # v4.2.0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: ./.github/actions/node
         with:
           node-version: 26
           cache: pnpm
@@ -275,7 +275,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@9fd676a19091d4595eefd76e4bd31c97133911f1 # v4.2.0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: ./.github/actions/node
         with:
           node-version: 26
           cache: pnpm
@@ -301,8 +301,10 @@ jobs:
           gradle-cache-read-only: ${{ env.SAME_REPO != 'true' }}
       # The emulator lives for this step only (the action terminates it when
       # the step ends) and runs each `script` line in its own shell, so the
-      # suite and its second pass over the failed tests are one line. Same
-      # rerun as the iOS job.
+      # suite and its second pass over the failed tests are one line.
+      # The deterministic lock test needs Swipe rather than a new AVD's None.
+      # Enabling Swipe can show keyguard after the runner's boot unlock.
+      # Preparation dismisses it and verifies readiness before either suite.
       - name: Run the suite
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
@@ -310,10 +312,13 @@ jobs:
           arch: x86_64
           target: google_apis
           profile: pixel_7
+          emulator-port: 5554
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -no-metrics
           disable-animations: true
           working-directory: apps/mobile-benchmark
-          script: $E2E_RUN || $E2E_RUN --last-failed
+          script: |
+            node ../../.github/scripts/prepare-android-emulator.mjs "${{ matrix.suite }}" emulator-5554
+            $E2E_RUN || $E2E_RUN --last-failed
         env:
           AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
           GITHUB_TOKEN: ${{ inputs.agent-device-version == '' && github.token || '' }}
@@ -363,7 +368,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@9fd676a19091d4595eefd76e4bd31c97133911f1 # v4.2.0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: ./.github/actions/node
         with:
           node-version: 26
           cache: pnpm

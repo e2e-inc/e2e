@@ -1,6 +1,6 @@
 ---
 title: Telemetry
-description: What the CLI sends, what it never sends, and how to turn it off.
+description: "See what anonymous usage data the e2e CLI sends, what it never sends, where it goes, and how to opt out of telemetry."
 "og:image": "https://e2e.com/docs/images/og/telemetry.png?v=723dc5172f"
 "twitter:image": "https://e2e.com/docs/images/og/telemetry.png?v=723dc5172f"
 ---
@@ -33,9 +33,14 @@ export DO_NOT_TRACK=1                    # the cross-tool convention
 ```
 </CodeGroup>
 
-The environment variables win over the saved setting. `e2e telemetry enable`
-reverses a saved `disable`. `e2e telemetry` prints the status and, when off,
-the reason. The preferences file is under `$XDG_CONFIG_HOME/e2e/` when that is
+To turn it off for a project, on every machine and in CI, set
+[`telemetry: false`](/reference/config#telemetry) in `e2e.config.ts`.
+Every command that loads the config reads it. For commands that don't, such
+as `upgrade` and `guide`, set `E2E_TELEMETRY_DISABLED=1`.
+
+The environment variables and the config win over the saved setting.
+`e2e telemetry enable` reverses a saved `disable`. `e2e telemetry` prints the
+status and, when off, the reason, the project config's `telemetry` included. The preferences file is under `$XDG_CONFIG_HOME/e2e/` when that is
 set, and `%APPDATA%\e2e\` on Windows.
 
 A `disable` also stops commands already running in another terminal. Nothing
@@ -92,7 +97,7 @@ own tools count together as `tool`, and any other name as `other`.
 | `session_id` | A random id for this one invocation |
 | `first_run`, `days_since_first_run` | Whether this command created the preferences file, and whole days since then. `null` in CI, in a fleet, and for a preferences file from before the time was recorded |
 | `os`, `os_release`, `arch`, `cpu_count`, `memory_gb`, `docker`, `wsl`, `tty` | The machine class |
-| `sandbox` | The microVM the kernel announces itself as (`firecracker`), else `null` |
+| `sandbox` | The microVM the kernel announces itself as (`firecracker`), otherwise `null` |
 | `ci`, `ci_name` | Whether `CI` is set, and the vendor when one announces itself (`github-actions`, `gitlab`, `circleci`, ...) |
 | `fleet` | The value of `E2E_TELEMETRY_FLEET`, `null` when unset |
 | `coding_agent` | The coding agent whose shell ran the command, when one announces itself (`claude-code`, `cursor`, `codex`, ...) |
@@ -108,7 +113,7 @@ own tools count together as `tool`, and any other name as `other`.
 | `command` | `init`, `run`, `list`, `cache ls`, `guide`, `telemetry`, ... |
 | `flags` | The names of the flags given, such as `--headed` or `--tag`. Never their values |
 | `exit_code`, `duration_ms` | How the command ended and how long it took |
-| `error_code` | The runner code of the failure that stopped the command before it could run (`CONFIG_NOT_FOUND`, `INVALID_CONFIG`, ...), `CLI_USAGE` for a flag or argument the CLI rejected, else `null` |
+| `error_code` | The runner code of the failure that stopped the command before it could run (`CONFIG_NOT_FOUND`, `INVALID_CONFIG`, ...), `CLI_USAGE` for a rejected flag/argument, or `null` |
 
 </Accordion>
 <Accordion title="e2e_init_completed, once per init wizard">
@@ -118,7 +123,7 @@ own tools count together as `tool`, and any other name as `other`.
 | `result` | `scaffolded`, `already-initialized`, `cancelled`, `install-failed`, `not-interactive`, `invalid-project`, or `example-failed` |
 | `yes`, `existing_config` | Whether `--yes` was given, and whether a config already existed, so no engine or gateway was asked |
 | `example` | The `--example` name (`with-vite`, `with-expo`, ...), `null` without the flag |
-| `engine`, `gateway` | The ids of the engines and the model gateway chosen for a new config (`web`, `mobile`, `web,mobile`, `none`; `vercel`, `openrouter`, `openai-compatible`, `chatgpt`, `copilot`, `opencode-console`, `grok`, `none`), `null` when not asked. Never the endpoint typed for an OpenAI-compatible gateway |
+| `engine`, `gateway` | The ids of the engines and the model gateway chosen for a new config (`web`, `mobile`, `electron`, `desktop`, a comma-separated list such as `web,mobile`; `vercel`, `openrouter`, `openai-compatible`, `chatgpt`, `copilot`, `opencode-console`, `grok`, `none`), `null` when not asked. Never the endpoint typed for an OpenAI-compatible gateway |
 | `skill`, `mcp`, `install` | Whether the agent skill, the MCP registration, and the dependency install were chosen |
 | `ci` | The CI pipeline chosen (`github-actions`, `gitlab`, or `none`), `null` when not asked |
 
@@ -128,7 +133,7 @@ own tools count together as `tool`, and any other name as `other`.
 | Property | Value |
 | --- | --- |
 | `result` | `upgraded`, `up-to-date`, `dry-run`, `no-project`, `invalid-project`, `linked`, `unknown-target`, `incompatible`, `registry-failed`, or `install-failed` |
-| `target` | `version` for a named version, else the dist-tag: `latest`, `nightly`, `canary`, `beta`, or `other` |
+| `target` | `version` for a named version, or the dist-tag: `latest`, `nightly`, `canary`, `beta`, or `other` |
 | `from_version`, `to_version`, `prerelease` | The `e2e` version installed before, the one the target resolved to, and whether that one is a prerelease. `null` when unknown |
 | `manager` | The package manager the command picked for the project: `npm`, `pnpm`, `yarn`, or `bun`. It installs only on `upgraded`. `null` when the command stopped before picking one |
 | `siblings` | The `@e2e-dev` packages in the upgrade plan, without the scope: `["web", "kernel"]`. Linked packages and ones the registry doesn't have are left out |
@@ -147,19 +152,19 @@ own tools count together as `tool`, and any other name as `other`.
 | `attempts_total`, `tests_retried` | How many attempts the run made across tests and serial groups, and how many of these needed more than one |
 | `filters_run`, `filters_timed_out`, `filters_failed`, `filters_skipped`, `filters_changed_files`, `tests_left_out_by_filters` | How many [test filters](/filters) the run applied, how many ran out of time, and how many failed, whether a run with `--changed-since` called none of them, such as when no file changed, how many files the change had, and how many tests the filters left out. Never a filter's name, reason, or note, a path, or a commit |
 | `targets`, `platforms`, `engines` | How many targets, on which platforms, and with which engines and versions: `web`, `ios`, `web@0.6.1`, or your own engine's name and version |
-| `steps_total`, `steps_agent`, `steps_locator`, `steps_assertion`, `steps_screen`, `steps_app`, `steps_session`, `steps_resource` | Step counts by kind |
+| `steps_total`, `steps_agent`, `steps_locator`, `steps_assertion`, `steps_screen`, `steps_app`, `steps_session`, `steps_resource`, `steps_step` | Step counts by kind |
 | `steps_agent_act`, `steps_agent_assert`, `steps_agent_extract`, `steps_agent_waitfor` | The agent steps by entry point |
 | `tests_with_agent_steps`, `tests_with_act` | How many executed tests ran any agent step, and how many ran `agent.act` |
 | `agent_steps_replayed`, `agent_steps_partial`, `agent_steps_missed`, `agent_steps_uncached`, `agent_steps_vision` | How the replay cache served the agent steps, how many `agent.act` steps ran with the cache off, and how many used pixel evidence |
 | `agent_miss_reasons`, `agent_handoff_reasons` | Why steps missed the cache and why replays handed off to the agent, by the runner's own reason names: `{"no-entry": 3, "retry": 1}` |
 | `tests_code_only`, `tests_replayed`, `tests_assisted`, `tests_live` | The executed tests by how the cache carried them: no agent step, every agent step replayed from the cache, the agent ran but the cache carried part of a step, the agent ran every agent step |
 | `agent_actions` | How often the agent took each action, by the runner's own names: `{"tap": 12, "typeText": 3, "scroll": 2}` |
-| `model_gateway`, `model_provider`, `model_id`, `model_calls`, `model_tokens`, `model_cached_tokens`, `estimated_cost_usd` | For the first model-backed step: the AI SDK provider that served it (`gateway` for the Vercel AI Gateway, `openrouter.chat`, `openai.chat`, ...), the vendor (the first segment of a `vendor/model` id, else the provider), and the public model id. Then the run's totals |
+| `model_gateway`, `model_provider`, `model_id`, `model_calls`, `model_tokens`, `model_cached_tokens`, `estimated_cost_usd` | For the first model-backed step: the AI SDK provider (`gateway`, `openrouter.chat`, `openai.chat`, ...), the vendor (first segment of `vendor/model`, or the provider), and the public model id, plus run totals |
 | `model_calls_act`, `model_calls_assert`, `model_calls_extract`, `model_calls_waitfor` | The model calls by agent entry point |
 | `cost_source` | `provider` when the provider priced the calls, `none` when nobody priced them, `null` for a run without model calls |
 | `artifact_bytes` | The size of the artifacts the run wrote |
 | `errors`, `error_codes` | How many run-level errors, and the distinct error codes seen anywhere in the run (`LOCATOR_NOT_FOUND`, `APP_UNREACHABLE`, ...), at most 20 |
-| `primary_error_code` | The first error the run recorded, which decided its status: a run-level error, else the failed attempt's verdict, else a step's. `null` for a clean run |
+| `primary_error_code` | The first error that determined run status (run-level error, failed attempt verdict, or step error), or `null` for a clean run |
 | `error_kinds` | For `ENGINE_FAILURE`, `MODEL_PROVIDER_FAILED`, and `ERROR`: the code and a kind read off the message against a closed list (`auth`, `rate-limit`, `overloaded`, `timeout`, `network`, `server`, `bad-request`, `device`, `daemon`, `browser`, `permission`, `not-found`, `memory`, `other`), as `MODEL_PROVIDER_FAILED:rate-limit`. Only the kind's name leaves the machine, never the message |
 
 Config features, absent when the config didn't load. Each is a count, a
@@ -222,8 +227,9 @@ CI runs count as the CI vendor, not as a machine, with no preferences file
 and no notice. A coding agent that sets `CI` in its shell, with no CI vendor
 around it, counts as the machine it runs on.
 
-In CI, only the environment variables turn telemetry off. Set
-`E2E_TELEMETRY_DISABLED: '1'` in the job's `env`.
+In CI, the environment variables and the config turn telemetry off. Set
+`E2E_TELEMETRY_DISABLED: '1'` in the job's `env`, or
+[`telemetry: false`](/reference/config#telemetry) in the config.
 
 ## In a fleet
 
@@ -234,9 +240,9 @@ notice, as in CI. Or set `E2E_TELEMETRY_DISABLED=1` to send nothing.
 
 ## Where it goes
 
-Events go to `eu.i.posthog.com`, a PostHog project that the e2e
-maintainers operate. PostHog keeps no person profile, stores no request
-address, and skips GeoIP for each event. The data is read in aggregate.
+Events go to `eu.i.posthog.com`, a PostHog project that the e2e maintainers
+operate. PostHog keeps no person profile, stores no request address, and
+disables GeoIP. The data is read in aggregate.
 
 Telemetry falls under the
 [security policy](https://github.com/e2e-inc/e2e/blob/main/SECURITY.md).
@@ -257,7 +263,9 @@ covers redaction, `--dry-run`, and bugs without `--repro`.
 ## The notice
 
 The first command, or the first `run()` or `explore()` from `e2e/runner`, prints a notice
-on stderr that tells how to opt out. It leaves `--reporter json` output
-intact. `e2e init` and `e2e telemetry` don't print it, so it waits for the
-next command. The notice shows again after a large change to the data
+on stderr that tells how to opt out. A command that loads the config prints
+it once the config leaves telemetry on. Another command prints it right before
+it sends. A command that sends nothing prints none. It leaves
+`--reporter json` output intact. `e2e init` and `e2e telemetry` don't print
+it, so it waits for the next command. The notice shows again after a large change to the data
 collected.

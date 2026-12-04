@@ -19,7 +19,9 @@ import type { JSONSchema7, Tool, ToolExecutionOptions, ToolSet } from 'ai';
 import type { z } from 'zod';
 import { loadAiSdk, loadAiSdkIfInstalled, loadedAiSdk } from '@e2e-dev/core/lib/agent/ai-sdk';
 import { GRAMMAR_TOOL_NAMES } from '@e2e-dev/core/lib/agent/action-names';
+import type { ExecutorObservation } from '@e2e-dev/core/lib/agent/executor';
 import { isFailedResult } from '@e2e-dev/core/lib/agent/loop-guards';
+import type { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
 import { codedMessage, ConfigurationError, errorMessage, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { describeIssue } from '@e2e-dev/core/lib/internal/standard-schema';
 import { redactError } from '@e2e-dev/core/lib/run/secrecy';
@@ -89,6 +91,16 @@ export function redactResult(result: McpToolResult, redact: (text: string) => st
   };
 }
 
+/**
+ * What a session's opening says of its first screen: which one it is, that
+ * later results are changes against it, and the tool that shows it.
+ */
+export function firstScreenLine(screen: Pick<ScreenPresenter, 'unlisted'>, observation: ExecutorObservation): string {
+  const named = `Screen: ${screen.unlisted(observation)}`;
+  if (observation.treeUnavailable === true) return `${named}; call {tool: "screenshot"} shows it.`;
+  return `${named}, not listed. Action results report changes against it; call {tool: "observe"} lists its nodes.`;
+}
+
 /** How much of a description the catalog shows per tool: its first sentence, bounded. */
 const CATALOG_SENTENCE_MAX = 160;
 
@@ -146,6 +158,14 @@ export function toolSignature(name: string, tool: ToolSet[string]): string {
   const required = new Set(schema.required ?? []);
   const args = Object.keys(schema.properties ?? {}).map((key) => (required.has(key) ? key : `${key}?`));
   return args.length === 0 ? name : `${name} {${args.join(', ')}}`;
+}
+
+/**
+ * The catalog tool `call` and `tools` name, or undefined. An own-property
+ * lookup: a name the tool object inherits (`constructor`, `toString`) is no tool.
+ */
+export function catalogTool(catalog: { readonly tools: ToolSet }, name: string): ToolSet[string] | undefined {
+  return Object.hasOwn(catalog.tools, name) ? catalog.tools[name] : undefined;
 }
 
 /** Explains why a name cannot be called on this target. */

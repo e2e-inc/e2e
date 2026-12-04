@@ -122,7 +122,7 @@ describe('e2e run argument parsing', () => {
     expect(runMock).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(2);
     expect(written(stderrSpy)).toMatch(
-      /^error: "--headed" is a flag, not a test file\. It arrived as a file because a "--" came before it; "(?:pnpm|npm run|yarn|bun run) test:e2e -- --headed" reaches e2e as "run -- --headed" when the package manager forwards the separator\. Run the CLI directly instead: (?:pnpm exec|npm exec --|yarn|bun run) e2e run --headed\n\(add --help for usage\)\n$/u,
+      /^error: "--headed" is a flag, not a test file\. It arrived as a file because a "--" came before it; "(?:pnpm|npm run|yarn|bun run) test:e2e -- --headed" reaches e2e as "run -- --headed" when the package manager forwards the separator\. Run the CLI directly instead: (?:pnpm exec|npm exec --|yarn exec --|bun run) e2e run --headed\n\(add --help for usage\)\n$/u,
     );
   });
 
@@ -131,7 +131,7 @@ describe('e2e run argument parsing', () => {
     expect(runMock).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(2);
     expect(written(stderrSpy)).toMatch(
-      /Run the CLI directly instead: (?:pnpm exec|npm exec --|yarn|bun run) e2e run --tag smoke tests\/b\.e2e\.ts\n/u,
+      /Run the CLI directly instead: (?:pnpm exec|npm exec --|yarn exec --|bun run) e2e run --tag smoke tests\/b\.e2e\.ts\n/u,
     );
   });
 
@@ -213,7 +213,7 @@ describe('e2e run argument parsing', () => {
     await invoke('run', '--max-failures', '3');
     expect(lastRunOptions().maxFailures).toBe(3);
     runMock.mockClear();
-    for (const value of ['0', '-1', '2.5', 'many']) {
+    for (const value of ['0', '-1', '2.5', 'many', '', '1e1']) {
       stderrSpy.mockClear();
       process.exitCode = undefined;
       await invoke('run', '--max-failures', value);
@@ -230,7 +230,7 @@ describe('e2e run argument parsing', () => {
     await invoke('run', '--max-duration', '2147483647');
     expect(lastRunOptions().maxDuration).toBe(2_147_483_647);
     runMock.mockClear();
-    for (const value of ['0', '-1', '2.5', '15m', '2147483648']) {
+    for (const value of ['0', '-1', '2.5', '15m', '2147483648', '', '0x10']) {
       stderrSpy.mockClear();
       process.exitCode = undefined;
       await invoke('run', '--max-duration', value);
@@ -274,6 +274,11 @@ describe('e2e run argument parsing', () => {
     const options = lastRunOptions();
     expect(options.shard).toEqual({ index: 2, total: 3 });
     expect(options.lastFailed).toBe(true);
+  });
+
+  it('maps --since-last-run to sinceLastRun', async () => {
+    await invoke('run', '--since-last-run');
+    expect(lastRunOptions()).toMatchObject({ sinceLastRun: true });
   });
 
   it('maps --changed-since to changedSince, which needs a ref', async () => {
@@ -467,12 +472,14 @@ describe('e2e run argument parsing', () => {
   });
 
   it('rejects negative and non-integer numeric flags with exit code 2', async () => {
-    for (const value of ['-1', '1.5', 'abc']) {
-      runMock.mockClear();
-      process.exitCode = undefined;
-      await invoke('run', '--retries', value);
-      expect(runMock).not.toHaveBeenCalled();
-      expect(process.exitCode).toBe(2);
+    for (const flag of ['--retries', '--workers']) {
+      for (const value of ['-1', '1.5', 'abc', '', ' ', '0x1', '1e1']) {
+        runMock.mockClear();
+        process.exitCode = undefined;
+        await invoke('run', flag, value);
+        expect(runMock, `${flag} '${value}'`).not.toHaveBeenCalled();
+        expect(process.exitCode, `${flag} '${value}'`).toBe(2);
+      }
     }
   });
 
@@ -597,7 +604,7 @@ describe('e2e list', () => {
     expect(process.exitCode).toBe(2);
     const stderr = written(stderrSpy);
     expect(stderr.startsWith('error: "--tag" is a flag, not a test file.')).toBe(true);
-    expect(stderr).toMatch(/Run the CLI directly instead: (?:pnpm exec|npm exec --|yarn|bun run) e2e list --tag smoke\n/u);
+    expect(stderr).toMatch(/Run the CLI directly instead: (?:pnpm exec|npm exec --|yarn exec --|bun run) e2e list --tag smoke\n/u);
     expect(stderr.endsWith('(add --help for usage)\n')).toBe(true);
   });
 
@@ -749,16 +756,16 @@ describe('e2e init argument parsing', () => {
   });
 
   it('reads none as no location, and --no-install as declining the install', async () => {
-    await invoke('init', '--engine', 'none', '--gateway', 'none', '--skills', 'none', '--mcp', 'none', '--no-install');
+    await invoke('init', '--gateway', 'none', '--skills', 'none', '--mcp', 'none', '--no-install');
     expect(initMock).toHaveBeenCalledExactlyOnceWith(
       process.cwd(),
-      expect.objectContaining({ engines: [], gateway: 'none', skills: [], mcp: [], install: false }),
+      expect.objectContaining({ gateway: 'none', skills: [], mcp: [], install: false }),
     );
   });
 
   it.each([
-    [['--engine', 'playwright'], 'error: --engine: unknown engine "playwright"; expected web, mobile, none'],
-    [['--engine', 'web,none'], 'error: --engine: none cannot be combined with other values'],
+    [['--engine', 'playwright'], 'error: --engine: unknown engine "playwright"; expected web, mobile, electron, desktop'],
+    [['--engine', 'none'], 'error: --engine: unknown engine "none"; expected web, mobile, electron, desktop'],
     [['--gateway', 'anthropic'], 'Allowed choices are vercel, openrouter, openai-compatible, chatgpt, copilot, opencode-console, grok, none.'],
     [['--example'], 'error: --example without a name asks which example, and --yes skips the prompts; name one of with-vite'],
     [['--example', 'my-app'], 'unknown example "my-app"; expected with-vite'],
@@ -833,7 +840,10 @@ describe('e2e explore without a config', () => {
   it('goes on to explore once init is ready', async () => {
     terminal(true);
     initMock.mockImplementation(async () => {
-      writeFileSync(path.join(dir, 'e2e.config.ts'), "export default { targets: [{ name: 'local', platform: 'test' }] };\n");
+      writeFileSync(
+        path.join(dir, 'e2e.config.ts'),
+        `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { targets: [{ name: 'local', engine: defineEngine({ name: 'stub', version: '1.0.0', spiVersion: 1, platform: 'test' }) }] };\n`,
+      );
       return { ...initOutcome(0), ready: true };
     });
     await invoke('explore');
@@ -859,7 +869,10 @@ describe('e2e explore without a config', () => {
 
   it('leaves a project with a config alone', async () => {
     terminal(true);
-    writeFileSync(path.join(dir, 'e2e.config.ts'), "export default { targets: [{ name: 'local', platform: 'test' }] };\n");
+    writeFileSync(
+      path.join(dir, 'e2e.config.ts'),
+      `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { targets: [{ name: 'local', engine: defineEngine({ name: 'local', version: '1.0.0', spiVersion: 1, platform: 'test' }) }] };\n`,
+    );
     await invoke('explore');
     expect(initMock).not.toHaveBeenCalled();
   });
@@ -914,6 +927,7 @@ describe('e2e --version and --help', () => {
       '--grep',
       '--grep-invert',
       '--changed-since',
+      '--since-last-run',
       '--last-failed',
       '--shard',
       '--pass-with-no-tests',
@@ -1302,6 +1316,73 @@ describe('e2e telemetry', () => {
     expect(printedEvents().filter((event) => event.event === 'e2e_cli_session').map((event) => event.properties['command'])).toEqual(['init']);
     await invoke('list');
     expect(written(stderrSpy)).toContain('e2e collects anonymous usage telemetry');
+  });
+
+  it('names telemetry: false in the project config as the reason', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'e2e-cli-telemetry-config-'));
+    try {
+      const off = path.join(dir, 'off.config.mjs');
+      writeFileSync(off, "export default { telemetry: false, targets: [] };\n");
+      await invoke('telemetry', '--config', off);
+      expect(written(stdoutSpy)).toContain('Status: disabled (telemetry: false in the project config)\n');
+      expect(written(stdoutSpy)).toContain('No usage data is sent for this project.\n');
+      expect(printedEvents()).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails a --config that is missing or does not load, before saving anything', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'e2e-cli-telemetry-config-'));
+    try {
+      await invoke('telemetry', 'disable', '--config', path.join(dir, 'typo.config.mjs'));
+      expect(written(stderrSpy)).toContain('CONFIG_NOT_FOUND');
+      expect(written(stdoutSpy)).not.toContain('Status:');
+      expect(process.exitCode).toBe(2);
+      await invoke('telemetry');
+      expect(written(stdoutSpy)).toContain('Status: enabled\n');
+
+      const broken = path.join(dir, 'broken.config.mjs');
+      writeFileSync(broken, "export default { telemetry: 'no', targets: [] };\n");
+      await invoke('telemetry', '--config', broken);
+      expect(written(stderrSpy)).toContain('telemetry must be a boolean, got "no"');
+      expect(process.exitCode).toBe(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reports a nearest config that does not load and prints the status without it', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'e2e-cli-telemetry-config-'));
+    const cwd = process.cwd();
+    try {
+      writeFileSync(path.join(dir, 'e2e.config.mjs'), "export default { telemetry: 'no', targets: [] };\n");
+      process.chdir(dir);
+      await invoke('telemetry');
+      expect(written(stderrSpy)).toContain('the project config did not load, so the status leaves it out: telemetry must be a boolean, got "no"');
+      expect(written(stdoutSpy)).toContain('Status: enabled\n');
+      expect(process.exitCode).toBe(0);
+    } finally {
+      process.chdir(cwd);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('prints no notice and sends nothing for any command that loads a config with telemetry: false', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'e2e-cli-telemetry-config-'));
+    try {
+      const off = path.join(dir, 'e2e.config.mjs');
+      writeFileSync(off, `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { telemetry: false, targets: [{ name: 'web', engine: defineEngine({ name: 'stub', version: '1.0.0', spiVersion: 1, platform: 'web' }) }] };\n`);
+      await invoke('doctor', '--config', off, '--json');
+      expect(written(stderrSpy)).not.toContain('e2e collects anonymous usage telemetry');
+      expect(printedEvents()).toEqual([]);
+      // The next invocation, without the config, sends and prints the notice as usual.
+      await invoke('list');
+      expect(written(stderrSpy)).toContain('e2e collects anonymous usage telemetry');
+      expect(printedEvents().map((event) => event.properties['command'])).toEqual(['list']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('records the run event from the report the run returned, with the flag names only', async () => {

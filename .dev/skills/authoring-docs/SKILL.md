@@ -11,7 +11,7 @@ Readers skim. They read the headings, the first sentence of each section,
 the code blocks, and the tables, then leave. Write for that reader. Show the
 fast path first and fold everything else.
 
-Model pages: `docs/bug-bash.mdx` and `docs/quickstart.mdx`. When in doubt,
+Model pages: `docs/explore.mdx` and `docs/quickstart.mdx`. When in doubt,
 copy their shape.
 
 ## IMPORTANT: shorten every page
@@ -57,13 +57,13 @@ of three kinds, and work them in this order.
 
    Keep a guarantee the reader would otherwise doubt, even when it reads
    like "works as it does locally". Check whether another page says it can
-   fail. `browser.mdx` says a provider without `downloads` fails, so a
+   fail. `reference/web.mdx` says a provider without `downloads` fails, so a
    provider page keeps the line that downloads work.
 2. **Merge what's said twice.** Each fact has one place.
    - A lede paragraph that previews a section becomes a link to it.
    - A "Before you start" whose items fit in two short sentences becomes a
      `Note` in the first task. Keep the section when its items need
-     bullets, as in `docs/bug-bash.mdx`.
+     bullets, as in `docs/explore.mdx`.
    - A section that explains one option moves under the config that sets
      it.
    - A list and a table that describe the same fields become one table,
@@ -111,8 +111,30 @@ Shortening adds claims. Check each new sentence:
 - Not `skills/e2e/`. Agents read it start to finish, and the interactive
   components don't render there.
 - `unslop` still applies to every sentence. This skill adds structure and
-  tone on top. Where they disagree, this skill wins on docs pages: keep the
-  STE sentence and paragraph limits, and write no first person.
+  the guide-vs-reference boundary on top. Keep prose plain, human, and
+  concrete.
+
+## Guides vs. reference
+
+Keep user guides and API reference pages cleanly separated:
+
+- **Guides (every page outside `docs/reference/`)** teach a developer how to
+  get something done and what behavior to expect. Don't bury readers in
+  internal algorithms, byte caps, heuristic details, or `UPPER_SNAKE` error
+  code lists. For accurate, non-duplicated facts, either move them to the
+  matching `docs/reference/` page in the same PR and link there, or fold
+  them into an `Accordion` when no reference page exists (or until a move
+  lands). Delete only obsolete claims, repetition, and implementation steps
+  users never act on. Diagnostic lookup tables (such as `step.cache.write`
+  in `docs/cache.mdx`) stay where readers look them up.
+- **Reference (`docs/reference/`)** is the complete lookup: exact option
+  types, defaults, limits, error codes, edge cases, and report fields live
+  here.
+
+Guides and deep dives are the same kind of page. A walkthrough of one task
+(`docs/page-object-model.mdx`) and an explainer of how something works
+(`docs/security.mdx`, `docs/self-healing.mdx`) both go in the one "Guides"
+group in `docs/docs.json`. Don't add a separate "Deep dive" group.
 
 ## Page skeleton
 
@@ -164,7 +186,8 @@ description: <one sentence: what the reader can do after this page>
 
 ## Vendor logos
 
-The sidebar shows no icons. Don't set `icon:` in a page's frontmatter;
+The sidebar shows an icon on each group (`icon` on the group in
+`docs/docs.json`), never on a page. Don't set `icon:` in a page's frontmatter;
 `pnpm docs:check` fails on one.
 
 **A vendor page gets the vendor's logo on its cards.** A vendor page is
@@ -251,27 +274,31 @@ Rules:
 - About one screen of visible content between two headings. If more,
   fold it, cut it, or split the section.
 
-## Tone: 80% ASD-STE100
+## Tone: plain developer English
 
-Follow Simplified Technical English for sentences and words. Relax it where
-it would make the docs sound robotic.
+Write the way a helpful senior engineer explains something to a teammate:
+clear, direct, and natural. Avoid both marketing fluff and robotic
+spec-manual prose.
 
-Keep:
+Do:
 
-- **Short sentences.** Procedure: 20 words or fewer. Description: 25 words
-  or fewer.
-- **One instruction per sentence.** "Start the app. Then run the test."
-  Not "Start the app and then run the test, making sure that...".
-- **Imperative for procedures**: "Install the skill." Not "You will want to
-  install the skill."
-- **Active voice, present tense**: "e2e downloads a browser." Not "A browser
-  will be downloaded."
-- **Condition or warning first, then the instruction**: "When `CI` is set,
-  e2e ignores `reuseExisting`. Use port `0`."
-- **Short paragraphs**: 1-3 sentences.
-- **One term for one concept** across the site. A step is a step, a run is
-  a run. Don't rotate synonyms for variety.
-- **Simple words**:
+- **Write naturally.** Use contractions (`don't`, `it's`, `doesn't`,
+  `you'll`) and natural phrasing (`once`, not `one time`; `otherwise`, not
+  `Else`; `doesn't call a model`, not `makes no model calls`).
+- **Keep `"that"` when dropping it makes a reader backtrack.** Write "the
+  tests that a filter skipped" instead of "the tests a filter left out".
+- **Vary sentence length.** Keep procedures crisp (one step per sentence),
+  but let explanatory sentences breathe so paragraphs don't read like a
+  staccato list of 10-word stubs.
+- **Use active voice and present tense**: "e2e downloads a browser", not "A
+  browser will be downloaded." Say `e2e` instead of `the runner` in guides
+  unless the distinction matters.
+- **Put the condition first**: "In CI, e2e ignores `reuseExisting`. Use port
+  `0` instead."
+- **Keep paragraphs short** (1-3 sentences) and put the main point first.
+- **Stay consistent on terminology.** A step is a step, a run is a run.
+  Don't rotate synonyms for variety.
+- **Prefer plain words**:
 
   | Write | Not |
   | --- | --- |
@@ -279,24 +306,29 @@ Keep:
   | make sure | ensure |
   | start, stop | initiate, terminate |
   | show | display |
-  | examine, check | inspect, verify (for the reader's action) |
+  | check | inspect, verify (for a reader's action) |
   | about | approximately |
-  | one time | once (as a count) |
+  | once | one time |
+  | otherwise | else (in prose) |
   | to | in order to |
   | if, when | in the event that |
   | (cut) | simply, just, easily, seamlessly, powerful, load-bearing |
 
-Relax:
+Avoid:
 
-- Contractions are fine: "don't", "it's", "you'll".
-- Product and API names stay as they are: `agent.act`, replay cache,
-  fixture, target, engine.
-- "You" is fine for descriptions. Procedures still use the imperative.
-- Page titles can use the term people search for, `-ing` forms included:
-  "Signing in", "Debugging".
-- "Can" for capability is fine: "The agent can start one subagent for each
-  area."
-- When an STE phrasing reads worse than the plain one, use the plain one.
+- **Implementation leaks in guides.** Don't dump internal algorithms,
+  byte/line truncation thresholds, or heuristic rules into top-level guide
+  prose. Move accurate facts to `docs/reference/` and link there, or fold
+  them into an `Accordion` if the topic has no reference page.
+- **Error code dumps in guides.** Say what happens ("e2e stops with a config
+  error") instead of sprinkling `UPPER_SNAKE` codes into every paragraph.
+  Leave exact codes to `docs/reference/errors.mdx` and reference tables.
+- **Edge-case sections before the happy path.** At the section level, show
+  the common workflow first and move rare edge cases down or into an
+  `Accordion` or reference page. Within a sentence, still put the condition
+  first and keep any caveat right beside its claim.
+- **Em dashes, en dashes, or spaced hyphens as dash substitutes.** Use
+  periods, commas, or colons.
 
 Before and after:
 
@@ -304,14 +336,17 @@ Before and after:
 Before: In order to ensure that your app is able to handle multiple explorers
         simultaneously, you'll want to either reuse an existing server or
         configure a dynamic port.
-After:  Make sure the app can serve many explorers at the same time. Start the
-        app one time and set `reuseExisting: true`, or set port `0`.
+After:  Make sure your app can serve several explorers at once. Either start
+        the app once with `reuseExisting: true`, or use port `0`.
 ```
 
 ```
-Before: The wizard will then proceed to write out a config file as well as an
-        example test, after which dependencies are added.
-After:  The wizard writes a config and an example test, and adds dependencies.
+Before: A log of up to 40 lines inside 8 KiB is quoted whole; otherwise the
+        quote keeps up to 20 lines from each end, with `[startup output
+        omitted]` between them, and for a log past 8 KiB those lines come
+        from its first and last 4 KiB.
+After:  e2e quotes short logs in full and trims longer ones to the start and
+        end. See the command reference for the exact truncation limits.
 ```
 
 ## Rewriting a legacy page
@@ -428,8 +463,9 @@ Each group opens with one table, one row per entry. Keep it to the minimum:
 - A short example. Show a default as a code comment: `// default: 5000`.
 - Accepted values as a list or a table. Errors as a `| Throws | When |` table.
 - At most one `<Note>`. `<Warning>` only for data loss or a leaked secret.
-- TypeScript declarations keep their JSDoc, in the entry or under
-  `## Types`. They are the contract.
+- TypeScript declarations show signatures and types only, with no JSDoc,
+  in the entry or under `## Types`. A default, limit, unit, or error goes in
+  the entry's prose or tables, stated once.
 - No Version History section; nothing reliable feeds it.
 
 ### Keep every fact
@@ -444,7 +480,8 @@ Each group opens with one table, one row per entry. Keep it to the minimum:
 
 `docs/<language>/<path>.mdx` translates `docs/<path>.mdx`: `docs/ja/` is
 Japanese, `docs/zh/` Simplified Chinese, `docs/cs/` Czech, `docs/es/` Spanish,
-`docs/pt/` Brazilian Portuguese, `docs/hi/` Hindi, `docs/fr/` French, `docs/pl/` Polish. Each language's
+`docs/pt/` Brazilian Portuguese, `docs/hi/` Hindi, `docs/fr/` French,
+`docs/pl/` Polish, `docs/id/` Indonesian, and `docs/uk/` Ukrainian. Each language's
 README ([`docs/ja/README.md`](../../../docs/ja/README.md),
 [`docs/zh/README.md`](../../../docs/zh/README.md),
 [`docs/cs/README.md`](../../../docs/cs/README.md),
@@ -452,7 +489,9 @@ README ([`docs/ja/README.md`](../../../docs/ja/README.md),
 [`docs/pt/README.md`](../../../docs/pt/README.md),
 [`docs/hi/README.md`](../../../docs/hi/README.md),
 [`docs/fr/README.md`](../../../docs/fr/README.md),
-[`docs/pl/README.md`](../../../docs/pl/README.md)) has its rules, style,
+[`docs/pl/README.md`](../../../docs/pl/README.md),
+[`docs/id/README.md`](../../../docs/id/README.md),
+[`docs/uk/README.md`](../../../docs/uk/README.md)) has its rules, style,
 and glossary.
 
 Translations are best effort. English is the source of truth and every

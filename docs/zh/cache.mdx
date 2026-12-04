@@ -5,7 +5,15 @@ description: 无需调用模型即可回放已验证的智能体操作，并在�
 "twitter:image": "https://e2e.com/docs/images/og/cache.png?v=d035986b13"
 ---
 
+import { VideoCard } from '../snippets/video-card.jsx';
+
 回放缓存会在后续检查验证结果后，记录 `agent.act()` 步骤的操作。下次运行时，运行器会回放这些操作，无需调用模型。当控件或预期的结束状态不再匹配时，智能体会从当前屏幕接管。参阅[自修复测试](/self-healing)。
+
+<VideoCard
+  id="FHTMtH0v4SI"
+  title="e2e 的智能体缓存如何工作？"
+  subtitle="在这个视频中，Kacper 演示 e2e 如何在不调用模型的情况下回放智能体的操作，以及应用变化时会发生什么。"
+/>
 
 `agent.assert`、`agent.waitFor` 和 `agent.extract` 始终实时执行。运行摘要会统计各种结果：
 
@@ -47,7 +55,7 @@ test('adds an item', async ({ app, agent, screen }) => {
 | `kept` | 条目保持原样。 |
 | `unconfirmed` | 未保存：步骤之后没有检查通过。在测试结束时添加定位器断言、引擎断言或 `agent.assert`，或使用 `locator.waitFor()` 或 `agent.waitFor` 等待状态。 |
 | `evicted` | 条目已删除：回放以失败或修复结束，或在尝试失败前没有检查确认它。 |
-| `no-change` | 未录制任何内容：没有控件出现、消失或改变状态，路由也没有变化。这也包括唯一变化发生在[其他网站的框架](/browser#reach-into-an-iframe)中的步骤。这类步骤每次运行都实时执行。 |
+| `no-change` | 未录制任何内容：没有控件出现、消失或改变状态，路由也没有变化。这也包括唯一变化发生在[其他网站的框架](/reference/web)中的步骤。这类步骤每次运行都实时执行。 |
 | `not-written` | 未保存：存储拒绝了写入或录制记录，例如记录超过文件存储的大小限制。 |
 
 未执行任何操作的步骤不会录制任何内容，也不会报告 `write`。

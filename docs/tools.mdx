@@ -1,6 +1,6 @@
 ---
 title: Project tools
-description: Add tools for test APIs, data setup, and device operations.
+description: "Give the AI agent custom tools with defineTool, such as calls to your test API, data setup, and device operations, to use while it works on a goal."
 "og:image": "https://e2e.com/docs/images/og/tools.png?v=8747047102"
 "twitter:image": "https://e2e.com/docs/images/og/tools.png?v=8747047102"
 ---
@@ -50,12 +50,11 @@ await expect(screen.getByText('Order confirmed')).toBeVisible();
 ```
 
 <Note>
-The config load fails with `INVALID_CONFIG` for a tool named like a
-grammar verb (`tap`, `screenshot`) or a tool the harness adds:
+Avoid naming a custom tool after built-in actions (`tap`, `screenshot`,
 `complete_step`, `locate`, `run_code`, `test_lines`, `start_recording`,
-`stop_recording`, or `report_finding`. It also fails for a value
-`defineTool` didn't build, and for `tools` on an entry with a custom
-`executor`.
+`stop_recording`, or `report_finding`), because reserved names fail config
+validation. Always wrap tools with `defineTool`, and don't combine `tools`
+with a custom `executor`.
 </Note>
 
 ## Declare what a tool does

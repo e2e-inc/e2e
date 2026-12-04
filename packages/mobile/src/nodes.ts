@@ -370,9 +370,14 @@ function isAndroidClass(type: string | undefined): boolean {
   return type !== undefined && type.includes('.');
 }
 
+/** An element type without the `XCUIElementType` prefix a WebDriver-backed iOS snapshot may carry. */
+function elementType(type: string): string {
+  return type.replace(/^XCUIElementType(?=[A-Z])/, '');
+}
+
 /** One element-type spelling for `NavigationBar`, `XCUIElementTypeNavigationBar`, `navigation-bar`, and `android.widget.NavigationBar` alike. */
 function normalizeKind(type: string): string {
-  const simple = type.slice(type.lastIndexOf('.') + 1).replace(/^XCUIElementType(?=[A-Z])/, '');
+  const simple = elementType(type.slice(type.lastIndexOf('.') + 1));
   return simple
     .replaceAll(/([a-z0-9])([A-Z])/g, '$1-$2')
     .replaceAll(/[\s_]+/g, '-')
@@ -395,16 +400,62 @@ function roleOf(kind: string, android: boolean, parentKind: string | undefined):
 }
 
 /**
+ * The kind of the nearest ancestor that is not an `Other` wrapper. XCTest can
+ * nest a tab bar's buttons in one, as it does for the whole app after a
+ * document picker closes, and the tab bar still says what they are.
+ */
+function containerKind(parent: ProjectedNode | undefined): string | undefined {
+  let node = parent;
+  while (node?.kind === 'other') node = node.parent;
+  return node?.kind;
+}
+
+/**
  * The role an app declared beside the platform's class: Android's heading
  * flag (React Native's `accessibilityRole="header"`), else the localized role
  * description React Native writes for the roles Android has no class for
  * (`Tab`, `Tab List`, `Radio Group`), read through the words it spells into
  * an iOS value. Undefined when neither names a contract role.
+ *
+ * `Link` is not among those words: iOS reports a link as a `Link` element,
+ * which is a `link` already. On Android a `Link`-described node is a `link`
+ * unless it only echoes its link span ({@link echoedLinks}).
  */
-function describedRole(source: RawNode): string | undefined {
+function describedRole(source: RawNode, echoesLink: boolean): string | undefined {
   if (source.heading === true) return 'heading';
   if (source.roleDescription === undefined) return undefined;
+  if (describesLink(source)) return echoesLink ? undefined : 'link';
   return REACT_NATIVE_ROLE_DESCRIPTIONS[source.roleDescription.toLowerCase()];
+}
+
+/** Whether React Native described a node as a `Link` (`role="link"`). */
+function describesLink(node: RawNode): boolean {
+  return node.roleDescription?.toLowerCase() === 'link';
+}
+
+/**
+ * The link spans that echo the `Text` they sit in, each with that `Text`'s
+ * position. Before React Native 0.84, a `Text` with `role="link"`
+ * (expo-router's `Link`) holds a virtual `Button` child for its link span,
+ * described as a `Link` and named by the span's text. A tap on the text lands on
+ * that button, so the button is the link and the text keeps its class role,
+ * also when an `accessibilityLabel` gives the text a different name.
+ */
+function echoedLinks(raw: readonly RawNode[], parents: readonly (number | undefined)[]): ReadonlyMap<number, number> {
+  const echoes = new Map<number, number>();
+  raw.forEach((node, position) => {
+    const parent = parents[position];
+    if (parent === undefined || !describesLink(node) || kindOf(node) !== 'button') return;
+    const text = raw[parent] as RawNode;
+    const name = rawName(node);
+    if (name !== undefined && describesLink(text) && nonEmpty(text.label) === name) echoes.set(position, parent);
+  });
+  return echoes;
+}
+
+/** The name an Android node goes by: its content description, else its label. */
+function rawName(node: RawNode): string | undefined {
+  return nonEmpty(node.contentDescription) ?? nonEmpty(node.label);
 }
 
 /**
@@ -450,6 +501,41 @@ function foldedPlaceholder(
 /** The string itself, or undefined for an absent or empty one. */
 function nonEmpty(value: string | undefined): string | undefined {
   return value === undefined || value === '' ? undefined : value;
+}
+
+/**
+ * What `getAttribute` reads on a device node, under the names an Appium
+ * suite asks for:
+ * - `label`: the accessibility label, as Detox defines it. On iOS the label;
+ *   on Android the content description, else the node's text. An Android
+ *   field showing only its hint has no `text` key and gets no `label`. An
+ *   empty described field has `text: ""` and keeps `label` and `content-desc`.
+ * - `resource-id`: the test id (Android resource id, iOS accessibility identifier).
+ * - `class`: the Android class, or the iOS element type without its
+ *   `XCUIElementType` prefix. Also the tag name.
+ * - `content-desc`: Android only.
+ * - `placeholder`.
+ *
+ * Undefined when the node carries none of them.
+ */
+function nodeAttributes(
+  source: RawNode,
+  android: boolean,
+  projected: { readonly identifier: string | undefined; readonly placeholder: string | undefined },
+): Record<string, string> | undefined {
+  const description = nonEmpty(source.contentDescription);
+  const descriptionOnly = source.text === '' ? nonEmpty(source.label) : undefined;
+  const contentDescription = android ? (description ?? descriptionOnly) : undefined;
+  const ownText = source.hintShowing === true ? undefined : nonEmpty(source.label);
+  const entries: [string, string | undefined][] = [
+    ['label', android ? (contentDescription ?? ownText) : nonEmpty(source.label)],
+    ['resource-id', projected.identifier],
+    ['class', nonEmpty(source.type === undefined ? undefined : elementType(source.type))],
+    ['content-desc', contentDescription],
+    ['placeholder', projected.placeholder],
+  ];
+  const present = entries.filter((entry): entry is [string, string] => entry[1] !== undefined);
+  return present.length === 0 ? undefined : Object.fromEntries(present);
 }
 
 /**
@@ -599,6 +685,8 @@ export function projectSnapshot(
 ): ProjectedSnapshot {
   const viewport = options.viewport ?? viewportOf(raw);
   const parents = parentPositions(raw);
+  const echoes = echoedLinks(raw, parents);
+  const echoedTexts = new Set(echoes.values());
   const children = new Map<number, number[]>();
   const roots: number[] = [];
   parents.forEach((parent, position) => {
@@ -624,7 +712,7 @@ export function projectSnapshot(
     // `Other`: it is the role the app declared, and iOS had no trait for it.
     // Only an `Other` carries that encoding; a native control's value is its own.
     const spelled = android || kind !== 'other' ? undefined : reactNativeValue(source.value);
-    const role = editableRole(spelled?.role ?? describedRole(source) ?? roleOf(kind, android, parent?.kind), source.editable);
+    const role = editableRole(spelled?.role ?? describedRole(source, echoedTexts.has(position)) ?? roleOf(kind, android, containerKind(parent)), source.editable);
     const editable = source.editable === true || (role !== undefined && TEXT_INPUT_ROLES.has(role));
     const value = showsHint(source, android, editable) ? '' : spelled === undefined ? source.value : spelled.value;
     // iOS names a secure field by class; UIAutomator flags a password
@@ -638,6 +726,7 @@ export function projectSnapshot(
     const label = folded === undefined ? nonEmpty(source.label) : folded.label;
     const name = nonEmpty(source.contentDescription) ?? label;
     const placeholder = folded?.placeholder ?? nonEmpty(source.placeholder);
+    const attributes = nodeAttributes(source, android, { identifier, placeholder });
     const projected: { node: SemanticNode | undefined } = { node: undefined };
     const entry: ProjectedNode = {
       id,
@@ -652,8 +741,12 @@ export function projectSnapshot(
     index.push(entry);
     const childNodes = kids.filter((child) => child !== folded?.child).map((child) => build(child, entry, onKeyboard));
     const covered = !onKeyboard && source.focused !== true && underKeyboard(source.rect, options.keyboard) && childNodes.every((child) => child.states?.hidden === true);
+    // An echoing link span takes the disabled state of its `Text`, which
+    // React Native sets on the `Text` alone.
+    const echoedText = echoes.get(position);
+    const disabled = source.enabled === false || (echoedText !== undefined && (raw[echoedText] as RawNode).enabled === false);
     const states = {
-      ...(source.enabled === false ? { disabled: true } : {}),
+      ...(disabled ? { disabled: true } : {}),
       ...(source.selected === true ? { selected: true } : {}),
       ...(source.focused === true ? { focused: true } : {}),
       ...(source.visibleToUser === false || covered ? { hidden: true } : {}),
@@ -683,7 +776,7 @@ export function projectSnapshot(
         : { value }),
       ...(secure ? { inputPurpose: 'password' as const } : {}),
       ...(Object.keys(states).length === 0 ? {} : { states }),
-      ...(placeholder === undefined ? {} : { attributes: { placeholder } }),
+      ...(attributes === undefined ? {} : { attributes }),
       // The accessibility identifier (iOS) or resource id (Android) is the node's test id.
       ...(identifier === undefined ? {} : { testId: identifier }),
       ...(source.rect === undefined ? {} : { rect: { ...source.rect } }),

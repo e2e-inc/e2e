@@ -1,6 +1,6 @@
 ---
 title: From Detox
-description: Use your existing app build and testIDs with screen, expect, and agent goals.
+description: "Migrate from Detox to e2e with your existing app build and testIDs, and a map of each Detox call to screen, expect, and agent goals."
 "og:image": "https://e2e.com/docs/images/og/migrate/detox.png?v=1715664ae0"
 "twitter:image": "https://e2e.com/docs/images/og/migrate/detox.png?v=1715664ae0"
 ---
@@ -31,7 +31,7 @@ props work with `getByTestId` on both platforms.
 
 </SetupPrompt>
 
-For a migration that spans several sessions, the [`migrate-to-e2e` skill](/coding-agents#migrate-an-existing-suite) records what moved in a progress file and keeps the old suite running until you retire each test.
+For a migration that spans several sessions, the [`migrate-to-e2e` skill](/migrate#let-an-agent-migrate-the-suite) records what moved in a progress file and keeps the old suite running until you retire each test.
 
 ## Port the config
 
@@ -43,6 +43,7 @@ For a migration that spans several sessions, the [`migrate-to-e2e` skill](/codin
 | `devices.<name>.device.type` | `mobile({ device: 'iPhone 17' })` |
 | `configurations` | `targets`, one engine per platform |
 | Jest `maxWorkers` | `workers`, one per device |
+| Jest `globalSetup`, `globalTeardown` | [Services](/services), or start dependencies before the run |
 | `apps.<name>.launchArgs` | `app.launchArguments` on the target. Use an object with the same keys, or a list of strings for each platform. On Android, each key is a separate typed extra on the launch intent. Detox puts all keys as strings in one `launchArgs` bundle extra, so change code that reads `getIntent().getBundleExtra("launchArgs")`. On iOS, each key is a `UserDefaults` argument: `false` becomes `NO`, and a string such as `a b` or `-1` gets quotes. If the app reads `ProcessInfo.processInfo.arguments`, use the list format. Nested objects are not supported |
 | `launchApp({ permissions })` | `app.permissions` on the target: `grant`, `deny`, `reset` for `YES`, `NO`, `unset`. More names are [planned](#planned) |
 
@@ -122,6 +123,7 @@ test('shows the home screen', async ({ agent, app, screen }) => {
 | `.swipe('up', 'fast')` | `.swipe({ direction: 'down', momentum: 'fast' })`. Detox names the finger's direction, e2e the content's |
 | `list.scroll(200, 'down')` | `list.swipe({ direction: 'down' })`, with no offset |
 | `waitFor(el).toBeVisible().whileElement(list).scroll(...)` | `list.scrollUntilVisible(el)`, with `{ direction: 'up' }` when Detox scrolls up |
+| `list.scrollTo('bottom')`, `scrollTo('top')` | `list.scrollTo('bottom')`, `list.scrollTo('top')` |
 
 ### Expectations
 
@@ -152,7 +154,7 @@ test('shows the home screen', async ({ agent, app, screen }) => {
 | `device.shake()` | `device.shake()`, on a local simulator or emulator |
 | `device.setBiometricEnrollment(true)` | `device.enrollBiometrics('faceid', true)` |
 | `device.matchFace()`, `unmatchFace()`, `matchFinger()`, `unmatchFinger()` | `device.setBiometrics('faceid' \| 'touchid', 'match' \| 'nonmatch')` |
-| `device.takeScreenshot()` | `app.screenshot('label')`, or [`toHaveScreenshot`](/visual-testing) to compare |
+| `device.takeScreenshot()`, `element.takeScreenshot(name)` | `app.screenshot('label')`, `locator.screenshot('label')`, or [`toHaveScreenshot`](/visual-testing) to compare |
 | `device.getPlatform()` | The `platform` fixture |
 | `:ios:` / `:android:` in a test name | `{ platforms: ['ios'] }` on the test |
 
@@ -169,15 +171,13 @@ on purpose.
 | `by.id('x').and(by.text('y'))` | `.filter({ hasText })`, or `device.locator('id=x label="y"')` |
 | `system.element(by.system.label('Allow'))` | `device.alert('accept' \| 'dismiss')`, or `app.permissions` so no prompt shows |
 | `.longPressAndDrag()`, `.swipe()` offset | `.dragTo(target)`, `screen.swipe({ from, to })` |
-| `.scrollTo('bottom')` | `list.scrollUntilVisible(lastRow)`, or the first row with `{ direction: 'up' }` |
 | `.tapBackspaceKey()` | `.fill(t)` with the shorter text |
 | `.setDatePickerDate()`, `.setColumnToValue()`, `.adjustSliderToPosition()` | An `agent.act` goal, or `screen.swipe({ from, to })` on a slider |
 | `permissions` for `health`, `homekit`, `speech`, `faceid`, `userTracking`; values `always`, `inuse`, `limited` | Tap the prompt's button, or `device.alert('accept')` |
 | `device.sendUserNotification()`, `.pinch()` | `client.apps.push()`, `client.interactions.pinch()` on [`unstable_raw`](/reference/mobile#unstable_raw) |
 | `launchApp({ languageAndLocale })` | On iOS, `app.launchArguments: { AppleLanguages: ['fr'], AppleLocale: 'fr_FR' }`, see [Run the app in another language](/mobile#run-the-app-in-another-language) |
-| Jest `globalSetup`, `globalTeardown` | Start dependencies before the run |
 | `device.reverseTcpPort()` | Run `adb reverse` in a CI step |
-| `.getAttributes()` | `.textContent()`, `.inputValue()`, `.isEnabled()`, `.isVisible()`, `.isChecked()`, `.boundingBox()` |
+| `.getAttributes()` | `.textContent()`, `.inputValue()`, `.getAttribute()`, `.isEnabled()`, `.isVisible()`, `.isChecked()`, `.boundingBox()` |
 | `device.setStatusBar()` | `xcrun simctl status_bar`. `toHaveScreenshot` holds the status bar fixed |
 
 ### Not yet

@@ -1,8 +1,9 @@
 ---
 title: Visual comparison
-description: Compare the screen, or one element, against a stored screenshot on the web, iOS, and Android with the same test.
+description: "Add visual regression testing with toHaveScreenshot, which compares the screen or one element against a stored screenshot on web, iOS, and Android with the same test."
 "og:image": "https://e2e.com/docs/images/og/visual-testing.png?v=4929216b19"
 "twitter:image": "https://e2e.com/docs/images/og/visual-testing.png?v=4929216b19"
+keywords: [screenshot, visual regression, snapshot]
 ---
 
 import { Video } from './snippets/video.jsx';
@@ -28,7 +29,14 @@ test('checkout looks right', async ({ app, screen }) => {
 ```
 
 `expect(screen)` compares the whole screen. `expect(locator)` scrolls its
-one match into view and compares that box.
+one match into view and compares that box. `clip` compares one rectangle of
+the screen, and on the web and Electron `{ fullPage: true }` compares the
+whole scrollable page:
+
+```ts
+await expect(screen).toHaveScreenshot('landing.png', { fullPage: true });
+await expect(screen).toHaveScreenshot('header.png', { clip: { x: 0, y: 0, width: 1280, height: 80 } });
+```
 
 ## Stored screenshots
 
@@ -70,11 +78,11 @@ Take the screenshots on the machine that renders them in CI: a Linux
 runner for the web and Android, a macOS runner with the same simulator for
 iOS.
 
-Without `--update-snapshots`, a CI run never writes into the project. A
-missing screenshot fails the test, and the run saves it in the test's
-results at `snapshots/<path in the project>` for you to download and
-commit. To write all of them at one time, run `--update-snapshots` in a job
-like the test job:
+Without `--update-snapshots`, CI never writes into your repo. A missing
+snapshot fails the test and saves the new image under
+`.e2e/results/.../snapshots/` so you can download and commit it. To
+regenerate all baselines at once, add a manual workflow with
+`--update-snapshots`:
 
 ```yaml title=".github/workflows/screenshots.yml"
 name: Update screenshots
@@ -134,9 +142,9 @@ On the web, e2e stops animations and hides the text caret. On iOS and
 Android, it holds the status bar fixed, so the clock and battery match on
 every run.
 
-e2e masks secure fields in every screenshot, after a secret fill too. The
-matcher fails with `POLICY_DENIED` when the engine can't prove every secure
-field on screen is masked.
+e2e masks secure fields in every screenshot, even after filling a secret. If
+the engine can't guarantee every secure field is masked, the assertion fails
+instead of saving an unmasked image.
 
 ## Next
 

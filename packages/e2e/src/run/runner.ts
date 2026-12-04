@@ -34,7 +34,7 @@ import { DebugTrace } from '@e2e-dev/core/lib/internal/debug';
 import { printableUrl } from '@e2e-dev/core/lib/internal/urls';
 import { resultId, timestamp, uuidv7 } from '@e2e-dev/core/lib/internal/ids';
 import type { ExploreProgress } from '../explore/progress.ts';
-import { buildReport, projectSource, type Report1Document, type ReportChanges, type ReportExplore, type ReportFilter } from '../report/build.ts';
+import { statusOf, buildReport, projectSource, type Report1Document, type ReportChanges, type ReportExplore, type ReportFilter } from '../report/build.ts';
 import type { TargetProvenance } from '@e2e-dev/core/lib/run/provision';
 import { agentStepTable } from '../report/debug-steps.ts';
 import { writeTracePages, type TracePages } from '../report/traces.ts';
@@ -58,20 +58,21 @@ import { refuseBun } from './public-ownership.ts';
 import { processSecrets, registerProviderKeys, registerStaticSecrets, staticOutputLedger } from '@e2e-dev/core/lib/run/secrecy';
 import { warnOfNodeDebug } from './node-debug.ts';
 import { nextRerunDir, pruneArtifacts } from '@e2e-dev/core/lib/run/artifacts';
+import { failedSkipIds, recordSinceLastRun, type SinceLastRun } from './since-last-run.ts';
 import { carryForward, fileDurationKey, lastFailedIds, readLastRun, readWithReruns, reportArtifactPaths, retainCollectedHistory, type RerunCollection } from './last-run.ts';
 import { loadTimings, writeTimings } from './timings.ts';
 import { childProcessSpawner } from './worker/handle.ts';
+import { copyServiceValues, NO_SERVICES, startServices, type RunServices } from './services.ts';
 import { setSecretRegistry } from '@e2e-dev/core/lib/secrets';
 import type { RecordingMode } from '@e2e-dev/core/lib/types';
 import type { BuiltinReporter, E2EConfig, Reporter } from '../run-types.ts';
 import { modelLabel } from '@e2e-dev/core/lib/config/agent';
 import { boundedInt, describeValue, positiveInt, timerMs } from '@e2e-dev/core/lib/config/validate';
-import { validateChangedSince } from './changes.ts';
 import { detectVcs, type VcsInfo } from '../internal/vcs.ts';
 import type { EnginePrepareResult } from '@e2e-dev/core/lib/engine/index';
 import type { AppProcesses } from '@e2e-dev/core/lib/run/managed-process';
 import { PreparedEngines, recordingNotices, startDeclaredProcesses, validateEngine, type EngineGrade, type PrepareScope } from '@e2e-dev/core/lib/run/provision';
-import { filterSelection, rankingNotice } from './test-filters.ts';
+import { changeBase, filterSelection, rankingNotice } from './test-filters.ts';
 
 /** Options for holding a run at steps and pauses. */
 type RunHold = {
@@ -142,6 +143,14 @@ export interface RunOptions {
    * `INVALID_CHANGED_SINCE`.
    */
   changedSince?: string | undefined;
+  /**
+   * Leaves out every test that has passed against the working tree as it
+   * is (`--since-last-run`), read from the `since-last-run.json` this run
+   * will overwrite: after any file change every test runs again. No
+   * configured filter is called. Not with `changedSince`. A project outside
+   * a git repository is `SINCE_LAST_RUN_UNAVAILABLE`.
+   */
+  sinceLastRun?: boolean | undefined;
   targetIds?: readonly string[] | undefined;
   headed?: boolean | undefined;
   /**
@@ -338,6 +347,7 @@ export interface ListOptions
     | 'lastFailed'
     | 'shard'
     | 'changedSince'
+    | 'sinceLastRun'
     | 'passWithNoTests'
     | 'output'
     | 'env'
@@ -405,7 +415,8 @@ export interface ListResult {
  * public `list` on `e2e/runner` redacts it and drops its cause. Each
  * call imports the test files again, so a later call sees an edit. With
  * `changedSince`, the configured test filters then judge the selection,
- * which may call a model: a pair one left out is `filtered`, with its
+ * which may call a model; with `sinceLastRun`, the tests that passed
+ * against the working tree as it is are left out: a pair one left out is `filtered`, with its
  * `filter` and `reason`, and a selection they leave empty resolves.
  */
 export async function list(options: ListOptions = {}): Promise<ListResult> {
@@ -431,14 +442,13 @@ export async function listSelection(options: ListOptions, notice: (message: stri
     return loaded;
   };
   const config = await (processOutput === undefined ? loadConfig() : processOutput.withholdDuring(loadConfig));
-  const { changedSince } = runOptions;
   const collection = await collect(config, runOptions.files);
   const inputs = await selectionInputs(runOptions, config);
   const first = select(collection, config, inputs.filters, runOptions.passWithNoTests !== undefined ? { passWithNoTests: runOptions.passWithNoTests } : {});
+  // With `sinceLastRun`, `list` reads the last run's record and writes none: only a run settles a test.
+  const since = changeBase(runOptions);
   const selection =
-    changedSince === undefined
-      ? first
-      : (await filterSelection(first, { config, collection, selectionFilters: inputs.filters, changedSince, signal: new AbortController().signal, notice })).selection;
+    since === undefined ? first : (await filterSelection(first, { config, collection, selectionFilters: inputs.filters, since, signal: new AbortController().signal, notice })).selection;
   return {
     pairs: selection.pairs.map((pair) => toListedPair(config.projectRoot, pair)),
     unmatched: collection.unmatchedPositionals,
@@ -494,8 +504,10 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   const results: ResultRecord[] = [];
   const serialGroups: SerialGroupRecord[] = [];
   const targetProvenance = new Map<string, TargetProvenance>();
-  /** The services and app commands the targets' engines declared, once started. */
+  /** The app commands the targets declare, once started. */
   let processes: AppProcesses | undefined;
+  /** The config's services, once started. */
+  let services: RunServices = NO_SERVICES;
   let sessionStore: SessionStore | undefined;
   /** The engines' prepare/finish pairing: every prepared target is finished at teardown. */
   const engines = new PreparedEngines();
@@ -665,6 +677,9 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   // among them, and the files it could not collect: what a rerun can still
   // carry when the report lists no row.
   let rerunCollection: RerunCollection = { testIds: new Set(), uncollectedFiles: new Set() };
+  // What `--since-last-run` measured, once it selected: the
+  // run's results then settle the record the next such run measures from.
+  let sinceLastRun: SinceLastRun | undefined;
   // What each test filter decided, once they ran, and the change they judged.
   let filterReport: readonly ReportFilter[] = [];
   let changesReport: ReportChanges | undefined;
@@ -674,6 +689,10 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   // once it has stopped, so the report, the events, and the outcome still
   // show every test the selection held.
   let pendingNonRun: readonly ResultRecord[] = [];
+  // The pairs the filters left selected, once they decided: what says which
+  // setup saves the session a test starts from, for the `--since-last-run`
+  // record.
+  let selectedPairs: readonly TestTargetPair[] = [];
   const buildRunReport = (exitCode: RunExitCode): Report1Document => {
     const document = buildReport({
       runId,
@@ -838,6 +857,13 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     const traces = written === undefined ? new Map<string, string>() : await writeTraces(written, document);
     const exitCode = currentExitCode();
     const report = runErrors.length === recorded ? document : buildRunReport(exitCode);
+    // Whether or not a test started: a run the filters left empty has still
+    // judged the change, and one that stopped before its tests owes them a
+    // run. From the final report, so a write that just failed counts.
+    if (loaded.config !== undefined) {
+      const failedSkips = loaded.config.failOnSkippedFailure ? failedSkipIds(results, serialGroups) : new Set<string>();
+      await recordSinceLastRun(outputLayout(loaded.config.output).sinceLastRun, sinceLastRun, report, rerunCollection.testIds, { pairs: selectedPairs, failedSkips });
+    }
     // Read back from the report rather than recomputed: the report derives
     // `blocked` from the results, and the outcome and the event must agree
     // with the file a host reads afterwards.
@@ -1005,13 +1031,14 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     // they leave empty boots nothing. An interrupt records nothing: the run
     // ends interrupted, like one cut short in `prepare`.
     let relevance: ReadonlyMap<string, number> = new Map();
-    if (options.changedSince !== undefined) {
+    const since = changeBase(options);
+    if (since !== undefined) {
       try {
         const filtered = await filterSelection(selection, {
           config,
           collection,
           selectionFilters: planned.filters,
-          changedSince: options.changedSince,
+          since,
           signal: interrupted,
           notice: (message) => notice('filter', message),
           step: (name, work) => setupStep({ kind: 'filter', name }, () => debug.time('filter', work), (call) => (call.outcome === 'answered' ? undefined : call.outcome)),
@@ -1021,6 +1048,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
         relevance = filtered.relevance;
         filterReport = filtered.records;
         changesReport = filtered.changes;
+        sinceLastRun = filtered.sinceLastRun;
         const ranking = rankingNotice(selection, relevance);
         if (ranking !== undefined) notice('filter', ranking);
       } catch (cause) {
@@ -1029,6 +1057,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       }
     }
     selection = repeatEach(selection, options.repeatEach ?? 1);
+    selectedPairs = selection.pairs;
     pendingNonRun = selection.pairs.filter((pair) => pair.test.kind !== 'setup' && pair.disposition !== 'run').map(nonRunResult);
 
     // Pre-flight: grade every selected target from its engine declaration
@@ -1141,7 +1170,34 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
           ...(reused ? { outcome: 'reused' as const } : {}),
         }),
     };
-    processes = hasWork ? await startDeclaredProcesses(targets, config.projectRoot, processHooks, interrupted, debug) : undefined;
+
+    // Start configured services before app commands, each as a setup step,
+    // because a command's `env` function can read their values.
+    const serviceStep = (name: string) => ({ kind: 'service' as const, label: `service "${name}"` });
+
+    if (hasWork) {
+      services = await debug.time('services.start', () =>
+        startServices(
+          config.services,
+          interrupted,
+          forceController.signal,
+          {
+            starting: (name) => emit({ type: 'setup', step: serviceStep(name), state: 'started' }),
+            ready: (name, durationMs) => emit({ type: 'setup', step: serviceStep(name), state: 'finished', durationMs }),
+            stopFailed: (cause) => recordFailure(cause, 'cleanup'),
+          },
+        ),
+      );
+    }
+
+    if (interrupted.aborted) {
+      return;
+    }
+
+    processes = hasWork
+      ? await startDeclaredProcesses(targets, config.projectRoot, processHooks, interrupted, debug, { services: copyServiceValues(services.wire, services.call) })
+      : undefined;
+
     // A run cancelled while the app was starting runs no test: the interrupt
     // alone decides the outcome.
     if (interrupted.aborted) return;
@@ -1201,6 +1257,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
             headed: options.headed ?? false,
             debug,
             holdSteps,
+            services,
             envFor: workerEnvFor(plans, env),
           })
         : childProcessSpawner({
@@ -1218,6 +1275,8 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
             debug: debug.enabled,
             aiTrace: aiTrace !== undefined,
             holdSteps,
+            services: services.wire,
+            callService: services.call,
             envFor: workerEnvFor(plans, env),
           });
 
@@ -1306,12 +1365,13 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     // Engines finish first: every worker is gone, and what `prepare` leased
     // (a cloud device billed by the minute) should not wait on the app's
     // shutdown. Services go down after the apps that depended on them; a
-    // failing service teardown command is a cleanup error of the run, not a
+    // service that fails to stop is a cleanup error of the run, not a
     // crash.
     for (const teardown of [
       () => engines.finish({ runId, env, timeoutMs: config.cleanupTimeout, notice, onFailure: (cause) => recordFailure(cause, 'cleanup') }),
       () => sessionStore?.cleanup(),
       () => processes?.stop((cause) => recordFailure(cause, 'cleanup')),
+      () => services.stop((cause) => recordFailure(cause, 'cleanup')),
     ]) {
       try {
         await teardown();
@@ -1343,7 +1403,7 @@ async function prepareEngines(
   for (const plan of plans) {
     const { target } = plan;
     const engine = target.engine;
-    if (engine?.prepare === undefined || scope.signal.aborted) {
+    if (engine.prepare === undefined || scope.signal.aborted) {
       prepared.push(plan);
       continue;
     }
@@ -1422,6 +1482,7 @@ type SelectionRunOptions = Pick<
   | 'freshGraph'
   | 'shard'
   | 'changedSince'
+  | 'sinceLastRun'
   | 'targetIds'
   | 'passWithNoTests'
   | 'output'
@@ -1509,7 +1570,7 @@ function validateRunOptions(options: SelectionRunOptions): void {
     const total = positiveInt(options.shard.total, 'shard.total');
     boundedInt(options.shard.index, 'shard.index', 1, total!);
   }
-  validateChangedSince(options.changedSince);
+  changeBase(options);
 }
 
 /** Resolves the run's config: a supplied value, or the discovered file. */
@@ -1571,7 +1632,7 @@ function selectRunTargets(
  * the run asks for `--target` instead of guessing.
  */
 function deviceTarget(targets: readonly ResolvedTarget[], name: string): NonNullable<PrepareScope['device']> {
-  const takers = targets.filter((target) => target.engine?.selectsDevice === true);
+  const takers = targets.filter((target) => target.engine.selectsDevice === true);
   const quoted = (some: readonly ResolvedTarget[]): string => some.map((target) => `"${target.name}"`).join(', ');
   if (takers.length === 1) return { target: takers[0]!.name, name };
   if (takers.length === 0) {
@@ -1602,11 +1663,6 @@ function plannedFiles(selection: Selection): { file: string; target: string; tes
     }
   }
   return [...files.values()];
-}
-
-/** The exit-code status the report builder starts from; `blocked` is derived from the results there. */
-function statusOf(exitCode: RunExitCode): Exclude<RunStatus, 'blocked'> {
-  return exitCode === 0 ? 'passed' : exitCode === 1 ? 'failed' : exitCode === 130 ? 'interrupted' : 'error';
 }
 
 /**
