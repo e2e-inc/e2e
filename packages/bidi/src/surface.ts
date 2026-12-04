@@ -52,6 +52,7 @@ import { closedTab, invalidState, notActionable, stale } from './errors.ts';
 import { describeBrowser, ensureBrowser, installedExecutable, pinnedVersion } from './install/index.ts';
 import { launchBrowser, type LaunchedBrowser } from './launch/launch.ts';
 import { CLOSED_SHADOW_PRELOAD } from './page-lib.ts';
+import { BidiError } from './protocol/connection.ts';
 import { locateInTab, observeTab, type ReadContext } from './read.ts';
 import { captureState, readState, restoreState } from './state.ts';
 import type { ResolvedBidiOptions } from './options.ts';
@@ -101,6 +102,14 @@ export class BidiSurface {
   private artifactCounter = 0;
   private viewport: ViewportSize;
   private stopListening: (() => void)[] = [];
+  /**
+   * Bumped whenever the attempt's user context changes hands: an attempt's
+   * start and end, and every replacement. Work that outlived its budget sees
+   * a newer count and changes nothing of the surface's.
+   */
+  private generation = 0;
+  /** User contexts asked to go that the browser has not confirmed gone: their tabs may still run, so every teardown asks again. */
+  private readonly unremoved = new Set<string>();
   /** How `init` launched the browser, so an attempt can launch it again when it went away. */
   private relaunch: ((signal: AbortSignal) => Promise<LaunchedBrowser>) | undefined;
 
@@ -178,6 +187,8 @@ export class BidiSurface {
     this.stopListening = [];
     await browser?.close();
     this.browser = undefined;
+    // The user contexts of the browser that went away went with it.
+    this.unremoved.clear();
     const relaunch = this.relaunch;
     // The run's init signal is spent by now; the launch has its own timeout, and this bounds it as a whole.
     await this.start(() => relaunch(AbortSignal.timeout(LAUNCH_TIMEOUT_MS * 2)));
@@ -295,15 +306,18 @@ export class BidiSurface {
 
   async startAttempt(context: EngineAttemptContext): Promise<void> {
     await this.ensureRunning();
+    const generation = (this.generation += 1);
     this.attempt = context;
     this.artifactCounter = 0;
     this.dialogs.reset();
     this.viewport = this.options.viewport;
-    await this.openUserContext();
+    await this.openUserContext(generation);
     if (this.browser !== undefined) context.environment({ browser: `${this.browser.name} ${this.browser.version}` });
   }
 
+  /** Removes the attempt's user context with its tabs, and asks again for every one an earlier removal left. */
   async endAttempt(context: EngineCleanupContext): Promise<void> {
+    this.generation += 1;
     const userContext = this.userContext;
     this.userContext = undefined;
     for (const tab of this.tabList) {
@@ -314,10 +328,25 @@ export class BidiSurface {
     this.shown = undefined;
     this.attempt = undefined;
     this.dialogs.reset();
-    if (userContext !== undefined && this.browser?.running === true) {
-      const closing = this.browser.connection.send('browser.removeUserContext', { userContext });
-      await withTimeout(closing, Math.max(1, context.timeoutMs), () => new Error('removing the user context timed out')).catch(() => undefined);
+    if (userContext !== undefined) this.unremoved.add(userContext);
+    if (this.unremoved.size === 0 || this.browser?.running !== true) return;
+    const removals = Promise.allSettled([...this.unremoved].map((each) => this.removeUserContext(each)));
+    await withTimeout(removals, Math.max(1, context.timeoutMs), () => new Error('removing the user context timed out')).catch(() => undefined);
+  }
+
+  /**
+   * Removes a user context with its tabs. It stays in `unremoved` until the
+   * browser confirms, so a removal that failed or timed out is asked again at
+   * the next teardown instead of leaving its tabs running unseen.
+   */
+  private async removeUserContext(userContext: string): Promise<void> {
+    this.unremoved.add(userContext);
+    try {
+      await this.connection().send('browser.removeUserContext', { userContext });
+    } catch (cause) {
+      if (!(cause instanceof BidiError && cause.error === 'no such user context')) throw cause;
     }
+    this.unremoved.delete(userContext);
   }
 
   /** A dialog the test's last step opened has no next step to fail: the attempt fails with it, as a step would. */
@@ -326,18 +355,32 @@ export class BidiSurface {
     this.failOnDialog();
   }
 
-  /** Makes the attempt's user context, with the preload script, and its first tab. */
-  private async openUserContext(): Promise<void> {
+  /**
+   * Makes the attempt's user context, with the preload script, and its first
+   * tab, for `generation`: once a newer one took over (the attempt ended, or
+   * its state was cleared again), it removes what it made and changes nothing.
+   */
+  private async openUserContext(generation: number): Promise<void> {
     const connection = this.connection();
+    if (generation !== this.generation) throw superseded();
     const { userContext } = await connection.send('browser.createUserContext', {});
+    if (generation !== this.generation) {
+      await this.removeUserContext(userContext).catch(() => undefined);
+      throw superseded();
+    }
+    // From here the context is the surface's: whoever takes over removes it.
     this.userContext = userContext;
     await connection.send('script.addPreloadScript', { functionDeclaration: CLOSED_SHADOW_PRELOAD, userContexts: [userContext] });
-    this.shown = await this.newTab();
+    const tab = await this.newTab(generation);
+    if (generation !== this.generation) throw superseded();
+    this.shown = tab;
   }
 
-  /** Opens a blank tab in the attempt's user context. */
-  private async newTab(): Promise<Tab> {
+  /** Opens a blank tab in the attempt's user context, while `generation` holds it. */
+  private async newTab(generation = this.generation): Promise<Tab> {
+    if (generation !== this.generation) throw superseded();
     const context = await this.createContext(false);
+    if (generation !== this.generation) throw superseded();
     const tab = new Tab(this.connection(), context);
     this.tabList.push(tab);
     await this.sizeTab(tab);
@@ -420,6 +463,7 @@ export class BidiSurface {
 
   /** Removes the attempt's user context with its tabs and opens a fresh one in its place. */
   private async replaceUserContext(): Promise<void> {
+    const generation = (this.generation += 1);
     const old = this.userContext;
     for (const tab of this.tabList) {
       tab.closed = true;
@@ -429,8 +473,9 @@ export class BidiSurface {
     this.shown = undefined;
     this.ownContexts.clear();
     this.userContext = undefined;
-    if (old !== undefined) await this.connection().send('browser.removeUserContext', { userContext: old }).catch(() => undefined);
-    await this.openUserContext();
+    // A removal that fails stays in `unremoved`, which the attempt's teardown asks again.
+    if (old !== undefined) await this.removeUserContext(old).catch(() => undefined);
+    await this.openUserContext(generation);
   }
 
   /** `resize`: the viewport of the shown tab and of every tab opened after it. */
@@ -897,6 +942,11 @@ function unreachable(cause: unknown): unknown {
     if (pattern.test(cause.message)) return new EngineError('ENGINE_FAILURE', `navigation failed: ${word} (${cause.message.split('\n')[0]})`, { retryable: false, cause });
   }
   return cause;
+}
+
+/** The failure of work that outlived its operation: a newer attempt, or a newer clear of its state, holds the browser now. */
+function superseded(): EngineError {
+  return invalidState("the attempt's browser context was replaced while a fresh one opened");
 }
 
 /** Whether a path names a file this process may run. */
