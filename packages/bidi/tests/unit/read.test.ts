@@ -84,12 +84,18 @@ interface FakeDocument {
   readonly frames?: readonly string[];
 }
 
+/** The selectors a `read` call asked for: its second argument is the JSON of `[options, selectors]`. */
+function requested(args: readonly { value: string }[] | undefined): readonly string[] {
+  const [, selectors] = JSON.parse(args?.[1]?.value ?? '[]') as [unknown, unknown];
+  return Array.isArray(selectors) ? selectors.filter((each): each is string => typeof each === 'string') : [];
+}
+
 /** A page whose browsing contexts answer reads with `documents`, and `browsingContext.getTree` with `urls`. */
 function fakePage(documents: Readonly<Record<string, FakeDocument>>, urls: Readonly<Record<string, string>> = {}): BidiTransport {
   let receive: (message: string) => void = () => undefined;
   return {
     send: (message) => {
-      const { id, method, params } = JSON.parse(message) as { id: number; method: string; params: { target?: { context: string }; root?: string } };
+      const { id, method, params } = JSON.parse(message) as { id: number; method: string; params: { target?: { context: string }; root?: string; arguments?: { value: string }[] } };
       let answer: unknown;
       if (method === 'script.callFunction') {
         const document = documents[params.target!.context]!;
@@ -101,7 +107,8 @@ function fakePage(documents: Readonly<Record<string, FakeDocument>>, urls: Reado
           title: '',
           baseURI: 'http://localhost/',
           viewport: { width: 800, height: 600 },
-          selected: document.selected ?? {},
+          // Only what the read asked for: a selector the engine left out of the request answers nothing.
+          selected: Object.fromEntries(Object.entries(document.selected ?? {}).filter(([selector]) => requested(params.arguments).includes(selector))),
           invalid: {},
         };
         const windows = (document.frames ?? []).map((context) => ({ type: 'window', value: { context } }));
