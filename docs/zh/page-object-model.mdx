@@ -69,7 +69,7 @@ test('rejects a wrong password', async ({ app, signInPage }) => {
 
 在网页端和移动端测试目标之间共享页面对象时，使用 `screen`。需要使用键盘输入、CSS 选择器或 `evaluate` 等浏览器 API 时，使用 `browser`。使用设备 API 时，使用 `device`。
 
-基于 `browser` 或 `device` 构建的页面对象测试夹具仍会在每个测试目标上初始化。在没有该夹具的测试目标上，`browser` 或 `device` 为 `undefined`，因此调用其方法时会抛出 `TypeError`。
+基于 `browser` 或 `device` 构建的页面对象测试夹具仍会在每个测试目标上初始化。在没有 `browser` 或 `device` 的测试目标上，对应值为 `undefined`，因此调用其方法时会抛出 `TypeError`。
 
 要让使用 `browser` 页面对象的测试只在网页端运行，请为它们设置 `platforms: ['web']`。没有设置该项的测试会在所有测试目标上运行。
 

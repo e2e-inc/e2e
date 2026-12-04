@@ -39,8 +39,8 @@ LOCATOR_NOT_FOUND: locator did not become visible: getByRole("heading", name: "T
 
 デフォルトでは、失敗、タイムアウト、中断、または flaky になったテストごとに、`.e2e/results/`
 配下のディレクトリにトレースページ `trace.md` が生成されます。リンクが機能するよう、エディターの
-Markdown プレビューで開いてください。各ステップで行われた操作、アプリログ、エージェントの最後の
-ターン、失敗時の画面が順に並んでいます。
+Markdown プレビューで開いてください。各ステップで行われた操作、アプリログ、エージェントの直近の
+モデルターン、失敗時の画面が順に並んでいます。
 
 <Accordion title="トレースページの例">
 
@@ -220,7 +220,7 @@ bunx e2e run tests/todos.e2e.ts --no-cache --debug --ai-trace
 ```
 </CodeGroup>
 
-`--debug` はエージェントステップごとに 1 行の表を出力し、所要時間、モデル呼び出し回数、トークン数、
+`--debug` は各エージェントステップを 1 行ずつ並べた表を出力し、所要時間、モデル呼び出し回数、トークン数、
 プロンプトキャッシュの割合、およびプロバイダーが返す場合はコストを表示します。
 [デバッグ出力](/reference/cli#debug-output) を参照してください。
 

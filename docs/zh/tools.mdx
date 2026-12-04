@@ -48,7 +48,7 @@ await agent.act('seed the cart with SKU {sku}, then check out', {
 await expect(screen.getByText('Order confirmed')).toBeVisible();
 ```
 
-智能体最多读取工具结果中的 400 行或 16 KiB，并会获知被截断的内容。更大的对象结果会以截断在 16 KiB 的 JSON 文本传给智能体，除非工具的 `toModelOutput` 对其进行了渲染。
+智能体最多读取工具结果中的 400 行或 16 KiB，并会收到截断提示。更大的对象结果会以截断在 16 KiB 的 JSON 文本传给智能体，除非工具的 `toModelOutput` 对其进行了渲染。
 
 <Note>
 避免将自定义工具命名为内置操作（`tap`、`screenshot`、`complete_step`、`locate`、`run_code`、`test_lines`、`start_recording`、`stop_recording` 或 `report_finding`），因为保留名称会导致配置校验失败。请始终使用 `defineTool` 包装工具，不要将智能体的 `tools` 与自定义 `executor` 组合使用。

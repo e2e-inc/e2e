@@ -153,7 +153,7 @@ macOS 自带应用、Mac App Store 应用以及带有 `restrict` 签名标志的
 #### 环境准备与 `e2e doctor`
 
 - npm 会随引擎一起安装适用于你 Mac 架构的驱动包（`@e2e-dev/desktop-darwin-arm64` 或 `@e2e-dev/desktop-darwin-x64`），无需安装 Rust 或 Xcode。
-- 启动 e2e 的应用（你的终端、IDE 或 CI 代理）需要在 **系统设置 > 隐私与安全性** 中获得两项权限**：辅助功能（Accessibility）** 用于读取和驱动应用，**录屏与系统录音（Screen Recording）** 用于截图。
+- 启动 e2e 的应用（你的终端、IDE 或 CI 代理）需要在 **系统设置 > 隐私与安全性** 中获得两项权限：**辅助功能（Accessibility）** 用于读取和驱动应用，**屏幕录制（Screen Recording）** 用于截图。
 
 `npx e2e doctor` 会对桌面端测试目标报告以下检查项：
 
