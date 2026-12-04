@@ -296,7 +296,7 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
         return;
       }
       const all = await guarded(() => surface.cookies(context.operation()));
-      await surface.clearCookies(all.filter((cookie) => cookieFilterMatches(options, cookie)), context.operation());
+      await guarded(() => surface.clearCookies(all.filter((cookie) => cookieFilterMatches(options, cookie)), context.operation()));
     },
     async setViewport(size) {
       if (!isSize(size)) throw new TestError('INVALID_ARGUMENT', 'browser.setViewport takes { width, height }, whole CSS pixels above 0');
