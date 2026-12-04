@@ -238,13 +238,27 @@ takes over from the current screen when the app no longer matches.
   goal records it again. `step.cache.reason` says why a replay missed.
 - A step that changes nothing on screen or in the route records nothing
   and runs live every run.
+- A cached tap, hover, or drag at a point recorded inside a control waits
+  until the point lands inside that control on screen, and a drag that
+  waits for one end stops if a control named like the other end appears
+  meanwhile, or leaves while the recorded point has to pick between them.
+  While it waits for a control it found by test ID, it never falls back to
+  a same-named control without that ID, and a drag whose drop point is
+  ambiguous stops even while a source already on screen is still loading
+  (hidden, without a box, or out of view); a source not on screen yet
+  still waits.
 - While you fix a test, keep the cache on so confirmed goals replay (topic
   `debugging`, "Rerunning a test while you fix it"). Use `--no-cache` to
   rule out a stale replay (topic `debugging`, "Tools") and for one live run
   once the test passes.
-- With committed recordings, `--strict-cache` in CI fails a recording that
-  no longer replays with `REPLAY_STALE`; re-record with a `read-write` run
-  without the flag and with `cache.strict` off, then commit.
+- With committed recordings, `--strict-cache` in CI means `agent.act` never
+  calls a model: a recording that no longer replays fails with
+  `REPLAY_STALE`, a step with none (or with a `gap` or `truncated` one) with
+  `REPLAY_MISSING`. Record with a `read-write` run without the flag and with
+  `cache.strict` off, then commit; a step with a `gap` or `truncated`
+  recording has to be rewritten instead. `--strict-cache` with `--no-cache`
+  is `INVALID_CONFIG`. Judgments (`assert`, `waitFor`, `extract`) still call
+  their model.
 
 Full reference: docs/cache.mdx.
 

@@ -3,7 +3,7 @@
  * `tests/types/sdk-types.ts` pins the parts that are easy to loosen by accident.
  */
 
-import type { expectationBrand, testCaseBrand } from './internal/brands.ts';
+import type { expectationBrand, targetAnnotation, testCaseBrand } from './internal/brands.ts';
 import type { CredentialConfig, Secret, SecretConfig } from './config/secrets.ts';
 import type { Unique } from './params.ts';
 import type { StepExecutor } from './agent/executor.ts';
@@ -331,6 +331,7 @@ export type AgentErrorCode =
   | 'ASSERTION_FAILED'
   | 'ASSERTION_INCONCLUSIVE'
   | 'REPLAY_STALE'
+  | 'REPLAY_MISSING'
   | 'CANCELLED';
 
 export interface Agent {
@@ -720,8 +721,12 @@ export interface App {
   clearState(): Promise<void>;
   /** Navigates back once. */
   back(): Promise<void>;
-  /** Captures a redacted evidence screenshot and returns its absolute path. */
-  screenshot(label?: string): Promise<string>;
+  /**
+   * Captures a redacted evidence screenshot and returns its absolute path:
+   * the viewport, the whole page with `fullPage`, or the part `clip` keeps.
+   */
+  screenshot(label?: string, options?: AppScreenshotOptions): Promise<string>;
+  screenshot(options: AppScreenshotOptions): Promise<string>;
   /**
    * Starts recording the screen, until `stopRecording`. One recording at a
    * time, and none while the test's `video` records: set `{ video: 'off' }`
@@ -733,6 +738,33 @@ export interface App {
    * web one per page it showed: a tab switch or a replaced page starts another.
    */
   stopRecording(): Promise<readonly [RecordedVideo, ...RecordedVideo[]]>;
+}
+
+/** A rectangle of a screenshot to keep, in CSS pixels from its top-left corner. */
+export interface ScreenshotClip {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** The part of the screen `app.screenshot` and `expect(screen).toHaveScreenshot` take. */
+export interface AppScreenshotOptions {
+  /**
+   * The whole scrollable page rather than the viewport. Needs an engine that
+   * declares `fullPageScreenshots`, as the web and Electron engines do; any other fails
+   * with `UNSUPPORTED_CAPABILITY`.
+   */
+  fullPage?: boolean;
+  /**
+   * Only this rectangle, measured from the viewport's top-left corner, or
+   * from the page's with `fullPage`. The part outside the screenshot is left
+   * out. Without `fullPage`, one with nothing of the viewport inside it fails
+   * with `INVALID_ARGUMENT`. With `fullPage`, one past the end of the page
+   * fails the same way in `app.screenshot`, while `toHaveScreenshot` waits for
+   * the page to grow to it.
+   */
+  clip?: ScreenshotClip;
 }
 
 /** How `app.startRecording` names its file. */
@@ -809,6 +841,12 @@ export interface APIRequestFetchOptions extends APIRequestOptions {
 /**
  * An HTTP response: what `request` calls, the web engine's
  * `browser.waitForResponse`, and `route.fetch()` return.
+ *
+ * `request` reads the body before returning and rejects the call with
+ * `ACTION_FAILED` if the body cannot be read. For `route.fetch()` and
+ * `browser.waitForResponse()`, the returned response's body readers reject
+ * with `ACTION_FAILED` if the body cannot be read. `browser.waitForResponse()`
+ * can return before the body finishes, so its readers may wait for it.
  */
 export interface WebResponse {
   /** Response URL. */
@@ -817,11 +855,20 @@ export interface WebResponse {
   readonly status: number;
   /** Response headers, lower-cased names; `request` and `route.fetch()` join several `set-cookie` values with `\n`, `waitForResponse` leaves cookie headers out. */
   readonly headers: Readonly<Record<string, string>>;
-  /** Waits for the body and returns its bytes; rejects with `ACTION_FAILED` when the body could not be read. */
+  /**
+   * Returns the body bytes. For responses from `route.fetch()` or
+   * `browser.waitForResponse()`, rejects with `ACTION_FAILED` if the body cannot be read.
+   */
   body(): Promise<Buffer>;
-  /** Waits for the body and parses it as JSON; rejects with `ACTION_FAILED` when the body could not be read. */
+  /**
+   * Parses the body as JSON. Rejects with `SyntaxError` if the body is not valid JSON,
+   * or with `ACTION_FAILED` if a `route.fetch()` or `browser.waitForResponse()` body cannot be read.
+   */
   json<T = unknown>(): Promise<T>;
-  /** Waits for the body and reads it as text; rejects with `ACTION_FAILED` when the body could not be read. */
+  /**
+   * Decodes the body as UTF-8 text. For responses from `route.fetch()` or
+   * `browser.waitForResponse()`, rejects with `ACTION_FAILED` if the body cannot be read.
+   */
   text(): Promise<string>;
 }
 
@@ -1325,9 +1372,12 @@ export interface ScreenExpectation {
    * named after the test. A missing one is written and the matcher fails;
    * `--update-snapshots` rewrites one that differs.
    */
-  toHaveScreenshot(name: string, options?: ScreenshotOptions): Promise<void>;
-  toHaveScreenshot(options?: ScreenshotOptions): Promise<void>;
+  toHaveScreenshot(name: string, options?: ScreenScreenshotOptions): Promise<void>;
+  toHaveScreenshot(options?: ScreenScreenshotOptions): Promise<void>;
 }
+
+/** Options of `expect(screen).toHaveScreenshot`: those of a locator's, and the part of the screen `app.screenshot` takes. */
+export interface ScreenScreenshotOptions extends ScreenshotOptions, AppScreenshotOptions {}
 
 /** Options of `toHaveScreenshot`. */
 export interface ScreenshotOptions {
@@ -1759,24 +1809,23 @@ export interface TargetApp<Services = Readonly<Record<string, unknown>>> {
 }
 
 /**
- * One target: a named surface on one platform, served by an engine.
- * What the target can do is graded from the engine's declared capabilities;
- * with no `engine` the target runs agent tools and `request` calls to
- * absolute URLs, and everything runs opaque.
+ * One target: a named surface on the platform its engine drives.
+ * What the target can do is graded from the engine's declared capabilities.
  * The app under test is the target's `app`; the engine only drives it.
  * `Services` is the type of `services` passed to an `app.command.env`
  * function.
  */
 export interface Target<Services = Readonly<Record<string, unknown>>> {
-  /** Label in reports and for `--target`; defaults to the platform. */
-  name?: string;
   /**
-   * Platform label, inherited from the engine when omitted. Required for a
-   * target without an engine; when both name one, they must agree.
+   * Never set. The `Target` type alone declares it, so a target typed by an
+   * annotation, and one spread from such a target, keep it, while a target
+   * written in the config has no such key: `test.extend` refuses the first.
    */
-  platform?: string;
-  /** The engine driving the surface: `web(...)`, `mobile(...)`, or any `defineEngine` handle. */
-  engine?: EngineHandle;
+  readonly [targetAnnotation]?: never;
+  /** Label in reports and for `--target`; defaults to the engine's platform. */
+  name?: string;
+  /** The engine driving the surface: `web(...)`, `mobile(...)`, or any `defineEngine` handle. Its `platform` is the target's. */
+  engine: EngineHandle;
   /** The app under test: what it is, where it is served, and the command that starts it. */
   app?: TargetApp<Services>;
   /**
@@ -1844,13 +1893,15 @@ export interface CacheConfig {
   /** File store directory, resolved against the project root. `--cache-dir` and `E2E_CACHE_DIR` replace it. */
   dir?: string;
   /**
-   * Fails a step whose recording exists but no longer replays (a control
-   * not found or ambiguous, a rejected action, an end state that did not
-   * come back, the app on another screen, an unreadable entry) with
-   * `REPLAY_STALE`, instead of handing it to the agent. A step with no
-   * recording and a value read off the screen still run live. Retries
+   * `agent.act` replays or fails, and never calls a model. A recording
+   * that no longer replays (a control not found or ambiguous, a rejected
+   * action, an end state that did not come back, the app on another
+   * screen, an unreadable entry) fails with `REPLAY_STALE`. A step the
+   * cache does not cover (never recorded, a `gap` or `truncated`
+   * recording, an unreadable store) fails with `REPLAY_MISSING`. Retries
    * replay too, and the run never writes or deletes an entry, whatever
-   * the mode. `--strict-cache` sets it for one run. Default `false`.
+   * the mode. `agent.assert`, `waitFor`, and `extract` still call their
+   * model. `--strict-cache` sets it for one run. Default `false`.
    */
   strict?: boolean;
 }

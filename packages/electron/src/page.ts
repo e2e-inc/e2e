@@ -6,7 +6,7 @@
 
 import type { Deadline } from '@e2e-dev/core/engine';
 import type { Session } from './cdp/connection.ts';
-import { Keyboard, Mouse, type InputTarget } from './cdp/input.ts';
+import { HeldInput, Keyboard, Mouse, type InputTarget } from './cdp/input.ts';
 import { callForPlainData } from './evaluate.ts';
 
 /** How long past its operation's end a gesture may still hold the page's input, to release what it pressed. */
@@ -25,10 +25,13 @@ export function thrown(details: { readonly text: string; readonly exception?: { 
 export class PageTarget implements InputTarget {
   readonly keyboard: Keyboard;
   readonly mouse: Mouse;
+  readonly held: HeldInput;
   private address: string;
   private closed = false;
   private isolated: Promise<number> | undefined;
   private documents = 0;
+  private withinDocument = 0;
+  private inChildFrames = 0;
   /** Whether the current document fired its load event. */
   private loaded = false;
   private gestures: Promise<unknown> = Promise.resolve();
@@ -40,10 +43,12 @@ export class PageTarget implements InputTarget {
     url: string,
     /** The window whose page opened this one with `window.open` or a link, when one did. */
     readonly opener?: PageTarget,
+    held: HeldInput = opener?.held ?? new HeldInput(),
   ) {
     this.address = url;
-    this.keyboard = new Keyboard(this);
-    this.mouse = new Mouse(this, this.keyboard);
+    this.held = held;
+    this.keyboard = new Keyboard(this, held);
+    this.mouse = new Mouse(this, this.keyboard, held);
   }
 
   url(): string {
@@ -82,6 +87,8 @@ export class PageTarget implements InputTarget {
     if (event === 'close') {
       if (this.closed) return;
       this.closed = true;
+      this.keyboard.reset();
+      this.mouse.reset();
     }
     for (const handler of this.handlers.get(event) ?? []) handler();
   }
@@ -103,6 +110,31 @@ export class PageTarget implements InputTarget {
    */
   get generation(): number {
     return this.documents;
+  }
+
+  /** How many times the page went to another history entry of the same document (a fragment, pushState, back to one). */
+  get sameDocumentNavigations(): number {
+    return this.withinDocument;
+  }
+
+  /** The page went to another entry of its document. */
+  navigatedWithinDocument(): void {
+    this.withinDocument += 1;
+  }
+
+  /** How many times a frame inside the page navigated, to another document or within its own. */
+  get childFrameNavigations(): number {
+    return this.inChildFrames;
+  }
+
+  /** A frame inside the page navigated. */
+  navigatedInChildFrame(): void {
+    this.inChildFrames += 1;
+  }
+
+  /** Whether the current document has fired its load event. */
+  get hasLoaded(): boolean {
+    return this.loaded;
   }
 
   /** The current document fired its load event. */

@@ -15,7 +15,7 @@ There is no separate spec. The code is the contract, pinned in three places:
   by accident; it runs under the package `typecheck`, never under vitest.
 - Wire formats live in `packages/e2e/schema/*.schema.json` (report-1,
   session-1, agent-judgment-2, the engine protocol's engine-manifest-1,
-  `e2e doctor`'s doctor-1, the scheduler's advisory timings-1, and the deprecated agent-judgment-1) with a valid and an invalid fixture
+  `e2e doctor`'s doctor-1, the scheduler's advisory timings-1, `--since-last-run`'s advisory since-last-run-1, and the deprecated agent-judgment-1) with a valid and an invalid fixture
   each. Integration tests validate every generated report and session envelope
   against them; `tests/unit/schema-fixtures.test.ts` checks the fixtures. A
   wire change edits the schema, both fixtures, and the producer in one review.
@@ -57,7 +57,7 @@ the way a user would.
   at session close. A host shares its static secrets with every session in
   the process while it is open (`run/secrecy.ts`), and inside a test the
   running attempt takes charge of the host and its sessions, records their
-  steps, and keeps their video (`run/guest-steps.ts`), both through
+  steps, and keeps their screenshots and video (`run/guest-steps.ts`), both through
   `globalThis`, so they hold between two installed copies of the package. It
   imports
   nothing of `e2e`:
@@ -362,16 +362,22 @@ the way a user would.
   Both suites run in CI on an iOS simulator and an Android emulator
   (`.github/workflows/mobile.yml`; the Expo build is cached per native
   fingerprint and its JS repacked on a hit); the agentic one replays
-  committed recordings and calls the model for a step with none, see
+  committed recordings, see
   "Committed recordings" under Gotchas. Scenario files are copies: keep
   diffs against the source minimal, and name no company a scenario was
   distilled from.
 - `apps/desktop-testbed` (`@e2e-dev/desktop-testbed`, private) - a native
   AppKit app (`app/macos/main.swift`, built by `pnpm build:app` into
   `build/SignInForm.app`): a sign-in form, and a Controls window with one
-  control per engine capability the form does not reach. Its e2e suites on
-  `@e2e-dev/desktop`: `tests/` locators only, `tests-physical/` the physical
-  pointer and keyboard (`pnpm test:physical`, which moves your pointer), and
+  control per engine capability the form does not reach; and a SwiftUI app,
+  TaskBoard (`app/macos-swiftui/TaskBoard.swift`, `build/TaskBoard.app`),
+  for the surfaces AppKit's form has none of (sheets, alerts, popovers, a
+  stepper, a toolbar menu, a lazy 200-row list, tabs, a window with no
+  focusable control). Its e2e suites on `@e2e-dev/desktop`: `tests/`
+  locators only (`pnpm test`), `tests-swiftui/` TaskBoard
+  (`e2e.swiftui.config.ts`, `pnpm test:swiftui`; `pnpm test:all` runs both
+  whole, each into its own report), `tests-physical/` the physical pointer and
+  keyboard (`pnpm test:physical`, which moves your pointer), and
   `tests-agent/` one `agent.act`. Hand-run on a Mac with Accessibility
   permission and the native driver built; no CI job runs it yet.
 - `apps/electron-testbed` (`@e2e-dev/electron-testbed`, private) - a small
@@ -544,18 +550,24 @@ thread handled, and labeled `Ready for Human Review`. "It compiles" and
   the `e2e` MCP server (`.mcp.json`), a scratch project for `init`, the docs
   site. If you cannot verify something, say so; never imply you did.
 - The PR body is the source of truth for the change (`writing-pr` skill):
-  `## What`, `## Why`, `## How it works` as numbered steps through the diff,
-  then `## Verified`. It describes the head commit. After every push to a
-  branch with an open PR, whatever the task was, run the `writing-pr`
-  skill's "After every push to an open PR" steps. A push that changes how
-  the PR works, its scope, or a measured number edits the body in the same
-  step and captures stale evidence again. Run the `unslop` pass on the
-  text you edit. A body and a diff that disagree are a review finding.
-- `## Verified` states whether the change was run locally and carries the
-  evidence: CLI output, a main-vs-branch table for fixes, the `pnpm bench:ab`
-  table for a perf claim or a runner, agent, or engine change, a
-  `pnpm record:terminal` recording when terminal output or UI changes, and
-  the run's video for on-screen behavior.
+  `## Why` first, in a newcomer's words, `## What` as a code sample and the
+  changes for existing users, `## Trade-offs` one line each when you
+  weighed an alternative or took on a cost, `## How it works`, `## Issue`
+  when there is one, then `## Verified`. The
+  flow, file paths, and command output sit in `<details>` folds. It is the reviewer's context, not a review: at most
+  180 visible words, and never an inventory of the diff. It describes the
+  head commit. After every push to a branch with an open PR, whatever the
+  task was, run the `writing-pr` skill's "After every push to an open PR"
+  steps. A push that changes how the PR works, its scope, or a measured
+  number edits the body in the same step, in place and never by appending,
+  and captures stale evidence again. Run the `unslop` pass on the text you
+  edit. A body and a diff that disagree are a review finding.
+- `## Verified` states whether the change was run locally, what was seen in
+  up to three bullets, and what was not run. The evidence: a main-vs-branch
+  table for fixes, the `pnpm bench:ab` output in a fold for a perf claim or
+  a runner, agent, or engine change, a `pnpm record:terminal` recording
+  when terminal output or UI changes, and the run's video for on-screen
+  behavior.
 - Open every PR through the `ship-pr` skill (`.dev/skills/ship-pr`):
   checks, verification, fresh-context self-review, the PR, then the
   `babysit` skill (`.dev/skills/babysit`) until the label is on. Asking
@@ -828,9 +840,10 @@ trees, on both platforms, without a device.
   cache (`apps/web-benchmark/.e2e/cache/`,
   `apps/mobile-benchmark/.e2e/cache/`; their `.gitignore`s leave it
   tracked, the testbed's ignores its own, since fixture-app recordings are
-  worth nothing to anyone). CI replays the entries read-only and calls the
-  model for a step with no recording, so those suites gate a pull request at
-  deterministic speed and cost. On a pull request they run for this
+  worth nothing to anyone). CI replays the entries read-only, so those
+  suites gate a pull request at deterministic speed and cost; a lenient run
+  (iOS, the `live` passes below) calls the model for a step with no
+  recording. On a pull request they run for this
   repository's branches only, since a fork's has no key; the merge queue runs
   them, with the key, for every queued pull request the change reaches.
   Re-record with the package's `test:agent` and commit the changed entries in
@@ -843,8 +856,14 @@ trees, on both platforms, without a device.
   (`cache/rekeyed.ts`). Only entries whose `recordedFor` names the whole step
   (params digest, occurrence, agent) count; a lenient `read-write` replay
   completes an older one. Such a change re-records every entry and deletes the
-  old ones in the same pull request. A step that was never recorded still runs
-  live. A strict run replays on retries too and never writes or deletes an
+  old ones in the same pull request. Strict spends no model call on `act`: a
+  step with no recording, a `gap` or `truncated` one, an unreadable store,
+  or an executor with `cache: 'off'` fails with `REPLAY_MISSING`, so a new
+  `agent.act` scenario lands with its recording. `--strict-cache` with the
+  cache off is `INVALID_CONFIG`. A test whose act cannot replay whole carries the `live` tag:
+  the strict pass leaves it out (`--exclude-tag live`) and a second pass
+  runs those tests alone with the model (`--tag live`). Judgments (`assert`, `waitFor`, `extract`) still call their
+  model. A strict run replays on retries too and never writes or deletes an
   entry, whatever the mode.
   The web benchmark's entries are in. The mobile benchmark's iOS and Android
   entries are recorded on a Mac; Android replays with `--strict-cache`, iOS
@@ -1031,6 +1050,15 @@ trees, on both platforms, without a device.
   runner major is the one legitimate rewrite (`>=1.0.0 <2.0.0`, engines
   patched): `version-packages` runs `scripts/restore-peer-ranges.ts` after
   `changeset version`, which puts that in shape and leaves a wide range alone.
+  The same check fails when a package that depends on `agent-device` or an
+  `@agent-device/*` plugin pins another version than `@e2e-dev/mobile`, has
+  no `@e2e-dev/mobile` peer, or peers on it with a range that admits an
+  engine release on another pin: a tagged `@e2e-dev/mobile` release at or
+  above the floor pinning another agent-device, or a floor past the release
+  being cut (`scripts/agent-device-pins.ts`, reading the tags). A floor a
+  minor release skipped is fine. The engine's own pin must be an exact
+  version. An agent-device bump moves every pin and every such floor in one
+  change.
 - The root `release` script publishes with no `--tag`, so versioned releases
   land on `latest`. `changeset publish` passes `--tag` through to the publish
   tool when given one, so `publishConfig.tag: "latest"` on every package is

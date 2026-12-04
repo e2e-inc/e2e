@@ -27,7 +27,7 @@ import { resolveVision } from '../config/agent.ts';
 import { ConfigurationError } from '../internal/errors.ts';
 import { withAbort, withTimeout } from '../internal/time.ts';
 import type { ActionHook, ActOptions, AssertOptions, BeforeActionHook, ActResult, AgentErrorCode, JsonValue, ModelInstance, Secret, VisionMode } from '../types.ts';
-import { AgentError, CATEGORY_BY_CODE, toAgentError } from './error.ts';
+import { AgentError, isAgentErrorCode, toAgentError } from './error.ts';
 import { redactParams, validateActOptions, validateInstruction, validateParams, validateVerdict } from './act-validation.ts';
 import { resolveBoundedBudget, resolveTimeout } from './call-options.ts';
 import { RUNTIME_CODES, type ExecutorPixels, type StepExecutorContext, type StepVerdict } from './executor.ts';
@@ -446,7 +446,7 @@ class ActDispatch {
     this.explanation = settled.summary;
     if (settled.status === 'passed') return;
     const code =
-      settled.errorCode !== undefined && settled.errorCode in CATEGORY_BY_CODE
+      isAgentErrorCode(settled.errorCode)
         ? settled.errorCode
         : this.spec.defaultFailureCode;
     const assertionCode = this.assertionCode(code);
@@ -515,6 +515,13 @@ class ActDispatch {
   private async dispatchStep(): Promise<StepVerdict> {
     const replayed = await this.stepCache?.begin();
     if (replayed !== undefined) return replayed;
+    // Reached under `cache.strict` only by a step with no cache session: the session fails every step it does not finish.
+    if (this.spec.kind === 'act' && this.runtime.cache !== undefined && this.runtime.cache.strict !== false) {
+      throw new AgentError(
+        'REPLAY_MISSING',
+        `executor "${this.agent.executor.name}" declares cache: 'off', so this step has no recording, and cache.strict hands no step to the agent; run this executor without cache.strict, or use one that records`,
+      );
+    }
     return this.agent.executor.runStep(this.context());
   }
 

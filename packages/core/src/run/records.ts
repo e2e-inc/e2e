@@ -77,6 +77,13 @@ export type SessionVideo =
   | { readonly path: string; readonly startedAt?: string | undefined }
   | { readonly url: string; readonly mediaType: string; readonly startedAt: string };
 
+/** A screenshot a session captured, as its owner hands it on: the file on disk, its relative path, and the step that produced it. */
+export interface SessionScreenshot {
+  readonly path: string;
+  readonly relativePath: string;
+  readonly stepId?: string | undefined;
+}
+
 export interface ArtifactRecord {
   id: string;
   kind: 'screenshot' | 'video' | 'download' | 'log';
@@ -250,7 +257,7 @@ export function memberRan(member: { readonly status: string; readonly skip?: { r
 }
 
 /** Whether a skip cause is a `SelfSkipCause`, one a test gives itself rather than one the runner gives it. */
-function skippedItself(cause: string | undefined): cause is SelfSkipCause {
+export function skippedItself(cause: string | undefined): cause is SelfSkipCause {
   return (SELF_SKIP_CAUSES as readonly (string | undefined)[]).includes(cause);
 }
 
