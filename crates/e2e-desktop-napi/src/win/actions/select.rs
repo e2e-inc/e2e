@@ -139,10 +139,13 @@ fn select_in_combo(combo: HWND, option: &str, guard: &Guard) -> Outcome<()> {
         restore();
         return Err(failure);
     }
+    // The app acts on the pick in its handlers, which may open a dialog or stop answering: a notification it did not
+    // answer in time was taken, and the pick stands only if the app still answers messages.
     if let Ok(owner) = unsafe { GetParent(combo) } {
         let id = unsafe { GetDlgCtrlID(combo) } as usize & 0xFFFF;
-        for code in [CBN_SELENDOK, CBN_SELCHANGE] {
-            ask(owner, WM_COMMAND, (code << 16) | id, combo.0 as isize);
+        let unanswered = [CBN_SELENDOK, CBN_SELCHANGE].into_iter().filter(|code| ask(owner, WM_COMMAND, (code << 16) | id, combo.0 as isize).is_none()).count();
+        if unanswered > 0 {
+            settled(owner, guard.deadline, "select", "the change of selection")?;
         }
     }
     if ask(combo, CB_GETCURSEL, 0, 0) == Some(index as isize) {
