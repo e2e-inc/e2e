@@ -766,6 +766,10 @@ describe('snapshot projection', () => {
     // A web page's heading is content.
     const web: RawNode = { ref: 'w', index: 1, parentIndex: 0, depth: 1, type: 'WebView', rect: app.rect! };
     expect(titleOf([app, web, heading(120, { index: 2, parentIndex: 1, depth: 2 })])).toBeUndefined();
+    // The top third is of the screen the caller resolved, not of a smaller capture viewport.
+    const shortCapture = [{ ...app, rect: { x: 0, y: 0, width: 440, height: 300 } }, heading(241)];
+    expect(titleOf(shortCapture)).toBeUndefined();
+    expect(screenTitle(project(shortCapture), 'ios', { width: 440, height: 956 })).toBe('Welcome');
     // Without a viewport there is no top third.
     expect(titleOf([{ ref: 'h', type: 'Heading', label: 'Welcome' }])).toBeUndefined();
     // A tree with a bar keeps the bar as its source.
