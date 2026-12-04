@@ -95,6 +95,8 @@ function fileDiff(path) {
 function oldLineFor(diff, n) {
   let shift = 0;
   for (const h of diff.hunks) {
+    // The lines a pure deletion took are shown in front of `n`, so the header starts at them.
+    if (h.newCount === 0 && h.at === n) return h.oldStart;
     if (h.at + h.newCount <= n) shift += h.newCount - h.oldCount;
     else if (h.at <= n) return h.oldStart + (h.at === n ? 0 : h.oldCount);
   }
@@ -315,9 +317,10 @@ const out = readFileSync(join(skill, 'template.html'), 'utf8')
 
 const target = join(dir, 'review.html');
 writeFileSync(target, out);
-if (out.length > MAX_BYTES) console.error(`warn  ${out.length} bytes, over the ${MAX_BYTES} inline budget. Cut words, rows and excerpt lines.`);
+const bytes = Buffer.byteLength(out, 'utf8');
+if (bytes > MAX_BYTES) console.error(`warn  ${bytes} bytes, over the ${MAX_BYTES} inline budget. Cut words, rows and excerpt lines.`);
 const words = body.replace(/<pre[\s\S]*?<\/pre>|<details[\s\S]*?<\/details>/g, '').replace(/<[^>]+>/g, ' ').split(/\s+/).filter(Boolean).length;
 const count = (s) => statuses.filter((x) => x === s).length;
 console.log(`wrote ${target}`);
-console.log(`${words} words, ${out.length} bytes`);
+console.log(`${words} words, ${bytes} bytes`);
 console.log(`claims: ${STATUSES.map((s) => `${count(s)} ${s}`).join(', ')}; code highlights: ${crucial}`);

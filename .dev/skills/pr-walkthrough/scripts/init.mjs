@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Prepares a review workspace in the current worktree, under the hidden
-// `.pr-walkthrough/<repo>-<n>/`: PR data, the merge base, and a checkout at the
+// `.pr-walkthrough/<owner>-<repo>-<n>/`: PR data, the merge base, and a checkout at the
 // PR head. Usage: init.mjs <pr-url> [--clone <local-clone>]
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -28,7 +28,7 @@ const attempt = (fn) => {
 };
 
 const here = attempt(() => git(process.cwd(), 'rev-parse', '--show-toplevel'));
-const dir = join(here ?? process.cwd(), '.pr-walkthrough', `${repo}-${number}`);
+const dir = join(here ?? process.cwd(), '.pr-walkthrough', `${owner}-${repo}-${number}`);
 mkdirSync(join(dir, 'logs'), { recursive: true });
 if (here) {
   // Kept out of `git status` without touching the repo's own .gitignore.
@@ -63,7 +63,7 @@ const baseRef = `refs/pr-walkthrough/${number}/base`;
 const refspecs = [`+pull/${number}/head:${headRef}`, `+${pr.baseRefName}:${baseRef}`];
 // A second copy of the repo inside the worktree would be picked up by its
 // test runners and linters, so one is only ever made in /tmp.
-const spare = `/tmp/pr-walkthrough-${repo}-${number}`;
+const spare = `/tmp/pr-walkthrough-${owner}-${repo}-${number}`;
 
 let checkout;
 if (localClone) {
@@ -101,8 +101,14 @@ const checks = (pr.statusCheckRollup ?? []).reduce((acc, c) => {
   acc[state] = (acc[state] ?? 0) + 1;
   return acc;
 }, {});
+// The line is pasted into a shell, and a path may hold a space.
+const quote = (path) => `'${path.replaceAll("'", "'\\''")}'`;
 const cleanup =
-  checkout !== spare ? `rm -rf ${dir}` : localClone ? `git -C ${localClone} worktree remove --force ${spare} && rm -rf ${dir}` : `rm -rf ${spare} ${dir}`;
+  checkout !== spare
+    ? `rm -rf ${quote(dir)}`
+    : localClone
+      ? `git -C ${quote(localClone)} worktree remove --force ${quote(spare)} && rm -rf ${quote(dir)}`
+      : `rm -rf ${quote(spare)} ${quote(dir)}`;
 
 console.log(`dir       ${dir}`);
 console.log(`checkout  ${checkout}${checkout === spare ? '' : '  (this worktree, already at the PR head)'}`);

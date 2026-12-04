@@ -22,7 +22,7 @@ node .dev/skills/pr-walkthrough/scripts/init.mjs <pr-url> [--clone <local clone 
 ```
 
 Run it from the worktree you are in. It creates the hidden
-`.pr-walkthrough/<repo>-<n>/` there, kept out of `git status` through
+`.pr-walkthrough/<owner>-<repo>-<n>/` there, kept out of `git status` through
 `.git/info/exclude`, and prints its path as `dir`. Below, `<dir>` is that path
 and `<checkout>` the `checkout` line it prints.
 
