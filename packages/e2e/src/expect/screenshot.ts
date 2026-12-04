@@ -270,15 +270,14 @@ function formatRatio(ratio: number): string {
  * Writes an image into the attempt's results, at `screenshots/<name>.png`, or
  * at `name` itself when it ends in `.png`, and attaches it to the running
  * step. Returns its path as a failure names it: relative to the project root.
- * The image is encoded before a free name is picked, and
- * `writeNumberedArtifact` picks and writes it at once, never replacing a
- * taken file, so two attaches can never pick the same one.
+ * `writeNumberedArtifact` creates each name exclusively, so two attaches can
+ * never pick the same one.
  */
 async function attach(run: Run, name: string, image: RgbaImage): Promise<string> {
   const png = await encodePng(image);
   run.context.engine.signal.throwIfAborted();
   const { artifacts } = run.store;
-  const relative = writeNumberedArtifact(artifacts.dir, name.endsWith('.png') ? name : path.join('screenshots', `${name}.png`), png);
+  const relative = await writeNumberedArtifact(artifacts.dir, name.endsWith('.png') ? name : path.join('screenshots', `${name}.png`), png);
   run.context.steps.attachArtifact(artifacts.register('screenshot', relative));
   return path.relative(run.store.projectRoot, path.join(artifacts.dir, relative)).split(path.sep).join('/');
 }

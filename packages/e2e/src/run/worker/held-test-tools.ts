@@ -464,7 +464,7 @@ export class HeldTestTools {
           segments: ['mcp', sessionId],
           attemptId: sessionId,
         });
-        const name = writeScreenshot(screenshots.dir, label, pixels.data);
+        const name = await writeScreenshot(screenshots.dir, label, pixels.data);
         const id = screenshots.sink.register('screenshot', name);
         runtime.steps.attachArtifact(id);
 

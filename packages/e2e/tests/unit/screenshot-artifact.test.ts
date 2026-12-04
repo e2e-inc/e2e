@@ -27,7 +27,13 @@ describe('writeScreenshot', () => {
     expect(names.map((name) => [...readFileSync(path.join(dir, name))])).toEqual([[1], [2], [3]]);
   });
 
-  it('cuts a long label to a file name the file system takes', () => {
-    expect(writeScreenshot(dir, 'x'.repeat(300), new Uint8Array([1]))).toBe(`${'x'.repeat(100)}.png`);
+  it('gives writes of one label that overlap their own files', async () => {
+    const names = await Promise.all([1, 2, 3, 4].map((byte) => writeScreenshot(dir, 'shot', new Uint8Array([byte]))));
+    expect(new Set(names).size).toBe(4);
+    expect(names.map((name) => readFileSync(path.join(dir, name))[0]).toSorted()).toEqual([1, 2, 3, 4]);
+  });
+
+  it('cuts a long label to a file name the file system takes', async () => {
+    expect(await writeScreenshot(dir, 'x'.repeat(300), new Uint8Array([1]))).toBe(`${'x'.repeat(100)}.png`);
   });
 });

@@ -555,7 +555,7 @@ class ActDispatch {
    * is masked as every screenshot artifact is.
    */
   private async attachScreenshot(pixels: ExecutorPixels, label: string): Promise<string> {
-    const name = writeScreenshot(this.runtime.artifacts.dir, label, pixels.data);
+    const name = await writeScreenshot(this.runtime.artifacts.dir, label, pixels.data);
     const id = this.runtime.artifacts.register('screenshot', name);
     this.runtime.steps.attachArtifact(id);
     return id;
