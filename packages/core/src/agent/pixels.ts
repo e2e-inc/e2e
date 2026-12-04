@@ -10,7 +10,6 @@
  */
 
 import type { ObservationPixels } from '../engine/surface.ts';
-import { InfrastructureError } from '../internal/errors.ts';
 import { resizePng } from '../internal/image.ts';
 
 /**
@@ -32,8 +31,7 @@ export async function sizeForModel<P extends ObservationPixels>(pixels: P): Prom
 /**
  * Resamples the image so its longer side is at most `maxLongSide`, with a
  * box filter over the source pixels each target pixel covers. Returns the
- * input untouched when it already fits or the codec rejects it (bytes it
- * cannot decode, or a resize or encode that fails); whatever else
+ * input untouched when it already fits or cannot be decoded; whatever else
  * the caller's pixels carry (a masked-region count) rides along unchanged. A
  * codec that cannot load throws: that is the install's fault, not the image's.
  */
@@ -43,12 +41,7 @@ export async function downscalePixels<P extends ObservationPixels>(pixels: P, ma
   const factor = maxLongSide / longSide;
   const width = Math.max(1, Math.round(pixels.width * factor));
   const height = Math.max(1, Math.round(pixels.height * factor));
-  let data: Uint8Array;
-  try {
-    data = await resizePng(pixels.data, { width, height });
-  } catch (cause) {
-    if (cause instanceof InfrastructureError) throw cause;
-    return pixels;
-  }
+  const data = await resizePng(pixels.data, { width, height });
+  if (data === undefined) return pixels;
   return { ...pixels, data, width, height, scale: pixels.scale * (width / pixels.width) };
 }

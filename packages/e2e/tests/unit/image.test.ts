@@ -219,8 +219,14 @@ describe('image', () => {
     const resized = await decodePngResized(stored, (size) => ({ width: size.width / 2, height: size.height }));
     expect(resized).toMatchObject({ width: 1, height: 1 });
     expect([...resized.data]).toEqual([100, 100, 100, 255]);
-    expect([...(await decodePng(await resizePng(stored, { width: 1, height: 1 }))).data]).toEqual([100, 100, 100, 255]);
+    expect([...(await decodePng((await resizePng(stored, { width: 1, height: 1 }))!)).data]).toEqual([100, 100, 100, 255]);
     expect([...(await decodePngResized(stored, (size) => size)).data]).toEqual([0, 0, 0, 255, 200, 200, 200, 255]);
+  });
+
+  it('resizes nothing it cannot decode, and throws for a resize it cannot make', async () => {
+    expect(await resizePng(new Uint8Array([1, 2, 3, 4]), { width: 1, height: 1 })).toBeUndefined();
+    const stored = await encodePng({ width: 2, height: 1, data: new Uint8Array(8) });
+    await expect(resizePng(stored, { width: 0, height: 1 })).rejects.toThrow();
   });
 
   it('rounds a box average half up, as the resampled baselines were written', async () => {

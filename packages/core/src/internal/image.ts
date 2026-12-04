@@ -112,11 +112,20 @@ export async function decodePngResized(bytes: Uint8Array, size: (stored: ImageSi
 /**
  * PNG bytes resampled to `size` with the box filter of `decodePngResized`
  * and encoded again, each row adaptively filtered: decoding, resampling, and
- * encoding are one call on the thread pool.
+ * encoding are one call on the thread pool. Undefined when the bytes are not
+ * a PNG the codec can decode; any other failure throws.
  */
-export async function resizePng(bytes: Uint8Array, size: ImageSize): Promise<Uint8Array> {
-  return plain(await codec().resize(bytes, { ...size, filter: 'box', decode: PNG_INPUT, output: { format: 'png', filter: 'adaptive' } }));
+export async function resizePng(bytes: Uint8Array, size: ImageSize): Promise<Uint8Array | undefined> {
+  try {
+    return plain(await codec().resize(bytes, { ...size, filter: 'box', decode: PNG_INPUT, output: { format: 'png', filter: 'adaptive' } }));
+  } catch (cause) {
+    if (typeof cause === 'object' && cause !== null && 'code' in cause && UNDECODABLE.has(cause.code)) return undefined;
+    throw cause;
+  }
 }
+
+/** The codec's error codes for input it cannot decode, as opposed to a resize or an encode that failed. */
+const UNDECODABLE: ReadonlySet<unknown> = new Set(['ERR_UNSUPPORTED_FORMAT', 'ERR_IMAGE_DECODE']);
 
 /** The part of `box` inside the image, on whole pixels; undefined when none of it is. */
 export function clipBox(image: Pick<RgbaImage, 'width' | 'height'>, box: ImageBox): ImageBox | undefined {
