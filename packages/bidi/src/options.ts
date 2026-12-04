@@ -61,11 +61,18 @@ export interface ResolvedBidiOptions {
 const DEFAULT_VIEWPORT: ViewportSize = { width: 1280, height: 720 };
 const DEFAULT_SETTLE_MS = 100;
 
-/** Arguments the engine owns: the profile every launch gets fresh, and the endpoint it drives the browser through. */
+/**
+ * Why the engine refuses an argument it owns, or undefined: the profile every
+ * launch gets fresh, the endpoint it drives the browser through, and headless
+ * mode. Both browsers read a switch after one dash or two, Firefox in any
+ * case; on Windows Chromium also reads `/` as the prefix and folds the case,
+ * and trims U+0085 (NEXT LINE), which `trim()` keeps.
+ */
 function ownedArgument(argument: string): string | undefined {
-  if (/^--user-data-dir(=|$)|^-?-profile$/.test(argument)) return `must not set ${argument}: the engine launches every browser on a fresh profile of its own`;
-  if (/^--remote-debugging-(port|pipe)(=|$)/.test(argument)) return `must not set ${argument}: the engine opens the endpoint it drives the browser through itself`;
-  if (/^--(headless|no-headless)(=|$)/.test(argument)) return `must not set ${argument}: run with --headed to see the browser`;
+  const trimmed = process.platform === 'win32' ? argument.replace(/^[\s\u0085]+|[\s\u0085]+$/g, '').replace(/^\//, '-') : argument.trim();
+  if (/^--?(user-data-dir|profile)(=|$)/i.test(trimmed)) return `must not set ${argument}: the engine launches every browser on a fresh profile of its own`;
+  if (/^--?remote-debugging-(port|pipe)(=|$)/i.test(trimmed)) return `must not set ${argument}: the engine opens the endpoint it drives the browser through itself`;
+  if (/^--?(headless|no-headless)(=|$)/i.test(trimmed)) return `must not set ${argument}: run with --headed to see the browser`;
   return undefined;
 }
 
@@ -73,20 +80,21 @@ function ownedArgument(argument: string): string | undefined {
 export function resolveOptions(options: BidiOptions): ResolvedBidiOptions {
   if (typeof options !== 'object' || options === null) throw new ConfigurationError('INVALID_CONFIG', 'bidi() takes an options object');
   rejectUnknownKeys('bidi()', options, OPTION_KEYS);
-  const browser = options.browser ?? 'chromium';
+  // Only a missing value defaults: a null one (from JSON an agent wrote for e2e mcp) is a config error.
+  const browser = options.browser === undefined ? 'chromium' : options.browser;
   if (browser !== 'chromium' && browser !== 'firefox') throw new ConfigurationError('INVALID_CONFIG', `bidi({ browser }) is 'chromium' or 'firefox', not ${JSON.stringify(browser)}`);
   if (options.executablePath !== undefined && (typeof options.executablePath !== 'string' || options.executablePath.trim() === '')) {
     throw new ConfigurationError('INVALID_CONFIG', 'bidi({ executablePath }) takes the path of a browser executable');
   }
-  const args = options.args ?? [];
+  const args = options.args === undefined ? [] : options.args;
   if (!Array.isArray(args) || args.some((argument) => typeof argument !== 'string')) throw new ConfigurationError('INVALID_CONFIG', 'bidi({ args }) takes an array of strings');
   const owned = args.map(ownedArgument).find((reason) => reason !== undefined);
   if (owned !== undefined) throw new ConfigurationError('INVALID_CONFIG', `bidi({ args }) ${owned}`);
-  const viewport = options.viewport ?? DEFAULT_VIEWPORT;
+  const viewport = options.viewport === undefined ? DEFAULT_VIEWPORT : options.viewport;
   if (!isSize(viewport)) throw new ConfigurationError('INVALID_CONFIG', 'bidi({ viewport }) takes { width, height }, whole CSS pixels above 0');
-  const testIdAttribute = options.testIdAttribute ?? 'data-testid';
+  const testIdAttribute = options.testIdAttribute === undefined ? 'data-testid' : options.testIdAttribute;
   if (typeof testIdAttribute !== 'string' || !/^[A-Za-z_:][-A-Za-z0-9_:.]*$/.test(testIdAttribute)) throw new ConfigurationError('INVALID_CONFIG', 'bidi({ testIdAttribute }) takes an attribute name, such as "data-testid"');
-  const settle = options.settle ?? DEFAULT_SETTLE_MS;
+  const settle = options.settle === undefined ? DEFAULT_SETTLE_MS : options.settle;
   if (settle !== false && (typeof settle !== 'number' || !Number.isFinite(settle) || settle < 0)) throw new ConfigurationError('INVALID_CONFIG', 'bidi({ settle }) takes milliseconds, or false');
   return {
     browser,
