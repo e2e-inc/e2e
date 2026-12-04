@@ -51,6 +51,7 @@ if (command === 'shell dumpsys window policy') {
   const secure = process.env.MODE === 'secure' || (process.env.MODE === 'settling' && state.reads < 3)
     || (['slow-settling', 'slow-dropped'].includes(process.env.MODE) && state.reads < 4)
     || (process.env.MODE === 'secured' && state.dismissals > 0)
+    || (process.env.MODE === 'secured-on-lock' && state.swipe)
     || (process.env.MODE === 'restarting' && state.reads < 5);
   // 'waking' hides the keyguard at once but keeps the screen off for the next 15 reads.
   const screen = state.asleep || (process.env.MODE === 'waking' && state.readsAfterDismissal <= 15) ? 'SCREEN_STATE_OFF' : 'SCREEN_STATE_ON';
@@ -122,6 +123,8 @@ const refusals: Record<string, { error: RegExp; dismissals: number | 'repeated';
   secure: { error: /did not report non-secure state|readiness exceeded its budget/, dismissals: 0, costs: { 'dumpsys window policy': [1000] } },
   // The secure read returns more than a second after the request, when a repeat would be due: the
   // script must stop on it, not ask again first.
+  // A keyguard that turns secure once Swipe is enabled is never asked to dismiss.
+  'secured-on-lock': { error: /became secure while locking/, dismissals: 0 },
   secured: { error: /became secure during dismissal/, dismissals: 1, costs: { 'dumpsys window policy': [50, 1200] } },
   // A read without a keyguard block is waited out like a secure one, so it ends at the settle limit,
   // and the error shows what Android printed instead.
