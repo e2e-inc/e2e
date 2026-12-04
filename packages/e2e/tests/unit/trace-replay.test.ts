@@ -604,6 +604,17 @@ describe('replayTrace: the recorded control is gone and a twin is left', () => {
     expect(host.looks.length).toBeGreaterThan(2);
   });
 
+  it('holds a drag source to the test id a look showed among too few controls, never dragging from a look-alike without it', async () => {
+    const source = { role: 'button', name: 'Set up', testId: 'setup-primary', position: { index: 0, of: 2 } };
+    const drag: RecordedAction = { name: 'drag', summary: 'drag', target: source, destination: { role: 'textbox', name: 'Email' } };
+    // The first look lists one of the two recorded controls; the next lists two same-named controls without the test id.
+    const host = makeHost({});
+    host.capture = async () => screen(host.looks.length === 1 ? [setUp('a', undefined, 'setup-primary')] : [setUp('b'), setUp('c'), email]);
+    expect(await replayTrace(host, trace([drag]))).toMatchObject({ completed: false, executed: 0, stopReason: 'target-ambiguous' });
+    expect(host.calls).toEqual([]);
+    expect(host.looks.length).toBeGreaterThan(2);
+  });
+
   describe('a nameless drag source recorded by test id and text', () => {
     // The strict tier of a nameless target ignores its text and the semantic tier compares it, so neither tier contains the other.
     const source = { role: 'button', testId: 'card', text: 'Ready' };
