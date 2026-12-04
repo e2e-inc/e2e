@@ -5,6 +5,7 @@
 '@e2e-dev/bidi': patch
 '@e2e-dev/electron': patch
 '@e2e-dev/desktop': patch
+'@e2e-dev/mobile': patch
 ---
 
 **Breaking:** `screen` and `app` now stay on the first screen for the whole test: the first tab on the web, the first window on Electron and the desktop. They used to follow the active tab or window. A test that opens a popup or a second window with `browser.waitForPopup()`, `tab.activate()`, `electron.waitForWindow()`, `window.activate()`, or `desktop.waitForWindow()` and then reads it through `screen` still compiles. It now reads the first screen and fails on a locator it cannot find. Take the new screen from the new `context` fixture:
@@ -31,7 +32,7 @@ The `context` fixture is one isolated client of the app, holding its `name`, `ta
 
 A screen is a tab on the web, a window on Electron and the desktop, and the app on a phone. On web, bidi, Electron, and desktop targets, `context.screens({ title })` lists the open screens and `context.waitForScreen(() => trigger)` returns the one a step opens. Each screen has the whole `screen` API plus `title()`, `isClosed()`, `activate()`, and `close()`, and is driven in the background without becoming the active one. Web and bidi add `context.newScreen()` and `url()`, `goto()`, `locator()`, and `evaluate()` on each screen. Electron adds `url()`, `locator()`, and `evaluate()`.
 
-`screen.keyboard.type()` and `screen.keyboard.press()` send keys to whatever has focus on that screen, on every engine. On the desktop the window comes to the front first, since macOS sends keys to the front window.
+`screen.keyboard.type()` and `screen.keyboard.press()` send keys to whatever has focus on that screen, on every engine. On the desktop the window comes to the front first, since macOS sends keys to the front window. On mobile, `screen.keyboard.dismiss()` hides the on-screen keyboard.
 
 `context.create({ name, session })` adds a second user to a test on web, bidi, and Electron targets: a second browser or app process on the same target, with its own `app`, `screen`, and `agent`. The report lists its steps, video, and agent recordings under `name`. It closes with the test, or earlier with `close()`. `session` names a saved session, which the test lists in the new `sessions` test option so that its setup test runs first. Electron saves no sessions. Desktop and mobile targets, and a web target on `connect.reconnectEndpoint` or a provider with `scope: 'attempt'`, fail with `UNSUPPORTED_CAPABILITY`.
 
