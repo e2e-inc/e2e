@@ -9,6 +9,7 @@
 
 import type { CaptureSnapshotResult, SnapshotNode } from 'agent-device';
 import type { SemanticNode, ViewportSize } from '@e2e-dev/core/engine';
+import type { MobilePlatform } from './options.ts';
 import type { Rect } from './support.ts';
 
 /**
@@ -900,23 +901,36 @@ export function screenRoot(roots: readonly SemanticNode[], viewport: ViewportSiz
  * screen's identifier is a class name with no such text. On Android, the
  * toolbar's own label, else the first text inside it. A toolbar's resource id
  * is never a title. An iOS tree with no navigation bar, as IDB's, takes the
- * first visible heading in the top third of the screen that is not inside a
- * web view. Undefined when the screen has no title bar, which is the
+ * first visible, non-blank heading with a nonzero frame on screen in the top
+ * third of the screen that is not inside a web view; Android takes no heading.
+ * Undefined when the screen has no title bar, which is the
  * honest answer for a launch screen, a full-screen sheet, or Android's
  * Settings home.
  */
-export function screenTitle(snapshot: ProjectedSnapshot): string | undefined {
+export function screenTitle(snapshot: ProjectedSnapshot, platform: MobilePlatform): string | undefined {
   const bar =
     snapshot.index.find((entry) => entry.kind === 'navigation-bar') ??
     snapshot.index.find((entry) => ANDROID_TITLE_IDS.some((suffix) => entry.raw.identifier?.endsWith(suffix) === true));
   // Whitespace is not a title. Trimming stays here: nonEmpty feeds every node's name.
   const textOf = (value: string | undefined): string | undefined => (value === undefined || value.trim() === '' ? undefined : value);
   if (bar === undefined) {
-    if (snapshot.viewport === undefined) return undefined;
-    const top = snapshot.viewport.height / 3;
+    if (platform !== 'ios' || snapshot.viewport === undefined) return undefined;
+    const { viewport } = snapshot;
+    const top = viewport.height / 3;
     const heading = snapshot.index.find((entry) => {
-      const y = entry.raw.rect?.y;
-      return entry.kind === 'heading' && textOf(entry.raw.label) !== undefined && entry.node.states?.hidden !== true && y !== undefined && y >= 0 && y < top && !insideWebView(entry);
+      const { rect } = entry.raw;
+      return (
+        entry.kind === 'heading' &&
+        textOf(entry.raw.label) !== undefined &&
+        entry.node.states?.hidden !== true &&
+        rect !== undefined &&
+        rect.width > 0 &&
+        rect.height > 0 &&
+        rect.y >= 0 &&
+        rect.y < top &&
+        onScreenRects([rect], viewport).length > 0 &&
+        !insideWebView(entry)
+      );
     });
     return heading?.raw.label;
   }

@@ -1276,7 +1276,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const projected = this.project(raw);
     this.generation = new Map(projected.index.map((entry) => [entry.id, this.bind(entry, projected)]));
     const viewport = await this.viewportFor(projected.viewport, operation.signal, budget);
-    const location = screenLocation(raw.appBundleId ?? raw.appName ?? this.appIdentity, screenTitle(projected));
+    const location = screenLocation(raw.appBundleId ?? raw.appName ?? this.appIdentity, screenTitle(projected, this.options.platform));
     const capture = options?.pixels === true ? await this.capturePixels(operation, projected, viewport, { normalizeStatusBar: options.comparable === true }, budget) : undefined;
     const keyboardVisible = measuredKeyboard(raw);
     return {
@@ -1314,7 +1314,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const sink = this.screenSink;
     const viewport = this.knownViewport;
     if (sink === undefined || viewport === undefined) return;
-    const location = screenLocation(raw.appBundleId ?? raw.appName ?? this.appIdentity, screenTitle(projected));
+    const location = screenLocation(raw.appBundleId ?? raw.appName ?? this.appIdentity, screenTitle(projected, this.options.platform));
     tellHarness(() =>
       sink({
         root: screenRoot(projected.roots, viewport),
