@@ -116,7 +116,8 @@ them.
 
 A machine with no screenshots of its own, such as a Mac when CI stores
 Linux ones, can skip the comparisons. Every `toHaveScreenshot` then passes.
-Pass `--ignore-snapshots` for one run, or set it in the config:
+Pass `--ignore-snapshots` for one run, or set it in the config. Both are
+available from `e2e` 0.27.0:
 
 ```ts title="e2e.config.ts"
 ignoreSnapshots: process.platform !== 'linux',

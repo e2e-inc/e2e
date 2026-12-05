@@ -455,6 +455,8 @@ telemetry: false, // default: true
 
 #### `ignoreSnapshots`
 
+Available from `e2e` 0.27.0.
+
 Passes every [`toHaveScreenshot`](/reference/expect#screenshot-matchers)
 without comparing, for a machine with no stored screenshots of its own.
 
@@ -997,7 +999,8 @@ artifacts: {
 - A failed `put` or `putLink` never fails the run.
 - The attempt waits for each call at most 5 minutes. Then it aborts the
   call's `signal`, records no `ref`, and moves on, so a store that hangs
-  delays its test by 5 minutes at most. Retry inside that time.
+  delays its test by 5 minutes at most. Retry inside that time. The limit
+  and `signal` are available from `e2e` 0.27.0.
 
 The removed forms (a kinds list, `artifacts.kinds`, `artifacts.trace`, and
 `artifacts.video`) fail with `INVALID_CONFIG` naming the `trace` mode or
@@ -1018,7 +1021,8 @@ async put(artifact, { signal }) {
 
 - Required on every store.
 - `artifact.file` is the file's absolute path. Stream it from there, so a
-  long video never sits in memory.
+  long video never sits in memory. It's available from `e2e` 0.27.0: earlier
+  releases pass the contents as `artifact.bytes`.
 - `artifact.bytes` is deprecated: it reads the whole file synchronously the
   first time you access it. It's removed no earlier than April 1, 2027.
 - `artifact.redaction` is the report's label. A store that exports only what
