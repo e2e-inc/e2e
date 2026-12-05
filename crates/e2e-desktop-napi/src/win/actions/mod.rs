@@ -790,11 +790,6 @@ fn type_into(entry: &Entry, text: &str, physical: bool, guard: &Guard) -> Outcom
     input::type_text(text, route, &guard.run, guard.deadline, &still).map_err(|failure| if focused_now { failure.delivered() } else { failure })
 }
 
-/// Checks that a key combo can be pressed on this keyboard layout, and sends nothing.
-pub fn check_combo(combo: &str) -> Outcome<()> {
-    input::parse_combo(combo).map(|_| ())
-}
-
 /// Presses a key combo into a window. A key alone is posted to the control that holds the window's focus, which the
 /// app handles in the background, and so is a capital letter; any other combo with a modifier needs the keyboard's own
 /// state, so it goes only with physical input, through the real keyboard into the window brought forward. Without it,

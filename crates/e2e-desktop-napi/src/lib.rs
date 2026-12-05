@@ -39,7 +39,7 @@ mod win;
 #[cfg(target_os = "macos")]
 use crate::windows as window_list;
 #[cfg(windows)]
-use win::{actions, launch, process, snapshot, system, window_list};
+use win::{actions, input, launch, process, snapshot, system, window_list};
 
 use actions::Sheet;
 use failure::{Failure, Outcome, codes, envelope};
@@ -287,7 +287,7 @@ pub struct PressOptions {
 #[napi(ts_return_type = "Promise<Envelope<unknown>>")]
 pub async fn check_combo(combo: String) -> Value {
     blocking(move || {
-        actions::check_combo(&combo)?;
+        input::check_combo(&combo)?;
         Ok(serde_json::json!({}))
     })
     .await

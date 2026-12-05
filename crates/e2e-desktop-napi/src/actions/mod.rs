@@ -507,11 +507,6 @@ fn guarded<T>(input_id: Option<u32>, deadline: Instant, work: impl FnOnce() -> O
     outcome
 }
 
-/// Checks that a key combo can be pressed on this Mac's keyboard layout, and sends nothing.
-pub fn check_combo(combo: &str) -> Outcome<()> {
-    input::parse_combo(combo).map(|_| ())
-}
-
 /// Runs one action on the element `reference` names.
 pub fn act(reference: &str, action: Action, input_id: Option<u32>, deadline: Instant) -> Outcome<()> {
     guarded(input_id, deadline, || run(reference, action, deadline))

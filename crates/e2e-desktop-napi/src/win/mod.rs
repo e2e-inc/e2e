@@ -10,7 +10,7 @@
 
 pub mod actions;
 mod hang;
-mod input;
+pub mod input;
 pub mod launch;
 pub mod process;
 mod roles;

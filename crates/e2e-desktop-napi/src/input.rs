@@ -157,6 +157,11 @@ fn adds_shift(character: char, flags: CGEventFlags) -> bool {
         && !flags.intersects(CGEventFlags::CGEventFlagCommand | CGEventFlags::CGEventFlagControl | CGEventFlags::CGEventFlagAlternate)
 }
 
+/// Checks that a key combo can be pressed on this Mac's keyboard layout, and sends nothing.
+pub fn check_combo(combo: &str) -> Outcome<()> {
+    parse_combo(combo).map(|_| ())
+}
+
 /// Parses `cmd+shift+a`: modifiers, then one key (`adds_shift` says when a capital letter adds Shift).
 pub fn parse_combo(combo: &str) -> Outcome<Combo> {
     let parts: Vec<&str> = combo.split('+').collect();

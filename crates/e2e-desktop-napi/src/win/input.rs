@@ -107,6 +107,11 @@ fn layout_key(character: char) -> Option<(VIRTUAL_KEY, bool)> {
     Some((VIRTUAL_KEY(scanned as u16 & 0xFF), shift_state & 1 != 0))
 }
 
+/// Checks that a key combo can be pressed on this keyboard layout, and sends nothing.
+pub fn check_combo(combo: &str) -> Outcome<()> {
+    parse_combo(combo).map(|_| ())
+}
+
 /// Parses `ctrl+shift+a`: modifiers, then one key. A capital letter adds Shift, so it types a capital, but not under
 /// Control, Alt, or Windows, where it is its key alone, as on the web: `ctrl+A` is Control-A.
 pub fn parse_combo(combo: &str) -> Outcome<Combo> {
