@@ -49,6 +49,7 @@ import {
 import { observationDetail, pixelsForModel, prepareObservation, type AgentObservation } from './observation.ts';
 import { observationByteBudget } from './observation-budget.ts';
 import type { ProtocolValidation } from './protocol.ts';
+import { maskSchemaDescriptions } from './tool-definitions.ts';
 import { POLICY_VERSION, buildPrompt, buildSystem, type PromptInput } from './prompts.ts';
 
 /**
@@ -349,6 +350,11 @@ export class Invocation {
             : { repair: { ...repair, rawText: repair.rawText === undefined ? undefined : this.runtime.redact(repair.rawText) } }),
         }),
       );
+      // The caller's schema (`agent.extract`) is read by the model like the
+      // prompt, so its descriptions go through the same ledger.
+      const schema = request.schema === undefined
+        ? undefined
+        : maskSchemaDescriptions(request.schema, this.runtime.redact, 'the response schema');
       // Pixels travel with the observation they were captured for, so the
       // image and the tree in one request always describe one revision.
       const images = imagesFor(request.prompt.observation);
@@ -361,7 +367,7 @@ export class Invocation {
               prompt,
               ...(images === undefined ? {} : { images }),
               schemaName: request.schemaName,
-              schema: request.schema,
+              schema,
               validate: request.validate,
               maxOutputTokens: MAX_OUTPUT_TOKENS,
               maxInputTokens: this.agent.config.maxInputTokens,

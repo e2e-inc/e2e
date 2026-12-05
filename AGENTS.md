@@ -906,7 +906,10 @@ trees, on both platforms, without a device.
     definition goes out with every request of the tool loop: its description
     and each `description`, `title` and `$comment` in its input schema are
     masked there (`agent/tool-definitions.ts`), and the ACP executor masks a
-    tool's own description when its coding agent reads the list. The rest of a
+    tool's own description when its coding agent reads the list. The same
+    walk masks a judgment's response schema (`agent.extract`'s) in
+    `Invocation.ask`, before either the model or an executor's `answer`
+    sees it. A schema too deep for the walk is `POLICY_DENIED`, never sent. The rest of a
     definition (a name, a field name, an allowed value, an example) is sent
     as written, a documented limit. Text downloads are
     rewritten whenever the session's ledger holds a value

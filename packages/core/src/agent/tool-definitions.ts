@@ -19,18 +19,23 @@
  * mask is returned as the object it was. A provider-defined tool has neither
  * field and comes back as it was.
  *
+ * The same walk masks the response schema of a judgment (`agent.extract`'s
+ * caller schema), which the model reads the same way.
+ *
  * That holds for JSON data on the built-in prototypes as the runtime ships
  * them, down to the depth the walk's recursion reaches: a schema nested
- * hundreds of levels deep can fail the step before any request, and
- * nothing of it goes out unmasked.
+ * deeper than that fails the step with `POLICY_DENIED`, naming the schema,
+ * before any request, and nothing of it goes out unmasked.
  */
 
 import { types } from 'node:util';
 import { isPlainObject } from '../internal/options.ts';
+import { AgentError } from './error.ts';
 
 /** One tool of a model request, in the provider specification's JSON shape. */
 interface ToolDefinition {
   readonly type: string;
+  readonly name?: string | undefined;
   readonly description?: string | undefined;
   readonly inputSchema?: unknown;
 }
@@ -62,7 +67,7 @@ const SCHEMA_ANNOTATIONS: ReadonlySet<string> = new Set(['$comment', 'descriptio
 export function maskToolDescriptions<Definition extends ToolDefinition>(tools: readonly Definition[], redact: (text: string) => string): Definition[] {
   return tools.map((tool) => {
     const description = typeof tool.description === 'string' ? redact(tool.description) : tool.description;
-    const inputSchema = maskAnnotations(tool.inputSchema, redact, new WeakSet());
+    const inputSchema = maskSchemaDescriptions(tool.inputSchema, redact, `the input schema of tool ${JSON.stringify(tool.name ?? '')}`);
     if (description === tool.description && inputSchema === tool.inputSchema) return tool;
     return {
       ...tool,
@@ -70,6 +75,26 @@ export function maskToolDescriptions<Definition extends ToolDefinition>(tools: r
       ...(inputSchema === tool.inputSchema ? {} : { inputSchema }),
     };
   });
+}
+
+/**
+ * `schema` with its `description`, `title` and `$comment` masked wherever it
+ * holds a schema; the same object when nothing changed. A schema nested too
+ * deep for the walk fails with `POLICY_DENIED` naming `subject`, since what
+ * it holds cannot be shown to be masked.
+ */
+export function maskSchemaDescriptions<Schema>(schema: Schema, redact: (text: string) => string, subject: string): Schema {
+  try {
+    return maskAnnotations(schema, redact, new WeakSet());
+  } catch (cause) {
+    // A stack overflow is the one RangeError the walk raises; anything else is not ours to rename.
+    if (!(cause instanceof RangeError)) throw cause;
+    throw new AgentError(
+      'POLICY_DENIED',
+      `${subject} is nested too deep to mask the secret values in its descriptions, so it was not sent: flatten it, or move the nested part into $defs`,
+      { cause },
+    );
+  }
 }
 
 /**

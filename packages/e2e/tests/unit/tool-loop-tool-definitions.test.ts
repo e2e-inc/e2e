@@ -189,6 +189,16 @@ describe('a description the model reads', () => {
     expect(run.serialized[0]).not.toContain(VALUE);
   });
 
+  it('fails the step with POLICY_DENIED naming the tool, and sends no request, when the schema is nested too deep to mask', async () => {
+    let schema: Record<string, unknown> = { type: 'string', description: `Like ${VALUE}` };
+    for (let level = 0; level < 50_000; level += 1) schema = { type: 'object', properties: { inner: schema } };
+
+    const run = await act({ secret: VALUE, tools: { inspect: { inputSchema: jsonSchema(schema) } } });
+
+    expect(run.outcome).toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('the input schema of tool "inspect" is nested too deep') });
+    expect(run.requests).toEqual([]);
+  });
+
   it('is masked in the grammar\'s own descriptions when a value is one of their words, and the step runs', async () => {
     const run = await act({ secret: 'screen', fullGrammar: true });
 

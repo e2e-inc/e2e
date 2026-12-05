@@ -6,7 +6,7 @@
 
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
-import { maskToolDescriptions } from '@e2e-dev/core/lib/agent/tool-definitions';
+import { maskSchemaDescriptions, maskToolDescriptions } from '@e2e-dev/core/lib/agent/tool-definitions';
 import { createRedactor } from '@e2e-dev/core/lib/internal/redact';
 
 const VALUE = 'fixture-registered-value-91c4';
@@ -341,5 +341,17 @@ describe('the tools of a request', () => {
     const tool = { type: 'provider', name: 'inspect', id: 'test.inspect', args: { description: VALUE } };
 
     expect(maskToolDescriptions([tool], redact)[0]).toBe(tool);
+  });
+});
+
+describe('a schema nested too deep for the walk', () => {
+  it('fails with POLICY_DENIED naming the schema, and an error the walk did not raise keeps its own', () => {
+    let schema: Record<string, unknown> = text;
+    for (let level = 0; level < 50_000; level += 1) schema = { type: 'object', properties: { inner: schema } };
+
+    expect(() => maskSchemaDescriptions(schema, redact, 'the response schema'))
+      .toThrow(expect.objectContaining({ code: 'POLICY_DENIED', message: expect.stringMatching(/^the response schema is nested too deep/) }));
+    const failing = () => { throw new TypeError('redactor broke'); };
+    expect(() => maskSchemaDescriptions(text, failing, 'the response schema')).toThrow(TypeError);
   });
 });
