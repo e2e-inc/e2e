@@ -820,7 +820,7 @@
       }
     },
     "ci": {
-      "description": "The CI run the tests ran in; absent outside CI. provider and runId are present together, on a CI service the runner knows. The jobs of one CI run share runId; a rerun of failed jobs raises attempt on those jobs only.",
+      "description": "The CI run the tests ran in; absent outside CI. provider names the CI service, an open set of names, and is present together with runId. The jobs of one CI run share runId; a rerun of failed jobs raises attempt on those jobs only.",
       "type": "object",
       "additionalProperties": false,
       "dependentRequired": { "provider": ["runId"], "runId": ["provider"] },
