@@ -279,6 +279,7 @@ export default {
 | --- | --- |
 | `INVALID_CONFIG` | At config load: no `app.bundleId` and no `app.appPath`; an `app.url` (not supported yet); a link in `bundleId` (a test opens one with `device.openLink`); an unknown permission name; an Apple launch argument such as `AppleLocale`, or a list item `am start` cannot carry, in an object on an Android target. |
 | `UNSUPPORTED_CAPABILITY` | `app.open()`, `app.restart()`, or `app.clearState()` on a target with no `app.bundleId` before its build is installed. |
+| `TEST_SETUP_FAILED` | `app.open()`, `app.restart()`, or `app.clearState()` when the device has no installed app to launch: the target's `app.bundleId`, or the build `device.installApp()` installed. The message names the app and the device. A launch of a missing dotted bundle id on iOS (simulator or device) is still `ENGINE_FAILURE`: agent-device starts it without an install check. |
 
 #### Launch arguments and permissions
 
@@ -578,6 +579,7 @@ await app.open();
 | Throws | When |
 | --- | --- |
 | `INVALID_ARGUMENT` | A permission name outside `DevicePermission` (naming the nearest one when it is a likely typo), or a state other than `grant`, `deny`, or `reset`. Fails before any device command. |
+| `TEST_SETUP_FAILED` | The device does not have the pinned app. |
 
 #### `setLocation`
 
@@ -789,6 +791,7 @@ await device.openApp('com.example.app', { relaunch: true, launchArguments: { App
 | --- | --- |
 | `POLICY_DENIED` | A `file:`, `data:`, `javascript:`, `view-source:`, `blob:`, or `filesystem:` link. |
 | `INVALID_ARGUMENT` | Any other link, with a message pointing at `openLink`; an invalid permission name or state; or `launchArguments` outside the declared shape, or one Android cannot carry (see [Launch arguments and permissions](#launch-arguments-and-permissions)). |
+| `TEST_SETUP_FAILED` | The device has no app with that Android package or display name. The message names the app and the device. A missing dotted bundle id on iOS (simulator or device) is `ENGINE_FAILURE`: agent-device launches it without an install check. |
 
 #### `openLink`
 
@@ -818,6 +821,7 @@ await expect(screen.getByText('Order #42')).toBeVisible();
 | `POLICY_DENIED` | A `file:`, `data:`, `javascript:`, `view-source:`, `blob:`, or `filesystem:` link. |
 | `INVALID_ARGUMENT` | No app on iOS. |
 | `INVALID_ARGUMENT` | A string that does not parse as an absolute URL. The message names no part of the input, which may carry a magic-link token in its query, path, or userinfo. |
+| `TEST_SETUP_FAILED` | A launch agent-device attempts for the link's app (a web link on iOS, a link bound to an app on Android) reports that app as not installed. A custom scheme on iOS is handed to the OS rather than launched as the named app: the OS routes it to whichever installed app handles the scheme, so a missing app is not reported there. A link bound to a missing dotted package or bundle id is `ENGINE_FAILURE`, on Android or iOS. |
 
 #### `closeApp`
 
@@ -1182,8 +1186,11 @@ A tool that fails during a built-in agent step returns
 goes on. `open_app` fails with `INVALID_STATE` when it names no app, the
 target has no `app.bundleId`, and nothing has installed its `app.appPath`
 build yet (no `device.installApp()`, no device provider install); with
-`INVALID_ARGUMENT` when it names an app that is not installed or a link; and
-with `POLICY_DENIED` for a link with a forbidden scheme. Any tool fails with
+`INVALID_ARGUMENT` when it names an app that is not installed or a link;
+with `TEST_SETUP_FAILED` when it names no app and the app under test is not
+installed (with a dotted iOS bundle id this is
+`ENGINE_FAILURE`, as for `app.open()`); and with `POLICY_DENIED` for a link
+with a forbidden scheme. Any tool fails with
 `INVALID_STATE` when no device attempt is running, or when several device
 attempts are running in one worker.
 
