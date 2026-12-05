@@ -97,26 +97,30 @@ fn control_at(x: f64, y: f64) -> Outcome<bool> {
     let failed = |error: windows::core::Error| unread(error.code(), &error.message());
     let automation = uia::automation()?;
     let element = unsafe { automation.ElementFromPoint(POINT { x: x.round() as i32, y: y.round() as i32 }) }.map_err(failed)?;
-    let mut patterns = [false; 4];
-    for (offered, property) in patterns.iter_mut().zip([
+    let offers = [
         UIA_IsInvokePatternAvailablePropertyId,
         UIA_IsTogglePatternAvailablePropertyId,
         UIA_IsSelectionItemPatternAvailablePropertyId,
         UIA_IsExpandCollapsePatternAvailablePropertyId,
-    ]) {
-        *offered = uia::current(&element, property).map_err(failed)?.boolean().unwrap_or(false);
-    }
-    let control_type = uia::current(&element, UIA_ControlTypePropertyId).map_err(failed)?.int();
-    Ok(takes_press(&patterns, control_type))
+    ]
+    .into_iter()
+    .map(|property| uia::current(&element, property).map(|value| value.boolean().unwrap_or(false)).map_err(failed));
+    takes_press(offers, || uia::current(&element, UIA_ControlTypePropertyId).map(|value| value.int()).map_err(failed))
 }
 
-/// Whether an element takes a press of its own: it offers one of `patterns` (Invoke, Toggle, SelectionItem, or
-/// ExpandCollapse, whatever its role), or its control type is one a click acts on (`PRESSED_TYPES`). A control UI
+/// Whether an element takes a press of its own: it offers one of the patterns `offers` reads in turn (Invoke, Toggle,
+/// SelectionItem, or ExpandCollapse, whatever its role), or its control type is one a click acts on (`PRESSED_TYPES`).
+/// Each read goes to the app, so the reads stop at the first that answers; one that fails, fails. A control UI
 /// Automation's proxies serve may offer none of those patterns: a Windows Forms combo box offers no ExpandCollapse, yet
 /// a click on it opens its list. This is wider than the controls the snapshot gives a ref for a press, on purpose: a
 /// click this lets through could press one.
-fn takes_press(patterns: &[bool], control_type: Option<i32>) -> bool {
-    patterns.contains(&true) || control_type.is_some_and(|control_type| PRESSED_TYPES.iter().any(|pressed| pressed.0 == control_type))
+fn takes_press(offers: impl IntoIterator<Item = Outcome<bool>>, control_type: impl FnOnce() -> Outcome<Option<i32>>) -> Outcome<bool> {
+    for offered in offers {
+        if offered? {
+            return Ok(true);
+        }
+    }
+    Ok(control_type()?.is_some_and(|control_type| PRESSED_TYPES.iter().any(|pressed| pressed.0 == control_type)))
 }
 
 /// The refusal for an element under the point that could not be read: retryable `APP_UNRESPONSIVE` when the app did
@@ -149,7 +153,7 @@ const PRESSED_TYPES: [UIA_CONTROLTYPE_ID; 13] = [
 #[cfg(test)]
 mod tests {
     use super::{content_free, takes_press, unread};
-    use crate::failure::{Delivery, Failure, codes};
+    use crate::failure::{Delivery, Failure, Outcome, codes};
     use windows::Win32::Foundation::E_FAIL;
     use windows::Win32::UI::Accessibility::{
         UIA_ComboBoxControlTypeId, UIA_EditControlTypeId, UIA_ListItemControlTypeId, UIA_PaneControlTypeId, UIA_TextControlTypeId,
@@ -157,18 +161,32 @@ mod tests {
 
     #[test]
     fn counts_a_control_by_its_patterns_or_by_its_type() {
-        let none = [false; 4];
+        let none = || [false; 4].map(Ok);
+        let of = |control_type: i32| move || Ok(Some(control_type));
         // A Windows Forms combo box offers no pattern a press uses through its proxy; its type counts it.
-        assert!(takes_press(&none, Some(UIA_ComboBoxControlTypeId.0)));
-        assert!(takes_press(&none, Some(UIA_EditControlTypeId.0)));
-        assert!(takes_press(&none, Some(UIA_ListItemControlTypeId.0)));
+        assert!(takes_press(none(), of(UIA_ComboBoxControlTypeId.0)).unwrap());
+        assert!(takes_press(none(), of(UIA_EditControlTypeId.0)).unwrap());
+        assert!(takes_press(none(), of(UIA_ListItemControlTypeId.0)).unwrap());
         // Any one pattern counts, whatever the type.
-        assert!(takes_press(&[false, false, true, false], Some(UIA_TextControlTypeId.0)));
-        assert!(takes_press(&[false, false, false, true], None));
+        assert!(takes_press([false, false, true, false].map(Ok), of(UIA_TextControlTypeId.0)).unwrap());
+        assert!(takes_press([false, false, false, true].map(Ok), || Ok(None)).unwrap());
         // Content: a label or a pane that offers none.
-        assert!(!takes_press(&none, Some(UIA_TextControlTypeId.0)));
-        assert!(!takes_press(&none, Some(UIA_PaneControlTypeId.0)));
-        assert!(!takes_press(&none, None));
+        assert!(!takes_press(none(), of(UIA_TextControlTypeId.0)).unwrap());
+        assert!(!takes_press(none(), of(UIA_PaneControlTypeId.0)).unwrap());
+        assert!(!takes_press(none(), || Ok(None)).unwrap());
+    }
+
+    #[test]
+    fn stops_reading_at_the_first_pattern_offered_and_fails_on_a_read_before_it() {
+        let failure = || Err(Failure::refused(codes::APP_UNRESPONSIVE, "stalled"));
+        // Reads after a pattern that answers are not made, so they cannot fail it.
+        let after: Vec<Outcome<bool>> = vec![Ok(true), failure()];
+        assert!(takes_press(after, || panic!("no control type is read")).unwrap());
+        // A read that fails before any answer fails the check: the element may be a control.
+        let before: Vec<Outcome<bool>> = vec![Ok(false), failure(), Ok(true)];
+        assert_eq!(takes_press(before, || Ok(None)).expect_err("unread").code, codes::APP_UNRESPONSIVE);
+        let control_type = takes_press([false; 4].map(Ok), || Err(Failure::refused(codes::ACTION_FAILED, "no type")));
+        assert_eq!(control_type.expect_err("unread").code, codes::ACTION_FAILED);
     }
 
     #[test]
