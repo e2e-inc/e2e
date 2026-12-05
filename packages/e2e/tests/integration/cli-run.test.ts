@@ -147,7 +147,7 @@ test('x', async () => { if (!existsSync('x-ready')) throw new Error('x failed');
     expect(report.run.errors[0]).toMatchObject({ phase: 'config' });
     expect(report.run.ci).toMatchObject({ provider: 'gitlab', runId: '991' });
     expect(report.run.ci?.job).toMatch(/^e2e /);
-    expect(ran.stdout).not.toContain(key);
+    expect(ran.output).not.toContain(key);
   });
 
   it('exits 3 when a worker dies under a test', () => {

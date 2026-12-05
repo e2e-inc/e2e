@@ -102,10 +102,12 @@ it('records the CI run of each shard and of the merging job, which share its run
   expect(shard(fixture, 1, gitlab('e2e 1/2')).status).toBe(0);
   expect(shard(fixture, 2, gitlab('e2e 2/2')).status).toBe(0);
   expect(report(fixture, 'shard-1').ci).toEqual({ provider: 'gitlab', runId: '991', job: 'e2e 1/2' });
-  const merged = cli(fixture, ['merge-reports', 'shard-1', 'shard-2', '--output', 'merged'], gitlab('merge'));
+  // A provider key quoted in the merging job's name stays out of the merged report.
+  const key = 'gw-merge-name-key-7c1e4b';
+  const merged = cli(fixture, ['merge-reports', 'shard-1', 'shard-2', '--output', 'merged'], { ...gitlab(`merge ${key}`), AI_GATEWAY_API_KEY: key });
   expect(merged.status, merged.stderr).toBe(0);
   const run = report(fixture, 'merged');
-  expect(run.ci).toEqual({ provider: 'gitlab', runId: '991', job: 'merge' });
+  expect(run.ci).toEqual({ provider: 'gitlab', runId: '991', job: 'merge <secret:AI_GATEWAY_API_KEY>' });
   expect(run.merge!.shards.map((entry) => entry.ci)).toEqual([
     { provider: 'gitlab', runId: '991', job: 'e2e 1/2' },
     { provider: 'gitlab', runId: '991', job: 'e2e 2/2' },
