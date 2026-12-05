@@ -664,10 +664,11 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       ].filter((code) => code !== 130 || !(runAborted || stoppedEarly)),
     );
 
-  // Detected once the config names the project root; a report written before
-  // that (a config failure) has no checkout to describe.
+  // The checkout is detected once the config names the project root, so a
+  // report written before that (a config failure) has none. The CI run needs
+  // only the environment, so even that report names it.
   let git: GitInfo | undefined;
-  let ci: CiInfo | undefined;
+  const ci: CiInfo | undefined = await detectCi(env);
   // The report `--last-failed` selected from, once collection has read it;
   // reporters get it beside this run's report to fold the rerun into it, and
   // this run's report carries what it owed that this run left out.
@@ -931,7 +932,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     return finish();
   }
   const config = loaded.config;
-  [git, ci] = await Promise.all([detectGit(config.projectRoot, env), detectCi(env)]);
+  git = await detectGit(config.projectRoot, env);
 
   setSecretRegistry(config);
   // Several run agents have no one model to name; each step names its own.
