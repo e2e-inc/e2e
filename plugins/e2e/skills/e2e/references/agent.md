@@ -286,7 +286,9 @@ flow. Full reference: docs/debugging.mdx.
    `tools` with `defineTool(tool({ ... }), { mutates: true })` from
    `e2e/agent`, on the agent or for one step:
    `agent.act(goal, { tools: { seedCart } })`. Keep secret values out of a
-   tool's definition: only its descriptions are masked.
+   tool's definition: only its description and the `description`, `title`
+   and `$comment` texts of a plain-data input schema are masked, and under
+   the ACP executor only the tool's own description.
 5. **The model.** `providerOptions` for reasoning effort, or another model
    for one persona.
 

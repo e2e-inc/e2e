@@ -238,7 +238,8 @@ The runner replaces every registered secret value with `<secret:name>` in:
 
 - model input, including project tool results, structured text fields, tool
   or engine error messages, and a tool's description with the `description`,
-  `title` and `$comment` texts of its input schema,
+  `title` and `$comment` texts of its input schema (in the
+  [ACP executor](/executors)'s tool list, the tool's own description only),
 - reports and trace pages, including skip reasons and AI trace tool results,
 - text downloads,
 - what your code prints during `e2e run`: tests, the top-level code of the
