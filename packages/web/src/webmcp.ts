@@ -15,7 +15,7 @@
 
 import type { Page } from 'playwright-core';
 import type { JsonValue } from '@e2e-dev/core';
-import { EngineError, TestError, validateJsonValue, type EngineFixtureContext } from '@e2e-dev/core/engine';
+import { EngineError, TestError, validateJsonValue, type EngineFixtureContext, type OperationContext } from '@e2e-dev/core/engine';
 import type { BrowserLaunchOptions, BrowserName } from './browser-connection.ts';
 import { isClassified, isNavigationRace, translatePwError } from './support.ts';
 import type { PlaywrightSurface } from './surface.ts';
@@ -39,7 +39,11 @@ export interface WebMcpTool {
 
 /** `browser.webmcp`. */
 export interface WebMcp {
-  /** Returns the tools the page has registered now. */
+  /**
+   * Returns the tools the page has registered now. A listing cut off by the
+   * page loading another document on its own is read again once that
+   * document has loaded.
+   */
   tools(): Promise<readonly WebMcpTool[]>;
   /**
    * Calls one tool with `input`, a JSON object (an empty one when left out or
@@ -211,6 +215,15 @@ async function ask(page: Page, label: string, call: PageCall | null): Promise<Ex
   );
 }
 
+/**
+ * Asks `page` for its tools. A listing runs no tool, so one cut off by the
+ * page loading another document is read again once that document has loaded:
+ * the scripts that register its tools run while it loads.
+ */
+function list(surface: PlaywrightSurface, page: Page, operation: OperationContext, label: string): Promise<Extract<PageAnswer, { state: 'ready' }>> {
+  return surface.readThroughNavigation(page, operation, label, () => ask(page, label, null), { waitForLoad: true });
+}
+
 function missingTool(label: string, name: string, tools: readonly WebMcpTool[]): TestError {
   const available = tools.length === 0 ? 'The page registers no WebMCP tools.' : `Available tools: ${tools.map((tool) => tool.name).join(', ')}.`;
   return new TestError('ACTION_FAILED', `${label}: No WebMCP tool named ${JSON.stringify(name)}. ${available}`);
@@ -246,7 +259,7 @@ export function createWebMcp(surface: PlaywrightSurface, context: EngineFixtureC
   return {
     async tools() {
       const label = 'browser.webmcp.tools';
-      const answer = await surface.guard(context.operation(), label, () => ask(surface.requirePage(), label, null));
+      const answer = await surface.guard(context.operation(), label, (operation) => list(surface, surface.requirePage(), operation, label));
       return answer.tools;
     },
     async callTool(name, input) {
@@ -267,7 +280,7 @@ export function createWebMcp(surface: PlaywrightSurface, context: EngineFixtureC
         label,
         async (operation) => {
           const page = surface.requirePage();
-          const listed = await ask(page, label, null);
+          const listed = await list(surface, page, operation, label);
           if (!listed.tools.some((tool) => tool.name === name)) throw missingTool(label, name, listed.tools);
           // The listing can resolve after the deadline abandoned this call; a tool must not run with nobody waiting.
           operation.signal.throwIfAborted();
