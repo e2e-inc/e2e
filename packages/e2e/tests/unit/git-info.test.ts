@@ -2,54 +2,54 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { detectVcs } from '../../src/internal/vcs.ts';
+import { detectGit } from '../../src/internal/git-info.ts';
 import { initRepo, runGit } from '../helpers/git-repo.ts';
 
 const SHA = 'a'.repeat(40);
-const outside = mkdtempSync(path.join(os.tmpdir(), 'e2e-vcs-'));
+const outside = mkdtempSync(path.join(os.tmpdir(), 'e2e-git-'));
 
 afterAll(() => rmSync(outside, { recursive: true, force: true }));
 
-describe('detectVcs', () => {
+describe('detectGit', () => {
   it('reads the commit and branch of a git checkout over CI, says whether it is dirty, and names no branch on a detached HEAD', async () => {
-    const repo = mkdtempSync(path.join(os.tmpdir(), 'e2e-vcs-repo-'));
+    const repo = mkdtempSync(path.join(os.tmpdir(), 'e2e-git-repo-'));
     try {
       const commit = initRepo(repo);
       runGit(repo, 'switch', '--quiet', '-c', 'feature');
-      expect(await detectVcs(repo, { GITHUB_SHA: SHA, GITHUB_REF_NAME: 'main' })).toEqual({ commit, branch: 'feature', dirty: false });
+      expect(await detectGit(repo, { GITHUB_SHA: SHA, GITHUB_REF_NAME: 'main' })).toEqual({ commit, branch: 'feature', dirty: false });
       writeFileSync(path.join(repo, 'file.txt'), 'two\n');
-      expect(await detectVcs(repo, {})).toEqual({ commit, branch: 'feature', dirty: true });
+      expect(await detectGit(repo, {})).toEqual({ commit, branch: 'feature', dirty: true });
       runGit(repo, 'switch', '--quiet', '--detach');
-      expect(await detectVcs(repo, {})).toEqual({ commit, dirty: true });
+      expect(await detectGit(repo, {})).toEqual({ commit, dirty: true });
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
   });
 
   it('falls back to the CI variables outside git', async () => {
-    expect(await detectVcs(outside, { GITHUB_SHA: SHA, GITHUB_REF_NAME: 'main' })).toEqual({
+    expect(await detectGit(outside, { GITHUB_SHA: SHA, GITHUB_REF_NAME: 'main' })).toEqual({
       commit: SHA,
       branch: 'main',
     });
     // A pull request run names the head branch, not the merge ref.
     expect(
-      await detectVcs(outside, { GITHUB_SHA: SHA, GITHUB_HEAD_REF: 'feature', GITHUB_REF_NAME: '12/merge' }),
+      await detectGit(outside, { GITHUB_SHA: SHA, GITHUB_HEAD_REF: 'feature', GITHUB_REF_NAME: '12/merge' }),
     ).toEqual({ commit: SHA, branch: 'feature' });
   });
 
   it('accepts only complete SHA-1 or SHA-256 IDs in CI provenance', async () => {
     for (const length of [40, 64]) {
-      expect(await detectVcs(outside, { GITHUB_SHA: 'a'.repeat(length) })).toMatchObject({
+      expect(await detectGit(outside, { GITHUB_SHA: 'a'.repeat(length) })).toMatchObject({
         commit: 'a'.repeat(length),
       });
     }
     for (const length of [39, 41, 60, 63, 65]) {
-      expect(await detectVcs(outside, { GITHUB_SHA: 'a'.repeat(length) })).toBeUndefined();
+      expect(await detectGit(outside, { GITHUB_SHA: 'a'.repeat(length) })).toBeUndefined();
     }
   });
 
   it('records nothing when neither git nor CI knows the commit', async () => {
-    expect(await detectVcs(outside, {})).toBeUndefined();
-    expect(await detectVcs(outside, { GITHUB_SHA: 'not-a-sha' })).toBeUndefined();
+    expect(await detectGit(outside, {})).toBeUndefined();
+    expect(await detectGit(outside, { GITHUB_SHA: 'not-a-sha' })).toBeUndefined();
   });
 });

@@ -148,11 +148,11 @@ describe('run events', () => {
 
   it('describes the runner, machine, and checkout on run-started as the report does', () => {
     const started = events[0] as RunEventOf<'run-started'>;
-    const { runner, environment, vcs } = outcome.report.run;
+    const { runner, environment, git } = outcome.report.run;
     expect(started.runner).toEqual(runner);
     expect(started.environment).toEqual({ os: environment.os, arch: environment.arch, runtime: environment.runtime });
-    expect(started.vcs).toEqual(vcs);
-    expect(started.ciJob).toEqual(outcome.report.run.ciJob);
+    expect(started.git).toEqual(git);
+    expect(started.ci).toEqual(outcome.report.run.ci);
     expect(started).not.toHaveProperty('shard');
   });
 

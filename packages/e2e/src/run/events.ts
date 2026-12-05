@@ -23,8 +23,8 @@ import { errorMessage, type SerializedError } from '@e2e-dev/core/lib/internal/e
 import { timestamp } from '@e2e-dev/core/lib/internal/ids';
 import type { FilterOutcome } from '../report/build.ts';
 import type { MachineInfo, RunnerInfo } from '../report/run-context.ts';
-import type { CiJob } from '../internal/ci.ts';
-import type { VcsInfo } from '../internal/vcs.ts';
+import type { CiInfo } from '../internal/ci.ts';
+import type { GitInfo } from '../internal/git-info.ts';
 import { encodeResult, type AttemptRecord, type ResultRecord, type SerialGroupRecord, type WireResultRecord } from '@e2e-dev/core/lib/run/records';
 import type { StepProgress } from '@e2e-dev/core/lib/run/steps';
 import type { SourceLocation } from '@e2e-dev/core/lib/internal/source';
@@ -124,15 +124,14 @@ export type RunEventFact =
       readonly projectRoot: string;
       /** Absolute directory the report's artifact paths are relative to. */
       readonly artifactsRoot: string;
-      readonly ci: boolean;
       /** The e2e that runs, as the report's `run.runner`: its version says which events and fields to expect. */
       readonly runner: RunnerInfo;
       /** The machine the run executes on, as the report's `run.environment` has it. */
       readonly environment: MachineInfo;
-      /** The commit, branch, and cleanliness of the checkout, as the report's `run.vcs`; absent outside git and CI. */
-      readonly vcs?: VcsInfo;
-      /** The CI job, as the report's `run.ciJob`: the shards of one CI run share its `runId`. */
-      readonly ciJob?: CiJob;
+      /** The commit, branch, and cleanliness of the checkout, as the report's `run.git`; absent outside git and CI. */
+      readonly git?: GitInfo;
+      /** The CI run, as the report's `run.ci`: present whenever the run is in CI, and the shards of one CI run share its `runId`. */
+      readonly ci?: CiInfo;
       /** Which shard of the selection this run is (`--shard 2/3`); absent when it is not sharded. */
       readonly shard?: { readonly index: number; readonly total: number };
       readonly targets: readonly string[];

@@ -1,19 +1,22 @@
 /**
- * Which CI job ran the tests, for the report and `run-started`, read from the
- * variables each provider sets. The jobs of one CI run share `runId`, so a
- * reader can group a matrix's shards before `e2e merge-reports` runs. A
+ * The CI run the tests ran in, for the report and `run-started`, read from
+ * the variables each provider sets. The jobs of one CI run share `runId`, so
+ * a reader can group a matrix's shards before `e2e merge-reports` runs. A
  * rerun of only the failed jobs raises `attempt` on those alone, so a reader
- * takes the newest attempt of each shard. Best-effort: a provider this does
- * not know, or a job missing its run id, is no CI job, never an error.
+ * takes the newest attempt of each shard. Best-effort: on a provider this
+ * does not know, or one missing its run id, the run is in CI with nothing
+ * more to say, never an error.
  */
 
+import { isCiMode } from '@e2e-dev/core/lib/config/resolve';
 import { githubPullRequestPayload } from './github-event.ts';
 
-export interface CiJob {
-  /** The CI service: `github-actions`, `gitlab`, `circleci`, or `buildkite`. */
-  readonly provider: CiProvider;
-  /** The CI run the jobs of one pipeline share: a workflow run, pipeline, workflow, or build id. A CircleCI rerun starts a new workflow. */
-  readonly runId: string;
+/** The CI run; present whenever `CI` is set or a provider below is detected. */
+export interface CiInfo {
+  /** The CI service: `github-actions`, `gitlab`, `circleci`, or `buildkite`; absent on another CI. */
+  readonly provider?: CiProvider;
+  /** The CI run the jobs of one pipeline share: a workflow run, pipeline, workflow, or build id. Present with `provider`. A CircleCI rerun starts a new workflow. */
+  readonly runId?: string;
   /** Which attempt of the run this is, from 1, on GitHub Actions. A rerun of failed jobs raises it on those jobs only. */
   readonly attempt?: number;
   /** The job's name in the pipeline. */
@@ -26,15 +29,19 @@ export interface CiJob {
 
 type CiProvider = 'github-actions' | 'gitlab' | 'circleci' | 'buildkite';
 
-/** The CI job of this process, or undefined outside a provider it knows. */
-export async function detectCiJob(env: NodeJS.ProcessEnv): Promise<CiJob | undefined> {
+/** The CI run of this process: what its provider says, `{}` on a CI this does not know, undefined outside CI. */
+export async function detectCi(env: NodeJS.ProcessEnv): Promise<CiInfo | undefined> {
+  return await providerRun(env) ?? (isCiMode(env) ? {} : undefined);
+}
+
+async function providerRun(env: NodeJS.ProcessEnv): Promise<CiInfo | undefined> {
   const value = (name: string): string | undefined => {
     const raw = env[name]?.trim();
     return raw === undefined || raw === '' ? undefined : raw;
   };
   if (value('GITHUB_ACTIONS') === 'true') return githubActions(value, env);
   if (value('GITLAB_CI') === 'true') {
-    return ciJob('gitlab', value('CI_PIPELINE_ID'), {
+    return providerInfo('gitlab', value('CI_PIPELINE_ID'), {
       job: value('CI_JOB_NAME'),
       url: value('CI_PIPELINE_URL'),
       pullRequest: positiveInt(value('CI_MERGE_REQUEST_IID')),
@@ -42,14 +49,14 @@ export async function detectCiJob(env: NodeJS.ProcessEnv): Promise<CiJob | undef
   }
   if (value('CIRCLECI') === 'true') {
     const workflow = value('CIRCLE_WORKFLOW_ID');
-    return ciJob('circleci', workflow, {
+    return providerInfo('circleci', workflow, {
       job: value('CIRCLE_JOB'),
       url: workflow === undefined ? undefined : `https://app.circleci.com/pipelines/workflows/${workflow}`,
       pullRequest: pullFromUrl(value('CIRCLE_PULL_REQUEST')),
     });
   }
   if (value('BUILDKITE') === 'true') {
-    return ciJob('buildkite', value('BUILDKITE_BUILD_ID'), {
+    return providerInfo('buildkite', value('BUILDKITE_BUILD_ID'), {
       job: value('BUILDKITE_LABEL') ?? value('BUILDKITE_STEP_KEY'),
       url: value('BUILDKITE_BUILD_URL'),
       pullRequest: positiveInt(value('BUILDKITE_PULL_REQUEST')),
@@ -60,11 +67,11 @@ export async function detectCiJob(env: NodeJS.ProcessEnv): Promise<CiJob | undef
 
 type Read = (name: string) => string | undefined;
 
-async function githubActions(value: Read, env: NodeJS.ProcessEnv): Promise<CiJob | undefined> {
+async function githubActions(value: Read, env: NodeJS.ProcessEnv): Promise<CiInfo | undefined> {
   const runId = value('GITHUB_RUN_ID');
   const repository = value('GITHUB_REPOSITORY');
   const server = (value('GITHUB_SERVER_URL') ?? 'https://github.com').replace(/\/+$/, '');
-  return ciJob('github-actions', runId, {
+  return providerInfo('github-actions', runId, {
     attempt: positiveInt(value('GITHUB_RUN_ATTEMPT')),
     job: value('GITHUB_JOB'),
     url: runId === undefined || repository === undefined ? undefined : `${server}/${repository}/actions/runs/${runId}`,
@@ -72,10 +79,10 @@ async function githubActions(value: Read, env: NodeJS.ProcessEnv): Promise<CiJob
   });
 }
 
-/** Fields a provider may not set; each is left out of the job when undefined. */
-type OptionalFields = { readonly [Key in Exclude<keyof CiJob, 'provider' | 'runId'>]?: CiJob[Key] | undefined };
+/** Fields a provider may not set; each is left out when undefined. */
+type OptionalFields = { readonly [Key in Exclude<keyof CiInfo, 'provider' | 'runId'>]?: CiInfo[Key] | undefined };
 
-function ciJob(provider: CiProvider, runId: string | undefined, fields: OptionalFields): CiJob | undefined {
+function providerInfo(provider: CiProvider, runId: string | undefined, fields: OptionalFields): CiInfo | undefined {
   if (runId === undefined) return undefined;
   const { attempt, job: name, url, pullRequest } = fields;
   return {

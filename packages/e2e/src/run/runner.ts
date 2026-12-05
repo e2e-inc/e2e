@@ -68,8 +68,8 @@ import type { RecordingMode } from '@e2e-dev/core/lib/types';
 import type { BuiltinReporter, E2EConfig, Reporter } from '../run-types.ts';
 import { modelLabel } from '@e2e-dev/core/lib/config/agent';
 import { boundedInt, describeValue, positiveInt, timerMs } from '@e2e-dev/core/lib/config/validate';
-import { detectVcs, type VcsInfo } from '../internal/vcs.ts';
-import { detectCiJob, type CiJob } from '../internal/ci.ts';
+import { detectGit, type GitInfo } from '../internal/git-info.ts';
+import { detectCi, type CiInfo } from '../internal/ci.ts';
 import { machineInfo, runnerInfo } from '../report/run-context.ts';
 import type { EnginePrepareResult } from '@e2e-dev/core/lib/engine/index';
 import type { AppProcesses } from '@e2e-dev/core/lib/run/managed-process';
@@ -666,8 +666,8 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
 
   // Detected once the config names the project root; a report written before
   // that (a config failure) has no checkout to describe.
-  let vcs: VcsInfo | undefined;
-  let ciJob: CiJob | undefined;
+  let git: GitInfo | undefined;
+  let ci: CiInfo | undefined;
   // The report `--last-failed` selected from, once collection has read it;
   // reporters get it beside this run's report to fold the rerun into it, and
   // this run's report carries what it owed that this run left out.
@@ -700,8 +700,8 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     const document = buildReport({
       runId,
       config: loaded.config,
-      vcs,
-      ciJob,
+      git,
+      ci,
       startedAt,
       heldMs,
       status: statusOf(exitCode),
@@ -931,7 +931,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     return finish();
   }
   const config = loaded.config;
-  [vcs, ciJob] = await Promise.all([detectVcs(config.projectRoot, env), detectCiJob(env)]);
+  [git, ci] = await Promise.all([detectGit(config.projectRoot, env), detectCi(env)]);
 
   setSecretRegistry(config);
   // Several run agents have no one model to name; each step names its own.
@@ -947,11 +947,10 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     projectId: config.projectId,
     projectRoot: config.projectRoot,
     artifactsRoot: outputLayout(config.output).results,
-    ci: isCiMode(env),
     runner: runnerInfo(),
     environment: machineInfo(),
-    ...(vcs === undefined ? {} : { vcs }),
-    ...(ciJob === undefined ? {} : { ciJob }),
+    ...(git === undefined ? {} : { git }),
+    ...(ci === undefined ? {} : { ci }),
     ...(options.shard === undefined ? {} : { shard: { index: options.shard.index, total: options.shard.total } }),
     targets: (selected.targets ?? config.targets).map((target) => target.name),
     ...(config.agentNames.length === 1 && config.agentNames[0] === 'default' ? {} : { agents: config.agentNames }),

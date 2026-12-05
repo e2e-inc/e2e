@@ -6,7 +6,7 @@
     "exitCode": 4,
     "durationMs": -1,
     "shard": { "index": 0, "total": 3 },
-    "ciJob": { "provider": "jenkins", "runId": "7", "attempt": 0 },
+    "ci": { "provider": "jenkins", "attempt": 0 },
     "merge": {
       "shardDurationMs": -1,
       "shards": [

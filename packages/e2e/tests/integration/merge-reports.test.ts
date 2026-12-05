@@ -96,17 +96,17 @@ it('merges real shard runs and uses the merged report for a whole-run rerun', ()
   expect(history.merge).toEqual(run.merge);
 }, 60_000);
 
-it('records the CI job of each shard and of the merging job, which share the CI run', () => {
+it('records the CI run of each shard and of the merging job, which share its run id', () => {
   const fixture = project();
   const gitlab = (job: string): NodeJS.ProcessEnv => ({ GITHUB_ACTIONS: '', GITLAB_CI: 'true', CI_PIPELINE_ID: '991', CI_JOB_NAME: job, CI_PIPELINE_URL: '', CI_MERGE_REQUEST_IID: '' });
   expect(shard(fixture, 1, gitlab('e2e 1/2')).status).toBe(0);
   expect(shard(fixture, 2, gitlab('e2e 2/2')).status).toBe(0);
-  expect(report(fixture, 'shard-1').ciJob).toEqual({ provider: 'gitlab', runId: '991', job: 'e2e 1/2' });
+  expect(report(fixture, 'shard-1').ci).toEqual({ provider: 'gitlab', runId: '991', job: 'e2e 1/2' });
   const merged = cli(fixture, ['merge-reports', 'shard-1', 'shard-2', '--output', 'merged'], gitlab('merge'));
   expect(merged.status, merged.stderr).toBe(0);
   const run = report(fixture, 'merged');
-  expect(run.ciJob).toEqual({ provider: 'gitlab', runId: '991', job: 'merge' });
-  expect(run.merge!.shards.map((entry) => entry.ciJob)).toEqual([
+  expect(run.ci).toEqual({ provider: 'gitlab', runId: '991', job: 'merge' });
+  expect(run.merge!.shards.map((entry) => entry.ci)).toEqual([
     { provider: 'gitlab', runId: '991', job: 'e2e 1/2' },
     { provider: 'gitlab', runId: '991', job: 'e2e 2/2' },
   ]);
@@ -500,8 +500,8 @@ it('merges shards when one report could not record the commit and retains the kn
   expect(shard(fixture, 2).status).toBe(0);
   const first = report(fixture, 'shard-1');
   const second = report(fixture, 'shard-2');
-  const { vcs: _firstVcs, ...firstWithoutVcs } = first;
-  const { vcs: _secondVcs, ...secondWithoutVcs } = second;
+  const { git: _firstGit, ...firstWithoutGit } = first;
+  const { git: _secondGit, ...secondWithoutGit } = second;
   const commit = 'a'.repeat(40);
   const write = (index: number, run: Report1Document['run']) => {
     const document = { schemaVersion: 'report-1', run };
@@ -509,21 +509,21 @@ it('merges shards when one report could not record the commit and retains the kn
     writeFileSync(path.join(fixture.dir, `shard-${index}/report.json`), JSON.stringify(document));
   };
   const command = ['merge-reports', 'shard-1', 'shard-2', '--output'];
-  write(1, firstWithoutVcs);
-  write(2, { ...second, vcs: { commit } });
+  write(1, firstWithoutGit);
+  write(2, { ...second, git: { commit } });
   const firstMissing = cli(fixture, [...command, 'first-missing']);
   expect(firstMissing.status, firstMissing.stderr).toBe(0);
   expect(firstMissing.stderr).toContain('shard 1 did not record a commit');
-  expect(report(fixture, 'first-missing').vcs?.commit).toBe(commit);
+  expect(report(fixture, 'first-missing').git?.commit).toBe(commit);
 
-  write(1, { ...first, vcs: { commit } });
-  write(2, secondWithoutVcs);
+  write(1, { ...first, git: { commit } });
+  write(2, secondWithoutGit);
   const secondMissing = cli(fixture, [...command, 'second-missing']);
   expect(secondMissing.status, secondMissing.stderr).toBe(0);
   expect(secondMissing.stderr).toContain('shard 2 did not record a commit');
-  expect(report(fixture, 'second-missing').vcs?.commit).toBe(commit);
+  expect(report(fixture, 'second-missing').git?.commit).toBe(commit);
 
-  write(2, { ...second, vcs: { commit: 'b'.repeat(40) } });
+  write(2, { ...second, git: { commit: 'b'.repeat(40) } });
   const incompatible = cli(fixture, [...command, 'incompatible']);
   expect(incompatible.status).toBe(2);
   expect(incompatible.stderr).toContain('shard 2 has a different commit');

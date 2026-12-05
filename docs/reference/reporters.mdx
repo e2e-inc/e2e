@@ -543,9 +543,9 @@ does not carry them.
   no `run.shard`. Its `run.merge` holds `shardDurationMs`, the sum of the
   source shards' durations, and `shards`, in ascending index order. Each
   entry is one source shard's `index`, `id`, `status`, `exitCode`, and
-  `configDigest`, plus its `ciJob`, `changes`, and `filters` when that shard
-  had them. The merged report's own `run.ciJob` is the job that ran
-  `e2e merge-reports`.
+  `configDigest`, plus its `ci`, `changes`, and `filters` when that shard
+  had them. The merged report's own `run.ci` is the CI run of the job that
+  ran `e2e merge-reports`.
 - Attempts carry their source `shard` index. Test results carry `shard`
   when one shard owns them. For shared setups, read the index on each
   attempt. A `--last-failed` rerun folded into a merged report keeps
@@ -602,7 +602,7 @@ number, `seq`, and an ISO timestamp, `at`.
 
 ```ts
 type RunEventFact =
-  | { type: 'run-started'; runId; projectId; projectRoot; artifactsRoot; ci; runner; environment; vcs?; ciJob?; shard?; targets; agents?; model?; judge?; stepping? }
+  | { type: 'run-started'; runId; projectId; projectRoot; artifactsRoot; runner; environment; git?; ci?; shard?; targets; agents?; model?; judge?; stepping? }
   | { type: 'plan'; total; files: { file; target; tests }[] } // deprecated
   | { type: 'collected'; total; files: { file; target; tests }[]; repeatEach; tests: CollectedTestInfo[] }
   | { type: 'notice'; target; message }
@@ -636,14 +636,18 @@ type RunEventFact =
 - `judge` on `run-started` is the run agent's judge model, present only when
   judgments use a model other than `model`. `stepping` is `true` when the
   run holds each step for `--step`.
-- `runner`, `environment` (`os`, `arch`, `runtime`), `vcs`, `ciJob`, and
+- `runner`, `environment` (`os`, `arch`, `runtime`), `git`, `ci`, and
   `shard` on `run-started` hold what the report records under the same
   names in `run`, so a reporter can describe the run before its first test.
   `runner.version` is the e2e version, which says which events to expect.
-- `ciJob` names the CI job: `provider` (`github-actions`, `gitlab`,
-  `circleci`, or `buildkite`), `runId`, and when the provider sets them,
-  `attempt`, `job`, `url` (the run's page), and `pullRequest`. It's absent
-  outside those providers.
+- `git` is the checkout's `commit`, and its `branch` and `dirty` when git
+  says. It's absent outside git, except on GitHub Actions, which names the
+  commit and branch itself.
+- `ci` is present whenever the run is in CI (`CI` is set, or a provider
+  below is detected). On a provider e2e knows it holds `provider`
+  (`github-actions`, `gitlab`, `circleci`, or `buildkite`) and `runId`, and
+  when the provider sets them, `attempt`, `job`, `url` (the run's page), and
+  `pullRequest`. On another CI it's `{}`.
 - The shards of one CI run share `runId`. A GitHub rerun of failed jobs
   raises `attempt` on those jobs only, so group shards by `runId` and keep
   the newest attempt of each. A CircleCI rerun starts a new `runId`.

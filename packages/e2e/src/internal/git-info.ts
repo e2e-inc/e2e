@@ -8,7 +8,7 @@
 
 import { COMMIT_HASH, git } from './git.ts';
 
-export interface VcsInfo {
+export interface GitInfo {
   /** The commit the working tree is checked out at. */
   readonly commit: string;
   /** The branch name; absent on a detached HEAD or when only the commit is known. */
@@ -21,7 +21,7 @@ export interface VcsInfo {
  * The commit, branch, and cleanliness of `projectRoot`: from git when it
  * answers, else from the CI variables GitHub Actions sets, else undefined.
  */
-export async function detectVcs(projectRoot: string, env: NodeJS.ProcessEnv): Promise<VcsInfo | undefined> {
+export async function detectGit(projectRoot: string, env: NodeJS.ProcessEnv): Promise<GitInfo | undefined> {
   const [commit, branch, status] = await Promise.all([
     git(projectRoot, ['rev-parse', 'HEAD']),
     git(projectRoot, ['rev-parse', '--abbrev-ref', 'HEAD']),

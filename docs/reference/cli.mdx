@@ -1804,7 +1804,7 @@ e2e merge-reports <directories...> --output <dir>
 Pass one output directory from each shard of the same run. Relative input
 directories start at the working directory. Download each shard's newest
 output from the same CI run. Under a CI provider e2e knows, each report
-names that run in `run.ciJob.runId`, but the command doesn't compare them.
+names that run in `run.ci.runId`, but the command doesn't compare them.
 A matching `report-with-reruns.json` takes precedence over
 `report.json`. The command checks the shard indexes and totals, project, runner version,
 recorded commits, targets and their environments, and test and agent

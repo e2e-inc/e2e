@@ -10,8 +10,8 @@ import type { ErrorCategory, ErrorDetails, ErrorPhase, HookScope, SerializedErro
 import { resultId, timestamp } from '@e2e-dev/core/lib/internal/ids';
 import { obj } from '@e2e-dev/core/lib/internal/objects';
 import { projectRelativePath } from '@e2e-dev/core/lib/internal/source';
-import type { CiJob } from '../internal/ci.ts';
-import type { VcsInfo } from '../internal/vcs.ts';
+import type { CiInfo } from '../internal/ci.ts';
+import type { GitInfo } from '../internal/git-info.ts';
 import { machineInfo, runnerInfo, type RunnerInfo } from './run-context.ts';
 import { summarizeResults } from './summary.ts';
 import type { SkipInfo } from '@e2e-dev/core/lib/run/records';
@@ -60,9 +60,9 @@ export interface BuildReportOptions {
   /** The exploration record of an `e2e explore` run; absent for a test run. */
   explore?: ReportExplore | undefined;
   /** The commit the code under test came from; absent outside git and CI. */
-  vcs?: VcsInfo | undefined;
-  /** The CI job that ran the tests; absent outside a CI provider the runner knows. */
-  ciJob?: CiJob | undefined;
+  git?: GitInfo | undefined;
+  /** The CI run the tests ran in; absent outside CI. */
+  ci?: CiInfo | undefined;
   /** The change the test filters judged, or why none ran; absent when the run has no filters to apply. */
   changes?: ReportChanges | undefined;
   /** The test filters the run applied, in order; written only when there is one. */
@@ -89,8 +89,8 @@ export interface ReportMergeShard {
   exitCode: BuildReportOptions['exitCode'];
   /** The source shard's `run.project.configDigest`. */
   configDigest: string;
-  /** The CI job that ran the source shard, when it recorded one. */
-  ciJob?: CiJob | undefined;
+  /** The CI run of the source shard, when it recorded one. */
+  ci?: CiInfo | undefined;
   /** The source shard's `run.changes`, when present. */
   changes?: ReportChanges | undefined;
   /** The source shard's `run.filters`, when present. */
@@ -472,7 +472,6 @@ export interface Report1Document {
     durationMs?: number;
     project: { id: string; configDigest: string };
     environment: {
-      ci: boolean;
       trustNoticeShown: boolean;
       os: string;
       arch: string;
@@ -482,13 +481,13 @@ export interface Report1Document {
      * The commit, branch, and cleanliness of the checkout the run tested.
      * What joins a verdict to the pull request that produced the code.
      */
-    vcs?: VcsInfo;
+    git?: GitInfo;
     /**
-     * The CI job that ran the tests: its provider, the CI run the jobs of
-     * one pipeline share, and the pull request. Absent outside a CI
-     * provider the runner knows.
+     * The CI run the tests ran in: its provider, the run id the jobs of one
+     * pipeline share, and the pull request, as far as the provider says.
+     * Absent outside CI.
      */
-    ciJob?: CiJob;
+    ci?: CiInfo;
     /**
      * Which shard of the selection this run was (`--shard 2/3`); absent when
      * it was not sharded. The report marks rows this invocation's cut gave
@@ -880,13 +879,12 @@ export function buildReport(options: BuildReportOptions): Report1Document {
         configDigest: config?.configDigest ?? '0'.repeat(64),
       },
       environment: {
-        ci: config?.ci ?? false,
         // The trust model is documented and report-recorded, never printed.
         trustNoticeShown: false,
         ...machineInfo(),
       },
-      ...(options.vcs === undefined ? {} : { vcs: options.vcs }),
-      ...(options.ciJob === undefined ? {} : { ciJob: options.ciJob }),
+      ...(options.git === undefined ? {} : { git: options.git }),
+      ...(options.ci === undefined ? {} : { ci: options.ci }),
       ...(options.shard === undefined ? {} : { shard: { index: options.shard.index, total: options.shard.total } }),
       targets,
       serialGroups,
