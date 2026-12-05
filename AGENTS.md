@@ -23,7 +23,11 @@ There is no separate spec. The code is the contract, pinned in three places:
   `tests/integration/agent-policy.test.ts` and the secret-ledger unit tests.
 - Behavior changes update the matching `docs/**/*.mdx` page in the same
   change, including "not implemented yet" callouts, and `skills/e2e/` when the
-  changed surface is described there. `scripts/check-error-codes.ts` (in
+  changed surface is described there. The site builds from `main`, so a page
+  marks an API that isn't on npm yet with the version that will ship it,
+  "Available from `e2e` 0.27.0." (`authoring-docs`, "Unreleased APIs");
+  `scripts/check-docs-versions.ts` (in `pnpm docs:check`) fails on a version
+  that is neither in a changelog nor the next release. `scripts/check-error-codes.ts` (in
   `pnpm check`) fails when an error code in source is missing from
   `reference/errors.mdx` or `reference/engine.mdx`, or documented but raised
   nowhere.
@@ -909,9 +913,9 @@ trees, on both platforms, without a device.
     tool's own description when its coding agent reads the list. The same
     walk masks a judgment's response schema (`agent.extract`'s) in
     `Invocation.ask`, before either the model or an executor's `answer`
-    sees it. A schema too deep for the walk is `POLICY_DENIED`, never sent. The rest of a
-    definition (a name, a field name, an allowed value, an example) is sent
-    as written, a documented limit. Text downloads are
+    sees it. A schema too deep for the walk is `POLICY_DENIED`, never
+    sent. The rest of a definition (a name, a field name, an allowed value,
+    an example) is sent as written, a documented limit. Text downloads are
     rewritten whenever the session's ledger holds a value
     (`redactsDownloads` in `run/secrecy.ts`), since a plain string reaches
     the app unseen. What an executor keeps in `attempt.memory` is its own;
@@ -947,8 +951,8 @@ trees, on both platforms, without a device.
     the schema given to `defineTool`. A node id not on the current screen is
     `LOCATOR_NOT_FOUND`, an action failure the model reads and re-aims from.
     `POLICY_DENIED` is for denied destinations, forbidden fills, withheld
-    pixels, and a schema too deep to mask. Model text is never evaluated as code, selectors, shell, or
-    config. The one exception is `e2e mcp`'s `run_code`, which runs a coding
+    pixels, and a schema too deep to mask. Model text is never evaluated
+    as code, selectors, shell, or config. The one exception is `e2e mcp`'s `run_code`, which runs a coding
     agent's JavaScript in the server's process with a test file's authority
     (`session-tools/run-code.ts`): that agent can already write a test and
     run it. The code can read every configured secret and credential (the
