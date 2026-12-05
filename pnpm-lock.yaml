@@ -174,9 +174,9 @@ importers:
         specifier: workspace:*
         version: link:../../packages/e2e
     devDependencies:
-      '@napi-rs/image':
-        specifier: 1.16.0
-        version: 1.16.0
+      '@swc/anyformat-image':
+        specifier: 0.1.3
+        version: 0.1.3
       '@types/node':
         specifier: 26.6.11
         version: 26.6.11
@@ -196,9 +196,9 @@ importers:
         specifier: workspace:*
         version: link:../../packages/e2e
     devDependencies:
-      '@napi-rs/image':
-        specifier: 1.16.0
-        version: 1.16.0
+      '@swc/anyformat-image':
+        specifier: 0.1.3
+        version: 0.1.3
       '@types/node':
         specifier: 26.6.11
         version: 26.6.11
@@ -296,6 +296,9 @@ importers:
 
   apps/testbed:
     dependencies:
+      '@e2e-dev/bidi':
+        specifier: workspace:*
+        version: link:../../packages/bidi
       '@e2e-dev/browser-run':
         specifier: workspace:*
         version: link:../../packages/browser-run
@@ -324,9 +327,9 @@ importers:
       '@ai-sdk/devtools':
         specifier: 1.0.90
         version: 1.0.90(zod@4.6.7)
-      '@napi-rs/image':
-        specifier: 1.16.0
-        version: 1.16.0
+      '@swc/anyformat-image':
+        specifier: 0.1.3
+        version: 0.1.3
       '@types/node':
         specifier: 26.6.11
         version: 26.6.11
@@ -477,6 +480,37 @@ importers:
         specifier: 5.1.2
         version: 5.1.2(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7))
 
+  packages/bidi:
+    dependencies:
+      chromium-bidi:
+        specifier: 159.0.8154-75
+        version: 159.0.8154-75(devtools-protocol@0.0.1758431)
+      webdriver-bidi-protocol:
+        specifier: 1.0.2
+        version: 1.0.2
+      ws:
+        specifier: 8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@e2e-dev/core':
+        specifier: workspace:*
+        version: link:../core
+      '@types/node':
+        specifier: 26.6.11
+        version: 26.6.11
+      '@types/ws':
+        specifier: 8.18.2
+        version: 8.18.2
+      e2e:
+        specifier: workspace:*
+        version: link:../e2e
+      typescript:
+        specifier: 7.0.2
+        version: 7.0.2
+      vitest:
+        specifier: 5.1.2
+        version: 5.1.2(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7))
+
   packages/browser-run:
     devDependencies:
       '@e2e-dev/web':
@@ -515,12 +549,9 @@ importers:
 
   packages/core:
     dependencies:
-      '@napi-rs/image':
-        specifier: 1.16.0
-        version: 1.16.0
-      pixelmatch:
-        specifier: 8.0.0
-        version: 8.0.0
+      '@swc/anyformat-image':
+        specifier: 0.1.3
+        version: 0.1.3
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -540,9 +571,9 @@ importers:
 
   packages/decision:
     dependencies:
-      '@napi-rs/image':
-        specifier: 1.16.0
-        version: 1.16.0
+      '@swc/anyformat-image':
+        specifier: 0.1.3
+        version: 0.1.3
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -580,9 +611,9 @@ importers:
 
   packages/desktop:
     dependencies:
-      '@napi-rs/image':
-        specifier: 1.16.0
-        version: 1.16.0
+      '@swc/anyformat-image':
+        specifier: 0.1.3
+        version: 0.1.3
     devDependencies:
       '@e2e-dev/core':
         specifier: workspace:*
@@ -722,12 +753,12 @@ importers:
       '@modelcontextprotocol/client':
         specifier: 2.4.0
         version: 2.4.0
-      '@napi-rs/image':
-        specifier: 1.16.0
-        version: 1.16.0
       '@openrouter/ai-sdk-provider':
         specifier: 3.1.0
         version: 3.1.0(ai@7.0.186(zod@4.6.7))(zod@4.6.7)
+      '@swc/anyformat-image':
+        specifier: 0.1.3
+        version: 0.1.3
       '@types/node':
         specifier: 26.6.11
         version: 26.6.11
@@ -764,9 +795,9 @@ importers:
       '@e2e-dev/core':
         specifier: workspace:*
         version: link:../core
-      '@napi-rs/image':
-        specifier: 1.16.0
-        version: 1.16.0
+      '@swc/anyformat-image':
+        specifier: 0.1.3
+        version: 0.1.3
       '@types/node':
         specifier: 26.6.11
         version: 26.6.11
@@ -805,7 +836,7 @@ importers:
     devDependencies:
       '@tailwindcss/vite':
         specifier: 4.3.5
-        version: 4.3.5(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7)(yaml@2.9.1))
+        version: 4.3.5(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7)(terser@5.51.4)(yaml@2.9.1))
       '@types/node':
         specifier: 26.6.11
         version: 26.6.11
@@ -817,7 +848,7 @@ importers:
         version: 19.3.0(@types/react@19.3.3)
       '@vitejs/plugin-react':
         specifier: 6.3.0
-        version: 6.3.0(babel-plugin-react-compiler@1.0.0)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7)(yaml@2.9.1))
+        version: 6.3.0(babel-plugin-react-compiler@1.0.0)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7)(terser@5.51.4)(yaml@2.9.1))
       e2e:
         specifier: workspace:*
         version: link:../e2e
@@ -838,10 +869,10 @@ importers:
         version: 7.0.2
       vite:
         specifier: 8.4.0
-        version: 8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7)(yaml@2.9.1)
+        version: 8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7)(terser@5.51.4)(yaml@2.9.1)
       vite-plugin-singlefile:
         specifier: 2.3.4
-        version: 2.3.4(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7)(yaml@2.9.1))
+        version: 2.3.4(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7)(terser@5.51.4)(yaml@2.9.1))
       vitest:
         specifier: 5.1.2
         version: 5.1.2(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7))
@@ -912,9 +943,9 @@ importers:
 
   packages/mobile:
     dependencies:
-      '@napi-rs/image':
-        specifier: 1.16.0
-        version: 1.16.0
+      '@swc/anyformat-image':
+        specifier: 0.1.3
+        version: 0.1.3
       agent-device:
         specifier: 0.21.45
         version: 0.21.45(ai@7.0.186(zod@4.6.7))
@@ -1060,9 +1091,9 @@ importers:
       '@e2e-dev/core':
         specifier: workspace:*
         version: link:../core
-      '@napi-rs/image':
-        specifier: 1.16.0
-        version: 1.16.0
+      '@swc/anyformat-image':
+        specifier: 0.1.3
+        version: 0.1.3
       '@types/node':
         specifier: 26.6.11
         version: 26.6.11
@@ -2438,86 +2469,6 @@ packages:
       '@napi-rs/cross-toolchain-x64-target-x86_64':
         optional: true
 
-  '@napi-rs/image-android-arm64@1.16.0':
-    resolution: {integrity: sha512-pwn/41RoGaE0gHlJBvEIikYXASeiHhs1lyo5+fWZZSXsS9hpJt0zQqWiSr7cCdCwLdg84pQwPbqd32Kp+scLSw==}
-    engines: {node: '>= 10'}
-    cpu: [arm64]
-    os: [android]
-
-  '@napi-rs/image-darwin-arm64@1.16.0':
-    resolution: {integrity: sha512-JJesjwlmWA9m0iN4y0GvHpfZkgAviU4Yhk+qvV+D44obYPisqAhJdMCQMY1/u8Yj/PblijimCMY05fMRvCmrdQ==}
-    engines: {node: '>= 10'}
-    cpu: [arm64]
-    os: [darwin]
-
-  '@napi-rs/image-darwin-x64@1.16.0':
-    resolution: {integrity: sha512-EV/SHAnsIoadlJdyeSVtHo2RE+N6BAWTK6S3y52vvCF8/s3z38fe9o1tbk40xxPpcSXdu+gh6ASBeFHic2/NOQ==}
-    engines: {node: '>= 10'}
-    cpu: [x64]
-    os: [darwin]
-
-  '@napi-rs/image-freebsd-x64@1.16.0':
-    resolution: {integrity: sha512-2Q2XcPqeFfr5U8oL9zwZgbnfJLvFrA85+XPaOgjaUiIhEFfRKDgp5l7R0jDFZvymCw0ljMKtVzUD+Id2LUQasg==}
-    engines: {node: '>= 10'}
-    cpu: [x64]
-    os: [freebsd]
-
-  '@napi-rs/image-linux-arm-gnueabihf@1.16.0':
-    resolution: {integrity: sha512-qOXhoEXK66U396sBtL1wDvho4yooW6EPse0Ue23kRHlRHbR6SiDKz6mKcEoB1MrQzZGeKOYRh2F9rk0iHlsPiw==}
-    engines: {node: '>= 10'}
-    cpu: [arm]
-    os: [linux]
-
-  '@napi-rs/image-linux-arm64-gnu@1.16.0':
-    resolution: {integrity: sha512-S0j/r3ciH+WW/NnsOaLwhol0wly0x0YtljZnfQ4o1YCfkVrcAPMQGgGmPyjKIG/TLQ8tqPd6liuUL4Nms017lA==}
-    engines: {node: '>= 10'}
-    cpu: [arm64]
-    os: [linux]
-    libc: [glibc]
-
-  '@napi-rs/image-linux-arm64-musl@1.16.0':
-    resolution: {integrity: sha512-ILcos5cDYUQw6h2aty8BBlm5B4l4I5y52i0tSSU44HBM8tmGE6sUU1DREPfMx1NLhB2HX4xu1Y9DNQq7tIXhpQ==}
-    engines: {node: '>= 10'}
-    cpu: [arm64]
-    os: [linux]
-    libc: [musl]
-
-  '@napi-rs/image-linux-x64-gnu@1.16.0':
-    resolution: {integrity: sha512-R2LnMJzHxztTYyySZnyWIiZmDxgK7pq8DWYT1jAuryCXcGmhUhM14BgEnQKj5h3zvDVbtf1czm6DSD9f8PDl4g==}
-    engines: {node: '>= 10'}
-    cpu: [x64]
-    os: [linux]
-    libc: [glibc]
-
-  '@napi-rs/image-linux-x64-musl@1.16.0':
-    resolution: {integrity: sha512-UXcwFSIEEHia8/JhJO6H3uehQmTrsG8UK8tpD1qpzi8WHxUVgLJyuoVS3zKm8cmqlYq0No1cyqU6h2OnArShOw==}
-    engines: {node: '>= 10'}
-    cpu: [x64]
-    os: [linux]
-    libc: [musl]
-
-  '@napi-rs/image-win32-arm64-msvc@1.16.0':
-    resolution: {integrity: sha512-C1lmWAajIqkiYyVb0aBz0svCWIbzFAT6YpNoQ/QC/QsyNaQ602WSLSoq4ixnNhBPQrlro/Va3n/KANv4iqp4GA==}
-    engines: {node: '>= 10'}
-    cpu: [arm64]
-    os: [win32]
-
-  '@napi-rs/image-win32-ia32-msvc@1.16.0':
-    resolution: {integrity: sha512-j6OMycTmw47pY4m3yw4FnurkikzA8r36xgtbHqxsXWg1TGdY2uQq37Or56USNjLIeA6Oyv4az5YXc7L1oVv03w==}
-    engines: {node: '>= 10'}
-    cpu: [ia32]
-    os: [win32]
-
-  '@napi-rs/image-win32-x64-msvc@1.16.0':
-    resolution: {integrity: sha512-jdmbjZhvR1T++hTZpi5CYASA+2Js9tuUQGtQ0fVtrtbGt82sGkYrrax8gAVNsgyvEu9/B2yxbB/4mlJcXkwt0Q==}
-    engines: {node: '>= 10'}
-    cpu: [x64]
-    os: [win32]
-
-  '@napi-rs/image@1.16.0':
-    resolution: {integrity: sha512-kciiEskvG7m6t0+VwJ/dUT5Zn79mKr1/RAAmjvG8TfK6aG9dI1lZqohtt8QGSQjdhRkyYJ85YKW686gQGFgzWw==}
-    engines: {node: '>= 10'}
-
   '@napi-rs/lzma-android-arm-eabi@1.5.3':
     resolution: {integrity: sha512-Jo8Ej9sTXZO+vHVllHPYxcHVoW4dQe30eLx7wk3H786vv2zy/qIIi5KoO6WhK/VsSBhAb13xbIa/vc4maUgp8Q==}
     engines: {node: ^22.20 || ^24.12 || >=25}
@@ -3577,6 +3528,92 @@ packages:
       react-native-webview:
         optional: true
 
+  '@swc/anyformat-image-android-arm-eabi@0.1.3':
+    resolution: {integrity: sha512-/ZFeaQo4jCskTiIyWDr/NGXibp8WomMPWtf3KTKRjG05EP/CbxnBcItR57j0sKhHN0wDR3VFSZOVj7RqFR2CYQ==}
+    engines: {node: '>= 18'}
+    cpu: [arm]
+    os: [android]
+
+  '@swc/anyformat-image-android-arm64@0.1.3':
+    resolution: {integrity: sha512-qNYsm6RpCiCg1apT4wuAapzOnwEvGVoLMMpn0ROUIuACL5nhCs1JoAdtWj4gjQL2bcST8q2jWCR6knnBPyPJyQ==}
+    engines: {node: '>= 18'}
+    cpu: [arm64]
+    os: [android]
+
+  '@swc/anyformat-image-darwin-arm64@0.1.3':
+    resolution: {integrity: sha512-fAFJBlE1q/cy/cxLPoDMeden7NWaCKVLiaZM4fj4rMY8h67P91w2XI/mAsAHZ5NMiaUnjWorcNpm3hMAFcndDg==}
+    engines: {node: '>= 18'}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@swc/anyformat-image-darwin-x64@0.1.3':
+    resolution: {integrity: sha512-j2zggnstdGe8e270CtX8mEbyltBkiLXmwrTzZ2CuggYSNkdd8cFauI74JaFWJLtIe+vBswmZ9L3Spf66oefBjg==}
+    engines: {node: '>= 18'}
+    cpu: [x64]
+    os: [darwin]
+
+  '@swc/anyformat-image-freebsd-x64@0.1.3':
+    resolution: {integrity: sha512-tIVrPOtWKjKB0ge6dkT+TV4FQDC01eVXXxN6AGzQJRea8QE1pgO4Vdpolmlf2ljmyCGQipe0qJ7Iu27i3CqO6g==}
+    engines: {node: '>= 18'}
+    cpu: [x64]
+    os: [freebsd]
+
+  '@swc/anyformat-image-linux-arm-gnueabihf@0.1.3':
+    resolution: {integrity: sha512-o1S/WDsUnGXxBiTKpoFBm9qOXDAuYRm/U3tpwcf+kW5SLKeq4z9SofM/9TGR8kt5C7X9Jzvxj/ZbFOOwpc8kfA==}
+    engines: {node: '>= 18'}
+    cpu: [arm]
+    os: [linux]
+
+  '@swc/anyformat-image-linux-arm64-gnu@0.1.3':
+    resolution: {integrity: sha512-c+LMiWm8Xd3g/lQToZi93pn7uAisheT8Aq6DElL8W+RL71KD3RHD6zexSWQr/WS11M5CzV0Zv0HUVgKK78Zi7A==}
+    engines: {node: '>= 18'}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  '@swc/anyformat-image-linux-arm64-musl@0.1.3':
+    resolution: {integrity: sha512-OqsTjcQOX9Un6RhAON+KsuTOaykYjQAOIJ1QXXamu5hh70bQFVguA+caCWnaa7MiEY2MkJ/r+g75kQdGvyIujg==}
+    engines: {node: '>= 18'}
+    cpu: [arm64]
+    os: [linux]
+    libc: [musl]
+
+  '@swc/anyformat-image-linux-x64-gnu@0.1.3':
+    resolution: {integrity: sha512-NuloK4/+WtbMA7+zdHqljJjAHvoDPIgmFeefrSjSqB/vXx2hiHmt2Xwx3kPNT2Qk2tOVvVRbXhWOlXgfhiMdkw==}
+    engines: {node: '>= 18'}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+  '@swc/anyformat-image-linux-x64-musl@0.1.3':
+    resolution: {integrity: sha512-AoN9Vtmar0SSnFC0qKbLFLVtEqeq79uC3BKiiTLGAq1bPh0hSg0Tb1uU/r8QKAKtDejpZ+YttbsIeAHmULtH+A==}
+    engines: {node: '>= 18'}
+    cpu: [x64]
+    os: [linux]
+    libc: [musl]
+
+  '@swc/anyformat-image-win32-arm64-msvc@0.1.3':
+    resolution: {integrity: sha512-nu0yaWZKabH/TttoA+U8tSQj/yo0el/6fy4gvG2WGm7U+oFb0Bou8OGkWmrkPyAWP+0EJJcg9E+JfgI5L/CfTg==}
+    engines: {node: '>= 18'}
+    cpu: [arm64]
+    os: [win32]
+
+  '@swc/anyformat-image-win32-ia32-msvc@0.1.3':
+    resolution: {integrity: sha512-cMMhYBttVxUTuwdm+hoogEkqDOR+2oKUbNmKuPBUrsNssUb9CtQ4h8ZnjFsct9uWtwxhe1bD853MwCPYvMS3Cg==}
+    engines: {node: '>= 18'}
+    cpu: [ia32]
+    os: [win32]
+
+  '@swc/anyformat-image-win32-x64-msvc@0.1.3':
+    resolution: {integrity: sha512-ZqQWlf48fB1eoFr7DBdUPJPYIYr1bXrg7NHtePpRkCf1b5XSyBt3mofDLq33/Cif9utrfk2GTMFWWbpgSXExEg==}
+    engines: {node: '>= 18'}
+    cpu: [x64]
+    os: [win32]
+
+  '@swc/anyformat-image@0.1.3':
+    resolution: {integrity: sha512-F4AcvuZjZIdDkRBoaQBxjLEfcW46gW4k9IwvD3biHzXsxB1alDTUrn4mDZ8523UZjLf39rnmz9aDoVN47Ugc5w==}
+    engines: {node: '>= 18'}
+
   '@swc/helpers@0.5.23':
     resolution: {integrity: sha512-5lSsMOTXURePglDfvuAQUqkGek9Hg2kksOYay2m0+XR++b2NWYL/4sWyuvVBIs8oKnJaxkdi9whaL/sqN13afw==}
 
@@ -3734,6 +3771,9 @@ packages:
 
   '@types/unist@3.0.3':
     resolution: {integrity: sha512-ko/gIFJRv177XgZsZcBwnqJN5x/Gien8qNOn0D5bQU/zAzVf9Zt3BlcUiLqhV9y4ARk0GbT3tnUiPNgnTXzc/Q==}
+
+  '@types/ws@8.18.2':
+    resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
 
   '@types/yargs-parser@21.0.3':
     resolution: {integrity: sha512-I4q9QU9MQv4oEOz4tAHJtNz1cwuLxn2F3xcc2iV5WdqLPpUnj30aUuxt1mAxYTG+oe8CZMV/+6rU4S4gRDzqtQ==}
@@ -4247,6 +4287,12 @@ packages:
     resolution: {integrity: sha512-zdLEwNo3aUVzIhKhTtXfxhdvZhUghrnmkvcAq2NoDd+LeOHKf03H5jwZ8T/STsAlzyALkBVK552iaG1fGf1xVQ==}
     engines: {node: '>=12.13.0'}
     hasBin: true
+
+  chromium-bidi@159.0.8154-75:
+    resolution: {integrity: sha512-7K8XlQKbZn6n9oDRcnBXAagaRi5F7OmS+za46J57gou73eVCOloE2YagbCwA/KioGp4zpyyqP1i2mtKkfaD3Ew==}
+    engines: {node: '>=20.19.0 <22.0.0 || >=22.12.0'}
+    peerDependencies:
+      devtools-protocol: '*'
 
   chromium-edge-launcher@0.3.0:
     resolution: {integrity: sha512-p03azHlGjtyRvFEee3cyvtsRYdniSkwjkzmM/KmVnqT5d7QkkwpJBhis/zCLMYdQMVJ5tt140TBNqqrZPaWeFA==}
@@ -5462,6 +5508,9 @@ packages:
     resolution: {integrity: sha512-KZxYo1BUkWD2TVFLr0MQoM8vUUigWD3LlD83a/75BqC+4qE0Hb1Vo5v1FgcfaNXvfXzr+5EhQ6ing/CaBijTlw==}
     engines: {node: '>= 18'}
 
+  mitt@3.0.1:
+    resolution: {integrity: sha512-vKivATfr97l2/QBCYAkXYDbrIWPM2IIKEl7YPhjCvKlG3kE2gm+uBo6nEXK3M5/Ffh/FLpKExzOQ3JJoJGFKBw==}
+
   mkdirp@1.0.4:
     resolution: {integrity: sha512-vVqVZQyf3WLx2Shd0qJ9xuvqgAyKPLAiqITEtqW0oIUjzo3PePDd6fW9iFz30ef7Ysp/oiWqbhszeGWW2T6Gzw==}
     engines: {node: '>=10'}
@@ -5661,10 +5710,6 @@ packages:
     resolution: {integrity: sha512-qcJu88Q2IWqJsDD529JKMdwGm/dvInW4HvQnRwiH9JtihJvzGOscDtHE3x1pBKeUOTysQ8kVmLnJ2kJu7yhcGA==}
     engines: {node: '>=12'}
 
-  pixelmatch@8.0.0:
-    resolution: {integrity: sha512-cIqOLfh5k52us715qf3B3+kTOxZv+WDv77HN7xokLScYQGYQHi4m/ynoDIPpvF2LvCyUJGyvzY64i0QCXtzu1g==}
-    hasBin: true
-
   pkce-challenge@5.0.1:
     resolution: {integrity: sha512-wQ0b/W4Fr01qtpHlqSqspcj3EhBvimsdh0KlHhH8HRZnMsEa0ea2fTULOXOS9ccQr3om+GcGRk4e+isrZWV8qQ==}
     engines: {node: '>=16.20.0'}
@@ -5684,10 +5729,6 @@ packages:
   pngjs@3.4.0:
     resolution: {integrity: sha512-NCrCHhWmnQklfH4MtJMRjZ2a8c80qXeMlQMv2uVp9ISJMTt562SbGd6n2oq0PaPgKm7Z6pL9E2UlLIhC+SHL3w==}
     engines: {node: '>=4.0.0'}
-
-  pngjs@7.0.0:
-    resolution: {integrity: sha512-LKWqWJRhstyYo9pGvgor/ivk2w94eSjE3RGVuzLGlr3NmD8bf7RcYGze1mNdEHRP6TRP6rMuDHk5t44hnTRyow==}
-    engines: {node: '>=14.19.0'}
 
   postal-mime@2.7.6:
     resolution: {integrity: sha512-UUlyE2KlxmvwMGq060onF/VWU3zD6dVW31FwokQ5v26jWd35fbs2MoTFzh+jXnPwAyV2MULMKXcBInGOl5TO6Q==}
@@ -6457,6 +6498,9 @@ packages:
   wcwidth@1.0.1:
     resolution: {integrity: sha512-XHPEwS0q6TaxcvG85+8EYkbiCux2XtWG2mkc47Ng2A77BQu9+DqIOJldST4HgPkuea7dvKSj5VgX3P1d4rW8Tg==}
 
+  webdriver-bidi-protocol@1.0.2:
+    resolution: {integrity: sha512-nghazPI+J5RrLZ+qb6vMjC6l1/tnwqr2muVEax4Ufd6eIdcjeqNnhLsAxTG9s+7Zf4umgf0DrEwDC8CoU91nAA==}
+
   whatwg-fetch@3.6.20:
     resolution: {integrity: sha512-EqhiFU6daOA8kpjOWTL0olhVOF3i7OrFzSYiGsEMB8GcXS+RrzauAERX65xMeNWVqxA6HXH2m69Z9LaKKdisfg==}
 
@@ -6491,6 +6535,18 @@ packages:
 
   ws@8.21.3:
     resolution: {integrity: sha512-201TZ/kPWxoPr/OKWjquZR1SWKXcvxdH+e1xrx89b3YbmzLMFCLfnaG1HFIgWzJOEWZ7MvpK++odZufgYR50Rw==}
+    engines: {node: '>=10.0.0'}
+    peerDependencies:
+      bufferutil: ^4.0.1
+      utf-8-validate: '>=5.0.2'
+    peerDependenciesMeta:
+      bufferutil:
+        optional: true
+      utf-8-validate:
+        optional: true
+
+  ws@8.23.1:
+    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -8164,57 +8220,6 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@napi-rs/image-android-arm64@1.16.0':
-    optional: true
-
-  '@napi-rs/image-darwin-arm64@1.16.0':
-    optional: true
-
-  '@napi-rs/image-darwin-x64@1.16.0':
-    optional: true
-
-  '@napi-rs/image-freebsd-x64@1.16.0':
-    optional: true
-
-  '@napi-rs/image-linux-arm-gnueabihf@1.16.0':
-    optional: true
-
-  '@napi-rs/image-linux-arm64-gnu@1.16.0':
-    optional: true
-
-  '@napi-rs/image-linux-arm64-musl@1.16.0':
-    optional: true
-
-  '@napi-rs/image-linux-x64-gnu@1.16.0':
-    optional: true
-
-  '@napi-rs/image-linux-x64-musl@1.16.0':
-    optional: true
-
-  '@napi-rs/image-win32-arm64-msvc@1.16.0':
-    optional: true
-
-  '@napi-rs/image-win32-ia32-msvc@1.16.0':
-    optional: true
-
-  '@napi-rs/image-win32-x64-msvc@1.16.0':
-    optional: true
-
-  '@napi-rs/image@1.16.0':
-    optionalDependencies:
-      '@napi-rs/image-android-arm64': 1.16.0
-      '@napi-rs/image-darwin-arm64': 1.16.0
-      '@napi-rs/image-darwin-x64': 1.16.0
-      '@napi-rs/image-freebsd-x64': 1.16.0
-      '@napi-rs/image-linux-arm-gnueabihf': 1.16.0
-      '@napi-rs/image-linux-arm64-gnu': 1.16.0
-      '@napi-rs/image-linux-arm64-musl': 1.16.0
-      '@napi-rs/image-linux-x64-gnu': 1.16.0
-      '@napi-rs/image-linux-x64-musl': 1.16.0
-      '@napi-rs/image-win32-arm64-msvc': 1.16.0
-      '@napi-rs/image-win32-ia32-msvc': 1.16.0
-      '@napi-rs/image-win32-x64-msvc': 1.16.0
-
   '@napi-rs/lzma-android-arm-eabi@1.5.3':
     optional: true
 
@@ -8921,6 +8926,61 @@ snapshots:
       expo: 57.0.34(@babel/core@7.29.7(supports-color@8.1.1))(@expo/dom-webview@57.0.1)(react-dom@19.3.0(react@19.2.3))(react-native-webview@13.16.1(react-native@0.86.3(@babel/core@7.29.7(supports-color@8.1.1))(@types/react@19.3.3)(react@19.2.3)(supports-color@8.1.1))(react@19.2.3))(react-native@0.86.3(@babel/core@7.29.7(supports-color@8.1.1))(@types/react@19.3.3)(react@19.2.3)(supports-color@8.1.1))(react@19.2.3)(supports-color@8.1.1)(typescript@7.0.2)
       react-native-webview: 13.16.1(react-native@0.86.3(@babel/core@7.29.7(supports-color@8.1.1))(@types/react@19.3.3)(react@19.2.3)(supports-color@8.1.1))(react@19.2.3)
 
+  '@swc/anyformat-image-android-arm-eabi@0.1.3':
+    optional: true
+
+  '@swc/anyformat-image-android-arm64@0.1.3':
+    optional: true
+
+  '@swc/anyformat-image-darwin-arm64@0.1.3':
+    optional: true
+
+  '@swc/anyformat-image-darwin-x64@0.1.3':
+    optional: true
+
+  '@swc/anyformat-image-freebsd-x64@0.1.3':
+    optional: true
+
+  '@swc/anyformat-image-linux-arm-gnueabihf@0.1.3':
+    optional: true
+
+  '@swc/anyformat-image-linux-arm64-gnu@0.1.3':
+    optional: true
+
+  '@swc/anyformat-image-linux-arm64-musl@0.1.3':
+    optional: true
+
+  '@swc/anyformat-image-linux-x64-gnu@0.1.3':
+    optional: true
+
+  '@swc/anyformat-image-linux-x64-musl@0.1.3':
+    optional: true
+
+  '@swc/anyformat-image-win32-arm64-msvc@0.1.3':
+    optional: true
+
+  '@swc/anyformat-image-win32-ia32-msvc@0.1.3':
+    optional: true
+
+  '@swc/anyformat-image-win32-x64-msvc@0.1.3':
+    optional: true
+
+  '@swc/anyformat-image@0.1.3':
+    optionalDependencies:
+      '@swc/anyformat-image-android-arm-eabi': 0.1.3
+      '@swc/anyformat-image-android-arm64': 0.1.3
+      '@swc/anyformat-image-darwin-arm64': 0.1.3
+      '@swc/anyformat-image-darwin-x64': 0.1.3
+      '@swc/anyformat-image-freebsd-x64': 0.1.3
+      '@swc/anyformat-image-linux-arm-gnueabihf': 0.1.3
+      '@swc/anyformat-image-linux-arm64-gnu': 0.1.3
+      '@swc/anyformat-image-linux-arm64-musl': 0.1.3
+      '@swc/anyformat-image-linux-x64-gnu': 0.1.3
+      '@swc/anyformat-image-linux-x64-musl': 0.1.3
+      '@swc/anyformat-image-win32-arm64-msvc': 0.1.3
+      '@swc/anyformat-image-win32-ia32-msvc': 0.1.3
+      '@swc/anyformat-image-win32-x64-msvc': 0.1.3
+
   '@swc/helpers@0.5.23':
     dependencies:
       tslib: 2.8.1
@@ -8986,12 +9046,12 @@ snapshots:
       '@tailwindcss/oxide-win32-arm64-msvc': 4.3.5
       '@tailwindcss/oxide-win32-x64-msvc': 4.3.5
 
-  '@tailwindcss/vite@4.3.5(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7)(yaml@2.9.1))':
+  '@tailwindcss/vite@4.3.5(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7)(terser@5.51.4)(yaml@2.9.1))':
     dependencies:
       '@tailwindcss/node': 4.3.5
       '@tailwindcss/oxide': 4.3.5
       tailwindcss: 4.3.5
-      vite: 8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7)(yaml@2.9.1)
+      vite: 8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7)(terser@5.51.4)(yaml@2.9.1)
 
   '@tybys/wasm-util@0.10.5':
     dependencies:
@@ -9058,6 +9118,10 @@ snapshots:
   '@types/unist@2.0.11': {}
 
   '@types/unist@3.0.3': {}
+
+  '@types/ws@8.18.2':
+    dependencies:
+      '@types/node': 26.6.11
 
   '@types/yargs-parser@21.0.3': {}
 
@@ -9129,10 +9193,10 @@ snapshots:
 
   '@vercel/oidc@3.2.0': {}
 
-  '@vitejs/plugin-react@6.3.0(babel-plugin-react-compiler@1.0.0)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7)(yaml@2.9.1))':
+  '@vitejs/plugin-react@6.3.0(babel-plugin-react-compiler@1.0.0)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7)(terser@5.51.4)(yaml@2.9.1))':
     dependencies:
       '@rolldown/pluginutils': 1.0.1
-      vite: 8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7)(yaml@2.9.1)
+      vite: 8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7)(terser@5.51.4)(yaml@2.9.1)
     optionalDependencies:
       babel-plugin-react-compiler: 1.0.0
 
@@ -9152,7 +9216,7 @@ snapshots:
       estree-walker: 3.0.3
       magic-string: 1.4.5
     optionalDependencies:
-      vite: 8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7)(yaml@2.9.1)
+      vite: 8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7)(terser@5.51.4)(yaml@2.9.1)
 
   '@vitest/pretty-format@5.1.2':
     dependencies:
@@ -9504,6 +9568,12 @@ snapshots:
       lighthouse-logger: 1.4.2(supports-color@8.1.1)
     transitivePeerDependencies:
       - supports-color
+
+  chromium-bidi@159.0.8154-75(devtools-protocol@0.0.1758431):
+    dependencies:
+      devtools-protocol: 0.0.1758431
+      mitt: 3.0.1
+      zod: 4.6.7
 
   chromium-edge-launcher@0.3.0(supports-color@8.1.1):
     dependencies:
@@ -11220,6 +11290,8 @@ snapshots:
     dependencies:
       minipass: 7.1.3
 
+  mitt@3.0.1: {}
+
   mkdirp@1.0.4: {}
 
   ms@2.0.0: {}
@@ -11442,10 +11514,6 @@ snapshots:
 
   picomatch@4.0.7: {}
 
-  pixelmatch@8.0.0:
-    dependencies:
-      pngjs: 7.0.0
-
   pkce-challenge@5.0.1: {}
 
   platform@1.3.6: {}
@@ -11459,8 +11527,6 @@ snapshots:
       xmlbuilder: 15.1.1
 
   pngjs@3.4.0: {}
-
-  pngjs@7.0.0: {}
 
   postal-mime@2.7.6: {}
 
@@ -12221,12 +12287,12 @@ snapshots:
       '@types/unist': 3.0.3
       vfile-message: 4.0.3
 
-  vite-plugin-singlefile@2.3.4(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7)(yaml@2.9.1)):
+  vite-plugin-singlefile@2.3.4(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7)(terser@5.51.4)(yaml@2.9.1)):
     dependencies:
       picomatch: 4.0.7
-      vite: 8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7)(yaml@2.9.1)
+      vite: 8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7)(terser@5.51.4)(yaml@2.9.1)
 
-  vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7)(yaml@2.9.1):
+  vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7)(terser@5.51.4)(yaml@2.9.1):
     dependencies:
       lightningcss: 1.33.0
       picomatch: 4.0.7
@@ -12239,6 +12305,7 @@ snapshots:
       fsevents: 2.3.3
       jiti: 1.21.7
       napi-windows-process-start-time: 0.1.0
+      terser: 5.51.4
       yaml: 2.9.1
 
   vitest@5.1.2(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7)):
@@ -12255,7 +12322,7 @@ snapshots:
       tinybench: 6.2.4
       tinyexec: 1.3.1
       tinyglobby: 0.2.17
-      vite: 8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7)(yaml@2.9.1)
+      vite: 8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7)(terser@5.51.4)(yaml@2.9.1)
       why-is-node-running: 3.2.1
     optionalDependencies:
       '@types/node': 26.6.11
@@ -12273,6 +12340,8 @@ snapshots:
   wcwidth@1.0.1:
     dependencies:
       defaults: 1.0.4
+
+  webdriver-bidi-protocol@1.0.2: {}
 
   whatwg-fetch@3.6.20: {}
 
@@ -12293,6 +12362,8 @@ snapshots:
   ws@7.5.13: {}
 
   ws@8.21.3: {}
+
+  ws@8.23.1: {}
 
   xcode@4.0.0:
     dependencies:

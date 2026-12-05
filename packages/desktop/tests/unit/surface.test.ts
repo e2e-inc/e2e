@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createDesktopFixture } from '../../src/desktop.ts';
 import { resolveOptions, type DesktopPlatform } from '../../src/options.ts';
 import { DesktopSurface } from '../../src/surface.ts';
-import { alive, failure, fakeDriver, killSpawned, snapshotAnswer, spawnApp, standIn, type Answer, type FakeDriver, type Scenario } from '../helpers/fake-driver.ts';
+import { alive, failure, fakeDriver, killSpawned, snapshotAnswer, spawnApp, standIn, type Answer, type FakeDriver, type Scenario, type Scripted } from '../helpers/fake-driver.ts';
 
 const signal = new AbortController().signal;
 const surfaces: DesktopSurface[] = [];
@@ -762,6 +762,9 @@ describe('DesktopSurface: reading', () => {
     await expect(surface.locate(placeholder, operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     const textbox = { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'textbox', exact: true } } } as const;
     await expect(surface.locate({ kind: 'filter', source: textbox, has: placeholder }, operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    // Under a selector too, before the selector itself is refused for want of a selector language.
+    const underSelector = { kind: 'selector', selector: 'input', scope: placeholder } as const;
+    await expect(surface.locate(underSelector, operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('placeholder') });
     const named = { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'textbox', exact: true }, name: { kind: 'string', value: 'Username', exact: true } } } as const;
     await expect(surface.locate(named, operation())).resolves.toHaveLength(1);
   });
@@ -1856,6 +1859,23 @@ describe('DesktopSurface: pixels', () => {
     while (fake.of('screenshot').length === 0) await new Promise((resolve) => setTimeout(resolve, 10));
     controller.abort();
     expect(await observed).toMatchObject({ code: 'CANCELLED' });
+  });
+
+  it('keeps no screenshot, and returns no pixels, for a step cancelled while its capture is masked', async () => {
+    const shot = form();
+    for (const take of ['screenshot', 'observe'] as const) {
+      const controller = new AbortController();
+      // The read after the capture answers, then the step is cancelled: the masking and encoding that follow find it so.
+      const cancelAfterRead: Scripted = (fake) => {
+        if (fake.of('screenshot').length > 0) controller.abort();
+        return shot;
+      };
+      const { surface, fake } = await launched({ snapshot: [shot, cancelAfterRead], screenshot: [capture(shot)] }, { observe: false });
+      await startAttempt(surface);
+      const taken = take === 'screenshot' ? surface.screenshot('cancelled', { ...operation(), signal: controller.signal }) : surface.observe({ ...operation(), signal: controller.signal }, { pixels: true });
+      await expect(taken).rejects.toMatchObject({ code: 'CANCELLED' });
+      expect(fake.of('screenshot')).toHaveLength(1);
+    }
   });
 
   it('refuses a screenshot as a policy when a password field has no bounds to mask', async () => {
