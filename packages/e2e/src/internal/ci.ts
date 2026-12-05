@@ -13,8 +13,8 @@ import { githubPullRequestPayload } from './github-event.ts';
 
 /** The CI run; present in CI mode or when a provider below names its run, `{}` when none does. */
 export interface CiInfo {
-  /** The CI service: `github-actions`, `gitlab`, `circleci`, or `buildkite`; absent on another CI. */
-  readonly provider?: CiProvider;
+  /** The CI service e2e recognized, such as `github-actions`; absent on another CI. An open set: more names may appear. */
+  readonly provider?: string;
   /** The CI run the jobs of one pipeline share: a workflow run, pipeline, workflow, or build id. Present with `provider`. A CircleCI rerun starts a new workflow. */
   readonly runId?: string;
   /** Which attempt of the run this is, from 1, on GitHub Actions. A rerun of failed jobs raises it on those jobs only. */
@@ -26,8 +26,6 @@ export interface CiInfo {
   /** The pull or merge request the run is for. */
   readonly pullRequest?: number;
 }
-
-type CiProvider = 'github-actions' | 'gitlab' | 'circleci' | 'buildkite';
 
 /** The CI run of this process: what its provider says, `{}` on a CI this does not know, undefined outside CI. */
 export async function detectCi(env: NodeJS.ProcessEnv): Promise<CiInfo | undefined> {
@@ -92,7 +90,7 @@ async function githubActions(value: Read, env: NodeJS.ProcessEnv): Promise<CiInf
 /** Fields a provider may not set; each is left out when undefined. */
 type OptionalFields = { readonly [Key in Exclude<keyof CiInfo, 'provider' | 'runId'>]?: CiInfo[Key] | undefined };
 
-function providerInfo(provider: CiProvider, runId: string | undefined, fields: OptionalFields): CiInfo | undefined {
+function providerInfo(provider: string, runId: string | undefined, fields: OptionalFields): CiInfo | undefined {
   if (runId === undefined) return undefined;
   const { attempt, job: name, url, pullRequest } = fields;
   return {

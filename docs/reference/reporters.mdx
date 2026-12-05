@@ -648,7 +648,8 @@ type RunEventFact =
   holds `provider` (`github-actions`, `gitlab`, `circleci`, or `buildkite`)
   and the run's `runId`, and when the provider sets them, `attempt`, `job`,
   `url` (the run's page), and `pullRequest`. In CI mode without a run id from
-  one of them, it's `{}`.
+  one of them, it's `{}`. `provider` is a plain string, and later versions
+  may add names, so don't treat the list as closed.
 - A provider key or a secret with a fixed value in the config, quoted in
   `git.branch`, `ci.job`, or `ci.url`, is replaced by its marker.
 - The shards of one CI run share `runId`. A GitHub rerun of failed jobs

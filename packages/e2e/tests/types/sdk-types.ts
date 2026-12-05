@@ -419,6 +419,8 @@ declare const reporter: Reporter;
   onRunFinished: async (finished) => [{ label: 'Results', text: finished.report.run.id }],
 }) satisfies Reporter;
 declare const runEvent: RunEvent;
+// The CI service is an open set of names, not a closed union.
+'jenkins' satisfies NonNullable<NonNullable<Extract<RunEvent, { type: 'run-started' }>['ci']>['provider']>;
 if (runEvent.type === 'step') {
   runEvent.progress.identity?.attemptId satisfies string | undefined;
   runEvent.progress.identity?.attemptIndex satisfies number | undefined;

@@ -825,7 +825,7 @@
       "additionalProperties": false,
       "dependentRequired": { "provider": ["runId"], "runId": ["provider"] },
       "properties": {
-        "provider": { "enum": ["github-actions", "gitlab", "circleci", "buildkite"] },
+        "provider": { "type": "string", "minLength": 1 },
         "runId": { "type": "string", "minLength": 1 },
         "attempt": { "type": "integer", "minimum": 1 },
         "job": { "type": "string", "minLength": 1 },
