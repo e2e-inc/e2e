@@ -512,10 +512,57 @@ describe('deltaMismatch', () => {
     }
   });
 
+  it('reads a numeric or CJK date or time in an alert as a placeholder, across a year change too', () => {
+    const due = (id: string, text: string) => node(id, { role: 'alert', text });
+    expect(holds([{ role: 'alert', text: 'Due 15.11.2026' }], [due('a', 'Due 02.01.2027')])).toBe(true);
+    expect(holds([{ role: 'alert', text: 'Due 2026/11/15' }], [due('a', 'Due 2027/1/2')])).toBe(true);
+    expect(holds([{ role: 'alert', text: '2026年11月15日に期限切れ' }], [due('a', '2027年1月2日に期限切れ')])).toBe(true);
+    expect(holds([{ role: 'alert', text: '2026년 12월 31일 만료' }], [due('a', '2027년 1월 1일 만료')])).toBe(true);
+    expect(holds([{ role: 'alert', text: '12時30分に終了' }], [due('a', '9時05分に終了')])).toBe(true);
+    expect(holds([{ role: 'alert', text: '2026年11月15日に期限切れ' }], [due('a', '期限切れ')])).toBe(false);
+  });
+
+  it('tells a changed dotted version apart, in a recorded anchor and in an alert, while a changed date still matches', () => {
+    const saved = node('s', { role: 'status', text: 'Saved' });
+    const release = (version: string) => node('r', { text: `Release ${version} deployed` });
+    const recorded = [...describeDelta(nodes([heading]), nodes([heading, saved, release('v1.2026.11.15')]), false).appeared];
+    expect(holds(recorded, [saved, release('v1.2026.11.15')])).toBe(true);
+    expect(holds(recorded, [saved, release('v1.2026.11.16')])).toBe(false);
+    const alert = (id: string, text: string) => node(id, { role: 'alert', text });
+    expect(holds([{ role: 'alert', text: 'Driver 2024.10.1.3 installed' }], [alert('a', 'Driver 2024.10.2.3 installed')])).toBe(false);
+    expect(holds([{ role: 'alert', text: 'Build 15.11.2026.3 failed' }], [alert('a', 'Build 16.11.2026.3 failed')])).toBe(false);
+    expect(holds([{ role: 'alert', text: 'Due 15.11.2026' }], [alert('a', 'Due 16.11.2026')])).toBe(true);
+  });
+
   it('skips a date with an ordinal suffix as volatile when the step has a stable result', () => {
     const before = nodes([heading]);
     const after = nodes([heading, node('s', { role: 'status', text: 'Task created' }), node('d', { text: 'Due October 26th' })]);
     expect(describeDelta(before, after, false)).toEqual({ appeared: [{ role: 'status', text: 'Task created' }], gone: [] });
+  });
+
+  it('skips a date or time any locale prints as volatile, but keeps a bare month count', () => {
+    const day = new Date(Date.UTC(2026, 10, 15, 12, 30));
+    const numeric = { year: 'numeric', month: 'numeric', day: 'numeric', timeZone: 'UTC' } as const;
+    const long = { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' } as const;
+    const dates = [
+      ...['ja-JP', 'zh-CN', 'ko-KR', 'de-DE', 'nl-NL', 'en-US'].map((locale) => new Intl.DateTimeFormat(locale, numeric).format(day)),
+      ...['ja-JP', 'zh-CN', 'ko-KR'].map((locale) => new Intl.DateTimeFormat(locale, long).format(day)),
+      '11月15日',
+      '12時30分',
+      '12时30分',
+      '12시 30분',
+    ];
+    const before = nodes([heading]);
+    for (const date of dates) {
+      const after = nodes([heading, node('s', { role: 'status', text: 'Task created' }), node('d', { text: `作成日 ${date}` })]);
+      expect(describeDelta(before, after, false), date).toEqual({ appeared: [{ role: 'status', text: 'Task created' }], gone: [] });
+    }
+    const counts = nodes([heading, node('s', { role: 'status', text: 'Task created' }), node('m', { text: '3月' }), node('v', { text: 'v1.2.2026' })]);
+    expect(describeDelta(before, counts, false).appeared).toEqual([{ role: 'status', text: 'Task created' }, { text: '3月' }, { text: 'v1.2.2026' }]);
+    for (const text of ['Ref 2026/11/155', 'Ref 15.11.20261', 'Ref 123月15日', 'Ref 123時30分', 'Release v1.2026.11.15 deployed', 'Driver 2024.10.1.3', 'Build 15.11.2026.3', 'Path 2024/10/1/3', 'Ref 2026/11/15abc']) {
+      const after = nodes([heading, node('s', { role: 'status', text: 'Task created' }), node('r', { text })]);
+      expect(describeDelta(before, after, false).appeared, text).toHaveLength(2);
+    }
   });
 
   it('forgives a churned test id when the other fields still identify the node', () => {
