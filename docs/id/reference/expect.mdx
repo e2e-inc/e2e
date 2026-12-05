@@ -483,15 +483,20 @@ dapat berubah, gunakan [Polling nilai](#polling-a-value).
 | --- | --- |
 | [`toBe`](#tobe) | Membandingkan dengan `Object.is` |
 | [`toEqual`](#toequal) | Kesamaan struktural rekursif |
+| [`toStrictEqual`](#tostrictequal) | Kesamaan dengan tipe dan `undefined` |
 | [`toMatchObject`](#tomatchobject) | Pencocokan subset rekursif |
 | [`toBeTruthy`, `toBeFalsy`](#tobetruthy-and-tobefalsy) | Nilai truthy atau falsy |
 | [`toBeNull`, `toBeUndefined`, `toBeDefined`](#tobenull-tobeundefined-and-tobedefined) | `null`, `undefined`, atau terdefinisi |
 | [`toHaveLength`](#tohavelength) | `length` sama dengan `expected` |
 | [`toHaveProperty`](#tohaveproperty) | Properti pada sebuah jalur |
 | [`toContain`](#tocontain) | Pengandungan string atau koleksi |
+| [`toContainEqual`](#tocontainequal) | Koleksi memiliki item yang setara |
 | [`toMatch`](#tomatch) | Pencocokan string atau `RegExp` |
 | [`toBeGreaterThan` dan lainnya](#numeric-comparisons) | Batas numerik terpenuhi |
 | [`toBeCloseTo`](#tobecloseto) | Dalam `10 ** -digits / 2` |
+| [`toBeInstanceOf`](#tobeinstanceof) | Instance dari sebuah class |
+| [`toThrow`](#tothrow) | Fungsi melempar error |
+| [`resolves`, `rejects`](#resolves-and-rejects) | Matcher pada promise yang selesai |
 | [`toMatchSchema`](#matching-a-schema) | Validasi Standard Schema |
 | [`toBeOK`](#tobeok) | Status respons adalah 2xx |
 
@@ -524,8 +529,28 @@ expect(payload).toEqual({ ok: true, items: [{ sku: 'a' }] });
 - Properti bernilai `undefined` dianggap tidak ada, dan array renggang sama
   dengan array yang berisi `undefined`.
 - Tipe class tidak dibandingkan: instance class sama dengan objek biasa
-  dengan properti yang sama. Tidak ada `toStrictEqual`; lihat
-  [Tidak disertakan](#not-included).
+  dengan properti yang sama. [`toStrictEqual`](#tostrictequal) juga
+  membandingkan hal-hal yang diabaikan `toEqual`.
+
+#### `toStrictEqual`
+
+Melakukan perbandingan seperti [`toEqual`](#toequal) dan juga membandingkan
+hal-hal yang diabaikan oleh `toEqual`.
+
+```ts
+expect(order).toStrictEqual(new Order({ id: 7, note: undefined }));
+// ASSERTION_FAILED: expected { id: 7 } to strictly equal Order { id: 7, note: undefined }
+```
+
+- Tipe class diperhitungkan: instance class tidak sama dengan objek biasa yang
+  memiliki properti sama.
+- Properti bernilai `undefined` tidak sama dengan properti yang tidak ada.
+- Di dalam `Map` atau `Set`, properti bernilai `undefined` tetap sama dengan
+  properti yang tidak ada, seperti di Jest.
+- Lubang array tidak sama dengan `undefined`: `[, 1]` tidak sama dengan
+  `[undefined, 1]`.
+- Pesan kegagalan menampilkan nama class, properti `undefined`, dan lubang
+  array.
 
 #### `toMatchObject`
 
@@ -603,6 +628,22 @@ expect(rows).toContain(expect.objectContaining({ status: 'paid' }));
 - Pada koleksi, sebuah elemen harus sama dengan `expected`. Bentuk ini
   menerima [matcher asimetris](#asymmetric-matchers).
 
+#### `toContainEqual`
+
+Memerlukan koleksi yang memiliki item yang setara dengan `expected` menurut
+aturan [`toEqual`](#toequal).
+
+```ts
+expect(rows).toContainEqual({ sku: 'a', status: 'paid' });
+```
+
+- Menerima array, `Set`, atau objek iterable lainnya, serta
+  [matcher asimetris](#asymmetric-matchers).
+- String gagal sebagai `ASSERTION_FAILED`. Untuk substring, gunakan
+  [`toContain`](#tocontain).
+- Bentuk koleksi `toContain` membandingkan dengan aturan yang sama, sehingga
+  keduanya setara untuk koleksi.
+
 #### `toMatch`
 
 Mewajibkan kecocokan string atau `RegExp`.
@@ -633,6 +674,84 @@ expect(totals.lineTotal).toBeCloseTo(60); // digits default: 2
 
 `toBeCloseTo(60)` menerima 59.996 dan menolak 59.99. Nilai tak hingga hanya
 lolos bila merupakan tak hingga yang sama.
+
+#### `toBeInstanceOf`
+
+Memerlukan nilai berupa instance dari class tersebut, menurut `instanceof`.
+
+```ts
+expect(error).toBeInstanceOf(TypeError);
+```
+
+Argumen yang bukan class menghasilkan `INVALID_ARGUMENT`.
+
+#### `toThrow`
+
+Memanggil fungsi satu kali dan mewajibkan fungsi itu melempar error.
+
+```ts
+expect(() => parsePrice('abc')).toThrow();
+expect(() => parsePrice('abc')).toThrow('not a price');
+expect(() => parsePrice('abc')).toThrow(/price$/);
+expect(() => parsePrice('abc')).toThrow(RangeError);
+expect(() => parsePrice('abc')).toThrow(new Error('abc is not a price'));
+// ASSERTION_FAILED: expected the function to throw an instance of RangeError, but it threw [TypeError: abc is not a price]
+```
+
+| Argumen | Nilai yang dilempar lolos jika |
+| --- | --- |
+| tidak ada | Apa pun dilempar |
+| `string` | Pesannya memuat teks itu |
+| `RegExp` | Pesannya cocok |
+| class | Nilai tersebut adalah instance-nya menurut `instanceof` |
+| error | Pesan dan rantai `cause`-nya sama. Penyebab yang bukan error dibandingkan menurut aturan `toEqual`. Penyebab `null` atau `undefined` dianggap tidak ada |
+| [matcher asimetris](#asymmetric-matchers) | Matcher menerimanya |
+
+- Pesan dari nilai yang dilempar tanpa `message` bertipe string adalah
+  representasi teks nilainya. Jadi `toThrow('boom')` cocok dengan `throw 'boom'`.
+- Argumen error dibandingkan berdasarkan pesan dan rantai `cause`-nya. Class
+  error tidak dibandingkan.
+- Nilai yang bukan fungsi gagal sebagai `ASSERTION_FAILED`, termasuk saat
+  dinegasikan. Argumen lain yang tidak valid menghasilkan `INVALID_ARGUMENT`.
+- Fungsi asinkron tidak melempar error secara langsung, melainkan
+  mengembalikan promise yang ditolak. Karena itu, `toThrow` gagal dan meminta
+  Anda memakai [`rejects`](#resolves-and-rejects). `not.toThrow()` lolos
+  untuk fungsi tersebut, baik promise-nya ditolak maupun tidak, seperti di
+  Jest.
+- `test.skip()` yang dipanggil di dalam fungsi akan melewatkan tes.
+
+#### `resolves` dan `rejects`
+
+`expect(promise).resolves` menunggu promise lalu menjalankan matcher nilai pada
+nilainya. `expect(promise).rejects` menjalankannya pada nilai penolakan. Semua
+matcher nilai tersedia dan masing-masing mengembalikan promise. Gunakan
+`await`.
+
+```ts
+await expect(loadOrder(7)).resolves.toMatchObject({ status: 'paid' });
+await expect(loadOrder(-1)).rejects.toThrow('no such order');
+await expect(loadOrder(-1)).rejects.toBeInstanceOf(NotFoundError);
+await expect(loadOrder(7)).resolves.not.toHaveProperty('error');
+// ASSERTION_FAILED: expected the promise to reject, but it resolved with {"id":7,"status":"paid"}
+```
+
+- `.not` hanya membalik hasil matcher, baik diletakkan sebelum maupun sesudah
+  `resolves` dan `rejects`. Promise yang selesai dengan cara sebaliknya selalu
+  gagal.
+- Setelah `rejects`, `toThrow` memeriksa nilai penolakan dengan aturan
+  [`toThrow`](#tothrow), tanpa memanggilnya. Nilai penolakan yang bukan error
+  juga dihitung: `rejects.toThrow('boom')` lolos pada
+  `Promise.reject('boom')`, meskipun Jest melaporkan bahwa tidak ada yang
+  dilempar.
+- Setelah `resolves`, `toThrow` memeriksa error yang dikembalikan promise
+  secara langsung, dan memanggil fungsi, seperti di Jest. Nilai lain dianggap
+  tidak melempar apa pun.
+- `resolves.toMatchSchema(schema)` selesai dengan output skema.
+- Nilai yang bukan promise atau thenable menghasilkan `INVALID_ARGUMENT`.
+- Panggilan yang tidak di-`await` oleh isi tes menggagalkan tes dengan
+  `STEP_NOT_AWAITED` jika isi tes selesai sebelum promise.
+- Matcher ini tidak punya batas waktu sendiri. Promise yang tidak pernah
+  selesai berakhir saat batas waktu tes tercapai.
 
 #### Mencocokkan skema
 
@@ -699,15 +818,17 @@ matcher.
 
 #### Tidak disertakan
 
-Matcher unit-runner (`toThrow`, `toBeInstanceOf`, `toBeNaN`,
-`toStrictEqual`, `resolves`, `rejects`, `expect.extend`) bukan bagian dari
-`expect`. Pemeriksaan tingkat kode ada di unit runner.
+`toBeNaN` dan `expect.extend` bukan bagian dari `expect`. `toBe(NaN)` lolos
+pada `NaN`, dan fungsi helper yang memanggil `expect` menggantikan matcher
+kustom.
 
 ### Matcher asimetris
 
 Matcher asimetris menggantikan sebuah nilai di dalam `toEqual`,
-`toMatchObject`, bentuk koleksi `toContain`, dan nilai `toHaveProperty`.
-Matcher ini adalah matcher Jest, dengan aturan Jest.
+`toStrictEqual`, `toMatchObject`, `toContainEqual`, bentuk koleksi
+`toContain`, dan nilai `toHaveProperty`. `toThrow` menerima matcher asimetris
+untuk nilai yang dilempar. Jika perbandingan biasanya menguji kesamaan, matcher
+asimetris yang digunakan. Ini adalah matcher Jest, dengan aturan Jest.
 
 | Matcher | Mencocokkan |
 | --- | --- |
@@ -717,6 +838,7 @@ Matcher ini adalah matcher Jest, dengan aturan Jest.
 | `expect.arrayContaining(sample)` | Array yang memuat setiap elemen `sample`, dalam urutan apa pun, masing-masing dibandingkan menurut aturan `toEqual` |
 | `expect.stringContaining(text)` | String dengan `text` sebagai substring |
 | `expect.stringMatching(text \| RegExp)` | String yang lolos uji RegExp; sampel teks dikompilasi menjadi RegExp, jadi `'a.b'` cocok dengan `'axb'` |
+| `expect.closeTo(number, digits?)` | Angka dalam jarak `10 ** -digits / 2` dari `number`; aturan `[toBeCloseTo](#tobecloseto)`, dengan `digits` bernilai 2 secara bawaan |
 
 ```ts
 expect(created).toEqual({
@@ -724,6 +846,7 @@ expect(created).toEqual({
   createdAt: expect.any(String),
   roles: expect.arrayContaining(['member']),
   profile: expect.objectContaining({ name: 'Ada' }),
+  total: expect.closeTo(59.99),
 });
 expect(rows).toContain(expect.objectContaining({ status: 'paid' }));
 expect(response).toHaveProperty('body.total', expect.any(Number));
@@ -1061,6 +1184,7 @@ export interface Expect extends ExpectCall {
   arrayContaining(sample: readonly unknown[]): AsymmetricMatcher;
   stringContaining(sample: string): AsymmetricMatcher;
   stringMatching(sample: string | RegExp): AsymmetricMatcher;
+  closeTo(expected: number, digits?: number): AsymmetricMatcher;
 }
 ```
 
@@ -1138,8 +1262,11 @@ export interface BrowserExpectation {
 ```ts
 export interface ValueExpectation<T> {
   readonly not: NegatedValueExpectation<T>;
+  readonly resolves: PromisedValueExpectation<Awaited<T>>;
+  readonly rejects: PromisedValueExpectation<unknown>;
   toBe(expected: T): void;
   toEqual(expected: unknown): void;
+  toStrictEqual(expected: unknown): void;
   toMatchObject(expected: object): void;
   toBeTruthy(): void;
   toBeFalsy(): void;
@@ -1149,26 +1276,53 @@ export interface ValueExpectation<T> {
   toHaveLength(expected: number): void;
   toHaveProperty(path: PropertyPath, ...expected: [] | [expected: unknown]): void;
   toContain(expected: unknown): void;
+  toContainEqual(expected: unknown): void;
   toMatch(expected: string | RegExp): void;
   toBeGreaterThan(expected: number): void;
   toBeGreaterThanOrEqual(expected: number): void;
   toBeLessThan(expected: number): void;
   toBeLessThanOrEqual(expected: number): void;
   toBeCloseTo(expected: number, digits?: number): void;
+  toBeInstanceOf(expected: Class): void;
+  toThrow(expected?: ThrowExpectation): void;
   toMatchSchema<Schema extends StandardSchemaV1>(schema: Schema): StandardSchemaV1.InferOutput<Schema>;
-  toBeOK(...valueIsNotAResponse: [T] extends [WebResponse] ? [] : [never]): void;
+  toBeOK(...valueIsNotAResponse: [unknown] extends [T] ? [] : [T] extends [WebResponse] ? [] : [never]): void;
 }
 
-export type NegatedValueExpectation<T, Back = ValueExpectation<T>> = {
+export type ValueMatcherName = Exclude<keyof ValueExpectation<unknown>, 'not' | 'resolves' | 'rejects'>;
+
+export type NegatedValueExpectation<T, Back = ValueExpectation<T>, Kept = never> = {
   readonly not: Back;
+  readonly resolves: NegatedPromisedValueExpectation<Awaited<T>, Kept>;
+  readonly rejects: NegatedPromisedValueExpectation<unknown, Kept>;
 } & {
-  readonly [K in Exclude<keyof ValueExpectation<T>, 'not'>]: (...args: Parameters<ValueExpectation<T>[K]>) => void;
+  readonly [K in ValueMatcherName]: (...args: Parameters<ValueExpectation<T>[K]>) => void;
 };
 
-export type SoftValueExpectation<T> = Omit<ValueExpectation<T>, 'toMatchSchema' | 'not'> & {
-  readonly not: NegatedValueExpectation<T, SoftValueExpectation<T>>;
+export type SoftValueExpectation<T> = Omit<ValueExpectation<T>, 'toMatchSchema' | 'not' | 'resolves' | 'rejects'> & {
+  readonly not: NegatedValueExpectation<T, SoftValueExpectation<T>, undefined>;
+  readonly resolves: PromisedValueExpectation<Awaited<T>, undefined>;
+  readonly rejects: PromisedValueExpectation<unknown, undefined>;
   toMatchSchema<Schema extends StandardSchemaV1>(schema: Schema): StandardSchemaV1.InferOutput<Schema> | undefined;
 };
+
+export type PromisedValueExpectation<T, Kept = never> = {
+  readonly not: NegatedPromisedValueExpectation<T, Kept>;
+} & {
+  readonly [K in Exclude<ValueMatcherName, 'toMatchSchema'>]: (
+    ...args: Parameters<ValueExpectation<T>[K]>
+  ) => Promise<void>;
+} & {
+  toMatchSchema<Schema extends StandardSchemaV1>(schema: Schema): Promise<StandardSchemaV1.InferOutput<Schema> | Kept>;
+};
+
+export type NegatedPromisedValueExpectation<T, Kept = never> = {
+  readonly not: PromisedValueExpectation<T, Kept>;
+} & {
+  readonly [K in ValueMatcherName]: (...args: Parameters<ValueExpectation<T>[K]>) => Promise<void>;
+};
+
+export type ThrowExpectation = string | RegExp | Class | Error | AsymmetricMatcher;
 
 export type Class = abstract new (...args: never[]) => unknown;
 
@@ -1194,21 +1348,9 @@ export interface PollOptions {
   message?: string;
 }
 
-export type PollExpectation<T> = {
-  readonly not: NegatedPollExpectation<T>;
-} & {
-  readonly [K in Exclude<keyof ValueExpectation<T>, 'not' | 'toMatchSchema'>]: (
-    ...args: Parameters<ValueExpectation<T>[K]>
-  ) => Promise<void>;
-} & {
-  toMatchSchema<Schema extends StandardSchemaV1>(schema: Schema): Promise<StandardSchemaV1.InferOutput<Schema>>;
-};
+export type PollExpectation<T> = PromisedValueExpectation<T>;
 
-export type NegatedPollExpectation<T> = {
-  readonly not: PollExpectation<T>;
-} & {
-  readonly [K in Exclude<keyof ValueExpectation<T>, 'not'>]: (...args: Parameters<ValueExpectation<T>[K]>) => Promise<void>;
-};
+export type NegatedPollExpectation<T> = NegatedPromisedValueExpectation<T>;
 ```
 
 ### `PassOptions` dan `PassExpectation`

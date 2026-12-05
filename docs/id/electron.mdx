@@ -297,6 +297,7 @@ await screen.getByTestId('attachment').setInputFiles({
   buffer: Buffer.from('written in the test'),
 });
 await screen.getByTestId('attachment').setInputFiles([]);
+await screen.getByTestId('folder').setInputFiles('fixtures/photos');
 ```
 
 ## Unduhan

@@ -840,6 +840,28 @@ Platform tempat tes berjalan. Target lain melewatinya. Yang terdalam menang.
 test('uses Face ID', { platforms: ['ios'] }, async ({ app }) => {});
 ```
 
+#### `targets`
+
+Nama `[targets](/reference/config#targets)` pada konfigurasi tempat tes berjalan.
+Target lain melewatinya. Yang terdalam menang. Gunakan opsi ini saat `platforms`
+tidak dapat membedakan dua target, misalnya dua browser atau dua build aplikasi
+yang sama.
+
+```ts
+test('two users', { targets: ['chromium'] }, async ({ screen }) => {});
+describe('developer tools', { targets: ['devtools'] }, () => {});
+```
+
+- Jika `platforms` juga ditentukan, tes berjalan pada target yang cocok dengan
+  keduanya.
+- `targets` tidak mengubah tipe fixture. Tambahkan `platforms` untuk itu.
+- `test.setup` yang menjadi dependensi tes terpilih harus berjalan pada target
+  tes tersebut.
+
+| Melempar | Kapan |
+| --- | --- |
+| `COLLECTION_ERROR` | Daftarnya kosong, memuat nama berulang, atau menyebut target yang tidak dideklarasikan konfigurasi. |
+
 #### `session`
 
 Sesi yang disimpan tes setup, dipulihkan sebelum isi tes berjalan.
@@ -1405,6 +1427,7 @@ export interface TestOptions {
   fail?: boolean | string;
   only?: boolean;
   platforms?: readonly string[];
+  targets?: readonly string[];
   session?: string;
   agentContext?: string;
   agent?: string | readonly string[];

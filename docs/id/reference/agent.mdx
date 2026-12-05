@@ -591,12 +591,13 @@ export type ActionName =
   | 'type' | 'typeSecret' | 'press' | 'select' | 'check' | 'upload' | 'drag'
   | 'scroll' | 'scrollUntil' | 'navigate' | 'back' | 'resize' | 'typeText'
   | 'pressKey' | 'dismissKeyboard' | 'tapAt' | 'hoverAt' | 'dragAt'
-  | 'switchTab' | 'closeTab';
+  | 'swipeAt' | 'switchTab' | 'closeTab';
 
 export interface ActionDetails {
   readonly tapAt: { readonly point: Point };
   readonly hoverAt: { readonly point: Point };
   readonly dragAt: { readonly from: Point; readonly to: Point };
+  readonly swipeAt: { readonly from: Point; readonly to: Point };
 }
 
 interface ActionEventBase {
@@ -608,7 +609,7 @@ interface ActionEventBase {
 export type ActionEvent = ActionEventBase &
   (
     | { readonly action: 'tapAt' | 'hoverAt'; readonly point: Point }
-    | { readonly action: 'dragAt'; readonly from: Point; readonly to: Point }
+    | { readonly action: 'dragAt' | 'swipeAt'; readonly from: Point; readonly to: Point }
     | { readonly action: Exclude<ActionName, keyof ActionDetails> | `tool:${string}` }
   );
 
@@ -638,7 +639,7 @@ export type ReplayHandOffReason =
   | 'action-failed'
   | 'action-uncertain'
   | 'end-mismatch';
-export type DerivedReason = 'pixels' | 'whole-node' | 'minted-token' | 'date';
+export type DerivedReason = 'pixels' | 'whole-node' | 'minted-token' | 'tool-output' | 'date';
 
 export type AgentParams = Readonly<Record<string, AgentParam>>;
 
