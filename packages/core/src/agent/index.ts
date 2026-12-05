@@ -176,18 +176,22 @@ export function createAgentFixture(runtime: AgentContext): Agent {
         async (invocation) => {
           let observation = await invocation.observe();
           const screen: ScreenChanges = { changedAt: undefined, observedAt: Date.now() };
+          let lastExplanation: string | undefined;
           for (let round = 1; ; round += 1) {
             invocation.recordPoll('waitFor', round);
-            const judgment = await askJudgment(invocation, condition, observation);
+            const judgment = await askJudgment(invocation, condition, observation).catch((cause: unknown) => {
+              throw unansweredRound(invocation, cause, lastExplanation);
+            });
             invocation.note({ explanation: judgment.explanation });
             // An inconclusive round is one more thing to wait for; only the
             // deadline turns it into a failure, with this explanation attached.
             if (judgment.verdict === 'holds') return;
+            lastExplanation = explain(judgment, vision);
             observation = await waitForNextJudgment(invocation, {
               since: observation,
               screen,
               intervalMs,
-              lastExplanation: explain(judgment, vision),
+              lastExplanation,
               signal: runtime.engine.signal,
             });
           }
@@ -424,6 +428,22 @@ async function waitForNextJudgment(
     if (shape === judgedShape) continue;
     if (judgeAtOnce || now - judgedAt >= options.intervalMs) return observation;
   }
+}
+
+/**
+ * A malformed answer on the last call the budget or deadline allows hides why
+ * the step failed: the condition never held. Reports that instead, keeping the
+ * rejected answer as the cause. A step whose first answer is unusable still
+ * fails with `MODEL_OUTPUT_INVALID`.
+ */
+function unansweredRound(invocation: Invocation, cause: unknown, lastExplanation: string | undefined): unknown {
+  if (lastExplanation === undefined || !isAgentError(cause) || cause.code !== 'MODEL_OUTPUT_INVALID') return cause;
+  invocation.note({ explanation: lastExplanation });
+  return invocation.deadline.expired()
+    ? new AgentError('STEP_TIMEOUT', `waitFor timed out; last judgment: ${lastExplanation}`, { cause })
+    : new AgentError('STEP_BUDGET_EXHAUSTED', `waitFor exhausted its model-call budget; last judgment: ${lastExplanation}`, {
+        cause,
+      });
 }
 
 function validateInterval(intervalMs: number | undefined): number {
