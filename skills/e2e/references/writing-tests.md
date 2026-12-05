@@ -597,7 +597,7 @@ background: `waitForPopup(() => trigger)` makes it active and returns it.
   closures); `addInitScript` and `clock.install()` go before `app.open`;
   `frameLocator(css)` scopes a `Screen` to an iframe.
 - **State:** `cookies(url?)`, `setCookies`, `clearCookies`, `setViewport`,
-  `emulateMedia({ colorScheme, reducedMotion })`.
+  `emulateMedia({ colorScheme, reducedMotion, forcedColors })`.
 - **Dialogs and downloads:** register `onDialog('accept' | 'dismiss' |
   handler)` before the tap that opens the dialog (an unanswered dialog
   fails the next step with `INVALID_STATE`); `waitForDownload(() =>
