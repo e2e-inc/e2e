@@ -946,8 +946,8 @@ trees, on both platforms, without a device.
     receives still sets `additionalProperties: false`. A project tool keeps
     the schema given to `defineTool`. A node id not on the current screen is
     `LOCATOR_NOT_FOUND`, an action failure the model reads and re-aims from.
-    `POLICY_DENIED` is for denied destinations, forbidden fills, and withheld
-    pixels. Model text is never evaluated as code, selectors, shell, or
+    `POLICY_DENIED` is for denied destinations, forbidden fills, withheld
+    pixels, and a schema too deep to mask. Model text is never evaluated as code, selectors, shell, or
     config. The one exception is `e2e mcp`'s `run_code`, which runs a coding
     agent's JavaScript in the server's process with a test file's authority
     (`session-tools/run-code.ts`): that agent can already write a test and

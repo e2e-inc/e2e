@@ -130,8 +130,9 @@ expect(data.titles).toContain('Buy milk');
   then `STEP_TIMEOUT`. It needs a model even under a custom executor, is
   never cached, and spends judgments every run; raise `interval` for a
   screen that keeps changing.
-- `extract` takes any Standard Schema (zod); secret values in its
-  `.describe()` texts reach the model masked. Data the screen does not show
+- `extract` takes any Standard Schema (zod). When its JSON Schema shape
+  is sent, secret values in plain-data `.describe()` texts are masked.
+  Data the screen does not show
   is `ASSERTION_INCONCLUSIVE`, never `""` or `0`; to accept absence, ask for
   it (`'the phone, or null when none is shown'` with `.nullable()`).
 - `explore: true` on `assert` lets it scroll the current screen and combine

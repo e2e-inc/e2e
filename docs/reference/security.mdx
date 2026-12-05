@@ -367,9 +367,10 @@ Redaction matches strings. These pass through:
   instance of a class that extends `null` and has no getter, setter or
   `toJSON` is read as plain data.
 
-A tool's input schema nested too deep to mask (about a thousand levels) is not
-sent: the step fails with `POLICY_DENIED` before the request, naming the
-tool.
+A schema nested deeper than the mask can walk is not sent: the step fails
+with `POLICY_DENIED` before the request, naming the tool for an input
+schema, or the response schema for an `agent.extract` schema. How deep that
+is depends on the machine and the process.
 
 ### Downloads
 

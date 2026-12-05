@@ -334,6 +334,12 @@ export class Invocation {
     this.metrics.contextBytes = tokenUpperBound(this.agent.agentContext ?? '');
     for (;;) {
       this.checkDeadline();
+      // The caller's schema (`agent.extract`) is read by the model like the
+      // prompt, so its descriptions go through the same ledger, read each
+      // round. A schema too deep to mask fails before the call is counted.
+      const schema = request.schema === undefined
+        ? undefined
+        : maskSchemaDescriptions(request.schema, this.runtime.redact, 'the response schema');
       this.consumeModelCall();
       // The observation is redacted already; the instruction is the test's
       // own text, which may spell out a registered value. The repair's raw
@@ -350,11 +356,6 @@ export class Invocation {
             : { repair: { ...repair, rawText: repair.rawText === undefined ? undefined : this.runtime.redact(repair.rawText) } }),
         }),
       );
-      // The caller's schema (`agent.extract`) is read by the model like the
-      // prompt, so its descriptions go through the same ledger.
-      const schema = request.schema === undefined
-        ? undefined
-        : maskSchemaDescriptions(request.schema, this.runtime.redact, 'the response schema');
       // Pixels travel with the observation they were captured for, so the
       // image and the tree in one request always describe one revision.
       const images = imagesFor(request.prompt.observation);
