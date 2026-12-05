@@ -50,7 +50,7 @@ const SCOPES: readonly Scope[] = [
   },
   // An engine's main entry adds its fixture to `test`, which `runner-test.ts` requires from `e2e` only when it is installed.
   { dir: 'web', optionalPeerHomes: { e2e: ['runner-test.ts'] } },
-  { dir: 'mobile', optionalPeerHomes: { ai: [], e2e: ['runner-test.ts'] } },
+  { dir: 'mobile', optionalPeerHomes: { ai: [], e2e: ['runner-test.ts'], sharp: ['png.ts'] } },
   { dir: 'github', optionalPeerHomes: {} },
   { dir: 'core', optionalPeerHomes: { ai: ['agent/ai-sdk.ts'] } },
 ];
@@ -212,6 +212,8 @@ const STARTUP: readonly { readonly dir: string; readonly entry: string; readonly
   { dir: 'limrun', entry: 'index.ts', lazy: ['@limrun/api'] },
   // `e2e list`, and a run whose browsers a provider hosts, read the config without ever launching a browser.
   { dir: 'web', entry: 'index.ts', lazy: ['playwright-core'] },
+  // Only a HarmonyOS JPEG capture needs the optional codec.
+  { dir: 'mobile', entry: 'index.ts', lazy: ['sharp'] },
   // A program that only drives a browser never decodes a PNG or runs the agent.
   { dir: 'core', entry: 'core/index.ts', lazy: ['@swc/anyformat-image', 'ai', 'zod'] },
 ];
