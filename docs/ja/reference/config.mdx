@@ -764,8 +764,8 @@ output: 'test-results/e2e', // default: '.e2e'
 ```ts
 artifacts: {
   store: {
-    async put(artifact) {
-      const key = await bucket.upload(artifact.path, artifact.bytes);
+    async put(artifact, { signal }) {
+      const key = await bucket.upload(artifact.path, await openAsBlob(artifact.file), { signal });
       return { ref: key };
     },
   },
@@ -780,6 +780,7 @@ artifacts: {
 - 記録するものは [`trace` と `video`](#recording) で選びます。失敗時のスクリーンショットと画面テキストは、エンジンが対応していればランナーが取得します。
 - 各ワーカーは設定モジュールから自身のストアを作成します。
 - `put` や `putLink` が失敗しても、実行を失敗にはしません。
+- 試行は各呼び出しを最大 5 分待ちます。その後は呼び出しの `signal` を中止し、`ref` を記録せず次へ進むため、ハングしたストアがテストを遅延させるのは最大 5 分です。リトライはその時間内で行います。
 
 削除済みの形式（種類のリスト、`artifacts.kinds`、`artifacts.trace`、`artifacts.video`）は、置き換え先の `trace` モードや `video` オプションを示して `INVALID_CONFIG` で失敗します。
 
@@ -790,12 +791,14 @@ artifacts: {
 ディスク上で完成した各成果物を受け取り、レポートがローカルパスと並べて `ref` に記録する参照を返します。
 
 ```ts
-async put(artifact) {
-  return { ref: await bucket.upload(artifact.path, artifact.bytes) };
+async put(artifact, { signal }) {
+  return { ref: await bucket.upload(artifact.path, createReadStream(artifact.file), { signal }) };
 },
 ```
 
 - すべてのストアで必須です。
+- `artifact.file` はファイルの絶対パスです。長い動画がメモリに載らないよう、ここからストリームで読み取ります。
+- `artifact.bytes` は非推奨です。初回アクセス時にファイル全体を同期的に読み込みます。削除は 2027 年 4 月 1 日以降です。
 - `artifact.redaction` はレポートのラベルです。ランナーが秘匿を保証できるものだけを外部に出すストアでは、`incomplete` の成果物（動画や、ランナーが書き換えていないダウンロード）を渡さないようにします。
 
 #### `putLink`
@@ -803,8 +806,8 @@ async put(artifact) {
 ホスト型サービスが保持する動画（[プロバイダー自身の録画](#what-a-video-writes)）を受け取ります。バイト列のないリンクなので、`put` には渡りません。
 
 ```ts
-async putLink(link) {
-  return { ref: await index.record(link.url, link.attemptId) };
+async putLink(link, { signal }) {
+  return { ref: await index.record(link.url, link.attemptId, { signal }) };
 },
 ```
 
@@ -1650,13 +1653,18 @@ export interface ArtifactsConfig {
 }
 
 export interface ArtifactStore {
-  put(artifact: StoredArtifact): Promise<{ readonly ref: string }>;
-  putLink?(link: StoredArtifactLink): Promise<{ readonly ref: string }>;
+  put(artifact: StoredArtifact, options: ArtifactStoreCallOptions): Promise<{ readonly ref: string }>;
+  putLink?(link: StoredArtifactLink, options: ArtifactStoreCallOptions): Promise<{ readonly ref: string }>;
+}
+
+export interface ArtifactStoreCallOptions {
+  readonly signal: AbortSignal;
 }
 
 export interface StoredArtifact {
   readonly kind: 'screenshot' | 'video' | 'download' | 'log';
   readonly mediaType: string;
+  readonly file: string;
   readonly bytes: Uint8Array;
   readonly size: number;
   readonly sha256: string;
@@ -1684,6 +1692,9 @@ export interface StoredArtifactLink {
 
 | フィールド | 説明 |
 | --- | --- |
+| `ArtifactStoreCallOptions.signal` | 5 分経過して試行が呼び出しの待機をやめると中止状態になります。 |
+| `StoredArtifact.file` | ファイルの絶対パス。呼び出しが完了するかタイムアウトするまで存在します。 |
+| `StoredArtifact.bytes` | 非推奨。初回アクセス時にファイル全体を同期的に読み込みます。代わりに `file` を使います。 |
 | `StoredArtifact.path` | レポートからの相対パス（`/` 区切り）。同じテストの実行間で安定します。 |
 | `StoredArtifact.redaction` | レポートに記録される、ランナーによるファイルのマスキング範囲。 |
 | `StoredArtifact.stepId` | 成果物を生成したステップ（実行中だった場合）。 |

@@ -765,8 +765,8 @@ output: 'test-results/e2e', // default: '.e2e'
 ```ts
 artifacts: {
   store: {
-    async put(artifact) {
-      const key = await bucket.upload(artifact.path, artifact.bytes);
+    async put(artifact, { signal }) {
+      const key = await bucket.upload(artifact.path, await openAsBlob(artifact.file), { signal });
       return { ref: key };
     },
   },
@@ -781,6 +781,7 @@ artifacts: {
 - [`trace` 和 `video`](#recording) 决定录制内容。只要引擎支持，运行器就会捕获失败时的截图和屏幕文本。
 - 每个工作进程根据配置模块构建自己的存储。
 - `put` 或 `putLink` 失败不会导致运行失败。
+- 尝试对每次调用最多等待 5 分钟。超时后会中止调用的 `signal`，不记录 `ref` 并继续前进，因此挂起的存储最多使对应测试延迟 5 分钟。如需重试，请在此时限内完成。
 
 旧写法（`artifacts: ['screenshot', 'trace']`、`artifacts.kinds`、`artifacts.trace`、`artifacts.video`）会以 `INVALID_CONFIG` 失败，并指出对应的顶层 [`trace` 或 `video`](#recording) 选项。
 
@@ -791,12 +792,14 @@ artifacts: {
 每个产物在磁盘上完成写入后都会传入此方法，它返回一个引用，报告会将其记录为本地路径旁的 `ref`。
 
 ```ts
-async put(artifact) {
-  return { ref: await bucket.upload(artifact.path, artifact.bytes) };
+async put(artifact, { signal }) {
+  return { ref: await bucket.upload(artifact.path, createReadStream(artifact.file), { signal }) };
 },
 ```
 
 - 每个存储都必须提供。
+- `artifact.file` 是文件的绝对路径。请从该路径流式读取，避免长视频常驻内存。
+- `artifact.bytes` 已弃用：首次访问时会同步读取整个文件，最早于 2027 年 4 月 1 日移除。
 - `artifact.redaction` 是报告中的标签。如果存储只导出运行器确认已脱敏的内容，就应拦下 `incomplete` 产物：即运行器未改写的视频或下载文件。
 
 #### `putLink`
@@ -804,8 +807,8 @@ async put(artifact) {
 接收由托管服务保存的视频（[提供方自己的录制](#what-a-video-writes)）。这种视频只有链接，没有字节数据，因此不会传给 `put`。
 
 ```ts
-async putLink(link) {
-  return { ref: await index.record(link.url, link.attemptId) };
+async putLink(link, { signal }) {
+  return { ref: await index.record(link.url, link.attemptId, { signal }) };
 },
 ```
 
@@ -1652,13 +1655,18 @@ export interface ArtifactsConfig {
 }
 
 export interface ArtifactStore {
-  put(artifact: StoredArtifact): Promise<{ readonly ref: string }>;
-  putLink?(link: StoredArtifactLink): Promise<{ readonly ref: string }>;
+  put(artifact: StoredArtifact, options: ArtifactStoreCallOptions): Promise<{ readonly ref: string }>;
+  putLink?(link: StoredArtifactLink, options: ArtifactStoreCallOptions): Promise<{ readonly ref: string }>;
+}
+
+export interface ArtifactStoreCallOptions {
+  readonly signal: AbortSignal;
 }
 
 export interface StoredArtifact {
   readonly kind: 'screenshot' | 'video' | 'download' | 'log';
   readonly mediaType: string;
+  readonly file: string;
   readonly bytes: Uint8Array;
   readonly size: number;
   readonly sha256: string;
@@ -1686,6 +1694,9 @@ export interface StoredArtifactLink {
 
 | 字段 | 说明 |
 | --- | --- |
+| `ArtifactStoreCallOptions.signal` | 5 分钟后尝试停止等待该调用时触发中止。 |
+| `StoredArtifact.file` | 文件的绝对路径，在调用结束或超时前持续有效。 |
+| `StoredArtifact.bytes` | 已弃用：首次访问时同步读取整个文件。请改用 `file`。 |
 | `StoredArtifact.path` | 相对于报告的路径，使用 `/` 分隔符，在同一测试的多次运行间保持稳定。 |
 | `StoredArtifact.redaction` | 运行器对该文件的遮罩程度，与报告中的记录一致。 |
 | `StoredArtifact.stepId` | 生成该产物时正在运行的步骤（如有）。 |

@@ -357,8 +357,8 @@ type ReporterSummary = readonly { label: string; text: string }[];
 
 - 所有报告器并发运行，每个都有一分钟的截止时间。
 - 超时、异常或无效返回值会报告到 stderr。运行状态、退出码和报告不变。
-- 按一次 Ctrl-C 仍会让报告器完成。第二次按 Ctrl-C 会停止等待它们，[交互式](#interactive)报告器除外。
-- 预算耗尽或运行被强制停止时，`signal` 会触发中止。
+- 按一次 Ctrl-C 仍会让报告器完成。第二次按 Ctrl-C 会留给它们 5 秒，足以报告运行是如何结束的，并且不会提前中断[交互式](#interactive)报告器。
+- 预算耗尽，或在运行被强制停止 5 秒后，`signal` 会触发中止。
 - 运行器在调用 `onRunFinished` 之前写入追踪页面 `results/<test>/trace.md`。
 
 <Note>
@@ -396,7 +396,7 @@ type ReporterSummary = readonly { label: string; text: string }[];
 <a id="merged-shard-reports" />
 ##### 合并的分片报告
 
-- 来自 [`e2e merge-reports`](/reference/cli#e2e-merge-reports) 的报告没有 `run.shard`。其 `run.merge` 包含 `shardDurationMs`（各源分片耗时之和）以及按索引升序排列的 `shards`。每一项记录一个源分片的 `index`、`id`、`status`、`exitCode` 和 `configDigest`，在该分片包含 `changes` 和 `filters` 时也一并记录。
+- 来自 [`e2e merge-reports`](/reference/cli#e2e-merge-reports) 的报告没有 `run.shard`。其 `run.merge` 包含 `shardDurationMs`（各源分片耗时之和）以及按索引升序排列的 `shards`。每一项记录一个源分片的 `index`、`id`、`status`、`exitCode` 和 `configDigest`，在该分片包含 `ci`、`changes` 和 `filters` 时也一并记录。合并后报告自身的 `run.ci` 是运行 `e2e merge-reports` 作业的 CI 运行信息，在 CI 外部运行该作业时不存在。
 - 尝试记录带有其源 `shard` 索引。由单个分片执行的测试结果带有 `shard`。对于共享准备测试，请读取每次尝试上的索引。合并到分片合并报告中的 `--last-failed` 重跑会保留 `run.merge`。
 
 <a id="test-filters" />
@@ -427,7 +427,7 @@ onSummary(rows) {
 
 ```ts
 type RunEventFact =
-  | { type: 'run-started'; runId; projectId; projectRoot; artifactsRoot; ci; targets; agents?; model?; judge?; stepping? }
+  | { type: 'run-started'; runId; projectId; projectRoot; artifactsRoot; runner; environment; git?; ci?; shard?; targets; agents?; model?; judge?; stepping? }
   | { type: 'plan'; total; files: { file; target; tests }[] } // deprecated
   | { type: 'collected'; total; files: { file; target; tests }[]; repeatEach; tests: CollectedTestInfo[] }
   | { type: 'notice'; target; message }
@@ -439,6 +439,8 @@ type RunEventFact =
   | { type: 'step'; testId; agent; repeat; target; progress: StepProgress }
   | { type: 'paused'; testId; agent; repeat; target; titlePath; reason: 'step' | 'pause'; attachId; steps: PausedStep[]; keys: { key; does }[] }
   | { type: 'resumed'; testId; agent; repeat; target }
+  | { type: 'attempt-started'; testId; agent; repeat; target; index }
+  | { type: 'attempt-finished'; testId; agent; repeat; target; attempt: { id; index; status; startedAt; durationMs; error? } }
   | { type: 'test-finished'; result: RunEventResult }
   | { type: 'serial-group'; group: SerialGroupRecord }
   | { type: 'explore'; progress: ExploreProgress }
@@ -451,6 +453,12 @@ type RunEventFact =
 - `run-started` 最先出现。`run-finished` 之后只可能出现两种事件：`output`，即报告器在处理它时打印的内容；以及 `run-interrupted`，即报告器收尾期间收到 Ctrl-C。
 - `run-started` 上的 `targets` 按配置顺序列出运行通过 `--target` 选择的测试目标；未指定该选项时列出全部配置的测试目标。`--target` 指定未知测试目标时也列出全部，并以 `UNKNOWN_TARGET` 导致运行失败。报告中的 `run.targets` 始终列出全部配置的测试目标。
 - `run-started` 上的 `judge` 是运行所用智能体的判定模型，仅在判定使用不同于 `model` 的模型时存在。运行为 `--step` 暂停每个步骤时，`stepping` 为 `true`。
+- `run-started` 上的 `runner`、`environment`（`os`、`arch`、`runtime`）、`git`、`ci` 和 `shard` 保存报告在 `run` 中以相同名称记录的内容，使报告器可以在第一个测试开始前描述本次运行。`runner.version` 是 e2e 版本，表明可以预期哪些事件。
+- `git` 包含检出目录的 `commit`，以及 git 提供的 `branch` 和 `dirty`。在 git 仓库之外不存在，但在 GitHub Actions 上除外，GitHub Actions 会自行提供提交和分支信息。
+- 当 [`CI`](/reference/environment#ci) 开启 CI 模式，或以下任一提供方能标识其运行时，`ci` 字段会存在。在这些提供方下，它包含 `provider`（`github-actions`、`gitlab`、`circleci` 或 `buildkite`）和运行的 `runId`，并在提供方设置时包含 `attempt`、`job`、`url`（运行页面地址）和 `pullRequest`。处于 CI 模式但没有来自这些提供方的运行 ID 时，它为 `{}`。`provider` 是普通字符串，后续版本可能会增加新名称，不要将其视为封闭列表。
+- 在 `git.branch`、`ci.job` 或 `ci.url` 中出现的提供方密钥或配置中固定值的机密值，会被替换为对应的脱敏标记。
+- 同一次 CI 运行的各个分片共享同一个 `runId`。GitHub 重跑失败作业时仅会提高这些作业的 `attempt`，因此请按 `runId` 对分片分组，并保留每个分片的最新 `attempt`。CircleCI 重跑会以新的 `runId` 开始。
+- GitHub Actions 上的 `pullRequest` 来自 `pull_request` 或 `pull_request_target` 运行的事件，否则来自 `refs/pull/N/*` 引用（例如 `pull_request_review` 运行）。`issue_comment` 运行检出默认分支，因此不包含该字段。
 - `setup` 标记测试开始前工作的起止。其 `step.kind` 为 `collect`、`filter`（一个[测试筛选器](/filters)，以 `name` 标识）、`prepare`、`service` 或 `app`。`app` 步骤的 `url` 是就绪探针轮询的 URL，已填入空闲端口，且不含用户信息或查询参数。服务或应用命令连接到已在该 URL 提供服务的进程时，`outcome` 为 `reused`；筛选器抛出异常或返回无效结果时为 `failed`；筛选器运行超过 5 分钟时为 `timed-out`。
 - `notice` 在 `target` 中指出该行的主题：某个测试目标、`app`、`collect`、表示测试筛选器进度和摘要的 `filter`，或 `run`。
 - `collected` 在测试收集并选定之后、任何测试运行之前发出一次。参见[已收集的测试](#collected-tests)。
@@ -493,6 +501,7 @@ interface CollectedTestInfo {
 
 - 绑定了多个智能体的测试会为每个智能体各开始和结束一次，因此应将测试 ID、测试目标和智能体组合起来作为运行状态的键。
 - 普通测试对该组合只发送一次 `test-started`。串行成员在每次实际执行的分组尝试中都会发送。
+- 普通测试或准备测试的每次尝试在下一次重试和 `test-finished` 之前，都会先发送 `attempt-started`，再发送带结果的 `attempt-finished`。`index` 从 0 开始计数。当工作进程崩溃、`beforeAll` 或 `beforeEach` 钩子失败，或重新导入时测试已不存在，该尝试不会发送 `attempt-finished`，原因记录在 `test-finished` 中。串行成员通过 `serial-group` 报告。
 - 使用步骤进度的[标识](#step-progress)区分重试。
 - 在任何步骤开始前就失败的尝试不会发送步骤进度，但会出现在最终结果中。
 
