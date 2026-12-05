@@ -1,0 +1,727 @@
+---
+title: Electron
+description: "Electron アプリ向けの実験的なエンジン @e2e-dev/electron の API リファレンスです。オプション、起動引数と環境変数、electron フィクスチャとそのウィンドウを扱います。"
+keywords: [desktop app, Chromium]
+---
+
+`@e2e-dev/electron` は Electron アプリ向けのエンジンです。アプリを起動し、各ウィンドウのアクセシビリティツリーを読み取り、信頼された入力（trusted input）で操作します。`electron` フィクスチャを提供します。`agent`、`app`、`screen`、`expect` はどのプラットフォームでも同じように動作します。このページでは、Electron ターゲットに固有の内容を扱います。
+
+<Warning>
+  **Electron のサポートは実験的です。** `electron()` のオプション、`electron` フィクスチャ、エンジンの動作は、安定するまで、パッチを含むどのリリースでも変わる可能性があります。`package.json` では `^` を付けずに `@e2e-dev/electron` を完全一致のバージョンに固定し、アップグレードの前に[リリースノート](https://github.com/e2e-inc/e2e/releases)を確認してください。
+</Warning>
+
+```ts title="e2e.config.ts"
+import type { E2EConfig } from 'e2e';
+import { electron } from '@e2e-dev/electron';
+
+export default {
+  targets: [{ name: 'electron', engine: electron(), app: { appPath: '.' } }],
+} satisfies E2EConfig;
+```
+
+`electron` に型を付けるには、このパッケージから `test` をインポートします。
+
+```ts title="tests/settings.e2e.ts"
+import { expect } from 'e2e';
+import { test } from '@e2e-dev/electron';
+
+test('opens settings in its own window', async ({ app, electron, screen }) => {
+  await app.open();
+  const settings = await electron.waitForWindow(() =>
+    screen.getByRole('button', 'Open settings').tap(),
+  );
+  await expect(screen.getByRole('heading', 'Settings')).toBeVisible();
+  await settings.close();
+});
+```
+
+## リファレンス
+
+### オプション
+
+`electron(options)` は、エンジンが Electron を起動し、ウィンドウを読み取る方法を設定します。アプリそのものはターゲットの `app` で指定します。[テスト対象のアプリ](#the-app-under-test)を参照してください。
+
+```ts
+electron({ executablePath: 'dist/mac/MyApp.app/Contents/MacOS/MyApp', env: { APP_ENV: 'test' } });
+```
+
+| オプション | 型 | デフォルト |
+| --- | --- | --- |
+| [`executablePath`](#executablepath) | `string` | プロジェクトの `electron` |
+| [`env`](#env) | `Record<string, string>` | `{}` |
+| [`cwd`](#cwd) | `string` | プロジェクトルート |
+| [`testIdAttribute`](#testidattribute) | `string` | `'data-testid'` |
+| [`settle`](#settle) | `number \| false` | `100` |
+
+省略可能な値はどれも `undefined` も受け取るため、未設定の `process.env` の値に条件付きスプレッドは必要ありません。設定されている値を `settle` に渡す場合は、先にパースしてください。文字列を渡すと `INVALID_CONFIG` になります。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `INVALID_CONFIG` | オプションがオブジェクトでない、または `electron()` が受け取らないオプションを指定している場合。 |
+| `INVALID_CONFIG` | `executablePath` が空でない文字列ではない場合。 |
+| `INVALID_CONFIG` | `env` が変数名から文字列値へのオブジェクトでない、変数名が空または `=` を含む、または `ELECTRON_RUN_AS_NODE` か `NODE_OPTIONS` を設定している場合（大文字小文字を問いません）。 |
+| `INVALID_CONFIG` | `cwd` が空でない文字列ではない、またはワーカーの開始時に、ディレクトリではないパスを指している場合。 |
+| `INVALID_CONFIG` | `testIdAttribute` が `data-testid` のような属性名ではない場合。 |
+| `INVALID_CONFIG` | `settle` が、ミリ秒を表す 0 以上の整数でも `false` でもない場合。 |
+
+#### `executablePath`
+
+```ts
+readonly executablePath?: string | undefined;
+```
+
+```ts
+electron(); // default: the project's electron package
+electron({ executablePath: 'dist/win-unpacked/MyApp.exe' });
+```
+
+- パッケージ化したアプリのバイナリ、または自分で用意した Electron のバイナリです。相対パスはプロジェクトルートを基準に解決されます。
+- macOS では、`.app` ディレクトリではなく、バンドルの中のバイナリを指定します。
+- Windows では、フォルダーやショートカットではなく、アプリの `.exe` を指定します。Squirrel インストーラー（`electron-winstaller`、Electron Forge のデフォルト）でインストールしたアプリは、`app-<version>` フォルダーの隣に同じ名前のランチャーを置きます。バージョンフォルダーの中の `.exe` を指定してください。
+- デフォルトでは、`electron` パッケージのバイナリがない場合、エンジンは最初のテストの前にダウンロードします。Electron 45 以降では、初回の使用までバイナリがありません。1 つの `electron` パッケージを共有する実行は、そのダウンロードが終わるのを待ちます。`ELECTRON_OVERRIDE_DIST_PATH` がそのパッケージの `dist` ディレクトリを指している場合も同じです。別のインストール先を指すオーバーライドは、すぐに開始します。バイナリのないオーバーライドディレクトリは、ダウンロードせずに `INVALID_CONFIG` で失敗します。ただし、それがパッケージの `dist` で、そこでのインストールが完了していない場合は除きます。パッケージ化したアプリは Electron 22 まで遡って動作します。
+- 手順は[パッケージ化したアプリをテストする](/electron#test-a-packaged-app)を参照してください。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `INVALID_CONFIG` | パスが、エンジンが起動できる実行ファイルを指していない場合。メッセージが問題点を示します。 |
+| `ELECTRON_INSTALL_FAILED` | `electron` パッケージのバイナリがなく、そのダウンロードに失敗した場合。または、ダウンロードに使う `install.js` がパッケージにない場合。 |
+
+#### `env`
+
+```ts
+readonly env?: Readonly<Record<string, string>> | undefined;
+```
+
+```ts
+electron({ env: { APP_ENV: 'test' } }); // default: {}
+```
+
+これら以外にアプリの起動時に設定されるものは、[環境変数](#environment)に記載しています。
+
+#### `cwd`
+
+```ts
+readonly cwd?: string | undefined;
+```
+
+```ts
+electron({ cwd: 'apps/desktop' }); // default: the project root
+```
+
+アプリのプロセスを開始するディレクトリです。絶対パスか、プロジェクトルートからの相対パスで指定します。
+
+#### `testIdAttribute`
+
+```ts
+readonly testIdAttribute?: string | undefined;
+```
+
+```ts
+electron({ testIdAttribute: 'data-qa' }); // default: 'data-testid'
+```
+
+`getByTestId` が読み取る属性です。
+
+#### `settle`
+
+```ts
+readonly settle?: number | false | undefined;
+```
+
+```ts
+electron({ settle: 250 }); // default: 100
+```
+
+エージェントが操作を行ったあと、エージェントが再び観測するまでにエンジンが待つ時間で、単位はミリ秒です。`false` を指定すると待ちません。テスト自身のステップは待ちません。`expect` がその結果をポーリングします。
+
+#### テスト対象のアプリ
+
+アプリはターゲットの `app` で指定します。詳細は[テスト対象のアプリ](/reference/config#the-app-under-test)に記載しています。
+
+```ts title="e2e.config.ts"
+export default {
+  targets: [
+    {
+      name: 'electron',
+      engine: electron(),
+      app: { appPath: '.', launchArguments: ['--no-update-check'] },
+    },
+  ],
+} satisfies E2EConfig;
+```
+
+- [`app.appPath`](/reference/config#apppath) は、アプリのディレクトリまたは main スクリプトで、プロジェクトルートからの相対パスです。パッケージ化したアプリは自分のパスを知っているので、 `executablePath` がパッケージ化したアプリを指す場合は省略できます。
+- [`app.launchArguments`](/reference/config#launcharguments) には、起動のたびに渡すスイッチを指定します。アプリ独自のスイッチと、`--lang=en-US` のような Electron や Chromium のスイッチです。
+- `app.open()` はアプリを起動し、ウィンドウの読み込みを待ちます。どのウィンドウでも対象になるため、スプラッシュ画面が先に閉じることがあります。その後、`screen` は読み込まれたウィンドウを読み取ります。
+- どのテストも専用の空のユーザーデータディレクトリで始まり、アプリを終了した状態で終わります。`app.restart()` は同じデータのまま再起動し、`app.clearState()` は空のデータで再起動します。
+- `app.back()` は、アクティブウィンドウの履歴の 1 つ前のエントリーに移動し、ウィンドウがそれを表示すると戻ります。その間にアプリやそのフレームが始めたナビゲーションによって、この待機が早く終わることがあります。エントリーがない場合は `NOT_ACTIONABLE` で失敗します。ウィンドウを戻したあとでステップのタイムアウトに達した場合、たとえば前のページがまだ読み込み中の場合は、`ACTION_MAY_HAVE_COMMITTED` で失敗します。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `INVALID_CONFIG` | 設定の読み込み時：`app.url`、`app.bundleId`、`app.permissions` のいずれかがある場合。`app.appPath` も `executablePath` もない場合。`app.launchArguments` に、エンジンが管理するスイッチを設定するエントリーがある場合（[起動引数](#launch-arguments)を参照）。 |
+| `INVALID_CONFIG` | ワーカーの開始時：`app.appPath` が、バイナリが実行できるアプリを指していない場合。メッセージがパスの問題点を示します。 |
+| `APP_NOT_OPEN` | アプリがウィンドウを開く前、または最初のウィンドウを開いた直後に終了した場合。メッセージは、アプリが stderr に書いた最後の数行を引用します。500 文字を超える行は、長さだけを示します。 |
+| `APP_NOT_OPEN` | 起動の制限時間内に、どのウィンドウもページを読み込まなかった場合。アプリがウィンドウを開かなかった、ウィンドウが何も読み込まなかった、Electron が ready にならなかった、のいずれかです。メッセージはどれに当たるかを示し、macOS では、キーチェーンのプロンプトを待つアプリ向けに `--use-mock-keychain` を提案します。 |
+| `ENGINE_FAILURE` | OS がバイナリの起動を拒否した場合。 |
+
+#### 起動引数
+
+エンジンは、どのアプリも独自のスイッチを付けて起動します。これらは、ターゲットの `app.launchArguments` とテストの [`launch({ launchArguments })`](#launch) の前に置かれます。macOS では、その後ろにも 1 つ置かれます。引数を厳密に解析するアプリでは、これらを許可する必要があります。
+
+| スイッチ | 理由 |
+| --- | --- |
+| `--inspect=0` | メインプロセスのインスペクターです。ポートはメインプロセスが選びます。[`evaluate`](#evaluate) に使います。 |
+| `--remote-debugging-pipe` | ウィンドウの自動操作です。ポートを使わない専用のパイプで行います。 |
+| `--force-color-profile=srgb` | どのディスプレイでも同じピクセルになります。引数で `--force-color-profile` を設定している場合は付けません。 |
+| `--disable-backgrounding-occluded-windows`、`--disable-renderer-backgrounding`、`--disable-background-timer-throttling` | 覆われたウィンドウや隠れたウィンドウも、描画とタイマーの実行を続けます。 |
+| `--disable-features=CalculateNativeWinOcclusion` | 同上です。引数で `--disable-features` を設定している場合は付けません。 |
+| `--no-sandbox` | Linux のみです。 |
+| `--user-data-dir=<directory>` | テスト専用の[ユーザーデータディレクトリ](#userdatadir)です。 |
+| `-ApplePersistenceIgnoreState YES` | macOS のみで、引数の後ろに置かれます。エンジンが強制終了したアプリが、ウィンドウを開き直すかどうかをモーダルのアラートで尋ねられなくなります。macOS はこの設定を 2 つの引数としてしか読み取らないため、アプリの `process.argv` は、`-ApplePersistenceIgnoreState` と、スイッチではない `YES` の 2 つで終わります。残りの引数をファイルや URL として開くアプリは、この 2 つをスキップする必要があります。 |
+
+`app.launchArguments` と `launch({ launchArguments })` では、`--user-data-dir`、`--inspect`、`--inspect-brk`、`--inspect-brk-node`、`--inspect-port`、`--debug-port`、`--inspect-publish-uid`、`--remote-debugging-port`、`--remote-debugging-pipe` を設定できません。先頭が `-` でも `--` でも（Windows では `/` でも）、大文字小文字を問わず設定できません。これらはエンジンが管理します。
+
+#### 環境変数
+
+アプリはランナーの環境変数を引き継がないため、モデルのキーや CI トークンがアプリに渡ることはありません。アプリは、実行の環境にある次の変数、エンジンの [`env`](#env)、テストの [`launch({ env })`](#launch) の順に設定された状態で起動します。
+
+| 種類 | 変数 |
+| --- | --- |
+| シェルとロケール | `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LANGUAGE`, `LC_*`, `TZ`, `TMPDIR`, `TMP`, `TEMP`, `__CF_USER_TEXT_ENCODING` |
+| ディスプレイ | `DISPLAY`, `XAUTHORITY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `XDG_SESSION_TYPE`, `XDG_CURRENT_DESKTOP`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `DBUS_SESSION_BUS_ADDRESS` |
+| Windows | `SYSTEMROOT`, `SYSTEMDRIVE`, `WINDIR`, `COMSPEC`, `PATHEXT`, `USERPROFILE`, `USERNAME`, `HOMEDRIVE`, `HOMEPATH`, `APPDATA`, `LOCALAPPDATA`, `PROGRAMDATA`, `PROGRAMFILES`, `PROGRAMFILES(X86)` |
+
+どちらの層でも、`ELECTRON_RUN_AS_NODE` と `NODE_OPTIONS` は設定できません。
+
+#### 機能
+
+| 契約のメンバー | Electron での動作 |
+| --- | --- |
+| `observe` | アクティブウィンドウのアクセシビリティツリー。アプリのディレクトリの外にある `file:` ページを表示しているウィンドウでは、何も観測されません。[セキュリティ](#security)を参照してください。 |
+| `perform` | `tap`、`doubleTap`、`multiTap`、`secondaryTap`、`longPress`、`fill`、`clear`、`press`、`check`、`uncheck`、`focus`、`blur`、`hover`、`scrollIntoView`、`selectOption`、パスまたはメモリ上のファイルを使う `setInputFiles`、`dragTo`、`swipe`。タップの `modifiers` にも対応します。`scrollTo` は `UNSUPPORTED_CAPABILITY` です。`press` は、名前付きキーと US キーボードの文字を受け取ります。それ以外の文字は `UNSUPPORTED_CAPABILITY` です。 |
+| `performAt` | ウィンドウ上の座標での `tap`、`doubleTap`、`secondaryTap`、`longPress`、`hover`、`dragTo`、`swipe`、`swipeTo`。 |
+| `keyboard` | アクティブウィンドウでフォーカスを持つものへの `type` と `press`。 |
+| `locate` | `screen` のすべてのクエリと、[`electron.locator`](#locator) による CSS セレクター。 |
+| `readStyle`、`viewportIntersection` | 宣言しています。ノードの計算済み CSS 値と、[`toBeInViewport`](/reference/expect#tobeinviewport) です。 |
+| `validateApp` | [テスト対象のアプリ](#the-app-under-test)を参照してください。 |
+| `session` | `back`、`restart`、`reset` と、エージェントのタブ操作。タブ操作は、ウィンドウの切り替えとクローズを行います。`open` はありません。`app.open()` は `restart`、つまり新規の起動で処理します。エージェントは、アプリの唯一のウィンドウを閉じられません。 |
+| `artifacts` | ウィンドウのスクリーンショット、または `fullPage` でのページ全体のスクリーンショット。パスワードフィールドは黒く塗りつぶされます。動画は `video/video.webm` です。同じ試行の中でテストが後から開始した録画は `video/video-part<n>.webm` になります。 |
+| `state` | 宣言していません。`test.setup` と `session:` は使えません。 |
+
+### electron フィクスチャ
+
+`electron` は、ウィンドウ内のコントロールではなく、アプリそのものに対してテストが求める操作を扱います。
+
+```ts
+test('opens on saved settings', async ({ electron, screen }) => {
+  await electron.launch({ launchArguments: ['--skip-onboarding'] });
+  await expect(screen.getByRole('heading', 'Projects')).toBeVisible();
+});
+```
+
+| メンバー | 戻り値 |
+| --- | --- |
+| [`userDataDir`](#userdatadir) | `string` |
+| [`launch`](#launch) | `Promise<void>` |
+| [`evaluate`](#evaluate) | `Promise<R>` |
+| [`windows`](#windows) | `readonly ElectronWindow[]` |
+| [`activeWindow`](#activewindow) | `ElectronWindow` |
+| [`waitForWindow`](#waitforwindow) | `Promise<ElectronWindow>` |
+| [`window`](#window) | `Promise<ElectronWindow>` |
+| [`waitForDownload`](#waitfordownload) | `Promise<{ path, absolutePath, … }>` |
+| [`onDialog`](#ondialog) | `Promise<() => Promise<void>>` |
+| [`locator`](#locator) | `Locator` |
+| [`keyboard`](#keyboard) | `ElectronKeyboard` |
+| [`mouse`](#mouse) | `ElectronMouse` |
+| [`waitForURL`](#waitforurl) | `Promise<void>` |
+| [`expect(electron)`](#window-matchers) | `ElectronExpectation` |
+
+非同期のメンバーはどれも、`electron.<method>` という名前のステップとして記録します。各メンバーの予算は[設定](/reference/config)で決まります。
+
+- `launch`：テストの [`timeout`](/reference/config#timeout)、または自身の `timeout` オプション。
+- `waitForWindow`、`window`、`waitForDownload`：[`actionTimeout`](/reference/config#actiontimeout)、または自身の `timeout` オプション。
+- `keyboard.type`：`actionTimeout` に、1 文字ごとの `delay` を加えた時間。
+- `waitForURL`：[`assertionTimeout`](/reference/config#assertiontimeout)、または自身の `timeout` オプション。
+- その他の非同期メンバー：`actionTimeout`。
+- `userDataDir`、`windows`、`activeWindow`、`locator` はステップではありません。
+- `timeout` オプションの単位は、どれもミリ秒です。
+
+各項目が使う型は[型](#types)に記載しています。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `APP_NOT_OPEN` | アプリが実行されていない、開いているウィンドウがない、またはアプリが自分で終了した場合。`app.open()` で開いてください。 |
+| `APP_NOT_OPEN` | どのハンドラーも応答しなかったダイアログの次のステップである場合。[`onDialog`](#ondialog) を参照してください。 |
+| `ACTION_FAILED` | メンバーの予算を使い切った場合。`waitForURL` は代わりに `ASSERTION_FAILED` をスローします。 |
+
+#### `userDataDir`
+
+```ts
+readonly userDataDir: string;
+```
+
+```ts
+writeFileSync(path.join(electron.userDataDir, 'settings.json'), '{"theme":"dark"}');
+```
+
+- アプリの起動前から存在し、アプリが書き込むまでは空です。そのため、テストは先にそこへデータを置くことも、そのパスを [`launch({ env })`](#launch) でアプリに渡すこともできます。
+- 試行ごとに、OS の一時ディレクトリの下に `e2e-electron-<random>` という名前の新しいディレクトリが作られます。試行が終わると削除されます。
+- `app.restart()` はこのディレクトリを保持します。`app.clearState()` は空にします。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `INVALID_STATE` | テストの外で読み取った場合。 |
+
+#### `launch`
+
+```ts
+launch(options?: ElectronLaunchOptions): Promise<void>;
+```
+
+```ts
+await electron.launch({
+  launchArguments: ['--skip-onboarding'],
+  env: { APP_DATA_PATH: electron.userDataDir },
+});
+```
+
+| オプション | 型 | デフォルト |
+| --- | --- | --- |
+| `launchArguments` | `readonly string[]` | `[]` |
+| `env` | `Record<string, string>` | `{}` |
+| `cwd` | `string` | エンジンの `cwd` |
+| `timeout` | `number` | テストの `timeout` |
+
+- `launchArguments` は、ターゲットの `app.launchArguments` の後ろに置かれます。
+- `env` は、エンジンの [`env`](#env) の上に重ねて適用されます。`cwd` は、エンジンの [`cwd`](#cwd) を置き換えます。絶対パスか、プロジェクトルートからの相対パスで指定します。
+- 実行中のアプリは先に終了し、`app.open()` と同じように、アプリを新規に起動します。
+- オプションはテストの残りの間、保持されます。`app.open()`、`app.restart()`、`app.clearState()` もこのオプションで起動します。もう一度 `launch()` を呼び出すと置き換わります。追加はされません。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `POLICY_DENIED` | オプションのどこかにシークレットがある場合。 |
+| `INVALID_ARGUMENT` | オプションがオブジェクトでない、またはこの 4 つ以外のオプションを指定している場合。 |
+| `INVALID_ARGUMENT` | `launchArguments` が文字列のリストでない、またはエンジンが管理するスイッチを設定している場合（[起動引数](#launch-arguments)を参照）。 |
+| `INVALID_ARGUMENT` | `env` が変数名から文字列値へのオブジェクトでない、変数名が空または `=` を含む、または `ELECTRON_RUN_AS_NODE` か `NODE_OPTIONS` を設定している場合（大文字小文字を問いません）。 |
+| `INVALID_ARGUMENT` | `cwd` が空でない文字列ではない、またはディレクトリではないパスを指している場合。 |
+
+起動に失敗すると、`app.open()` と同じエラーをスローします。[テスト対象のアプリ](#the-app-under-test)を参照してください。
+
+#### `evaluate`
+
+```ts
+evaluate<R>(fn: (electron: ElectronMainModule) => R | Promise<R>): Promise<R>;
+evaluate<R, A>(fn: (electron: ElectronMainModule, arg: A) => R | Promise<R>, arg: A): Promise<R>;
+```
+
+```ts
+const userData = await electron.evaluate(({ app }) => app.getPath('userData'));
+await electron.evaluate(({ dialog }, filePath) => {
+  dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] });
+}, '/tmp/report.csv');
+```
+
+- `fn` はアプリのメインプロセスで実行され、その `electron` モジュールを受け取ります。型は、プロジェクト自身の `electron` パッケージのものです。
+- `fn` はソーステキストとして送られます。テストの変数をクロージャーで参照できないため、`arg` として渡してください。
+- `fn` の中では `require` は使えません。`electron` 引数か `process.getBuiltinModule('node:fs')` を使います。
+- `arg` はプレーンな JSON でなければなりません。文字列、有限の数値、真偽値、`null` と、それらの配列およびプレーンなオブジェクトです。`undefined` のプロパティ、有限でない数値、関数、`Date`、クラスのインスタンスは、途中で変換されずに拒否されます。Web エンジンの `evaluate` と同じです。
+- Promise は await されます。結果はプレーンなデータとして返ります。関数とシンボルは除かれます。自分を保持するオブジェクトへの参照と、32 階層を超えてネストしたものも除かれます。`bigint` は文字列として、`Date` はその JSON 文字列として返ります。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `POLICY_DENIED` | `arg` がシークレットである、またはシークレットを含む場合。 |
+| `INVALID_ARGUMENT` | `arg` が JSON でない、`fn` が関数でない、または `fn` をソーステキストとして送れない場合。アロー関数か関数式を渡してください。 |
+| `EVALUATE_FAILED` | `fn` が例外をスローした場合。エラーはそのメッセージを持ちます。 |
+| `UNSUPPORTED_CAPABILITY` | メインプロセスがインスペクターを開かなかった場合。`EnableNodeCliInspectArguments` Fuse をオフにしてビルドしたパッケージ化アプリが該当します。 |
+| `APP_NOT_OPEN` | アプリが実行されていない、または `fn` の実行中に終了した場合。 |
+
+#### `windows`
+
+```ts
+windows(): readonly ElectronWindow[];
+```
+
+```ts
+const [main] = electron.windows();
+await main.activate();
+```
+
+- ウィンドウは、エンジンが登録した順に並びます。登録されるのは、レンダラーを持った時点、つまり最初のページの読み込みを始めたあとで、そのページの読み込みが終わった時点ではありません。これは、読み込みを始めた順と厳密には一致しません。読み込みを遅れて始めたウィンドウは、それより後に開いたウィンドウの後ろに並ぶことがあります。ほぼ同時に読み込みを始めた 2 つのウィンドウは、どちらの順にもなりえます。
+- ウィンドウとは、`BrowserWindow`、`WebContentsView`、または `<webview>` のゲストです。アプリが開いた DevTools のウィンドウは含まれません。
+- 同じウィンドウは、アプリが実行されている間、同じオブジェクトです。
+- ウィンドウでできることは、[ウィンドウ](#windows-and-the-active-window)に記載しています。
+
+#### `activeWindow`
+
+```ts
+activeWindow(): ElectronWindow;
+```
+
+```ts
+const window = electron.activeWindow();
+```
+
+| エラー | 発生条件 |
+| --- | --- |
+| `INVALID_STATE` | アプリが実行されていない、または開いているウィンドウがない場合。 |
+
+#### `waitForWindow`
+
+```ts
+waitForWindow(trigger: () => Promise<void>, options?: { readonly timeout?: number }): Promise<ElectronWindow>;
+```
+
+```ts
+const settings = await electron.waitForWindow(() =>
+  screen.getByRole('button', 'Open settings').tap(),
+);
+```
+
+- トリガーの実行前には開いていなかった、最初のウィンドウを取得します。
+- 待機時間には、トリガー自体の時間が含まれます。トリガーが例外をスローすると、そのエラーで失敗します。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `INVALID_ARGUMENT` | `trigger` が関数でない場合。 |
+| `ACTION_FAILED` | 時間内にウィンドウが開かなかった場合。メッセージは `no window opened within <n>ms; the trigger resolved after <m>ms`、または `electron.waitForWindow exceeded its timeout of <n>ms while its trigger ran` です。 |
+
+#### `window`
+
+```ts
+window(which: WindowMatcher, options?: { readonly timeout?: number }): Promise<ElectronWindow>;
+```
+
+```ts
+const main = await electron.window({ title: 'My App' });
+await main.activate();
+const docs = await electron.window({ url: /\/docs\// });
+```
+
+- `title` と `url` には、それぞれ完全一致の文字列または `RegExp` を指定します。両方を指定した場合、ウィンドウは両方に一致する必要があります。一致する、開いている最初のウィンドウが選ばれます。
+- そのウィンドウはアクティブになりません。`activate()` を呼び出してください。
+- `title` は、ドキュメントのタイトルか、OS のウィンドウのタイトルに一致します。
+- メインプロセスがインスペクターを開かなかった場合、`title` はドキュメントのタイトルにしか一致しません。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `INVALID_ARGUMENT` | `which` に `title` も `url` もない、またはそのどちらかが文字列でも `RegExp` でもない場合。 |
+| `ACTION_FAILED` | 時間内に一致するウィンドウがなかった場合。メッセージは、`url` に一致する URL にある、開いているウィンドウのタイトルを列挙します。`which` に `title` がない場合、またはそのような URL にあるウィンドウがない場合は、開いているウィンドウの URL を列挙します。 |
+
+#### `waitForDownload`
+
+```ts
+waitForDownload(trigger: () => Promise<void>, options?: { readonly timeout?: number }): Promise<{ readonly path: string; readonly absolutePath: string; readonly suggestedFilename: string }>;
+```
+
+```ts
+const file = await electron.waitForDownload(() => screen.getByRole('link', 'Export').tap());
+expect(file.suggestedFilename).toBe('report.csv');
+```
+
+- ファイルを `download` アーティファクトとして登録し、`downloads/<NNN>-<name>` として保存します。その相対パスの `path`、保存したコピーの `absolutePath`、`suggestedFilename` を返します。
+- エンジンは、ダウンロードをお使いの Downloads フォルダーではなく、テストの[ユーザーデータディレクトリ](#userdatadir)の `Downloads` フォルダーに保存します。同じ名前がすでにある場合は、`note (1).txt` のように番号が付きます。名前がすでに使われているとみなされるのは、起動時にそこにあったファイル、アプリ自身がそこに書き込むか保存したファイル、別のダウンロードが使っている場合です。32 より古い Electron は、起動時にそこにあったファイルとダウンロードしか把握しません。アプリが自分の `will-download` ハンドラーで設定したパスは、番号が付かず、アプリが設定したままになります。アプリの最初のウィンドウが読み込まれる前に始まったダウンロードは、アプリが保存する場所に保存され、`waitForDownload` からは見えません。
+- 待機時間には、トリガー自体の時間が含まれます。トリガーが例外をスローすると、そのエラーで失敗します。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `INVALID_ARGUMENT` | `trigger` が関数でない場合。 |
+| `ACTION_FAILED` | 時間内にダウンロードが完了しなかった場合。メッセージは `no download finished within <n>ms; the trigger resolved after <m>ms`、`electron.waitForDownload exceeded its timeout of <n>ms while its trigger ran`、またはメインプロセスが応答できないほどビジーな間は `no download finished within <n>ms: the app's main process did not answer` です。 |
+| `ENGINE_FAILURE` | アプリがキャンセルした場合など、ダウンロードが完了せずに終わった場合。 |
+| `UNSUPPORTED_CAPABILITY` | メインプロセスがインスペクターを開かなかった場合。`EnableNodeCliInspectArguments` Fuse をオフにしてビルドしたパッケージ化アプリが該当します。エンジンは、アプリのダウンロードをインスペクター経由で読み取ります。 |
+
+#### `onDialog`
+
+```ts
+onDialog(handler: DialogHandler): Promise<() => Promise<void>>;
+```
+
+```ts
+const off = await electron.onDialog('accept');
+await screen.getByRole('button', 'Delete').tap();
+await off();
+
+await electron.onDialog(async (dialog) => {
+  expect(dialog.message).toBe('Discard changes?');
+  await dialog.dismiss();
+});
+```
+
+- それ以降にアプリが開く `alert` と `confirm` のダイアログに応答します。最も新しいハンドラーが優先されます。
+- ハンドラーを削除する関数で解決します。
+- 閉じられた `confirm()` は、ページ内で `false` を返します。
+- 関数ハンドラーが `accept` も `dismiss` も呼び出さずに戻ると、未処理のダイアログと同じように、そのダイアログは閉じられます。
+- ハンドラーが例外をスローすると、次のステップがそのエラーで失敗します。後続のステップがない場合は、試行がその終了時に失敗します。応答する前にスローした場合、そのダイアログは閉じられます。
+- ハンドラーはテストが終わるまで有効です。
+- Electron は `window.prompt()` を実装していないため、応答する `prompt` ダイアログはありません。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `INVALID_ARGUMENT` | `handler` が `'accept'`、`'dismiss'`、関数のいずれでもない場合。 |
+
+その他のエラーは、`onDialog` ではなく次のステップで発生します。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `APP_NOT_OPEN` | どのハンドラーもダイアログを処理しなかった、または関数ハンドラーがどちらの応答もしなかった場合。 |
+| `ASSERTION_FAILED` | ハンドラーの `expect` が失敗した場合。 |
+| `ENGINE_FAILURE` | ハンドラーが未分類のエラーをスローした場合。 |
+
+#### `locator`
+
+```ts
+locator(selector: string): Locator;
+```
+
+```ts
+await electron.locator('.toolbar [data-action="export"]').tap();
+```
+
+- セレクターは、`screen` が読み取るウィンドウの中で照合されます。そのドキュメントと、open のシャドウルートのそれぞれを、ルートごとに照合します。フレームには入りません。
+- ロール、ラベル、テキスト、テスト ID のどれでも指定できない要素に使います。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `INVALID_ARGUMENT` | `selector` が文字列でない、または空白だけの場合。 |
+| `INVALID_LOCATOR` | セレクターが有効な CSS でない場合。ロケーターの使用時にスローされます。 |
+
+#### `keyboard`
+
+```ts
+readonly keyboard: ElectronKeyboard;
+```
+
+```ts
+await electron.keyboard.press('Escape');
+await electron.keyboard.press('ControlOrMeta+P');
+await electron.keyboard.type('hello', { delay: 20 });
+```
+
+| メソッド | 戻り値 |
+| --- | --- |
+| `press(key)` | `Promise<void>` |
+| `down(key)` | `Promise<void>` |
+| `up(key)` | `Promise<void>` |
+| `type(text, { delay }?)` | `Promise<void>` |
+| `insertText(text)` | `Promise<void>` |
+
+- 入力は、アクティブウィンドウでフォーカスを持つものに届きます。対象にできる要素がある場合は、`locator.press()` と `locator.fill()` を優先してください。
+- `press` は、1 つのキーを修飾キー付きで受け取ります。`down` は、`up` が離すまで 1 つのキーを押し続けます。どちらも修飾キーなしのキーを 1 つ受け取ります。押し続けている修飾キーは、ウィンドウをまたいでも、その後のキーとマウスイベントに適用されます。`up` はキーアップのイベントをアクティブウィンドウに送ります。キーが押されたすべてのウィンドウが閉じるかクラッシュすると、そのキーは離されます。キーボードは 1 つで、すべてのウィンドウに共通です。押し続けているキーをもう一度押すと、どのウィンドウであっても、そのキーは離されます。`ShiftLeft` を離しても、`ShiftRight` が押されている間は `Shift` は押されたままです。左右の区別がない `Shift` を離すと、両方が離されます。`Shift` を押し続けていても、`press` や `type` に渡した文字はシフトされません。`'a'` や `'1'` ではなく、`'A'` や `'!'` を渡してください。
+- `type` は、プレーンテキストを 1 キーずつ、`delay` ミリ秒の間隔で入力します（デフォルトは `0`）。`insertText` は、入力メソッドの確定と同じように、入力イベントだけを送り、キーイベントは送りません。
+- ページが処理するショートカットは動作します。メニューのアクセラレーターは動作せず、`before-input-event` がキーを受け取ることもありません。メニュー項目は [`evaluate`](#evaluate) で実行します。
+- 宣言は [`ElectronKeyboard`](#types) を参照してください。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `POLICY_DENIED` | シークレットを渡した場合。シークレットは `locator.fill()` で入力します。 |
+| `INVALID_ARGUMENT` | キーまたはテキストが文字列でない、または `delay` が 0 以上の数値でない場合。 |
+| `UNSUPPORTED_CAPABILITY` | キーボードにそのキーがない場合。キーがあるのは、名前付きキーと US キーボードの文字だけです。 |
+
+#### `mouse`
+
+```ts
+readonly mouse: ElectronMouse;
+```
+
+```ts
+await electron.mouse.move(120, 240);
+await electron.mouse.down();
+await electron.mouse.move(320, 240);
+await electron.mouse.up();
+```
+
+| メソッド | 戻り値 |
+| --- | --- |
+| `move(x, y)` | `Promise<void>` |
+| `down({ button }?)` | `Promise<void>` |
+| `up({ button }?)` | `Promise<void>` |
+| `wheel(deltaX, deltaY)` | `Promise<void>` |
+
+- 座標は、ビューポートの CSS ピクセルです。`down`、`up`、`wheel` は、ポインターのある位置で動作します。押し続けているボタンは、ウィンドウをまたいで適用されます。`up` がリリースのイベントをアクティブウィンドウに送るか、ボタンが押されたすべてのウィンドウが閉じるかクラッシュするまで続きます。イベントが送られる前にウィンドウが閉じた `up` も、ボタンを離します。マウスは 1 つで、すべてのウィンドウに共通です。タップ、長押し、ドラッグなど、クリックを伴うアクションは、押そうとするボタンが押し続けられている場合、どのウィンドウであっても、そのボタンを離します。
+- `button` は `'left'`、`'right'`、`'middle'` のいずれかです。デフォルトは `'left'` です。
+- 宣言は [`ElectronMouse`](#types) を参照してください。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `INVALID_ARGUMENT` | `move` または `wheel` に 2 つの有限の数値以外を渡した場合。または `button` が 3 つの名前のいずれでもない場合。 |
+
+#### `waitForURL`
+
+```ts
+waitForURL(url: string | RegExp, options?: { timeout?: number }): Promise<void>;
+```
+
+```ts
+await electron.waitForURL(/\/workspace\/[^/]+\/debug$/);
+```
+
+- アクティブウィンドウの URL を待ちます。`timeout` まで、指定がなければ [`assertionTimeout`](/reference/config#assertiontimeout) までポーリングします。
+- 文字列は絶対 URL で、URL として比較されます。Electron アプリにはベース URL がないため、スキームのない文字列は拒否されます。文字列がグロブとして扱われることはありません。パターンには `RegExp` を使います。
+- 待機は、ナビゲーションが起きても、ウィンドウが閉じても、アプリが実行中であれば続きます。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `INVALID_ARGUMENT` | `url` が絶対 URL でも `RegExp` でもない、または `timeout` 以外のオプションを指定した場合。 |
+| `ASSERTION_FAILED` | 時間内に URL が一致しなかった場合。エラーは、最後に読み取った URL を持ちます。 |
+
+#### ウィンドウのマッチャー
+
+`expect(electron)` はアクティブウィンドウに対してアサートします。
+
+```ts
+await expect(electron).toHaveURL(/\/settings$/);
+await expect(electron).toHaveTitle('Settings');
+await expect(electron).toHaveClass(screen.getByRole('row', 'Draft'), /selected/);
+await expect(electron).not.toHaveTitle('Sign in');
+```
+
+| マッチャー | アサートする内容 |
+| --- | --- |
+| `toHaveURL(expected, { ignoreCase, timeout }?)` | アクティブウィンドウの URL。ルールは [`waitForURL`](#waitforurl) と同じです。`ignoreCase` を指定すると、大文字小文字を区別せずに比較します |
+| `toHaveTitle(expected, { timeout }?)` | ウィンドウのタイトル。ドキュメントのタイトルか、ドキュメントにタイトルがない場合は OS のウィンドウのタイトルです |
+| `toHaveClass(target, expected, { timeout }?)` | `target` が一致する 1 つのノードの `class` 属性 |
+| `not` | 同じマッチャーの否定 |
+
+- 各マッチャーは、`expect.<matcher>` ステップとして記録され、`assertionTimeout` または自身の `timeout` までポーリングします。
+- `toHaveClass` では、文字列は、空白をまとめたクラスリスト全体を表します。`RegExp` は、そのリストに対してテストされます。`class` 属性のない要素は、`''` を含め、どの文字列にも一致しません。
+- `target` がまだ何にも一致しない場合は、エラーにならず、次のポーリングに進みます。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `INVALID_ARGUMENT` | `expected` が文字列でも `RegExp` でもない、絶対 URL でない URL 文字列である、またはマッチャーが受け取らないオプションを指定した場合。 |
+| `LOCATOR_AMBIGUOUS` | `target` が複数のノードに一致する場合。 |
+| `APP_NOT_OPEN` | アプリが実行されていないか待機中に終了した場合。どのハンドラーも応答しなかったダイアログの次のステップである場合。`toHaveTitle` または `toHaveClass` が、レンダラーのクラッシュしたウィンドウを読み取った場合。 |
+| `ACTION_FAILED` | ウィンドウの読み取りが時間内に応答しなかった場合。 |
+| `ASSERTION_FAILED` | 時間内に条件が成立しなかった場合。エラーは、最後に読み取った値を持ちます。 |
+
+#### ウィンドウとアクティブウィンドウ
+
+ウィンドウは[ブラウザテストのタブ](/reference/web#tabs)と同じように扱えます。`screen`、`expect`、エージェントは、1 つのアクティブウィンドウに対して動作します。はじめは、アプリの起動時に読み込まれたウィンドウがアクティブです。アプリが開いたウィンドウは、自動的にはアクティブになりません。[`waitForWindow`](#waitforwindow) または `activate()` でアクティブにします。
+
+```ts
+const window = electron.activeWindow();
+const theme = await window.evaluate((key) => localStorage.getItem(key), 'theme');
+await window.reload();
+```
+
+| メソッド | 戻り値 |
+| --- | --- |
+| `title()` | `Promise<string>` |
+| `url()` | `Promise<string>` |
+| `isActive()` | `boolean` |
+| `isClosed()` | `boolean` |
+| `activate()` | `Promise<void>` |
+| `evaluate(fn, arg?)` | `Promise<R>` |
+| `reload()` | `Promise<void>` |
+| `close()` | `Promise<void>` |
+
+- `title()` はドキュメントのタイトルを返します。ドキュメントにタイトルがないか、ドキュメントが応答しない場合は、OS のウィンドウのタイトルを返します。
+- `evaluate()` は、アプリ自身のグローバル変数がある、ウィンドウのページで `fn` を実行します。ルールは [`electron.evaluate`](#evaluate) と同じです。`fn` はテキストとして送られ、`arg` と結果はプレーンな JSON です。
+- `reload()` は、ドキュメントが再び読み込まれると解決します。アンロードをキャンセルする `beforeunload` ガードは回避されず、`reload()` は `ACTION_FAILED` でタイムアウトします。
+- `close()` は、`beforeunload` ガードがあってもウィンドウを閉じます。アプリの最後のウィンドウも閉じます。すでに閉じたウィンドウを閉じても、何も起きません。
+- アクティブウィンドウが閉じると、それを開いたウィンドウが再びアクティブになります。それがなければ、その前にアクティブだったウィンドウのうち、まだ開いているものがアクティブになります。それもなければ、最も新しいウィンドウがアクティブになります。
+- エージェントにはウィンドウがタブとして見え、エージェントは自分でウィンドウを切り替えます。
+- 非同期のメソッドは、`window.<method>` という名前のステップとして記録され、`actionTimeout` で制限されます。
+- 宣言は [`ElectronWindow`](#types) を参照してください。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `ACTION_FAILED` | 閉じたウィンドウで `activate`、`evaluate`、`reload` を呼び出した場合。 |
+| `POLICY_DENIED` | `evaluate` の `arg` がシークレットである、またはシークレットを含む場合。 |
+| `INVALID_ARGUMENT` | `evaluate` の `arg` が JSON でない場合。または `fn` が関数でないか、ソーステキストとして送れない場合。 |
+| `EVALUATE_FAILED` | `evaluate` が実行した関数が例外をスローした場合。 |
+
+## Electron での動作
+
+以下は Electron ターゲットでの動作で、Web ターゲットとは異なります。
+
+| 項目 | Electron での動作 |
+| --- | --- |
+| 要素の検索 | モーダルの背後のページなど、`inert` なサブツリー内の要素には、ロールもラベルもありません。`getByRole` と `getByLabel` では見つかりません。`getByText`、`getByTestId`、[`electron.locator()`](#locator) では見つかりますが、`tap()` や `fill()` などの入力は `it is inert` で失敗します。 |
+| `aria-owns` | `aria-owns` が指す要素は、その所有者の下にあるものとして読み取られます。そのため、クエリの結果、`.or()`、`first()` は、ドキュメント順ではなく、その位置で順序付けます。 |
+| 並列ワーカー | テストごとに専用のユーザーデータディレクトリがあるため、テストは並列に実行されます。アプリが `app.setPath('userData', ...)` で上書きしている場合は、`workers: 1` を設定してください。 |
+| クリップボード | アプリは OS のクリップボードを使うため、テストがコピーした内容で、お使いのクリップボードが上書きされます。クリップボードのテストには `workers: 1` を設定してください。 |
+| テーマとロケール | `prefers-color-scheme` は `nativeTheme` と OS に従います。Chromium の UI 文字列は OS のロケールに従います。英語に固定するには、`app.launchArguments` に `--lang=en-US` を追加します。 |
+| 長押し | デフォルトで 800 ms 押し続けます。Web では 500 ms です。 |
+| アップロード | `setInputFiles` は、パスまたはメモリ上のデータでファイルを添付します。パスはプロジェクトルートを基準に解決されます。メモリ上のファイルは、指定した `name` と `mimeType` を保持します。メモリ上のファイルにはディスク上のパスがないため、`webUtils.getPathForFile()` は空文字列を返します。Electron アプリがディスク上のファイルを必要とする場合は、ファイルパスを使ってください。ファイル用の `<input>` と、ファイル選択ダイアログを開くボタンに対して使えます。`[]` は入力をクリアします。`webkitdirectory` 付きの入力は、ディレクトリ 1 つを単独で受け取り、その配下のファイルが設定されます。次の場合は `INVALID_ARGUMENT` です。ファイルを指していないパス。`webkitdirectory` のない入力に対するディレクトリ、または他のパスと一緒に渡したディレクトリ。`webkitdirectory` 付きの入力に対するファイル。ファイルシステムが参照できないパス（長すぎる名前、リンクのループ）。1 つしか受け取らないファイル選択ダイアログに対する複数のファイル。 |
+| クラッシュしたレンダラー | クラッシュしたウィンドウは、`electron.evaluate()` で再読み込みするか、アプリを再起動するまで、読み取りが `APP_NOT_OPEN` で失敗します。 |
+| 動画 | 録画はアクティブウィンドウを追い、`app.restart()` をまたいでも続きます。1 つの `.webm` として保存されます。エンコードには VP9 対応の ffmpeg が必要です。使われるのは、`E2E_FFMPEG_PATH` が指すもの、なければエンジンが以前ダウンロードして e2e のキャッシュに保持しているもの、なければ `PATH` 上のもの、なければエンジンが最初の録画時にダウンロードするものです。ダウンロードに失敗すると、録画は `ELECTRON_INSTALL_FAILED` で失敗します。ダウンロードできるビルドがないプラットフォームでは、`E2E_FFMPEG_PATH` を設定するまで、録画は `UNSUPPORTED_CAPABILITY` で失敗します。 |
+| ヘッドレスモード | アプリが隠さない限り、Electron は常にウィンドウを開きます。`--headed` は効果がありません。Linux の CI では `xvfb-run` の下で実行してください。 |
+
+### 未対応
+
+- `iframe` や `webview` の中のコンテンツ。`webview` のゲストはウィンドウとして列挙されるため、[`electron.window()`](#window) で取得できます。
+- ルートと Cookie。代わりに [`electron.evaluate()`](#evaluate) で `session.defaultSession` を使います。
+- セッションの保存と復元。
+- テストからアプリのコンソールを読み取ること。
+
+## セキュリティ
+
+- **隔離された環境：** アプリが受け取るのは、[環境変数](#environment)に記載した変数だけです。アプリに必要なものは [`env`](#env) で渡します。
+- **パスワードフィールド：** パスワードの値は読み取れず、スクリーンショットでは黒く塗りつぶされます。`fullPage` のスクリーンショットでは、ウィンドウの下端より下も対象です。パスワードフィールドが、マスキングの届かない closed のシャドウルートの中にある場合、そのウィンドウのスクリーンショットは `POLICY_DENIED` で拒否されます。
+- **ローカルファイルの境界：** ウィンドウが、アプリのディレクトリの外にある `file:` パスに移動した場合、エージェントは観測を受け取らず、そのウィンドウのスクリーンショットと動画のフレームは拒否されます。アプリのディレクトリは、メインプロセスが報告するものです。なければ `app.appPath`、それもなければ、アプリが最初に表示したローカルページのディレクトリまたは `.asar` アーカイブです。`app.appPath` が main スクリプトを指す場合は、プロジェクト内にあるそのスクリプトのパッケージです。どれもわからない場合、すべての `file:` ページが外にあるものとして扱われます。
+- **インスペクターのポート：** ウィンドウの自動操作は専用のパイプで行います。一方、各テストの間、メインプロセスは [`electron.evaluate()`](#evaluate) のために、認証のないループバックポートで待ち受けます。
+- **シークレット：** `launch`、`evaluate`、`keyboard`、ウィンドウの `evaluate` は、シークレットを `POLICY_DENIED` で拒否します。シークレットは `locator.fill()` でフィールドに入力します。
+
+## 型
+
+`ElectronEngine`、`ElectronOptions`、`Electron`、`ElectronFixtures`、`ElectronWindow`、`ElectronKeyboard`、`ElectronMouse`、`ElectronExpectation`、`ElectronLaunchOptions`、`ElectronMainModule`、`WindowMatcher`、`Dialog`、`DialogHandler` は、`@e2e-dev/electron` からエクスポートされます。ランタイムのエクスポートは、デフォルトエクスポートでもある `electron` と、`electron` フィクスチャの型が付いた `test`、`describe`、`beforeEach`、`afterEach`、`beforeAll`、`afterAll` です。
+
+`@e2e-dev/electron/engine` は、`test` を除いた `electron` と型をエクスポートします。[`@e2e-dev/core`](/reference/core) で Electron アプリを操作するプログラム向けです。`e2e` がインストールされていなくても `electron()` は読み込めます。その場合、メインエントリーの `test` は、使用時に `RUNNER_NOT_INSTALLED` をスローします。
+
+`ElectronOptions` の各メンバーは[オプション](#options)のそれぞれの項目で、`Electron` の各メンバーは[フィクスチャ](#the-electron-fixture)のそれぞれの項目で宣言しています。
+
+```ts
+export interface ElectronWindow {
+  title(): Promise<string>;
+  url(): Promise<string>;
+  isActive(): boolean;
+  isClosed(): boolean;
+  activate(): Promise<void>;
+  evaluate<R>(fn: () => R | Promise<R>): Promise<R>;
+  evaluate<R, A>(fn: (arg: A) => R | Promise<R>, arg: A): Promise<R>;
+  reload(): Promise<void>;
+  close(): Promise<void>;
+}
+
+export interface WindowMatcher {
+  readonly title?: string | RegExp;
+  readonly url?: string | RegExp;
+}
+
+export type ElectronMainModule = typeof import('electron');
+
+export interface ElectronLaunchOptions {
+  readonly launchArguments?: readonly string[] | undefined;
+  readonly env?: Readonly<Record<string, string>> | undefined;
+  readonly cwd?: string | undefined;
+  readonly timeout?: number | undefined;
+}
+
+export interface ElectronKeyboard {
+  press(key: string): Promise<void>;
+  down(key: string): Promise<void>;
+  up(key: string): Promise<void>;
+  type(text: string, options?: { readonly delay?: number }): Promise<void>;
+  insertText(text: string): Promise<void>;
+}
+
+export interface ElectronMouse {
+  move(x: number, y: number): Promise<void>;
+  down(options?: { readonly button?: 'left' | 'right' | 'middle' }): Promise<void>;
+  up(options?: { readonly button?: 'left' | 'right' | 'middle' }): Promise<void>;
+  wheel(deltaX: number, deltaY: number): Promise<void>;
+}
+
+export interface Dialog {
+  readonly type: 'alert' | 'confirm';
+  readonly message: string;
+  accept(): Promise<void>;
+  dismiss(): Promise<void>;
+}
+
+export type DialogHandler = 'accept' | 'dismiss' | ((dialog: Dialog) => void | Promise<void>);
+```
+
+## 関連項目
+
+[Electron](/electron) ガイドでは、セットアップ、フィクスチャの各メンバーの使い方、パッケージ化したアプリ、Linux の CI を説明しています。プラットフォーム共通のライフサイクルのメソッドは [`app`](/reference/app) にあります。
