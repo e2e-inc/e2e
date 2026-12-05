@@ -2,7 +2,7 @@
 
 import { ensureBrowser, type BrowserName } from '../../../packages/bidi/src/install/index.ts';
 import { launchBrowser } from '../../../packages/bidi/src/launch/launch.ts';
-import { CLOSED_SHADOW_PRELOAD } from '../../../packages/bidi/src/page-lib.ts';
+import { installPreloadScripts } from '../../../packages/bidi/src/page-lib.ts';
 import type { BidiConnection } from '../../../packages/bidi/src/protocol/connection.ts';
 import { observeTab } from '../../../packages/bidi/src/read.ts';
 import { Tab } from '../../../packages/bidi/src/tab.ts';
@@ -50,9 +50,9 @@ export function bidiIntake(browser: BrowserName, executable?: () => Promise<stri
         },
       }) as BidiConnection;
       const setUp = async (): Promise<{ context: string; tab: Tab }> => {
-        // As the engine opens an attempt (`BidiSurface.openUserContext`): its own user context, the closed shadow root record, one sized tab.
+        // As the engine opens an attempt (`BidiSurface.openUserContext`): its own user context, the engine's preload scripts, one sized tab.
         const { userContext } = await connection.send('browser.createUserContext', {});
-        await connection.send('script.addPreloadScript', { functionDeclaration: CLOSED_SHADOW_PRELOAD, userContexts: [userContext] });
+        await installPreloadScripts(connection, userContext);
         const { context } = await connection.send('browsingContext.create', { type: 'tab', userContext });
         await connection.send('browsingContext.setViewport', { context, viewport: { ...VIEWPORT } });
         const tab = new Tab(listened, context);

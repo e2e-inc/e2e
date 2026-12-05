@@ -3,7 +3,7 @@
 import { chromium, type Frame, type JSHandle } from 'playwright-core';
 import { captureDocument } from '../../../packages/web/src/observation.ts';
 import { readDocumentSemanticsFunction } from '../../../packages/web/src/read-node.ts';
-import { openCheckPage } from '../../../packages/web/tests/crosscheck/crosscheck.ts';
+import { installReaderScripts } from '../../../packages/web/src/document-scripts.ts';
 import { Published } from '../../../packages/web/tests/helpers/published.ts';
 import { NODE_BUDGET, READ_TIMEOUT_MS, TEST_ID_ATTRIBUTE, VIEWPORT, type Intake, type RawNode } from './intake.ts';
 
@@ -32,9 +32,10 @@ export const webIntake: Intake = {
   async open(site) {
     const browser = await chromium.launch();
     const page = await (async () => {
-      const opened = await openCheckPage(browser);
-      await opened.setViewportSize(VIEWPORT);
-      return opened;
+      // As the engine opens an attempt: the reader's scripts and nothing else, so timers run as they do on every other intake.
+      const context = await browser.newContext({ viewport: VIEWPORT });
+      await installReaderScripts(context);
+      return context.newPage();
     })().catch(async (cause: unknown) => {
       await browser.close();
       throw cause;

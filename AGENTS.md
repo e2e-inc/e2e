@@ -700,8 +700,8 @@ the fixture project (`tests/integration/agent-ai-trace.test.ts` shows how).
 pages of its own (`src/fixtures.ts`), through each DOM engine's intake
 (`src/intakes.ts`: web on Playwright, bidi on the same Chromium build, bidi
 on Firefox) and keeps what the in-page reader answered, before any host
-projection, beside the tree the projection built. `pnpm test:dom` runs it;
-`spec.yml` runs it without Firefox.
+projection, beside the tree the projection built. `pnpm test:dom` runs it,
+and so does the `web` leg of `spec.yml`.
 
 - `goldens/<page>.json` is web's read of a page. Any change fails.
 - `expected/<intake>.txt` lists how another intake reads the pages
@@ -710,6 +710,8 @@ projection, beside the tree the projection built. `pnpm test:dom` runs it;
 - `boxes/<platform>/<intake>.json` holds every box, checked only on the
   platform it was written on: boxes follow the host's fonts, the browser,
   and the engine's launch (`src/normalize.ts` lists every normalization).
+  Only macOS has recorded boxes, so CI checks none: after a browser pin
+  changes, run `pnpm test:dom` on macOS and update them.
 - `E2E_DOM_GOLDENS_UPDATE=1 pnpm test:dom` rewrites all three, keeping the
   reasons and marking new lines `TODO`, which fails until someone writes
   one. `E2E_DOM_INTAKES=web,bidi-chromium` runs only the intakes named;

@@ -23,7 +23,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { diffExpectations, readExpectations, TODO_REASON, writeExpectations } from '../../../packages/web/tests/crosscheck/expectations.ts';
 import { compare, type Difference } from '../src/compare.ts';
 import { PAGES } from '../src/fixtures.ts';
-import type { IntakeSession } from '../src/intake.ts';
+import type { IntakeSession, Observation } from '../src/intake.ts';
 import { INTAKES } from '../src/intakes.ts';
 import { normalize, serialize, serializePages, type Normalized } from '../src/normalize.ts';
 import { serveFixtures, type FixtureServer } from '../src/server.ts';
@@ -94,8 +94,14 @@ for (const intake of INTAKES) {
 
     for (const [index, page] of PAGES.entries()) {
       it(page.name, async () => {
-        const first = normalize(await session.read(server.urlOf(index)), server.origin);
-        const again = normalize(await session.read(server.urlOf(index)), server.origin);
+        const observe = async (): Promise<Observation> => {
+          const observation = await session.read(server.urlOf(index));
+          // Each intake listens for the engine's read at a private seam; a renamed call would otherwise look like a reader that answers nothing.
+          if (observation.documents.length === 0) throw new Error(`the ${intake.name} intake saw no document of the read: it no longer listens where the engine reads`);
+          return observation;
+        };
+        const first = normalize(await observe(), server.origin);
+        const again = normalize(await observe(), server.origin);
         expect(again, 'the page read differently the second time it loaded').toEqual(first);
         read.set(page.name, first);
         if (intake === REFERENCE) {
@@ -106,7 +112,9 @@ for (const intake of INTAKES) {
           return;
         }
         const counts = new Map<string, number>();
-        const differences = compare(reference.get(page.name)!.semantics, first.semantics);
+        const golden = reference.get(page.name);
+        if (golden === undefined) throw new Error(`${REFERENCE.name} has no read of this page to compare with: its own test of the page failed or did not run`);
+        const differences = compare(golden.semantics, first.semantics);
         const sameNode = (difference: Difference): string => keyOf(page.name, intake.name, difference, 1);
         for (const difference of differences) counts.set(sameNode(difference), (counts.get(sameNode(difference)) ?? 0) + 1);
         for (const difference of differences) seen.add(keyOf(page.name, intake.name, difference, counts.get(sameNode(difference))!));
