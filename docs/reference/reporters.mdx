@@ -649,6 +649,8 @@ type RunEventFact =
   and the run's `runId`, and when the provider sets them, `attempt`, `job`,
   `url` (the run's page), and `pullRequest`. In CI mode without a run id from
   one of them, it's `{}`.
+- A secret or provider key quoted in `git.branch`, `ci.job`, or `ci.url` is
+  replaced by its marker, as in the rest of the report.
 - The shards of one CI run share `runId`. A GitHub rerun of failed jobs
   raises `attempt` on those jobs only, so group shards by `runId` and keep
   the newest attempt of each. A CircleCI rerun starts a new `runId`.

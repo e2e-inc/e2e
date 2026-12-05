@@ -135,15 +135,19 @@ test('x', async () => { if (!existsSync('x-ready')) throw new Error('x failed');
     expect(folded.run.results.map((row) => [row.titlePath.at(-1), row.status, row.attempts.length])).toEqual([['x', 'flaky', 3]]);
   });
 
-  it('names the CI run on a report the config failed to load', () => {
+  it('names the CI run on a report the config failed to load, without a provider key it quotes', () => {
+    const key = 'gw-ci-name-key-5f3a9c';
     const ran = cli({ 'e2e.config.ts': 'export default { targets: [] };\n' }, ['run', '--reporter', 'json'], {
-      CI: 'true', GITHUB_ACTIONS: '', GITLAB_CI: 'true', CI_PIPELINE_ID: '991', CI_JOB_NAME: 'e2e', CI_PIPELINE_URL: '', CI_MERGE_REQUEST_IID: '',
+      CI: 'true', GITHUB_ACTIONS: '', GITLAB_CI: 'true', CI_PIPELINE_ID: '991', CI_JOB_NAME: `e2e ${key}`,
+      CI_PIPELINE_URL: `https://ci.example/p/991?token=${key}`, CI_MERGE_REQUEST_IID: '', AI_GATEWAY_API_KEY: key,
     });
     expect(ran.exitCode, ran.output).toBe(2);
     const report = JSON.parse(ran.stdout) as Report1Document;
     assertValidReport(report);
     expect(report.run.errors[0]).toMatchObject({ phase: 'config' });
-    expect(report.run.ci).toEqual({ provider: 'gitlab', runId: '991', job: 'e2e' });
+    expect(report.run.ci).toMatchObject({ provider: 'gitlab', runId: '991' });
+    expect(report.run.ci?.job).toMatch(/^e2e /);
+    expect(ran.stdout).not.toContain(key);
   });
 
   it('exits 3 when a worker dies under a test', () => {

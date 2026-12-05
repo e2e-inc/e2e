@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { detectGit } from '../../src/internal/git-info.ts';
+import { detectGit, redactGit } from '../../src/internal/git-info.ts';
 import { initRepo, runGit } from '../helpers/git-repo.ts';
 
 const SHA = 'a'.repeat(40);
@@ -51,5 +51,14 @@ describe('detectGit', () => {
   it('records nothing when neither git nor CI knows the commit', async () => {
     expect(await detectGit(outside, {})).toBeUndefined();
     expect(await detectGit(outside, { GITHUB_SHA: 'not-a-sha' })).toBeUndefined();
+  });
+});
+
+describe('redactGit', () => {
+  it('redacts the branch name and leaves the commit', () => {
+    const redact = (text: string): string => text.replaceAll('k3y', '[redacted]');
+    expect(redactGit({ commit: SHA, branch: 'fix/k3y', dirty: false }, redact)).toEqual({ commit: SHA, branch: 'fix/[redacted]', dirty: false });
+    expect(redactGit({ commit: SHA }, redact)).toEqual({ commit: SHA });
+    expect(redactGit(undefined, redact)).toBeUndefined();
   });
 });

@@ -39,3 +39,9 @@ export async function detectGit(projectRoot: string, env: NodeJS.ProcessEnv): Pr
   const ciBranch = env['GITHUB_HEAD_REF'] || env['GITHUB_REF_NAME'];
   return { commit: ciCommit, ...(ciBranch === undefined || ciBranch === '' ? {} : { branch: ciBranch }) };
 }
+
+/** `git` with `redact` applied to its branch name, which its author chose. */
+export function redactGit(info: GitInfo | undefined, redact: (text: string) => string): GitInfo | undefined {
+  if (info?.branch === undefined) return info;
+  return { ...info, branch: redact(info.branch) };
+}

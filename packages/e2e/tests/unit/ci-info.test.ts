@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { detectCi } from '../../src/internal/ci.ts';
+import { detectCi, redactCi } from '../../src/internal/ci.ts';
 
 const dirs: string[] = [];
 function eventFile(payload: unknown): string {
@@ -97,5 +97,15 @@ describe('detectCi', () => {
     const job = await detectCi({ ...github, GITHUB_RUN_ATTEMPT: '0', GITHUB_REF: 'refs/pull/0/merge' });
     expect(job).not.toHaveProperty('attempt');
     expect(job).not.toHaveProperty('pullRequest');
+  });
+});
+
+describe('redactCi', () => {
+  it('redacts the job name and URL, and leaves the ids', () => {
+    const redact = (text: string): string => text.replaceAll('k3y', '[redacted]');
+    expect(redactCi({ provider: 'gitlab', runId: '9', job: 'e2e k3y', url: 'https://ci/9?t=k3y', pullRequest: 4 }, redact))
+      .toEqual({ provider: 'gitlab', runId: '9', job: 'e2e [redacted]', url: 'https://ci/9?t=[redacted]', pullRequest: 4 });
+    expect(redactCi({}, redact)).toEqual({});
+    expect(redactCi(undefined, redact)).toBeUndefined();
   });
 });

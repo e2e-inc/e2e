@@ -6,7 +6,7 @@ import { isStrictlyInside, realpathOfExisting } from '@e2e-dev/core/lib/internal
 import { outputLayout } from '@e2e-dev/core/lib/run/output';
 import { redactError, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import { discoverConfig, loadConfigModule } from '../config/load.ts';
-import { detectCi } from '../internal/ci.ts';
+import { detectCi, redactCi } from '../internal/ci.ts';
 import { resolveReporters } from '../config/resolve-run.ts';
 import { builtinId } from '../report/builtin-id.ts';
 import type { Report1Document } from '../report/build.ts';
@@ -107,7 +107,7 @@ export async function mergeReports(directories: readonly string[], options: Merg
       throw new Error('--output must be a new directory outside the shard inputs');
     }
     // The merging job's own CI job: it shares the CI run with the shards it merges.
-    const { report, warnings } = mergeShardReports(inputs, await detectCi(process.env));
+    const { report, warnings } = mergeShardReports(inputs, redactCi(await detectCi(process.env), redactError));
     for (const warning of warnings) process.stderr.write(`e2e: warning: ${warning}\n`);
 
     const traces = await publishMerged(report, inputs, output, projectRoot);

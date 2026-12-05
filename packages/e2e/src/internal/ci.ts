@@ -34,6 +34,16 @@ export async function detectCi(env: NodeJS.ProcessEnv): Promise<CiInfo | undefin
   return await providerRun(env) ?? (isCiMode(env) ? {} : undefined);
 }
 
+/** `ci` with `redact` applied to the text the pipeline's author writes: a secret in a job name stays out of the report. */
+export function redactCi(ci: CiInfo | undefined, redact: (text: string) => string): CiInfo | undefined {
+  if (ci === undefined) return undefined;
+  return {
+    ...ci,
+    ...(ci.job === undefined ? {} : { job: redact(ci.job) }),
+    ...(ci.url === undefined ? {} : { url: redact(ci.url) }),
+  };
+}
+
 async function providerRun(env: NodeJS.ProcessEnv): Promise<CiInfo | undefined> {
   const value = (name: string): string | undefined => {
     const raw = env[name]?.trim();

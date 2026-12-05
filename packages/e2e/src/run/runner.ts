@@ -55,7 +55,7 @@ import { SessionStore } from '@e2e-dev/core/lib/run/sessions';
 import { outputLayout } from '@e2e-dev/core/lib/run/output';
 import type { RunnerOutput } from './process-output.ts';
 import { refuseBun } from './public-ownership.ts';
-import { processSecrets, registerProviderKeys, registerStaticSecrets, staticOutputLedger } from '@e2e-dev/core/lib/run/secrecy';
+import { processSecrets, redactProviderKeys, registerProviderKeys, registerStaticSecrets, staticOutputLedger } from '@e2e-dev/core/lib/run/secrecy';
 import { warnOfNodeDebug } from './node-debug.ts';
 import { nextRerunDir, pruneArtifacts } from '@e2e-dev/core/lib/run/artifacts';
 import { failedSkipIds, recordSinceLastRun, type SinceLastRun } from './since-last-run.ts';
@@ -68,8 +68,8 @@ import type { RecordingMode } from '@e2e-dev/core/lib/types';
 import type { BuiltinReporter, E2EConfig, Reporter } from '../run-types.ts';
 import { modelLabel } from '@e2e-dev/core/lib/config/agent';
 import { boundedInt, describeValue, positiveInt, timerMs } from '@e2e-dev/core/lib/config/validate';
-import { detectGit, type GitInfo } from '../internal/git-info.ts';
-import { detectCi, type CiInfo } from '../internal/ci.ts';
+import { detectGit, redactGit, type GitInfo } from '../internal/git-info.ts';
+import { detectCi, redactCi, type CiInfo } from '../internal/ci.ts';
 import { machineInfo, runnerInfo } from '../report/run-context.ts';
 import type { EnginePrepareResult } from '@e2e-dev/core/lib/engine/index';
 import type { AppProcesses } from '@e2e-dev/core/lib/run/managed-process';
@@ -666,9 +666,10 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
 
   // The checkout is detected once the config names the project root, so a
   // report written before that (a config failure) has none. The CI run needs
-  // only the environment, so even that report names it.
+  // only the environment, so even that report names it. Both carry text a
+  // person wrote, so both are redacted like the rest of what the run writes.
   let git: GitInfo | undefined;
-  const ci: CiInfo | undefined = await detectCi(env);
+  const ci: CiInfo | undefined = redactCi(await detectCi(env), redactStaticSecrets(loaded.config?.allSecrets));
   // The report `--last-failed` selected from, once collection has read it;
   // reporters get it beside this run's report to fold the rerun into it, and
   // this run's report carries what it owed that this run left out.
@@ -932,7 +933,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     return finish();
   }
   const config = loaded.config;
-  git = await detectGit(config.projectRoot, env);
+  git = redactGit(await detectGit(config.projectRoot, env), redactStaticSecrets(config.allSecrets));
 
   setSecretRegistry(config);
   // Several run agents have no one model to name; each step names its own.
@@ -1710,9 +1711,9 @@ function verdictExitCodes(results: readonly ResultRecord[], serialGroups: readon
   return codes;
 }
 
-/** `FinishedRun.redact`: the config's fixed secret values; a config that never loaded declared none. */
+/** `FinishedRun.redact`: the config's fixed secret values and the provider keys; a config that never loaded declared no values. */
 function redactStaticSecrets(secrets: ResolvedRunConfig['allSecrets'] | undefined): (text: string) => string {
-  if (secrets === undefined) return (text) => String(text);
+  if (secrets === undefined) return (text) => redactProviderKeys(String(text));
   const { redactFragments } = staticOutputLedger(secrets);
   return (text) => redactFragments(String(text));
 }
