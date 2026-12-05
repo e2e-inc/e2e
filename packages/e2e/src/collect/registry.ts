@@ -1,6 +1,7 @@
 /** Synchronous registration during module evaluation. */
 
 import { realPath } from './real-path.ts';
+import { CallSites, declarationFrames } from './call-site.ts';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { testCaseBrand } from '@e2e-dev/core/lib/internal/brands';
@@ -166,6 +167,8 @@ class Collector {
   private readonly groups: GroupNode[] = [];
   /** Real path of the module being collected, the file a test's source prefers. */
   private readonly moduleFile: string | undefined;
+  /** Curried calls of the files this collection's curried registrars are called from. */
+  readonly callSites = new CallSites();
 
   constructor(
     moduleFile: string | undefined,
@@ -212,7 +215,8 @@ class Collector {
    * Registers one test. Its fixtures are the ones `fn` names in its first
    * parameter, unless `namedBy` says which function and parameter name them:
    * a `test.each` row runs a wrapper, and the body it wraps takes the
-   * fixtures after the row.
+   * fixtures after the row. `frames` is the stack its source is read from,
+   * when the caller already chose it (`declarationFrames`).
    */
   registerTest(
     kind: 'test' | 'setup',
@@ -223,6 +227,7 @@ class Collector {
     fn: TestBody,
     fixtures: readonly FixtureDefinition[],
     namedBy?: { readonly fn: FixtureUserFn; readonly position: number },
+    frames?: readonly SourceLocation[],
   ): TestCase {
     this.assertOpen(kind === 'setup' ? 'test.setup()' : 'test()');
     const normalizedTitle = this.title(title);
@@ -252,7 +257,7 @@ class Collector {
     }
     validateTestOptions(options, this.currentGroup, kind);
     const titlePath = [...groupTitles(this.currentGroup), normalizedTitle];
-    const source = captureSource(this.moduleFile);
+    const source = captureSource(this.moduleFile, frames);
     const registered: RegisteredTest = {
       kind,
       title: normalizedTitle,
@@ -733,18 +738,27 @@ function stackLocations(): SourceLocation[] {
  * whether source maps relocate them to `src/` or not, and an installed
  * package's frames are never a test's location.
  */
-function captureSource(moduleFile: string | undefined): SourceLocation | undefined {
+function captureSource(moduleFile: string | undefined, frames: readonly SourceLocation[] = userFrames()): SourceLocation | undefined {
   reportRegistrar(moduleFile);
   let inModule: SourceLocation | undefined;
   let outsideModule: SourceLocation | undefined;
-  for (const location of stackLocations()) {
+  for (const location of frames) {
     const { file } = location;
-    if (RUNNER_ROOTS.some((root) => file.startsWith(root)) || file.startsWith('node:')) continue;
     const own = moduleFile !== undefined && (file === moduleFile || realPath(file) === moduleFile);
     if (own) inModule ??= location;
     else if (!NODE_MODULES_SEGMENT.test(file)) outsideModule ??= location;
   }
   return inModule ?? outsideModule;
+}
+
+/** The current stack without the runner's own frames and Node.js's. */
+function userFrames(): SourceLocation[] {
+  return stackLocations().filter(({ file }) => !RUNNER_ROOTS.some((root) => file.startsWith(root)) && !file.startsWith('node:'));
+}
+
+/** The stack a curried registrar's test reads its source from: `opened`'s when its second call continues that expression. */
+function curriedFrames(opened: readonly SourceLocation[]): readonly SourceLocation[] {
+  return declarationFrames(opened, userFrames(), collectorSlot.get(globalThis)?.callSites);
 }
 
 /**
@@ -840,7 +854,7 @@ function createTestAPI(chain: readonly FixtureDefinition[]): TestAPI {
    * skipped, keeping any reason its `skip` option gives. `fixme` and `todo`
    * use their own skip cause and reason. Any registered skip rejects a test
    * in a serial group, so a file collects the same on every platform.
-   * `namedBy` is passed on to `registerTest`.
+   * `namedBy` and `frames` are passed on to `registerTest`.
    */
   const registerOne = (
     api: string,
@@ -849,6 +863,7 @@ function createTestAPI(chain: readonly FixtureDefinition[]): TestAPI {
     given: TestOptions,
     fn: TestBody,
     namedBy?: { readonly fn: FixtureUserFn; readonly position: number },
+    frames?: readonly SourceLocation[],
   ): TestCase => {
     const collector = requireCollector(api);
     if (skip !== undefined && collector.inSerialGroup) {
@@ -865,17 +880,17 @@ function createTestAPI(chain: readonly FixtureDefinition[]): TestAPI {
     const mode: TestMode = typeof skip === 'string'
       ? skip
       : options.skip !== undefined && options.skip !== false ? 'skip' : 'normal';
-    return collector.registerTest('test', mode, title, options, [], fn, chain, namedBy);
+    return collector.registerTest('test', mode, title, options, [], fn, chain, namedBy, frames);
   };
-  /** The `test()` call forms. */
-  const registrar = (api: string, skip?: boolean | 'fixme'): TestRegistrar<object> => (
+  /** The `test()` call forms; `opened` is the stack of `test.skipIf()` or `test.runIf()` when one returned it; a plain `test()` leaves its source to `registerTest`. */
+  const registrar = (api: string, skip?: boolean | 'fixme', opened?: readonly SourceLocation[]): TestRegistrar<object> => (
     title: string,
     optionsOrFn: TestOptions | TestBody,
     maybeFn?: TestBody,
   ): TestCase => {
     requireCollector(api);
     const { options, fn } = normalizeArgs(optionsOrFn, maybeFn);
-    return registerOne(api, skip, title, options, fn);
+    return registerOne(api, skip, title, options, fn, undefined, opened === undefined ? undefined : curriedFrames(opened));
   };
   const testFunction = registrar('test()');
 
@@ -889,6 +904,7 @@ function createTestAPI(chain: readonly FixtureDefinition[]): TestAPI {
   const eachRegistrar = (api: string, rows: readonly unknown[], spread: boolean): EachRegistrar<unknown[]> => {
     // Array.from, not every: a hole in the rows is a row too, `undefined`.
     const spreadRows = spread && Array.from(rows).every((row) => Array.isArray(row));
+    const opened = userFrames();
     return (
       title: string,
       optionsOrFn: TestOptions | EachFn<unknown[]>,
@@ -897,6 +913,7 @@ function createTestAPI(chain: readonly FixtureDefinition[]): TestAPI {
       requireCollector(api);
       const { options, fn: body } = normalizeArgs(optionsOrFn, maybeFn);
       if (typeof body !== 'function') throw new CollectionError('test body must be a function');
+      const frames = curriedFrames(opened);
       return Array.from(rows, (row, index) => {
         const args: unknown[] = spreadRows ? [...(row as unknown[])] : [row];
         const rowTitle = typeof title === 'string' ? formatEachTitle(title, row, index) : title;
@@ -904,7 +921,7 @@ function createTestAPI(chain: readonly FixtureDefinition[]): TestAPI {
         return registerOne(api, undefined, rowTitle, options, (fixtures) => body(...args, fixtures), {
           fn: body,
           position: args.length,
-        });
+        }, frames);
       });
     };
   };
@@ -984,10 +1001,10 @@ function createTestAPI(chain: readonly FixtureDefinition[]): TestAPI {
     },
     step: runTestStep,
     skipIf(condition: unknown): TestRegistrar<object> {
-      return registrar('test.skipIf()', readCondition('test.skipIf()', condition));
+      return registrar('test.skipIf()', readCondition('test.skipIf()', condition), userFrames());
     },
     runIf(condition: unknown): TestRegistrar<object> {
-      return registrar('test.runIf()', !readCondition('test.runIf()', condition));
+      return registrar('test.runIf()', !readCondition('test.runIf()', condition), userFrames());
     },
     each(rows: unknown): EachRegistrar<unknown[]> {
       return eachRegistrar('test.each()', readRows('test.each()', rows), true);
