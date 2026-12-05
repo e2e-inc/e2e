@@ -9,6 +9,8 @@ import { Tab } from '../../../packages/bidi/src/tab.ts';
 import { READ_TIMEOUT_MS, TEST_ID_ATTRIBUTE, VIEWPORT, type Intake, type RawNode } from './intake.ts';
 
 const LAUNCH_TIMEOUT_MS = 60_000;
+// Under the suite's hook timeout, so a stalled download unwinds and lets go of the install lock before the run gives up on it.
+const INSTALL_TIMEOUT_MS = 150_000;
 
 /**
  * The raw node list of a `read` call's answer, or undefined for any other
@@ -30,9 +32,11 @@ export function bidiIntake(browser: BrowserName, executable?: () => Promise<stri
   return {
     name: `bidi-${browser}`,
     async open(site) {
-      const signal = new AbortController().signal;
-      const path = executable === undefined ? await ensureBrowser(browser, false, { env: process.env, log: () => undefined, signal }) : await executable();
-      const launched = await launchBrowser({ browser, executable: path, headed: false, args: [], env: process.env, timeoutMs: LAUNCH_TIMEOUT_MS, signal });
+      const path =
+        executable === undefined
+          ? await ensureBrowser(browser, false, { env: process.env, log: () => undefined, signal: AbortSignal.timeout(INSTALL_TIMEOUT_MS) })
+          : await executable();
+      const launched = await launchBrowser({ browser, executable: path, headed: false, args: [], env: process.env, timeoutMs: LAUNCH_TIMEOUT_MS, signal: new AbortController().signal });
       const { connection } = launched;
       let documents: RawNode[][] = [];
       const listened = new Proxy(connection, {

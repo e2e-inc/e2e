@@ -8,4 +8,7 @@ import { bidiIntake } from './bidi-intake.ts';
 import type { Intake } from './intake.ts';
 import { playwrightChromiumExecutable, webIntake } from './web-intake.ts';
 
-export const INTAKES: readonly [Intake, ...Intake[]] = [webIntake, bidiIntake('chromium', playwrightChromiumExecutable), bidiIntake('firefox')];
+// Mozilla ships Windows Firefox as an installer only, so the engine has no build of it to install there.
+const firefox = process.platform === 'win32' ? [] : [bidiIntake('firefox')];
+
+export const INTAKES: readonly [Intake, ...Intake[]] = [webIntake, bidiIntake('chromium', playwrightChromiumExecutable), ...firefox];
