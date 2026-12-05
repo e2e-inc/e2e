@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { maskPng } from '../../src/png.ts';
+import { readFileSync } from 'node:fs';
+import { describe, expect, it, vi } from 'vitest';
+import { harmonyScreenshotPng, maskPng } from '../../src/png.ts';
 import { decodePng, encodePng, rawPng, type DecodedPng } from '../helpers/png.ts';
 
 function solid(width: number, height: number, channels: 3 | 4, value: number): DecodedPng {
@@ -56,4 +57,27 @@ describe('screenshot masking', () => {
     expect([...masked.pixels.subarray(0, 4)]).toEqual([0, 0, 0, 255]);
     expect([...masked.pixels.subarray(4, 8)]).toEqual([9, 9, 9, 255]);
   });
+});
+
+it('converts HDC JPEG captures to PNG and retains a native PNG', async () => {
+  const png = encodePng(solid(4, 4, 4, 255));
+  const jpeg = readFileSync(new URL('../fixtures/square.jpg', import.meta.url));
+  expect(await harmonyScreenshotPng(png)).toBe(png);
+  const normalized = await harmonyScreenshotPng(jpeg);
+  expect(Array.from(normalized.subarray(0, 8))).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+  expect(decodePng(normalized)).toMatchObject({ width: 2, height: 2 });
+});
+
+it('gives install guidance only when a JPEG needs the missing codec', async () => {
+  vi.doMock('sharp', () => { throw new Error('codec unavailable'); });
+  try {
+    const png = encodePng(solid(2, 2, 4, 255));
+    expect(await harmonyScreenshotPng(png)).toBe(png);
+    await expect(harmonyScreenshotPng(new Uint8Array([0xff, 0xd8]))).rejects.toMatchObject({
+      code: 'IMAGE_CODEC_UNAVAILABLE',
+      message: expect.stringContaining('npm install -D sharp'),
+    });
+  } finally {
+    vi.doUnmock('sharp');
+  }
 });
