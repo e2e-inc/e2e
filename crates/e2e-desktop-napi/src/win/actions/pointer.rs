@@ -56,10 +56,20 @@ fn point(x: f64, y: f64, kind: Pointer, guard: &Guard, target: Option<PointTarge
 /// ref, unless no control is under it, read or not.
 fn covered(x: f64, y: f64, kind: Pointer, target: &PointTarget, hwnd: HWND) -> Outcome<()> {
     // UI Automation can wait on the app, so the window under the point is read after it.
-    if target.content && kind != Pointer::Hover && control_at(x, y)? {
-        return Err(Failure::refused(codes::ACTION_FAILED, "a control is now under the point"));
+    if target.content && kind != Pointer::Hover {
+        content_free(control_at(x, y))?;
     }
     over(x, y, target, hwnd)
+}
+
+/// Whether a click on content may go, by what the element under the point read as: not when a control is there, and
+/// not when it could not be read, since one may be there.
+fn content_free(control: Outcome<bool>) -> Outcome<()> {
+    match control {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(Failure::refused(codes::ACTION_FAILED, "a control is now under the point")),
+        Err(failure) => Err(failure),
+    }
 }
 
 /// Fails, sending nothing, unless the window under a point is the target's: the window itself, one it owns, or a popup
@@ -81,35 +91,42 @@ fn over(x: f64, y: f64, target: &PointTarget, hwnd: HWND) -> Outcome<()> {
     Ok(())
 }
 
-/// Whether the element under a point may take a press of its own: it offers Invoke, Toggle, SelectionItem, or
-/// ExpandCollapse, whatever its role, or its control type is one a click acts on (`PRESSED_TYPES`). This is wider than
-/// the controls the snapshot gives a ref for a press, on purpose: a click this lets through could press one. An element
-/// that cannot be read may be one, so it fails, as on macOS.
+/// Whether the element under a point may take a press of its own (`takes_press`). An element that cannot be read may be
+/// one, so it fails (`unread`), as on macOS.
 fn control_at(x: f64, y: f64) -> Outcome<bool> {
-    let unread = |error: windows::core::Error| {
-        if uia::stalled(error.code()) {
-            hang::unresponsive("the app did not answer what is under the point, so no click was sent")
-        } else {
-            Failure::refused(codes::ACTION_FAILED, format!("what is under the point could not be read, so no click was sent: {}", error.message()))
-        }
-    };
+    let failed = |error: windows::core::Error| unread(error.code(), &error.message());
     let automation = uia::automation()?;
-    let element = unsafe { automation.ElementFromPoint(POINT { x: x.round() as i32, y: y.round() as i32 }) }.map_err(unread)?;
-    let flag = |property| uia::current(&element, property).map(|value| value.boolean().unwrap_or(false)).map_err(unread);
-    for property in [
+    let element = unsafe { automation.ElementFromPoint(POINT { x: x.round() as i32, y: y.round() as i32 }) }.map_err(failed)?;
+    let mut patterns = [false; 4];
+    for (offered, property) in patterns.iter_mut().zip([
         UIA_IsInvokePatternAvailablePropertyId,
         UIA_IsTogglePatternAvailablePropertyId,
         UIA_IsSelectionItemPatternAvailablePropertyId,
         UIA_IsExpandCollapsePatternAvailablePropertyId,
-    ] {
-        if flag(property)? {
-            return Ok(true);
-        }
+    ]) {
+        *offered = uia::current(&element, property).map_err(failed)?.boolean().unwrap_or(false);
     }
-    // A control UI Automation's proxies serve may offer none of those patterns: a Windows Forms combo box offers no
-    // ExpandCollapse, yet a click on it opens its list. Its type names it a control all the same.
-    let control_type = uia::current(&element, UIA_ControlTypePropertyId).map_err(unread)?.int();
-    Ok(control_type.is_some_and(|control_type| PRESSED_TYPES.iter().any(|pressed| pressed.0 == control_type)))
+    let control_type = uia::current(&element, UIA_ControlTypePropertyId).map_err(failed)?.int();
+    Ok(takes_press(&patterns, control_type))
+}
+
+/// Whether an element takes a press of its own: it offers one of `patterns` (Invoke, Toggle, SelectionItem, or
+/// ExpandCollapse, whatever its role), or its control type is one a click acts on (`PRESSED_TYPES`). A control UI
+/// Automation's proxies serve may offer none of those patterns: a Windows Forms combo box offers no ExpandCollapse, yet
+/// a click on it opens its list. This is wider than the controls the snapshot gives a ref for a press, on purpose: a
+/// click this lets through could press one.
+fn takes_press(patterns: &[bool], control_type: Option<i32>) -> bool {
+    patterns.contains(&true) || control_type.is_some_and(|control_type| PRESSED_TYPES.iter().any(|pressed| pressed.0 == control_type))
+}
+
+/// The refusal for an element under the point that could not be read: retryable `APP_UNRESPONSIVE` when the app did
+/// not answer in time, else `ACTION_FAILED`. Nothing was sent either way.
+fn unread(code: windows::core::HRESULT, message: &str) -> Failure {
+    if uia::stalled(code) {
+        hang::unresponsive("the app did not answer what is under the point, so no click was sent")
+    } else {
+        Failure::refused(codes::ACTION_FAILED, format!("what is under the point could not be read, so no click was sent: {message}"))
+    }
 }
 
 /// The control types a click acts on, whatever patterns the control offers.
@@ -128,3 +145,48 @@ const PRESSED_TYPES: [UIA_CONTROLTYPE_ID; 13] = [
     UIA_TabItemControlTypeId,
     UIA_TreeItemControlTypeId,
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::{content_free, takes_press, unread};
+    use crate::failure::{Delivery, Failure, codes};
+    use windows::Win32::Foundation::E_FAIL;
+    use windows::Win32::UI::Accessibility::{
+        UIA_ComboBoxControlTypeId, UIA_EditControlTypeId, UIA_ListItemControlTypeId, UIA_PaneControlTypeId, UIA_TextControlTypeId,
+    };
+
+    #[test]
+    fn counts_a_control_by_its_patterns_or_by_its_type() {
+        let none = [false; 4];
+        // A Windows Forms combo box offers no pattern a press uses through its proxy; its type counts it.
+        assert!(takes_press(&none, Some(UIA_ComboBoxControlTypeId.0)));
+        assert!(takes_press(&none, Some(UIA_EditControlTypeId.0)));
+        assert!(takes_press(&none, Some(UIA_ListItemControlTypeId.0)));
+        // Any one pattern counts, whatever the type.
+        assert!(takes_press(&[false, false, true, false], Some(UIA_TextControlTypeId.0)));
+        assert!(takes_press(&[false, false, false, true], None));
+        // Content: a label or a pane that offers none.
+        assert!(!takes_press(&none, Some(UIA_TextControlTypeId.0)));
+        assert!(!takes_press(&none, Some(UIA_PaneControlTypeId.0)));
+        assert!(!takes_press(&none, None));
+    }
+
+    #[test]
+    fn refuses_a_content_click_on_a_control_or_on_an_element_it_cannot_read() {
+        assert!(content_free(Ok(false)).is_ok());
+        let control = content_free(Ok(true)).expect_err("a control is under the point");
+        assert_eq!((control.code, control.delivery), (codes::ACTION_FAILED, Delivery::NotDelivered));
+        let read = content_free(Err(Failure::refused(codes::APP_UNRESPONSIVE, "stalled"))).expect_err("an unread element may be a control");
+        assert_eq!(read.code, codes::APP_UNRESPONSIVE);
+    }
+
+    #[test]
+    fn reads_a_stalled_read_as_a_retryable_unresponsive_app() {
+        let stalled = unread(crate::win::uia::UIA_E_TIMEOUT, "timed out");
+        assert_eq!((stalled.code, stalled.delivery), (codes::APP_UNRESPONSIVE, Delivery::NotDelivered));
+        assert_eq!(stalled.details, Some(serde_json::json!({ "retryable": true })));
+        let failed = unread(E_FAIL, "Unspecified error");
+        assert_eq!((failed.code, failed.delivery), (codes::ACTION_FAILED, Delivery::NotDelivered));
+        assert!(failed.message.ends_with("Unspecified error"));
+    }
+}
