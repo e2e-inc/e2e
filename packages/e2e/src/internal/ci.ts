@@ -11,7 +11,7 @@
 import { isCiMode } from '@e2e-dev/core/lib/config/resolve';
 import { githubPullRequestPayload } from './github-event.ts';
 
-/** The CI run; present whenever `CI` is set or a provider below is detected. */
+/** The CI run; present in CI mode or when a provider below names its run, `{}` when none does. */
 export interface CiInfo {
   /** The CI service: `github-actions`, `gitlab`, `circleci`, or `buildkite`; absent on another CI. */
   readonly provider?: CiProvider;
