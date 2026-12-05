@@ -391,13 +391,16 @@ describe('e2e/core', { timeout: 60_000 }, () => {
       const kept = createFakeEngine({ scene: shop });
       const opened = await host(kept.engine, { app: FAKE_APP });
       const opening = opened.newSession();
-      expect(waited).toEqual([opening]);
+      // The seat is handed the opening itself and the caller a fork of it, so the two are compared by how they settle.
+      expect(waited).toHaveLength(1);
+      await expect(waited[0]).rejects.toMatchObject({ code: 'CANCELLED' });
       await expect(opening).rejects.toMatchObject({ code: 'CANCELLED', message: expect.stringContaining('ended before it was open') });
       expect(kept.stats()).toMatchObject({ attemptsStarted: 1, attemptsEnded: 1 });
 
       const dropped = createFakeEngine({ scene: shop });
       const launching = launch(dropped.engine, { app: FAKE_APP, cwd: dir, env: {}, handleSignals: false });
-      expect(waited).toEqual([opening, launching]);
+      expect(waited).toHaveLength(2);
+      await expect(waited[1]).rejects.toMatchObject({ code: 'CANCELLED' });
       await expect(launching).rejects.toMatchObject({ code: 'CANCELLED', message: expect.stringContaining('ended before it was open') });
       expect(dropped.stats()).toMatchObject({ inits: 1, disposes: 1 });
     } finally {

@@ -8,6 +8,7 @@ import { FIRST_SCREEN } from '../engine/contract.ts';
 import type { EngineScreen } from '../engine/surface.ts';
 import { ConfigurationError, TestError } from '../internal/errors.ts';
 import { rejectUnknownOptions } from '../internal/options.ts';
+import { testPattern } from '../internal/regexp.ts';
 import { POLL_INTERVAL_MS, sleep } from '../internal/time.ts';
 import { createScreen, type ScreenContext } from '../locator/screen.ts';
 import type { ActionOptions, Agent, App, Context, ContextOptions, Screen, ScreenMatcher, WindowContext, WindowScreen } from '../types.ts';
@@ -105,7 +106,7 @@ export function ownScreen(pinned: ScreenContext, members: ((context: ScreenConte
 
 function matches(screen: EngineScreen, match: ScreenMatcher | undefined): boolean {
   if (match?.title === undefined) return true;
-  return typeof match.title === 'string' ? screen.title === match.title : match.title.test(screen.title);
+  return typeof match.title === 'string' ? screen.title === match.title : testPattern(match.title.source, match.title.flags, screen.title);
 }
 
 function checkMatcher(api: string, match: ScreenMatcher | undefined): void {

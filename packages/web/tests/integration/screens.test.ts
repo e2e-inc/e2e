@@ -431,6 +431,17 @@ describe('screens', () => {
     });
   });
 
+  it('screens.open with no tab open opens the first tab before it, so two calls give two tabs and neither is the first', async () => {
+    await withAttempt(async ({ engine }) => {
+      await engine.screens!.close(FIRST_SCREEN, operation());
+      expect(await list(engine)).toEqual([]);
+      const [one, two] = await Promise.all([engine.screens!.open!(operation()), engine.screens!.open!(operation())]);
+      expect(one.id).not.toBe(two.id);
+      expect([one, two].map(({ active, first }) => ({ active, first }))).toEqual([{ active: false, first: false }, { active: false, first: false }]);
+      expect((await list(engine)).map(({ active, first }) => ({ active, first }))).toEqual([{ active: true, first: true }, { active: false, first: false }, { active: false, first: false }]);
+    });
+  });
+
   it('lists a tab too busy to say its title with an empty one, holding no other tab back', async () => {
     await withAttempt(async ({ engine, members }) => {
       const opened = await engine.screens!.open!(operation());

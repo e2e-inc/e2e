@@ -465,16 +465,13 @@ export class AttemptSession {
 
   /**
    * Opens a blank tab in the background (`EngineScreens.open`): it is
-   * neither shown nor the first. With no tab open it is the attempt's own
-   * page instead, shown and first, as the first tab of a session always is.
+   * neither shown nor the first. With no tab open the attempt's own page
+   * opens before it, so the new tab is never the one `screen` stays on.
    */
   async openTab(): Promise<AttemptTab> {
-    const binding = this.current();
-    if (binding.page === null || binding.page.isClosed()) {
-      await this.ensurePage();
-      return this.target(undefined).tab;
-    }
-    const tab = this.adopt(await this.createPage(binding.context), undefined, undefined, 'attempt');
+    const page = this.current().page;
+    if (page === null || page.isClosed()) await this.ensurePage();
+    const tab = this.adopt(await this.createPage(this.current().context), undefined, undefined, 'attempt');
     try {
       await this.readied(tab);
     } catch (cause) {
