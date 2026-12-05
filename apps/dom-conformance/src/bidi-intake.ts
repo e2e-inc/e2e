@@ -1,5 +1,6 @@
 /** The bidi engine's intake: `script.callFunction` carries its reader into Chromium or Firefox. */
 
+import { InfrastructureError } from '@e2e-dev/core/engine';
 import { ensureBrowser, type BrowserName } from '../../../packages/bidi/src/install/index.ts';
 import { launchBrowser } from '../../../packages/bidi/src/launch/launch.ts';
 import { installPreloadScripts } from '../../../packages/bidi/src/page-lib.ts';
@@ -9,8 +10,18 @@ import { Tab } from '../../../packages/bidi/src/tab.ts';
 import { READ_TIMEOUT_MS, TEST_ID_ATTRIBUTE, VIEWPORT, type Intake, type RawNode } from './intake.ts';
 
 const LAUNCH_TIMEOUT_MS = 60_000;
-// Under the suite's hook timeout, so a stalled download unwinds and lets go of the install lock before the run gives up on it.
-const INSTALL_TIMEOUT_MS = 150_000;
+// With the launch after it this stays under the suite's hook timeout, so a stalled download unwinds and lets go of the install lock before the run gives up on it.
+const INSTALL_TIMEOUT_MS = 110_000;
+
+async function install(browser: BrowserName): Promise<string> {
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(new InfrastructureError('BROWSER_INSTALL_FAILED', `installing ${browser} for the goldens took over ${INSTALL_TIMEOUT_MS}ms`)), INSTALL_TIMEOUT_MS);
+  try {
+    return await ensureBrowser(browser, false, { env: process.env, log: () => undefined, signal: deadline.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /**
  * The raw node list of a `read` call's answer, or undefined for any other
@@ -32,10 +43,7 @@ export function bidiIntake(browser: BrowserName, executable?: () => Promise<stri
   return {
     name: `bidi-${browser}`,
     async open(site) {
-      const path =
-        executable === undefined
-          ? await ensureBrowser(browser, false, { env: process.env, log: () => undefined, signal: AbortSignal.timeout(INSTALL_TIMEOUT_MS) })
-          : await executable();
+      const path = await (executable ?? (() => install(browser)))();
       const launched = await launchBrowser({ browser, executable: path, headed: false, args: [], env: process.env, timeoutMs: LAUNCH_TIMEOUT_MS, signal: new AbortController().signal });
       const { connection } = launched;
       let documents: RawNode[][] = [];
