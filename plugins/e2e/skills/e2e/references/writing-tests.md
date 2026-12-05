@@ -343,10 +343,11 @@ confirm the runner collects and executes the intended test.
   teardown with a `created` or `mutated` flag (or clean up only what this
   attempt wrote) so skipped or failed-before-mutation attempts never touch
   shared state.
-- **Route by `targets`, not by sniffing.** To split tests across
+- **Route by `targets` or files, not by sniffing.** To split tests across
   same-platform targets (desktop and mobile viewports, two builds of one
   app), name the targets on the test or `describe`
-  (`{ targets: ['desktop'] }`) rather than reading `window.innerWidth` or
+  (`{ targets: ['desktop'] }`), or give each target its own `tests` globs
+  (`tests: ['tests/mobile/**/*.e2e.ts']`), rather than reading `window.innerWidth` or
   `timeZone` in `beforeEach`, which boots every test on every target and
   turns a misconfigured target into a green skip.
 - **Extend a built-in.** A fixture named like an existing one extends it

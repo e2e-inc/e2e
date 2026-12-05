@@ -4,7 +4,8 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { discoverConfig } from '../../src/config/load.ts';
 import { engineAppInfo } from '@e2e-dev/core/lib/config/app';
-import { isCiMode, type CliOverrides } from '@e2e-dev/core/lib/config/resolve';
+import { digestTargets } from '@e2e-dev/core/lib/config/targets';
+import { isCiMode, resolveAvailableSecrets, resolveProjectConfig, type CliOverrides } from '@e2e-dev/core/lib/config/resolve';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
 import { ConfigurationError, defineEngine } from '@e2e-dev/core/lib/engine/index';
 import { protocolEngine } from '@e2e-dev/core/lib/engine/protocol/client';
@@ -123,6 +124,119 @@ describe('resolveConfig', () => {
         resolveConfig(invalid({ targets: [{ ...WEB, fullyParallel: value }] }), { projectRoot: ROOT, env: BASE_ENV, cli: { fullyParallel: true } }),
       ).toThrow('target "web" fullyParallel must be a boolean');
     }
+  });
+
+  it('keeps the error of a config that is not an object, and says once which code a secret-reading failure is', () => {
+    expect(() => resolveProjectConfig(null as never, { projectRoot: ROOT, env: BASE_ENV })).toThrow(new ConfigurationError('INVALID_CONFIG', 'config must be an object'));
+    // A secrets declaration that throws while read leaves nothing to redact with: the error says so, its code once.
+    const unreadable = { targets: [{ ...WEB, tests: ['!x/**'] }], get secrets(): never { throw new Error('unreadable'); } };
+    expect(() => resolveProjectConfig(unreadable as never, { projectRoot: ROOT, env: BASE_ENV })).toThrow(
+      new ConfigurationError('INVALID_CONFIG', 'the config is invalid, and its secrets could not be read to make the message safe to print; fix secrets and credentials first'),
+    );
+  });
+
+  it('names the type of a wrong credential field, never its value, which may be the text of a secret', () => {
+    // The error about the declaration stands in when the secrets cannot be read, so nothing redacts it.
+    const digits = 1234567890123;
+    for (const [credentials, message] of [
+      [{ admin: { username: digits, password: String(digits) } }, 'credential "admin" username must be a string, got a number; only password may be a provider function'],
+      [{ admin: digits }, 'credential "admin" must be an object of { username, password }, got a number'],
+    ] as const) {
+      let thrown: unknown;
+      try {
+        resolveProjectConfig({ targets: TARGETS, tests: [], credentials } as never, { projectRoot: ROOT, env: BASE_ENV });
+      } catch (cause) {
+        thrown = cause;
+      }
+      expect(thrown).toEqual(new ConfigurationError('INVALID_CONFIG', message));
+    }
+  });
+
+  it('quotes no secret an invalid declaration holds, when the error about it stands in for the config error', () => {
+    const value = 'secret-value-123';
+    for (const [declarations, env] of [
+      // The secret written as a key of its own credential.
+      [{ credentials: { admin: { username: 'admin', password: value, [value]: 1 } } }, {}],
+      // The secret written as the name of another declaration, its value in the config or in an override variable.
+      [{ credentials: { admin: { username: 'admin', password: value } }, secrets: { [value]: 'short' } }, {}],
+      [{ credentials: { admin: { username: 'admin' } }, secrets: { [value]: 'short' } }, { E2E_USER_ADMIN_PASSWORD: value }],
+    ] as const) {
+      let thrown: unknown;
+      try {
+        resolveProjectConfig({ targets: TARGETS, tests: [], ...declarations } as never, { projectRoot: ROOT, env: { ...BASE_ENV, ...env } });
+      } catch (cause) {
+        thrown = cause;
+      }
+      expect(thrown).toBeInstanceOf(ConfigurationError);
+      expect((thrown as ConfigurationError).message).not.toContain(value);
+      // `merge-reports` and the telemetry check read the secrets alone, with no config error to stand in for.
+      expect(() => resolveAvailableSecrets(declarations as never, { ...BASE_ENV, ...env })).toThrow(ConfigurationError);
+      try {
+        resolveAvailableSecrets(declarations as never, { ...BASE_ENV, ...env });
+      } catch (cause) {
+        expect((cause as ConfigurationError).message).not.toContain(value);
+      }
+    }
+  });
+
+  it('takes a provider key only the supplied env holds out of a config error', () => {
+    // No process variable holds it: a host that passes its own environment, as `doctor` and `launch` do.
+    const key = `gw-${'p7Xw'.repeat(10)}`;
+    expect(process.env.AI_GATEWAY_API_KEY).not.toBe(key);
+    let thrown: unknown;
+    try {
+      resolveProjectConfig({ targets: [{ ...WEB, tests: [`!${key}/**`] }] }, { projectRoot: ROOT, env: { ...BASE_ENV, AI_GATEWAY_API_KEY: key } });
+    } catch (cause) {
+      thrown = cause;
+    }
+    expect(thrown).toBeInstanceOf(ConfigurationError);
+    const { message } = thrown as ConfigurationError;
+    expect(message).not.toContain(key);
+    expect(message).toContain('!<secret:AI_GATEWAY_API_KEY>/**');
+  });
+
+  it('takes a provider key out of a config error, like a secret the config declares', () => {
+    const key = `gw-${'k9Zq'.repeat(10)}`;
+    vi.stubEnv('AI_GATEWAY_API_KEY', key);
+    try {
+      for (const raw of [{ targets: [{ ...WEB, tests: [`!${key}/**`] }] }, { targets: TARGETS, tests: [`!${key}/**`] }]) {
+        let thrown: unknown;
+        try {
+          resolveProjectConfig(raw, { projectRoot: ROOT, env: BASE_ENV });
+        } catch (cause) {
+          thrown = cause;
+        }
+        expect(thrown).toBeInstanceOf(ConfigurationError);
+        const { message } = thrown as ConfigurationError;
+        expect(message).not.toContain(key);
+        expect(message).toContain('!<secret:AI_GATEWAY_API_KEY>/**');
+      }
+      // A declared secret beside it is still taken out, and a message that quotes neither is the error as thrown.
+      expect(() => resolveProjectConfig({ targets: [{ ...WEB, tests: [`!${key}-zz-declared-1/**`] }], secrets: { tok: 'zz-declared-1' } }, { projectRoot: ROOT, env: BASE_ENV })).toThrow(
+        '!<secret:AI_GATEWAY_API_KEY>-<secret:tok>/**',
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("resolves a target's own tests in place of the config's, and keeps the digest of a config with none", () => {
+    const config = resolve({ tests: 'tests/**/*.e2e.ts', targets: [{ ...WEB, tests: ['api/**/*.e2e.ts', '!api/wip/**'] }, { name: 'ui', engine: stubEngine('web') }] });
+    expect(config.targets.map((target) => target.tests)).toEqual([['api/**/*.e2e.ts', '!api/wip/**'], ['tests/**/*.e2e.ts']]);
+    expect(config.tests).toEqual(['tests/**/*.e2e.ts']);
+    expect(config.targets.map((target) => target.ownTests)).toEqual([true, false]);
+    // A target that writes the config's globs again declares its own, and keeps the digest: the two ask different questions.
+    const restated = resolve({ targets: [{ ...WEB, tests: 'tests/**/*.e2e.ts' }] });
+    expect(restated.targets.map((target) => [target.ownTests, target.tests])).toEqual([[true, ['tests/**/*.e2e.ts']]]);
+    expect(restated.configDigest).toBe(resolve({}).configDigest);
+    // A target on the config's globs adds nothing to the digest, so a config with no target tests keeps the digest it had.
+    expect(digestTargets(config.targets, config.tests).map((target) => 'tests' in target)).toEqual([true, false]);
+    // A target's title patterns enter the digest, so shards that pick different tests do not merge.
+    expect(resolve({ targets: [{ ...WEB, grep: /smoke/ }] }).configDigest).not.toBe(resolve({}).configDigest);
+    expect(resolve({ targets: [{ ...WEB, grepInvert: /slow/ }] }).configDigest).not.toBe(resolve({}).configDigest);
+    expect(resolve({ targets: [{ ...WEB, tests: 'api/**/*.e2e.ts' }] }).configDigest).not.toBe(resolve({}).configDigest);
+    expect(() => resolve(invalid({ targets: [{ ...WEB, tests: [] }] }))).toThrow('target "web" tests must not be empty');
+    expect(() => resolve(invalid({ targets: [{ ...WEB, tests: [3] }] }))).toThrow('target "web" tests must be a glob or a list of globs relative to the project root, got 3 in the list');
   });
 
   it('validates maxDuration as milliseconds without invalidating recordings', () => {
@@ -632,7 +746,7 @@ describe('resolveConfig', () => {
       resolve({
         credentials: { admin: { username: 'admin', password: 'admin-pass', usename: 'admin' } as never },
       }),
-    ).toThrow(/unknown key "usename" in credential "admin"; a credential has username and password; did you mean "username"\?/);
+    ).toThrow(/credential "admin" has a key other than username and password; did you mean "username"\?/);
     expect(() => resolve({ credentials: { admin: null as never } })).toThrow(
       /credential "admin" must be an object of \{ username, password \}, got null/,
     );
@@ -1525,6 +1639,13 @@ describe('resolveConfig', () => {
       expect(refusal({ output: 'tests' })).toContain('holds tests, where the tests glob "tests/**/*.e2e.ts" finds test files');
       expect(refusal({ output: 'e2e', tests: ['e2e/smoke/**/*.e2e.ts'] })).toContain('holds e2e/smoke');
       expect(refusal({ output: 'e2e', tests: 'e2e/login.e2e.ts' })).toContain('holds e2e,');
+      expect(() => resolve({ output: 'api', targets: [{ ...WEB, tests: 'api/**/*.e2e.ts' }] })).toThrow('holds api, where the tests glob "api/**/*.e2e.ts" finds test files');
+      // The config's own globs stay guarded when every target runs its own.
+      expect(() => resolve({ output: 'out', tests: 'out/results/**/*.e2e.ts', targets: [{ ...WEB, tests: 'live/*.e2e.ts' }] })).toThrow('holds out/results, where the tests glob "out/results/**/*.e2e.ts" finds test files');
+      // The default glob no target runs and nobody wrote guards nothing.
+      const unguarded = (): string => resolve({ output: 'tests', targets: [{ ...WEB, tests: 'e2e/**/*.e2e.ts' }] }).output;
+      expect(unguarded).not.toThrow();
+      expect(unguarded()).toBe(path.join(ROOT, 'tests'));
     });
 
     it('reads a directory whose name starts with two dots as a directory inside, not a way out', () => {
