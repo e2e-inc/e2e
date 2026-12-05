@@ -244,8 +244,10 @@ describe('BidiSurface screens', () => {
     await expect(surface.pressKey('Enter', named(FIRST_SCREEN))).rejects.toMatchObject(none);
     await expect(surface.pressKey('Enter', operation())).rejects.toMatchObject(none);
     const again = await surface.openScreen(operation());
-    expect(again).toMatchObject({ id: 'tab-3', first: true, active: true });
-    expect(fake.calls('browsingContext.create').at(-1)?.params).toMatchObject({ background: false });
+    // A first, shown tab opens before it: a new screen is never the one `screen` stays on.
+    expect(again).toMatchObject({ id: 'tab-4', first: false, active: false });
+    expect(fake.calls('browsingContext.create').slice(-2).map((each) => each.params['background'])).toEqual([false, true]);
+    expect(await surface.listScreens(operation())).toMatchObject([{ id: 'tab-3', first: true, active: true }, { id: 'tab-4', first: false, active: false }]);
     expect(surface.shownTab().context).toBe(surface.openTabs()[0]!.context);
     expect((await surface.observe(named(FIRST_SCREEN))).location).toBe(`http://app/${surface.openTabs()[0]!.context}`);
   });

@@ -825,12 +825,15 @@ export class BidiSurface {
     await this.closeOne(this.tabFor({ screen: id }), operation);
   }
 
-  /** `context.newScreen()`: a blank tab behind the others, which no call goes to until one names it. With no tab shown it is the one shown, as the first tab of an attempt is. */
+  /** `context.newScreen()`: a blank tab behind the others, which no call goes to until one names it. With no tab shown a first, shown tab opens before it, so the new one is never the tab `screen` stays on. */
   async openScreen(operation: OperationContext): Promise<EngineScreen> {
     this.failOnDialog();
-    return await withBudget(operation, 'new screen', async () => {
-      const tab = await this.newTab(this.generation, this.tabs.shown !== undefined);
-      if (this.tabs.shown === undefined) this.tabs.show(tab);
+    return await withBudget(operation, 'new screen', async (budget) => {
+      if (this.tabs.shown === undefined) {
+        const { screen: _named, ...unnamed } = operation;
+        await this.tabToNavigate(unnamed, budget);
+      }
+      const tab = await this.newTab(this.generation, true);
       return { id: this.tabs.idOf(tab), title: '', location: 'about:blank', active: this.tabs.shown === tab, first: this.tabs.isFirst(tab) };
     });
   }

@@ -122,6 +122,8 @@ describe('context.screens', () => {
     expect(matched).toHaveLength(2);
     expect(matched[0]).toBe(receipt);
     expect(matched[1]).toBe(second);
+    // A global pattern keeps its place between tests: it must still match two screens in a row.
+    expect(await context.screens({ title: /^Receipt/g })).toHaveLength(2);
     expect((await context.screens({ title: 'Main' }))[0]).toBe(fixtures.screen);
     expect(await context.screens({ title: 'receipt' })).toEqual([]);
     expect(await failure(() => context.screens({ url: '/receipt' } as never))).toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('url') });
