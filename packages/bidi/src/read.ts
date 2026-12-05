@@ -20,7 +20,7 @@ import {
   type SemanticNode,
 } from '@e2e-dev/core/engine';
 import { frameGone, stale, unsupported } from './errors.ts';
-import { assembleTree, hideTree, SECURE_FIELD_SELECTOR, type FrameChild } from '@e2e-dev/dom';
+import { assembleTree, SECURE_FIELD_SELECTOR, type FrameChild } from '@e2e-dev/dom';
 import { pageRead, type ReadAnswer, type ReadOptions } from './page-lib.ts';
 import { MAX_FRAME_DEPTH, ROOT_ID, type Tab } from './tab.ts';
 import { BidiClosedError, BidiError } from './protocol/connection.ts';
@@ -127,8 +127,7 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
     }
     // The frame can navigate between the URL check and the read, and a read answers for the document it found: an off-site one stays a boundary.
     if (walk.mode === 'tree' && !isOnSiteFrame(read.answer.href, walk.context.site)) continue;
-    // A hidden iframe renders nothing of its document, which reads its own nodes as visible all the same.
-    children.set(index, { tree: raw.states.hidden ? hideTree(read.tree) : read.tree, inset: raw.frameInset });
+    children.set(index, { tree: read.tree, inset: raw.frameInset });
     frameContexts.set(ids[index]!, child);
     for (const [id, document] of read.documentOf) documentOf.set(id, document);
     for (const [id, document] of read.frameContexts) frameContexts.set(id, document);

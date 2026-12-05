@@ -9,6 +9,13 @@ import type { RawNodeData, RawObservedNode } from './read-node.ts';
 
 export type Rect = NonNullable<SemanticNode['rect']>;
 
+/**
+ * Where the frame a node was located in sits: its element's border box and
+ * the content box inside it. Null for a frame with no box, undefined for a
+ * node of the top-level document.
+ */
+export type LocatedFrame = { readonly border: Rect; readonly inset: Rect } | null | undefined;
+
 /** A child document's tree, and where its viewport sits inside the frame element's border box. */
 export interface FrameChild {
   readonly tree: SemanticNode;
@@ -28,7 +35,9 @@ export function assembleTree(nodes: readonly RawObservedNode[], ids: readonly st
     const embedded = frameChildren.get(index);
     // Children were appended last first, so one reverse puts them in document order: prepending each would move every sibling of a wide list again.
     const children = childLists[index]!.toReversed();
-    if (embedded !== undefined && raw.rect !== null) {
+    // A hidden iframe renders nothing of its document, which reads its own nodes as visible all the same.
+    const tree = embedded !== undefined && raw.states.hidden ? hideTree(embedded.tree) : embedded?.tree;
+    if (tree !== undefined && embedded !== undefined && raw.rect !== null) {
       // A child document measured its nodes against its own viewport, which
       // starts at the frame element's content box. Shifted by that box and
       // clipped to it, every box in the tree is in the top-level viewport's CSS
@@ -36,7 +45,7 @@ export function assembleTree(nodes: readonly RawObservedNode[], ids: readonly st
       // overflows its frame cannot claim a point over the page around it. A
       // frame under a CSS transform is not unwound: its boxes are where the
       // untransformed frame would put them.
-      children.unshift(placeInFrame(embedded.tree, contentBox(raw.rect, embedded.inset)));
+      children.unshift(placeInFrame(tree, contentBox(raw.rect, embedded.inset)));
     } else if (embedded !== undefined) {
       // An iframe with no box (display: none) still holds its document, every node of it hidden and nowhere on screen.
       children.unshift(hideTree(unplaced(embedded.tree)));
@@ -48,8 +57,20 @@ export function assembleTree(nodes: readonly RawObservedNode[], ids: readonly st
   return built[0]!;
 }
 
+/**
+ * One located node, outside any tree, as the observation tree would report
+ * it: its box in the top-level viewport's space, and no box when its frame
+ * has none or the node lies outside it.
+ */
+export function locatedNode(ref: NodeRef, raw: RawNodeData, frame: LocatedFrame): SemanticNode {
+  const node = toSemanticNode(ref, raw);
+  if (frame === undefined || node.rect === undefined) return node;
+  const { rect, origin, ...rest } = node;
+  return frame === null ? rest : { ...rest, ...placeBoxInFrame(rect, origin, contentBox(frame.border, frame.inset)) };
+}
+
 /** A frame element's content box, from its border box and where the content box sits inside it. */
-export function contentBox(border: Rect, inset: Rect): Rect {
+function contentBox(border: Rect, inset: Rect): Rect {
   return { x: border.x + inset.x, y: border.y + inset.y, width: inset.width, height: inset.height };
 }
 
@@ -60,7 +81,7 @@ function unplaced(node: SemanticNode): SemanticNode {
 }
 
 /** The tree with every node hidden: the document of a frame that is itself hidden. */
-export function hideTree(node: SemanticNode): SemanticNode {
+function hideTree(node: SemanticNode): SemanticNode {
   return { ...node, states: { ...node.states, hidden: true }, ...(node.children === undefined ? {} : { children: node.children.map(hideTree) }) };
 }
 
@@ -102,7 +123,7 @@ function clipRect(rect: Rect, bounds: Rect): Rect | undefined {
   return width > 0 && height > 0 ? { x, y, width, height } : undefined;
 }
 
-export function toSemanticNode(ref: NodeRef, raw: RawNodeData, children: readonly SemanticNode[] = [], framePath: readonly string[] = []): SemanticNode {
+function toSemanticNode(ref: NodeRef, raw: RawNodeData, children: readonly SemanticNode[] = [], framePath: readonly string[] = []): SemanticNode {
   const states: Record<string, boolean> = {};
   if (raw.states.checked !== null) states['checked'] = raw.states.checked;
   if (raw.states.disabled) states['disabled'] = true;

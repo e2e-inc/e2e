@@ -16,7 +16,6 @@ import {
   readDocumentSemanticsFunction,
   SECURE_FIELD_SELECTOR,
   type FrameChild,
-  type Rect,
 } from '@e2e-dev/dom';
 import { CaptureScope } from './capture-scope.ts';
 import { ElementList } from './element-list.ts';
@@ -189,8 +188,8 @@ async function captureInto(
   let truncated = walkTruncated === true;
   const frameChildren = new Map<number, FrameChild>();
   for (let index = 0; index < nodes.length; index += 1) {
-    const selector = nodes[index]!.frameSelector;
-    if (selector === undefined) continue;
+    const { frameSelector: selector, frameInset: inset } = nodes[index]!;
+    if (selector === undefined || inset === undefined) continue;
     // A frame with no document (detached, never loaded) shows nothing, so
     // nothing is missing from the tree.
     // Owned by the scope and released with it: the frame's element is read
@@ -214,11 +213,6 @@ async function captureInto(
     }
     const remaining = budget - nodeCount;
     if (remaining <= 0 || Date.now() >= scope.deadline) {
-      truncated = true;
-      continue;
-    }
-    const inset = await scope.read(() => element.evaluate(frameContentInset).catch(() => undefined));
-    if (inset === undefined) {
       truncated = true;
       continue;
     }
@@ -260,23 +254,4 @@ function isOnSiteFrame(url: string, site: string | undefined): boolean {
   if (site === undefined) return false;
   const protocol = URL.canParse(url) ? new URL(url).protocol : undefined;
   return protocol !== 'data:' && sameSite(url, site);
-}
-
-/**
- * Where a frame element's content box, the box its document's viewport
- * fills, sits inside its border box: past the border and the padding. Runs in
- * the page.
- */
-export function frameContentInset(element: Element): Rect {
-  const style = getComputedStyle(element);
-  const left = Number.parseFloat(style.paddingLeft) || 0;
-  const top = Number.parseFloat(style.paddingTop) || 0;
-  const right = Number.parseFloat(style.paddingRight) || 0;
-  const bottom = Number.parseFloat(style.paddingBottom) || 0;
-  return {
-    x: element.clientLeft + left,
-    y: element.clientTop + top,
-    width: Math.max(0, element.clientWidth - left - right),
-    height: Math.max(0, element.clientHeight - top - bottom),
-  };
 }
