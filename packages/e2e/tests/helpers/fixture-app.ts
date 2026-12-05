@@ -87,7 +87,9 @@ const RESPONDERS: Record<string, Responder> = {
     request.on('end', () => {
       const todo = Buffer.concat(chunks).toString('utf8').trim();
       if (todo !== '') state.todos.add(todo);
-      response.writeHead(200, { 'content-type': 'application/json' });
+      // `?status=` answers with that status after the todo is saved: a write that landed and still failed.
+      const status = Number(new URL(request.url ?? '/', 'http://localhost').searchParams.get('status') ?? 200);
+      response.writeHead(status, { 'content-type': 'application/json' });
       response.end(JSON.stringify([...state.todos]));
     });
   },
@@ -130,6 +132,13 @@ const RESPONDERS: Record<string, Responder> = {
   '/api/flags': (_request, response) => {
     response.writeHead(200, { 'content-type': 'application/json' });
     response.end(JSON.stringify({ betaBoard: false }));
+  },
+  // Answers after 400 ms: a call bound by a shorter timeout never sees it.
+  '/api/slow': (_request, response) => {
+    setTimeout(() => {
+      response.writeHead(200, { 'content-type': 'text/plain' });
+      response.end('slow');
+    }, 400);
   },
   // Never responds: exercises operation timeouts on a page that never
   // settles. The socket stays open until the client gives up.
