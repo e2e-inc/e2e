@@ -113,6 +113,8 @@ function namedStem(api: string, name: string): string {
  * A name for an unnamed call: the test's title path, lowercase so titles that
  * differ only in case never share a file on a case-insensitive disk, and a
  * count, `checkout-pays-by-card-1`. A title cut to fit keeps a hash of the whole.
+ * A context `context.create()` made adds its key: `checkout-pays-by-card--alice-1`,
+ * and `checkout-pays-by-card--alice~2-1` for the second context of the name.
  */
 function unnamedStem(store: ScreenshotContext): string {
   const count = (unnamedCalls.get(store) ?? 0) + 1;
@@ -123,7 +125,9 @@ function unnamedStem(store: ScreenshotContext): string {
   const title = dashed.slice(dashed.startsWith('-') ? 1 : 0, dashed.length > 1 && dashed.endsWith('-') ? -1 : undefined);
   const cut = cutToBytes(title, MAX_TITLE_NAME_BYTES);
   const fitted = cut === title ? title : `${cut}-${createHash('sha256').update(whole).digest('hex').slice(0, 8)}`;
-  return `${fitted === '' ? 'screenshot' : fitted}-${count}`;
+  // A dashed title holds no `--` (only one cut right before a dash does, ahead of its hash), so a made context's key after one is no name the test's own context, or another test, gives.
+  const context = store.context === undefined ? '' : `--${store.context.toLowerCase()}`;
+  return `${fitted === '' ? 'screenshot' : fitted}${context}-${count}`;
 }
 
 /** The longest start of `text` that takes at most `maxBytes` UTF-8 bytes, cut between code points. */

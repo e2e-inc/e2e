@@ -215,6 +215,12 @@ describe('web({ browser: provider })', () => {
         'app.clearState() is unavailable with browser provider "toy-cloud" with scope "attempt": it replaces the browser context, and the attempt rides one persistent context; every attempt already starts on a fresh browser, and scope "worker" can clear one mid-test',
     });
     expect(perAttempt.session?.restart).toBeTypeOf('function');
+    expect(() => perAttempt.sibling!()).toThrow(expect.objectContaining({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message:
+        'context.create() is unavailable with browser provider "toy-cloud" with scope "attempt": it makes a second browser context, and the attempt rides one persistent context; scope "worker" can make one',
+    }));
+    expect(perWorker.sibling!()).toMatchObject({ name: 'web' });
   });
 });
 

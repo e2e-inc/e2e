@@ -56,7 +56,16 @@ export interface StandaloneSessionOptions {
   readonly state?: RestoredState | undefined;
   /** The video this session records, in place of what the target's mode says. */
   readonly video?: VideoRecording | undefined;
+  /**
+   * What the session's fixtures are built from over the attempt's own inputs,
+   * given those: a context `context.create()` makes is given its test's
+   * agent, cache, and screenshots here, so its one fixture graph has them.
+   */
+  readonly environment?: ((own: FixtureBase) => Partial<AttemptEnvironment>) | undefined;
 }
+
+/** The inputs an attempt's own fixtures are built from, but for its budget and agent context. */
+export type FixtureBase = Omit<AttemptEnvironment, 'budget' | 'agentContext'>;
 
 export interface StandaloneAttempt<Extra = unknown> {
   readonly runId: string;
@@ -98,7 +107,7 @@ export interface LaunchedAttempt<Sessions extends EngineSessions> {
   readonly steps: StepRecorder;
   readonly artifacts: AttemptArtifacts;
   /** The inputs the attempt's own fixtures were built from, for fixtures of another budget. */
-  readonly fixtureBase: Omit<AttemptEnvironment, 'budget' | 'agentContext'>;
+  readonly fixtureBase: FixtureBase;
   /** The worker's, the caller's, and the attempt's own cancellation together. */
   readonly signal: AbortSignal;
   readonly redact: (text: string) => string;
@@ -265,11 +274,12 @@ export async function launchAttempt<Sessions extends EngineSessions, Extra>(
     config, target, session: opened, steps, runId, attemptId, attempt, artifacts: artifacts.sink,
     priorSteps: () => steps.completed(), agent: options.agent, saveSession: undefined,
     models: new WorkerModels((error) => recordFailure(error, 'body')), debug: worker.debug, services: executor.services,
-  };
+    contextOwner: { kind: 'none' },
+  } satisfies FixtureBase;
   let acquired: ReturnType<typeof createFixtures>;
   let extra: Extra;
   try {
-    acquired = createFixtures({ ...base, budget, agentContext: undefined });
+    acquired = createFixtures({ ...base, budget, agentContext: undefined, ...options.environment?.(base) });
     extra = policy.launched === undefined
       ? undefined as Extra
       : policy.launched({ worker, attemptId, session: opened, steps, artifacts, fixtureBase: base, signal: attemptSignal, redact });

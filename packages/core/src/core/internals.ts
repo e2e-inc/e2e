@@ -10,7 +10,7 @@ import type { ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
 import { currentAttempt } from '../expect/attempt.ts';
 import { currentPollScope, outlivesTest } from '../expect/poll-scope.ts';
 import { TestError } from '../internal/errors.ts';
-import type { AttemptGuests, GuestSession, GuestSteps } from '../run/guest-steps.ts';
+import type { AttemptGuests, GuestSeat, GuestSession, GuestSteps, MadeGuest } from '../run/guest-steps.ts';
 import type { SessionScreenshot, SessionVideo } from '../run/records.ts';
 import type { StandaloneAttempt } from '../run/standalone-attempt.ts';
 import type { StepProgress, StepRecord, StepRecorder } from '../run/steps.ts';
@@ -75,6 +75,18 @@ export function currentGuests(): AttemptGuests | undefined {
 }
 
 /**
+ * Hands `opening` to the attempt behind `seat` to wait out (`GuestSeat.wait`),
+ * and returns the caller's promise of it. A fork: the attempt's handler on
+ * `opening` marks that promise handled, and an opening the caller never
+ * awaits must still reject as one nobody handled, which fails its test.
+ */
+export function waitedOut<T>(seat: Pick<GuestSeat<never, unknown>, 'wait'> | undefined, opening: Promise<T>): Promise<T> {
+  if (seat?.wait === undefined) return opening;
+  seat.wait(opening);
+  return opening.then((opened) => opened);
+}
+
+/**
  * A session's part in the tests around it (`run/guest-steps.ts`): it tells a
  * test of each step it takes, so the test's report covers them. Which test
  * is decided once, when the session starts opening; see `sessionGuest`.
@@ -86,6 +98,8 @@ export interface SessionGuest {
   readonly signal: AbortSignal | undefined;
   /** Takes the error the opening failed with: told already when the test gave the session up, else the caller's to meet, and the test's seat is given back. */
   failed(error: unknown): void;
+  /** Takes the opening itself, for the test the session is opening for to wait out when it cancels it, and returns the caller's promise of it (`waitedOut`). */
+  opening<T>(work: Promise<T>): Promise<T>;
   /** Takes each progress of the session's recorder with its record of the step. */
   readonly mirror: (progress: StepProgress, record: StepRecord) => void;
   /** Hands over the open session. False when the test it was opening for gave it up: it is the caller's to close. */
@@ -96,6 +110,17 @@ export interface SessionGuest {
   settleScreenshots(): Promise<void>;
   /** Hands on the videos the session recorded. */
   videos(recordings: readonly SessionVideo[]): Promise<void>;
+}
+
+/** The guest of a session a test owns, which also reads its place in the test's record: only a context the test made does. */
+export interface OwnedGuest extends SessionGuest {
+  readonly signal: AbortSignal;
+  /** Whether the test took the open session (`attach`). */
+  readonly attached: boolean;
+  /** See `GuestSteps.verified`. Nothing before the session is attached. */
+  verified(index: number): void;
+  /** See `GuestSteps.placed`. Undefined before the session is attached. */
+  placed(index: number): number | undefined;
 }
 
 /**
@@ -110,8 +135,9 @@ export function sessionGuest(): SessionGuest {
   return opener === undefined ? visitingGuest() : ownedGuest(opener);
 }
 
-function ownedGuest(opener: AttemptGuests): SessionGuest {
-  const seat = opener.session();
+/** The guest of a session a running test is opening: `made` for a context the test made, else a `launch()` session, told under the next `launch-N`. */
+export function ownedGuest(opener: AttemptGuests, made?: MadeGuest): OwnedGuest {
+  const seat = opener.session(made);
   let steps: GuestSteps | undefined;
   const pendingScreenshots = new Set<Promise<void>>();
   const trackScreenshot = (work: Promise<void> | undefined): void => {
@@ -127,9 +153,13 @@ function ownedGuest(opener: AttemptGuests): SessionGuest {
       // The caller meets this rejection, so nothing of the opening is left running in the test.
       else seat.release?.();
     },
+    opening: (work) => waitedOut(seat, work),
     mirror: (progress, record) => steps?.progress(progress, record),
     attach: (session) => {
       steps = seat.take(session);
+      return steps !== undefined;
+    },
+    get attached() {
       return steps !== undefined;
     },
     screenshot: (capture) => trackScreenshot(steps?.screenshot?.(capture)),
@@ -139,6 +169,8 @@ function ownedGuest(opener: AttemptGuests): SessionGuest {
     videos: async (recordings) => {
       for (const recording of recordings) await steps?.video(recording);
     },
+    verified: (index) => steps?.verified(index),
+    placed: (index) => steps?.placed(index),
   };
 }
 
@@ -156,6 +188,7 @@ function visitingGuest(): SessionGuest {
     recordsVideo: false,
     signal: undefined,
     failed: () => undefined,
+    opening: (work) => work,
     mirror: (progress, record) => {
       if (progress.phase === 'start') {
         const guests = currentGuests();

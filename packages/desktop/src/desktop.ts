@@ -18,7 +18,7 @@ const WAIT_MARGIN_MS = 250;
 export interface DesktopWindow {
   /** The window's current title. Rejects with `ACTION_FAILED` when it has closed. */
   title(): Promise<string>;
-  /** Whether this is the active window, the one `screen`, `expect`, and the agent act on. */
+  /** Whether this is the active window, the one the `desktop` fixture and the agent act on. A test's `screen` stays on the app's first window. */
   isActive(): Promise<boolean>;
   /** Whether the window has closed. */
   isClosed(): Promise<boolean>;
@@ -29,7 +29,7 @@ export interface DesktopWindow {
   activate(): Promise<void>;
   /**
    * Closes the window as its close button does. When it was the active
-   * window, `screen` reads the focused window again. Rejects with
+   * window, the focused window is the active one again. Rejects with
    * `ACTION_FAILED` when the window has no close button or stays open, as
    * one that asks to save its changes does: its button was pressed.
    */
