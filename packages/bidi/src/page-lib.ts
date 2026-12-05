@@ -172,7 +172,7 @@ const LIBRARY = `(() => {
   const REF_KEY = Symbol.for('e2e.observation.ref');
   return {
     read(options, selectors) {
-      const read = readSemantics(document.documentElement, { ...options, registry: true });
+      const read = readSemantics(document.documentElement, { ...options, registry: ${JSON.stringify(REGISTRY_KEY)} });
       const selected = {};
       const invalid = {};
       for (const selector of selectors) {
@@ -278,7 +278,7 @@ const LIBRARY = `(() => {
 })()`;
 
 /** The function every call sends: it builds the library and runs one entry. */
-const CALL = `async function (name, json) {
+export const LIBRARY_CALL = `async function (name, json) {
   const lib = ${LIBRARY};
   const value = await lib[name](...JSON.parse(json));
   return name === 'read' || name === 'focusedFrame' ? value : JSON.stringify(value === undefined ? null : value);
@@ -334,7 +334,7 @@ export async function pageRead(connection: BidiConnection, context: string, opti
 
 async function callFunction(connection: BidiConnection, context: string, name: string, args: readonly unknown[]): Promise<RemoteValue> {
   const answer = await connection.send('script.callFunction', {
-    functionDeclaration: CALL,
+    functionDeclaration: LIBRARY_CALL,
     target: { context },
     arguments: [
       { type: 'string', value: name },

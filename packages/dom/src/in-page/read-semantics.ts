@@ -6,7 +6,7 @@
  * That is why it has a file of its own.
  */
 
-import type { RawNodeData, RawObservedNode, SemanticMode, SemanticResult } from '../read-node.ts';
+import type { RawNodeData, RawObservation, RawObservedNode, SemanticMode, SemanticResult } from '../read-node.ts';
 
 /**
  * Serialized into the page by the engine. Must stay self-contained: no outer
@@ -24,15 +24,16 @@ import type { RawNodeData, RawObservedNode, SemanticMode, SemanticResult } from 
  * not scattered branches.
  *
  * `registry` is for an engine that holds no element handles and addresses a
- * node by its id. The read then returns no elements: it keeps each one in a
- * registry the engine's node operations resolve ids against, and an iframe
+ * node by its id: it names the `Symbol.for` key of a registry on the page's
+ * global. The read then returns no elements: it keeps each one in that
+ * registry, where the engine's node operations resolve ids, and an iframe
  * node carries its `contentWindow`, where its document's viewport sits, and
  * a selector that reaches it through shadow roots.
  */
-export const readSemanticsFunction = <Mode extends SemanticMode>(
+export const readSemanticsFunction = <Mode extends SemanticMode, Registry extends string | undefined = undefined>(
   element: Element,
-  options: { testIdAttribute: string; secureFieldSelector: string; mode: Mode; registry?: boolean },
-): SemanticResult<Mode> => {
+  options: { testIdAttribute: string; secureFieldSelector: string; mode: Mode; registry?: Registry },
+): SemanticResult<Mode, Registry> => {
   const SKIP_TAGS = [
     'script',
     'style',
@@ -1650,7 +1651,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
    * inside keep their iframes apart.
    */
   const frameSelectorOf = (el: Element): string => {
-    if (options.registry !== true) return pathTo(el).selector;
+    if (options.registry === undefined) return pathTo(el).selector;
     const segments: string[] = [];
     let at = el;
     for (let root = at.getRootNode(); root instanceof ShadowRoot; root = at.getRootNode()) {
@@ -1925,9 +1926,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
 
   // The conditional return type resolves per call site; inside the body the
   // discriminant narrows the value but not the generic, hence the casts.
-  if (options.mode.kind === 'hidden') return isHidden(element) as SemanticResult<Mode>;
+  if (options.mode.kind === 'hidden') return isHidden(element) as SemanticResult<Mode, Registry>;
   if (options.mode.kind === 'node') {
-    return describe(element) as SemanticResult<Mode>;
+    return describe(element) as SemanticResult<Mode, Registry>;
   }
 
   const maxNodes = options.mode.maxNodes;
@@ -1942,11 +1943,11 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
   // The engine's node operations find an element again by its id, for as long as it lives in this document. An
   // entry goes when the browser collects its element, so a page that re-renders for hours keeps none for the dead.
   // What drops it rides on the map, so the two are published as one value and a later read finds both or neither.
-  type Registry = Map<string, WeakRef<Element>> & { collected: FinalizationRegistry<string> };
-  const registry = ((): Registry | undefined => {
-    if (options.registry !== true) return undefined;
-    const REGISTRY_KEY = Symbol.for('e2e.dom.refs');
-    const kept = Reflect.get(globalThis, REGISTRY_KEY) as Registry | undefined;
+  type Refs = Map<string, WeakRef<Element>> & { collected: FinalizationRegistry<string> };
+  const registry = ((): Refs | undefined => {
+    if (options.registry === undefined) return undefined;
+    const REGISTRY_KEY = Symbol.for(options.registry);
+    const kept = Reflect.get(globalThis, REGISTRY_KEY) as Refs | undefined;
     if (kept !== undefined) return kept;
     const refs = new Map<string, WeakRef<Element>>();
     const collected = new FinalizationRegistry<string>((id) => {
@@ -1956,6 +1957,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
     Object.defineProperty(globalThis, REGISTRY_KEY, { value: made, enumerable: false, configurable: false, writable: false });
     return made;
   })();
+  const observation = (): RawObservation => (registry === undefined ? { nodes, ids, truncated, elements } : { nodes, ids, truncated, frames });
   // The id lives on the element itself under a registry symbol: invisible to
   // application code (no attribute, no enumerable property), gone with the
   // element, and readable by every later observation of the same document.
@@ -1979,7 +1981,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
   const include = (el: Element, parent: number, style = styleOf(el)): number => {
     const data = describe(el, style);
     nodes.push({ ...data, parent });
-    if (options.registry !== true) elements.push(el);
+    if (registry === undefined) elements.push(el);
     ids.push(stamp(el));
     return nodes.length - 1;
   };
@@ -2005,7 +2007,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
 
   const markFrame = (node: RawObservedNode, el: Element, style: CSSStyleDeclaration | undefined): void => {
     node.frameSelector = frameSelectorOf(el);
-    if (options.registry !== true) return;
+    if (registry === undefined) return;
     node.frame = frames.length;
     frames.push((el as HTMLIFrameElement).contentWindow);
     node.frameInset = frameInsetOf(el, style);
@@ -2038,7 +2040,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
     };
     const rootIndex = include(element, -1);
     for (const child of Array.from(element.children)) walkAll(child, rootIndex);
-    return { nodes, elements, ids, truncated, frames } as SemanticResult<Mode>;
+    return observation() as SemanticResult<Mode, Registry>;
   }
 
   /** True when a node carries semantics worth sending to a model. */
@@ -2144,8 +2146,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
   // The root is the document the screen shows, listed whatever its own box: a
   // page of fixed controls leaves `<html>` with no height of its own.
   nodes[include(element, -1)]!.states.hidden = false;
-  if (isInert(element, styleOf(element))) return { nodes, elements, ids, truncated, frames } as SemanticResult<Mode>;
+  if (isInert(element, styleOf(element))) return observation() as SemanticResult<Mode, Registry>;
   for (const child of Array.from(element.children)) walk(child, 0);
 
-  return { nodes, elements, ids, truncated, frames } as SemanticResult<Mode>;
+  return observation() as SemanticResult<Mode, Registry>;
 };
