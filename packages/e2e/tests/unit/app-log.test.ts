@@ -9,7 +9,9 @@ import { describe, expect, it } from 'vitest';
 import { createEngineSession } from '@e2e-dev/core/lib/engine/session';
 import type { AppLogEntry } from '@e2e-dev/core/lib/engine/index';
 import type { AppEvent } from '@e2e-dev/core/lib/engine/surface';
-import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
+import { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
+import { MAX_EVENT_DETAIL_CHARS, StepRecorder } from '@e2e-dev/core/lib/run/steps';
+import { redactClipped } from '@e2e-dev/core/lib/run/redact-app-log';
 import { stubEngine } from '../helpers/fake-engine.ts';
 
 const ERROR: AppLogEntry = { source: 'console', level: 'error', text: 'boom' };
@@ -105,5 +107,94 @@ describe('the session app log route', () => {
     expect(heard.filter((event) => event.kind === 'log' && event.entry.level === 'info')).toHaveLength(100);
     expect(heard.filter((event) => event.kind === 'navigation')).toHaveLength(50);
     expect(heard.at(-1)).toEqual({ kind: 'log', entry: ERROR });
+  });
+});
+
+describe('redactClipped', () => {
+  /** What `redactClipped` reads of a ledger, as the agent runtime hands it over. */
+  const view = (ledger: SecretLedger) => ({ redact: ledger.redact, redactCut: ledger.redactCut, secretNames: () => ledger.entries().map(([name]) => name) });
+
+  const TOKEN = 'tok_9f3a7c21e8b04d5a';
+
+  it('rewrites the head of a value registered after its line was cut, and keeps the cut mark', () => {
+    const ledger = new SecretLedger();
+    const steps = new StepRecorder('attempt', { redact: ledger.redact });
+    // The token straddles the report bound, so the recorded line keeps only its head.
+    const text = `${'x'.repeat(MAX_EVENT_DETAIL_CHARS - 12)} ${TOKEN} rest`;
+    steps.recordAppEvent(log({ source: 'console', level: 'error', text }));
+    const recorded = steps.appLog()[0]!.text;
+    expect(recorded.endsWith('…')).toBe(true);
+    expect(recorded).toContain(TOKEN.slice(0, 10));
+    ledger.register('oauth', TOKEN);
+    // Whole-value redaction misses the head; the cut-aware pass does not.
+    expect(ledger.redact(recorded)).toContain(TOKEN.slice(0, 10));
+    const again = redactClipped(recorded, view(ledger));
+    expect(again).not.toContain(TOKEN.slice(0, 8));
+    expect(again.endsWith('…')).toBe(true);
+  });
+
+  it('drops the word a cut stopped inside, so a value the app percent-encoded loses its head too', () => {
+    const value = 'ab/cdefghijklmnop';
+    const ledger = new SecretLedger();
+    const steps = new StepRecorder('attempt', { redact: ledger.redact });
+    const request = `GET http://app.test/cb?code=${encodeURIComponent(value)} 500`;
+    steps.recordAppEvent(log({ source: 'network', level: 'error', text: `${'x'.repeat(MAX_EVENT_DETAIL_CHARS - request.length + 6)} ${request}` }));
+    const recorded = steps.appLog()[0]!.text;
+    expect(recorded).toContain('ab%2Fcdefghijk');
+    ledger.register('oauth', value);
+    // No prefix match reads the encoded spelling; the cut word goes whole, and the text before it stays.
+    expect(ledger.redactCut(recorded.slice(0, -1))).toContain('ab%2Fcdefghijk');
+    const again = redactClipped(recorded, view(ledger));
+    expect(again).not.toContain('ab%2F');
+    expect(again.endsWith(' GET …')).toBe(true);
+  });
+
+  it("drops the whole cut word, whatever delimiters a serializer leaves in it", () => {
+    // `encodeURIComponent` keeps quotes and parentheses; base64 keeps slashes, plus signs, and equals signs.
+    for (const value of ["it's(secret)value-xyz", 'c2VjcmV0/dmFsdWUr+abc==']) {
+      const ledger = new SecretLedger();
+      const steps = new StepRecorder('attempt', { redact: ledger.redact });
+      const tail = ` POST http://app.test/x?t=${encodeURIComponent(value)}`;
+      steps.recordAppEvent(log({ source: 'network', level: 'error', text: `${'x'.repeat(MAX_EVENT_DETAIL_CHARS - tail.length + 5)}${tail}` }));
+      ledger.register('token', value);
+      const again = redactClipped(steps.appLog()[0]!.text, view(ledger));
+      expect(again).not.toContain(encodeURIComponent(value).slice(0, 6));
+      expect(again).not.toContain(value.slice(0, 6));
+      // A head the prefix match reads becomes a marker, which stays; any other cut word goes.
+      expect(again).toMatch(/ POST (<secret:token>)?…$/);
+    }
+  });
+
+  it('keeps a whole marker the cut word ends with, and drops what comes before it in the word', () => {
+    const ledger = new SecretLedger([['token', TOKEN]]);
+    const cut = `${'x'.repeat(MAX_EVENT_DETAIL_CHARS - 29)} GET /cb?code=<secret:token>…`;
+    expect(cut.length).toBe(MAX_EVENT_DETAIL_CHARS);
+    expect(redactClipped(cut, view(ledger))).toBe(`${'x'.repeat(MAX_EVENT_DETAIL_CHARS - 29)} GET <secret:token>…`);
+  });
+
+  it('drops marker-shaped text the app wrote under a name the ledger does not hold', () => {
+    const ledger = new SecretLedger([['token', TOKEN]]);
+    // The app logged a marker-shaped word whose name is an encoded value, and the cut fell right after it.
+    const word = `<secret:${encodeURIComponent('ab/cdefghijklmno')}>`;
+    const cut = `${'x'.repeat(MAX_EVENT_DETAIL_CHARS - word.length - 6)} GET ${word}…`;
+    expect(cut.length).toBe(MAX_EVENT_DETAIL_CHARS);
+    ledger.register('late', 'ab/cdefghijklmnop');
+    expect(redactClipped(cut, view(ledger)).endsWith(' GET …')).toBe(true);
+    // A registered value's own marker at the cut stays.
+    expect(redactClipped(cut.replace(word, '<secret:late>'), view(ledger)).endsWith(' GET <secret:late>…')).toBe(true);
+  });
+
+  it("keeps an app's own trailing ellipsis on a line the bound did not cut", () => {
+    const ledger = new SecretLedger();
+    expect(redactClipped('Saving…', view(ledger))).toBe('Saving…');
+    expect(redactClipped('Upload failed, retrying…', view(ledger))).toBe('Upload failed, retrying…');
+  });
+
+  it('redacts an uncut line by whole values only', () => {
+    const ledger = new SecretLedger();
+    ledger.register('oauth', TOKEN);
+    expect(redactClipped(`GET /cb?code=${TOKEN} 500`, view(ledger))).not.toContain(TOKEN);
+    // A line that merely ends with the start of a value was not cut, so its tail is left alone.
+    expect(redactClipped(`saw ${TOKEN.slice(0, 9)}`, view(ledger))).toBe(`saw ${TOKEN.slice(0, 9)}`);
   });
 });

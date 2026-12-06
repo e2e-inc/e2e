@@ -49,7 +49,8 @@ interface Compiled {
   readonly namesSpanLines: boolean;
 }
 
-const MARKER_OPEN = '<secret:';
+/** How every marker a ledger writes in place of a value begins: `<secret:name>`. */
+export const MARKER_OPEN = '<secret:';
 /**
  * The fewest consecutive characters of a value that count as a fragment of
  * it. Fewer say next to nothing about a long value, and a shorter run

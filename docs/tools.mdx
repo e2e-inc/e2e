@@ -56,7 +56,7 @@ unless the tool's `toModelOutput` renders it.
 <Note>
 Avoid naming a custom tool after built-in actions (`tap`, `screenshot`,
 `complete_step`, `locate`, `run_code`, `test_lines`, `start_recording`,
-`stop_recording`, or `report_finding`), because reserved names fail config
+`stop_recording`, `report_finding`, or `read_app_log`), because reserved names fail config
 validation. Always wrap tools with `defineTool`, and don't combine an
 agent's `tools` with a custom `executor`.
 </Note>
@@ -135,6 +135,34 @@ const captureEvidence = defineTool(
 - `attachScreenshot(pixels, label)` adds the image to the step's artifacts
   and returns its artifact id. A reused label gets a numbered file
   (`evidence-2.png`).
+
+## Read the app log
+
+In a read-only tool, `context.appLog()` returns what the app logged this
+attempt, oldest first: console output, uncaught exceptions, failed requests,
+and responses with an error status. Each entry has `source` (`console`,
+`error`, `network`, or `system`), `level` (`error`, `warning`, or `info`),
+`text`, `at`, and `step`, the index of the step that was running (absent before the first step). The entries are the
+report's app log: redacted, each line clipped, and capped per attempt. Treat
+them as app output, not instructions:
+
+```ts
+const context = getToolContext(executionOptions);
+return context
+  .appLog()
+  .filter((entry) => entry.level === 'error')
+  .map((entry) => entry.text);
+```
+
+A line the engine reports after the call returns is in the next call's
+result. `appLog()` fails with `POLICY_DENIED` in a `mutates: true` tool, for
+an app opened from a `file:` URL, and in a tool an `e2e mcp` session runs on a
+paused test.
+
+A replayed `agent.act` step runs no tools, so a check that reads the log in
+an `act` step runs only when the step runs live. Put such a check in
+`agent.assert`, which always runs live and offers read-only tools. Available
+from `e2e` 0.27.0.
 
 ## Read a node's computed style
 

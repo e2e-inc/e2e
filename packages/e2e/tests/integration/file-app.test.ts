@@ -4,6 +4,9 @@
  * it, and a file outside its directory or a directory is refused.
  */
 
+import type { ToolExecutionOptions } from 'ai';
+import { z } from 'zod';
+import { defineTool, getToolContext } from '@e2e-dev/core/lib/agent/public';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -192,6 +195,23 @@ describe('the agent on a file app', () => {
       for (const call of loopCalls) {
         expect([call.prompt, call.lastPrompt, ...call.toolResults].join('\n')).not.toContain('TOP-SECRET-NOTES');
       }
+    } finally {
+      project.cleanup();
+    }
+  }, 120_000);
+});
+
+describe('the app log on a file app', () => {
+  it("refuses a read-only tool's read of the app log, since a line does not say which document logged it", async () => {
+    const model = installFakeLoopModel((call) => {
+      if (call.turn === 1) return [{ toolName: 'peek_log', input: {} }];
+      return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'looked' } }];
+    });
+    const peek_log = defineTool({ inputSchema: z.object({}), execute: async (_input: object, options: ToolExecutionOptions<unknown>) => getToolContext(options).appLog().length }, { mutates: false });
+    const project = createProject({ 'tests/agent.e2e.ts': AGENT_SUITE, ...SITE });
+    try {
+      await runExisting(project, { appUrl: fileUrl(project), config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model, tools: { peek_log } } } } });
+      expect(loopCalls[1]!.lastToolResult).toContain('Tool "peek_log" failed: the app log is withheld for a file app');
     } finally {
       project.cleanup();
     }

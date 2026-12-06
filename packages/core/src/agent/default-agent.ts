@@ -266,6 +266,10 @@ export function createProjectTools(
               if (mutates) throw new AgentError('POLICY_DENIED', 'only read-only tools may read node properties');
               return context.read(target, options);
             },
+            appLog: () => {
+              if (mutates) throw new AgentError('POLICY_DENIED', 'only read-only tools may read the app log');
+              return context.appLog();
+            },
           })),
         );
         // Redact before cutting text so the cut cannot retain a secret prefix.

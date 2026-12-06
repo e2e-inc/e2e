@@ -59,7 +59,7 @@ export const MCP_SESSION_SURFACE = 'an e2e mcp session';
  * The tools the harness adds beside the grammar, each where it adds them:
  * `complete_step` in every agent step, `locate`, `run_code`, `test_lines`,
  * and the recording tools in an `e2e mcp` session, and `report_finding`
- * under `e2e explore`. A project tool named like one would be replaced or
+ * and `read_app_log` under `e2e explore`. A project tool named like one would be replaced or
  * dropped there, so the config load refuses the name.
  */
 export const HARNESS_TOOL_NAMES: ReadonlyMap<string, string> = new Map([
@@ -70,6 +70,7 @@ export const HARNESS_TOOL_NAMES: ReadonlyMap<string, string> = new Map([
   ['start_recording', MCP_SESSION_SURFACE],
   ['stop_recording', MCP_SESSION_SURFACE],
   ['report_finding', 'e2e explore'],
+  ['read_app_log', 'e2e explore'],
 ]);
 
 /**

@@ -44,6 +44,7 @@ import {
   type Screen,
   type Secret,
   type StepExecutor,
+  type AppLogRecord,
   type StepExecutorContext,
   type StepVerdict,
   type StepTurn,
@@ -168,6 +169,10 @@ void toolContext.read({ id: 'n1' }, { style: ['--token'] });
 void toolContext.read('body', { style: ['color'] });
 // @ts-expect-error reads cannot evaluate code
 void toolContext.read({ id: 'n1' }, { style: ['color'], evaluate: 'document.cookie' });
+const appLog: readonly AppLogRecord[] = toolContext.appLog();
+// @ts-expect-error the app log is the harness's record, never a list a tool appends to
+toolContext.appLog().push(appLog[0]!);
+
 declare const asyncExpectation: AsyncExpectation;
 declare const screen: Screen;
 declare const engine: EngineHandle;
@@ -554,6 +559,7 @@ finishedRun.report.run.merge?.shards[0]?.exitCode satisfies RunExitCode | undefi
 5 satisfies RunExitCode;
 declare const executorContext: StepExecutorContext;
 void executorContext.read({ id: 'n1' }, { style: ['color'] });
+executorContext.appLog() satisfies readonly AppLogRecord[];
 executorContext.target.verbs satisfies ReadonlySet<ExecutorVerb>;
 executorContext.attempt.titlePath satisfies readonly string[];
 'tapAt' satisfies ExecutorVerb;
