@@ -4,8 +4,21 @@
  * and events are typed by `devtools-protocol`.
  */
 
+import { appendFileSync } from 'node:fs';
 import type { Readable, Writable } from 'node:stream';
 import type { ProtocolMapping } from 'devtools-protocol/types/protocol-mapping.js';
+
+
+// TEMPORARY (PR 2719 flake hunt): the wire, to a file, when E2E_ELECTRON_WIRE_LOG names one. Removed before merge.
+const WIRE_LOG = process.env['E2E_ELECTRON_WIRE_LOG'];
+function wireDebug(line: string): void {
+  if (WIRE_LOG === undefined || WIRE_LOG === '') return;
+  try {
+    appendFileSync(WIRE_LOG, `${Date.now()} ${process.pid} ${line}\n`);
+  } catch {
+    // Debug output never fails a call.
+  }
+}
 
 type Commands = ProtocolMapping.Commands;
 type Events = ProtocolMapping.Events;
@@ -147,6 +160,7 @@ export class Connection {
   constructor(private readonly transport: Transport) {
     this.root = new Session(this, '');
     transport.onMessage((raw) => {
+      wireDebug(`< ${raw.slice(0, 260)}`);
       let message: Message | undefined;
       try {
         message = readMessage(raw);
@@ -173,6 +187,7 @@ export class Connection {
   send(method: string, params: unknown, sessionId: string): Promise<unknown> {
     if (this.closed) return Promise.reject(new ProtocolError(method, 'connection closed'));
     const id = this.nextId++;
+    wireDebug(`> ${id} ${method} ${sessionId.slice(0, 6)} ${JSON.stringify(params ?? {}).slice(0, 160)}`);
     this.transport.send(JSON.stringify({ id, method, params: params ?? {}, ...(sessionId === '' ? {} : { sessionId }) }));
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject, method, sessionId });
