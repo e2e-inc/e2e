@@ -260,7 +260,9 @@ test.describe('controls page', () => {
 
   test('says a window\'s renderer crashed, and reads it again once the app reloads it', async ({ screen, electron }) => {
     await electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.forcefullyCrashRenderer());
-    const crashed = await failure(screen.getByRole('heading', 'Controls').waitFor({ timeout: 1000 }));
+    // TEMPORARY (PR 2719 flake hunt), removed before merge.
+    if (process.env.E2E_DBG_SLEEP !== undefined) await new Promise((resolve) => setTimeout(resolve, Number(process.env.E2E_DBG_SLEEP)));
+    const crashed = await failure(screen.getByRole('heading', 'Controls').waitFor({ timeout: Number(process.env.E2E_DBG_TIMEOUT ?? 1000) }));
     expect(crashed).toMatchObject({ code: 'APP_NOT_OPEN', message: expect.stringContaining('renderer crashed') });
     // The crashed window is still one of the app's windows; its document cannot answer, so its title is the OS window's.
     const [crashedWindow] = electron.windows();
