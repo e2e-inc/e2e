@@ -189,6 +189,27 @@ importers:
         specifier: 7.0.2
         version: 7.0.2
 
+  apps/dom-conformance:
+    devDependencies:
+      '@e2e-dev/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@e2e-dev/dom':
+        specifier: workspace:*
+        version: link:../../packages/dom
+      '@types/node':
+        specifier: 26.6.11
+        version: 26.6.11
+      playwright-core:
+        specifier: 1.65.2
+        version: 1.65.2
+      typescript:
+        specifier: 7.0.2
+        version: 7.0.2
+      vitest:
+        specifier: 5.1.2
+        version: 5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7))
+
   apps/electron-testbed:
     dependencies:
       '@e2e-dev/electron':
@@ -484,6 +505,9 @@ importers:
 
   packages/bidi:
     dependencies:
+      '@e2e-dev/dom':
+        specifier: workspace:*
+        version: link:../dom
       chromium-bidi:
         specifier: 159.0.8154-76
         version: 159.0.8154-76(devtools-protocol@0.0.1763548)
@@ -644,6 +668,18 @@ importers:
 
   packages/desktop/npm/darwin-x64: {}
 
+  packages/dom:
+    devDependencies:
+      '@e2e-dev/core':
+        specifier: workspace:*
+        version: link:../core
+      typescript:
+        specifier: 7.0.2
+        version: 7.0.2
+      vitest:
+        specifier: 5.1.2
+        version: 5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7))
+
   packages/e2b:
     dependencies:
       agent-device:
@@ -788,6 +824,10 @@ importers:
         version: 5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7))
 
   packages/electron:
+    dependencies:
+      '@e2e-dev/dom':
+        specifier: workspace:*
+        version: link:../dom
     devDependencies:
       '@e2e-dev/core':
         specifier: workspace:*
@@ -1081,6 +1121,9 @@ importers:
 
   packages/web:
     dependencies:
+      '@e2e-dev/dom':
+        specifier: workspace:*
+        version: link:../dom
       playwright-core:
         specifier: 1.65.2
         version: 1.65.2

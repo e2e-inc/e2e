@@ -195,6 +195,10 @@ the way a user would.
   file outside the app's directory is not observed, traced, or captured
   (`src/file-bound.ts`): an Electron target has no `app.url` for core's
   file-app bound to key on.
+- `packages/dom` - the published `@e2e-dev/dom` package, internal to the
+  browser engines: the in-page reader and its wire types. An engine lists it
+  under `dependencies` as `workspace:*` (an exact version once published),
+  never as a peer. No docs page; changesets are written for maintainers.
 - `packages/bidi` - the published `@e2e-dev/bidi` package: an experimental
   browser engine on W3C WebDriver BiDi, contributing a `browser` fixture that
   is a subset of the web engine's with the same names, and a sibling of
@@ -410,6 +414,11 @@ the way a user would.
   Its windows stay hidden unless `E2E_ELECTRON_HEADED=1`. The `electron`
   job in `spec.yml` runs it under xvfb, beside the package's integration tests
   (`pnpm test:electron-testbed` by hand).
+- `apps/dom-conformance` (`@e2e-dev/dom-conformance`, private) - the golden
+  observations: the fixture pages read through `@e2e-dev/web`'s and
+  `@e2e-dev/bidi`'s readers and compared (see "Golden observations" below).
+  It imports both engines' `src/` by path, which only a private workspace
+  may do: neither engine depends on the other.
 - `examples/` — standalone user-facing projects, one per technology
   (`with-vite`, `with-next`, `with-astro`, `with-angular`, `with-expo`, `with-swiftui`,
   `with-compose`, `with-kotlin-multiplatform`, `with-flutter`, `with-maui`), each the same
@@ -693,6 +702,32 @@ the fixture project (`tests/integration/agent-ai-trace.test.ts` shows how).
   runner's trace page per test (`.e2e/results/<test>/trace.md`). Say
   which.
 
+## Golden observations
+
+`apps/dom-conformance` reads the cross-check fixture pages, and three frame
+pages of its own (`src/fixtures.ts`), through each DOM engine's intake
+(`src/intakes.ts`: web on Playwright, bidi on the same Chromium build, bidi
+on Firefox) and keeps what the in-page reader answered, before any host
+projection, beside the tree the projection built. `pnpm test:dom` runs it,
+and so does the `web` leg of `spec.yml`.
+
+- `goldens/<page>.json` is web's read of a page. Any change fails.
+- `expected/<intake>.txt` lists how another intake reads the pages
+  differently from web, one line per difference with its reason. A new
+  difference fails, and so does a listed one that stopped happening.
+- `boxes/<platform>/<intake>.json` holds every box, checked only on the
+  platform it was written on: boxes follow the host's fonts, the browser,
+  and the engine's launch (`src/normalize.ts` lists every normalization).
+  Only macOS has recorded boxes, so CI checks none: after a browser pin
+  changes, run `pnpm test:dom` on macOS and update them.
+- `E2E_DOM_GOLDENS_UPDATE=1 pnpm test:dom` rewrites all three, keeping the
+  reasons and marking new lines `TODO`, which fails until someone writes
+  one. `E2E_DOM_INTAKES=web,bidi-chromium` runs only the intakes named;
+  web always runs, as the reference.
+- A change to the reader (`packages/dom/src/in-page/read-semantics.ts`) or
+  projection (`packages/dom/src/project.ts`, and each engine's frame walk in
+  `observation.ts` and `read.ts`) runs it before the PR.
+
 ## Cross-checking the web engine's tree
 
 `packages/web/tests/integration/crosscheck.test.ts` reads every node of the
@@ -717,7 +752,7 @@ CROSSCHECK_BENCHMARK_URL=http://127.0.0.1:4280 pnpm --filter @e2e-dev/web exec v
 - Deliberate vocabulary choices (a `listitem` named from content, `box`, an
   editor host as `textbox`, Chrome's own role names) are policies at the top
   of `tests/crosscheck/crosscheck.ts`, each with its reason, not lines.
-- A reader change (`src/in-page/read-semantics.ts`) runs it before the PR.
+- A reader change (`packages/dom/src/in-page/read-semantics.ts`) runs it before the PR.
   A bug in that family starts as a fixture page line here.
 - Pages load with Playwright's clock paused (`openCheckPage`), so a timer
   cannot replace a node between the engine's read and the oracles'. Content a
