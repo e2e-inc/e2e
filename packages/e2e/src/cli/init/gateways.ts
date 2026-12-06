@@ -1,22 +1,25 @@
 /**
- * The model gateways `e2e init` offers. Each is one AI SDK provider package
- * and the line that constructs a model with it; the runner itself knows none
- * of them and takes the constructed instance. Adding a gateway is adding an
- * entry here.
+ * The providers `e2e init` offers for agent steps, read from `providers.json`
+ * at the package root. Each is one package and the line that constructs a
+ * model or an executor with it; the runner itself knows none of them and
+ * takes the constructed instance. Adding a provider is adding an entry to
+ * that file, which the wizard also fetches from GitHub (see `catalog.ts`).
  */
 
 import { isLoopbackHost } from '@e2e-dev/core/lib/internal/urls';
+import { packageVersion, readJson } from '@e2e-dev/core/lib/internal/package-version';
+import { compareVersions, parseVersion } from '../../internal/semver.ts';
+import { siblingDependency } from './versions.ts';
 
 /** The local server an OpenAI-compatible gateway points at unless an endpoint is given. */
 export const DEFAULT_ENDPOINT = 'http://127.0.0.1:11434/v1';
 
-/** What every gateway needs. zod is a peer of `ai` and every provider; npm and pnpm install peers, Yarn does not. */
+/** What every model gateway needs. zod is a peer of `ai` and every provider; npm and pnpm install peers, Yarn does not. */
 export const AI_DEPENDENCIES: Readonly<Record<string, string>> = { ai: '^7.0.0', zod: '^4.1.8' };
 
-export type GatewayId = 'vercel' | 'openrouter' | 'openai-compatible' | 'chatgpt' | 'copilot' | 'opencode-console' | 'grok';
-
 export interface GatewayPreset {
-  readonly id: GatewayId;
+  /** The `--gateway` value, and the name telemetry reports. */
+  readonly id: string;
   readonly label: string;
   readonly hint: string;
   /** Packages besides `ai` the generated config imports from. */
@@ -28,98 +31,143 @@ export interface GatewayPreset {
   readonly login?: string;
   /** The environment variables the provider authenticates with, any one of them enough; the first is the one to set. */
   readonly keys?: readonly string[];
+  /** True when a sign-in on this machine stands in for `keys`, as for a coding agent; only CI needs the key then. */
+  readonly signsInLocally?: true;
   /** The `provider` a model instance of this gateway reports, by which `e2e doctor` finds the `keys` it reads. */
   readonly provider?: string;
   /** True when the provider package sends an empty variable as the key, where the others read an empty one as unset. */
   readonly sendsEmptyKey?: true;
-  /** The model expression, with the endpoint the user typed for an OpenAI-compatible one. */
-  model(endpoint: string | undefined): string;
+  /** The agent field the expression fills: an AI SDK `model`, or an `executor` that runs the steps itself. */
+  readonly field: 'model' | 'executor';
+  /** The expression written for the field. `{model}` and `{endpoint}` become quoted strings. */
+  readonly expression: string;
+  /** The model id for `{model}` unless one is picked. */
+  readonly defaultModel?: string;
+  /** An HTTPS URL that lists the provider's models without a key, in the OpenAI `/models` shape. */
+  readonly models?: string;
 }
 
-export const GATEWAYS: readonly GatewayPreset[] = [
-  {
-    id: 'vercel',
-    label: 'Vercel AI Gateway',
-    hint: 'uses AI_GATEWAY_API_KEY from your env',
-    dependencies: {},
-    import: "import { gateway } from 'ai';",
-    comment: 'The Vercel AI Gateway serves the model id and reads AI_GATEWAY_API_KEY, or the OIDC token of a linked Vercel project.',
-    keys: ['AI_GATEWAY_API_KEY', 'VERCEL_OIDC_TOKEN'],
-    provider: 'gateway',
-    model: () => "gateway('openai/gpt-6-luna-fast')",
-  },
-  {
-    id: 'openrouter',
-    label: 'OpenRouter',
-    hint: 'uses OPENROUTER_API_KEY from your env',
-    dependencies: { '@openrouter/ai-sdk-provider': '^3.0.0' },
-    import: "import { openrouter } from '@openrouter/ai-sdk-provider';",
-    comment: 'OpenRouter serves the model id and reads OPENROUTER_API_KEY.',
-    keys: ['OPENROUTER_API_KEY'],
-    provider: 'openrouter',
-    sendsEmptyKey: true,
-    model: () => "openrouter('openai/gpt-6-luna-fast')",
-  },
-  {
-    id: 'openai-compatible',
-    label: 'OpenAI-compatible / local endpoint',
-    hint: 'any /v1 chat endpoint: Ollama, vLLM, LiteLLM, a vendor API',
-    dependencies: { '@ai-sdk/openai-compatible': '^3.0.0' },
-    import: "import { createOpenAICompatible } from '@ai-sdk/openai-compatible';",
-    comment: 'The endpoint serves the model id over the OpenAI chat API; pass apiKey when it needs one.',
-    model: (endpoint) =>
-      `createOpenAICompatible({
-        name: 'openai-compatible',
-        baseURL: ${quote(endpoint ?? DEFAULT_ENDPOINT)},
-        // apiKey: process.env.LLM_API_KEY,
-      }).chatModel('gpt-6-luna')`,
-  },
-  {
-    id: 'chatgpt',
-    label: 'ChatGPT Plus/Pro subscription',
-    hint: 'your ChatGPT plan through the Codex sign-in',
-    dependencies: { '@ai-sdk/openai': '^4.0.0' },
-    import: "import { chatgpt } from 'e2e/oauth/chatgpt';",
-    comment: 'Your ChatGPT subscription serves the model; sign in once with `e2e login openai`, `e2e models openai` lists the ids.',
-    login: 'openai',
-    model: () => "chatgpt('gpt-6-luna')",
-  },
-  {
-    id: 'copilot',
-    label: 'GitHub Copilot subscription',
-    hint: 'your Copilot plan: OpenAI, Anthropic, Google, and SpaceXSI models',
-    dependencies: { '@ai-sdk/openai-compatible': '^3.0.0', '@ai-sdk/openai': '^4.0.0' },
-    import: "import { copilot } from 'e2e/oauth/copilot';",
-    comment: 'Your GitHub Copilot subscription serves the model; sign in once with `e2e login github-copilot`, `e2e models github-copilot` lists the ids.',
-    login: 'github-copilot',
-    model: () => "copilot('claude-sonnet-5')",
-  },
-  {
-    id: 'opencode-console',
-    label: 'OpenCode Console',
-    hint: 'the models your OpenCode Console workspace serves',
-    dependencies: { '@ai-sdk/openai-compatible': '^3.0.0', '@ai-sdk/openai': '^4.0.0', '@ai-sdk/anthropic': '^4.0.0', '@ai-sdk/google': '^4.0.0' },
-    import: "import { opencodeConsole } from 'e2e/oauth/opencode-console';",
-    comment: 'Your OpenCode Console workspace serves the model; sign in once with `e2e login opencode-console`, `e2e models opencode-console` lists the ids.',
-    login: 'opencode-console',
-    model: () => "opencodeConsole('deepseek-v4.1-flash')",
-  },
-  {
-    id: 'grok',
-    label: 'SuperGrok subscription',
-    hint: 'your SuperGrok or X Premium+ plan',
-    dependencies: { '@ai-sdk/xai': '^5.0.0' },
-    import: "import { grok } from 'e2e/oauth/grok';",
-    comment: 'Your SuperGrok subscription serves the model; sign in once with `e2e login spacexsi`, `e2e models spacexsi` lists the ids.',
-    login: 'spacexsi',
-    model: () => "grok('grok-4')",
-  },
-];
+/** A control character or a Unicode line or paragraph separator, each of which ends a line of JavaScript or of a prompt. */
+export const LINE_BREAK = /[\p{Cc}\p{Zl}\p{Zp}]/u;
+const IMPORT_LINE = /^import \{ \w+ \} from '[^']+';$/u;
+const RUNNER_VERSION = parseVersion(packageVersion(import.meta.url, '../../../package.json', '0.0.0'));
 
-export function getGatewayPreset(id: GatewayId): GatewayPreset {
-  const preset = GATEWAYS.find((gateway) => gateway.id === id);
-  if (preset === undefined) throw new Error(`unknown gateway: ${id}`);
-  return preset;
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isStrings(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
+/** Whether this runner is at least `since`, the release whose package first has a provider's import. */
+function runsSince(since: string): boolean {
+  const version = parseVersion(since);
+  return version !== undefined && (RUNNER_VERSION === undefined || compareVersions(version, RUNNER_VERSION) <= 0);
+}
+
+/** The packages a fetched entry may not set a range for: the runner's own, and the ones every scaffold pins. */
+const PINNED_PACKAGE = /^(?:e2e|ai|zod|@e2e-dev\/.+)$/u;
+const PACKAGE = /^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/u;
+const RANGE = /^\^?\d+\.\d+\.\d+$/u;
+
+/**
+ * Whether a fetched entry writes only what a release could not be tricked
+ * into: one call of the function it imports, from a package it lists at a
+ * plain range (or `ai`, or this runner), with no say over the pinned packages.
+ * The shipped file is reviewed with the release and is not held to this.
+ */
+function isPlainEntry(importLine: string, expression: string, dependencies: Readonly<Record<string, unknown>>): boolean {
+  const [, binding, specifier] = /^import \{ (\w+) \} from '([^']+)';$/u.exec(importLine) ?? [];
+  const call = /^(\w+)\((?:\{model\})?\)$/u.exec(expression)?.[1];
+  const ranges = Object.entries(dependencies);
+  return binding !== undefined && call === binding
+    && (specifier === 'ai' || specifier!.startsWith('e2e/') || Object.hasOwn(dependencies, specifier!))
+    && ranges.every(([name, range]) => PACKAGE.test(name) && (name.startsWith('@e2e-dev/') ? range === 'sibling' : !PINNED_PACKAGE.test(name) && typeof range === 'string' && RANGE.test(range)));
+}
+
+/**
+ * One `providers.json` entry, or undefined for one this CLI cannot write: a
+ * field it does not know how to fill, a shape it does not read, a `since`
+ * newer than this runner, whose package may lack the import, or a fetched
+ * entry that is not plain (see {@link isPlainEntry}).
+ */
+function parsePreset(entry: unknown, fetched: boolean): GatewayPreset | undefined {
+  if (!isRecord(entry)) return undefined;
+  const text = (key: string): string | undefined => {
+    const value = entry[key];
+    return typeof value === 'string' && value !== '' ? value : undefined;
+  };
+  const [id, label, hint, comment, expression, importLine] = ['id', 'label', 'hint', 'comment', 'expression', 'import'].map(text);
+  const { dependencies, keys } = entry;
+  const field = entry['field'] ?? 'model';
+  const [login, provider, defaultModel, models, since] = ['login', 'provider', 'defaultModel', 'models', 'since'].map(text);
+  if (id === undefined || label === undefined || hint === undefined || comment === undefined || expression === undefined || importLine === undefined) return undefined;
+  if (!/^[a-z0-9][a-z0-9-]*$/u.test(id) || id === 'none' || !IMPORT_LINE.test(importLine)) return undefined;
+  // Each is written on one line: the label and hint in the prompt, the comment behind `//` in the config, the model id in a string.
+  if ([label, hint, comment].some((line) => LINE_BREAK.test(line))) return undefined;
+  if (defaultModel !== undefined && LINE_BREAK.test(defaultModel)) return undefined;
+  if (field !== 'model' && field !== 'executor') return undefined;
+  if (!isRecord(dependencies) || (keys !== undefined && !isStrings(keys))) return undefined;
+  // A key is written into the CI pipeline as a variable name, and a login into the `e2e login` line as an argument.
+  if (keys?.some((key) => !/^[A-Z_][A-Z0-9_]*$/u.test(key)) === true || (login !== undefined && !/^[a-z0-9-]+$/u.test(login))) return undefined;
+  if (fetched && !isPlainEntry(importLine, expression, dependencies)) return undefined;
+  const ranges = Object.entries(dependencies).map(([name, range]) => [name, range === 'sibling' ? siblingDependency(name)[name] : range] as const);
+  if (!ranges.every((pair): pair is readonly [string, string] => typeof pair[1] === 'string')) return undefined;
+  if (expression.includes('{model}') && defaultModel === undefined) return undefined;
+  if (models !== undefined && !(URL.canParse(models) && new URL(models).protocol === 'https:')) return undefined;
+  if (since !== undefined && !runsSince(since)) return undefined;
+  return {
+    id,
+    label,
+    hint,
+    dependencies: Object.fromEntries(ranges),
+    import: importLine,
+    comment,
+    field,
+    expression,
+    ...(login === undefined ? {} : { login }),
+    ...(keys === undefined ? {} : { keys }),
+    ...(entry['signsInLocally'] === true ? { signsInLocally: true } : {}),
+    ...(provider === undefined ? {} : { provider }),
+    ...(entry['sendsEmptyKey'] === true ? { sendsEmptyKey: true } : {}),
+    ...(defaultModel === undefined ? {} : { defaultModel }),
+    ...(models === undefined ? {} : { models }),
+  };
+}
+
+/**
+ * The entries of a `providers.json` document this CLI can write, the first
+ * of each id; none for another shape. A `fetched` document did not ship with
+ * this release, so its entries are held to {@link isPlainEntry}.
+ */
+export function parseGateways(document: unknown, fetched: boolean): GatewayPreset[] {
+  if (!isRecord(document) || !Array.isArray(document['providers'])) return [];
+  const presets = new Map<string, GatewayPreset>();
+  for (const preset of document['providers'].flatMap((entry) => parsePreset(entry, fetched) ?? [])) {
+    if (!presets.has(preset.id)) presets.set(preset.id, preset);
+  }
+  return [...presets.values()];
+}
+
+/** The providers this release ships, which the flags, `e2e doctor`, and a re-run on an existing config go by. */
+export const GATEWAYS: readonly GatewayPreset[] = parseGateways(readJson(import.meta.url, '../../../providers.json'), false);
+
+/** Whether the provider's expression points at a base URL the user gives. */
+export function takesEndpoint(preset: GatewayPreset): boolean {
+  return preset.expression.includes('{endpoint}');
+}
+
+/** Whether the provider's expression names a model id. */
+export function takesModel(preset: GatewayPreset): boolean {
+  return preset.expression.includes('{model}');
+}
+
+/** The provider's expression with the chosen model id and endpoint, or its defaults, written in. */
+export function renderExpression(preset: GatewayPreset, choice: { readonly model?: string | undefined; readonly endpoint?: string | undefined }): string {
+  // One pass, so a model id that spells a placeholder stays text.
+  return preset.expression.replaceAll(/\{(model|endpoint)\}/gu, (_placeholder, name: string) =>
+    quote(name === 'model' ? choice.model ?? preset.defaultModel ?? '' : choice.endpoint ?? DEFAULT_ENDPOINT));
 }
 
 /**
