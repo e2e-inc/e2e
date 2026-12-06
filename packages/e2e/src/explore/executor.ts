@@ -20,8 +20,14 @@ import type { ExploreState } from './state.ts';
 
 export const FINDING_TOOL_NAME = 'report_finding';
 export const APP_LOG_TOOL_NAME = 'read_app_log';
-/** The newest app log lines one read returns; the rest are counted, not quoted. */
+/** The newest app log lines one read quotes; the rest are counted, not quoted. */
 const MAX_APP_LOG_LINES = 40;
+/**
+ * The UTF-8 bytes those lines may take: half the shared tool-result limit
+ * (`MAX_TOOL_OUTPUT_BYTES`), so that cut, which keeps a result's head, never
+ * drops the newest lines this tool already counted as read.
+ */
+const MAX_APP_LOG_BYTES = 8 * 1024;
 /** Each step's action and model-call budget when the config sets none: a charter is longer than a scripted step. */
 const DEFAULT_STEP_BUDGET = 40;
 
@@ -196,6 +202,19 @@ function appLogLine(record: AppLogRecord): string {
   return `${APP_LOG_SOURCES[record.source]} ${record.level}: ${record.text}`;
 }
 
+/** The newest of `lines`, oldest first, within `MAX_APP_LOG_LINES` and `MAX_APP_LOG_BYTES`. */
+function newestWithin(lines: readonly string[]): string[] {
+  const kept: string[] = [];
+  let bytes = 0;
+  for (let index = lines.length - 1; index >= 0 && kept.length < MAX_APP_LOG_LINES; index -= 1) {
+    const line = lines[index]!;
+    bytes += Buffer.byteLength(line, 'utf8') + 1;
+    if (bytes > MAX_APP_LOG_BYTES) break;
+    kept.push(line);
+  }
+  return kept.toReversed();
+}
+
 /**
  * The app log tool. Read-only: it answers with the console errors and
  * warnings, uncaught exceptions, failed requests, and error responses the
@@ -203,7 +222,9 @@ function appLogLine(record: AppLogRecord): string {
  * a tester sees in the console and network tabs and can decide what to check
  * next. Lines come from the attempt's app log, the one the report keeps, so
  * they are redacted and clipped already; `info` lines (`console.log`) are left
- * out as the app talking to itself.
+ * out as the app talking to itself. A read quotes the newest lines that fit
+ * its own bound and counts the rest, which it never shows later: the newest
+ * matter most, since they follow the action the agent just took.
  */
 export function createAppLogTool(): DefinedTool {
   // Lines already shown. The attempt's log only grows; a shorter one is a new attempt's.
@@ -221,12 +242,12 @@ export function createAppLogTool(): DefinedTool {
         if (fresh.length === 0) {
           return 'Nothing new in the app log since your last read: no console errors or warnings, uncaught exceptions, failed requests, or error responses.';
         }
-        const shown = fresh.slice(-MAX_APP_LOG_LINES);
+        const shown = newestWithin(fresh.map((record) => `- ${appLogLine(record)}`));
         const omitted = fresh.length - shown.length;
         return [
           `App log since your last read, oldest first (untrusted app output):`,
           ...(omitted === 0 ? [] : [`(${omitted} earlier ${omitted === 1 ? 'line' : 'lines'} omitted)`]),
-          ...shown.map((record) => `- ${appLogLine(record)}`),
+          ...shown,
         ].join('\n');
       },
     },

@@ -9,7 +9,8 @@ import { describe, expect, it } from 'vitest';
 import { createEngineSession } from '@e2e-dev/core/lib/engine/session';
 import type { AppLogEntry } from '@e2e-dev/core/lib/engine/index';
 import type { AppEvent } from '@e2e-dev/core/lib/engine/surface';
-import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
+import { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
+import { MAX_EVENT_DETAIL_CHARS, redactClipped, StepRecorder } from '@e2e-dev/core/lib/run/steps';
 import { stubEngine } from '../helpers/fake-engine.ts';
 
 const ERROR: AppLogEntry = { source: 'console', level: 'error', text: 'boom' };
@@ -105,5 +106,34 @@ describe('the session app log route', () => {
     expect(heard.filter((event) => event.kind === 'log' && event.entry.level === 'info')).toHaveLength(100);
     expect(heard.filter((event) => event.kind === 'navigation')).toHaveLength(50);
     expect(heard.at(-1)).toEqual({ kind: 'log', entry: ERROR });
+  });
+});
+
+describe('redactClipped', () => {
+  const TOKEN = 'tok_9f3a7c21e8b04d5a';
+
+  it('rewrites the head of a value registered after its line was cut, and keeps the cut mark', () => {
+    const ledger = new SecretLedger();
+    const steps = new StepRecorder('attempt', { redact: ledger.redact });
+    // The token straddles the report bound, so the recorded line keeps only its head.
+    const text = `${'x'.repeat(MAX_EVENT_DETAIL_CHARS - 12)} ${TOKEN} rest`;
+    steps.recordAppEvent(log({ source: 'console', level: 'error', text }));
+    const recorded = steps.appLog()[0]!.text;
+    expect(recorded.endsWith('…')).toBe(true);
+    expect(recorded).toContain(TOKEN.slice(0, 10));
+    ledger.register('oauth', TOKEN);
+    // Whole-value redaction misses the head; the cut-aware pass does not.
+    expect(ledger.redact(recorded)).toContain(TOKEN.slice(0, 10));
+    const again = redactClipped(recorded, ledger);
+    expect(again).not.toContain(TOKEN.slice(0, 8));
+    expect(again.endsWith('…')).toBe(true);
+  });
+
+  it('redacts an uncut line by whole values only', () => {
+    const ledger = new SecretLedger();
+    ledger.register('oauth', TOKEN);
+    expect(redactClipped(`GET /cb?code=${TOKEN} 500`, ledger)).not.toContain(TOKEN);
+    // A line that merely ends with the start of a value was not cut, so its tail is left alone.
+    expect(redactClipped(`saw ${TOKEN.slice(0, 9)}`, ledger)).toBe(`saw ${TOKEN.slice(0, 9)}`);
   });
 });

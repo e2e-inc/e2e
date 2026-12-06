@@ -78,7 +78,14 @@ errors and warnings, uncaught exceptions, failed requests, and responses with
 an error status. A save that shows "Saved" while its request got a 500 is a
 finding, with the log line as the evidence. The lines are the ones the report
 keeps under the step, redacted the same way. `console.log` output stays out.
-Available from `e2e` 0.27.0.
+
+What the log holds depends on the engine: the web engine records all four
+kinds, while an engine that records no network events, such as BiDi,
+shows console output and exceptions only. A request that fails after the
+agent's last read, such as one still pending when the run ends, is in the
+report's app log but in no finding. For an app opened from a `file:` URL the
+log is withheld, as screens outside the app's directory are. Available from
+`e2e` 0.27.0.
 
 ## Check other screen sizes
 
