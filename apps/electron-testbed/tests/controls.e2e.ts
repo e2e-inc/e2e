@@ -179,6 +179,8 @@ test.describe('controls page', () => {
   test('checks a box its app replaces, unchecks a custom radio, and refuses to fill a field no user reaches', async ({ screen }) => {
     await screen.getByTestId('replace-box').check();
     await expect(screen.getByTestId('replace-box')).toHaveCount(0);
+    // The text the app put in its place has no element of its own: it reads as its container's.
+    expect(await screen.tree()).toMatch(/Saved(?! draft)/);
     await screen.getByTestId('aria-radio').uncheck();
     await expect(screen.getByTestId('aria-radio')).toHaveAttribute('aria-checked', 'false');
     const hidden = await failure(screen.getByTestId('hidden-date').fill('2026-01-01', { timeout: 500 }));

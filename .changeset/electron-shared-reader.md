@@ -5,7 +5,7 @@
 '@e2e-dev/web': patch
 ---
 
-`@e2e-dev/electron` reads a window with the in-page reader `web()` and `bidi()` use, so an Electron window has the roles, names, and values a web page has. Observations and locators can change for an existing test:
+`@e2e-dev/electron` reads a window with the in-page reader `web()` and `bidi()` use, so an Electron window has the roles, names, and values a web page has, except inside iframes, which Electron still does not enter. Observations and locators can change for an existing test:
 
 - Roles and names follow the web engines' rules where Chromium's accessibility tree named a node differently.
 - A locator finds content behind a modal dialog; acting on it is still refused.

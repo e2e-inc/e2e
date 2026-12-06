@@ -15,7 +15,8 @@ on an Electron target unchanged.
 > [release notes](https://github.com/e2e-inc/e2e/releases) before you upgrade.
 
 It is also the reference for an engine built outside this repository: it
-imports only `@e2e-dev/core/engine` and speaks the DevTools protocol itself,
+imports only `@e2e-dev/core/engine` and the reader the web engines share
+(`@e2e-dev/dom`), and speaks the DevTools protocol itself,
 with no automation library and never another engine.
 
 ## Install

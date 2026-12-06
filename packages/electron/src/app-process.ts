@@ -396,8 +396,10 @@ export class AppProcess {
       navigatedTo(url);
     });
     followOtherRenderers(page, session, browser);
+    // The window was held for the scripts (`watch`). A held window answers nothing until it runs, so the release is sent
+    // behind them without waiting for their answers: the session takes its commands in order. One attached while it
+    // already ran is not waiting, and the release does nothing.
     installReaderScripts(session).catch(() => undefined);
-    // The window was held for them (`watch`); one attached while it already ran is not waiting, and this does nothing.
     session.send('Runtime.runIfWaitingForDebugger').catch(() => undefined);
     const enabled = session.send('Page.enable');
     for (const start of [
