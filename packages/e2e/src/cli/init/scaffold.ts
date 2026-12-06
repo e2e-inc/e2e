@@ -20,11 +20,12 @@ export interface ScaffoldModel {
  */
 function agentConfig(model: ScaffoldModel): string {
   const preset = model.gateway;
+  // `system` is the built-in agent's prompt, and the config refuses it beside an executor, which brings its own.
+  const system = preset.field === 'model' ? "\n      system: 'You are a thorough QA agent. Verify every outcome.'," : '';
   return `  // ${preset.comment}
   agents: {
     default: {
-      ${preset.field}: ${renderExpression(preset, model).replaceAll('\n', '\n      ')},
-      system: 'You are a thorough QA agent. Verify every outcome.',
+      ${preset.field}: ${renderExpression(preset, model).replaceAll('\n', '\n      ')},${system}
     },
   },`;
 }

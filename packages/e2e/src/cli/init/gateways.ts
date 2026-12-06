@@ -47,6 +47,8 @@ export interface GatewayPreset {
   readonly models?: string;
 }
 
+/** A control character or a Unicode line or paragraph separator, each of which ends a line of JavaScript or of a prompt. */
+export const LINE_BREAK = /[\p{Cc}\p{Zl}\p{Zp}]/u;
 const IMPORT_LINE = /^import \{ \w+ \} from '[^']+';$/u;
 const RUNNER_VERSION = parseVersion(packageVersion(import.meta.url, '../../../package.json', '0.0.0'));
 
@@ -103,9 +105,11 @@ function parsePreset(entry: unknown, fetched: boolean): GatewayPreset | undefine
   if (id === undefined || label === undefined || hint === undefined || comment === undefined || expression === undefined || importLine === undefined) return undefined;
   if (!/^[a-z0-9][a-z0-9-]*$/u.test(id) || id === 'none' || !IMPORT_LINE.test(importLine)) return undefined;
   // Each is written on one line: the label and hint in the prompt, the comment behind `//` in the config.
-  if ([label, hint, comment].some((line) => /\p{Cc}/u.test(line))) return undefined;
+  if ([label, hint, comment].some((line) => LINE_BREAK.test(line))) return undefined;
   if (field !== 'model' && field !== 'executor') return undefined;
   if (!isRecord(dependencies) || (keys !== undefined && !isStrings(keys))) return undefined;
+  // A key is written into the CI pipeline as a variable name, and a login into the `e2e login` line as an argument.
+  if (keys?.some((key) => !/^[A-Z_][A-Z0-9_]*$/u.test(key)) === true || (login !== undefined && !/^[a-z0-9-]+$/u.test(login))) return undefined;
   if (fetched && !isPlainEntry(importLine, expression, dependencies)) return undefined;
   const ranges = Object.entries(dependencies).map(([name, range]) => [name, range === 'sibling' ? siblingDependency(name)[name] : range] as const);
   if (!ranges.every((pair): pair is readonly [string, string] => typeof pair[1] === 'string')) return undefined;

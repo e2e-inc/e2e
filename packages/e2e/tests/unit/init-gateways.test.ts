@@ -56,7 +56,9 @@ describe('init gateway scaffolds', () => {
       expect(acp('index.ts')).toMatch(new RegExp(`export \\{[^}]*\\b${binding}\\b[^}]*\\} from`, 'u'));
       expect(renderExpression(gateway, {})).toBe(`${binding}()`);
       const adapter = Object.keys(gateway.dependencies).find((name) => name !== '@e2e-dev/acp');
-      expect(acp('presets.ts')).toContain(`'${adapter}'`);
+      // The adapter the preset's own launch starts, not one named anywhere in the file.
+      const launch = new RegExp(`export function ${binding}Launch\\b[\\s\\S]*?(?=\\nexport function |$)`, 'u').exec(acp('presets.ts'))?.[0];
+      expect(launch).toContain(`'${adapter}'`);
     },
   );
 

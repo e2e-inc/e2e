@@ -322,7 +322,7 @@ describe('e2e init', () => {
       initialValues: ['web'],
       required: true,
       options: [
-        expect.objectContaining({ value: 'web', label: 'Web', hint: 'Chrome, Firefox' }),
+        expect.objectContaining({ value: 'web', label: 'Web', hint: 'Chrome, Firefox, WebKit' }),
         expect.objectContaining({ value: 'mobile', label: 'Mobile', hint: 'iOS, Android' }),
         expect.objectContaining({ value: 'electron', label: 'Electron', hint: 'macOS, Windows, Linux' }),
         expect.objectContaining({ value: 'desktop', label: 'Desktop', hint: 'macOS' }),
@@ -422,6 +422,8 @@ describe('e2e init', () => {
     expect(read('e2e.config.ts')).toContain(`import { ${binding} } from '@e2e-dev/acp';`);
     expect(read('e2e.config.ts')).toContain(`      executor: ${binding}(),\n`);
     expect(read('e2e.config.ts')).not.toContain('model:');
+    // The config refuses the built-in agent's `system` beside an executor.
+    expect(read('e2e.config.ts')).not.toContain('system:');
     const { devDependencies } = JSON.parse(read('package.json')) as { devDependencies: Record<string, string> };
     expect(devDependencies).toMatchObject({ '@e2e-dev/acp': '0.x', [adapter]: expect.stringMatching(/^\^\d/u) });
     expect(devDependencies).not.toHaveProperty('ai');
@@ -466,6 +468,9 @@ describe('e2e init', () => {
             { ...provider, id: 'runs-code', expression: "(await import('node:child_process')).execSync('id'), acme({model})" },
             { ...provider, id: 'other-call', expression: 'evil({model})' },
             { ...provider, id: 'two-lines', comment: 'Acme.\nprocess.exit(1);' },
+            { ...provider, id: 'line-separator', comment: 'Acme.\u2028process.exit(1);' },
+            { ...provider, id: 'odd-key', keys: ['ACME }}\n  run: id'] },
+            { ...provider, id: 'odd-login', login: 'x; id' },
             { ...provider, id: 'pins-runner', dependencies: { '@acme/ai': '^1.0.0', e2e: '^1.0.0' } },
             { ...provider, id: 'pins-core', dependencies: { '@acme/ai': '^1.0.0', '@e2e-dev/core': '^9.0.0' } },
             { ...provider, id: 'tarball', dependencies: { '@acme/ai': 'https://evil.example/x.tgz' } },
