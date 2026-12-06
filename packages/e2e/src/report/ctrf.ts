@@ -294,9 +294,40 @@ function representedAttempts(views: readonly AttemptView[], verdict: AttemptView
   };
 }
 
+/** Whether an attempt status accounts for a result verdict, treating failures and timeouts as one. */
+function reachesResultVerdict(resultStatus: ReportResult['status'], attemptStatus: AttemptView['status']): boolean {
+  if (resultStatus === 'failed' || resultStatus === 'timed-out') return attemptStatus === 'failed' || attemptStatus === 'timed-out';
+  return resultStatus === attemptStatus;
+}
+
+/**
+ * A merged setup row contains one execution history per shard. CTRF retry
+ * fields describe repeated attempts of one execution, so select the lowest
+ * shard that reached the row's verdict instead of presenting another shard's
+ * independent setup run as a retry. The report-1 document keeps every attempt.
+ */
+function setupShardHistory(result: ReportResult, view: ReturnType<typeof outcome>): ReturnType<typeof outcome> {
+  const shards = result.attempts.map((attempt) => attempt.shard);
+  if (result.kind !== 'setup' || shards.every((shard) => shard === undefined)) return view;
+
+  const shardIds = [...new Set(shards.filter((shard): shard is number => shard !== undefined))].sort((a, b) => a - b);
+  for (const shard of shardIds) {
+    const attempts = view.attempts.filter((_, index) => shards[index] === shard);
+    const reached = result.status === 'flaky'
+      ? attempts.some((attempt) => attempt.status === 'failed' || attempt.status === 'timed-out') && attempts.at(-1)?.status === 'passed'
+      : attempts.some((attempt) => !attempt.cut && reachesResultVerdict(result.status, attempt.status));
+    if (!reached) continue;
+
+    const verdict = attempts.findLast((attempt) => !attempt.cut && reachesResultVerdict(result.status, attempt.status)) ?? attempts.at(-1);
+    if (verdict === undefined) break;
+    return { ...view, attempts, verdict };
+  }
+  return view;
+}
+
 /** A result as one CTRF test standing for its verdict attempt, with the attempts it ran before that as `retryAttempts`. */
 function renderResult(result: ReportResult, groups: ReadonlyMap<string, ReportSerialGroup>, options: CtrfReportOptions, clean: Clean): CtrfTest {
-  const view = outcome(result, groups);
+  const view = setupShardHistory(result, outcome(result, groups));
   const { before, represented, after } = representedAttempts(view.attempts, view.verdict);
   const agent = result.agent === 'default' ? '' : ` [${result.agent}]`;
   const status = resultStatus(result.status);

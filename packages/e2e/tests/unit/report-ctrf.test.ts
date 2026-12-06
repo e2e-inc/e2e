@@ -95,6 +95,67 @@ describe('renderCtrfReport', () => {
     expect(test).toMatchObject({ name: 'tests/auth.e2e.ts > auth > signs in [web]', type: 'setup', labels: { agent: 'default', repeat: 0 } });
   });
 
+  it('does not count independent setup executions from other shards as retries', () => {
+    const [passed] = tests(
+      doc({
+        results: [
+          reportResult({
+            kind: 'setup',
+            status: 'passed',
+            attempts: [
+              reportAttempt({ id: 'shard-1-pass', shard: 1, index: 0 }),
+              reportAttempt({ id: 'shard-2-pass', shard: 2, index: 0 }),
+            ],
+          }),
+        ],
+      }),
+    );
+    expect(passed).toMatchObject({ attemptId: 'shard-1-pass', status: 'passed' });
+    expect(passed).not.toHaveProperty('retries');
+    expect(passed).not.toHaveProperty('retryAttempts');
+    expect(passed?.extra?.[KEY]).not.toHaveProperty('cutAttempts');
+
+    const [failed] = tests(
+      doc({
+        results: [
+          reportResult({
+            kind: 'setup',
+            status: 'failed',
+            attempts: [
+              reportAttempt({ id: 'shard-1-fail', shard: 1, index: 0, status: 'failed' }),
+              reportAttempt({ id: 'shard-2-pass', shard: 2, index: 0 }),
+            ],
+          }),
+        ],
+      }),
+    );
+    expect(failed).toMatchObject({ attemptId: 'shard-1-fail', status: 'failed' });
+    expect(failed).not.toHaveProperty('retries');
+    expect(failed).not.toHaveProperty('retryAttempts');
+    expect(failed?.extra?.[KEY]).not.toHaveProperty('cutAttempts');
+  });
+
+  it('keeps genuine setup retries inside the selected shard history', () => {
+    const [test] = tests(
+      doc({
+        results: [
+          reportResult({
+            kind: 'setup',
+            status: 'flaky',
+            attempts: [
+              reportAttempt({ id: 'shard-1-fail', shard: 1, index: 0, status: 'failed' }),
+              reportAttempt({ id: 'shard-1-pass', shard: 1, index: 1, startedAt: LATER }),
+              reportAttempt({ id: 'shard-2-pass', shard: 2, index: 0 }),
+            ],
+          }),
+        ],
+      }),
+    );
+    expect(test).toMatchObject({ attemptId: 'shard-1-pass', status: 'passed', rawStatus: 'flaky', flaky: true, retries: 1 });
+    expect(test?.retryAttempts?.map((attempt: Json) => attempt.attemptId)).toEqual(['shard-1-fail']);
+    expect(test?.extra?.[KEY]).not.toHaveProperty('cutAttempts');
+  });
+
   it('counts suites from the tests the file lists, not from results the selection left out', () => {
     const other = reportResult({ id: 'result-2', file: 'tests/other.e2e.ts', selected: false, status: 'skipped', skip: { cause: 'filtered', reason: 'not selected' }, attempts: [] });
     expect(render(doc({ results: [reportResult(), other] })).results.summary).toMatchObject({ tests: 1, suites: 1 });
