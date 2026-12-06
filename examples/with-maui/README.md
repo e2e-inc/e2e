@@ -10,9 +10,7 @@ is in `e2e/`, next to the .NET project.
 
 Install the [.NET 10 SDK](https://dotnet.microsoft.com/download) and the
 MAUI workload with `dotnet workload install maui`, or `maui-android` on
-Linux, where the project builds for Android only. Run both from this
-folder: [global.json](global.json) keeps `dotnet` on SDK 10 when a newer
-SDK is installed, whose workloads target another .NET. Add the Android SDK with
+Linux, where the project builds for Android only. Add the Android SDK with
 an emulator, Xcode with an iOS simulator, or both. Start an emulator or
 simulator, then build and install the app from this folder:
 
