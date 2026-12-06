@@ -6,7 +6,7 @@
  * keys and runs on `{}`.
  */
 
-import type { ModelMessage, ToolSet } from 'ai';
+import type { ModelMessage, ToolExecutionOptions, ToolSet } from 'ai';
 import { z } from 'zod';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { aiSdk, loadAiSdk } from '@e2e-dev/core/lib/agent/ai-sdk';
@@ -16,7 +16,7 @@ import { GRAMMAR_TOOL_NAMES } from '@e2e-dev/core/lib/agent/action-names';
 import { createGrammarTools, createVerdictTool, grammarTools } from '@e2e-dev/core/lib/agent/primitives';
 import { createBuiltInAgent, createProjectTools } from '@e2e-dev/core/lib/agent/default-agent';
 import { createToolLoopExecutor } from '@e2e-dev/core/lib/agent/tool-loop';
-import { defineTool } from '@e2e-dev/core/lib/agent/tool';
+import { defineTool, getToolContext } from '@e2e-dev/core/lib/agent/tool';
 import { fakeExecutorContext, wholeVocabularyContexts } from '../helpers/fake-executor-context.ts';
 import { installFakeLoopModel, loopCalls } from '../helpers/fake-loop-model.ts';
 
@@ -258,6 +258,17 @@ it('offers read-only project tools alongside assertion exploration', () => {
   };
   expect(Object.keys(createProjectTools({ ...context, step: { ...context.step, kind: 'assert' } }, tools))).toEqual(['read_status']);
   expect(Object.keys(createProjectTools(context, tools))).toEqual(['read_status', 'write_status']);
+});
+
+it('hands a read-only project tool the step\'s app log and refuses it to a mutating one', async () => {
+  const { context } = fakeExecutorContext();
+  const logged = [{ source: 'network', level: 'error', text: 'GET /api 500', at: '2026-12-06T10:00:00.000Z' }] as const;
+  const reading = (mutates: boolean) =>
+    defineTool({ inputSchema: z.object({}), execute: async (_input: object, options: ToolExecutionOptions<unknown>) => getToolContext(options).appLog().map((entry) => entry.text).join() }, { mutates });
+  const tools = createProjectTools({ ...context, appLog: () => logged }, { peek: reading(false), poke: reading(true) });
+  const options = { toolCallId: 'call', messages: [] } as unknown as ToolExecutionOptions<unknown>;
+  expect(await tools.peek!.execute!({}, options)).toBe('GET /api 500');
+  await expect(tools.poke!.execute!({}, options)).rejects.toThrow('only read-only tools may read the app log');
 });
 
 it('drops an inconclusive code from an act verdict and keeps it on an assertion', async () => {

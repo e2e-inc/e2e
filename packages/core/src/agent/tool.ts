@@ -73,10 +73,10 @@ export function isDefinedTool(value: unknown): value is DefinedTool {
 
 /**
  * The harness capabilities a project tool reaches through `getToolContext`:
- * observing the screen and reading rendered node properties (read-only
- * tools only), and keeping a screenshot artifact of the step.
+ * observing the screen, reading rendered node properties, and reading the
+ * app log (read-only tools only), and keeping a screenshot artifact of the step.
  */
-export type ToolContext = Pick<StepExecutorContext, 'observe' | 'read' | 'attachScreenshot'>;
+export type ToolContext = Pick<StepExecutorContext, 'observe' | 'read' | 'appLog' | 'attachScreenshot'>;
 
 /** The capabilities the built-in agent supplied to the running tool. */
 export function getToolContext(options: object): ToolContext {
@@ -88,6 +88,9 @@ export function getToolContext(options: object): ToolContext {
     observe: context.observe,
     read: typeof context.read === 'function' ? context.read : async () => {
       throw new AgentError('POLICY_DENIED', 'this tool host cannot read node properties');
+    },
+    appLog: typeof context.appLog === 'function' ? context.appLog : () => {
+      throw new AgentError('POLICY_DENIED', 'this tool host cannot read the app log');
     },
     attachScreenshot: context.attachScreenshot,
   };

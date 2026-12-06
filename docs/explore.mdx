@@ -69,6 +69,17 @@ reproduce it and, when possible, a screenshot. Compare each finding with
 its evidence before you act on it. For the other exit codes, the JSON
 report, and artifact paths, see the [CLI reference](/reference/cli#e2e-explore).
 
+## Errors the screen hides
+
+The agent reads the app log as a tester keeps the console and network tabs
+open. After a submit, a save, or a screen that loads data, it calls
+`read_app_log`, which lists what the app logged since its last read: console
+errors and warnings, uncaught exceptions, failed requests, and responses with
+an error status. A save that shows "Saved" while its request got a 500 is a
+finding, with the log line as the evidence. The lines are the ones the report
+keeps under the step, redacted the same way. `console.log` output stays out.
+Available from `e2e` 0.27.0.
+
 ## Check other screen sizes
 
 When the target's engine can resize the viewport (the web engine can), a

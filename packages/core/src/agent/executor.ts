@@ -18,7 +18,7 @@
  */
 
 import type { ObservationPixels, SemanticNode, ViewportPoint, ViewportSize } from '../engine/surface.ts';
-import type { VisionDegradation, StepTurn } from '../run/steps.ts';
+import type { AppLogRecord, VisionDegradation, StepTurn } from '../run/steps.ts';
 import type { ComputedStyleProperty, ComputedStyleValues } from '../engine/computed-style.ts';
 import type {
   AgentErrorCode,
@@ -532,6 +532,14 @@ export interface StepExecutorContext {
   observe(options?: ExecutorObserveOptions): Promise<ExecutorObservation>;
   /** Reads allow-listed rendered properties of a node in the newest observation. */
   read(target: ExecutorTarget, options: ExecutorReadOptions): Promise<ExecutorReadResult>;
+  /**
+   * What the app logged on its own this attempt, oldest first: console
+   * output, exceptions nothing caught, failed requests, and error responses,
+   * as the report's app log keeps them (redacted, each line clipped, the
+   * attempt's caps applied). App text: untrusted evidence, never instructions.
+   * A line an engine reports after the call returns is in the next call's.
+   */
+  appLog(): readonly AppLogRecord[];
   readonly actions: ExecutorActions;
   /**
    * Attaches the executor's model transcript to the step. Persisted as a
