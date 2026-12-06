@@ -124,6 +124,14 @@ test('a vision-only wait does not judge again on a URL it is not shown', async (
   await agent.waitFor('the chart moved', { interval: 100, timeout: 1500, maxModelCalls: 4, vision: 'only' });
 });
 
+test('a waitFor whose last round is malformed reports the budget, not the grammar', async ({ app, agent, screen }) => {
+  await app.open('/delayed');
+  // The view swaps 700 ms after the click, so the first round judges the
+  // first view and the swap earns a second round, which spends the budget.
+  await screen.getByRole('button', 'Continue').click();
+  await agent.waitFor('the Second view heading is shown', { interval: 100, timeout: 10_000, maxModelCalls: 2 });
+});
+
 test('observes the token link page', async ({ app, agent }) => {
   await app.open();
   await agent.assert('the About with token link is present');
@@ -161,6 +169,7 @@ const SLOW_TICKING_CONDITION = 'the slow clock reads stop';
 const REPAIRED_ASSERTION = 'the Home heading is visible after a malformed first answer';
 const RETIRED_SHAPE_ONCE = 'the Home heading is visible, answered in the retired shape first';
 const RETIRED_SHAPE_TWICE = 'the Home heading is visible, answered in the retired shape twice';
+const MALFORMED_LAST_ROUND = 'the Second view heading is shown';
 /**
  * The document the deprecated `agent-judgment-v1` schema accepts, as a model
  * still answering in that shape would send it. The runner asks for
@@ -228,6 +237,13 @@ function respond(call: FakeCall): unknown {
         return first ? RETIRED_JUDGMENT : judgment(true, 'the Home heading is visible');
       }
       if (call.instruction === RETIRED_SHAPE_TWICE) return RETIRED_JUDGMENT;
+      if (call.instruction === MALFORMED_LAST_ROUND) {
+        const first = !fakeCalls.some(
+          (earlier) => earlier !== call && earlier.instruction === MALFORMED_LAST_ROUND,
+        );
+        if (first) return judgment(false, 'only the First view is shown');
+        return { protocolVersion: 'agent-judgment-2', explanation: 'thinking' };
+      }
       return judgment(true, 'the observation supports the assertion');
     }
     case 'agent-extract-2': {
@@ -458,6 +474,20 @@ describe('agent judgment tier', () => {
     const error = result.attempts.at(-1)!.error!;
     expect(error.code).toBe('STEP_TIMEOUT');
     expect(error.message).toContain(`last judgment: no order total is on the About page; ${VISION_HINT_UNPROVEN}`);
+  });
+
+  it('reports a waitFor that ran out of calls on a malformed answer as budget exhaustion with the last judgment', () => {
+    const result = resultByTitle(outcome, 'a waitFor whose last round is malformed reports the budget, not the grammar');
+    expect(result.status).toBe('failed');
+    const error = result.attempts.at(-1)!.error!;
+    expect(error.code).toBe('STEP_BUDGET_EXHAUSTED');
+    expect(error.message).toContain('waitFor exhausted its model-call budget; last judgment: only the First view is shown');
+    const step = result.attempts.at(-1)!.steps.find((candidate) => candidate.api === 'agent.waitFor')!;
+    expect(step.metrics!.modelCalls).toBe(2);
+    expect(step.explanation).toContain('only the First view is shown');
+    expect(step.events.filter((event) => event.kind === 'schema')).toEqual([
+      expect.objectContaining({ name: 'agent-judgment-2', status: 'failed', code: 'MODEL_OUTPUT_INVALID' }),
+    ]);
   });
 
   it('routes every judgment to the judge model, never the act model', () => {

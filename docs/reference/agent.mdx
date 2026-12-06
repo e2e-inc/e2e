@@ -288,6 +288,11 @@ changing, 100 through 60000 ms.
 | `STEP_BUDGET_EXHAUSTED` | The budget ran out. |
 | `INVALID_ARGUMENT` | An out-of-range option, invalid `params`, or an option `waitFor` does not take. |
 
+When the last call the budget or deadline allows returns an answer outside
+the grammar, the step still fails with `STEP_BUDGET_EXHAUSTED` or
+`STEP_TIMEOUT` and the last valid judgment. It fails with
+`MODEL_OUTPUT_INVALID` only when no round produced a judgment.
+
 `STEP_TIMEOUT` and `STEP_BUDGET_EXHAUSTED` carry the last judgment. When that
 round was inconclusive, they add the same vision hint as `agent.assert`.
 
