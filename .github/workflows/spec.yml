@@ -377,29 +377,6 @@ jobs:
       - name: Electron testbed
         if: ${{ matrix.suite == 'testbed' }}
         run: xvfb-run --auto-servernum pnpm --filter @e2e-dev/electron-testbed test
-      # TEMPORARY (PR 2719 flake hunt), removed before merge.
-      - name: DEBUG crash latency, main against this branch
-        if: ${{ always() && matrix.suite == 'testbed' }}
-        run: |
-          git fetch --depth 1 origin main
-          git worktree add /tmp/main-e2e FETCH_HEAD
-          (cd /tmp/main-e2e && pnpm install --frozen-lockfile > /dev/null && pnpm --filter @e2e-dev/core --filter @e2e-dev/dom --filter e2e --filter @e2e-dev/electron run build > /dev/null)
-          node .github/scripts/dbg-crash-probe.mjs apps/electron-testbed/tests/controls.e2e.ts
-          node .github/scripts/dbg-crash-probe.mjs /tmp/main-e2e/apps/electron-testbed/tests/controls.e2e.ts
-          probe() {
-            (cd "$1/apps/electron-testbed" && rm -f /tmp/dbg.out && E2E_DBG_OUT=/tmp/dbg.out xvfb-run --auto-servernum node node_modules/e2e/dist/cli/bin.js run tests/controls.e2e.ts --retries 0 --grep "renderer crashed" > /tmp/out.log 2>&1 || true)
-            echo "$2: $(cat /tmp/dbg.out | tr '\n' ' ') $(grep -E "Tests " /tmp/out.log)"
-          }
-          for i in 1 2 3; do
-            probe /tmp/main-e2e main
-            E2E_DBG_READER=/tmp/main-e2e/packages/dom/dist/index.js probe /tmp/main-e2e "main, reader run once in the page"
-            probe "$GITHUB_WORKSPACE" branch
-          done
-          sudo sysctl -w kernel.core_pattern=core
-          for i in 1 2 3; do
-            probe /tmp/main-e2e "main, no core dump handler"
-            probe "$GITHUB_WORKSPACE" "branch, no core dump handler"
-          done
 
   # The same engine on Windows: its own process tree, paths, and environment.
   # A Windows job spends most of a minute before its first test, and the
@@ -438,17 +415,6 @@ jobs:
         env:
           SUITE: ${{ matrix.suite }}
         run: pnpm --filter @e2e-dev/electron-testbed test --shard "${SUITE#testbed }"
-      # TEMPORARY (PR 2719 flake hunt), removed before merge.
-      - name: DEBUG download loop
-        if: ${{ always() && matrix.suite == 'testbed 1/2' }}
-        working-directory: apps/electron-testbed
-        run: |
-          for i in 1 2 3 4 5 6 7 8; do
-            rm -f "$RUNNER_TEMP/wire.log"
-            if ! E2E_ELECTRON_WIRE_LOG="$RUNNER_TEMP/wire.log" node node_modules/e2e/dist/cli/bin.js run tests/controls.e2e.ts --grep "saves a download" > "$RUNNER_TEMP/out.log" 2>&1; then
-              echo "::group::failed run $i"; tail -40 "$RUNNER_TEMP/out.log"; grep -vE "Runtime.consoleAPICalled|Page.screencastFrame" "$RUNNER_TEMP/wire.log" | tail -500; echo "::endgroup::"
-            else echo "run $i passed"; fi
-          done
 
   # The one check the ruleset requires from this workflow. A skipped job
   # passes (the change cannot reach it); a failed or cancelled one fails it.
