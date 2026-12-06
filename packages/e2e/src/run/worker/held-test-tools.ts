@@ -456,6 +456,8 @@ export class HeldTestTools {
       ledger: '',
       agentContext: undefined,
       ...bindings,
+      // The attachment's own recorder: the held test's app log stays the test's, as its steps do.
+      appLog: () => runtime.steps.appLog(),
       attachTranscript: () => undefined,
       attachTurns: () => undefined,
       /** Keeps observed pixels as an artifact of the attachment. */

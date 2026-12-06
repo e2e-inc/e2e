@@ -349,6 +349,7 @@ class ActDispatch {
       budgets,
       observe,
       read,
+      appLog: () => this.runtime.steps.appLog(),
       attachTranscript: (text) => {
         // Debug detail only: transcripts are model prose and can be large.
         if (this.runtime.debug?.enabled === true && typeof text === 'string' && text !== '') {

@@ -162,6 +162,26 @@ ${rows}
 }
 
 export const FORM_PAGES: Record<string, PageRenderer> = {
+  // A save that tells the user it worked while its request fails: the screen
+  // says "Saved", and only the app log shows the 500 and the console error.
+  '/profile': constant(`<!doctype html>
+<html>
+<head><title>Profile</title></head>
+<body>
+  <h1>Profile</h1>
+  <label for="profile-name">Display name</label>
+  <input id="profile-name" value="Ada" />
+  <button onclick="save()">Save</button>
+  <p id="profile-status" role="status"></p>
+  <script>
+    async function save() {
+      const response = await fetch('/api/profile', { method: 'POST', body: document.getElementById('profile-name').value });
+      if (!response.ok) console.error('profile save failed with status ' + response.status);
+      document.getElementById('profile-status').textContent = 'Saved';
+    }
+  </script>
+</body>
+</html>`),
   // A session's test lines: a sign-in form a role and name reaches, a button
   // repeated per row that only its row tells apart, twins in plain divs only
   // their order tells apart, a shadow root's twin that observe lists before a

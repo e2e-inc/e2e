@@ -40,7 +40,10 @@ npx e2e explore --changed-since origin/main   # explore what the branch changed
 3. Runs the charter as an `agent.act()` step with the project's tools plus
    `report_finding`. The agent reports each defect the moment it has evidence:
    title, `issue` or `warning`, severity 1 to 5, expected, actual, reproduction
-   steps. The runner adds the path and a redacted screenshot.
+   steps. The runner adds the path and a redacted screenshot. The agent also
+   has `read_app_log`: the console errors and warnings, uncaught exceptions,
+   failed requests, and error responses since its last read, so a failure the
+   screen hides (a "Saved" over a 500) is a finding too.
 4. Repeats until the planner finishes, the step limit, the clock, or three
    failed or blocked steps in a row that reported nothing; then asks for a
    closing assessment.

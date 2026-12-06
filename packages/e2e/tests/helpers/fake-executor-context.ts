@@ -101,6 +101,7 @@ export function fakeExecutorContext(options: FakeExecutorContextOptions = {}): F
     attachTurns: () => undefined,
     attachScreenshot: async () => 'screenshot',
     read: refuse('read'),
+    appLog: () => [],
   };
   return { context, dispatched };
 }
