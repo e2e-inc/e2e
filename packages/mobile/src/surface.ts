@@ -51,7 +51,7 @@ import {
   readPngSize,
   TestError,
 } from '@e2e-dev/core/engine';
-import { isAppNotRunning, isSnapshotPresentationFailure, isUnreadableCapture, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr } from './errors.ts';
+import { isAppNotRunning, isProviderBusy, isSnapshotPresentationFailure, isUnreadableCapture, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr } from './errors.ts';
 import { pointerInteraction, DEFAULT_LONG_PRESS_MS, MAX_TAP_COUNT } from './actions.ts';
 import { resolveExpression } from './locate.ts';
 import { launchArgumentList, launchArgumentsForOpen } from './launch-arguments.ts';
@@ -326,6 +326,9 @@ interface LeaseRecorder {
  * returning the sparse tree costs the model a confused turn.
  */
 const SPARSE_RETRY_BACKOFF_MS = [0, 1_200, 3_000] as const;
+
+/** How long a snapshot waits before asking a busy device provider again. */
+const PROVIDER_BUSY_RETRY_MS = 1_000;
 
 /**
  * Waits between captures while the keyboard reads as moving
@@ -1130,9 +1133,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         await sleep(backoffMs, signal);
       }
       if (signal.aborted) throw new EngineError('CANCELLED', 'snapshot cancelled', { retryable: false });
-      const startedAt = Date.now();
-      last = await this.capture(signal, interactiveOnly, budget);
-      captureMs = Date.now() - startedAt;
+      const taken = await this.capture(signal, interactiveOnly, budget);
+      last = taken.raw;
+      captureMs = taken.takeMs;
       this.launching = false;
       if (last.appBundleId !== undefined || last.appName !== undefined) {
         this.appIdentity = last.appBundleId ?? last.appName;
@@ -1143,20 +1146,40 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /**
-   * One capture, taken again once when the iOS runner acquired the tree but
-   * failed its own presentation check on it (a viewport it could not read, a
-   * malformed graph). The check is per capture and a capture is a read, so
-   * the retry is safe; a second failure is the runner's and propagates. Each
-   * capture runs under `budget`, so one the budget abandoned is not retried.
+   * One capture. It is taken again once when the iOS runner acquired the
+   * tree but failed its own presentation check on it (a viewport it could
+   * not read, a malformed graph); a second such failure is the runner's and
+   * propagates. While a device provider answers 502, 503, or 504 past its
+   * client's own retries, or cannot be reached, it is taken again each
+   * second while the budget fits the wait and a take as long as the last
+   * one, and then fails with the provider's status: a busy provider says
+   * nothing about the screen, so the read never stands for an empty one. A
+   * capture is a read, so each retry is safe, and each runs under `budget`.
+   * A retry the budget then cuts off with `OPERATION_TIMEOUT` fails with the
+   * provider's error instead, the reason the read had to wait.
+   * Resolves with the snapshot and how long its own take lasted, waits
+   * excluded.
    */
-  private async capture(signal: AbortSignal, interactiveOnly: boolean, budget: InputBudget): Promise<RawSnapshot> {
-    const take = (): Promise<RawSnapshot> =>
-      budget.read(() => this.command('snapshot', (client) => client.capture.snapshot({ interactiveOnly }), signal));
-    try {
-      return await take();
-    } catch (cause) {
-      if (signal.aborted || !isSnapshotPresentationFailure(cause)) throw cause;
-      return take();
+  private async capture(signal: AbortSignal, interactiveOnly: boolean, budget: InputBudget): Promise<{ readonly raw: RawSnapshot; readonly takeMs: number }> {
+    let presentationRetried = false;
+    let busy: unknown;
+    for (;;) {
+      if (signal.aborted) throw new EngineError('CANCELLED', 'snapshot cancelled', { retryable: false });
+      const startedAt = Date.now();
+      try {
+        const raw = await budget.read(() => this.command('snapshot', (client) => client.capture.snapshot({ interactiveOnly }), signal));
+        return { raw, takeMs: Date.now() - startedAt };
+      } catch (cause) {
+        if (signal.aborted) throw cause;
+        if (busy !== undefined && cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') throw busy;
+        if (isSnapshotPresentationFailure(cause) && !presentationRetried) {
+          presentationRetried = true;
+          continue;
+        }
+        if (!isProviderBusy(cause) || budget.remainingMs() <= PROVIDER_BUSY_RETRY_MS + (Date.now() - startedAt)) throw cause;
+        busy = cause;
+        await sleep(PROVIDER_BUSY_RETRY_MS, signal);
+      }
     }
   }
 

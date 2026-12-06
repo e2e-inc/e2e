@@ -396,7 +396,14 @@ export class PlaywrightSurface {
     this.leases = typeof options.browser === 'object' && options.browser !== null ? new LeasedBrowsers(options.browser) : undefined;
     this.connect = options.connect;
     this.launch = options.webmcp === true ? webmcpLaunch(this.browserName) : {};
-    this.viewport = options.viewport === undefined ? DEFAULT_VIEWPORT : options.viewport;
+    if (options.viewport !== undefined) {
+      this.viewport = options.viewport;
+    } else if (typeof options.browser === 'object' && options.browser?.fixedViewport === true) {
+      // A browser that keeps its session's size is left at it.
+      this.viewport = null;
+    } else {
+      this.viewport = DEFAULT_VIEWPORT;
+    }
     this.deviceScaleFactor = options.deviceScaleFactor;
     this.screencast = options.screencast ?? {};
     this.headers = options.headers === undefined ? undefined : lowercaseNames(options.headers);
