@@ -22,36 +22,42 @@ const PACKAGE_NAME = /^(@[^/]+\/[^/]+|[^@./][^/]*)(?:\/|$)/u;
 
 /**
  * Every module specifier `source` imports, re-exports from, or loads with a
- * literal `import()`, read from the parsed module so an import in a comment
- * or a string counts for nothing. Throws for a file that does not parse,
- * whose module record is partial, and `TYPESCRIPT_COMPILER_UNAVAILABLE` when
- * oxc cannot load.
+ * literal `import()`, and each name it imports as `name from 'specifier'`,
+ * read from the parsed module so an import in a comment or a string counts
+ * for nothing. Throws for a file that does not parse, whose module record is
+ * partial, and `TYPESCRIPT_COMPILER_UNAVAILABLE` when oxc cannot load.
  */
-function importedSpecifiers(file: string, source: string): string[] {
+function readImports(file: string, source: string): { readonly specifiers: string[]; readonly names: ReadonlySet<string> } {
   const { errors, module } = oxc().parser.parseSync(file, source);
   const error = errors.find(({ severity }) => severity === 'Error');
   if (error !== undefined) throw new Error(`syntax error: ${error.message}`);
-  return [
-    ...module.staticImports.map((entry) => entry.moduleRequest.value),
-    ...module.staticExports.flatMap((statement) => statement.entries.map((entry) => entry.moduleRequest?.value)),
-    ...module.dynamicImports.map(({ moduleRequest }) => PLAIN_STRING.exec(source.slice(moduleRequest.start, moduleRequest.end))?.[2]),
-  ].filter((specifier) => specifier !== undefined);
+  return {
+    specifiers: [
+      ...module.staticImports.map((entry) => entry.moduleRequest.value),
+      ...module.staticExports.flatMap((statement) => statement.entries.map((entry) => entry.moduleRequest?.value)),
+      ...module.dynamicImports.map(({ moduleRequest }) => PLAIN_STRING.exec(source.slice(moduleRequest.start, moduleRequest.end))?.[2]),
+    ].filter((specifier) => specifier !== undefined),
+    names: new Set(module.staticImports.flatMap((entry) => entry.entries.map(({ importName }) => `${importName.name} from '${entry.moduleRequest.value}'`))),
+  };
 }
 
 /**
  * The dependencies of the config at `configPath` that init has a range for,
  * from its import specifiers: the engines with `@e2e-dev/core`, `ai` with
  * `zod`, and each gateway's provider packages. A gateway counts when the
- * config imports the module its preset imports, such as
+ * config imports the name its preset imports, such as `chatgpt` from
  * `e2e/oauth/chatgpt`, and brings the provider packages that module loads.
  * A specifier the project's tsconfig.json maps to a file is that file, as it
  * is for the loader, and any other package is the project's own to declare.
  */
 function importedDependencies(configPath: string, source: string): Readonly<Record<string, string>> {
-  const specifiers = new Set(importedSpecifiers(configPath, source).filter((specifier) => aliasedFile(specifier, configPath) === undefined));
+  const imports = readImports(configPath, source);
+  const specifiers = new Set(imports.specifiers.filter((specifier) => aliasedFile(specifier, configPath) === undefined));
   const packages = new Set([...specifiers].flatMap((specifier) => PACKAGE_NAME.exec(specifier)?.[1] ?? []));
   const engines = new Map(getEnginePresets().flatMap((preset) => Object.entries(preset.dependencies)));
   const providers = new Map(GATEWAYS.flatMap((gateway) => Object.entries(gateway.dependencies)));
+  // An executor's packages bring their own agent; only a model's are AI SDK providers, which peer on `ai`.
+  const sdkProviders = new Set(GATEWAYS.filter((gateway) => gateway.field === 'model').flatMap((gateway) => Object.keys(gateway.dependencies)));
   const core = siblingDependency('@e2e-dev/core');
 
   const needed: Record<string, string> = {};
@@ -61,10 +67,13 @@ function importedDependencies(configPath: string, source: string): Readonly<Reco
   }
   // Every engine peers on `@e2e-dev/core`, as in a new scaffold.
   if ([...engines.keys()].some((name) => packages.has(name))) Object.assign(needed, core);
-  const gateways = GATEWAYS.filter((gateway) => specifiers.has(/from '([^']+)'/u.exec(gateway.import)?.[1] ?? ''));
+  const gateways = GATEWAYS.filter((gateway) => {
+    const [, name, specifier] = /^import \{ (\w+) \} from '([^']+)';$/u.exec(gateway.import) ?? [];
+    return specifiers.has(specifier ?? '') && imports.names.has(`${name} from '${specifier}'`);
+  });
   for (const gateway of gateways) Object.assign(needed, gateway.dependencies);
   // A provider peers on `ai`, and both on zod. zod alone is the project's own schema library.
-  if (gateways.length > 0 || packages.has('ai') || [...providers.keys()].some((name) => packages.has(name))) {
+  if (gateways.some((gateway) => gateway.field === 'model') || packages.has('ai') || [...sdkProviders].some((name) => packages.has(name))) {
     Object.assign(needed, AI_DEPENDENCIES);
   }
   return needed;
