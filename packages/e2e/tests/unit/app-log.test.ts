@@ -138,11 +138,25 @@ describe('redactClipped', () => {
     const recorded = steps.appLog()[0]!.text;
     expect(recorded).toContain('ab%2Fcdefghijk');
     ledger.register('oauth', value);
-    // No prefix match reads the encoded spelling; the cut word goes whole, and the rest of the line stays.
+    // No prefix match reads the encoded spelling; the cut word goes whole, and the text before it stays.
     expect(ledger.redactCut(recorded.slice(0, -1))).toContain('ab%2Fcdefghijk');
     const again = redactClipped(recorded, ledger);
     expect(again).not.toContain('ab%2F');
-    expect(again.endsWith('GET http://app.test/cb?code=…')).toBe(true);
+    expect(again.endsWith(' GET …')).toBe(true);
+  });
+
+  it("drops the whole cut word, whatever delimiters a serializer leaves in it", () => {
+    // `encodeURIComponent` keeps quotes and parentheses; base64 keeps slashes, plus signs, and equals signs.
+    for (const value of ["it's(secret)value-xyz", 'c2VjcmV0/dmFsdWUr+abc==']) {
+      const ledger = new SecretLedger();
+      const steps = new StepRecorder('attempt', { redact: ledger.redact });
+      const tail = ` POST http://app.test/x?t=${encodeURIComponent(value)}`;
+      steps.recordAppEvent(log({ source: 'network', level: 'error', text: `${'x'.repeat(MAX_EVENT_DETAIL_CHARS - tail.length + 5)}${tail}` }));
+      ledger.register('token', value);
+      const again = redactClipped(steps.appLog()[0]!.text, ledger);
+      expect(again).not.toContain(encodeURIComponent(value).slice(0, 6));
+      expect(again.endsWith(' POST …')).toBe(true);
+    }
   });
 
   it("keeps an app's own trailing ellipsis on a line the bound did not cut", () => {
