@@ -1130,7 +1130,7 @@ export function createBrowserFixture(surface: PlaywrightSurface, context: Engine
       }),
     async emulateMedia(media) {
       if (typeof media !== 'object' || media === null) {
-        throw new TestError('INVALID_ARGUMENT', 'browser.emulateMedia takes { colorScheme?, reducedMotion? }');
+        throw new TestError('INVALID_ARGUMENT', 'browser.emulateMedia takes { colorScheme?, reducedMotion?, forcedColors? }');
       }
       rejectUnknownOptions('browser.emulateMedia', media, MEDIA_KEYS);
       for (const key of MEDIA_KEYS) {
@@ -1138,7 +1138,7 @@ export function createBrowserFixture(surface: PlaywrightSurface, context: Engine
         if (problem !== undefined) throw new TestError('INVALID_ARGUMENT', problem);
       }
       // Read once, so a test that changes its object later changes nothing here.
-      const requested = obj({ colorScheme: media.colorScheme, reducedMotion: media.reducedMotion });
+      const requested = obj({ colorScheme: media.colorScheme, reducedMotion: media.reducedMotion, forcedColors: media.forcedColors });
       await surface.guard(context.operation(), 'emulateMedia', () => surface.emulateMedia(requested));
     },
     async setNetwork(state) {

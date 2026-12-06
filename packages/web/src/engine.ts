@@ -202,6 +202,7 @@ const WEB_OPTION_KEYS: readonly string[] = Object.keys({
   timezoneId: true,
   colorScheme: true,
   reducedMotion: true,
+  forcedColors: true,
   initScripts: true,
   webmcp: true,
 } satisfies Record<keyof WebOptions, true>);

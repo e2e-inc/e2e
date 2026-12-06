@@ -72,7 +72,7 @@ import { CLOSED_SHADOW_ROOTS_INIT_SCRIPT, CLOSED_SHADOW_ROOTS_KEY } from './clos
 import { scrollToEdge } from './scroll-to.ts';
 import { MODAL_ORDER_INIT_SCRIPT } from './modal-dialogs.ts';
 import { ConfiguredInitScripts, type WebInitScript } from './init-scripts.ts';
-import type { WebMedia } from './media.ts';
+import { contextMedia, type WebMedia } from './media.ts';
 import { applyClockCall, readClockNow, type ClockCall, type ClockHost } from './clock.ts';
 import { SECURE_FIELD_SELECTOR, type RawNodeData } from './read-node.ts';
 import { readSelector, takeReadsFunction } from './read-selector.ts';
@@ -306,6 +306,17 @@ export interface WebOptions {
    */
   readonly reducedMotion?: WebMedia['reducedMotion'];
   /**
+   * The `forced-colors` every page reports from its first paint, as
+   * Playwright's own `forcedColors` context option sets it: `'active'`
+   * renders the page as Windows high-contrast mode does, to catch content
+   * that disappears when the OS replaces its colors. Defaults to the
+   * browser's own. `browser.emulateMedia` changes it for the rest of one
+   * attempt. In Firefox it is set on each page only, since a context-level
+   * value there cannot be turned off later, so a tab the app opens itself
+   * gets it as the session reaches the tab.
+   */
+  readonly forcedColors?: WebMedia['forcedColors'];
+  /**
    * Scripts every document runs before the page's own, in every tab and
    * frame: JavaScript source, a `{ path }` relative to the project root, or a
    * function, which cannot close over test variables.
@@ -406,7 +417,7 @@ export class PlaywrightSurface {
     this.userAgent = options.userAgent;
     this.locale = options.locale;
     this.timezoneId = options.timezoneId;
-    this.media = obj({ colorScheme: options.colorScheme, reducedMotion: options.reducedMotion });
+    this.media = obj({ colorScheme: options.colorScheme, reducedMotion: options.reducedMotion, forcedColors: options.forcedColors });
     this.configuredInitScripts = new ConfiguredInitScripts(options.initScripts ?? []);
   }
 
@@ -618,8 +629,9 @@ export class PlaywrightSurface {
         ...(this.userAgent === undefined ? {} : { userAgent: this.userAgent }),
         ...(this.locale === undefined ? {} : { locale: this.locale }),
         ...(this.timezoneId === undefined ? {} : { timezoneId: this.timezoneId }),
-        // On the context too, so a tab the app opens itself paints with the configured values before the session reaches it.
-        ...this.media,
+        // On the context too, so a tab the app opens itself paints with the configured values before the session reaches it;
+        // except Firefox's forcedColors, which the session sets per page (see contextMedia).
+        ...contextMedia(this.browserName, this.media),
         ...(this.headers === undefined ? {} : { serviceWorkers: 'block' as const }),
       },
       configure: async (target) => {

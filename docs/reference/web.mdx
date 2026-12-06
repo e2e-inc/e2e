@@ -62,6 +62,7 @@ web({ viewport: { width: 390, height: 844 }, locale: 'de-DE' });
 | [`timezoneId`](#timezoneid) | `string` | the machine's |
 | [`colorScheme`](#media-emulation) | `'light' \| 'dark' \| 'no-preference'` | the browser's own |
 | [`reducedMotion`](#media-emulation) | `'reduce' \| 'no-preference'` | the browser's own |
+| [`forcedColors`](#media-emulation) | `'active' \| 'none'` | the browser's own |
 | [`initScripts`](#init-scripts) | `WebInitScript[]` | - |
 | [`webmcp`](#webmcp) | `boolean` | `false` |
 
@@ -408,13 +409,17 @@ web({ timezoneId: 'Europe/Berlin' }); // default: the machine's
 
 #### Media emulation
 
-`web({ colorScheme, reducedMotion })` sets the media features every page of
-every attempt reports: `prefers-color-scheme` and `prefers-reduced-motion`. `browser.emulateMedia(media)` changes them for one
+`web({ colorScheme, reducedMotion, forcedColors })` sets the media features every page of
+every attempt reports: `prefers-color-scheme`, `prefers-reduced-motion`, and
+`forced-colors`. `forcedColors: 'active'` renders the page as Windows
+high-contrast mode does, to catch content that disappears when the OS replaces
+its colors. `browser.emulateMedia(media)` changes them for one
 attempt.
 
 ```ts
 web({ colorScheme: 'dark', reducedMotion: 'reduce' }); // default: the browser's own
 await browser.emulateMedia({ colorScheme: 'light' });
+await browser.emulateMedia({ forcedColors: 'active' });
 ```
 
 - The page's `@media` rules and `matchMedia` read them from the first paint.
@@ -427,11 +432,15 @@ await browser.emulateMedia({ colorScheme: 'light' });
 - A tab the app opens itself gets a test's change as it appears, on a
   persistent context too, so a script it runs at load may still read the
   configured values.
+- In Firefox, `forcedColors` is set on each page rather than on the browser
+  context, so a tab the app opens itself gets it as it appears, like a
+  test's change.
 
 ```ts
 export interface WebMedia {
   readonly colorScheme?: 'light' | 'dark' | 'no-preference';
   readonly reducedMotion?: 'reduce' | 'no-preference';
+  readonly forcedColors?: 'active' | 'none';
 }
 ```
 
@@ -1857,6 +1866,7 @@ export interface WebOptions {
   readonly timezoneId?: string;
   readonly colorScheme?: WebMedia['colorScheme'];
   readonly reducedMotion?: WebMedia['reducedMotion'];
+  readonly forcedColors?: WebMedia['forcedColors'];
   readonly initScripts?: readonly WebInitScript[];
   readonly webmcp?: boolean;
 }

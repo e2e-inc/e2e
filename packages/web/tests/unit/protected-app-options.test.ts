@@ -142,12 +142,13 @@ describe('web({ locale, timezoneId })', () => {
   });
 });
 
-describe('web({ colorScheme, reducedMotion })', () => {
+describe('web({ colorScheme, reducedMotion, forcedColors })', () => {
   it('accepts every value the browser emulates, on a persistent context too', () => {
     for (const colorScheme of ['light', 'dark', 'no-preference'] as const) expect(() => web({ colorScheme })).not.toThrow();
+    for (const forcedColors of ['active', 'none'] as const) expect(() => web({ forcedColors })).not.toThrow();
     for (const reducedMotion of ['reduce', 'no-preference'] as const) expect(() => web({ reducedMotion })).not.toThrow();
     const connect = { cdpEndpoint: () => 'ws://127.0.0.1:9222', reconnectEndpoint: () => 'ws://127.0.0.1:9222' };
-    expect(() => web({ connect, colorScheme: 'dark', reducedMotion: 'reduce' })).not.toThrow();
+    expect(() => web({ connect, colorScheme: 'dark', reducedMotion: 'reduce', forcedColors: 'active' })).not.toThrow();
   });
 
   it('rejects any other value as INVALID_CONFIG, listing the ones it takes', () => {
@@ -167,6 +168,9 @@ describe('web({ colorScheme, reducedMotion })', () => {
     );
     expect(() => web({ colorScheme: ['dark'] } as unknown as WebOptions)).toThrow(
       refused('web({ colorScheme }) must be "light", "dark", or "no-preference", got an array'),
+    );
+    expect(() => web({ forcedColors: 'Active' } as unknown as WebOptions)).toThrow(
+      refused('web({ forcedColors }) must be "active" or "none", got "Active"'),
     );
     expect(() => web({ reducedMotion: 10n } as unknown as WebOptions)).toThrow(refused('web({ reducedMotion }) must be "reduce" or "no-preference", got bigint'));
   });
@@ -291,7 +295,7 @@ describe('web() option keys', () => {
       refused('web() has unknown key "viewprt"; did you mean "viewport"?'),
     );
     expect(() => web({ launchOptions: {} } as unknown as Parameters<typeof web>[0])).toThrow(
-      refused('web() has unknown key "launchOptions"; expected one of browser, chromiumSandbox, viewport, deviceScaleFactor, screencast, connect, headers, basicAuth, credentialOrigins, testIdAttribute, userAgent, locale, timezoneId, colorScheme, reducedMotion, initScripts, webmcp'),
+      refused('web() has unknown key "launchOptions"; expected one of browser, chromiumSandbox, viewport, deviceScaleFactor, screencast, connect, headers, basicAuth, credentialOrigins, testIdAttribute, userAgent, locale, timezoneId, colorScheme, reducedMotion, forcedColors, initScripts, webmcp'),
     );
   });
 
