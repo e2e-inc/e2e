@@ -925,8 +925,8 @@ describe('an app with no inspector', () => {
 describe('a checkbox its label draws', () => {
   it('is shown through a label in its own shadow tree, and not through a label outside it', async () => {
     const page = `<body><label for="inner">Outside</label><div id="host"></div><div id="paired"></div><script>
-      document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<input type="checkbox" id="inner" data-testid="inner" style="display:none">';
-      document.getElementById('paired').attachShadow({ mode: 'open' }).innerHTML = '<div><label for="pair">Box</label></div><div><input type="checkbox" id="pair" data-testid="pair" style="display:none"></div>';
+      document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<input type="checkbox" id="inner" data-testid="inner" style="position:absolute;width:0;height:0;margin:0;border:0;padding:0">';
+      document.getElementById('paired').attachShadow({ mode: 'open' }).innerHTML = '<div><label for="pair">Box</label></div><div><input type="checkbox" id="pair" data-testid="pair" style="position:absolute;width:0;height:0;margin:0;border:0;padding:0"></div>';
     </script></body>`;
     const { windows, launch } = appWith(`app.whenReady().then(() => new BrowserWindow({ show: false }).loadURL(${dataUrl(page)}));`);
     await launch();
@@ -944,7 +944,7 @@ describe('a checkbox its label draws', () => {
   });
 
   it('is shown through a label around the host of the shadow tree it is slotted into', async () => {
-    const page = `<body><label>Wrapped <span id="host"><input type="checkbox" data-testid="wrapped" style="display:none"></span></label><script>
+    const page = `<body><label>Wrapped <span id="host"><input type="checkbox" data-testid="wrapped" style="position:absolute;width:0;height:0;margin:0;border:0;padding:0"></span></label><script>
       document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<b><slot></slot></b>';
     </script></body>`;
     const { windows, launch } = appWith(`app.whenReady().then(() => new BrowserWindow({ show: false }).loadURL(${dataUrl(page)}));`);

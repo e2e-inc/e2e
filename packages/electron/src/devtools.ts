@@ -46,8 +46,9 @@ const PAGE_READ = String.raw`(options, selectors) => {
   const read = (${readSemanticsFunction.toString()})(document.documentElement, { ...options, registry: ${JSON.stringify(REGISTRY_KEY)} });
   const queryAll = ${queryAll.toString()};
   const REF_KEY = Symbol.for('e2e.observation.ref');
-  const selected = {};
-  const invalid = {};
+  // No prototype: __proto__ is a selector too, and an entry like any other.
+  const selected = Object.create(null);
+  const invalid = Object.create(null);
   for (const selector of selectors) {
     try {
       selected[selector] = queryAll(selector).map((element) => element[REF_KEY]).filter((id) => id !== undefined);

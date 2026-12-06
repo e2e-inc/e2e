@@ -133,7 +133,7 @@ export async function locateIn(devtools: DevTools, window: AppWindow, expression
       return candidates.filter((node) => order.has(node.ref.id)).toSorted((a, b) => order.get(a.ref.id)! - order.get(b.ref.id)!);
     },
   });
-  // A read cut at its node cap can leave the one match out: no match is not proof of absence, so the locator reads again until its deadline.
-  if (read.truncated && nodes.length === 0) throw stale(`the window was read only in part (more than ${MAX_LOCATE_NODES} elements), so no match does not show the element is absent`);
+  // A read cut at its node cap can leave a match out, so neither no match nor the last of several is what the window holds: the locator reads again until its deadline.
+  if (read.truncated) throw stale(`the window was read only in part (more than ${MAX_LOCATE_NODES} elements), so its matches may not be all of them`);
   return { nodes, read };
 }

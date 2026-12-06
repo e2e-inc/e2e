@@ -2030,7 +2030,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       const style = styleOf(el);
       const index = include(el, parent, style);
       // The observation lists such an input as shown, and a role query has to find what the model was shown.
-      if (nodes[index]!.states.hidden && isDrawnByLabel(el, style)) nodes[index]!.states.hidden = false;
+      // It lists none the tree walk drops whole (`display: none`, `aria-hidden`, inert), so those stay hidden here.
+      if (nodes[index]!.states.hidden && !hidesSubtree(el, style) && isDrawnByLabel(el, style)) nodes[index]!.states.hidden = false;
       if (tag === 'iframe') {
         markFrame(nodes[index]!, el, style);
         return;
