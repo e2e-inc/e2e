@@ -24,8 +24,9 @@
  * for it (#2708). The loop keeps the system prompt of a step fixed; when it
  * rewrites an earlier message (a superseded screen or screenshot elided, a
  * history shrunk), the reasoning from that message on is left out of the
- * next request. A forced turn, which offers only complete_step, leaves out
- * all earlier reasoning.
+ * next request. The first forced turn, which offers only complete_step,
+ * leaves out all earlier reasoning; a repair turn after it keeps the forced
+ * reply's own.
  */
 
 import { createHash } from 'node:crypto';
