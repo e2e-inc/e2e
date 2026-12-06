@@ -10,7 +10,8 @@ import { createEngineSession } from '@e2e-dev/core/lib/engine/session';
 import type { AppLogEntry } from '@e2e-dev/core/lib/engine/index';
 import type { AppEvent } from '@e2e-dev/core/lib/engine/surface';
 import { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
-import { MAX_EVENT_DETAIL_CHARS, redactClipped, StepRecorder } from '@e2e-dev/core/lib/run/steps';
+import { MAX_EVENT_DETAIL_CHARS, StepRecorder } from '@e2e-dev/core/lib/run/steps';
+import { redactClipped } from '@e2e-dev/core/lib/run/redact-app-log';
 import { stubEngine } from '../helpers/fake-engine.ts';
 
 const ERROR: AppLogEntry = { source: 'console', level: 'error', text: 'boom' };
