@@ -3,6 +3,7 @@ import type { ToolExecutionOptions } from 'ai';
 import { BASE_RULES } from '@e2e-dev/core/lib/agent/default-agent';
 import { withToolContext } from '@e2e-dev/core/lib/agent/tool';
 import { MAX_TOOL_OUTPUT_BYTES } from '@e2e-dev/core/lib/agent/tool-output';
+import { APP_LOG_LIMITS } from '@e2e-dev/core/lib/engine/session';
 import type { AppLogRecord } from '@e2e-dev/core/lib/run/steps';
 import { APP_LOG_TOOL_NAME, createAppLogTool, createFindingTool, resolveExplorer } from '../../src/explore/executor.ts';
 import { installFakeModel } from '../helpers/fake-model.ts';
@@ -66,12 +67,19 @@ describe('the app log tool', () => {
     expect(await read()).toContain('- uncaught error: TypeError: total is undefined');
   });
 
-  it('reads from the start again when the log is shorter than what it showed: a new attempt\'s log', async () => {
-    const log = [line('error', 'first'), line('error', 'second')];
+  it('says the log is full once it stopped recording, so an empty read never claims there were no errors', async () => {
+    // A polling 404 fills the attempt's cap of errors and warnings; info lines do not count toward it.
+    const log = [line('info', 'booted'), ...Array.from({ length: APP_LOG_LIMITS.errorsAndWarnings - 1 }, () => line('warning', 'GET /api/poll 404', 'network'))];
     const read = reader(log);
-    await read();
-    log.splice(0, log.length, line('error', 'retry'));
-    expect(await read()).toContain('- console error: retry');
+    expect(await read()).not.toContain('full');
+    expect(await read()).toMatch(/: no console errors or warnings/);
+    log.push(line('error', 'GET /api/poll 404', 'network'));
+    const last = await read();
+    expect(last).toContain('- network error: GET /api/poll 404');
+    expect(last.endsWith(`(The log is full: it stopped recording errors and warnings after ${APP_LOG_LIMITS.errorsAndWarnings}; newer ones, if any, are not shown.)`)).toBe(true);
+    const empty = await read();
+    expect(empty).toContain('the log is full');
+    expect(empty).not.toContain('no console errors');
   });
 
   it('keeps the newest lines within its byte bound, so the shared result cut never drops them', async () => {

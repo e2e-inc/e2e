@@ -20,7 +20,8 @@
 import { isFileApp } from '../config/app.ts';
 import { executorRedactors } from './redaction.ts';
 import { toolOutputSinks } from './tool-output.ts';
-import { redactClipped, type AppLogRecord, type StepTurn } from '../run/steps.ts';
+import type { AppLogRecord, StepTurn } from '../run/steps.ts';
+import { redactClipped } from '../run/redact-app-log.ts';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveTools, resolveVision } from '../config/agent.ts';

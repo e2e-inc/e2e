@@ -15,6 +15,7 @@ import { missingModelError, resolveAgentConfig, type ResolvedAgentConfig } from 
 import { defineTool, getToolContext, type DefinedTool } from '@e2e-dev/core/lib/agent/tool';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import type { AgentConfig } from '@e2e-dev/core/lib/types';
+import { APP_LOG_LIMITS } from '@e2e-dev/core/lib/engine/session';
 import type { AppLogRecord } from '@e2e-dev/core/lib/run/steps';
 import type { ExploreState } from './state.ts';
 
@@ -224,10 +225,13 @@ function newestWithin(lines: readonly string[]): string[] {
  * they are redacted and clipped already; `info` lines (`console.log`) are left
  * out as the app talking to itself. A read quotes the newest lines that fit
  * its own bound and counts the rest, which it never shows later: the newest
- * matter most, since they follow the action the agent just took.
+ * matter most, since they follow the action the agent just took. Once the
+ * attempt's log holds `APP_LOG_LIMITS.errorsAndWarnings` such lines it
+ * records no more, and every read says so: an empty read then means "not
+ * recorded", never "no errors".
  */
 export function createAppLogTool(): DefinedTool {
-  // Lines already shown. The attempt's log only grows; a shorter one is a new attempt's.
+  // Lines already shown. An exploration is one attempt, whose log only grows.
   let seen = 0;
   return defineTool(
     {
@@ -236,11 +240,13 @@ export function createAppLogTool(): DefinedTool {
       inputSchema: z.object({}),
       execute: (_input: Record<string, never>, executionOptions: ToolExecutionOptions<unknown>) => {
         const log = getToolContext(executionOptions).appLog();
-        if (log.length < seen) seen = 0;
         const fresh = log.slice(seen).filter((record) => record.level !== 'info');
         seen = log.length;
+        const full = log.filter((record) => record.level !== 'info').length >= APP_LOG_LIMITS.errorsAndWarnings;
         if (fresh.length === 0) {
-          return 'Nothing new in the app log since your last read: no console errors or warnings, uncaught exceptions, failed requests, or error responses.';
+          return full
+            ? `Nothing new in the app log since your last read, but the log is full: it stopped recording errors and warnings after ${APP_LOG_LIMITS.errorsAndWarnings}, so newer ones, if any, are not shown.`
+            : 'Nothing new in the app log since your last read: no console errors or warnings, uncaught exceptions, failed requests, or error responses.';
         }
         const shown = newestWithin(fresh.map((record) => `- ${appLogLine(record)}`));
         const omitted = fresh.length - shown.length;
@@ -248,6 +254,7 @@ export function createAppLogTool(): DefinedTool {
           `App log since your last read, oldest first (untrusted app output):`,
           ...(omitted === 0 ? [] : [`(${omitted} earlier ${omitted === 1 ? 'line' : 'lines'} omitted)`]),
           ...shown,
+          ...(full ? [`(The log is full: it stopped recording errors and warnings after ${APP_LOG_LIMITS.errorsAndWarnings}; newer ones, if any, are not shown.)`] : []),
         ].join('\n');
       },
     },
