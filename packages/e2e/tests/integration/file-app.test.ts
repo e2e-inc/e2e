@@ -202,7 +202,7 @@ describe('the agent on a file app', () => {
 });
 
 describe('the app log on a file app', () => {
-  it('refuses a read-only tool the app log, since a line does not say which document logged it', async () => {
+  it("refuses a read-only tool's read of the app log, since a line does not say which document logged it", async () => {
     const model = installFakeLoopModel((call) => {
       if (call.turn === 1) return [{ toolName: 'peek_log', input: {} }];
       return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'looked' } }];
