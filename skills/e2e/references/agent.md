@@ -285,7 +285,10 @@ flow. Full reference: docs/debugging.mdx.
 4. **Tools.** A test API the agent may call mid-flow (seed a cart) through
    `tools` with `defineTool(tool({ ... }), { mutates: true })` from
    `e2e/agent`, on the agent or for one step:
-   `agent.act(goal, { tools: { seedCart } })`.
+   `agent.act(goal, { tools: { seedCart } })`. To call a configured
+   service, make an agent's entry a function `({ services }) => defineTool(...)`
+   in `defineConfig`. In a separate file, type the parameter with
+   `ServiceValues<...>` from `e2e`.
 5. **The model.** `providerOptions` for reasoning effort, or another model
    for one persona.
 
