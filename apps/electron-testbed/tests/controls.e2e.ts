@@ -154,8 +154,9 @@ test.describe('controls page', () => {
     await screen.getByRole('link', 'Download note').tap();
     await expect.poll(() => existsSync(path.join(downloads, 'note (1).txt'))).toBe(true);
     // Names are compared without case, as macOS and Windows store them: NOTE.txt is note.txt.
-    await screen.getByRole('link', 'Download shouting note').tap();
-    await expect.poll(() => readdirSync(downloads)).toContain('NOTE (2).txt');
+    // Waited to its end: its name is taken as it starts, and the restart below would lose a download still on its way.
+    await electron.waitForDownload(() => screen.getByRole('link', 'Download shouting note').tap());
+    expect(readdirSync(downloads)).toContain('NOTE (2).txt');
     // A relaunch in the same attempt keeps what the last launch saved, and numbers past it.
     await app.restart();
     await electron.evaluate(() => (globalThis as unknown as { testbedOpen: (page: string) => Promise<void> }).testbedOpen('controls.html'));

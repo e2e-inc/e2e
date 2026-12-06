@@ -378,14 +378,14 @@ jobs:
         if: ${{ matrix.suite == 'testbed' }}
         run: xvfb-run --auto-servernum pnpm --filter @e2e-dev/electron-testbed test
       # TEMPORARY (PR 2719 flake hunt), removed before merge.
-      - name: DEBUG crash loop
+      - name: DEBUG full suite with the wire log
         if: ${{ always() && matrix.suite == 'testbed' }}
         working-directory: apps/electron-testbed
         run: |
-          for i in 1 2 3 4 5 6 7 8; do
+          for i in 1 2 3 4 5; do
             rm -f /tmp/wire.log
-            if ! E2E_ELECTRON_WIRE_LOG=/tmp/wire.log xvfb-run --auto-servernum node node_modules/e2e/dist/cli/bin.js run tests/controls.e2e.ts --grep "renderer crashed" > /tmp/out.log 2>&1; then
-              echo "::group::failed run $i"; tail -40 /tmp/out.log; grep -vE "Runtime.consoleAPICalled|Page.screencastFrame" /tmp/wire.log | tail -400; echo "::endgroup::"
+            if ! E2E_ELECTRON_WIRE_LOG=/tmp/wire.log xvfb-run --auto-servernum node node_modules/e2e/dist/cli/bin.js run tests/controls.e2e.ts > /tmp/out.log 2>&1; then
+              echo "::group::failed run $i"; grep -E "×|→|Tests " /tmp/out.log; grep -vE "Runtime.consoleAPICalled|Page.screencastFrame" /tmp/wire.log | grep -n "Inspector.targetCrashed" -B70 -A120 | cut -c1-420; echo "::endgroup::"
             else echo "run $i passed"; fi
           done
 
