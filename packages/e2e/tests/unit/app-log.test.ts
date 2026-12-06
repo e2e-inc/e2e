@@ -155,8 +155,17 @@ describe('redactClipped', () => {
       ledger.register('token', value);
       const again = redactClipped(steps.appLog()[0]!.text, ledger);
       expect(again).not.toContain(encodeURIComponent(value).slice(0, 6));
-      expect(again.endsWith(' POST …')).toBe(true);
+      expect(again).not.toContain(value.slice(0, 6));
+      // A head the prefix match reads becomes a marker, which stays; any other cut word goes.
+      expect(again).toMatch(/ POST (<secret:token>)?…$/);
     }
+  });
+
+  it('keeps a whole marker the cut word ends with, and drops what comes before it in the word', () => {
+    const ledger = new SecretLedger([['token', TOKEN]]);
+    const cut = `${'x'.repeat(MAX_EVENT_DETAIL_CHARS - 29)} GET /cb?code=<secret:token>…`;
+    expect(cut.length).toBe(MAX_EVENT_DETAIL_CHARS);
+    expect(redactClipped(cut, ledger)).toBe(`${'x'.repeat(MAX_EVENT_DETAIL_CHARS - 29)} GET <secret:token>…`);
   });
 
   it("keeps an app's own trailing ellipsis on a line the bound did not cut", () => {
