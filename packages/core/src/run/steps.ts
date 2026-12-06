@@ -7,7 +7,7 @@ import type { CacheWrite } from '../cache/context.ts';
 import type { TraceReplayMissReason } from '../cache/decide.ts';
 import { MAX_TRACE_DESCRIPTOR_CHARS, type RecordedModel, type DerivedReason } from '../cache/trace.ts';
 import { readRecordedModel } from '../cache/trace-fields.ts';
-import { bound, CUT_MARK } from '../internal/text.ts';
+import { bound, boundIsAmbiguous, CUT_MARK } from '../internal/text.ts';
 import { markAbandonedRejection, relocateStack } from '../internal/abandoned.ts';
 import { withAiTraceStep } from '../internal/ai-trace.ts';
 import { classifyError, redactErrorDetails, serializeError, TestError, withHint, type SerializedError } from '../internal/errors.ts';
@@ -525,10 +525,12 @@ const PARTIAL_TAIL = /[^\s?&=/#:;,"'()<>[\]{}]+$/u;
  * the head of a value the cut stopped partway through as the value is
  * written, then loses the word the cut stopped inside: that head may be
  * spelled as a serializer wrote it (percent-encoded in a request URL), which
- * no prefix match reads, and a cut word is no evidence anyway.
+ * no prefix match reads, and a cut word is no evidence anyway. A line is
+ * taken as cut when `bound` could have made it (`boundIsAmbiguous`): an app's
+ * own trailing ellipsis on a shorter line (`Saving…`) is text, not a cut.
  */
 export function redactClipped(text: string, ledger: { readonly redact: (text: string) => string; readonly redactCut: (text: string) => string }): string {
-  if (!text.endsWith(CUT_MARK)) return ledger.redact(text);
+  if (!boundIsAmbiguous(text, MAX_EVENT_DETAIL_CHARS)) return ledger.redact(text);
   return `${ledger.redactCut(text.slice(0, -CUT_MARK.length)).replace(PARTIAL_TAIL, '')}${CUT_MARK}`;
 }
 

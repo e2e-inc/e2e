@@ -145,6 +145,12 @@ describe('redactClipped', () => {
     expect(again.endsWith('GET http://app.test/cb?code=…')).toBe(true);
   });
 
+  it("keeps an app's own trailing ellipsis on a line the bound did not cut", () => {
+    const ledger = new SecretLedger();
+    expect(redactClipped('Saving…', ledger)).toBe('Saving…');
+    expect(redactClipped('Upload failed, retrying…', ledger)).toBe('Upload failed, retrying…');
+  });
+
   it('redacts an uncut line by whole values only', () => {
     const ledger = new SecretLedger();
     ledger.register('oauth', TOKEN);
