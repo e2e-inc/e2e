@@ -7,7 +7,7 @@ import type { CacheWrite } from '../cache/context.ts';
 import type { TraceReplayMissReason } from '../cache/decide.ts';
 import { MAX_TRACE_DESCRIPTOR_CHARS, type RecordedModel, type DerivedReason } from '../cache/trace.ts';
 import { readRecordedModel } from '../cache/trace-fields.ts';
-import { bound } from '../internal/text.ts';
+import { bound, CUT_MARK } from '../internal/text.ts';
 import { markAbandonedRejection, relocateStack } from '../internal/abandoned.ts';
 import { withAiTraceStep } from '../internal/ai-trace.ts';
 import { classifyError, redactErrorDetails, serializeError, TestError, withHint, type SerializedError } from '../internal/errors.ts';
@@ -513,18 +513,23 @@ export interface AppLogRecord {
 /** Characters of an event's detail the report admits. */
 export const MAX_EVENT_DETAIL_CHARS = 300;
 
-/** The mark `bound` leaves where it cut a line. */
-const CUT_MARK = '…';
+/**
+ * The word a cut stopped inside: what follows the last space or URL and
+ * markup delimiter. An encoded value (`%2F`, `%40`) has none of these inside it.
+ */
+const PARTIAL_TAIL = /[^\s?&=/#:;,"'()<>[\]{}]+$/u;
 
 /**
  * A recorded line redacted again with the ledger as it is now: whole values
- * through `redact`, and for a line `bound` cut, the text before the mark
- * through `redactCut`, which also finds the head of a value the cut stopped
- * partway through.
+ * through `redact`. A line `bound` cut goes through `redactCut`, which finds
+ * the head of a value the cut stopped partway through as the value is
+ * written, then loses the word the cut stopped inside: that head may be
+ * spelled as a serializer wrote it (percent-encoded in a request URL), which
+ * no prefix match reads, and a cut word is no evidence anyway.
  */
 export function redactClipped(text: string, ledger: { readonly redact: (text: string) => string; readonly redactCut: (text: string) => string }): string {
   if (!text.endsWith(CUT_MARK)) return ledger.redact(text);
-  return `${ledger.redactCut(text.slice(0, -CUT_MARK.length))}${CUT_MARK}`;
+  return `${ledger.redactCut(text.slice(0, -CUT_MARK.length)).replace(PARTIAL_TAIL, '')}${CUT_MARK}`;
 }
 
 /** Characters of a step label an error message quotes before clipping it. */

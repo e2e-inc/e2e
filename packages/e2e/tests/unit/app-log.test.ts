@@ -129,6 +129,22 @@ describe('redactClipped', () => {
     expect(again.endsWith('…')).toBe(true);
   });
 
+  it('drops the word a cut stopped inside, so a value the app percent-encoded loses its head too', () => {
+    const value = 'ab/cdefghijklmnop';
+    const ledger = new SecretLedger();
+    const steps = new StepRecorder('attempt', { redact: ledger.redact });
+    const request = `GET http://app.test/cb?code=${encodeURIComponent(value)} 500`;
+    steps.recordAppEvent(log({ source: 'network', level: 'error', text: `${'x'.repeat(MAX_EVENT_DETAIL_CHARS - request.length + 6)} ${request}` }));
+    const recorded = steps.appLog()[0]!.text;
+    expect(recorded).toContain('ab%2Fcdefghijk');
+    ledger.register('oauth', value);
+    // No prefix match reads the encoded spelling; the cut word goes whole, and the rest of the line stays.
+    expect(ledger.redactCut(recorded.slice(0, -1))).toContain('ab%2Fcdefghijk');
+    const again = redactClipped(recorded, ledger);
+    expect(again).not.toContain('ab%2F');
+    expect(again.endsWith('GET http://app.test/cb?code=…')).toBe(true);
+  });
+
   it('redacts an uncut line by whole values only', () => {
     const ledger = new SecretLedger();
     ledger.register('oauth', TOKEN);

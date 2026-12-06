@@ -77,7 +77,8 @@ open. After a submit, a save, or a screen that loads data, it calls
 errors and warnings, uncaught exceptions, failed requests, and responses with
 an error status. A save that shows "Saved" while its request got a 500 is a
 finding, with the log line as the evidence. The lines are the ones the report
-keeps under the step, redacted the same way. `console.log` output stays out.
+keeps under the step, redacted the same way. `read_app_log` leaves out
+`console.log` output; the report keeps it.
 
 What the log holds depends on the engine: the web engine records all four
 kinds, while an engine that records no network events, such as BiDi,
