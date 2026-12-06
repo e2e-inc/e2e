@@ -257,6 +257,10 @@ const GESTURE_STEADY_MS = 2_000;
 /** Pause between the reads that confirm a control stopped moving after a gesture. */
 const GESTURE_STEADY_POLL_MS = 100;
 
+/** Pause between the reads that confirm a toggle took the state a check or uncheck tapped it into. */
+const CHECKED_POLL_MS = 100;
+const CHECKED_MARGIN_MS = 50;
+
 /** How one screenshot is taken. */
 interface ScreenshotCapture {
   /** The status bar in a fixed state (time, battery, signal), for a screenshot compared against a stored one (`comparable`). */
@@ -278,6 +282,26 @@ function centreOf(rect: Rect): { x: number; y: number } {
 function sameRect(a: Rect | undefined, b: Rect | undefined): boolean {
   if (a === undefined || b === undefined) return false;
   return Math.abs(a.x - b.x) < 1 && Math.abs(a.y - b.y) < 1 && Math.abs(a.width - b.width) < 1 && Math.abs(a.height - b.height) < 1;
+}
+
+/**
+ * Whether a node was a different control before the tap: one with its role,
+ * name and text stood at other bounds then, none stood at these, and none
+ * stands at those old bounds now, so it left its place. A sibling that still
+ * stands where it did (another toggle already showing the new label) is not
+ * a mover. Two cases cannot be told from a label change in place, because the
+ * tree holds no identity beyond a test id, which the caller already matches:
+ * two toggles with the same role, name and text that swap places within one
+ * tap, and state-labelled toggles that exclude each other (A "Off" and B "On",
+ * where checking A turns B "Off": B's old "On" no longer stands at its bounds,
+ * so A reads as moved in). Give such toggles a test id.
+ */
+function movedIn(candidate: ProjectedNode, before: readonly ProjectedNode[], now: readonly ProjectedNode[]): boolean {
+  const same = (a: ProjectedNode, b: ProjectedNode): boolean =>
+    a.node.role === b.node.role && a.node.name === b.node.name && a.node.text === b.node.text;
+  const alike = before.filter((node) => same(node, candidate));
+  if (alike.length === 0 || alike.some((node) => sameRect(node.node.rect, candidate.node.rect))) return false;
+  return alike.some((node) => !now.some((current) => same(current, node) && sameRect(current.node.rect, node.node.rect)));
 }
 
 const MAX_LOCATED_REFS = 2048;
@@ -1664,7 +1688,14 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
             throw unsupported(`agent-device cannot read whether node ${target.id} is checked; tap it instead`);
           }
           if (checked === wanted) return undefined;
-          return input.press(client, { ...this.actionTarget(target, true), ...settle });
+          if (!wanted && target.node.role === 'radio') {
+            throw notActionable('uncheck cannot clear a radio button; select another radio in its group');
+          }
+          await input.press(client, { ...this.actionTarget(target, true), ...settle });
+          // The tap went out whatever the reads find, and the next control's
+          // transition counts from it, not from the end of the reads.
+          this.markAction(before);
+          return this.confirmChecked(target, wanted, operation, input);
         }
         case 'press':
           return this.pressKey(client, target, action.key, settle, input);
@@ -1709,7 +1740,88 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     } catch (cause) {
       throw staleOr(cause, label, this.where);
     }
-    this.markAction(before);
+    // A check or uncheck marks its tap itself, before it reads the state back,
+    // and one that found the control already set sent nothing to mark.
+    if (action.kind !== 'check' && action.kind !== 'uncheck') this.markAction(before);
+  }
+
+  /**
+   * Re-reads a toggle after the tap of a check or uncheck until it reports
+   * the wanted state, as the web engine does after its click: a tap the app
+   * ignores, or one that lands beside the control, fails at the end of the
+   * budget instead of passing. A control gone before any read found it took the tap
+   * (an app that replaces a picked option, or navigates on change), so the
+   * action is done. One that goes later, still in its old state, fails
+   * rather than passing on a tap the app may have rejected. Another read
+   * starts only while one as long as the last still fits the budget, so a
+   * toggle that never changes fails as unchanged rather than as a read the
+   * deadline cut off. Nothing here is retryable: the tap went out, and a
+   * retry reading a state the app has not reported yet would tap it again
+   * and flip it back.
+   */
+  private async confirmChecked(entry: NodeBinding, wanted: boolean, operation: OperationContext, budget: InputBudget): Promise<void> {
+    const verb = wanted ? 'check' : 'uncheck';
+    const unchanged = (detail = '', cause?: unknown): EngineError => {
+      const error = notActionable(`${verb} tapped node ${entry.id} but its checked state did not change${detail}`);
+      return cause === undefined ? error : new EngineError(error.code, error.message, { retryable: false, cause });
+    };
+    let seen = false;
+    for (;;) {
+      const startedMs = Date.now();
+      let found: ProjectedNode | undefined;
+      let truncated = false;
+      let unreadable: unknown;
+      try {
+        const raw = await this.snapshot(operation.signal, false, budget);
+        const index = this.project(raw).index;
+        truncated = isTruncated(raw);
+        // A toggle whose label spells its state is a new name after the tap:
+        // the same role and test id in the same place, whatever its state. It
+        // goes first, so a sibling toggle that still carries the old label
+        // cannot be mistaken for the control, and a renamed toggle that did
+        // not change is read as unchanged, not as replaced.
+        // A sibling that moved into those bounds (the tapped row left, or
+        // the rows reordered) is not the control: it was another control
+        // before the tap.
+        const before = this.screenBeforeAction?.index ?? [];
+        found =
+          index.find(
+            (candidate) =>
+              candidate.node.role === entry.node.role &&
+              candidate.node.testId === entry.node.testId &&
+              sameRect(candidate.node.rect, entry.node.rect) &&
+              !movedIn(candidate, before, index),
+          ) ?? this.refind(entry, index);
+      } catch (cause) {
+        if (operation.signal.aborted) throw cause;
+        // A read the deadline cut off is a toggle that did not change in time.
+        if (cause instanceof EngineError && (cause.code === 'ACTION_MAY_HAVE_COMMITTED' || cause.code === 'OPERATION_TIMEOUT')) {
+          throw unchanged(' before the device answered the last read', cause);
+        }
+        // A capture the app is still drawing says nothing about the toggle.
+        if (!isUnreadableCapture(cause)) throw cause;
+        unreadable = cause;
+        truncated = true;
+      }
+      // One measurement decides both the unreadable-capture bound and the stop rule.
+      const readMs = Date.now() - startedMs;
+      const remainingMs = budget.remainingMs();
+      if (unreadable !== undefined && remainingMs <= readMs) throw unreadable;
+      // A truncated or sparse capture may simply omit the control, so a miss
+      // there says nothing about replacement: read again.
+      if (found === undefined && !truncated) {
+        if (!seen) return;
+        throw unchanged(' before the control was replaced');
+      }
+      if (found !== undefined) seen = true;
+      if (found?.node.states?.checked === wanted) return;
+      // Read again while a read this long still fits; the margin for timer
+      // jitter only shortens the pause, so the last poll is a short one.
+      if (remainingMs <= readMs) throw unchanged();
+      const sleepMs = Math.max(1, Math.min(CHECKED_POLL_MS, remainingMs - readMs - CHECKED_MARGIN_MS));
+      await sleep(sleepMs, operation.signal);
+      if (operation.signal.aborted) throw new EngineError('CANCELLED', `${verb} cancelled`, { retryable: false });
+    }
   }
 
   /**
