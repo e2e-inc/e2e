@@ -390,14 +390,15 @@ jobs:
             (cd "$1/apps/electron-testbed" && rm -f /tmp/dbg.out && E2E_DBG_OUT=/tmp/dbg.out xvfb-run --auto-servernum node node_modules/e2e/dist/cli/bin.js run tests/controls.e2e.ts --retries 0 --grep "renderer crashed" > /tmp/out.log 2>&1 || true)
             echo "$2: $(cat /tmp/dbg.out | tr '\n' ' ') $(grep -E "Tests " /tmp/out.log)"
           }
-          dist=packages/electron/dist/app-process.js
-          cp $dist /tmp/app-process.js
           for i in 1 2 3; do
             probe /tmp/main-e2e main
+            E2E_DBG_READER=/tmp/main-e2e/packages/dom/dist/index.js probe /tmp/main-e2e "main, reader run once in the page"
             probe "$GITHUB_WORKSPACE" branch
-            sed -i 's/installReaderScripts(session).catch/Promise.resolve().catch/' $dist
-            probe "$GITHUB_WORKSPACE" "branch, no document scripts"
-            cp /tmp/app-process.js $dist
+          done
+          sudo sysctl -w kernel.core_pattern=core
+          for i in 1 2 3; do
+            probe /tmp/main-e2e "main, no core dump handler"
+            probe "$GITHUB_WORKSPACE" "branch, no core dump handler"
           done
 
   # The same engine on Windows: its own process tree, paths, and environment.
