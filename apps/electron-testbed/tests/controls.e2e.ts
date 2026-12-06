@@ -32,9 +32,9 @@ test.describe('controls page', () => {
     await expect(screen.getByTestId('birthday')).not.toHaveValue('');
   });
 
-  test('shows the agent an editing host with no role as a text field, which a role query does not find, as on the web', async ({ screen }) => {
+  test('reads an editing host with no role as a text field, as web() does', async ({ screen }) => {
     expect(await screen.tree()).toMatch(/textbox[^\n]*Bare editor text/);
-    await expect(screen.getByTestId('bare-editor')).not.toHaveRole('textbox');
+    await expect(screen.getByTestId('bare-editor')).toHaveRole('textbox');
   });
 
   test('reads a heading tag\'s level over its aria-level, and a progress element\'s value', async ({ screen }) => {
@@ -116,7 +116,7 @@ test.describe('controls page', () => {
     await expect(drawn).toBeVisible();
     await drawn.check();
     await expect(drawn).toBeChecked();
-    // Chromium leaves this label's text out of its tree; a tap on it toggles the checkbox.
+    // A tap on the label's text toggles the checkbox.
     await screen.getByText('Drawn by its label').tap();
     await expect(drawn).not.toBeChecked();
     // A label with an empty for names no control: a checkbox with no box and no id stays hidden beside it.
@@ -178,7 +178,7 @@ test.describe('controls page', () => {
 
   test('checks a box its app replaces, unchecks a custom radio, and refuses to fill a field no user reaches', async ({ screen }) => {
     await screen.getByTestId('replace-box').check();
-    await expect(screen.getByText('Saved', { exact: true })).toBeVisible();
+    await expect(screen.getByTestId('replace-box')).toHaveCount(0);
     await screen.getByTestId('aria-radio').uncheck();
     await expect(screen.getByTestId('aria-radio')).toHaveAttribute('aria-checked', 'false');
     const hidden = await failure(screen.getByTestId('hidden-date').fill('2026-01-01', { timeout: 500 }));
@@ -238,9 +238,9 @@ test.describe('controls page', () => {
     await expect(screen.getByTestId('unselect-clicks')).toHaveText('1');
     await screen.getByText('Open row').tap();
     await expect(screen.getByTestId('open-row-clicks')).toHaveText('1');
-    // A control is its text wherever the text is drawn: the query answers with the button, and its state.
-    await expect(screen.getByText('Wide save')).toBeDisabled();
-    await expect(screen.getByText('Wide save')).toHaveRole('button');
+    // The query answers with the element that holds the text, as web() does, not the button around it.
+    await expect(screen.getByText('Wide save')).not.toHaveRole('button');
+    await expect(screen.getByRole('button', 'Wide save')).toBeDisabled();
   });
 
   test('focuses a composite that hands focus to a part of itself, and types there', async ({ screen }) => {
