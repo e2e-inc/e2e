@@ -9,6 +9,10 @@ The `app` fixture opens, restarts, and resets the app under test, and takes
 screenshots and recordings. It is on every target. A method the engine can't perform fails
 with `UNSUPPORTED_CAPABILITY`.
 
+On an engine with tabs or windows, `open`, `back`, and `screenshot` act on
+the [first screen](/reference/context#which-screen-a-call-goes-to), the one
+`screen` reads, whichever tab or window is active.
+
 ```ts title="tests/billing.e2e.ts"
 import { expect, test } from 'e2e';
 

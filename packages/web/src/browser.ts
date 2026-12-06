@@ -27,13 +27,11 @@ import {
   TestError,
   toTextPattern,
   urlMatches,
-  validateJsonValue,
   withTimeout,
   type EngineFixtureContext,
   type FixtureOperation,
   type FixtureOperations,
   type LocatorExpression,
-  type OperationContext,
 } from '@e2e-dev/core/engine';
 import { classifyInputError } from './actions.ts';
 import {
@@ -50,9 +48,9 @@ import {
 import { cookieUrlsLabel, resolveCookieUrl, resolveCookieUrls, validateCookies } from './cookies.ts';
 import type { AttemptTab } from './attempt-session.ts';
 import type { DialogHandler } from './dialogs.ts';
-import { saveDownloadsTo, saveFromBrowser, saveLocally } from './downloads.ts';
-import { isTestErrorCode, message as causeMessage, pageScriptFailure, translatePwError } from './support.ts';
-import { compileEvaluation, decodeEvaluation, pageFunctionSource } from './evaluation.ts';
+import { onDownloads, saveDownloadsTo, saveFromBrowser, saveLocally } from './downloads.ts';
+import { isTestErrorCode, message as causeMessage, translatePwError } from './support.ts';
+import { createPageMembers, requireSelector, type GotoOptions } from './page-members.ts';
 import { initScriptLabel, testInitScriptSource } from './init-scripts.ts';
 import { MEDIA_KEYS, mediaLabel, mediaProblem, type WebMedia } from './media.ts';
 import { lowercaseNames } from './protected-app.ts';
@@ -317,7 +315,7 @@ export interface BrowserTab {
   url(): Promise<string>;
   /** Returns the tab's current title. */
   title(): Promise<string>;
-  /** Whether this is the active tab, the one `screen`, `expect`, and the browser's page methods act on. */
+  /** Whether this is the active tab, the one `expect(browser)`, the agent, and the browser's page methods act on. */
   isActive(): boolean;
   /** Whether the tab has closed. */
   isClosed(): boolean;
@@ -332,10 +330,10 @@ export interface BrowserTab {
 
 /**
  * The browser the attempt drives, showing one active tab. Navigation, reads,
- * `locator`, `frameLocator`, `evaluate`, `waitForResponse`, `waitForRequest`,
- * `waitForDownload`, the keyboard and mouse, `expect(browser)`, and `screen` act on the active
- * tab; cookies, routes, and dialog handlers cover the whole browser, every
- * tab included. A tab the app opens (a `target="_blank"` link,
+ * `locator`, `frameLocator`, `evaluate`, the keyboard and mouse, and
+ * `expect(browser)` act on the active tab, while `screen` stays on the first
+ * one; cookies, routes, dialog handlers, `waitForResponse`, `waitForRequest`,
+ * and `waitForDownload` cover the whole browser, every tab included. A tab the app opens (a `target="_blank"` link,
  * `window.open`) joins `tabs()` but does not become active on its own:
  * `waitForPopup` makes the tab its trigger opens active, and `activate`
  * any other. When the active tab closes, the tab that opened it is active
@@ -355,13 +353,7 @@ export interface Browser extends Expectable<BrowserExpectation> {
    */
   readonly version: string;
   /** Navigates to an allowed URL. */
-  goto(
-    url: string,
-    options?: {
-      waitUntil?: 'load' | 'domcontentloaded' | 'networkidle';
-      timeout?: number;
-    },
-  ): Promise<void>;
+  goto(url: string, options?: GotoOptions): Promise<void>;
   /** Reloads the current document. */
   reload(options?: ActionOptions): Promise<void>;
   /** Navigates browser history back once. */
@@ -411,7 +403,7 @@ export interface Browser extends Expectable<BrowserExpectation> {
   /** Removes all routes registered by this browser fixture, preserving the configured headers. */
   unrouteAll(): Promise<void>;
   /**
-   * Waits for a response on the active tab matching a URL pattern, a
+   * Waits for a response in any tab matching a URL pattern, a
    * `{ method, url }` matcher, or a predicate. The predicate runs per response
    * until one returns or resolves to a truthy value; throwing fails the wait
    * with the predicate's own error.
@@ -421,7 +413,7 @@ export interface Browser extends Expectable<BrowserExpectation> {
     options?: { timeout?: number },
   ): Promise<PageResponse>;
   /**
-   * Waits for a request on the active tab matching a URL pattern, a
+   * Waits for a request from any tab matching a URL pattern, a
    * `{ method, url }` matcher, or a predicate, and resolves when the page sends
    * it before any response arrives. Predicate matching and errors work the
    * same way as in `waitForResponse`.
@@ -472,12 +464,12 @@ export interface Browser extends Expectable<BrowserExpectation> {
   waitForPopup(trigger: () => Promise<void>, options?: { timeout?: number }): Promise<BrowserTab>;
   /** Opens a blank tab in the same browser context, sharing its cookies and storage, and makes it the active tab. */
   newTab(): Promise<BrowserTab>;
-  /** Runs a trigger and waits for its download. */
+  /** Runs a trigger and waits for its download, in whichever tab it starts. */
   waitForDownload(
     trigger: () => Promise<void>,
     options?: { timeout?: number },
   ): Promise<{ path: string; absolutePath: string; suggestedFilename: string }>;
-  /** Runs one trigger and waits for the requested number of completed downloads. */
+  /** Runs one trigger and waits for the requested number of completed downloads, in whichever tabs they start. */
   waitForDownloads(
     trigger: () => Promise<void>,
     options: { count: number; timeout?: number },
@@ -576,9 +568,9 @@ async function collectDownloads(
   try {
     return await withTimeout(surface.guard({ ...operation, signal }, 'download', async (currentOperation) => {
       requireOpen();
-      const page = surface.requirePage();
+      const browserContext = surface.requireContext();
       const remote = surface.remoteDownloads();
-      if (remote !== undefined) await saveDownloadsTo(page, remote.dir, currentOperation.signal);
+      if (remote !== undefined) await saveDownloadsTo(browserContext, remote.dir, currentOperation.signal);
       requireOpen();
       let allStarted!: () => void;
       const received = new Promise<void>((resolve) => { allStarted = resolve; });
@@ -587,8 +579,7 @@ async function collectDownloads(
         started.push(download);
         if (started.length === count) allStarted();
       };
-      stopListening = () => { page.off('download', onDownload); };
-      page.on('download', onDownload);
+      stopListening = onDownloads(browserContext, onDownload);
       const triggerStart = Date.now();
       try {
         await trigger();
@@ -733,27 +724,15 @@ export function createBrowserFixture(surface: PlaywrightSurface, context: Engine
    */
   const baseHref = (): string => context.app.resolveUrl('');
 
-  /**
-   * A navigation's budget: the call's own timeout, else the test timeout the
-   * harness gives `app.open` - a document load is not an action and must not
-   * be cut at the action timeout.
-   */
-  const navigation = (
-    api: string,
-    options: { timeout?: number } | undefined,
-    run: (operation: OperationContext) => Promise<void>,
-  ): Promise<void> => {
-    const operation = context.operation(stepTimeout(options?.timeout, api) ?? context.timeouts.test);
-    return surface.guard(operation, 'navigation', run);
-  };
+  /** The calls each `screen` has too, here on the tab shown. */
+  const tabCalls = createPageMembers(surface, context, 'browser');
+  const { navigation } = tabCalls;
 
   /** An assertion-style budget: the given timeout or the assertion timeout, clamped to the test. */
   const deadlineFor = (timeout: number | undefined, api: string): Deadline =>
     new Deadline(context.operation(stepTimeout(timeout, api) ?? context.timeouts.assertion).timeoutMs);
 
-  /** The page URL, read within the action timeout or, for a matcher poll, within the poll's deadline. */
-  const currentUrl = (deadline?: Deadline) =>
-    surface.guard(context.operation(deadline?.remaining()), 'url', async () => surface.requirePage().url());
+  const currentUrl = tabCalls.url;
   /** The page title, read within the action timeout or, for a matcher poll, within the poll's deadline. */
   const currentTitle = (deadline?: Deadline) =>
     surface.guard(context.operation(deadline?.remaining()), 'title', () => surface.requirePage().title());
@@ -768,11 +747,13 @@ export function createBrowserFixture(surface: PlaywrightSurface, context: Engine
     requestOf: (candidate: Candidate) => Request,
     failures: PredicateFailures,
   ): ((view: (candidate: Candidate) => View) => (candidate: Candidate) => boolean | Promise<boolean>) => {
-    if (typeof wanted === 'function') return (view) => (candidate) => failures.call(wanted, view(candidate));
+    // The context also reports what a service worker fetches itself, which a page never saw: the wait is for a request of a page, in any tab.
+    const ofPage = (candidate: Candidate): boolean => requestOf(candidate).serviceWorker() === null;
+    if (typeof wanted === 'function') return (view) => (candidate) => ofPage(candidate) && failures.call(wanted, view(candidate));
     const { matches } = urlPattern(wanted.url, baseHref);
     return () => (candidate) => {
       const request = requestOf(candidate);
-      return matches(request.url()) && routeMethodMatches(wanted, request.method());
+      return ofPage(candidate) && matches(request.url()) && routeMethodMatches(wanted, request.method());
     };
   };
 
@@ -835,64 +816,22 @@ export function createBrowserFixture(surface: PlaywrightSurface, context: Engine
     get version() {
       return identity().version;
     },
-    goto(url, options) {
-      const resolved = context.app.resolveUrl(url);
-      return navigation('browser.goto', options, (operation) => surface.navigating(async () => {
-        const page = await surface.ensurePage();
-        await page.goto(resolved, {
-          waitUntil: options?.waitUntil ?? 'load',
-          timeout: operation.timeoutMs,
-        });
-      }));
-    },
+    goto: tabCalls.goto,
     reload: (options) =>
-      navigation('browser.reload', options, (operation) => surface.navigating(async () => {
-        await surface.requirePage().reload({ waitUntil: 'load', timeout: operation.timeoutMs });
-      })),
+      navigation('browser.reload', options, (operation) => surface.navigating(operation, (page) => page.reload({ waitUntil: 'load', timeout: operation.timeoutMs }))),
     back: (options) =>
-      navigation('browser.back', options, (operation) => surface.navigating(async () => {
-        await surface.requirePage().goBack({ waitUntil: 'load', timeout: operation.timeoutMs });
-      })),
+      navigation('browser.back', options, (operation) => surface.navigating(operation, (page) => page.goBack({ waitUntil: 'load', timeout: operation.timeoutMs }))),
     forward: (options) =>
-      navigation('browser.forward', options, (operation) => surface.navigating(async () => {
-        await surface.requirePage().goForward({ waitUntil: 'load', timeout: operation.timeoutMs });
-      })),
+      navigation('browser.forward', options, (operation) => surface.navigating(operation, (page) => page.goForward({ waitUntil: 'load', timeout: operation.timeoutMs }))),
     url: () => currentUrl(),
     title: () => currentTitle(),
     waitForURL: (url, options) => {
       rejectUnknownOptions('browser.waitForURL', options, ['timeout']);
       return waitForUrl(expectationDeps, url, options?.timeout);
     },
-    locator: (selector, options) => {
-      const valid = requireSelector('browser.locator', selector);
-      rejectUnknownOptions('browser.locator', options, ['within'], 'INVALID_LOCATOR');
-      const within = options?.within;
-      if (within === undefined) return context.locator({ kind: 'selector', selector: valid });
-      return context.locator({ kind: 'selector', selector: valid, scope: context.expressionOf('browser.locator({ within })', within) });
-    },
+    locator: tabCalls.locator,
     frameLocator: (selector) => frameScreen(context, [requireSelector('browser.frameLocator', selector)]),
-    async evaluate<T extends JsonValue>(
-      fn: string | ((arg?: never) => T | Promise<T>),
-      arg?: JsonValue,
-    ): Promise<T> {
-      const source = typeof fn === 'string' ? fn : pageFunctionSource(fn);
-      validateJsonValue(arg, 'evaluate argument');
-      const evaluate = compileEvaluation(source, arg !== undefined);
-      // JSON safety is checked above; Playwright's recursive argument type cannot expand JsonValue.
-      const input: unknown = arg;
-      // A handle, not a value: the boundary resolves to a string, which Playwright
-      // keeps out of its in-page serializer when it is taken back from a handle.
-      const report = await surface.guard(context.operation(), 'evaluate', async (operation) => {
-        const page = surface.requirePage();
-        try {
-          const handle = await page.evaluateHandle(evaluate, input);
-          return await handle.jsonValue();
-        } catch (cause) {
-          throw (await pageScriptFailure(page, cause, 'evaluate', operation.timeoutMs)) ?? cause;
-        }
-      });
-      return decodeEvaluation(report) as T;
-    },
+    evaluate: tabCalls.evaluate,
     async addInitScript(script: unknown, ...rest: unknown[]) {
       const source = await testInitScriptSource(script, rest.length === 0 ? undefined : { arg: rest[0] }, (file) => surface.projectPath(file));
       await surface.guard(context.operation(), 'addInitScript', () => surface.addInitScript(source));
@@ -1030,17 +969,19 @@ export function createBrowserFixture(surface: PlaywrightSurface, context: Engine
       const match = waitMatcher(toWaitPattern('browser.waitForResponse', pattern), (response: Response) => response.request(), failures);
       const operation = context.operation(stepTimeout(options?.timeout, 'browser.waitForResponse'));
       return surface.guard(operation, 'waitForResponse', async (currentOperation) => {
-        const page = await surface.ensurePage();
+        // On the context: the tab that answers need not be the active one, as `screen` stays on the first.
+        const browserContext = surface.requireContext();
         // Ends the body reads of the responses the wait passed over once it settles,
         // so a predicate still reading one stops instead of holding it for the attempt.
         const waited = new AbortController();
         const reads = AbortSignal.any([currentOperation.signal, waited.signal]);
         try {
           const view = viewOnce((response: Response) => responseView(response, reads));
-          const response = await page.waitForResponse(
-            match((candidate) => view(candidate).response),
-            { timeout: currentOperation.timeoutMs, signal: currentOperation.signal },
-          );
+          const response = await browserContext.waitForEvent('response', {
+            predicate: match((candidate) => view(candidate).response),
+            timeout: currentOperation.timeoutMs,
+            signal: currentOperation.signal,
+          });
           return view(response).settle();
         } finally {
           waited.abort();
@@ -1053,12 +994,12 @@ export function createBrowserFixture(surface: PlaywrightSurface, context: Engine
       const match = waitMatcher(toWaitPattern('browser.waitForRequest', pattern), (request: Request) => request, failures);
       const operation = context.operation(stepTimeout(options?.timeout, 'browser.waitForRequest'));
       return surface.guard(operation, 'waitForRequest', async (currentOperation) => {
-        const page = await surface.ensurePage();
         const view = viewOnce(webRequest);
-        const request = await page.waitForRequest(
-          match(view),
-          { timeout: currentOperation.timeoutMs, signal: currentOperation.signal },
-        );
+        const request = await surface.requireContext().waitForEvent('request', {
+          predicate: match(view),
+          timeout: currentOperation.timeoutMs,
+          signal: currentOperation.signal,
+        });
         return view(request);
       }, failures.translate);
     },
@@ -1405,13 +1346,6 @@ function createBrowserExpectation(deps: ExpectationDeps, negated = false): Brows
 async function readClass(target: Locator): Promise<string | null | undefined> {
   if ((await target.count()) === 0) return undefined;
   return target.getAttribute('class');
-}
-
-function requireSelector(method: string, selector: unknown): string {
-  if (typeof selector !== 'string' || selector.length === 0) {
-    throw new TestError('INVALID_LOCATOR', `${method}() requires a nonempty selector`);
-  }
-  return selector;
 }
 
 /**
