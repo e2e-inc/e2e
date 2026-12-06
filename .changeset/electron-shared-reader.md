@@ -11,7 +11,7 @@
 - A locator finds content behind a modal dialog; acting on it is still refused.
 - A text query answers with the element that holds the text, not the control around it, and no longer matches text that sits beside other elements with no element of its own.
 - A role set through `ElementInternals` is not read.
-- A `display: none` checkbox or radio is hidden, also when its label draws it; one with no size still reads as shown.
+- A `display: none` checkbox or radio is hidden, also when its label draws it; one with no size that a visible label draws still reads as shown.
 - A locator fails, rather than answer from a partial read, in a window with more than 50,000 elements.
 - An observation lists up to 3,000 nodes, down from 5,000.
 
