@@ -8,6 +8,7 @@ import type { TraceReplayMissReason } from '../cache/decide.ts';
 import { MAX_TRACE_DESCRIPTOR_CHARS, type RecordedModel, type DerivedReason } from '../cache/trace.ts';
 import { readRecordedModel } from '../cache/trace-fields.ts';
 import { bound, boundIsAmbiguous, CUT_MARK } from '../internal/text.ts';
+import { MARKER_OPEN } from '../internal/redact.ts';
 import { markAbandonedRejection, relocateStack } from '../internal/abandoned.ts';
 import { withAiTraceStep } from '../internal/ai-trace.ts';
 import { classifyError, redactErrorDetails, serializeError, TestError, withHint, type SerializedError } from '../internal/errors.ts';
@@ -533,7 +534,13 @@ const PARTIAL_TAIL = /\S+$/u;
  */
 export function redactClipped(text: string, ledger: { readonly redact: (text: string) => string; readonly redactCut: (text: string) => string }): string {
   if (!boundIsAmbiguous(text, MAX_EVENT_DETAIL_CHARS)) return ledger.redact(text);
-  return `${ledger.redactCut(text.slice(0, -CUT_MARK.length)).replace(PARTIAL_TAIL, '')}${CUT_MARK}`;
+  return `${ledger.redactCut(text.slice(0, -CUT_MARK.length)).replace(PARTIAL_TAIL, keptMarker)}${CUT_MARK}`;
+}
+
+/** What a cut word keeps: a whole marker it ends with, which says a value stood there, and nothing before it. */
+function keptMarker(word: string): string {
+  const open = word.lastIndexOf(MARKER_OPEN);
+  return open !== -1 && word.endsWith('>') ? word.slice(open) : '';
 }
 
 /** Characters of a step label an error message quotes before clipping it. */
