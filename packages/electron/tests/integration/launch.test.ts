@@ -963,12 +963,19 @@ describe('a checkbox its label draws', () => {
 });
 
 describe('values and states read from the DOM', () => {
-  it('reads a closed shadow root the first document attached before any of its other scripts ran', async () => {
+  // A window the app opens while it starts can be running before the engine is attached, and is not held: one opened later is.
+  it('reads a closed shadow root a new window\'s first document attached before any of its other scripts ran', async () => {
     const page = `<head><script>document.documentElement.appendChild(document.createElement('div')).attachShadow({ mode: 'closed' }).innerHTML = '<button>Early</button>';</script></head><body><button>Late</button></body>`;
-    const { windows, launch } = appWith(`app.whenReady().then(() => { new BrowserWindow({ show: false }).loadURL(${dataUrl(page)}); new BrowserWindow({ show: false }).loadURL(${dataUrl(page)}); });`);
+    const { app, windows, launch } = appWith(`app.whenReady().then(() => new BrowserWindow({ show: false }).loadURL('data:text/html,<title>First</title>'));`);
     await launch();
-    await expect.poll(() => windows.open().length).toBe(2);
-    for (const window of windows.open()) {
+    const first = windows.require();
+    // dataUrl answers a quoted literal for an app's source; evaluate takes the address itself.
+    await app.evaluate(({ BrowserWindow }, url) => {
+      void new BrowserWindow({ show: false }).loadURL(url);
+      void new BrowserWindow({ show: false }).loadURL(url);
+    }, JSON.parse(dataUrl(page)) as string);
+    await expect.poll(() => windows.open().length).toBe(3);
+    for (const window of windows.open().filter((opened) => opened !== first)) {
       const names: string[] = [];
       const walk = (node: SemanticNode): void => {
         if (node.role === 'button') names.push(node.name ?? '');
