@@ -184,7 +184,8 @@ the way a user would.
   `--user-data-dir` per attempt; `prepare` downloads the Electron binary,
   since Electron 45 has no install script. Reads run the
   shared reader (`@e2e-dev/dom`) in the page's own world, with the scripts
-  it depends on registered before the first document's own
+  it depends on registered before a new window's first document runs its
+  own, though not for a window that was open before the engine attached
   (`src/locate.ts`, `installReaderScripts`), and frames are not entered; a
   node id resolves to a backend node id on demand; actions run in an
   isolated world and send trusted input; the page-side code is typed
