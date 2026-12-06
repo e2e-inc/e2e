@@ -306,13 +306,23 @@ jobs:
           channel: stable
           flutter-version: '3.50.0'
           cache: true
+      # The example's global.json keeps `dotnet` on SDK 10 when the image has a
+      # newer SDK; the workload install runs there so it reads that file too.
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         if: ${{ matrix.toolchain == 'dotnet' }}
         with:
-          dotnet-version: 10.0.x
+          global-json-file: examples/with-maui/global.json
       - name: MAUI workload
         if: ${{ matrix.toolchain == 'dotnet' }}
+        working-directory: ${{ matrix.project }}
         run: dotnet workload install maui-android
+      # Maven Central answers 429 Too Many Requests to a hosted runner that
+      # downloads every dependency each night; the cache keeps most of them.
+      - name: Set up Gradle
+        if: ${{ matrix.toolchain != 'dotnet' }}
+        uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - name: Enable KVM for the emulator
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -511,10 +521,18 @@ jobs:
           channel: stable
           flutter-version: '3.50.0'
           cache: true
+      - name: Set up Gradle
+        if: ${{ matrix.toolchain == 'java' }}
+        uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+      # The runner image ships the .NET 11 SDK, whose workload manifests
+      # conflict with the 10.0.401 workload set; the example's global.json
+      # keeps `dotnet` on SDK 10 in its folder.
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         if: ${{ matrix.toolchain == 'dotnet' }}
         with:
-          dotnet-version: 10.0.x
+          global-json-file: examples/with-maui/global.json
       # Restore reads every target framework in the project, so an iOS build
       # still needs the Android workload on macOS (NETSDK1147 without it).
       # Workload set 10.0.402.1 binds iOS 27.1 and needs Xcode 27.1, which the
@@ -522,6 +540,7 @@ jobs:
       # default Xcode. Drop the pin once the image ships Xcode 27.1.
       - name: MAUI workload
         if: ${{ matrix.toolchain == 'dotnet' }}
+        working-directory: ${{ matrix.project }}
         run: dotnet workload install maui-ios maui-android --version 10.0.401
       - name: Install the packages
         id: setup
