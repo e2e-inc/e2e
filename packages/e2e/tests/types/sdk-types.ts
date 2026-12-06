@@ -239,6 +239,16 @@ customExecutorObservation.keyboardVisible satisfies boolean | undefined;
 // @ts-expect-error telemetry is a boolean
 ({ targets, telemetry: 'off' }) satisfies E2EConfig;
 ({ targets: [{ engine, fullyParallel: false }], fullyParallel: true }) satisfies E2EConfig;
+// A target's own test globs: one glob or a list, in the config's grammar.
+({ targets: [{ engine, tests: 'tests/api/**/*.e2e.ts' }, { engine, name: 'ui', tests: ['tests/**/*.e2e.ts', '!tests/api/**'] }] }) satisfies E2EConfig;
+// @ts-expect-error a target's tests are globs, not a number
+({ targets: [{ engine, tests: 5 }] }) satisfies E2EConfig;
+// A target's own title patterns: one RegExp or a list.
+({ targets: [{ engine, grep: /smoke/, grepInvert: [/slow/, /flaky/] }] }) satisfies E2EConfig;
+// @ts-expect-error a target's grep is a RegExp, not a string
+({ targets: [{ engine, grep: 'smoke' }] }) satisfies E2EConfig;
+// @ts-expect-error a target's grepInvert is a RegExp, not a string
+({ targets: [{ engine, grepInvert: 'slow' }] }) satisfies E2EConfig;
 ({ targets, snapshotPathTemplate: '__screenshots__/{testFilePath}/{arg}{ext}' }) satisfies E2EConfig;
 ({ targets, toPass: { timeout: 200, intervals: [10, 20] } }) satisfies E2EConfig;
 // @ts-expect-error Only timeout and intervals are valid in toPass config.
