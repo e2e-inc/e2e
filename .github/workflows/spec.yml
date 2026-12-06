@@ -387,14 +387,17 @@ jobs:
           node .github/scripts/dbg-crash-probe.mjs apps/electron-testbed/tests/controls.e2e.ts
           node .github/scripts/dbg-crash-probe.mjs /tmp/main-e2e/apps/electron-testbed/tests/controls.e2e.ts
           probe() {
-            (cd "$1/apps/electron-testbed" && rm -f /tmp/dbg.out && E2E_DBG_OUT=/tmp/dbg.out E2E_DBG_TIMEOUT=$2 xvfb-run --auto-servernum node node_modules/e2e/dist/cli/bin.js run tests/controls.e2e.ts --retries 0 --grep "renderer crashed" > /tmp/out.log 2>&1 || true)
-            echo "$3, timeout $2: $(cat /tmp/dbg.out | tr '\n' ' ') $(grep -E "Tests " /tmp/out.log)"
+            (cd "$1/apps/electron-testbed" && rm -f /tmp/dbg.out && E2E_DBG_OUT=/tmp/dbg.out xvfb-run --auto-servernum node node_modules/e2e/dist/cli/bin.js run tests/controls.e2e.ts --retries 0 --grep "renderer crashed" > /tmp/out.log 2>&1 || true)
+            echo "$2: $(cat /tmp/dbg.out | tr '\n' ' ') $(grep -E "Tests " /tmp/out.log)"
           }
-          for i in 1 2 3 4; do
-            probe /tmp/main-e2e 1000 main
-            probe "$GITHUB_WORKSPACE" 1000 branch
-            probe /tmp/main-e2e 5000 main
-            probe "$GITHUB_WORKSPACE" 5000 branch
+          dist=packages/electron/dist/app-process.js
+          cp $dist /tmp/app-process.js
+          for i in 1 2 3; do
+            probe /tmp/main-e2e main
+            probe "$GITHUB_WORKSPACE" branch
+            sed -i 's/installReaderScripts(session).catch/Promise.resolve().catch/' $dist
+            probe "$GITHUB_WORKSPACE" "branch, no document scripts"
+            cp /tmp/app-process.js $dist
           done
 
   # The same engine on Windows: its own process tree, paths, and environment.
