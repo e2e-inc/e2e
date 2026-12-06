@@ -294,6 +294,12 @@ fn expanded(role: &str, expanded: Option<bool>, disclosing: Option<bool>, toggle
     expanded.or(disclosing) == Some(true) || (role == "disclosure" && toggle == Some(1))
 }
 
+/// Whether a node can be expanded or collapsed: an expandable role with settable `AXExpanded` or `AXDisclosing`
+/// (outline rows expose `AXDisclosing` only), or an `AXPress` action.
+fn can_expand(role: &str, expanded_settable: bool, disclosing_settable: bool, has_press: bool) -> bool {
+    crate::roles::expandable(role) && (expanded_settable || disclosing_settable || has_press)
+}
+
 /// Whether a node shows as selected. A menu reports its highlighted item as selected: that is where the pointer is, not
 /// a choice.
 fn selected(role: &str, selected: Option<bool>, toggle: Option<u8>) -> bool {
@@ -522,7 +528,7 @@ impl Walk {
         if roles::takes_text(role) && ((secure && value_settable) || self.settable(element, "AXSelectedText")) {
             push(&mut out, "TypeText");
         }
-        if (roles::expandable(role) && self.settable(element, "AXExpanded")) || (has("AXPress") && roles::expandable(role)) {
+        if roles::expandable(role) && can_expand(role, self.settable(element, "AXExpanded"), self.settable(element, "AXDisclosing"), has("AXPress")) {
             push(&mut out, "Expand");
             push(&mut out, "Collapse");
         }
@@ -930,6 +936,8 @@ mod tests {
         assert!(expanded("treeitem", None, Some(true), None));
         assert!(!expanded("treeitem", None, Some(false), None));
         assert!(!expanded("treeitem", Some(false), Some(true), None));
+        assert!(super::can_expand("treeitem", false, true, false));
+        assert!(!super::can_expand("treeitem", false, false, false));
         assert!(!selected("menuitem", Some(true), None));
         assert!(selected("row", Some(true), None));
         // An AppKit tab is the active one by its value, and no other role is selected by it.
