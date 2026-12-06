@@ -10,7 +10,7 @@ import { ConfigurationError, readPngSize, TestError, type EngineScreenshotOption
 import type { DevTools } from './devtools.ts';
 import { placeMasks, removeMasks, type MaskState } from '@e2e-dev/dom';
 import { pixelRatio, viewportSize } from './in-page/node-ops.ts';
-import { inDocument, type RawRead } from './locate.ts';
+import { inDocument, type WindowRead } from './locate.ts';
 import type { PageTarget } from './page.ts';
 import { MASKED_TAGS } from './snapshot.ts';
 import type { AppWindow } from './windows.ts';
@@ -158,9 +158,9 @@ function overlap(
 }
 
 /** Adds the pixels of the viewport, or with `fullPage` of the whole page, to an observation of a read window, or leaves them out when they are withheld. */
-export async function withPixels(devtools: DevTools, raw: RawRead, snapshot: EngineSnapshot, { fullPage = false }: { readonly fullPage?: boolean } = {}): Promise<EngineSnapshot> {
+export async function withPixels(devtools: DevTools, raw: WindowRead, snapshot: EngineSnapshot, { fullPage = false }: { readonly fullPage?: boolean } = {}): Promise<EngineSnapshot> {
   // The pixels are of the document the snapshot describes, or the observation is taken again.
-  const capture = await inDocument(raw.window, raw.generation, () => maskedCapture(devtools, raw.window, raw.dom.unmaskableCount(), 'css', fullPage ? { fullPage: true } : undefined));
+  const capture = await inDocument(raw.window, raw.generation, async () => maskedCapture(devtools, raw.window, await unmaskable(devtools, raw.window), 'css', fullPage ? { fullPage: true } : undefined));
   if ('withheld' in capture) return { ...snapshot, maskedRegionCount: capture.masked };
   const data = new Uint8Array(capture.image);
   const size = readPngSize(data);

@@ -1,17 +1,78 @@
 /**
- * The DevTools protocol calls on a window's nodes: the ones that run
- * `in-page/` functions in the engine's isolated world, and the DOM snapshot.
+ * The DevTools protocol calls on a window's document and its nodes: the read
+ * in the page's own world, the `in-page/` functions that run in the engine's
+ * isolated world, and the DOM snapshot.
  */
 
-import { TestError } from '@e2e-dev/core/engine';
+import { READER_INIT_SCRIPTS, readSemanticsFunction, REGISTRY_KEY, type RawObservedNode, type SemanticMode } from '@e2e-dev/dom';
 import type { Session } from './cdp/connection.ts';
 import { stale } from './errors.ts';
 import { activeUnder, nodeOp, queryAll, type NodeOps } from './in-page/node-ops.ts';
 import { thrown, WORLD_NAME, type PageTarget } from './page.ts';
-import { DomSnapshot, SNAPSHOT_STYLES } from './snapshot.ts';
+import { DomSnapshot } from './snapshot.ts';
 
 const NODE_OP = nodeOp.toString();
 const ACTIVE_UNDER = activeUnder.toString();
+
+/** What one read of a document asks of the reader. */
+export interface PageReadOptions {
+  readonly testIdAttribute: string;
+  readonly secureFieldSelector: string;
+  readonly mode: Extract<SemanticMode, { kind: 'tree' | 'all' }>;
+}
+
+/** One document's read, as the page answers it. */
+export interface PageRead {
+  readonly nodes: RawObservedNode[];
+  /** The id the reader stamped on each node's element, aligned with `nodes`. */
+  readonly ids: string[];
+  readonly truncated: boolean;
+  readonly title: string;
+  /** The window's inner size, in CSS pixels. */
+  readonly viewport: { readonly width: number; readonly height: number };
+  /** The ids of the elements each selector matched, by selector, in document order. */
+  readonly selected: Record<string, string[]>;
+  /** Selectors the page could not parse, with why. */
+  readonly invalid: Record<string, string>;
+}
+
+/**
+ * The read, as one function expression of `(options, selectors)`. Its answer
+ * is one JSON string, which crosses the protocol in one piece; a page that
+ * replaced the serializer gets the protocol's own structured copy instead.
+ * Raw, so the pattern's backslashes reach the page.
+ */
+const PAGE_READ = String.raw`(options, selectors) => {
+  const read = (${readSemanticsFunction.toString()})(document.documentElement, { ...options, registry: ${JSON.stringify(REGISTRY_KEY)} });
+  const queryAll = ${queryAll.toString()};
+  const REF_KEY = Symbol.for('e2e.observation.ref');
+  // No prototype: __proto__ is a selector too, and an entry like any other.
+  const selected = Object.create(null);
+  const invalid = Object.create(null);
+  for (const selector of selectors) {
+    try {
+      selected[selector] = queryAll(selector).map((element) => element[REF_KEY]).filter((id) => id !== undefined);
+    } catch (error) {
+      invalid[selector] = error instanceof Error ? error.message : String(error);
+    }
+  }
+  const data = { nodes: read.nodes, ids: read.ids, truncated: read.truncated, title: document.title, viewport: { width: innerWidth, height: innerHeight }, selected, invalid };
+  try {
+    if (/^function stringify\(\)\s*\{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(JSON.stringify)) && !('toJSON' in Object.prototype) && !('toJSON' in Array.prototype)) return JSON.stringify(data);
+  } catch {
+    // A page can also replace the intrinsics that tell its serializer apart.
+  }
+  return data;
+}`;
+
+/**
+ * Registers the scripts the reader depends on: before the app's own scripts
+ * in every document the window loads from here on, and at once in the one it
+ * already shows.
+ */
+export async function installReaderScripts(session: Session): Promise<void> {
+  await Promise.all(READER_INIT_SCRIPTS.map((source) => session.send('Page.addScriptToEvaluateOnNewDocument', { source, runImmediately: true })));
+}
 
 let objectGroups = 0;
 
@@ -118,27 +179,40 @@ export class DevTools {
   }
 
   /**
-   * The backend ids of the elements a CSS selector matches in the window's
-   * document and in each open shadow root (`queryAll`), run in the isolated
-   * world.
+   * Reads the window's document in the page's own world, where the reader's
+   * scripts keep closed shadow roots and the order of modal dialogs, and
+   * queries `selectors` in the same call.
    */
-  querySelectorAll(page: PageTarget, selector: string): Promise<ReadonlySet<number>> {
-    return this.inWorld(page, async (session, contextId, objectGroup) => {
-      const { result, exceptionDetails } = await session.send('Runtime.evaluate', { expression: `(${queryAll.toString()})(${JSON.stringify(selector)})`, contextId, objectGroup });
-      if (exceptionDetails !== undefined) throw new TestError('INVALID_LOCATOR', `${JSON.stringify(selector)} is not a CSS selector: ${thrown(exceptionDetails).split('\n')[0]}`);
-      if (result.objectId === undefined) return new Set<number>();
-      const { result: entries } = await session.send('Runtime.getProperties', { objectId: result.objectId, ownProperties: true });
-      // One round trip per match, sent together: a broad selector on a long list is read on every poll of an expect.
-      const described = await Promise.all(
-        entries.flatMap((entry) => (/^\d+$/.test(entry.name) && entry.value?.objectId !== undefined ? [session.send('DOM.describeNode', { objectId: entry.value.objectId })] : [])),
-      );
-      return new Set(described.map(({ node }) => node.backendNodeId));
+  async read(page: PageTarget, options: PageReadOptions, selectors: readonly string[]): Promise<PageRead> {
+    const { result, exceptionDetails } = await page.session.send('Runtime.evaluate', {
+      expression: `(${PAGE_READ})(${JSON.stringify(options)}, ${JSON.stringify(selectors)})`,
+      returnByValue: true,
     });
+    if (exceptionDetails !== undefined) throw new Error(thrown(exceptionDetails));
+    // oxlint-disable-next-line e2e/no-unchecked-json -- the reader's own answer; the caller checks that its ids and nodes align
+    return (typeof result.value === 'string' ? JSON.parse(result.value) : result.value) as PageRead;
+  }
+
+  /**
+   * The backend id of the element a read listed under `id`, which every node
+   * call addresses it by. A node the document dropped, or one of a document
+   * the window no longer shows, fails as stale.
+   */
+  async backendNodeOf(page: PageTarget, id: string): Promise<number> {
+    const { session } = page;
+    const objectGroup = newObjectGroup();
+    try {
+      const { result } = await session.send('Runtime.evaluate', { expression: `globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(${JSON.stringify(id)})?.deref()`, objectGroup });
+      if (result.objectId === undefined) throw stale(`node ${id} is no longer in the window`);
+      return (await session.send('DOM.describeNode', { objectId: result.objectId })).node.backendNodeId;
+    } finally {
+      await session.send('Runtime.releaseObjectGroup', { objectGroup }).catch(() => undefined);
+    }
   }
 
   /** One DOM snapshot of the window's main document, the only place one is captured; undefined while it has none. */
   async snapshot(page: PageTarget): Promise<DocumentSnapshot | undefined> {
-    const { documents, strings } = await page.session.send('DOMSnapshot.captureSnapshot', { computedStyles: [...SNAPSHOT_STYLES] });
+    const { documents, strings } = await page.session.send('DOMSnapshot.captureSnapshot', { computedStyles: [] });
     const document = documents[0];
     return document === undefined ? undefined : { dom: new DomSnapshot(document, strings), title: strings[document.title] ?? '', baseUrl: strings[document.baseURL] };
   }

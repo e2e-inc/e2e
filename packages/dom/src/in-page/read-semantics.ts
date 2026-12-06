@@ -1888,12 +1888,14 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const borderTop = Number.parseFloat(style?.borderTopWidth ?? '') || 0;
     const role = isDocumentRoot ? 'document' : roleOf(el, tag);
     let level: number | null = null;
-    if (role === 'heading') {
+    // The roles `aria-level` applies to, read as Playwright's role selector reads a level, which web()'s role queries run on.
+    if (role === 'heading' || role === 'listitem' || role === 'row' || role === 'treeitem') {
       const ariaLevel = Number.parseInt(el.getAttribute('aria-level') ?? '', 10);
-      if (Number.isInteger(ariaLevel) && ariaLevel > 0) level = ariaLevel;
-      else if (/^h[1-6]$/.test(tag)) level = Number(tag.slice(1));
+      // A heading tag's own level wins over `aria-level`.
+      if (role === 'heading' && /^h[1-6]$/.test(tag)) level = Number(tag.slice(1));
+      else if (Number.isInteger(ariaLevel) && ariaLevel > 0) level = ariaLevel;
       // HTML-AAM: a role="heading" element with no aria-level is level 2.
-      else level = 2;
+      else if (role === 'heading') level = 2;
     }
 
     return {
@@ -2027,6 +2029,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       }
       const style = styleOf(el);
       const index = include(el, parent, style);
+      // The observation lists such an input as shown, and a role query has to find what the model was shown.
+      // It lists none the tree walk drops whole (`display: none`, `aria-hidden`, inert), so those stay hidden here.
+      if (nodes[index]!.states.hidden && !hidesSubtree(el, style) && isDrawnByLabel(el, style)) nodes[index]!.states.hidden = false;
       if (tag === 'iframe') {
         markFrame(nodes[index]!, el, style);
         return;
