@@ -532,15 +532,23 @@ const PARTIAL_TAIL = /\S+$/u;
  * taken as cut when `bound` could have made it (`boundIsAmbiguous`): an app's
  * own trailing ellipsis on a shorter line (`Saving…`) is text, not a cut.
  */
-export function redactClipped(text: string, ledger: { readonly redact: (text: string) => string; readonly redactCut: (text: string) => string }): string {
+export function redactClipped(
+  text: string,
+  ledger: { readonly redact: (text: string) => string; readonly redactCut: (text: string) => string; readonly secretNames: () => readonly string[] },
+): string {
   if (!boundIsAmbiguous(text, MAX_EVENT_DETAIL_CHARS)) return ledger.redact(text);
-  return `${ledger.redactCut(text.slice(0, -CUT_MARK.length)).replace(PARTIAL_TAIL, keptMarker)}${CUT_MARK}`;
+  const markers = new Set(ledger.secretNames().map((name) => `${MARKER_OPEN}${name}>`));
+  return `${ledger.redactCut(text.slice(0, -CUT_MARK.length)).replace(PARTIAL_TAIL, (word) => keptMarker(word, markers))}${CUT_MARK}`;
 }
 
-/** What a cut word keeps: a whole marker it ends with, which says a value stood there, and nothing before it. */
-function keptMarker(word: string): string {
-  const open = word.lastIndexOf(MARKER_OPEN);
-  return open !== -1 && word.endsWith('>') ? word.slice(open) : '';
+/**
+ * What a cut word keeps: a marker of a registered value it ends with, which
+ * says a value stood there, and nothing before it. Marker-shaped text the
+ * app wrote under any other name goes with the rest of the word.
+ */
+function keptMarker(word: string, markers: ReadonlySet<string>): string {
+  const marker = word.slice(word.lastIndexOf(MARKER_OPEN));
+  return markers.has(marker) ? marker : '';
 }
 
 /** Characters of a step label an error message quotes before clipping it. */

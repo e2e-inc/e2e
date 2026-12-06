@@ -115,6 +115,8 @@ export interface AgentContext {
   readonly redact: (text: string) => string;
   /** The same ledger's redaction for text an engine cut at a length limit. */
   readonly redactCut: (text: string) => string;
+  /** The names the same ledger holds values for, whose markers (`<secret:name>`) are its own. */
+  readonly secretNames: () => readonly string[];
   readonly artifacts: ArtifactSink;
   /** The attempt's trace cache, or undefined when caching is off. */
   readonly cache?: AgentCacheContext;
