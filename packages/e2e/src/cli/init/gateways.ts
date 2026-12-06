@@ -104,8 +104,9 @@ function parsePreset(entry: unknown, fetched: boolean): GatewayPreset | undefine
   const [login, provider, defaultModel, models, since] = ['login', 'provider', 'defaultModel', 'models', 'since'].map(text);
   if (id === undefined || label === undefined || hint === undefined || comment === undefined || expression === undefined || importLine === undefined) return undefined;
   if (!/^[a-z0-9][a-z0-9-]*$/u.test(id) || id === 'none' || !IMPORT_LINE.test(importLine)) return undefined;
-  // Each is written on one line: the label and hint in the prompt, the comment behind `//` in the config.
+  // Each is written on one line: the label and hint in the prompt, the comment behind `//` in the config, the model id in a string.
   if ([label, hint, comment].some((line) => LINE_BREAK.test(line))) return undefined;
+  if (defaultModel !== undefined && LINE_BREAK.test(defaultModel)) return undefined;
   if (field !== 'model' && field !== 'executor') return undefined;
   if (!isRecord(dependencies) || (keys !== undefined && !isStrings(keys))) return undefined;
   // A key is written into the CI pipeline as a variable name, and a login into the `e2e login` line as an argument.

@@ -45,8 +45,10 @@ function readImports(file: string, source: string): { readonly specifiers: strin
  * The dependencies of the config at `configPath` that init has a range for,
  * from its import specifiers: the engines with `@e2e-dev/core`, `ai` with
  * `zod`, and each gateway's provider packages. A gateway counts when the
- * config imports the name its preset imports, such as `chatgpt` from
+ * config imports the module its preset imports, such as
  * `e2e/oauth/chatgpt`, and brings the provider packages that module loads.
+ * Where several gateways import from one module, as the coding agents do
+ * from `@e2e-dev/acp`, the one the config imports by name counts.
  * A specifier the project's tsconfig.json maps to a file is that file, as it
  * is for the loader, and any other package is the project's own to declare.
  */
@@ -67,10 +69,13 @@ function importedDependencies(configPath: string, source: string): Readonly<Reco
   }
   // Every engine peers on `@e2e-dev/core`, as in a new scaffold.
   if ([...engines.keys()].some((name) => packages.has(name))) Object.assign(needed, core);
-  const gateways = GATEWAYS.filter((gateway) => {
+  const imported = GATEWAYS.map((gateway) => {
     const [, name, specifier] = /^import \{ (\w+) \} from '([^']+)';$/u.exec(gateway.import) ?? [];
-    return specifiers.has(specifier ?? '') && imports.names.has(`${name} from '${specifier}'`);
-  });
+    return { gateway, specifier, named: imports.names.has(`${name} from '${specifier}'`) };
+  }).filter(({ specifier }) => specifier !== undefined && specifiers.has(specifier));
+  const gateways = imported
+    .filter(({ specifier, named }) => named || imported.filter((other) => other.specifier === specifier).length === 1)
+    .map(({ gateway }) => gateway);
   for (const gateway of gateways) Object.assign(needed, gateway.dependencies);
   // A provider peers on `ai`, and both on zod. zod alone is the project's own schema library.
   if (gateways.some((gateway) => gateway.field === 'model') || packages.has('ai') || [...sdkProviders].some((name) => packages.has(name))) {

@@ -469,6 +469,7 @@ describe('e2e init', () => {
             { ...provider, id: 'other-call', expression: 'evil({model})' },
             { ...provider, id: 'two-lines', comment: 'Acme.\nprocess.exit(1);' },
             { ...provider, id: 'line-separator', comment: 'Acme.\u2028process.exit(1);' },
+            { ...provider, id: 'two-line-model', defaultModel: 'first\nsecond' },
             { ...provider, id: 'odd-key', keys: ['ACME }}\n  run: id'] },
             { ...provider, id: 'odd-login', login: 'x; id' },
             { ...provider, id: 'pins-runner', dependencies: { '@acme/ai': '^1.0.0', e2e: '^1.0.0' } },
@@ -773,10 +774,20 @@ describe('e2e init', () => {
   it.each([
     ['codex', "import { codex } from '@e2e-dev/acp';", { '@e2e-dev/acp': '0.x', '@agentclientprotocol/codex-acp': expect.stringMatching(/^\^\d/u) }],
     ['an agent of its own', "import { acp } from '@e2e-dev/acp';", { '@e2e-dev/acp': '0.x' }],
+    ['every preset, as a namespace', "import * as agents from '@e2e-dev/acp';", { '@e2e-dev/acp': '0.x' }],
   ])('adds only the packages of the executor an existing config imports, without the AI SDK (%s)', async (_name, line, added) => {
     writeFileSync(path.join(dir, 'e2e.config.ts'), `${line}\nexport default {};\n`);
     expect((await init(dir, { yes: true })).exitCode).toBe(0);
     expect(JSON.parse(read('package.json')).devDependencies).toEqual({ e2e: RUNNER_RANGE, ...added });
+  });
+
+  it.each([
+    ['a namespace import', "import * as oauth from 'e2e/oauth/chatgpt';"],
+    ['a literal dynamic import', "const { chatgpt } = await import('e2e/oauth/chatgpt');"],
+  ])('adds the provider packages of a gateway module an existing config loads through %s', async (_name, line) => {
+    writeFileSync(path.join(dir, 'e2e.config.ts'), `${line}\nexport default {};\n`);
+    expect((await init(dir, { yes: true })).exitCode).toBe(0);
+    expect(JSON.parse(read('package.json')).devDependencies).toEqual({ e2e: RUNNER_RANGE, '@ai-sdk/openai': '^4.0.0', ai: '^7.0.0', zod: '^4.1.8' });
   });
 
   it('reads a range for a package it knows only, not for a name Object.prototype has', async () => {
