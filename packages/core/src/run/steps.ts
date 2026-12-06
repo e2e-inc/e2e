@@ -514,10 +514,12 @@ export interface AppLogRecord {
 export const MAX_EVENT_DETAIL_CHARS = 300;
 
 /**
- * The word a cut stopped inside: what follows the last space or URL and
- * markup delimiter. An encoded value (`%2F`, `%40`) has none of these inside it.
+ * The word a cut stopped inside: what follows the last whitespace. No
+ * serializer leaves whitespace inside a value it spells (percent-encoding,
+ * base64), while URL and markup delimiters can stay: `encodeURIComponent`
+ * keeps `'`, `(`, and `)`, base64 keeps `/`, `+`, and `=`.
  */
-const PARTIAL_TAIL = /[^\s?&=/#:;,"'()<>[\]{}]+$/u;
+const PARTIAL_TAIL = /\S+$/u;
 
 /**
  * A recorded line redacted again with the ledger as it is now: whole values
