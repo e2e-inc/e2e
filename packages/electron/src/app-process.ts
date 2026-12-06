@@ -283,7 +283,7 @@ export class AppProcess {
   }
 
   /**
-   * Follows one launched app: its page targets, attached as they appear, registered as
+   * Follows one launched app: its page targets attached and registered as
    * windows once they answer, its logs sent to the attempt that launched it,
    * and its own quit noticed. Its logs stop once another launch replaced it,
    * so an app slow to die never writes into a later attempt; what it logs
@@ -302,28 +302,35 @@ export class AppProcess {
       },
       current,
     };
-    const adopt = async (info: Protocol.Target.TargetInfo, sessionId: string): Promise<void> => {
-      const session = app.process.browser.session(sessionId);
+    /** The targets being attached right now; one that is destroyed meanwhile is taken out. */
+    const attaching = new Set<string>();
+    const attach = async (info: Protocol.Target.TargetInfo): Promise<void> => {
       // A window or a view is a page target; workers, and the browser itself, are not windows.
-      if (info.type !== 'page' || app.pages.has(info.targetId)) {
-        session.send('Runtime.runIfWaitingForDebugger').catch(() => undefined);
-        return;
+      if (info.type !== 'page' || app.pages.has(info.targetId) || attaching.has(info.targetId)) return;
+      attaching.add(info.targetId);
+      let sessionId: string;
+      try {
+        ({ sessionId } = await root.send('Target.attachToTarget', { targetId: info.targetId, flatten: true }));
+      } catch (cause) {
+        attaching.delete(info.targetId);
+        throw cause;
       }
-      const page = new PageTarget(info.targetId, session, info.url, info.openerId === undefined ? undefined : app.pages.get(info.openerId), app.held);
+      // A target that went away while it was being attached was never a window.
+      if (!attaching.delete(info.targetId)) return;
+      const page = new PageTarget(info.targetId, app.process.browser.session(sessionId), info.url, info.openerId === undefined ? undefined : app.pages.get(info.openerId), app.held);
       app.pages.set(info.targetId, page);
       // A window that has loaded nothing has no renderer and never answers: it becomes a window once it does.
       await this.follow(page, report, app.process.browser);
       if (current() && !page.isClosed()) this.windows.add(page);
     };
-    root.on('Target.attachedToTarget', ({ sessionId, targetInfo }) => void adopt(targetInfo, sessionId).catch(() => undefined));
+    root.on('Target.targetCreated', ({ targetInfo }) => void attach(targetInfo).catch(() => undefined));
     root.on('Target.targetInfoChanged', ({ targetInfo }) => app.pages.get(targetInfo.targetId)?.navigated(targetInfo.url));
     root.on('Target.targetDestroyed', ({ targetId }) => {
+      attaching.delete(targetId);
       app.pages.get(targetId)?.emit('close');
       app.pages.delete(targetId);
     });
     void root.send('Target.setDiscoverTargets', { discover: true }).catch(() => undefined);
-    // Each new window waits, before its first document runs a script, for the scripts the reader depends on (`follow`).
-    void root.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: 'page' }] }).catch(() => undefined);
     void app.process.exited.then((exit) => {
       for (const page of app.pages.values()) page.emit('close');
       app.pages.clear();
@@ -396,11 +403,9 @@ export class AppProcess {
       navigatedTo(url);
     });
     followOtherRenderers(page, session, browser);
-    // The window was held for the scripts (`watch`). A held window answers nothing until it runs, so the release is sent
-    // behind them without waiting for their answers: the session takes its commands in order. One attached while it
-    // already ran is not waiting, and the release does nothing.
+    // Registered as the window is attached, which is as it is created: a closed shadow root that a document's own
+    // script attached before that is one the reader does not enter.
     installReaderScripts(session).catch(() => undefined);
-    session.send('Runtime.runIfWaitingForDebugger').catch(() => undefined);
     const enabled = session.send('Page.enable');
     for (const start of [
       session.send('Page.getFrameTree').then(({ frameTree }) => {
