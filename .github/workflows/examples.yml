@@ -310,6 +310,11 @@ jobs:
         if: ${{ matrix.toolchain == 'dotnet' }}
         with:
           dotnet-version: 10.0.x
+      # The macOS image ships the .NET 11 SDK, the one `dotnet` picks by
+      # default, and its workload manifests conflict with the .NET 10
+      # workloads; Linux images will follow. A
+      # global.json written here, not committed, keeps the example's folder on
+      # SDK 10 without pinning it for users.
       - name: Pin the .NET SDK
         if: ${{ matrix.toolchain == 'dotnet' }}
         working-directory: ${{ matrix.project }}
@@ -318,13 +323,6 @@ jobs:
         if: ${{ matrix.toolchain == 'dotnet' }}
         working-directory: ${{ matrix.project }}
         run: dotnet workload install maui-android
-      # Maven Central answers 429 Too Many Requests to a hosted runner that
-      # downloads every dependency each night; the cache keeps most of them.
-      - name: Set up Gradle
-        if: ${{ matrix.toolchain != 'dotnet' }}
-        uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
-        with:
-          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - name: Enable KVM for the emulator
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -363,9 +361,19 @@ jobs:
         env:
           BUILD: ${{ matrix.build }}
           APP: ${{ matrix.app }}
+        # Maven Central sometimes answers Gradle with 429 Too Many Requests;
+        # a build that failed on it gets one more try once the limit passes.
+        # A Gradle cache would not help: entries written once a night are
+        # evicted from the repository's full Actions cache by the next one.
         run: &build-app |
           set -euo pipefail
-          eval "$BUILD"
+          LOG="$RUNNER_TEMP/build.log"
+          if ! eval "$BUILD" 2>&1 | tee "$LOG"; then
+            grep -q 'Too Many Requests' "$LOG" || exit 1
+            echo "::warning::rate limited by a package repository; building again in 2 minutes"
+            sleep 120
+            eval "$BUILD"
+          fi
           # A glob in APP names the one file the build wrote.
           set -- $APP
           if [ "$#" -ne 1 ] || [ ! -e "$1" ]; then
@@ -523,19 +531,10 @@ jobs:
           channel: stable
           flutter-version: '3.50.0'
           cache: true
-      - name: Set up Gradle
-        if: ${{ matrix.toolchain == 'java' }}
-        uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
-        with:
-          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         if: ${{ matrix.toolchain == 'dotnet' }}
         with:
           dotnet-version: 10.0.x
-      # The runner image ships the .NET 11 SDK, the one `dotnet` picks by
-      # default, and its workload manifests conflict with the 10.0.401
-      # workload set. A global.json written here, not committed, keeps the
-      # example's folder on SDK 10 without pinning it for users.
       - name: Pin the .NET SDK
         if: ${{ matrix.toolchain == 'dotnet' }}
         working-directory: ${{ matrix.project }}
