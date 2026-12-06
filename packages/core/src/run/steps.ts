@@ -513,6 +513,20 @@ export interface AppLogRecord {
 /** Characters of an event's detail the report admits. */
 export const MAX_EVENT_DETAIL_CHARS = 300;
 
+/** The mark `bound` leaves where it cut a line. */
+const CUT_MARK = '…';
+
+/**
+ * A recorded line redacted again with the ledger as it is now: whole values
+ * through `redact`, and for a line `bound` cut, the text before the mark
+ * through `redactCut`, which also finds the head of a value the cut stopped
+ * partway through.
+ */
+export function redactClipped(text: string, ledger: { readonly redact: (text: string) => string; readonly redactCut: (text: string) => string }): string {
+  if (!text.endsWith(CUT_MARK)) return ledger.redact(text);
+  return `${ledger.redactCut(text.slice(0, -CUT_MARK.length))}${CUT_MARK}`;
+}
+
 /** Characters of a step label an error message quotes before clipping it. */
 const MAX_QUOTED_LABEL_CHARS = 80;
 

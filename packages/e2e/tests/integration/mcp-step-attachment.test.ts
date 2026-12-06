@@ -70,6 +70,10 @@ export default {
           inputSchema: z.object({}),
           execute: async () => 'ready',
         }, { mutates: false }),
+        read_log: defineTool({
+          inputSchema: z.object({}),
+          execute: async (_input, options) => getToolContext(options).appLog().length,
+        }, { mutates: false }),
         capture_evidence: defineTool({
           inputSchema: z.object({}),
           async execute(_input, options) {
@@ -237,6 +241,10 @@ describe('MCP attachments to held tests', { timeout: 60_000 }, () => {
     expect(drafted.text).toContain('.tap()');
     expect(drafted.text).toContain('Put them in the held test at the pause point');
     expect(drafted.text).not.toMatch(/split these lines into tests/i);
+    // No app event reaches an attachment, so the app log is refused rather than answered empty.
+    const logRead = await invoke(client, 'call', { tool: 'read_log' });
+    expect(logRead.isError, logRead.text).toBe(true);
+    expect(logRead.text).toContain('an attachment to a held test cannot read the app log');
     expect(e2e(dir, 'run', '--step', 'next').status).toBe(0);
     expect(await held.exited).toBe(0);
   });

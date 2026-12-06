@@ -155,8 +155,14 @@ return context
 ```
 
 A line the engine reports after the call returns is in the next call's
-result. In a `mutates: true` tool, `appLog()` fails with `POLICY_DENIED`.
-Available from `e2e` 0.27.0.
+result. `appLog()` fails with `POLICY_DENIED` in a `mutates: true` tool, for
+an app opened from a `file:` URL, and in a tool an `e2e mcp` session runs on a
+paused test.
+
+A replayed `agent.act` step runs no tools, so a check that reads the log in
+an `act` step runs only when the step runs live. Put such a check in
+`agent.assert`, which always runs live and offers read-only tools. Available
+from `e2e` 0.27.0.
 
 ## Read a node's computed style
 

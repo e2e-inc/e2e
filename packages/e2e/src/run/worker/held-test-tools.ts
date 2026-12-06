@@ -10,6 +10,7 @@ import type { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
 import { createStepExecution } from '@e2e-dev/core/lib/agent/step-execution';
 import type { ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
 import { classifyError, ConfigurationError, errorMessage, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
+import { AgentError } from '@e2e-dev/core/lib/agent/error';
 import { abortError, cancelledError, Deadline, withAbort, withTimeout } from '@e2e-dev/core/lib/internal/time';
 import { LocatorEngine } from '@e2e-dev/core/lib/locator/engine';
 import { createAttemptArtifacts, writeScreenshot, type AttemptArtifacts } from '@e2e-dev/core/lib/run/artifacts';
@@ -455,8 +456,10 @@ export class HeldTestTools {
       ledger: '',
       agentContext: undefined,
       ...bindings,
-      // The attachment's own recorder: the held test's app log stays the test's, as its steps do.
-      appLog: () => runtime.steps.appLog(),
+      // No app event reaches the attachment: while it runs, the held test's route drops them.
+      appLog: () => {
+        throw new AgentError('POLICY_DENIED', 'an attachment to a held test cannot read the app log');
+      },
       attachTranscript: () => undefined,
       attachTurns: () => undefined,
       /** Keeps observed pixels as an artifact of the attachment. */

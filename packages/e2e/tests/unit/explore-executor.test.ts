@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ToolExecutionOptions } from 'ai';
 import { BASE_RULES } from '@e2e-dev/core/lib/agent/default-agent';
 import { withToolContext } from '@e2e-dev/core/lib/agent/tool';
+import { MAX_TOOL_OUTPUT_BYTES } from '@e2e-dev/core/lib/agent/tool-output';
 import type { AppLogRecord } from '@e2e-dev/core/lib/run/steps';
 import { APP_LOG_TOOL_NAME, createAppLogTool, createFindingTool, resolveExplorer } from '../../src/explore/executor.ts';
 import { installFakeModel } from '../helpers/fake-model.ts';
@@ -71,6 +72,15 @@ describe('the app log tool', () => {
     await read();
     log.splice(0, log.length, line('error', 'retry'));
     expect(await read()).toContain('- console error: retry');
+  });
+
+  it('keeps the newest lines within its byte bound, so the shared result cut never drops them', async () => {
+    // 39 long multibyte warnings, then the 500 the agent's save caused: the 500 must be in the answer.
+    const log = [...Array.from({ length: 39 }, () => line('warning', 'ż'.repeat(299))), line('error', 'POST http://app.test/api/save 500 Internal Server Error', 'network')];
+    const text = await reader(log)();
+    expect(Buffer.byteLength(text, 'utf8')).toBeLessThan(MAX_TOOL_OUTPUT_BYTES);
+    expect(text.endsWith('- network error: POST http://app.test/api/save 500 Internal Server Error')).toBe(true);
+    expect(text).toMatch(/\((\d+) earlier lines omitted\)/);
   });
 
   it('quotes the newest 40 lines and counts the rest', async () => {
