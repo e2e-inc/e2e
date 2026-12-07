@@ -25,6 +25,8 @@ function newObjectGroup(): string {
 export interface DocumentSnapshot {
   readonly dom: DomSnapshot;
   readonly title: string;
+  /** The URL the document resolves its relative links against: its <base href>, else its own. */
+  readonly baseUrl: string | undefined;
 }
 
 export class DevTools {
@@ -58,6 +60,27 @@ export class DevTools {
       });
       if (exceptionDetails !== undefined) throw new Error(thrown(exceptionDetails));
       return result.value;
+    });
+  }
+
+  /**
+   * The backend id of the element a field action on the node works on: the
+   * node's own, or, for the text of a label, the control the label names
+   * (`followLabel` in `NodeOps`).
+   */
+  followLabel(page: PageTarget, backendNodeId: number): Promise<number> {
+    return this.inWorld(page, async (session, executionContextId, objectGroup) => {
+      const { object } = await session.send('DOM.resolveNode', { backendNodeId, executionContextId, objectGroup });
+      if (object.objectId === undefined) throw stale(`node ${backendNodeId} is no longer in the window`);
+      const { result, exceptionDetails } = await session.send('Runtime.callFunctionOn', {
+        objectId: object.objectId,
+        functionDeclaration: NODE_OP,
+        arguments: [{ objectId: object.objectId }, { value: 'followLabel' satisfies keyof NodeOps }, { value: [] }],
+        objectGroup,
+      });
+      if (exceptionDetails !== undefined) throw new Error(thrown(exceptionDetails));
+      if (result.objectId === undefined) return backendNodeId;
+      return (await session.send('DOM.describeNode', { objectId: result.objectId })).node.backendNodeId;
     });
   }
 
@@ -117,6 +140,6 @@ export class DevTools {
   async snapshot(page: PageTarget): Promise<DocumentSnapshot | undefined> {
     const { documents, strings } = await page.session.send('DOMSnapshot.captureSnapshot', { computedStyles: [...SNAPSHOT_STYLES] });
     const document = documents[0];
-    return document === undefined ? undefined : { dom: new DomSnapshot(document, strings), title: strings[document.title] ?? '' };
+    return document === undefined ? undefined : { dom: new DomSnapshot(document, strings), title: strings[document.title] ?? '', baseUrl: strings[document.baseURL] };
   }
 }

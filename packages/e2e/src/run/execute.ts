@@ -383,6 +383,7 @@ export class TargetExecutor extends EngineSessions implements SerialHost {
         }
         return attempt;
       },
+      () => this.canRetry,
     );
 
     this.emit(unitResult(pair, finalStatus, attempts, hookFailure));
@@ -446,6 +447,7 @@ export class TargetExecutor extends EngineSessions implements SerialHost {
         }
         return attempt;
       },
+      () => this.canRetry,
     );
 
     this.emit(unitResult(pair, finalStatus, attempts, hookFailure));
@@ -729,7 +731,7 @@ export class TargetExecutor extends EngineSessions implements SerialHost {
         this.options.events?.onAttemptDeadline?.(pair, { index: attemptIndex, id: attemptId, startedAt, timeoutMs: timeout.timeoutMs, ...(remainingMs === undefined ? {} : { remainingMs }) });
       const budget = new AttemptBudget(attemptAbort.signal, new Deadline(pair.options.timeout));
       endBudget = () => budget.end();
-      const timeout = new AttemptTimeout(budget, pair.options.timeout, announce);
+      const timeout = new AttemptTimeout(budget, pair.options.timeout, steps, announce);
       announce();
       const saveSession =
         context.kind !== 'setup'
@@ -991,7 +993,7 @@ export class TargetExecutor extends EngineSessions implements SerialHost {
       for (const teardown of fixtures.cleanup()) {
         const hookAbort = budget.enter(this.interruptSignal, this.config.cleanupTimeout);
         try {
-          await runHook(teardown.label, teardown.run, this.config.cleanupTimeout, () =>
+          await runHook(teardown.label, teardown.run, new AttemptTimeout(budget, this.config.cleanupTimeout, steps), () =>
             hookAbort.abort(),
           );
         } catch (cause) {

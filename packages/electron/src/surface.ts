@@ -27,6 +27,7 @@ import type {
   EngineDoctorInfo,
   EngineInitInfo,
   EngineObserveOptions,
+  EngineScreenshotOptions,
   EnginePrepareInfo,
   EngineSnapshot,
   LocatorAction,
@@ -79,7 +80,6 @@ export class ElectronSurface {
   private userDataDir: string | undefined;
   /** What `electron.launch()` added to this attempt's launches. */
   private launchExtra: LaunchExtra = NO_EXTRA;
-  private uploadsDir: string | undefined;
   private artifactCounter = 0;
   private recorder: Recorder | undefined;
   /** Recordings started this attempt, for their file names. */
@@ -136,19 +136,13 @@ export class ElectronSurface {
     this.recorder = undefined;
     await uncollected?.abandon().catch(() => undefined);
     await this.app.serialized(() => this.app.quit(context, DISCARD_CLOSE_MS));
-    const { userDataDir, uploadsDir } = this;
+    const { userDataDir } = this;
     this.userDataDir = undefined;
-    this.uploadsDir = undefined;
     this.attempt = undefined;
     // settleAttempt reported what the attempt's dialogs left; its handlers go with it.
     this.dialogs.reset();
-    try {
-      // Retried: Chromium's helper processes can still be closing their files in it.
-      if (userDataDir !== undefined) rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    } finally {
-      // Removed even when the user-data directory could not be, so the next attempt never finds this one's files.
-      if (uploadsDir !== undefined) rmSync(uploadsDir, { recursive: true, force: true });
-    }
+    // Retried: Chromium's helper processes can still be closing their files in it.
+    if (userDataDir !== undefined) rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   /** A dialog the test's last step opened has no next step to fail: the attempt fails with it, as a step would. */
@@ -293,7 +287,7 @@ export class ElectronSurface {
       const left = this.leftApp(raw.window);
       if (left !== undefined) throw new ConfigurationError('POLICY_DENIED', left);
       const snapshot = projectRead(raw, 'tree', this.projection());
-      return options?.pixels === true ? await withPixels(this.devtools, raw, snapshot) : snapshot;
+      return options?.pixels === true ? await withPixels(this.devtools, raw, snapshot, { fullPage: options.fullPage === true }) : snapshot;
     });
   }
 
@@ -348,10 +342,6 @@ export class ElectronSurface {
       devtools: this.devtools,
       windows: this.windowList,
       projectRoot: this.projectRoot,
-      uploads: () => {
-        this.uploadsDir ??= mkdtempSync(path.join(tmpdir(), 'e2e-electron-uploads-'));
-        return this.uploadsDir;
-      },
     };
   }
 
@@ -442,7 +432,7 @@ export class ElectronSurface {
 
   // --- what the fixture asks ---
 
-  /** The app's open windows, in the order they opened. */
+  /** The app's open windows, in the order they were registered (see `Windows.open`). */
   openWindows(): readonly AppWindow[] {
     return this.windowList.open();
   }
@@ -638,7 +628,28 @@ export class ElectronSurface {
       const { currentIndex, entries } = await session.send('Page.getNavigationHistory');
       const previous = entries[currentIndex - 1];
       if (previous === undefined) throw notActionable('the window has no page to go back to');
+      const { page } = window;
+      const before = { document: page.generation, withinDocument: page.sameDocumentNavigations, inChildFrames: page.childFrameNavigations };
       await budget.send(() => session.send('Page.navigateToHistoryEntry', { entryId: previous.id }));
+      // The command answers as the navigation starts: the step ends once the window shows the entry, a document that
+      // loaded or, for an entry of the same document (a fragment, pushState, at the same URL too), the navigation to it,
+      // as web()'s back waits for load. An entry only a frame inside the page made moves no part of the page's own
+      // document, and is at the URL the window shows: a frame's navigation ends the step only while the window shows
+      // the entry's URL, so a frame of the page being left that navigates on its own does not end a back to another
+      // URL. The history's current entry cannot tell: it names the pending entry as soon as the command answers. Out of
+      // time, the window may already be on its way to the entry (a document that committed and is still loading): a
+      // timeout, which the budget reports as a back that may have happened, so the next step checks the window first.
+      await pollCondition({
+        deadline: budget.waits,
+        signal: operation.signal,
+        negated: false,
+        evaluate: () => {
+          if (page.generation !== before.document) return Promise.resolve(page.hasLoaded);
+          if (page.sameDocumentNavigations !== before.withinDocument) return Promise.resolve(true);
+          return Promise.resolve(page.childFrameNavigations !== before.inChildFrames && page.url() === previous.url);
+        },
+        onTimeout: () => new EngineError('OPERATION_TIMEOUT', 'the window did not show its previous page in time', { retryable: false }),
+      });
     });
   }
 
@@ -698,13 +709,14 @@ export class ElectronSurface {
 
   // --- pixels ---
 
-  async screenshot(label: string | undefined, operation: OperationContext): Promise<string> {
+  /** The window's viewport, or with `options` its whole page, cut to their clip. */
+  async screenshot(label: string | undefined, operation: OperationContext, options?: EngineScreenshotOptions): Promise<string> {
     const window = this.requireWindow();
     const attempt = this.attempt;
     if (attempt === undefined) throw invalidState('a screenshot is taken inside a test');
     return await withBudget(operation, 'screenshot', async () => {
       this.artifactCounter += 1;
-      return await screenshotFile(this.devtools, window, attempt.artifactsDir, screenshotName(this.artifactCounter, label), () => this.leftApp(window));
+      return await screenshotFile(this.devtools, window, attempt.artifactsDir, screenshotName(this.artifactCounter, label), () => this.leftApp(window), options);
     });
   }
 
