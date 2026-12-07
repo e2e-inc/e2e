@@ -202,9 +202,20 @@ export function statPath(file: string): Stats | Error {
   }
 }
 
-/** Constrains a caller-supplied artifact label to a safe filename. */
+const MAX_FILENAME_CHARS = 64;
+
+/**
+ * Constrains a caller-supplied artifact label to a safe filename. A name
+ * past the bound keeps its extension: the stem is cut, not the suffix that
+ * decides whether the file gets a text scan.
+ */
 export function sanitizeFilename(name: string): string {
-  return name.replaceAll(/[^A-Za-z0-9._-]/g, '_').slice(0, 64) || 'artifact';
+  const safe = name.replaceAll(/[^A-Za-z0-9._-]/g, '_');
+  if (safe.length <= MAX_FILENAME_CHARS) return safe || 'artifact';
+  const dot = safe.lastIndexOf('.');
+  const extension = dot > 0 && dot < safe.length - 1 ? safe.slice(dot) : '';
+  if (extension === '' || extension.length >= MAX_FILENAME_CHARS) return safe.slice(0, MAX_FILENAME_CHARS);
+  return `${safe.slice(0, MAX_FILENAME_CHARS - extension.length)}${extension}`;
 }
 
 export function isPwTimeout(cause: unknown): boolean {

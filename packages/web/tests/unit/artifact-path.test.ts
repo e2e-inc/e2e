@@ -41,6 +41,14 @@ describe('sanitizeFilename', () => {
     }
     expect(sanitizeFilename('')).toBe('artifact');
   });
+
+  it('truncates the stem, not the extension, when a download name runs past the length bound', () => {
+    expect(sanitizeFilename(`${'a'.repeat(70)}.txt`)).toBe(`${'a'.repeat(60)}.txt`);
+    expect(sanitizeFilename(`${'a'.repeat(70)}.csv`)).toBe(`${'a'.repeat(60)}.csv`);
+    expect(sanitizeFilename('a'.repeat(70))).toBe('a'.repeat(64));
+    expect(sanitizeFilename(`${'a'.repeat(61)}.txt`)).toBe(`${'a'.repeat(60)}.txt`);
+    expect(sanitizeFilename('report.txt')).toBe('report.txt');
+  });
 });
 
 describe('artifact paths', () => {
