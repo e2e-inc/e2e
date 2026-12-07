@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, onTestFinished } from 'vitest';
 import { agentDevice } from '../../src/daemon.ts';
 import { fakeDaemon, running } from './fake-daemon.ts';
 
@@ -134,5 +134,111 @@ it('signals no leaderless group that has none of the processes it had while the 
     }
   } finally {
     daemon.kill('SIGKILL');
+  }
+});
+
+/** Kills what a shim test left running in the shim's process group, as when the test failed. */
+function stopGroup(pid: number): void {
+  try { process.kill(-pid, 'SIGKILL'); } catch { /* all exited */ }
+}
+
+/** Polls `check` every 50 ms until it holds, failing after 10 s with `what`. */
+async function until(what: string, check: () => boolean): Promise<void> {
+  for (const deadline = Date.now() + 10_000; !check();) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+// A sim-remote for the runner shim: its log stream prints a line of noise at once and its banner
+// after FAKE_BANNER_MS, then reports each runner launched after that: the first fails to listen
+// when FAKE_FIRST_LISTEN_FAILS is set, the others listen. A launch before the banner goes unseen.
+const FAKE_RUNNER_HOST = `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const dir = process.env.FAKE_DIR;
+const record = (line) => fs.appendFileSync(dir + '/calls', line + '\\n');
+const launches = () => fs.readFileSync(dir + '/launches', 'utf8').split('\\n').filter(Boolean);
+record(args[0] === 'spawn' ? 'spawn log stream' : args.join(' '));
+if (args[0] === 'spawn') {
+  process.on('SIGTERM', () => { record('stream stopped'); process.exit(0); });
+  console.log('getpwuid_r did not find a match for uid 603');
+  setTimeout(() => {
+    console.log('Filtering the log data using "process == \\\\"Runner\\\\""');
+    record('stream started');
+    let seen = launches().length;
+    let reported = 0;
+    setInterval(() => {
+      for (const port of launches().slice(seen)) {
+        seen++;
+        const failed = reported++ === 0 && process.env.FAKE_FIRST_LISTEN_FAILS;
+        console.log('AGENT_DEVICE_RUNNER_LISTENER_' + (failed ? 'FAILED' : 'READY') + ' port=' + port);
+      }
+    }, 50);
+  }, Number(process.env.FAKE_BANNER_MS));
+} else if (args[0] === 'simctl' && args[1] === 'listapps') {
+  const app = '/Users/host/Library/Developer/CoreSimulator/Devices/U1/data/Containers/Bundle/Application/A/Runner.app';
+  console.log(JSON.stringify({ 'dev.runner': { Path: app } }));
+} else if (args[0] === 'simctl' && args[1] === 'launch') {
+  fs.appendFileSync(dir + '/launches', process.env.SIMCTL_CHILD_AGENT_DEVICE_RUNNER_PORT + '\\n');
+}
+`;
+
+/**
+ * Starts the xcodebuild shim's \`test-without-building\` for a runner whose xctestrun names local
+ * port 41234, against FAKE_RUNNER_HOST, and waits until it forwards that port. Plists are JSON,
+ * which a stand-in plutil prints as they are.
+ */
+async function startRunner(env: Record<string, string>) {
+  const root = await mkdtemp(path.join(tmpdir(), 'argent-xcodebuild-'));
+  roots.push(root);
+  const bin = path.join(root, 'bin');
+  const lease = path.join(root, 'lease');
+  const products = path.join(root, 'products');
+  await mkdir(bin);
+  await mkdir(lease);
+  await mkdir(path.join(products, 'Runner.app'), { recursive: true });
+  await writeFile(path.join(root, 'calls'), '');
+  await writeFile(path.join(root, 'launches'), '');
+  await writeFile(path.join(bin, 'sim-remote'), FAKE_RUNNER_HOST);
+  await writeFile(path.join(bin, 'plutil'), '#!/bin/sh\n[ "$5" = - ] && exec cat\nexec cat "$5"\n');
+  await chmod(path.join(bin, 'sim-remote'), 0o755);
+  await chmod(path.join(bin, 'plutil'), 0o755);
+  await writeFile(path.join(products, 'Runner.app', 'Info.plist'), JSON.stringify({ CFBundleIdentifier: 'dev.runner', CFBundleExecutable: 'Runner' }));
+  const xctestrun = path.join(products, 'Runner.xctestrun');
+  await writeFile(xctestrun, JSON.stringify({
+    RunnerUITests: {
+      TestHostPath: '__TESTROOT__/Runner.app',
+      TestBundlePath: '__TESTHOST__/PlugIns/RunnerUITests.xctest',
+      UITargetAppPath: '__TESTROOT__/Runner.app',
+      EnvironmentVariables: { AGENT_DEVICE_RUNNER_PORT: '41234' },
+    },
+  }));
+  const shim = spawn(process.execPath, [path.join(shims, 'xcodebuild'), 'test-without-building', '-xctestrun', xctestrun, '-destination', 'platform=iOS Simulator,id=U1'], {
+    stdio: 'ignore',
+    detached: true,
+    env: { PATH: `${bin}:${process.env.PATH}`, SIM_REMOTE_BIN: path.join(bin, 'sim-remote'), ARGENT_LEASE_DIR: lease, FAKE_DIR: root, FAKE_BANNER_MS: '0', ...env },
+  });
+  const exited = new Promise((resolve) => shim.once('exit', resolve));
+  onTestFinished(() => stopGroup(shim.pid!));
+  const calls = () => readFileSync(path.join(root, 'calls'), 'utf8').split('\n').filter(Boolean);
+  const launched = () => readFileSync(path.join(root, 'launches'), 'utf8').split('\n').filter(Boolean);
+  await until('the forward', () => calls().some((call) => call.startsWith('forward start')));
+  return { shim, exited, calls, launched };
+}
+
+it('launches the runner once its log stream has started, on another port after a failed listener, and forwards agent-device\'s port to it', async () => {
+  // Later than the shim's former fixed wait.
+  const { shim, exited, calls, launched } = await startRunner({ FAKE_BANNER_MS: '3500', FAKE_FIRST_LISTEN_FAILS: '1' });
+  try {
+    const made = calls();
+    expect(made.indexOf('stream started')).toBeGreaterThan(-1);
+    expect(made.indexOf('stream started')).toBeLessThan(made.findIndex((call) => call.startsWith('simctl launch')));
+    const ports = launched();
+    expect(ports).toHaveLength(2);
+    expect(made.filter((call) => call.startsWith('forward start'))).toEqual([`forward start U1 41234:${ports[1]}`]);
+  } finally {
+    shim.kill('SIGTERM');
+    await exited;
   }
 });

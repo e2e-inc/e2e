@@ -37,6 +37,8 @@ const HOST_PATH = env.ARGENT_HOST_PATH || env.PATH;
 const REMOTE_SIM_DEV = env.ARGENT_REMOTE_XCODE_SIM_DEV || '/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer';
 // The runner has taken 86 s to start listening on a slow host.
 const STARTUP_SECONDS = 180;
+// The log stream prints its banner within a second; a stream that prints none is given this long, then trusted.
+const STREAM_START_MS = 30_000;
 const REAL_XCODEBUILD = env.ARGENT_REAL_XCODEBUILD || '/usr/bin/xcodebuild';
 
 const log = (line) => {
@@ -258,7 +260,15 @@ async function main() {
       state.stream = undefined;
       if (!stopping) saveState();
     });
-    await sleep(3000);
+    // `log stream` prints this banner once it streams. A runner launched before then would log its
+    // listener to no one, and the lease would wait out STARTUP_SECONDS.
+    const streamStart = Date.now();
+    for (const deadline = streamStart + STREAM_START_MS; !/^Filtering the log data/m.test(readFileSync(streamLog, 'utf8'));) {
+      if (state.stream === undefined) throw new Error(`the runner's log stream exited before it started:\n${readFileSync(streamLog, 'utf8').trim()}`);
+      if (Date.now() >= deadline) { log(`the runner's log stream printed no banner within ${STREAM_START_MS / 1000}s; launching the runner anyway`); break; }
+      await sleep(100);
+    }
+    log(`waited ${Date.now() - streamStart} ms for the runner's log stream`);
 
     const childEnv = {};
     for (const [name, value] of Object.entries(runnerEnv)) {
