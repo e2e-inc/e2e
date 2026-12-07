@@ -789,6 +789,18 @@ describe('select', () => {
         });
       }),
     ).rejects.toThrow(/describe option "targets" cannot be set inside a serial group/);
+    await expect(
+      collection(() => {
+        test.describe('flow', { serial: true }, () => {
+          test.describe('inner', { sessions: ['reviewer'] }, () => { test('x', noop); });
+        });
+      }),
+    ).rejects.toThrow(/describe option "sessions" cannot be set inside a serial group/);
+    await expect(
+      collection(() => {
+        test.describe('flow', { serial: true, sessions: ['reviewer'] }, () => { test('x', noop); });
+      }),
+    ).resolves.toBeDefined();
   });
 
   it('fails when the consumed session\'s producer is kept off the target by its targets list', async () => {

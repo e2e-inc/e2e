@@ -635,6 +635,10 @@ function validateDescribeOptions(options: DescribeOptions, parent: GroupNode | u
   if (options.targets !== undefined && insideSerial(parent)) {
     throw new CollectionError('describe option "targets" cannot be set inside a serial group, which runs as one unit; set it on the serial group or a group around it');
   }
+  // A session whose setup failed skips the tests that use it, which would leave the unit with a hole.
+  if (options.sessions !== undefined && insideSerial(parent)) {
+    throw new CollectionError('describe option "sessions" cannot be set inside a serial group, which runs as one unit; set it on the serial group or a group around it');
+  }
   // The serial group records as one unit, so a describe inside it cannot choose its own recordings.
   for (const kind of ['trace', 'video'] as const) {
     if (options[kind] !== undefined && insideSerial(parent)) {
