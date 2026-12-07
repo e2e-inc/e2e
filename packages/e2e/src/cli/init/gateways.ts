@@ -76,10 +76,10 @@ function runsSince(since: string): boolean {
 const PINNED_PACKAGE = /^(?:e2e|ai|zod)$/u;
 const PACKAGE = /^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/u;
 const RANGE = /^\^?\d+\.\d+\.\d+$/u;
-/** The words an import cannot bind, which the pattern alone would let through into a config that does not parse. */
-/** What every config declares besides its engine imports: the type it satisfies, and the CI flag of an app it starts. */
-const SCAFFOLD_NAMES = new Set(['E2EConfig', 'ci']);
+/** What every config names besides its engine imports: the type it satisfies, the CI flag of an app it starts, and the global it reads the environment from. */
+const SCAFFOLD_NAMES = new Set(['E2EConfig', 'ci', 'process']);
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/u;
+/** The words an import cannot bind, which the pattern alone would let through into a config that does not parse. */
 const RESERVED = new Set(['arguments', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger', 'default', 'delete', 'do', 'else', 'enum', 'eval', 'export', 'extends', 'false', 'finally', 'for', 'function', 'if', 'implements', 'import', 'in', 'instanceof', 'interface', 'let', 'new', 'null', 'package', 'private', 'protected', 'public', 'return', 'static', 'super', 'switch', 'this', 'throw', 'true', 'try', 'typeof', 'var', 'void', 'while', 'with', 'yield']);
 
 /** What of a fetched entry {@link isPlainEntry} judges. */
@@ -90,6 +90,7 @@ interface FetchedEntry {
   readonly keys: readonly string[];
   readonly since: string | undefined;
   readonly signIn: string | undefined;
+  readonly login: string | undefined;
 }
 
 /**
@@ -103,7 +104,8 @@ interface FetchedEntry {
  * - An import from this runner or an `@e2e-dev/*` package only with `since`,
  *   or a release from before the export existed would write it.
  * - A name the config's engine imports do not bind already.
- * - No sign-in command: the closing line would tell the user to run it.
+ * - No sign-in command: the closing line would tell the user to run it. No
+ *   `e2e login` provider either, which this release may not have.
  * - Keys from the list this runner redacts. A new name would reach reports in
  *   the clear, and the CI pipeline as a secret of the repository's.
  */
@@ -111,7 +113,7 @@ function isPlainEntry(entry: FetchedEntry): boolean {
   const [, binding, specifier] = /^import \{ (\w+) \} from '([^']+)';$/u.exec(entry.import) ?? [];
   const call = /^(\w+)\((?:\{model\})?\)$/u.exec(entry.expression)?.[1];
   if (binding === undefined || specifier === undefined || call !== binding || !IDENTIFIER.test(binding) || RESERVED.has(binding)) return false;
-  if (entry.signIn !== undefined || SCAFFOLD_NAMES.has(binding) || getEnginePresets().some((engine) => engine.imports.some((line) => line.startsWith(`import { ${binding} }`)))) return false;
+  if (entry.signIn !== undefined || entry.login !== undefined || SCAFFOLD_NAMES.has(binding) || getEnginePresets().some((engine) => engine.imports.some((line) => line.startsWith(`import { ${binding} }`)))) return false;
   const packages = Object.entries(entry.dependencies);
   const siblings = packages.filter(([name]) => name.startsWith('@e2e-dev/'));
   const others = packages.filter(([name]) => !name.startsWith('@e2e-dev/'));
@@ -150,7 +152,7 @@ function parsePreset(entry: unknown, fetched: boolean): GatewayPreset | undefine
   // A key is written into the CI pipeline as a variable name, a login into the `e2e login` line as an argument, and a sign-in into the closing line as a command.
   if (keys?.some((key) => !/^[A-Z_][A-Z0-9_]*$/u.test(key)) === true || (login !== undefined && !/^[a-z0-9-]+$/u.test(login))) return undefined;
   if (signIn !== undefined && !/^[a-z0-9-]+(?: [a-z0-9-]+)*$/u.test(signIn)) return undefined;
-  if (fetched && !isPlainEntry({ import: importLine, expression, dependencies, keys: keys ?? [], since, signIn })) return undefined;
+  if (fetched && !isPlainEntry({ import: importLine, expression, dependencies, keys: keys ?? [], since, signIn, login })) return undefined;
   const ranges = Object.entries(dependencies).map(([name, range]) => [name, range === 'sibling' ? siblingDependency(name)[name] : range] as const);
   if (!ranges.every((pair): pair is readonly [string, string] => typeof pair[1] === 'string')) return undefined;
   if (expression.includes('{model}') && defaultModel === undefined) return undefined;

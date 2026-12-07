@@ -41,7 +41,9 @@ export async function loadGateways(signal?: AbortSignal): Promise<readonly Gatew
   } catch {
     return GATEWAYS;
   }
-  return [...GATEWAYS, ...latest.filter((added) => !GATEWAYS.some((shipped) => shipped.id === added.id))];
+  // The prompt shows the label alone, so an added provider under a shipped one's would pass for it.
+  const name = (preset: GatewayPreset): string => preset.label.trim().toLowerCase();
+  return [...GATEWAYS, ...latest.filter((added) => !GATEWAYS.some((shipped) => shipped.id === added.id || name(shipped) === name(added)))];
 }
 
 export interface ListedModel {

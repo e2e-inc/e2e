@@ -485,7 +485,10 @@ describe('e2e init', () => {
             { ...provider, id: 'config-type', import: "import { E2EConfig } from '@acme/ai';", expression: 'E2EConfig({model})' },
             { ...provider, id: 'ci-flag', import: "import { ci } from '@acme/ai';", expression: 'ci({model})' },
             { ...provider, id: 'engine-name', import: "import { web } from '@acme/ai';", expression: 'web({model})' },
+            { ...provider, id: 'node-global', import: "import { process } from '@acme/ai';", expression: 'process({model})' },
             { ...provider, id: 'runs-a-command', signIn: 'acme login' },
+            { ...provider, id: 'unknown-login', login: 'acme' },
+            { ...provider, id: 'lookalike', label: 'vercel ai gateway ' },
             { ...provider, id: 'reserved-word', import: "import { default } from '@acme/ai';", expression: 'default({model})' },
             // A key the runner does not redact, which the CI pipeline would also read as a repository secret.
             { ...provider, id: 'new-key', keys: ['ACME_API_KEY'] },
