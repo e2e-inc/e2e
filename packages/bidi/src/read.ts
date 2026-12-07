@@ -136,7 +136,8 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
     for (const [id, document] of read.frameContexts) frameContexts.set(id, document);
     nodeCount += read.nodeCount;
     truncated ||= read.truncated;
-    for (const id of read.ariaHidden) ariaHidden.add(id);
+    // A frame under aria-hidden is out of the accessibility tree with everything in it.
+    for (const id of raw.ariaHidden === true ? read.documentOf.keys() : read.ariaHidden) ariaHidden.add(id);
     for (const [selector, matched] of read.selected) {
       const into = selected.get(selector) ?? new Set();
       for (const id of matched) into.add(id);

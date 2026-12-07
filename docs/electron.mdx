@@ -387,7 +387,7 @@ The engine adds `--no-sandbox` on Linux automatically.
 | Clipboard | The app uses your OS clipboard, so a test's copy overwrites yours. Set `workers: 1` for clipboard tests |
 | Theme and locale | `prefers-color-scheme` follows `nativeTheme` and the OS. Chromium UI strings follow the OS locale; add `--lang=en-US` to `app.launchArguments` to pin English |
 | Long press | Holds for 800 ms by default, compared to 500 ms on the web |
-| CSS selectors | `electron.locator()` searches the window document and its shadow roots, closed ones too, one root at a time, and never enters frames |
+| CSS selectors | `electron.locator()` searches the window document and its shadow roots one root at a time, and never enters frames. A closed root is searched when a script attaches it; a declarative one (`shadowrootmode="closed"`) is not, and one attached while the app starts can be missed |
 | Large windows | A locator fails in a window with more than 50,000 elements |
 | Crashed renderers | A crashed window fails reads until you reload it with `electron.evaluate()` or restart the app |
 

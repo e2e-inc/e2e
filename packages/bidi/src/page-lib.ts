@@ -171,8 +171,9 @@ const LIBRARY = `(() => {
   const REF_KEY = Symbol.for('e2e.observation.ref');
   return {
     read(options, selectors) {
-      const matched = {};
-      const invalid = {};
+      // No prototype: __proto__ is a selector too, and an entry like any other.
+      const matched = Object.create(null);
+      const invalid = Object.create(null);
       const keep = new Set();
       for (const selector of selectors) {
         try {
@@ -184,8 +185,8 @@ const LIBRARY = `(() => {
       }
       const read = readSemantics(document.documentElement, { ...options, registry: ${JSON.stringify(REGISTRY_KEY)}, keep });
       const listed = new Set(read.ids);
-      const selected = {};
-      for (const selector of Object.keys(matched)) selected[selector] = matched[selector].map((el) => el[REF_KEY]).filter((id) => listed.has(id));
+      const selected = Object.create(null);
+      for (const selector in matched) selected[selector] = matched[selector].map((el) => el[REF_KEY]).filter((id) => listed.has(id));
       const meta = {
         nodes: read.nodes,
         ids: read.ids,
