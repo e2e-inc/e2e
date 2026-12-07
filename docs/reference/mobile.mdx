@@ -224,8 +224,8 @@ moved. Raise it for slower transitions.
 - `tap({ position })`, `click({ position })`, and a replayed `tap_at` or
   `swipe_at` wait too, but they place the point before the wait: a control's
   box is read first, so to tap a control that is still arriving, call `tap()`
-  without a `position`. A point placed as a percentage of the viewport fails
-  with `NODE_STALE` if the viewport changed (a rotation) during the wait.
+  without a `position`. Any point fails with `LOCATOR_NOT_FOUND` (the engine's
+  `NODE_STALE`) if the viewport changed (a rotation) during the wait.
 - The wait counts against the action's timeout. A timeout too short for the
   rest of the budget, or for a swipe's `duration` after it, fails with
   `ACTION_FAILED` and sends nothing.
