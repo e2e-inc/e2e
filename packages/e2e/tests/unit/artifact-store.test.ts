@@ -215,12 +215,26 @@ describe('createAttemptArtifacts with an ArtifactStore', () => {
     const outside = path.join(artifactsRoot, 'outside.webm');
     writeFileSync(outside, 'not the attempt\'s');
     symlinkSync(outside, path.join(artifacts.dir, 'linked.webm'));
-    for (const escaping of ['../../../outside.webm', outside, 'linked.webm']) {
+    // `../attempt-0/video.webm` climbs out and back: the file is inside, but the report path would not be.
+    mkdirSync(path.join(artifacts.dir, 'video'));
+    writeFileSync(path.join(artifacts.dir, 'video', 'one.webm'), 'inside');
+    for (const escaping of ['../../../outside.webm', outside, 'linked.webm', '../attempt-0/video/one.webm', '', '.']) {
       expect(() => artifacts.sink.register('video', escaping), escaping).toThrow(expect.objectContaining({ code: 'ENGINE_FAILURE' }));
     }
     await artifacts.settle();
     expect(artifacts.records).toEqual([]);
     expect(store.puts).toEqual([]);
+  });
+
+  it('reports an artifact under its normalized path', async () => {
+    const store = capturing();
+    const artifacts = createAttemptArtifacts({ artifactsRoot: root(), segments: ['web', 'test-1', 'attempt-0'], attemptId: 'att-1', store });
+    mkdirSync(path.join(artifacts.dir, 'video'));
+    writeFileSync(path.join(artifacts.dir, 'video', 'one.webm'), 'inside');
+    artifacts.sink.register('video', './video/../video/one.webm');
+    await artifacts.settle();
+    expect(artifacts.records[0]?.path).toBe('web/test-1/attempt-0/video/one.webm');
+    expect(store.puts[0]?.path).toBe('web/test-1/attempt-0/video/one.webm');
   });
 
   it('without a store measures by streaming and records no ref', async () => {

@@ -421,13 +421,16 @@ class EngineClient {
    * returned, written there by the client until that attempt starts ending.
    */
   async #screenshot(attempt: EngineAttemptContext | undefined, result: ScreenshotResult, label: string | undefined): Promise<string> {
+    if (typeof result !== 'object' || result === null || ('path' in result ? typeof result.path !== 'string' : typeof result.data !== 'string')) {
+      throw new EngineError('ENGINE_FAILURE', 'engine server answered artifacts/screenshot with neither a path nor image data', { retryable: false });
+    }
+    if (attempt === undefined) throw new EngineError('INVALID_STATE', 'screenshot outside an attempt', { retryable: false });
     if ('path' in result) {
-      if (attempt !== undefined && joinInside(attempt.artifactsDir, result.path) === undefined) {
-        throw new EngineError('ENGINE_FAILURE', `engine server wrote a screenshot outside the attempt's artifact directory: ${result.path}`, { retryable: false });
+      if (joinInside(attempt.artifactsDir, result.path) === undefined) {
+        throw new EngineError('ENGINE_FAILURE', `engine server wrote a screenshot outside the attempt's artifact directory: ${JSON.stringify(result.path)}`, { retryable: false });
       }
       return result.path;
     }
-    if (attempt === undefined) throw new EngineError('INVALID_STATE', 'screenshot outside an attempt', { retryable: false });
     if (attempt !== this.#attempt || this.#ending.has(attempt)) throw new EngineError('INVALID_STATE', 'screenshot answered after its attempt ended', { retryable: false });
     this.#screenshots += 1;
     const name = (label ?? 'screenshot').replaceAll(/[^A-Za-z0-9._-]/g, '_').slice(0, 64) || 'screenshot';
@@ -586,6 +589,16 @@ class EngineClient {
 }
 
 /** Sets a `member` path of `METHODS` on an engine being built: a top-level member, or a hook of a nested one. */
+function setMember(engine: Record<string, unknown>, member: string, value: unknown): void {
+  const [group, hook] = member.split('.') as [string, string | undefined];
+  if (hook === undefined) {
+    engine[group] = value;
+    return;
+  }
+  const nested = (engine[group] ??= {}) as Record<string, unknown>;
+  nested[hook] = value;
+}
+
 /**
  * The segments `artifacts/stopVideo` answered, held to `VideoSegment`: a
  * file whose path stays under the artifact directory of the attempt that
@@ -597,7 +610,7 @@ function decodeVideos(attempt: EngineAttemptContext | undefined, result: unknown
   return result.map((segment: unknown): VideoSegment => {
     if (typeof segment !== 'object' || segment === null) throw malformedVideos();
     const { path: file, url, mediaType, startedAt } = segment as Record<string, unknown>;
-    if (typeof startedAt !== 'string') throw malformedVideos();
+    if (typeof startedAt !== 'string' || Number.isNaN(Date.parse(startedAt))) throw malformedVideos();
     if (typeof file === 'string') {
       if (attempt === undefined) throw new EngineError('INVALID_STATE', 'video stopped outside an attempt', { retryable: false });
       if (joinInside(attempt.artifactsDir, file) === undefined) {
@@ -605,23 +618,13 @@ function decodeVideos(attempt: EngineAttemptContext | undefined, result: unknown
       }
       return { path: file, startedAt };
     }
-    if (typeof url === 'string' && typeof mediaType === 'string') return { url, mediaType, startedAt };
+    if (typeof url === 'string' && typeof mediaType === 'string' && mediaType.trim() !== '') return { url, mediaType, startedAt };
     throw malformedVideos();
   });
 }
 
 function malformedVideos(): EngineError {
   return new EngineError('ENGINE_FAILURE', 'engine server answered artifacts/stopVideo with something other than a list of video files and links', { retryable: false });
-}
-
-function setMember(engine: Record<string, unknown>, member: string, value: unknown): void {
-  const [group, hook] = member.split('.') as [string, string | undefined];
-  if (hook === undefined) {
-    engine[group] = value;
-    return;
-  }
-  const nested = (engine[group] ??= {}) as Record<string, unknown>;
-  nested[hook] = value;
 }
 
 function encodeOperation(link: Link, operation: OperationContext): WireOperation {

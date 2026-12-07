@@ -112,9 +112,10 @@ class SessionRecordings {
       }
       const part = position === 0 ? '' : `-part${String(position + 1)}`;
       const relative = path.join('recordings', `${span.stem}${part}${path.extname(segment.path)}`);
+      const source = artifactFile(sink.dir, segment.path);
       const absolute = path.join(sink.dir, relative);
       mkdirSync(path.dirname(absolute), { recursive: true });
-      renameSync(artifactFile(sink.dir, segment.path), absolute);
+      renameSync(source, absolute);
       ids.push(sink.register('video', relative, { startedAt: segment.startedAt }));
       videos.push({ path: absolute, startedAt: segment.startedAt });
     }

@@ -359,9 +359,8 @@ export class EngineSessions {
         const segments = await recordings.stopAttemptVideo(operation);
         // Recorded so a failure could be looked at; a pass has nothing to show.
         if (!keeps(video.keep, record.status)) {
-          await Promise.all(
-            segments.flatMap((segment) => ('path' in segment ? [rm(artifactFile(artifactSink.dir, segment.path), { force: true })] : [])),
-          );
+          const files = segments.flatMap((segment) => ('path' in segment ? [artifactFile(artifactSink.dir, segment.path)] : []));
+          await Promise.all(files.map((file) => rm(file, { force: true })));
           return;
         }
         registerVideos(artifactSink, segments);

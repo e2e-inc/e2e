@@ -114,6 +114,8 @@ export function createAttemptArtifacts(options: {
     dir,
     register: (kind, relativePath, registration?: ArtifactRegistration) => {
       const absolute = artifactFile(dir, relativePath);
+      // Normalized, with `/`: the report and the store take no other spelling.
+      const canonical = path.relative(dir, absolute).split(path.sep).join('/');
       const id = `${options.attemptId}:artifact:${records.length}`;
       const stepId = registration?.stepId ?? (registration?.actor === undefined ? options.currentStepId?.() : undefined);
       const startedAt = registration?.startedAt;
@@ -127,8 +129,8 @@ export function createAttemptArtifacts(options: {
         producer: stepId === undefined ? { kind: 'attempt' } : { kind: 'step', stepId },
       };
       records.push(record);
-      if (kind === 'screenshot') options.onScreenshot?.({ path: absolute, relativePath, ...(stepId === undefined ? {} : { stepId }) });
-      const reportPath = path.posix.join(...options.segments, relativePath);
+      if (kind === 'screenshot') options.onScreenshot?.({ path: absolute, relativePath: canonical, ...(stepId === undefined ? {} : { stepId }) });
+      const reportPath = path.posix.join(...options.segments, canonical);
       const ledger = kind === 'download' ? options.ledger?.() : undefined;
       pending.push(
         (async () => {
