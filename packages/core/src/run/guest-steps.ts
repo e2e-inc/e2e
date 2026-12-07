@@ -245,7 +245,9 @@ export function mirrorGuestSteps(steps: StepRecorder, actor: string, root: strin
       running.delete(record.id);
       step.filed.end(resultOf(record));
     },
-    verified: (index) => filedAt.get(index)?.verified(),
+    verified: (index) => {
+      if (!cut) filedAt.get(index)?.verified();
+    },
     placed: (index) => filedAt.get(index)?.index,
     step: (sessionStepId) => (sessionStepId === undefined ? undefined : running.get(sessionStepId)?.filed),
     cut: () => {

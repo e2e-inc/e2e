@@ -9,7 +9,7 @@ import type { Page } from 'playwright-core';
  */
 export const NAVIGATION_EVENT_GRACE_MS = 250;
 
-/** Watches `page` until `stop` for a frame that commits a new document or detaches, either of which replaces a document a capture is reading. */
+/** Watches `page` until `stop` for a frame that navigates or detaches, either of which can replace a document a capture is reading. A same-document navigation counts too: the page does not tell the two apart here. */
 export function watchDocuments(page: Page): {
   readonly replaced: () => boolean;
   readonly stop: () => void;

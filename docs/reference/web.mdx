@@ -1214,7 +1214,8 @@ await screen.getByRole('textbox', 'Verification code').fill(code ?? '');
 
 A screen has the whole [`screen` API](/reference/screen) and `title()`,
 `url()`, `goto()`, `locator()`, `evaluate()`, `isClosed()`, `activate()`, and
-`close()`. Its calls run in the background and never change the active tab.
+`close()`. Every call but `activate()` runs in the background and leaves
+the active tab as it is.
 [`context.screens()`](/reference/context#screens) lists the open tabs, and
 [`context.newScreen()`](/reference/context#newscreen) opens a blank one.
 

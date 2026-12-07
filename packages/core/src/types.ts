@@ -614,7 +614,7 @@ export interface Screen {
   readonly keyboard: Keyboard;
 }
 
-/** Keyboard input to one screen. On a device, `dismiss` hides the on-screen keyboard. */
+/** Keyboard input to one screen. */
 export interface Keyboard {
   /** Types plain text into whatever holds focus, as keystrokes. A secret goes through `locator.fill`, which never types it. */
   type(text: string, options?: ActionOptions): Promise<void>;

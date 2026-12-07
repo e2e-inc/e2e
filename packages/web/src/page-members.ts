@@ -82,7 +82,11 @@ export function createPageMembers(surface: PlaywrightSurface, context: EngineFix
       const report = await surface.guard(context.operation(), 'evaluate', (operation) => surface.onTab(operation, async ({ page }) => {
         try {
           const handle = await page.evaluateHandle(evaluate, input);
-          return await handle.jsonValue();
+          try {
+            return await handle.jsonValue();
+          } finally {
+            await handle.dispose().catch(() => undefined);
+          }
         } catch (cause) {
           throw (await pageScriptFailure(page, cause, 'evaluate', operation.timeoutMs)) ?? cause;
         }

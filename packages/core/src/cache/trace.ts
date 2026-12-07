@@ -108,7 +108,8 @@ export interface TraceProvenance {
   /** The name of the context the step ran on, when it is one `context.create()` made. */
   readonly actor?: string;
   /**
-   * SHA-256 of the whole redacted test id, target id, and agent name, only
+   * SHA-256 of the whole redacted test id, target id, and agent name, and
+   * the context's name when the step has one, only
    * when one of them is longer than an entry keeps or ends like a cut (a
    * `createAgent` cache key can): two steps whose stored text is the same
    * share the digest only when their names differ in a secret value alone.

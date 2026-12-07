@@ -323,6 +323,8 @@ describe('context.waitForScreen', () => {
   it('refuses a trigger that is no function, and an unknown option', async () => {
     const { context, steps } = windowed();
     expect(await failure(() => context.waitForScreen(5 as never))).toMatchObject({ code: 'INVALID_ARGUMENT' });
+    // No argument is no screen to wait for: the first listed one would answer it.
+    expect(await failure(() => (context.waitForScreen as () => Promise<unknown>)())).toMatchObject({ code: 'INVALID_ARGUMENT' });
     expect(await failure(() => context.waitForScreen({}))).toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('a title or a url') });
     expect(await failure(() => context.waitForScreen({ name: 'x' } as never))).toMatchObject({ code: 'INVALID_ARGUMENT' });
     expect(await failure(() => context.waitForScreen(async () => undefined, { within: 5 } as never))).toMatchObject({ code: 'INVALID_ARGUMENT' });

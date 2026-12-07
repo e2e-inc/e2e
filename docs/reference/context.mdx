@@ -38,7 +38,7 @@ with what that engine adds.
 | [`app`, `screen`, `agent`](#app-screen-agent) | `App`, `Screen`, `Agent` |
 | [`screens`](#screens) | `Promise<readonly WindowScreen[]>` |
 | [`waitForScreen`](#waitforscreen) | `Promise<WindowScreen>` |
-| [`newScreen`](#newscreen) | `Promise<WebScreen>` |
+| [`newScreen`](#newscreen) | `Promise<WebScreen>`, on bidi `Promise<BidiScreen>` |
 | [`create`](#create) | `Promise<this>` |
 | [`close`](#close) | `Promise<void>` |
 
@@ -198,7 +198,8 @@ await reviewer.close();
 A screen is a tab on the web, a window on Electron and the desktop, and the
 app on a device. Each screen of a context has the whole
 [`screen` API](/reference/screen), and on an engine with tabs or windows
-these members too:
+these members too, each on the engines
+[that have it](#what-each-engine-has):
 
 | Member | Returns |
 | --- | --- |

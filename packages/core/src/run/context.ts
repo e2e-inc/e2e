@@ -201,8 +201,8 @@ function withScreens<Built extends OwnerlessContext>(context: Built, parts: Cont
     },
     waitForScreen(what: (() => Promise<void>) | ScreenMatcher, options?: ActionOptions): Promise<WindowScreen> {
       const match = typeof what === 'function' ? undefined : what;
-      if (match !== undefined) {
-        if (match === null || typeof match !== 'object') {
+      if (typeof what !== 'function') {
+        if (match === undefined || match === null || typeof match !== 'object') {
           throw new TestError('INVALID_ARGUMENT', 'context.waitForScreen() takes the function that opens the screen, or { title, url } for one the app opens on its own');
         }
         checkMatcher('context.waitForScreen', match);

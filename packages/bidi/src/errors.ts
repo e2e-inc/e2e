@@ -133,5 +133,5 @@ export function noTab(index: number, open: number): TestError {
 
 /** The failure of work that outlived its operation: a newer attempt, or a newer clear of its state, holds the browser now. */
 export function superseded(): EngineError {
-  return invalidState("the attempt's browser context was replaced while a fresh one opened");
+  return invalidState("the attempt ended, or its browser context was replaced, while a fresh one opened");
 }
