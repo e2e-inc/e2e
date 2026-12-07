@@ -97,7 +97,9 @@ export class SessionRecorder {
    * directory; `undefined` when nothing records. A stop or a move that fails
    * leaves the recording in place, so stop_recording or close_session can
    * try again: the engine is asked to stop only once, and a file already
-   * moved stays where it went.
+   * moved stays where it went. A file the engine reported outside the
+   * attempt directory ends the recording instead, since a retry would be
+   * refused the same way.
    */
   stop(): Promise<FinishedRecording | undefined> {
     return this.serial(async () => {
@@ -109,8 +111,14 @@ export class SessionRecorder {
         active.stopped = { segments: await this.options.stopVideo(this.options.operation(this.options.timeoutMs)), at };
       }
       const { segments, at } = active.stopped;
-      // Every file is checked before the first one moves, so a refused path leaves none half-moved.
-      for (const segment of segments) if ('path' in segment) artifactFile(this.options.attemptDir, segment.path);
+      // Every file is checked before the first one moves, so a refused path leaves none half-moved. A
+      // refusal does not change on a retry, so it ends the recording and the next one can start.
+      try {
+        for (const segment of segments) if ('path' in segment) artifactFile(this.options.attemptDir, segment.path);
+      } catch (refused) {
+        this.active = undefined;
+        throw refused;
+      }
       const files = segments.map((segment, position) => this.keep(active, segment, position));
       this.active = undefined;
       const startedAt = segments[0]?.startedAt ?? active.startedAt.toISOString();

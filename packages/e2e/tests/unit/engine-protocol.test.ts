@@ -1146,7 +1146,7 @@ describe('engine protocol against a server written from the messages alone', () 
     answer = { path: 'screenshots/one.png' };
     await expect(remote.artifacts!.screenshot(undefined, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
     await remote.startAttempt!({ attemptId: 'attempt-1', artifactsDir: tmpdir(), signal: new AbortController().signal, resolveSecret: async () => '', appLog: () => {}, navigation: () => {}, environment: () => {} });
-    for (const refused of [null, 'screenshots/one.png', { path: 7 }, { mediaType: 'image/png' }]) {
+    for (const refused of [null, 'screenshots/one.png', { path: 7 }, { mediaType: 'image/png' }, { data: 'cG5n' }, { data: 'cG5n', mediaType: 'image/jpeg' }]) {
       answer = refused;
       await expect(remote.artifacts!.screenshot(undefined, operation()), JSON.stringify(refused)).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     }

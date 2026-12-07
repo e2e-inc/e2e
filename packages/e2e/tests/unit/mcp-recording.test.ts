@@ -120,6 +120,11 @@ describe('SessionRecorder', () => {
     await expect(recordings.stop()).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     expect(existsSync(path.join(attemptDir, 'video', 'video.webm'))).toBe(true);
     expect(existsSync(outDir)).toBe(false);
+    // The refusal ends the recording, so the session can record again.
+    expect(recordings.isRecording).toBe(false);
+    written = ['video/video.webm'];
+    await recordings.start('again');
+    expect((await recordings.stop())?.files).toEqual([path.join(outDir, '2-again.webm')]);
   });
 
   it('says so when the engine wrote nothing', async () => {

@@ -421,8 +421,8 @@ class EngineClient {
    * returned, written there by the client until that attempt starts ending.
    */
   async #screenshot(attempt: EngineAttemptContext | undefined, result: ScreenshotResult, label: string | undefined): Promise<string> {
-    if (typeof result !== 'object' || result === null || ('path' in result ? typeof result.path !== 'string' : typeof result.data !== 'string')) {
-      throw new EngineError('ENGINE_FAILURE', 'engine server answered artifacts/screenshot with neither a path nor image data', { retryable: false });
+    if (typeof result !== 'object' || result === null || ('path' in result ? typeof result.path !== 'string' : typeof result.data !== 'string' || result.mediaType !== 'image/png')) {
+      throw new EngineError('ENGINE_FAILURE', 'engine server answered artifacts/screenshot with neither a path nor PNG data', { retryable: false });
     }
     if (attempt === undefined) throw new EngineError('INVALID_STATE', 'screenshot outside an attempt', { retryable: false });
     if ('path' in result) {
