@@ -80,7 +80,10 @@ it.each<[string, Partial<DeviceRequest>, DeviceRequest['env']]>([
   expect(await leaseDirs()).toEqual([]);
 });
 
-it.each([{ acquireTimeout: 0 }, { acquireTimeout: Number.NaN }, { reversePorts: [70_000] }, { reversePorts: '8081' as unknown as number[] }])('refuses option %o as a configuration error', (options) => {
+it.each([
+  { acquireTimeout: 0 }, { acquireTimeout: Number.NaN }, { reversePorts: [70_000] }, { reversePorts: '8081' as unknown as number[] },
+  { device: 123 as unknown as string }, { device: ' ' }, { simRemote: true as unknown as string },
+])('refuses option %o as a configuration error', (options) => {
   expect(() => argent(options)).toThrow(expect.objectContaining({ name: 'ConfigurationError', code: 'INVALID_CONFIG' }));
 });
 

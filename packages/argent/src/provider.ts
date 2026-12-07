@@ -48,6 +48,12 @@ const SHIMS = fileURLToPath(new URL('../shims/', import.meta.url));
  */
 export function argent(options: ArgentOptions = {}): DeviceProvider {
   rejectUnknownKeys('argent()', options, ['device', 'acquireTimeout', 'reversePorts', 'simRemote']);
+  if (options.device !== undefined && !(typeof options.device === 'string' && options.device.trim() !== '')) {
+    throw new ConfigurationError('INVALID_CONFIG', `argent(): device must be a simulator name, such as 'iPhone 17 Pro', not ${JSON.stringify(options.device)}`);
+  }
+  if (options.simRemote !== undefined && typeof options.simRemote !== 'string') {
+    throw new ConfigurationError('INVALID_CONFIG', `argent(): simRemote must be the path to a sim-remote executable, not ${JSON.stringify(options.simRemote)}`);
+  }
   if (options.acquireTimeout !== undefined && !(Number.isInteger(options.acquireTimeout) && options.acquireTimeout > 0)) {
     throw new ConfigurationError('INVALID_CONFIG', `argent(): acquireTimeout must be a positive whole number of seconds, not ${String(options.acquireTimeout)}`);
   }
