@@ -1573,7 +1573,7 @@ describe('observation', () => {
     let screen = { width: 390, height: 844 };
     h.fake.respond('capture.screenshot', (args) => {
       writeFileSync((args as { path: string }).path, shot);
-      return { path: (args as { path: string }).path };
+      return { path: (args as { path: string }).path, logicalWidth: screen.width, logicalHeight: screen.height };
     });
     h.fake.respond('capture.snapshot', () => ({
       viewport: screen,
@@ -1598,6 +1598,35 @@ describe('observation', () => {
     await expect(h.engine.artifacts!.screenshot('turned', operation())).rejects.toMatchObject({ category: 'configuration', code: 'POLICY_DENIED' });
     shot = upright;
     expect(await h.engine.artifacts!.screenshot('upright', operation())).toBe('screenshots/001-upright.png');
+  });
+
+  it('masks a secure field in a smaller app window by the screen size it learned first, and takes one capture', async () => {
+    const h = harness();
+    const png = encodePng({ width: 1194, height: 834, channels: 3, pixels: new Uint8Array(1194 * 834 * 3).fill(200) });
+    let captures = 0;
+    h.fake.respond('capture.screenshot', (args) => {
+      captures += 1;
+      writeFileSync((args as { path: string }).path, png);
+      return { path: (args as { path: string }).path };
+    });
+    let screen = { width: 1194, height: 834 };
+    let field = { x: 0, y: 300, width: 1194, height: 40 };
+    h.fake.respond('capture.snapshot', () => ({
+      viewport: screen,
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'application', label: 'Bank', rect: { x: 0, y: 0, ...screen } },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'SecureTextField', label: 'Password', rect: field },
+      ],
+    }));
+    await openAttempt(h);
+    await h.engine.observe!(operation(), {});
+    screen = { width: 800, height: 600 };
+    field = { x: 100, y: 300, width: 600, height: 40 };
+    captures = 0;
+    const file = await h.engine.artifacts!.screenshot('split', operation());
+    expect(captures).toBe(1);
+    const written = decodePng(new Uint8Array(readFileSync(path.join(artifactsDir, file))));
+    expect(written.pixels[(320 * written.width + 400) * written.channels]).toBe(0);
   });
 
   it('takes a screenshot of a screen with no secure field without needing the screen size', async () => {

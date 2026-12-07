@@ -2111,11 +2111,18 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (secure === undefined) {
       throw new ConfigurationError('POLICY_DENIED', 'a secure field on screen has no bounds to mask, so the screenshot is withheld');
     }
-    const viewport = secure.length > 0 ? await this.viewportFor(projected.viewport, operation.signal, budget) : undefined;
-    const data = await this.rawScreenshot(operation.signal, {}, budget);
+    const { data, screen } = await this.captureScreenshot(
+      operation.signal,
+      async (shot, file) => ({ data: new Uint8Array(readFileSync(shot.path ?? file)), screen: logicalScreenSize(shot) }),
+      {},
+      budget,
+    );
+    const read = projected.viewport;
+    // One capture: its logical size (simulators only) confirms the tree's size as the screen, else the learned size stands.
+    const viewport = screen !== undefined && read !== undefined && sameScreen(read, screen) ? read : this.knownViewport;
     const masked = await redactSecure(data, secure, viewport);
     if (masked === 'turned') {
-      throw new ConfigurationError('POLICY_DENIED', 'the screenshot is turned 90 degrees from the screen, so the secure fields on screen cannot be masked; screenshot withheld');
+      throw new ConfigurationError('POLICY_DENIED', 'the screenshot is turned 90 degrees from the screen size the app reports (a rotated simulator capture, or an app window in another orientation than the screen), so the secure fields on screen cannot be masked; screenshot withheld');
     }
     if (masked === undefined) {
       throw new EngineError('ENGINE_FAILURE', 'the screenshot could not be read to mask the secure fields on screen; screenshot withheld', {
