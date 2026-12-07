@@ -272,7 +272,7 @@ async function codexServers(adapter: string, env: Readonly<Record<string, string
   const disable = CODEX_FEATURES_OFF.flatMap((feature) => ['--disable', feature]);
   try {
     const { stdout } = await execFileAsync(command, [...args, 'mcp', 'list', '--json', ...disable], {
-      env: agentEnvironment({ ...process.env, ...env }),
+      env: agentEnvironment(process.env, env),
       timeout: 30_000,
     });
     return CodexServerList.parse(JSON.parse(stdout)).map((server) => server.name);

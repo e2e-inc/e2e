@@ -4,7 +4,7 @@ import { BASE_RULES, redactSecrets, redactStepText, VERDICT_RULES } from 'e2e/ag
 import { ConfigurationError } from 'e2e/engine';
 import { claudeCodeLaunch, codexLaunch, registerSavedCodexLogin } from './presets.ts';
 import { holdSession, type HeldSession } from './held.ts';
-import { registerAgentProviderKeys, type AcpSession, type AgentLaunch, type TurnReport } from './session.ts';
+import { agentEnvironment, registerAgentProviderKeys, type AcpSession, type AgentLaunch, type TurnReport } from './session.ts';
 import { activeStep, missingTools, openingScreen, stepTools, verdictOf, type ActiveStep, type ExtraTools, type StepSlot } from './tools.ts';
 import type { ServedTool } from './mcp.ts';
 import type { AcpAgentOptions, AcpOptions } from './types.ts';
@@ -85,7 +85,7 @@ const NO_LOGIN = (): void => undefined;
 function executor(name: string, options: AcpAgentOptions, agent: Agent): StepExecutor {
   const { launch, registerLogin, extra } = agent;
   // Know the agent's keys before the first step's text is built.
-  registerAgentProviderKeys({ ...process.env, ...options.env });
+  registerAgentProviderKeys(agentEnvironment(process.env, options.env));
   // A login the agent saved before this run, known before its first start: that start's stderr or the first step's text may quote it.
   registerLogin();
   // Where an attempt's session lives in `attempt.memory`: one key per executor, so two ACP agents never share a session.

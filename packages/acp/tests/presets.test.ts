@@ -366,7 +366,8 @@ process.stdout.write(JSON.stringify(servers));
     const refused = await stepFailure(inProject(claude, () => claudeCode({ env: { ACP_AUTH_REQUIRED: '1' } })));
     expect(refused).toContain('the agent is not signed in: run `claude` and log in, or set ANTHROPIC_API_KEY\nAuthentication required');
     const generic = await stepFailure(acp({ command: process.execPath, args: [AGENT], env: { ACP_AUTH_REQUIRED: '1' } }));
-    expect(generic).toContain('the agent is not signed in\nAuthentication required');
+    expect(generic).toContain('the agent is not signed in: sign in with the agent CLI');
+    expect(generic).toContain('\nAuthentication required');
   });
 
   it('keeps the plain refusal for an agent with no saved-login hint', async () => {

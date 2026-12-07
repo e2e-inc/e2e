@@ -23,7 +23,8 @@ export function allowsStepTool(
   }
   const address = mcpAddressOf(toolCall.rawInput);
   const addressedToUs = address?.server === serverName && typeof address.tool === 'string' && ours.has(address.tool);
-  if (meta?.['is_mcp_tool_call'] === true || requestMeta?.['is_mcp_tool_approval'] === true) return addressedToUs;
+  const addressedEnvelope = addressedToUs && recordOf(toolCall.rawInput) && Object.keys(toolCall.rawInput).every((key) => MCP_CALL_FIELDS.has(key));
+  if (meta?.['is_mcp_tool_call'] === true || requestMeta?.['is_mcp_tool_approval'] === true) return addressedEnvelope;
   if (toolCall.kind != null && BUILT_IN_KINDS.has(toolCall.kind)) return false;
   const name = toolCall.name;
   if (name?.startsWith('mcp_')) {
@@ -31,7 +32,7 @@ export function allowsStepTool(
     return toolCall.kind === 'other' && isNamedTool(name, prefix, ours)
       && (address === undefined || (addressedToUs && address.tool === name.slice(prefix.length)));
   }
-  return addressedToUs;
+  return addressedEnvelope;
 }
 
 /** Checks a programmatic MCP name against the injected server and tool catalog. */
@@ -87,11 +88,16 @@ function recordOf(input: unknown): input is Record<string, unknown> {
 }
 
 /** Reads the address from a raw input containing MCP routing fields and arguments. */
-function mcpAddressOf(input: unknown): { server: unknown; tool: unknown } | undefined {
-  if (!recordOf(input) || !Object.keys(input).every((key) => MCP_CALL_FIELDS.has(key))) return undefined;
-  const server = input['server'] ?? input['serverName'] ?? input['server_name'];
-  const tool = input['tool'] ?? input['toolName'] ?? input['tool_name'];
-  return server === undefined || tool === undefined ? undefined : { server, tool };
+function mcpAddressOf(input: unknown): { server: string; tool: string } | null | undefined {
+  if (!recordOf(input)) return undefined;
+  const servers = [input['server'], input['serverName'], input['server_name']].filter((value) => value !== undefined);
+  const tools = [input['tool'], input['toolName'], input['tool_name']].filter((value) => value !== undefined);
+  if (servers.length === 0 && tools.length === 0) return undefined;
+  const [server] = servers;
+  const [tool] = tools;
+  if (typeof server !== 'string' || typeof tool !== 'string'
+      || !servers.every((value) => value === server) || !tools.every((value) => value === tool)) return null;
+  return { server, tool };
 }
 
 /** The fields of an MCP call's raw input as adapters report it. */

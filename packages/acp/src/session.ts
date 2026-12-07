@@ -123,7 +123,7 @@ export async function startSession(
   // Nothing awaits between this check and the abort listener below, so an abort during the import is not missed.
   signal.throwIfAborted();
   const directory = mkdtempSync(join(tmpdir(), 'e2e-acp-'));
-  const env = agentEnvironment({ ...process.env, ...launch.env });
+  const env = agentEnvironment(process.env, launch.env);
   let server: ToolServer | undefined;
   // Some agents join the server and tool with one underscore. Keep that boundary unambiguous and the server unique to this session.
   const serverName = `e2e${randomBytes(8).toString('hex')}`;
@@ -293,8 +293,15 @@ export async function startSession(
  * makes a Node agent print the environment of each process it starts in
  * turn, keys included, to its log or to the run's output.
  */
-export function agentEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(env).filter(([name]) => !SECRET_VARIABLE.test(name) && name.toUpperCase() !== 'NODE_DEBUG'));
+export function agentEnvironment(
+  inherited: NodeJS.ProcessEnv,
+  overrides: NodeJS.ProcessEnv = {},
+  platform = process.platform,
+): NodeJS.ProcessEnv {
+  // Remove inherited aliases before Node selects one spelling per Windows variable.
+  const overridden = new Set(platform === 'win32' ? Object.keys(overrides).map((name) => name.toUpperCase()) : []);
+  const env = Object.fromEntries(Object.entries(inherited).filter(([name]) => !overridden.has(name.toUpperCase())));
+  return Object.fromEntries(Object.entries({ ...env, ...overrides }).filter(([name]) => !SECRET_VARIABLE.test(name) && name.toUpperCase() !== 'NODE_DEBUG'));
 }
 
 /** The provider keys an agent sees, including on peers that predate these two names. */
@@ -328,7 +335,7 @@ function isAuthRequired(error: unknown): error is Error {
 
 /** The sign-in instructions for a request the agent refused with AUTH_REQUIRED. */
 function signedOut(launch: AgentLaunch, cause: unknown): Error {
-  return new Error(`the agent is not signed in${launch.signIn === undefined ? '' : `: ${launch.signIn}`}`, { cause });
+  return new Error(`the agent is not signed in: ${launch.signIn ?? 'sign in with the agent CLI or configure its credentials. See https://e2e.com/docs/subscriptions#use-your-coding-agent'}`, { cause });
 }
 
 async function selectMode(agent: ClientContext, session: NewSessionResponse, mode: string, methods: AcpMethods): Promise<void> {

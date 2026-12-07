@@ -3,7 +3,7 @@ import { redactSecrets } from 'e2e/agent';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { ServedTool } from '../src/mcp.ts';
-import { registerAgentProviderKeys, startSession } from '../src/session.ts';
+import { agentEnvironment, registerAgentProviderKeys, startSession } from '../src/session.ts';
 import { AGENT, cleanups, scriptedAgent } from './scripted.ts';
 
 const scope = { server_name: '{server}' };
@@ -33,7 +33,7 @@ async function turn(moves: unknown[], served = tools) {
 
 describe('ACP session errors', () => {
   it.each([
-    ['Please log in to use Devin. Use `/login` to authenticate again.', 'the agent is not signed in'],
+    ['Please log in to use Devin. Use `/login` to authenticate again.', 'the agent is not signed in: sign in with the agent CLI or configure its credentials. See https://e2e.com/docs/subscriptions#use-your-coding-agent'],
     ['The model is temporarily unavailable.', 'The model is temporarily unavailable.'],
   ])('classifies startup error %s without inspecting the command', async (startupError, message) => {
     const launch = { command: process.execPath, args: [AGENT], env: { ACP_SESSION_ERROR: startupError } };
@@ -62,7 +62,9 @@ it.each(['GEMINI_API_KEY', 'WINDSURF_API_KEY'])('redacts the effective Windows v
   expect(redactSecrets(key)).toBe(key);
   registerAgentProviderKeys({ ...env, [name]: '' }, 'win32');
   expect(redactSecrets(key)).toBe(key);
-  registerAgentProviderKeys(env, 'win32');
+  const effective = agentEnvironment({ [name]: 'inherited' }, env, 'win32');
+  expect(effective).toEqual(env);
+  registerAgentProviderKeys(effective, 'win32');
   expect(redactSecrets(key)).toBe(`<secret:${name}>`);
 });
 
@@ -160,10 +162,13 @@ describe('ACP session tools with structured names', () => {
       { own: 'Foreign server', name: 'mcp_foreign_observe', kind: 'other', status: 'failed' },
       { own: 'Foreign name', name: 'mcp_foreign_observe', kind: 'other', rawInput: { server: '{server}', tool: 'observe' }, status: 'failed' },
       { own: 'Foreign input', name: 'mcp_{server}_observe', kind: 'other', rawInput: { server: 'foreign', tool: 'observe' }, status: 'failed' },
+      { own: 'Conflicting server aliases', kind: 'execute', rawInput: { server: '{server}', serverName: 'foreign', tool: 'observe' }, meta: { is_mcp_tool_call: true }, status: 'failed' },
+      { own: 'Conflicting tool aliases', kind: 'other', rawInput: { server: '{server}', tool: 'observe', toolName: 'unknown' }, status: 'failed' },
+      { own: 'Mixed foreign input', name: 'mcp_{server}_observe', kind: 'other', rawInput: { server: 'foreign', tool: 'observe', toolSummary: 'Read' }, status: 'failed' },
       { own: 'Run mcp_{server}_observe', kind: 'other', status: 'failed' },
       { own: 'Built-in read', name: 'mcp_{server}_observe', kind: 'read', status: 'failed' },
     ]);
-    const rejected = ['Unknown tool', 'Foreign server', 'Foreign name', 'Foreign input', `Run mcp_${server}_observe`, 'Built-in read'];
+    const rejected = ['Unknown tool', 'Foreign server', 'Foreign name', 'Foreign input', 'Conflicting server aliases', 'Conflicting tool aliases', 'Mixed foreign input', `Run mcp_${server}_observe`, 'Built-in read'];
     expect(log.filter((entry) => 'permission' in entry)).toEqual(rejected.map((permission) => ({ permission, outcome: { outcome: 'selected', optionId: 'no' } })));
     expect(report.rejected).toEqual(rejected);
     expect(report.ran).toEqual([]);

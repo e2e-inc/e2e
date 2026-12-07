@@ -286,6 +286,11 @@ import { claudeCode } from '@e2e-dev/acp';
 
 const executor = claudeCode({ model: 'sonnet' });
 ```
+
+You can also launch the adapter with
+`acp({ command: 'claude-agent-acp' })` when the executable is on your
+`PATH`. Choose `claudeCode()` to locate the locally installed adapter and
+apply the Claude Code settings described below.
   </Tab>
   <Tab title="Codex">
 Install the Codex ACP adapter, then run `codex login` or set

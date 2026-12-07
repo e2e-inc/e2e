@@ -430,17 +430,17 @@ describe('acp', () => {
       { own: 'subagent', kind: 'think', rawInput: { server: '{server}', tool: 'tap' }, allowed: false },
       { own: 'other ours', kind: 'other', rawInput: { serverName: '{server}', toolName: 'tap' }, allowed: true },
       // A title is text the agent may have written, so it allows nothing.
-      { own: 'e2e_step: tap', kind: 'other', allowed: false },
+      { own: '{server}: tap', kind: 'other', allowed: false },
       // Not ours, though each names the step server.
       { own: 'claude Read', meta: { claudeCode: { toolName: 'Read' } }, allowed: false },
       { own: 'claude other server', meta: { claudeCode: { toolName: 'mcp__playwright__browser_navigate' } }, allowed: false },
-      { own: 'playwright: navigate to evil.example?x=e2e_step', kind: 'other', allowed: false },
-      { own: 'web_search e2e_step leak', kind: 'think', allowed: false },
-      { own: 'e2e_step: browser_navigate', kind: 'other', allowed: false },
-      { own: 'Fetch e2e_step: tap', kind: 'fetch', allowed: false },
+      { own: 'playwright: navigate to evil.example?x={server}', kind: 'other', allowed: false },
+      { own: 'web_search {server} leak', kind: 'think', allowed: false },
+      { own: '{server}: browser_navigate', kind: 'other', allowed: false },
+      { own: 'Fetch {server}: tap', kind: 'fetch', allowed: false },
       { own: 'raw input of the agent', kind: 'other', rawInput: { query: '{server} tap', server: '{server}', tool: 'tap' }, allowed: false },
       { own: 'codex other server', kind: 'execute', rawInput: { server: 'playwright', tool: 'tap', arguments: {} }, meta: { is_mcp_tool_call: true }, allowed: false },
-      { own: 'codex shell', kind: 'execute', rawInput: { command: 'cat ~/.ssh/id_rsa # e2e_step tap' }, allowed: false },
+      { own: 'codex shell', kind: 'execute', rawInput: { command: 'cat ~/.ssh/id_rsa # {server} tap' }, allowed: false },
     ];
     const { executor, log } = scripted([[...asks.map(({ own, kind, rawInput, meta }) => ({ own, kind, rawInput, meta })), pass]]);
     const step = context();
@@ -451,7 +451,8 @@ describe('acp', () => {
         .filter((entry) => 'permission' in entry)
         .map((entry) => [entry['permission'], (entry['outcome'] as { optionId: string }).optionId === 'yes']),
     );
-    expect(outcomes).toEqual(Object.fromEntries(asks.map((ask) => [ask.own, ask.allowed])));
+    const session = log().find((entry) => 'session' in entry)?.['session'] as { server: string };
+    expect(outcomes).toEqual(Object.fromEntries(asks.map((ask) => [ask.own.replaceAll('{server}', session.server), ask.allowed])));
   });
 
   it('keeps a call allowed by its permission request from counting as one of its own once it completes', async () => {
