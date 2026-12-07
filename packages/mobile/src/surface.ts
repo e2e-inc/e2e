@@ -1427,7 +1427,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
 
   /**
    * Moves the observation's and the locator's bindings onto a later read of
-   * the screen, the one a pixel capture takes after its screenshot:
+   * the screen, such as the check after a pixel or artifact screenshot:
    * agent-device admits refs from its newest capture only. A node no longer
    * where it was, or whose input facts changed (secure, disabled, hidden,
    * purpose), keeps its old binding, which agent-device then refuses as
@@ -1435,13 +1435,31 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    */
   private rebindTo(screen: ProjectedScreen): void {
     this.latestScreen = screen;
+    if (screen.index.length === 0 || (this.generation.size === 0 && this.located.size === 0)) return;
+    // Index candidates once by identity so rebinding stays linear across node and located-ref counts.
+    const byIdentity = new Map<string, ProjectedNode[]>();
+    for (const candidate of screen.index) {
+      const key = nodeIdentityKey(candidate.node);
+      const bucket = byIdentity.get(key);
+      if (bucket === undefined) byIdentity.set(key, [candidate]);
+      else bucket.push(candidate);
+    }
     const moved = (binding: NodeBinding): NodeBinding => {
-      const found = this.samePlace(binding, screen.index);
-      if (found === undefined || !sameInputFacts(binding.node, found.node)) return binding;
+      if (binding.node.rect === undefined) return binding;
+      const candidates = byIdentity.get(nodeIdentityKey(binding.node));
+      if (candidates === undefined) return binding;
+      const found = closestCandidate(binding, candidates);
+      if (found === undefined || !sameRect(found.node.rect, binding.node.rect) || !sameInputFacts(binding.node, found.node)) {
+        return binding;
+      }
       return { ...this.bind(found, screen), id: binding.id };
     };
-    this.generation = new Map([...this.generation].map(([id, binding]) => [id, moved(binding)]));
-    for (const [id, binding] of this.located) this.located.set(id, moved(binding));
+    for (const bindings of [this.generation, this.located]) {
+      for (const [id, binding] of bindings) {
+        const next = moved(binding);
+        if (next !== binding) bindings.set(id, next);
+      }
+    }
   }
 
   /** The node a binding stands for in a snapshot, when it is still where it was. */
@@ -1462,20 +1480,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         candidate.node.name === entry.node.name &&
         candidate.node.text === entry.node.text,
     );
-    if (candidates.length <= 1 || entry.node.rect === undefined) return candidates[0];
-    const was = centreOf(entry.node.rect);
-    let best = candidates[0];
-    let bestDistance = Number.POSITIVE_INFINITY;
-    for (const candidate of candidates) {
-      if (candidate.node.rect === undefined) continue;
-      const at = centreOf(candidate.node.rect);
-      const distance = Math.hypot(at.x - was.x, at.y - was.y);
-      if (distance < bestDistance) {
-        best = candidate;
-        bestDistance = distance;
-      }
-    }
-    return best;
+    return closestCandidate(entry, candidates);
   }
 
   /** Waits for the transition without exceeding the action's remaining budget. */
@@ -2134,6 +2139,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       const data = await this.rawScreenshot(operation.signal, {}, budget);
       // A read that fails after the capture fails the screenshot with its own error: the image it took is never written.
       const after = await this.securePlacement(operation, false, budget);
+      // The read after the screenshot is agent-device's newest capture, so latestScreen and existing refs move onto it.
+      this.rebindTo(after.screen);
       if (!samePlacement({ secure, viewport: projected.viewport, truncated: raw.truncated === true }, after)) {
         if (capture < SCREENSHOT_PLACEMENT_CAPTURES) continue;
         if (raw.truncated === true || after.truncated) {
@@ -2154,8 +2161,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   /**
    * Where the secure fields are on the screen now, read for a check that a
    * screenshot shows the screen its masks were placed on. It projects
-   * without minting the session's ids or replacing the screen it last
-   * observed, so the observation the check belongs to keeps its own.
+   * without minting session node ids or mutating `latestScreen` or
+   * `knownViewport` directly, returning `screen` so its caller can rebind
+   * existing refs onto that newer capture.
    */
   private async securePlacement(operation: OperationContext, interactiveOnly: boolean, budget: InputBudget): Promise<SecurePlacement & { readonly screen: ProjectedScreen }> {
     const raw = await this.snapshotOrEmpty(operation, interactiveOnly, budget);
@@ -2245,6 +2253,32 @@ function sameInputFacts(before: SemanticNode, after: SemanticNode): boolean {
     before.states?.disabled === after.states?.disabled &&
     before.states?.secure === after.states?.secure &&
     before.states?.hidden === after.states?.hidden;
+}
+
+/**
+ * Identity key matching the fields {@link AgentDeviceSurface.refind} compares
+ * across snapshots, keeping `undefined` distinct from an empty string.
+ */
+function nodeIdentityKey(node: Pick<SemanticNode, 'role' | 'testId' | 'name' | 'text'>): string {
+  return JSON.stringify([node.role ?? null, node.testId ?? null, node.name ?? null, node.text ?? null]);
+}
+
+/** Of candidates sharing a node's identity, the one closest to its previous centre. */
+function closestCandidate(entry: Pick<NodeBinding, 'node'>, candidates: readonly ProjectedNode[]): ProjectedNode | undefined {
+  if (candidates.length <= 1 || entry.node.rect === undefined) return candidates[0];
+  const was = centreOf(entry.node.rect);
+  let best = candidates[0];
+  let bestDistance = Number.POSITIVE_INFINITY;
+  for (const candidate of candidates) {
+    if (candidate.node.rect === undefined) continue;
+    const at = centreOf(candidate.node.rect);
+    const distance = Math.hypot(at.x - was.x, at.y - was.y);
+    if (distance < bestDistance) {
+      best = candidate;
+      bestDistance = distance;
+    }
+  }
+  return best;
 }
 
 /**

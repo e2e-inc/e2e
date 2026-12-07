@@ -1625,6 +1625,26 @@ describe('observation', () => {
       expect(existsSync(path.join(artifactsDir, 'screenshots', '001-cut.png'))).toBe(false);
     });
 
+    it('takes a screenshot artifact once more when the first read was cut short, and masks it when both retry reads are complete', async () => {
+      const cut = { ...screen(270), truncated: true };
+      const h = await bracketed(cut, screen(270), screen(270), screen(270));
+      const shots = () => h.fake.methods().filter((method) => method === 'capture.screenshot').length;
+      const before = shots();
+      const relative = await h.engine.artifacts!.screenshot('recovered', operation());
+      expect(shots() - before).toBe(2);
+      expect(pixelAt(relative, 100, 290 / 2)).toEqual([0, 0, 0]);
+      expect(pixelAt(relative, 100, 520 / 2)).toEqual([255, 255, 255]);
+    });
+
+    it('refuses a screenshot artifact when a cut first read is followed by a retry whose post-capture read is cut short', async () => {
+      const cut = { ...screen(270), truncated: true };
+      const h = await bracketed(cut, screen(270), screen(270), cut);
+      const failure = await h.engine.artifacts!.screenshot('still-cut', operation()).then(() => undefined, (cause: unknown) => cause);
+      expect(failure).toMatchObject({ category: 'configuration', code: 'POLICY_DENIED' });
+      expect((failure as Error).message).toContain('cut short');
+      expect(existsSync(path.join(artifactsDir, 'screenshots', '001-still-cut.png'))).toBe(false);
+    });
+
     it('scales the masks to the screen the session knows when the app draws a smaller tree', async () => {
       // An app drawn a third of the screen's size (behind Notification Center) reports a 130-point tree.
       const shrunk = {
@@ -4233,6 +4253,99 @@ describe('snapshot generations', () => {
     await expect(h.engine.perform!(back!.ref, { kind: 'tap' }, step)).rejects.toMatchObject({ code: 'NODE_STALE' });
     await expect(h.engine.perform!(about!.ref, { kind: 'dragTo', target: back!.ref }, step)).rejects.toMatchObject({ code: 'NODE_STALE' });
     expect(h.fake.methods()).not.toContain('interactions.drag');
+  });
+
+  it('rebinds located refs onto the read after an artifact screenshot so dragTo and taps keep working', async () => {
+    const h = harness({ transition: 0 });
+    h.fake.respond('capture.screenshot', (args) => {
+      writeFileSync((args as { path: string }).path, encodePng({ width: 195, height: 422, channels: 4, pixels: new Uint8Array(195 * 422 * 4).fill(255) }));
+      return { path: (args as { path: string }).path };
+    });
+    await openAttempt(h);
+    generations(h);
+    const step: OperationContext = { ...operation(), origin: 'test' };
+    const [about] = await h.engine.locate!(testIdQuery('ABOUT'), step);
+    const [back] = await h.engine.locate!(testIdQuery('BackButton'), step);
+    await h.engine.artifacts!.screenshot('located', step);
+    // Captures 7 & 8 are the locates, 9 is the pre-capture read, 10 is the post-capture read.
+    await h.engine.perform!(about!.ref, { kind: 'dragTo', target: back!.ref }, step);
+    expect(h.fake.lastArgs('interactions.drag')).toEqual({ source: formatPinnedRef('@e4', 10), destination: formatPinnedRef('@e3', 10) });
+    await h.engine.perform!(about!.ref, { kind: 'tap' }, step);
+    expect(h.fake.lastArgs('interactions.press')).toEqual({ ref: formatPinnedRef('@e4', 10) });
+  });
+
+  it('refuses a located ref as stale after an artifact screenshot when its input facts changed in the post-capture read', async () => {
+    const h = harness({ transition: 0 });
+    h.fake.respond('capture.screenshot', (args) => {
+      writeFileSync((args as { path: string }).path, encodePng({ width: 195, height: 422, channels: 4, pixels: new Uint8Array(195 * 422 * 4).fill(255) }));
+      return { path: (args as { path: string }).path };
+    });
+    await openAttempt(h);
+    const captures = () => h.fake.methods().filter((method) => method === 'capture.snapshot').length;
+    generations(h, () => (captures() >= 4 ? SETTINGS_NODES.map((node) => (node.label === 'Back' ? { ...node, enabled: false } : node)) : SETTINGS_NODES));
+    const step: OperationContext = { ...operation(), origin: 'test' };
+    const [about] = await h.engine.locate!(testIdQuery('ABOUT'), step);
+    const [back] = await h.engine.locate!(testIdQuery('BackButton'), step);
+    await h.engine.artifacts!.screenshot('changed', step);
+    await h.engine.perform!(about!.ref, { kind: 'tap' }, step);
+    expect(h.fake.lastArgs('interactions.press')).toEqual({ ref: formatPinnedRef('@e4', 10) });
+    await expect(h.engine.perform!(back!.ref, { kind: 'tap' }, step)).rejects.toMatchObject({ code: 'NODE_STALE' });
+    await expect(h.engine.perform!(about!.ref, { kind: 'dragTo', target: back!.ref }, step)).rejects.toMatchObject({ code: 'NODE_STALE' });
+    expect(h.fake.methods()).not.toContain('interactions.drag');
+  });
+
+  it('keeps refs present in a truncated post-capture read current while dropping nodes cut from it', async () => {
+    const h = harness({ transition: 0 });
+    h.fake.respond('capture.screenshot', (args) => {
+      writeFileSync((args as { path: string }).path, encodePng({ width: 195, height: 422, channels: 4, pixels: new Uint8Array(195 * 422 * 4).fill(255) }));
+      return { path: (args as { path: string }).path };
+    });
+    await openAttempt(h);
+    let generation = 6;
+    h.fake.respond('capture.snapshot', () => {
+      generation += 1;
+      if (generation === 7) return { ...SETTINGS_SNAPSHOT, refsGeneration: generation };
+      return {
+        ...SETTINGS_SNAPSHOT,
+        nodes: SETTINGS_NODES.filter((node) => node.label !== 'Back'),
+        truncated: true,
+        refsGeneration: generation,
+      };
+    });
+    h.fake.respond('interactions.press', (args) => {
+      if ((args as { ref: string }).ref !== formatPinnedRef('@e4', 8)) {
+        throw new AppError('COMMAND_FAILED', `Ref ${(args as { ref: string }).ref} was minted from a superseded snapshot generation`, {
+          reason: 'ref_generation_mismatch',
+          dispatched: 'no',
+        });
+      }
+    });
+    const step: OperationContext = { ...operation(), origin: 'test' };
+    const obs = await h.engine.observe!(step, { pixels: true });
+    expect(obs.pixels).toBeUndefined();
+    expect(obs.maskedRegionCount).toBe(0);
+    const about = named(obs.root, 'About');
+    const back = named(obs.root, 'Back');
+    await h.engine.perform!(about.ref, { kind: 'tap' }, step);
+    expect(h.fake.lastArgs('interactions.press')).toEqual({ ref: formatPinnedRef('@e4', 8) });
+    await expect(h.engine.perform!(back.ref, { kind: 'tap' }, step)).rejects.toMatchObject({ code: 'NODE_STALE' });
+    await expect(h.engine.perform!(about.ref, { kind: 'dragTo', target: back.ref }, step)).rejects.toMatchObject({ code: 'NODE_STALE' });
+  });
+
+  it('captures an artifact screenshot cleanly when no observation or located bindings exist yet', async () => {
+    const h = harness({ transition: 0 });
+    h.fake.respond('capture.screenshot', (args) => {
+      writeFileSync((args as { path: string }).path, encodePng({ width: 195, height: 422, channels: 4, pixels: new Uint8Array(195 * 422 * 4).fill(255) }));
+      return { path: (args as { path: string }).path };
+    });
+    await openAttempt(h);
+    generations(h);
+    const step: OperationContext = { ...operation(), origin: 'test' };
+    const relative = await h.engine.artifacts!.screenshot('initial', step);
+    expect(existsSync(path.join(artifactsDir, relative))).toBe(true);
+    const [about] = await h.engine.locate!(testIdQuery('ABOUT'), step);
+    await h.engine.perform!(about!.ref, { kind: 'tap' }, step);
+    expect(h.fake.lastArgs('interactions.press')).toEqual({ ref: formatPinnedRef('@e4', 9) });
   });
 
   it('drags between nodes located in separate captures from the newest one', async () => {
