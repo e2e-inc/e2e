@@ -300,8 +300,9 @@ function sameRect(a: Rect | undefined, b: Rect | undefined): boolean {
  * is then looked up by its test id when it has one, wherever it stands and
  * whatever it reads, else by role, name and text at its old bounds. With
  * lookalikes on the screen nothing is confirmed, since a row that left, moved
- * or was refilled cannot be told from the tapped one. A lookalike that
- * replaces it at the same bounds on the next screen cannot be told either.
+ * or was refilled cannot be told from the tapped one. Nor can a lookalike
+ * that takes its place at its bounds, or a control on the next screen that
+ * has its test id.
  */
 function findTapped(entry: NodeBinding, index: readonly ProjectedNode[], before: readonly ProjectedNode[]): ProjectedNode | undefined {
   const { role, testId, name, text, rect } = entry.node;
@@ -313,8 +314,9 @@ function findTapped(entry: NodeBinding, index: readonly ProjectedNode[], before:
     const now = named(index);
     return now.length === 1 ? now[0] : undefined;
   }
-  if (alike(before).length !== 1) return undefined;
-  return alike(index).find((candidate) => sameRect(candidate.node.rect, rect));
+  const here = alike(index);
+  if (alike(before).length !== 1 || here.length !== 1) return undefined;
+  return sameRect(here[0]?.node.rect, rect) ? here[0] : undefined;
 }
 
 const MAX_LOCATED_REFS = 2048;

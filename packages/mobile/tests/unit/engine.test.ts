@@ -2646,6 +2646,28 @@ describe('perform', () => {
     await expect(h.engine.perform!(toggle.ref, { kind: 'check' }, { ...operation(), timeoutMs: 1_000 })).resolves.toBeUndefined();
   });
 
+  it('passes a lone switch that moves while a same-named one appears at its old bounds, or that a tap navigates away from', async () => {
+    const base = SETTINGS_NODES.filter((node) => node.label !== 'Airplane Mode');
+    const row = (ref: string, y: number, on = false) => ({
+      ref, index: 6, parentIndex: 0, depth: 1, type: 'switch', label: 'Done', value: on ? '1' : '0', rect: { x: 0, y, width: 390, height: 44 },
+    });
+    const layouts = {
+      refilled: [row('@e6', 400, true), row('@e7', 170)],
+      navigated: [{ ...row('@e6', 300), label: 'I agree' }],
+    };
+    for (const [name, after] of Object.entries(layouts)) {
+      const h = harness({ transition: 0 });
+      let pressed = false;
+      h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, nodes: [...base, ...(pressed ? after : [row('@e6', 170)])] }));
+      h.fake.respond('interactions.press', () => {
+        pressed = true;
+      });
+      await openAttempt(h);
+      const toggle = await observed(h, 'Done');
+      await expect(h.engine.perform!(toggle.ref, { kind: 'check' }, { ...operation(), timeoutMs: 1_000 }), name).resolves.toBeUndefined();
+    }
+  });
+
   it('keeps reading after a slow first read until the budget is spent', async () => {
     const h = harness({ transition: 0 });
     const airplane = toggling(SETTINGS_NODES, { '@e6': [6] });
