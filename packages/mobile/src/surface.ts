@@ -292,25 +292,28 @@ function sameRect(a: Rect | undefined, b: Rect | undefined): boolean {
 
 /**
  * The toggle a check or uncheck tapped, in a read taken after the tap, or
- * `undefined` when it cannot be told from the screen (it counts as replaced).
- * A test id names it: the one node with its role and test id, wherever it
- * stands and whatever it reads, and with several of them the one at its old
- * bounds. Without one, the tree holds no identity, so it is the node with the
- * same role, name and text at the old bounds, unless fewer such nodes stand
- * now than did before the tap: one of them left (the tapped row was removed),
- * and the one at those bounds may be another that moved up into its place.
+ * `undefined` when the screen cannot tell it (the caller counts that as
+ * replaced and confirms nothing). A test id names it, when exactly one node
+ * had it before the tap and one has it now, wherever it stands and whatever
+ * it reads. Otherwise the tree holds no identity, so it is the node with the
+ * same role, name and text at the old bounds, and only while no fewer such
+ * nodes stand than did before the tap: one of them left (the tapped row was
+ * removed), and the one at those bounds may be another that moved up into its
+ * place. Lookalikes that reorder or are replaced one for one cannot be told
+ * apart, and nothing here claims to.
  */
 function findTapped(entry: NodeBinding, index: readonly ProjectedNode[], before: readonly ProjectedNode[]): ProjectedNode | undefined {
   const { role, testId, name, text, rect } = entry.node;
   if (testId !== undefined) {
-    const named = index.filter((candidate) => candidate.node.role === role && candidate.node.testId === testId);
-    return named.length <= 1 ? named[0] : named.find((candidate) => sameRect(candidate.node.rect, rect));
+    const named = (nodes: readonly ProjectedNode[]): ProjectedNode[] => nodes.filter((candidate) => candidate.node.role === role && candidate.node.testId === testId);
+    const now = named(index);
+    if (named(before).length === 1) return now.length === 1 ? now[0] : undefined;
   }
   const alike = (nodes: readonly ProjectedNode[]): ProjectedNode[] =>
-    nodes.filter((candidate) => candidate.node.role === role && candidate.node.name === name && candidate.node.text === text);
+    nodes.filter((candidate) => candidate.node.role === role && candidate.node.testId === testId && candidate.node.name === name && candidate.node.text === text);
   const now = alike(index);
   if (now.length < alike(before).length) return undefined;
-  return now.find((candidate) => candidate.node.testId === undefined && sameRect(candidate.node.rect, rect));
+  return now.find((candidate) => sameRect(candidate.node.rect, rect));
 }
 
 const MAX_LOCATED_REFS = 2048;
@@ -1758,10 +1761,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * Re-reads a toggle after the tap of a check or uncheck until it reports
    * the wanted state, as the web engine does after its click: a tap the app
    * ignores, or one that lands beside the control, fails at the end of the
-   * budget instead of passing. A control gone before any read found it took the tap
-   * (an app that replaces a picked option, or navigates on change), so the
-   * action is done. One that goes later, still in its old state, fails
-   * rather than passing on a tap the app may have rejected. Reads go on
+   * budget instead of passing. A control the screen no longer shows (an app
+   * that replaces a picked option, removes a row, or navigates on change) took
+   * the tap, or cannot be told from a lookalike, so nothing is confirmed and
+   * the action is done, as it was before the read-back; only a control found
+   * still in its old state fails. Reads go on
    * until the budget is spent, each bounded by what is left of it. Nothing here is retryable: the tap went out, and a
    * retry reading a state the app has not reported yet would tap it again
    * and flip it back.
@@ -1772,7 +1776,6 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       const error = notActionable(`${verb} tapped node ${entry.id} but its checked state did not change${detail}`);
       return cause === undefined ? error : new EngineError(error.code, error.message, { retryable: false, cause });
     };
-    let seen = false;
     for (;;) {
       let found: ProjectedNode | undefined;
       let truncated = false;
@@ -1797,17 +1800,13 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       if (unreadable !== undefined && remainingMs <= 0) throw unreadable;
       // A truncated or sparse capture may simply omit the control, so a miss
       // there says nothing about replacement: read again.
-      if (found === undefined && !truncated) {
-        if (!seen) return;
-        throw unchanged(' before the control was replaced');
-      }
-      if (found !== undefined) seen = true;
+      if (found === undefined && !truncated) return;
       if (found?.node.states?.checked === wanted) return;
-      // Read again while any time is left: each read is bounded by the
-      // budget, so a slow one cannot overrun it. The margin for timer jitter
-      // only shortens the pause, so the last poll is a short one.
-      if (remainingMs <= 0) throw unchanged();
-      const sleepMs = Math.max(1, Math.min(CHECKED_POLL_MS, remainingMs - CHECKED_MARGIN_MS));
+      // Read again while a read can still start with a margin to spare: each
+      // read is bounded by the budget, so a slow one cannot overrun it, and
+      // the last one is not begun just to be cut off.
+      if (remainingMs <= CHECKED_MARGIN_MS) throw unchanged();
+      const sleepMs = Math.min(CHECKED_POLL_MS, remainingMs - CHECKED_MARGIN_MS);
       await sleep(sleepMs, operation.signal);
       if (operation.signal.aborted) throw new EngineError('CANCELLED', `${verb} cancelled`, { retryable: false });
     }

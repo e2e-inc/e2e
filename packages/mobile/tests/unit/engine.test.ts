@@ -2435,9 +2435,9 @@ describe('perform', () => {
     expect(reads).toBeGreaterThan(1);
   });
 
-  it('counts a toggle gone at the first read after the press as checked, and one gone later as a failure', async () => {
+  it('counts a toggle gone at any read after the press as done, since nothing can confirm it', async () => {
     const withoutAirplane = SETTINGS_NODES.filter((node) => node.label !== 'Airplane Mode');
-    for (const [readsBeforeGone, outcome] of [[0, 'done'], [1, 'NOT_ACTIONABLE']] as const) {
+    for (const [readsBeforeGone, outcome] of [[0, 'done'], [1, 'done']] as const) {
       const h = harness();
       let pressed = false;
       let reads = 0;
@@ -2452,15 +2452,8 @@ describe('perform', () => {
       await openAttempt(h);
       const toggle = await observed(h, 'Airplane Mode');
       const performed = h.engine.perform!(toggle.ref, { kind: 'check' }, operation());
-      if (outcome === 'done') {
-        await expect(performed).resolves.toBeUndefined();
-      } else {
-        await expect(performed).rejects.toMatchObject({
-          code: 'NOT_ACTIONABLE',
-          retryable: false,
-          message: expect.stringContaining('before the control was replaced'),
-        });
-      }
+      expect(outcome).toBe('done');
+      await expect(performed).resolves.toBeUndefined();
     }
   });
 
@@ -2570,20 +2563,47 @@ describe('perform', () => {
   it('follows a toggle with a test id whose label and bounds change with its state', async () => {
     const h = harness({ transition: 0 });
     let pressed = false;
-    h.fake.respond('capture.snapshot', () => ({
+    let reads = 0;
+    h.fake.respond('capture.snapshot', () => {
+      if (pressed) reads += 1;
+      return {
       ...SETTINGS_SNAPSHOT,
       nodes: SETTINGS_NODES.map((node) =>
         node.label === 'Airplane Mode'
-          ? { ...node, identifier: 'airplane', ...(pressed ? { label: 'On', value: '1', rect: { x: 0, y: 100, width: 80, height: 44 } } : {}) }
+          ? { ...node, identifier: 'airplane', ...(pressed && reads > 1 ? { label: 'On', value: '1', rect: { x: 0, y: 100, width: 80, height: 44 } } : {}) }
           : node,
       ),
-    }));
+      };
+    });
     h.fake.respond('interactions.press', () => {
       pressed = true;
     });
     await openAttempt(h);
     const toggle = await observed(h, 'Airplane Mode');
     await expect(h.engine.perform!(toggle.ref, { kind: 'check' }, { ...operation(), timeoutMs: 1_000 })).resolves.toBeUndefined();
+    expect(reads).toBeGreaterThan(1);
+  });
+
+  it('passes when the first of two same-named rows is removed and the second moves up into its bounds', async () => {
+    const base = SETTINGS_NODES.filter((node) => node.label !== 'Airplane Mode');
+    const row = (ref: string, index: number, y: number, extra: object = {}) => ({
+      ref, index, parentIndex: 0, depth: 1, type: 'switch', label: 'Done', value: '0', rect: { x: 0, y, width: 390, height: 44 }, ...extra,
+    });
+    for (const extra of [{}, { identifier: 'done-row' }]) {
+      const h = harness({ transition: 0 });
+      let pressed = false;
+      h.fake.respond('capture.snapshot', () => ({
+        ...SETTINGS_SNAPSHOT,
+        nodes: [...base, row('@e6', 6, 170, extra), ...(pressed ? [] : [row('@e7', 7, 214, extra)])],
+      }));
+      h.fake.respond('interactions.press', () => {
+        pressed = true;
+      });
+      await openAttempt(h);
+      const { root } = await h.engine.observe!(operation());
+      const first = [...walk(root)].find((node) => node.role === 'switch')!;
+      await expect(h.engine.perform!(first.ref, { kind: 'check' }, { ...operation(), timeoutMs: 1_000 })).resolves.toBeUndefined();
+    }
   });
 
   it('keeps reading after a slow first read until the budget is spent', async () => {
