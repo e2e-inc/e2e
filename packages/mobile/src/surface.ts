@@ -1490,7 +1490,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (!waits || known === undefined) return;
     const now = await this.viewport(operation, budget);
     if (Math.abs(now.width - known.width) >= 1 || Math.abs(now.height - known.height) >= 1) {
-      throw new EngineError('NODE_STALE', 'the viewport changed during the transition wait; place the point again', { retryable: true });
+      throw new EngineError('NODE_STALE', 'the viewport changed during the transition wait; place the point again', { retryable: false });
     }
   }
 

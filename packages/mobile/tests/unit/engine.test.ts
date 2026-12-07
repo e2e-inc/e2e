@@ -4875,7 +4875,7 @@ describe('deterministic actions', () => {
     h.fake.respond('capture.screenshot', () => ({ logicalWidth: 844, logicalHeight: 390, width: 2532, height: 1170, pixelDensity: 3 }));
     h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, viewport: { width: 844, height: 390 } }));
 
-    await expect(h.engine.performAt!({ x: 10, y: 20 }, { kind: 'tap' }, test())).rejects.toMatchObject({ code: 'NODE_STALE' });
+    await expect(h.engine.performAt!({ x: 10, y: 20 }, { kind: 'tap' }, test())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: false });
 
     expect(h.fake.calls.filter((call) => call.method === 'interactions.press')).toHaveLength(taps);
   });
