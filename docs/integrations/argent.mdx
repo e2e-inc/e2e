@@ -29,17 +29,17 @@ bun add -d e2e @e2e-dev/mobile @e2e-dev/argent
 Set `ARGENT_CLOUD_API_KEY` in the environment that starts e2e. In CI, store
 it as a secret.
 
-The provider talks to Argent Cloud through `sim-remote` 1.0.1 or newer.
-From the [latest sim-remote release](https://github.com/software-mansion/sim-remote-releases/releases/latest),
-download `sim-remote-aarch64-apple-darwin` (Apple silicon Mac),
-`sim-remote-x86_64-unknown-linux-gnu`, or `sim-remote-aarch64-unknown-linux-gnu`.
-Check it against the release's `SHA256SUMS`, rename it to `sim-remote`, make
-it executable, and put it on `PATH`. Keep that name: sim-remote
-starts its daemon by it. To use a binary elsewhere, set `SIM_REMOTE_BIN` to
-its path. Without a `sim-remote`, the run fails with `INVALID_CONFIG`.
+The provider talks to Argent Cloud through `sim-remote`. On first use it
+downloads the sim-remote version it's tested with from github.com, checks its
+sha256, and caches it in `~/Library/Caches/e2e-argent` on macOS or
+`~/.cache/e2e-argent` on Linux. Each machine needs github.com access once; in
+CI, cache that directory. To run offline or use another build, set
+`SIM_REMOTE_BIN` to a `sim-remote` executable. The provider doesn't look for
+one on `PATH`.
 
 The test runner works on Apple silicon Macs and on Linux (x86_64 or arm64)
-and needs no local Xcode or simulator. Leave `DEVELOPER_DIR` unset unless it
+and needs no local Xcode or simulator. On other machines, such as Intel Macs,
+set `SIM_REMOTE_BIN`. Leave `DEVELOPER_DIR` unset unless it
 names a full Xcode. Build your app separately for an iOS simulator.
 
 ## Configure a target
@@ -100,7 +100,7 @@ test('greets the name you type', async ({ app, screen }) => {
 | `device` | A booted iPhone, else the first iPhone on the newest iOS | Simulator to lease by name, such as `'iPhone 17 Pro'`. |
 | `acquireTimeout` | `600` | Seconds to wait for a free machine. |
 | `reversePorts` | None | Local ports the simulator reaches, such as Metro's `8081`. |
-| `simRemote` | `SIM_REMOTE_BIN`, then `sim-remote` on `PATH` | The `sim-remote` executable. |
+| `simRemote` | `SIM_REMOTE_BIN`, then the downloaded sim-remote | Path to the `sim-remote` executable. |
 
 Each worker that runs tests gets its own `sim-remote` session, one Argent Cloud machine, and
 an isolated agent-device daemon on the test runner. The integration pins the

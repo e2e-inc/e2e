@@ -393,8 +393,8 @@ the way a user would.
 - `apps/argent-testbed` (`@e2e-dev/argent-testbed`, private) - the
   `with-swiftui` example's locator tests on an Argent Cloud simulator through
   `@e2e-dev/argent`. Hand-run: build the app on a Mac (`pnpm build:app`), then
-  `pnpm test` with `ARGENT_CLOUD_API_KEY` set and `sim-remote` on `PATH`; no
-  CI job runs it.
+  `pnpm test` with `ARGENT_CLOUD_API_KEY` set (the provider downloads
+  `sim-remote`); no CI job runs it.
 - `examples/` — standalone user-facing projects, one per technology
   (`with-vite`, `with-next`, `with-astro`, `with-angular`, `with-expo`, `with-swiftui`,
   `with-compose`, `with-kotlin-multiplatform`, `with-flutter`, `with-maui`), each the same

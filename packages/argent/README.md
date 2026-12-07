@@ -10,11 +10,10 @@ import { argent } from '@e2e-dev/argent';
 const engine = mobile({ platform: 'ios', device: argent() });
 ```
 
-Set `ARGENT_CLOUD_API_KEY` in the run environment and put
-[`sim-remote`](https://github.com/software-mansion/sim-remote-releases/releases/latest)
-1.0.1 or newer on `PATH` (or set `SIM_REMOTE_BIN`). Keep the file named `sim-remote`:
-rename a downloaded `sim-remote-<target>`, because sim-remote starts its daemon by that
-name. The provider runs on Apple silicon Macs and on Linux (x86_64 or arm64) and needs no Xcode.
+Set `ARGENT_CLOUD_API_KEY` in the run environment. On first use the provider downloads the
+[`sim-remote`](https://github.com/software-mansion/sim-remote-releases) version it pins, checks
+its sha256, and caches it; set `SIM_REMOTE_BIN` to use another `sim-remote` instead. The provider
+runs on Apple silicon Macs and on Linux (x86_64 or arm64) and needs no Xcode.
 
 See the [integration guide](https://e2e.com/docs/integrations/argent) for setup and options.
 
