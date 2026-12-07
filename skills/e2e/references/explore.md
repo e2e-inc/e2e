@@ -119,9 +119,9 @@ The agents entry's `tools`, `system`, and `context` carry over to the
 explorer. To keep findings the team already dismissed out of a run, list them
 in an agent's `context` and explore as that agent. See "Leave out findings
 you already reviewed" in `docs/explore.mdx`. An `@e2e-dev/acp` executor
-(`acp()`, `claudeCode()`, or `codex()`) explores with the coding agent's own
-model. For a custom `StepExecutor` without `extend`, e2e prints a notice on
-stderr and uses the built-in agent. In that case, explore needs a `model`
+uses the coding agent's own model. For a custom `StepExecutor` without
+`extend`, e2e prints a notice on stderr and uses the built-in agent. In that
+case, explore needs a `model`
 on the entry or the executor before it can start. Findings are the model's claims
 plus evidence, not verified reproductions: read `actual` against the
 screenshot before filing a bug.

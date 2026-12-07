@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { redactSecrets } from 'e2e/agent';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { antigravityLaunch, devinLaunch } from '../src/native-presets.ts';
 import type { ServedTool } from '../src/mcp.ts';
-import { agentEnvironment, registerAgentProviderKeys, startSession } from '../src/session.ts';
+import { agentEnvironment, registerAgentProviderKeys, startSession, type AgentLaunch } from '../src/session.ts';
 import { AGENT, cleanups, scriptedAgent } from './scripted.ts';
 
 const scope = { server_name: '{server}' };
@@ -23,10 +24,10 @@ function meta(name: string, args?: unknown): Record<string, unknown> {
 }
 
 /** One turn of structured ACP updates through the same session the executor uses. */
-async function turn(moves: unknown[], served = tools) {
+async function turn(moves: unknown[], served = tools, launch?: AgentLaunch) {
   const { env, log } = scriptedAgent([moves]);
   const ownTool = vi.fn();
-  const session = await startSession({ command: process.execPath, args: [AGENT], env }, served, new AbortController().signal, ownTool);
+  const session = await startSession({ ...launch, command: process.execPath, args: [AGENT], env }, served, new AbortController().signal, ownTool);
   cleanups.push(() => session.close());
   return { report: await session.prompt('Read the screen.'), log: log(), ownTool, server: session.serverName };
 }
@@ -68,7 +69,7 @@ it.each(['GEMINI_API_KEY', 'WINDSURF_API_KEY'])('redacts the effective Windows v
   expect(redactSecrets(key)).toBe(`<secret:${name}>`);
 });
 
-describe('ACP MCP wrapper metadata', () => {
+describe('Devin preset MCP wrapper metadata', () => {
   it('accepts discovery and tool calls on the step server', async () => {
     const { report, log, ownTool } = await turn([
       { ran: 'list servers', meta: meta('mcp_list_servers', {}) },
@@ -78,7 +79,7 @@ describe('ACP MCP wrapper metadata', () => {
       { own: 'approve a direct MCP tool', meta: { ...meta('mcp__{server}__observe'), 'cognition.ai/inferenceToolName': 'mcp__{server}__observe' }, rawInput: {}, status: 'completed' },
       { ran: 'observe', kind: 'execute', rawInput: observation, meta: meta('mcp_call_tool') },
       { call: 'observe' },
-    ]);
+    ], tools, devinLaunch({}));
     expect(log).toContainEqual({ permission: 'approve observation', outcome: { outcome: 'selected', optionId: 'yes' } });
     expect(log).toContainEqual({ permission: 'approve a direct MCP tool', outcome: { outcome: 'selected', optionId: 'yes' } });
     expect(log).toContainEqual(expect.objectContaining({ call: 'observe', result: expect.objectContaining({ content: [{ type: 'text', text: 'Current screen' }] }) }));
@@ -104,7 +105,7 @@ describe('ACP MCP wrapper metadata', () => {
       { ran: 'unmarked call with the step server in raw input', rawInput: observation },
       { ran: 'text input', rawInput: JSON.stringify(observation), meta: meta('mcp_call_tool') },
     ];
-    const { report, ownTool } = await turn(moves);
+    const { report, ownTool } = await turn(moves, tools, devinLaunch({}));
     const rejected = moves.map((move) => move.ran);
     expect(report.ran).toEqual(rejected);
     expect(ownTool.mock.calls).toEqual(rejected.map((name) => [name]));
@@ -119,7 +120,7 @@ describe('ACP MCP wrapper metadata', () => {
         requestMeta: meta('mcp_list_tools', { server_name: 'other' }),
         status: 'failed',
       },
-    ]);
+    ], tools, devinLaunch({}));
     expect(log).toContainEqual({ permission: 'list another server', outcome: { outcome: 'selected', optionId: 'no' } });
     expect(report.rejected).toEqual(['list another server']);
     expect(report.ran).toEqual([]);
@@ -132,12 +133,12 @@ describe('ACP MCP wrapper metadata', () => {
       { ran: 'missing name', kind: 'other', rawInput: observation, meta: { 'cognition.ai/toolArgs': observation } },
       { ran: 'different namespace', meta: { 'foreign.ai/toolName': 'mcp_list_tools', 'foreign.ai/toolArgs': scope } },
     ];
-    const { report } = await turn(moves);
+    const { report } = await turn(moves, tools, devinLaunch({}));
     expect(report.ran).toEqual(moves.map((move) => move.ran));
   });
 
   it('keeps judgment sessions tool-less', async () => {
-    const { report } = await turn([{ ran: 'list servers', meta: meta('mcp_list_servers', {}) }], []);
+    const { report } = await turn([{ ran: 'list servers', meta: meta('mcp_list_servers', {}) }], [], devinLaunch({}));
     expect(report.ran).toEqual(['list servers']);
   });
 });
@@ -173,4 +174,25 @@ describe('ACP session tools with structured addresses', () => {
     expect(report.ran).toEqual([]);
     expect(ownTool).not.toHaveBeenCalled();
   });
+});
+
+describe('Antigravity preset tool names', () => {
+  it('accepts only exact names for this session and rejects conflicting routing fields', async () => {
+    const { report, log, ownTool } = await turn([
+      { own: 'Observe', kind: 'other', name: 'mcp_{server}_observe', rawInput: { toolSummary: 'Read the screen' }, startsBeforePermission: true, status: 'completed' },
+      { own: 'Different server', kind: 'other', name: 'mcp_foreign_observe', status: 'failed' },
+      { own: 'Unknown tool', kind: 'other', name: 'mcp_{server}_unknown', status: 'failed' },
+      { own: 'Contradicting address', kind: 'other', name: 'mcp_{server}_observe', rawInput: { server: 'foreign', tool: 'observe', toolSummary: 'Read' }, status: 'failed' },
+      { own: 'Conflicting aliases', kind: 'other', name: 'mcp_{server}_observe', rawInput: { server: '{server}', serverName: 'foreign', tool: 'observe' }, status: 'failed' },
+      { own: 'Built-in read', kind: 'read', name: 'mcp_{server}_observe', status: 'failed' },
+    ], tools, antigravityLaunch({}));
+    expect(log).toContainEqual({ permission: 'Observe', outcome: { outcome: 'selected', optionId: 'yes' } });
+    expect(report.rejected).toEqual(['Different server', 'Unknown tool', 'Contradicting address', 'Conflicting aliases', 'Built-in read']);
+    expect(ownTool).not.toHaveBeenCalled();
+  });
+});
+
+it('requires the Devin preset to accept its discovery metadata', async () => {
+  const { report } = await turn([{ ran: 'list tools', meta: meta('mcp_list_tools', scope) }]);
+  expect(report.ran).toEqual(['list tools']);
 });

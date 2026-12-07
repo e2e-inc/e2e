@@ -1,6 +1,6 @@
 ---
 title: Subscriptions
-description: "Run AI test steps with your existing subscription or an ACP coding agent such as Claude Code, Codex, or Devin."
+description: "Run AI test steps with your existing subscription or an ACP coding agent such as Claude Code, Codex, Devin, or Antigravity."
 "og:image": "https://e2e.com/docs/images/og/subscriptions.png?v=174d49a0e9"
 "twitter:image": "https://e2e.com/docs/images/og/subscriptions.png?v=174d49a0e9"
 ---
@@ -15,7 +15,7 @@ the plan's model into `e2e.config.ts`.
 | OpenCode Console (OpenCode Zen and OpenCode Go) | `npx e2e login opencode-console` |
 | SuperGrok or X Premium+ | `npx e2e login spacexsi` |
 | Claude Max or Team (Claude Code) | API key, paid from the plan's monthly API credits, not its usage limits |
-| Claude Code, Codex, or Devin login | [Run steps on your coding agent](#use-your-coding-agent) |
+| Claude Code, Codex, Devin, or Antigravity login | [Run steps on your coding agent](#use-your-coding-agent) |
 
 ## Set up
 
@@ -236,10 +236,10 @@ rotating refresh token works there only for a limited time.
 ## Use your coding agent
 
 `@e2e-dev/acp` runs agent steps and `e2e explore` through a coding agent's
-own login or API key. Use `acp({ command, args, env })` to launch an agent
-that speaks the [Agent Client Protocol](https://agentclientprotocol.com)
-over stdio and accepts the e2e MCP server. Claude Code and Codex also have
-presets that configure their adapters.
+own login or API key. Use a preset for Claude Code, Codex, Devin, or
+Antigravity. For another agent, use `acp({ command, args, env })` to start
+a CLI that accepts the e2e MCP server and speaks ACP over stdio.
+[Agent Client Protocol](https://agentclientprotocol.com)
 
 ### Install the executor
 
@@ -336,24 +336,40 @@ Homebrew, run `brew install --cask devin-cli`. Run `devin auth login` or
 set `WINDSURF_API_KEY`. [Devin CLI installation guide](https://docs.devin.ai/cli/)
 
 ```ts title="e2e.config.ts"
-import { acp } from '@e2e-dev/acp';
+import { devin } from '@e2e-dev/acp';
 
-const executor = acp({ command: 'devin', args: ['acp', '--model', 'swe'] });
+const executor = devin({ model: 'swe' });
 ```
 
-`--model` lets Devin resolve `swe` and other family names or aliases. For a
-specific model such as SWE-2.1, use the name in Devin's `/model` picker.
-Devin can fall back to its default if it cannot resolve the name. You can
-also omit `--model` and set `env: { DEVIN_MODEL: 'swe' }`. [Devin ACP options](https://docs.devin.ai/cli/reference/commands.md#devin-acp)
+`devin()` passes `model` as `--model` so Devin can resolve `swe` and other
+family names or aliases. For a specific model such as SWE-2.1, use the name
+in Devin's `/model` picker.
+Devin can fall back to its default if it cannot resolve the name. To select
+the model through the environment, omit `model` and set `DEVIN_MODEL`.
+[Devin ACP options](https://docs.devin.ai/cli/reference/commands.md#devin-acp)
 
 If Devin cannot connect to the e2e tools, update with `devin update` or
 `brew upgrade --cask devin-cli` for a Homebrew install.
 
-To use a dedicated Devin config for tests, put `--config` and the absolute
-path before `acp` in `args`. For example, use
-`['--config', '/absolute/path/to/devin-e2e.json', 'acp', '--model', 'swe']`.
-Set permissions, subagents, and settings imports in the config file. Manage
-other MCP servers through Devin's MCP settings. [Devin CLI configuration](https://docs.devin.ai/cli/reference/configuration/config-file.md)
+For a dedicated test config, use
+`devin({ args: ['--config', '/absolute/path/to/devin-e2e.json'], model: 'swe' })`.
+The config file controls permissions, subagents, and settings imports.
+[Devin CLI configuration](https://docs.devin.ai/cli/reference/configuration/config-file.md)
+  </Tab>
+  <Tab title="Antigravity">
+Available from `@e2e-dev/acp` 0.1.6.
+
+Install Antigravity CLI and put `agy` on your `PATH`.
+[Antigravity CLI installation](https://antigravity.google/docs/install/?tab=cli)
+
+Run `agy acp --login` to save your sign-in for the executor.
+[Antigravity ACP setup](https://antigravity.google/docs/cli/acp/#quick-start)
+
+```ts title="e2e.config.ts"
+import { antigravity } from '@e2e-dev/acp';
+
+const executor = antigravity();
+```
   </Tab>
   <Tab title="Other ACP agents">
 Install the agent or its adapter, then sign in with its CLI or set the
@@ -379,8 +395,6 @@ The agent must accept the MCP server e2e supplies when it opens the session.
 e2e uses loopback HTTP if the agent advertises MCP over HTTP. Starting with
 `@e2e-dev/acp` 0.1.6, e2e uses stdio otherwise. The agent must report tool
 calls with structured server and tool identities that e2e can recognize.
-A programmatic tool name by itself is insufficient. Agents that report only
-that name, such as the tested Antigravity CLI version, cannot run steps.
 e2e gives the MCP server a unique name for each session.
 [ACP session setup](https://agentclientprotocol.com/protocol/v1/session-setup#mcp-servers)
   </Tab>
@@ -394,12 +408,13 @@ export default {
 ```
 
 <Accordion title="Executor options">
-For CLI model aliases, use the agent's model flag in `args` or its model
-environment variable in `env`.
+With `acp()`, use the CLI's model flag in `args` or its model environment
+variable in `env` to select a CLI model alias.
 
 | Option | What it does |
 | --- | --- |
-| `model` | Select an exact ID from the agent's ACP session options. Omit it to use the agent's default. |
+| `model` | Select an exact ID from the agent's ACP session options. `devin()` accepts CLI model names and aliases. Omit it to let the agent choose. |
+| `args` | Pass arguments to the command in `acp()`. With `devin()` and `antigravity()`, pass global CLI arguments before `acp`. |
 | `env` | Add or override environment variables for the agent process. |
 | `system` | Append instructions to the agent's rules for its first step. |
 | `name` | Set the executor label in reports. |
@@ -433,7 +448,7 @@ Add `--trace=on` to keep a trace with the ACP transcript.
 
 | What you see | What to check |
 | --- | --- |
-| e2e cannot start the agent | Check `command` and `args` against the CLI's ACP launch instructions. Try an absolute executable path if the runner uses a different `PATH`. |
+| e2e cannot start the agent | Install the CLI or adapter for your preset. For `acp()`, check `command` and `args` against the agent's ACP launch instructions. Try an absolute executable path if the runner uses a different `PATH`. |
 | The agent is signed out | Sign in with the agent's CLI as the account running e2e, or set the agent's API key variable in the runner environment. |
 | The agent does not offer the model | Use an ID listed in the error, or omit `model` and select it with the agent's own CLI options. |
 | The agent cannot find the step tools | Check that the CLI version accepts MCP servers supplied by an ACP client. |
@@ -459,6 +474,9 @@ e2e fails the step and closes the session.
   discovery. e2e approves MCP tool calls to its own server only. Devin can run
   read-only tools such as `read` and `grep` without asking. Configure Devin's
   settings to restrict the tools it can run. [Devin CLI permissions](https://docs.devin.ai/cli/reference/permissions.md)
+- **Antigravity** can load its own tools and settings. Its CLI permissions
+  control what the agent can run directly.
+  [Antigravity permissions](https://antigravity.google/docs/permissions/)
 </Accordion>
 
 ### Secrets

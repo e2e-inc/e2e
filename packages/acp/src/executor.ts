@@ -3,11 +3,12 @@ import { AgentError, type ExecutorExtension, type JsonValue, type StepExecutor, 
 import { BASE_RULES, redactSecrets, redactStepText, VERDICT_RULES } from 'e2e/agent';
 import { ConfigurationError } from 'e2e/engine';
 import { claudeCodeLaunch, codexLaunch, registerSavedCodexLogin } from './presets.ts';
+import { antigravityLaunch, devinLaunch } from './native-presets.ts';
 import { holdSession, type HeldSession } from './held.ts';
 import { agentEnvironment, registerAgentProviderKeys, type AcpSession, type AgentLaunch, type TurnReport } from './session.ts';
 import { activeStep, missingTools, openingScreen, stepTools, verdictOf, type ActiveStep, type ExtraTools, type StepSlot } from './tools.ts';
 import type { ServedTool } from './mcp.ts';
-import type { AcpAgentOptions, AcpOptions } from './types.ts';
+import type { AcpAgentOptions, AcpOptions, NativeAcpOptions } from './types.ts';
 import { createAnswer } from './judgment.ts';
 import { message, turnUsage, untilAborted } from './turns.ts';
 
@@ -63,6 +64,16 @@ export function claudeCode(options: AcpAgentOptions = {}): StepExecutor {
 /** Codex through its adapter (`@agentclientprotocol/codex-acp`), signed in with your `codex` login, or with `OPENAI_API_KEY` when Codex has none. */
 export function codex(options: AcpAgentOptions = {}): StepExecutor {
   return executor(options.name ?? 'codex', options, { launch: codexLaunch(options), registerLogin: () => registerSavedCodexLogin(options.env), extra: {} });
+}
+
+/** Devin CLI through its native ACP command. Model aliases are resolved by the CLI. */
+export function devin(options: NativeAcpOptions = {}): StepExecutor {
+  return executor(options.name ?? 'devin', options, { launch: async () => devinLaunch(options), registerLogin: NO_LOGIN, extra: {} });
+}
+
+/** Google Antigravity CLI through its native ACP command. */
+export function antigravity(options: NativeAcpOptions = {}): StepExecutor {
+  return executor(options.name ?? 'antigravity', options, { launch: async () => antigravityLaunch(options), registerLogin: NO_LOGIN, extra: {} });
 }
 
 /** How one executor starts its agent, and what it adds to the agent's session. */

@@ -32,7 +32,7 @@ import type {
 import { redactSecrets, registerProviderKey, registerProviderKeys } from 'e2e/agent';
 import { ConfigurationError } from 'e2e/engine';
 import { serveTools, type ServedTool, type ToolResult, type ToolServer } from './mcp.ts';
-import { allowsStepTool } from './tool-identity.ts';
+import { allowsStepTool, type ToolIdentity } from './tool-identity.ts';
 
 /** The ACP SDK's request names, which `selectMode` takes from the session that loaded the SDK. */
 type AcpMethods = typeof import('@agentclientprotocol/sdk/unstable').methods;
@@ -56,6 +56,10 @@ export interface AgentLaunch {
   readonly sessionMeta?: Readonly<Record<string, unknown>> | undefined;
   /** How the user signs the agent in, for a session it refuses until they do. */
   readonly signIn?: string | undefined;
+  /** Narrows the startup authentication code for agents that reuse it for other errors. */
+  readonly isSignInError?: (error: Error) => boolean;
+  /** Reads a preset's tool identity format. Undefined means the format is absent. */
+  readonly toolIdentity?: ToolIdentity;
   /** What to do when a turn is refused although the session opened: credentials the provider no longer accepts. */
   readonly loginRefused?: string | undefined;
 }
@@ -168,7 +172,8 @@ export async function startSession(
   const startup = <T>(step: Promise<T>): Promise<T> => Promise.race([toolServerFailed, exited, aborted, step]);
 
   const ours = new Set(tools.map((tool) => tool.name));
-  const allowsTool: AllowsTool = (call, requestMeta) => allowsStepTool(call, requestMeta, serverName, ours);
+  const allowsTool: AllowsTool = (call, requestMeta) =>
+    launch.toolIdentity?.(call, requestMeta, serverName, ours) ?? allowsStepTool(call, requestMeta, serverName, ours);
   const calls = new Map<string, Partial<ToolCallUpdate>>();
   const turn: TurnState = { cost: undefined, text: '', own: { allowed: new Set(), rejected: new Map(), ran: new Map() } };
   const connection = client({ name: 'e2e' })
@@ -234,7 +239,8 @@ export async function startSession(
     if (launch.mode !== undefined) await startup(selectMode(agent, session, launch.mode, methods));
   } catch (error) {
     teardown();
-    if (isAuthRequired(error) && (launch.signIn !== undefined || /^(?:Authentication required|Please (?:log|sign) in)\b/i.test(error.message))) {
+    if (isAuthRequired(error) && (launch.isSignInError?.(error)
+        ?? (launch.signIn !== undefined || /^(?:Authentication required|Please (?:log|sign) in)\b/i.test(error.message)))) {
       throw signedOut(launch, error);
     }
     throw withDetails(error);
