@@ -223,13 +223,12 @@ export async function startSession(
         clientInfo: { name: 'e2e', version: '1' },
       }),
     );
-    if (initialize.agentCapabilities?.mcpCapabilities?.http !== true) {
-      throw new ConfigurationError('INVALID_CONFIG', `${launch.command} does not accept MCP servers over HTTP, which the step tools need`);
-    }
     const session = await startup(
       agent.request(methods.agent.session.new, {
         cwd: prepared?.cwd ?? directory,
-        mcpServers: [{ type: 'http', name: MCP_SERVER_NAME, url: server.url, headers: [] }],
+        mcpServers: [initialize.agentCapabilities?.mcpCapabilities?.http === true
+          ? { type: 'http', name: MCP_SERVER_NAME, url: server.url, headers: [] }
+          : server.stdioConfig()],
         ...(launch.sessionMeta === undefined ? {} : { _meta: { ...launch.sessionMeta } }),
       }),
     );

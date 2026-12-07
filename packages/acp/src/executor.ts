@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { basename } from 'node:path';
 import { AgentError, type ExecutorExtension, type JsonValue, type StepExecutor, type StepExecutorContext, type StepVerdict } from 'e2e';
 import { BASE_RULES, redactSecrets, redactStepText, registerProviderKeys, VERDICT_RULES } from 'e2e/agent';
 import { ConfigurationError } from 'e2e/engine';
@@ -38,14 +39,13 @@ interface Held {
  * Runs agent steps on any agent that speaks ACP on stdio: one agent session
  * per test attempt for `agent.act` and `agent.assert`, started by its first
  * agent step and closed when the attempt ends, and one more for
- * `agent.waitFor` and `agent.extract` (`judgment.ts`). The presets configure
- * Claude Code, Codex, and Devin to use the step tools.
+ * `agent.waitFor` and `agent.extract` (`judgment.ts`).
  */
 export function acp(options: AcpOptions): StepExecutor {
   if (typeof options !== 'object' || options === null || typeof options.command !== 'string' || options.command === '') {
     throw new ConfigurationError(
       'INVALID_CONFIG',
-      "acp() takes { command, args }, e.g. acp({ command: 'agent', args: ['acp'] }), or use claudeCode(), codex(), or devin()",
+      "acp() takes { command, args }, e.g. acp({ command: 'agent', args: ['acp'] }), or use claudeCode() or codex()",
     );
   }
   const launch: AgentLaunch = {
@@ -56,6 +56,16 @@ export function acp(options: AcpOptions): StepExecutor {
     mode: options.mode,
     sessionMeta: options.sessionMeta,
   };
+  const executable = basename(options.command);
+  const isDevin = process.platform === 'win32' ? /^devin(?:\.exe)?$/i.test(executable) : executable === 'devin';
+  if (isDevin) {
+    return executor(options.name ?? 'acp', options, {
+      launch: async () => devinLaunch(launch),
+      registerLogin: () => registerDevinKey(options.env),
+      rules: DEVIN_MCP_RULES,
+      extra: {},
+    });
+  }
   return executor(options.name ?? 'acp', options, { launch: async () => launch, registerLogin: NO_LOGIN, extra: {} });
 }
 
@@ -67,16 +77,6 @@ export function claudeCode(options: AcpAgentOptions = {}): StepExecutor {
 /** Codex through its adapter (`@agentclientprotocol/codex-acp`), signed in with your `codex` login, or with `OPENAI_API_KEY` when Codex has none. */
 export function codex(options: AcpAgentOptions = {}): StepExecutor {
   return executor(options.name ?? 'codex', options, { launch: codexLaunch(options), registerLogin: () => registerSavedCodexLogin(options.env), extra: {} });
-}
-
-/** Devin through its native ACP server, signed in with `devin auth login` or `WINDSURF_API_KEY`. */
-export function devin(options: AcpAgentOptions = {}): StepExecutor {
-  return executor(options.name ?? 'devin', options, {
-    launch: devinLaunch(options),
-    registerLogin: () => registerDevinKey(options.env),
-    rules: DEVIN_MCP_RULES,
-    extra: {},
-  });
 }
 
 /** How one executor starts its agent, and what it adds to the agent's session. */

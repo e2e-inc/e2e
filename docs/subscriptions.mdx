@@ -319,7 +319,7 @@ export default {
   <Tab title="Devin">
 Available from `@e2e-dev/acp` 0.1.6.
 
-Install Devin CLI and make sure `devin` is on your `PATH`.
+Install the latest Devin CLI and make sure `devin` is on your `PATH`.
 On macOS or Linux, run `curl -fsSL https://cli.devin.ai/install.sh | bash`.
 On macOS with Homebrew, you can run `brew install --cask devin-cli`. For
 other platforms, see the [Devin CLI installation guide](https://docs.devin.ai/cli/).
@@ -340,34 +340,40 @@ bun add -d @e2e-dev/acp
 ```
 </CodeGroup>
 
-Add `devin()` as the default agent's executor in `e2e.config.ts`.
+Use `acp()` to start Devin CLI as the default agent's executor in
+`e2e.config.ts`.
 
 ```ts title="e2e.config.ts"
-import { devin } from '@e2e-dev/acp';
+import { acp } from '@e2e-dev/acp';
 
 export default {
   // Keep your existing targets and settings.
-  agents: { default: { executor: devin({ model: 'swe' }) } },
+  agents: {
+    default: { executor: acp({ command: 'devin', args: ['acp', '--model', 'swe'] }) },
+  },
 };
 ```
 
-Devin resolves `model` using the same aliases, family names, and partial
-names as `devin acp --model`. To select a specific model such as SWE-2.1,
-use its name from Devin's `/model` picker. Devin can fall back to its default
-if it cannot resolve a name. If you omit `model`, Devin uses `DEVIN_MODEL`
-when set.
+Pass `--model` in `args` to let Devin resolve aliases, family names, and
+partial names. To select a specific model such as SWE-2.1, use its name
+from Devin's `/model` picker. Devin can fall back to its default if it cannot
+resolve a name. If you omit `--model`, Devin uses `DEVIN_MODEL` when set.
 
-If e2e reports that Devin does not accept MCP servers over HTTP, update
-the CLI with `devin update`. Homebrew installs can use
-`brew upgrade --cask devin-cli`.
+To update an existing install, run `devin update`. For Homebrew installs,
+run `brew upgrade --cask devin-cli`.
   </Tab>
 </Tabs>
 
-All three presets take these options:
+`acp()` starts an agent's ACP command over stdio. Pass its executable in
+`command` and its command-line arguments in `args`. The agent connects to
+the step tools over HTTP if it advertises HTTP support for MCP. Otherwise,
+it connects over stdio, available from `@e2e-dev/acp` 0.1.6.
+
+The executors also take these options.
 
 | Option | What it does |
 | --- | --- |
-| `model` | Which model to use. Omit it to use the agent's default. Claude Code and Codex list their offered models if the requested value is unavailable. |
+| `model` | An exact value from the agent's session model options. If the value is unavailable, e2e lists the options the agent reported. Omit it to leave model selection to the agent. |
 | `env` | Extra environment variables for the agent process. |
 | `system` | Extra instructions appended to the agent's initial prompt. |
 | `name` | Label shown for this executor in reports. |
@@ -375,26 +381,27 @@ All three presets take these options:
 ### What the agent can use
 
 ACP sessions use a temporary directory without your project files. The e2e
-ACP client provides no filesystem or terminal access. e2e approves
-permission requests for its MCP tools and rejects requests for outside tools.
-If the agent runs an outside tool without asking, e2e fails the step and
-closes the session.
+ACP client provides no filesystem or terminal access. e2e approves requests
+it can identify as calls to its MCP server or discovery of its tools. If
+the agent runs a tool without asking and e2e cannot identify it as its own,
+e2e fails the step and closes the session.
 
-<Accordion title="Per-preset isolation details">
+<Accordion title="Agent isolation details">
 - **Claude Code** disables built-in tools, user and project settings, user MCP
   servers, saved sessions, and permission-prompt bypass.
 - **Codex** uses read-only mode and disables shell commands, user MCP servers,
   web search, apps, plugins, browser, computer use, and shell snapshots. Codex
   can still start a subagent.
-- **Devin** uses Code mode so its e2e MCP calls can change the app. The preset
-  configures Devin to disable subagents, shell commands, file writes, web
-  fetch and search, workspace plugins, and imported settings. The preset keeps
-  the session database in its temporary directory. It isolates user MCP
-  configuration on macOS and Linux. On Windows with `WINDSURF_API_KEY`, it
-  redirects `APPDATA` to the temporary config. With a saved login on Windows,
-  Devin can still load user MCP servers. System and organization policy can
-  still apply. Devin can run built-in reads and searches such as `read` and
-  `grep` without asking under your account's OS permissions.
+- **Devin** uses Code mode so its e2e MCP calls can change the app. When
+  `command` names the `devin` executable, e2e configures Devin to disable
+  subagents, shell commands, file writes, web fetch and search, workspace
+  plugins, and imported settings. It keeps the session database in its
+  temporary directory and isolates user MCP configuration on macOS and
+  Linux. On Windows with `WINDSURF_API_KEY`, it redirects `APPDATA` to the
+  temporary config. With a saved login on Windows, Devin can still load user
+  MCP servers. System and organization policy can still apply. Devin can run
+  built-in reads and searches such as `read` and `grep` without asking under
+  your account's OS permissions.
 </Accordion>
 
 ### Secrets

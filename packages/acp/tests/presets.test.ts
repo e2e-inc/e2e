@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import type { StepExecutor, StepExecutorContext } from 'e2e';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { redactSecrets, registerProviderKey } from 'e2e/agent';
-import { acp, claudeCode, codex, devin, type AcpAgentOptions } from '../src/index.ts';
+import { acp, claudeCode, codex, type AcpOptions } from '../src/index.ts';
 import { MCP_SERVER_NAME } from '../src/mcp.ts';
 import { codexLaunch, devinLaunch } from '../src/presets.ts';
 
@@ -83,7 +83,7 @@ function stepContext(): StepExecutorContext {
 }
 
 /** Puts a stand-in for the native Devin CLI on PATH. */
-function devinProject(options: AcpAgentOptions = {}) {
+function devinProject(options: Partial<AcpOptions> = {}) {
   const directory = project();
   const bin = join(directory, 'devin');
   const log = join(directory, 'agent.jsonl');
@@ -102,7 +102,7 @@ appendFileSync(process.env.ACP_LOG, JSON.stringify({
 await import(${JSON.stringify(new URL('./fixtures/scripted-agent.ts', import.meta.url).href)});
 `);
   chmodSync(bin, 0o755);
-  const executor = devin({ ...options, env: {
+  const executor = acp({ command: 'devin', args: ['acp'], ...options, env: {
     PATH: relative(process.cwd(), directory),
     ACP_LOG: log,
     ACP_SCRIPT: JSON.stringify([[
@@ -115,9 +115,9 @@ await import(${JSON.stringify(new URL('./fixtures/scripted-agent.ts', import.met
   return { executor, log };
 }
 
-describe('the Devin preset', () => {
+describe('Devin through acp()', () => {
   it('reports how to install Devin when PATH has no executable', async () => {
-    await expect(devin({ env: { PATH: project() } }).runStep(stepContext())).rejects.toMatchObject({
+    await expect(acp({ command: 'devin', args: ['acp'], env: { PATH: project() } }).runStep(stepContext())).rejects.toMatchObject({
       code: 'INVALID_CONFIG',
       message: expect.stringMatching(/curl -fsSL https:\/\/cli\.devin\.ai\/install\.sh \| bash.*brew install --cask devin-cli/),
     });
@@ -125,10 +125,10 @@ describe('the Devin preset', () => {
 
   it.skipIf(process.platform === 'win32')('passes a fuzzy model to the CLI and records the session model', async () => {
     const key = `windsurf-${randomUUID()}`;
-    const { executor, log } = devinProject({ model: 'swe', env: { WINDSURF_API_KEY: key, E2E_SECRET_DEVIN_TEST: 'hidden', SHELL: '/bin/zsh' } });
+    const { executor, log } = devinProject({ args: ['acp', '--model', 'swe'], env: { WINDSURF_API_KEY: key, E2E_SECRET_DEVIN_TEST: 'hidden', SHELL: '/bin/zsh' } });
     const ctx = stepContext();
     const modelCalls = vi.spyOn(ctx.budgets, 'recordModelCall');
-    expect(executor.name).toBe('devin');
+    expect(executor.name).toBe('acp');
     expect(redactSecrets(key)).toBe('<secret:WINDSURF_API_KEY>');
     await expect(executor.runStep(ctx)).resolves.toMatchObject({ status: 'passed' });
     expect(modelCalls).toHaveBeenCalledWith(expect.objectContaining({ modelId: 'fast' }));
@@ -166,7 +166,7 @@ describe('the Devin preset', () => {
 
   it.each([false, true])('passes an explicit Windows config with API key present = %s', async (hasKey) => {
     const directory = project();
-    const launch = await devinLaunch({ model: 'swe' }, 'win32')();
+    const launch = devinLaunch({ command: 'devin', args: ['acp', '--model', 'swe'] }, 'win32');
     const prepared = launch.prepare?.(directory, hasKey ? { WINDSURF_API_KEY: 'test-key' } : {}, launch.args);
     const configHome = join(directory, 'config');
     const config = join(configHome, 'devin', 'config.json');
@@ -175,8 +175,8 @@ describe('the Devin preset', () => {
     expect(existsSync(config)).toBe(true);
   });
 
-  it('resolves Windows Path entries before changing directories', async () => {
-    const launch = await devinLaunch({}, 'win32')();
+  it('resolves Windows Path entries before changing directories', () => {
+    const launch = devinLaunch({ command: 'devin.exe', args: ['acp'] }, 'win32');
     const prepared = launch.prepare?.(project(), { Path: 'tools\\bin;"C:\\Devin;CLI"' }, launch.args);
     expect(prepared?.env?.['Path']).toBe(`${win32.resolve(process.cwd(), 'tools\\bin')};"C:\\Devin;CLI"`);
     const duplicate = launch.prepare?.(project(), { Path: 'ignored', PATH: 'tools\\bin' }, launch.args);

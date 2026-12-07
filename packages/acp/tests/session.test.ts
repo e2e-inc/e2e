@@ -84,7 +84,7 @@ describe('Devin ACP session tools', () => {
     expect(ownTool).not.toHaveBeenCalled();
   });
 
-  it('requires the Devin preset to allow Devin discovery', async () => {
+  it('requires the Devin executable to allow Devin discovery', async () => {
     const { report } = await turn([{ ran: 'list tools', meta: meta('mcp_list_tools', scope) }], {});
     expect(report.ran).toEqual(['list tools']);
   });

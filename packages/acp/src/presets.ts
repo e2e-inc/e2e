@@ -9,7 +9,7 @@ import { execFile } from 'node:child_process';
 import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { createRequire } from 'node:module';
-import { dirname, join, parse, posix, win32 } from 'node:path';
+import { basename, dirname, join, parse, posix, resolve, win32 } from 'node:path';
 import { promisify } from 'node:util';
 import { registerProviderKey } from 'e2e/agent';
 import { ConfigurationError } from 'e2e/engine';
@@ -99,17 +99,16 @@ export function codexLaunch(options: AcpAgentOptions): () => Promise<AgentLaunch
   };
 }
 
-/** Starts Devin's native ACP server and lets its CLI resolve the model name. */
-export function devinLaunch(options: AcpAgentOptions, platform = process.platform): () => Promise<AgentLaunch> {
-  return async () => ({
+/** Applies Devin's isolation settings to a native ACP launch. */
+export function devinLaunch(launch: AgentLaunch, platform = process.platform): AgentLaunch {
+  return {
+    ...launch,
     adapter: 'devin',
-    command: 'devin',
-    args: options.model === undefined ? ['acp'] : ['acp', '--model', options.model],
-    env: options.env,
+    command: basename(launch.command) === launch.command ? launch.command : resolve(launch.command),
     prepare: (directory, env, args) => prepareDevin(directory, env, args, platform),
     missingCommand: 'Devin CLI was not found on PATH. Install it with `curl -fsSL https://cli.devin.ai/install.sh | bash` or `brew install --cask devin-cli`',
     signIn: 'run `devin auth login`, or set WINDSURF_API_KEY',
-  });
+  };
 }
 
 /** The user settings Devin reads in ACP. Code mode keeps mutating MCP tools available. */

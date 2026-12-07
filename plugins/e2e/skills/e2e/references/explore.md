@@ -116,7 +116,7 @@ instructions or `screen.*` actions, and `expected` is the assertion.
 ## When it does not fit
 
 The agents entry's `tools` and `system` carry over to the explorer. An
-`@e2e-dev/acp` executor (`claudeCode()`, `codex()`, or `devin()`) explores
+`@e2e-dev/acp` executor (`acp()`, `claudeCode()`, or `codex()`) explores
 with the coding agent's own model. For a custom `StepExecutor` without
 `extend`, e2e prints a notice on stderr and uses the built-in agent. In that
 case, explore needs a `model` on the entry or the executor before it can

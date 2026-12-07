@@ -86,6 +86,26 @@ describe('acp', () => {
     expect(String(entries.find((entry) => 'prompt' in entry)?.['prompt'])).toContain('#n2 button "Add"');
   });
 
+  it('runs the same step tools and permission checks over stdio MCP', async () => {
+    const { executor, log } = scripted([[
+      { own: 'read a project file', kind: 'read', status: 'failed' },
+      { own: 'tap through MCP', rawInput: { server: 'e2e_step', tool: 'tap' }, status: 'completed' },
+      { call: 'tap', args: { target: 'n2' } },
+      pass,
+    ]], { env: { ACP_STDIO_ONLY: '1' } });
+    const step = context();
+    cleanups.push(step.end);
+    expect(await executor.runStep(step.ctx)).toEqual({ status: 'passed', summary: 'added' });
+    expect(step.tap).toHaveBeenCalledWith({ id: 'n2' });
+    const entries = log();
+    expect(entries).toContainEqual({ permission: 'read a project file', outcome: { outcome: 'selected', optionId: 'no' } });
+    expect(entries).toContainEqual({ permission: 'tap through MCP', outcome: { outcome: 'selected', optionId: 'yes' } });
+    const pid = entries.find((entry) => 'relayPid' in entry)?.['relayPid'];
+    expect(pid).toBeTypeOf('number');
+    step.end();
+    await eventually(() => expect(() => process.kill(pid as number, 0)).toThrow());
+  });
+
   it('counts cached tokens into the input when the agent reports them apart', async () => {
     // The Claude adapter's shape: its total adds the cache to input and output.
     const { executor } = scripted([[pass]], { env: { ACP_USAGE: JSON.stringify({ totalTokens: 24, inputTokens: 5, outputTokens: 5, cachedReadTokens: 10, cachedWriteTokens: 4 }) } });

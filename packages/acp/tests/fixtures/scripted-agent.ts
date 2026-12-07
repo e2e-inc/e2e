@@ -30,6 +30,7 @@ import {
   type Usage,
 } from '@agentclientprotocol/sdk/unstable';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 
 type Move =
   /** `on` picks the target id: the newest screen line that contains it. */
@@ -210,7 +211,7 @@ agent()
     process.env['ACP_HANG_INIT'] === undefined
       ? {
           protocolVersion: PROTOCOL_VERSION,
-          agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { close: {} }, ...(process.env['ACP_IMAGES'] === '1' ? { promptCapabilities: { image: true } } : {}) },
+          agentCapabilities: { ...(process.env['ACP_STDIO_ONLY'] === '1' ? {} : { mcpCapabilities: { http: true } }), sessionCapabilities: { close: {} }, ...(process.env['ACP_IMAGES'] === '1' ? { promptCapabilities: { image: true } } : {}) },
           agentInfo: { name: 'scripted-agent', version: '1' },
           authMethods: [],
         }
@@ -218,9 +219,13 @@ agent()
   )
   .onRequest(methods.agent.session.new, async ({ params }) => {
     if (process.env['ACP_AUTH_REQUIRED'] === '1') throw new RequestError(-32000, 'Authentication required');
-    const server = params.mcpServers[0] as Extract<McpServer, { type: 'http' }>;
+    const server = params.mcpServers[0]!;
+    const transport = 'command' in server
+      ? new StdioClientTransport({ command: server.command, args: server.args, env: Object.fromEntries(server.env.map(({ name, value }) => [name, value])) })
+      : new StreamableHTTPClientTransport(new URL((server as Extract<McpServer, { type: 'http' }>).url));
     mcp = new Client({ name: 'scripted-agent', version: '1' });
-    await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url)));
+    await mcp.connect(transport);
+    if (transport instanceof StdioClientTransport) log({ relayPid: transport.pid });
     const { tools } = await mcp.listTools();
     log({ session: { cwd: params.cwd, server: server.name, meta: params._meta ?? null, tools: tools.map((tool) => tool.name), descriptions: Object.fromEntries(tools.map((tool) => [tool.name, tool.description])), readOnly: tools.filter((tool) => tool.annotations?.readOnlyHint === true).map((tool) => tool.name), closedWorld: tools.filter((tool) => tool.annotations?.openWorldHint === false).map((tool) => tool.name) } });
     const model = process.env['ACP_CURRENT_MODEL'] ?? 'fast';
