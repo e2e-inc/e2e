@@ -359,7 +359,7 @@ export function isShortLivedClaim(error: unknown): boolean {
   return typeof session === 'string' && session.startsWith(TRANSIENT_HOLDER);
 }
 
-/** Whether agent-device refused an `open` because no installed app matches: `APP_NOT_INSTALLED`. */
+/** Whether agent-device refused a command (an `open`, or the `settings.update` of a permission or clear-state wrap) because no installed app matches: `APP_NOT_INSTALLED`. */
 function notInstalledCause(cause: unknown): boolean {
   return isAgentDeviceError(cause) && normalizeAgentDeviceError(cause).code === 'APP_NOT_INSTALLED';
 }
