@@ -19,6 +19,7 @@ import type { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
 import type { ResolvedConfig, ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
 import { launchesPinnedApp } from '@e2e-dev/core/lib/config/targets';
 import { classifyError, ConfigurationError, errorMessage, InfrastructureError, serializeError, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
+import { checkAgentTools, resolveAgentTools } from '@e2e-dev/core/lib/config/agent';
 import { NEVER_ABORTS, abortError, cancelledError } from '@e2e-dev/core/lib/internal/time';
 import { LocatorEngine } from '@e2e-dev/core/lib/locator/engine';
 import { allocateTargetPorts } from '../run/app-ports.ts';
@@ -70,6 +71,8 @@ interface LiveSession {
   readonly catalog: SessionCatalog;
   /** The session's recordings, when the engine records video. */
   readonly recorder: SessionRecorder | undefined;
+  /** What the engine logged while the session opened its pinned app, such as that it attached to a copy already running. */
+  readonly opened: readonly string[];
   /** Cancels the attempt wherever it is. */
   readonly abort: AbortController;
   /** The session's hold on its config's services, released after the attempt closes. */
@@ -462,6 +465,11 @@ export class SessionHost {
     let attemptToClose: OneShotAttempt | undefined;
     let services: RunServices = NO_SERVICES;
     let step: InteractiveStep | undefined;
+    // The lines the target's worker logs while the pinned app opens: how it opened, which only the engine knows.
+    const opened: string[] = [];
+    let openingApp = false;
+    // A session's worker is the only one of its target, in slot 0.
+    const workerLine = `${target.name} worker 0: `;
 
     try {
       // Start or join the services before the app command runs, since its
@@ -484,6 +492,8 @@ export class SessionHost {
           abort.signal,
         );
       }
+      const serviceValues = copyServiceValues(services.wire, services.call);
+      checkAgentTools(config.agents, serviceValues);
 
       const attempt = await openStandaloneAttempt({
         // A session records video only between start_recording and
@@ -496,15 +506,25 @@ export class SessionHost {
         signal: abort.signal,
         timeoutMs: ttlMs + CLOSE_GRACE_MS,
         processes: this.apps,
-        services: copyServiceValues(services.wire, services.call),
-        notice: (scope, message) => this.log('info', `${scope}: ${message}`),
+        services: serviceValues,
+        notice: (scope, message, level = 'info') => {
+          if (openingApp && scope === target.name && message.startsWith(workerLine)) opened.push(message.slice(workerLine.length));
+          this.log(level, `${scope}: ${message}`);
+        },
         ...(test === undefined ? {} : { test, agent: test.pair.agent }),
       });
       attemptToClose = attempt;
       // A device has no URL for the first screen to navigate to, so its
       // pinned app launches here, as a test's `app.open()` launches it, or
       // the first observation finds no app open. A test opens the app itself.
-      if (test === undefined && launchesPinnedApp(target)) await attempt.fixtures.app.open();
+      if (test === undefined && launchesPinnedApp(target)) {
+        openingApp = true;
+        try {
+          await attempt.fixtures.app.open();
+        } finally {
+          openingApp = false;
+        }
+      }
       // The test runs before the step opens, so its steps are its own, and
       // the session takes over wherever it stopped.
       const ran = await attempt.test?.run();
@@ -522,7 +542,7 @@ export class SessionHost {
         context: step.context,
         screen,
         session: attempt.session,
-        tools: config.agent.tools,
+        tools: resolveAgentTools(config.agent.tools, serviceValues, `agents.${config.agentNames[0]}`),
         redaction: { redact: attempt.agentRuntime.redact, redactCut: attempt.agentRuntime.redactCut },
         projectRoot: config.projectRoot,
         attemptDir: attempt.artifactsDir,
@@ -558,6 +578,7 @@ export class SessionHost {
         screen,
         catalog,
         recorder,
+        opened,
         abort,
         services,
         idleTimer: undefined,
@@ -683,7 +704,7 @@ export class SessionHost {
       ...(outcome === undefined ? [] : [outcome, '']),
       `Session ${live.id} open on target "${live.target.name}" (platform ${live.target.platform}, engine ${engine.name} ${engine.version}), ${live.headed ? 'headed' : 'headless'}; ${live.origin}`,
     ];
-    lines.push(...appLines(live.target, outcome !== undefined, Object.keys(live.attempt.fixtures.services)));
+    lines.push(...appLines(live.target, outcome !== undefined, Object.keys(live.attempt.fixtures.services), live.opened));
     lines.push(...sessionSecretLines(config));
     lines.push(
       `Pass session "${live.id}" to tools, call, and close_session.`,
