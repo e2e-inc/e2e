@@ -27,6 +27,7 @@ echo "\${ARGENT_CLOUD_SESSION:-$SIM_REMOTE_SESSION} \${ARGENT_CLOUD_API_KEY:-$SI
 case "$1 $2" in
   "login "*) echo "Acquired machine m1." ;;
   "install-shims --dir") echo "install-shims ran" >>"\${3%/*}/shims.log" ;;
+  "reverse start") echo "error: reverse refused" >&2; exit 1 ;;
   "simctl list") [ -z "$FAKE_TRUNCATED_STATE" ] || { d=$(echo "$FAKE_TRUNCATED_STATE"/e2e-argent-*)/argent-xcodebuild-x; mkdir "$d" && printf '{"pid":' >"$d/state.json"; }
     echo '{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-26-0":[{"udid":"U1","name":"'"$FAKE_SIMULATOR"'","state":"Booted"}]}}' ;;
 esac
@@ -44,6 +45,8 @@ beforeEach(async () => {
   vi.stubEnv('TMPDIR', root);
   vi.stubEnv('HOME', root);
   vi.stubEnv('XDG_CACHE_HOME', '');
+  // agent-device's runner, as a previous run left it in the cache: no test downloads it unless it removes this.
+  await mkdir(path.join(cache(), `runner-${agentDevice().version}`, 'Runner.app'), { recursive: true });
 });
 
 afterEach(async () => {
@@ -165,18 +168,24 @@ it('runs sim-remote in the lease session with the resolved key, over ARGENT_CLOU
   expect([...used]).toEqual([expect.stringMatching(/^e2e-[0-9a-f]{12} key$/)]);
 });
 
-it('rejects a runner archive that does not match the release sha256, and does not cache it', async () => {
+it('rejects a runner archive that does not match the release sha256 before leasing, and does not cache it', async () => {
+  await rm(path.join(cache(), `runner-${agentDevice().version}`), { recursive: true });
   const fetch = vi.fn(async (url: string) => (url.endsWith('.manifest.json')
     ? Response.json({ sha256: 'a'.repeat(64), platform_target: 'iphonesimulator' })
     : new Response('not the runner')));
   vi.stubGlobal('fetch', fetch);
+  await expect(argent().acquire(request())).rejects.toThrow(/does not match its release sha256/);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(await recorded()).toEqual([]);
+  expect(await leaseDirs()).toEqual([]);
+  expect((await readdir(cache())).filter((entry) => entry.includes('runner-'))).toEqual([]);
+});
+
+it('keeps the logs of a lease that failed after its shims ran, readable by this user only', async () => {
   const log = vi.fn();
-  await expect(argent().acquire(request({ log }))).rejects.toThrow(/does not match its release sha256/);
-  // The lease failed after its shims ran, so their log is kept, readable by this user only.
+  await expect(argent({ reversePorts: [8081] }).acquire(request({ log }))).rejects.toThrow(/reverse refused/);
   const kept = keptLogs(log);
   expect(await readFile(path.join(kept!, 'shims.log'), 'utf8')).toContain('install-shims ran');
   expect((await stat(path.dirname(kept!))).mode & 0o777).toBe(0o700);
-  expect(fetch).toHaveBeenCalledTimes(2);
   expect((await recorded()).slice(-2)).toEqual(['logout', 'daemon stop']);
-  expect((await readdir(cache())).filter((entry) => entry.includes('runner-'))).toEqual([]);
 });

@@ -107,6 +107,8 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
         // sim-remote starts its daemon by that name: under another it runs whichever `sim-remote` is on PATH.
         throw new ConfigurationError('INVALID_CONFIG', `sim-remote must be installed under the name \`sim-remote\` (rename a downloaded sim-remote-<target> file), not ${bin}: sim-remote starts its daemon by that name`);
       }
+      // Before leasing, as sim-remote's: a machine that can't reach GitHub holds no cloud machine.
+      const runnerApp = await releaseRunner(installed, request.signal);
       request.signal.throwIfAborted();
 
       const logs = await logsDir();
@@ -178,7 +180,7 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
         }
         await copyFile(path.join(SHIMS, 'xctestconfiguration.plist'), path.join(binDir, 'xctestconfiguration.plist'));
         await installShims(session, simRemoteShims, request.signal);
-        resource.daemonEnv['ARGENT_RUNNER_APP'] = await releaseRunner(installed, request.signal);
+        resource.daemonEnv['ARGENT_RUNNER_APP'] = runnerApp;
         if (process.platform !== 'darwin' || !await xcodeReadable(session.env['DEVELOPER_DIR'])) resource.daemonEnv['DEVELOPER_DIR'] = await standInXcode();
         for (const port of options.reversePorts ?? []) await reverse(session, simulator.udid, port, request.signal);
 
@@ -370,7 +372,7 @@ async function download(url: string, signal: AbortSignal): Promise<Response> {
 function unreachable(url: string, cause: unknown): Error {
   return new Error(
     `argent() could not download ${url}: ${messageOf(cause)}. A machine's first run downloads the Argent Cloud client and agent-device's iOS runner from github.com. ` +
-      `Allow github.com and release-assets.githubusercontent.com, or copy ${cacheDir()} from a machine that has run the tests: https://e2e.com/integrations/argent#troubleshooting`,
+      `Allow github.com and release-assets.githubusercontent.com, or copy ${cacheDir()} from a machine that has run the tests: https://e2e.com/docs/integrations/argent#troubleshooting`,
     { cause },
   );
 }

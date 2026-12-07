@@ -149,12 +149,13 @@ stops before leasing a machine, with an error that starts
 To fix it, do one of these:
 
 - Allow `github.com` and `release-assets.githubusercontent.com`.
+- Behind a proxy, set `HTTPS_PROXY` and `NODE_USE_ENV_PROXY=1`. Without
+  `NODE_USE_ENV_PROXY`, Node doesn't use the proxy for the download.
 - Copy the cache directory from a machine that has run the tests:
   - macOS: `~/Library/Caches/e2e-argent`
   - Linux: `$XDG_CACHE_HOME/e2e-argent`, by default `~/.cache/e2e-argent`
 
-The download doesn't go through `HTTPS_PROXY`. `SIM_REMOTE_BIN` replaces only
-the client download, not the runner's.
+`SIM_REMOTE_BIN` replaces only the client download, not the runner's.
 </Accordion>
 
 ## How it works
