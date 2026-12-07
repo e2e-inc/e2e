@@ -83,6 +83,8 @@ export interface RawObservedNode extends RawNodeData {
   frame?: number;
   /** Where this iframe's content box sits inside its border box (`rect`); set only for iframes. */
   frameInset?: FrameInset;
+  /** Under `aria-hidden`, so out of the accessibility tree though it may paint; set only in an `all` read. */
+  ariaHidden?: true;
 }
 
 interface ObservedDocument {

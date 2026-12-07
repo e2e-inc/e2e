@@ -171,16 +171,21 @@ const LIBRARY = `(() => {
   const REF_KEY = Symbol.for('e2e.observation.ref');
   return {
     read(options, selectors) {
-      const read = readSemantics(document.documentElement, { ...options, registry: ${JSON.stringify(REGISTRY_KEY)} });
-      const selected = {};
+      const matched = {};
       const invalid = {};
+      const keep = new Set();
       for (const selector of selectors) {
         try {
-          selected[selector] = queryAll(selector).map((el) => el[REF_KEY]).filter((id) => id !== undefined);
+          matched[selector] = queryAll(selector);
+          for (const el of matched[selector]) keep.add(el);
         } catch (error) {
           invalid[selector] = error instanceof Error ? error.message : String(error);
         }
       }
+      const read = readSemantics(document.documentElement, { ...options, registry: ${JSON.stringify(REGISTRY_KEY)}, keep });
+      const listed = new Set(read.ids);
+      const selected = {};
+      for (const selector of Object.keys(matched)) selected[selector] = matched[selector].map((el) => el[REF_KEY]).filter((id) => listed.has(id));
       const meta = {
         nodes: read.nodes,
         ids: read.ids,

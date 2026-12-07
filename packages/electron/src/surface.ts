@@ -303,12 +303,14 @@ export class ElectronSurface {
     return await withBudget(operation, 'locate', async (budget) => {
       // A crashed window is waited on briefly, for a reload already under way; every read waiting the whole timeout
       // would make each step of a test whose app crashed take it.
-      const located = await this.inShown(new Deadline(Math.min(CRASH_RELOAD_WAIT_MS, budget.waits.remaining())), (window) => locateIn(this.devtools, window, expression, this.readContext()));
-      if (located === undefined) return [];
       const sink = this.attempt?.screen;
-      if (sink !== undefined && this.leftApp(located.read.window) === undefined) {
+      const located = await this.inShown(new Deadline(Math.min(CRASH_RELOAD_WAIT_MS, budget.waits.remaining())), (window) =>
+        locateIn(this.devtools, window, expression, this.readContext(), sink !== undefined),
+      );
+      if (located === undefined) return [];
+      if (sink !== undefined && located.screen !== undefined && this.leftApp(located.screen.window) === undefined) {
         try {
-          sink(snapshotOf(located.read, this.readContext()));
+          sink(snapshotOf(located.screen, this.readContext()));
         } catch {
           // The trace is evidence; a sink that throws never fails the step.
         }

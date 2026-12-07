@@ -212,7 +212,9 @@ describe('launch', () => {
     const failure = await launch(8000, AbortSignal.timeout(8000)).then(() => undefined, (error: unknown) => error);
     // Its reasons and its quit fit in what the launch left, so the caller's own timeout never takes the failure's place.
     expect(Date.now() - started).toBeLessThan(8000);
-    expect(String(failure)).toMatch(/the app opened no window within \d+ms/);
+    // The window is attached as it is created, when the engine's attach reached the app before it got stuck, and then it
+    // is one that loaded nothing; else the stuck app never answers for it, and there is none.
+    expect(String(failure)).toMatch(/the app opened no window (?:that loaded a page )?within \d+ms/);
     expect(await gone(directory)).toBe(true);
   });
 

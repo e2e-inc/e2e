@@ -24,7 +24,7 @@ const MASKED_SELECTOR = ['input[type=password i]', ...MASKED_TAGS.map((tag) => t
  * document could not be read: nothing is then known to be masked.
  */
 async function unmaskable(devtools: DevTools, window: AppWindow): Promise<number | undefined> {
-  return (await devtools.snapshot(window.page))?.dom.unmaskableCount();
+  return (await devtools.snapshot(window.page))?.unmaskableCount();
 }
 
 const UNREAD = 'the window\'s document could not be read to check what its masks cover, so the screenshot is withheld';

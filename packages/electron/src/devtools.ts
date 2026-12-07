@@ -19,14 +19,22 @@ export interface PageReadOptions {
   readonly testIdAttribute: string;
   readonly secureFieldSelector: string;
   readonly mode: Extract<SemanticMode, { kind: 'tree' | 'all' }>;
+  /** A second projection of the same document, for a read whose own is not the one a trace shows. */
+  readonly screen?: Extract<SemanticMode, { kind: 'tree' }>;
 }
 
-/** One document's read, as the page answers it. */
-export interface PageRead {
+/** The nodes one projection of a document listed. */
+export interface PageNodes {
   readonly nodes: RawObservedNode[];
   /** The id the reader stamped on each node's element, aligned with `nodes`. */
   readonly ids: string[];
   readonly truncated: boolean;
+}
+
+/** One document's read, as the page answers it. */
+export interface PageRead extends PageNodes {
+  /** The observation projection of the same document, read in the same call, when the read asked for one. */
+  readonly screen?: PageNodes;
   readonly title: string;
   /** The window's inner size, in CSS pixels. */
   readonly viewport: { readonly width: number; readonly height: number };
@@ -42,21 +50,30 @@ export interface PageRead {
  * replaced the serializer gets the protocol's own structured copy instead.
  * Raw, so the pattern's backslashes reach the page.
  */
-const PAGE_READ = String.raw`(options, selectors) => {
-  const read = (${readSemanticsFunction.toString()})(document.documentElement, { ...options, registry: ${JSON.stringify(REGISTRY_KEY)} });
+const PAGE_READ = String.raw`(options, selectors, screen) => {
+  const readSemantics = ${readSemanticsFunction.toString()};
   const queryAll = ${queryAll.toString()};
   const REF_KEY = Symbol.for('e2e.observation.ref');
   // No prototype: __proto__ is a selector too, and an entry like any other.
-  const selected = Object.create(null);
+  const matched = Object.create(null);
   const invalid = Object.create(null);
+  const keep = new Set();
   for (const selector of selectors) {
     try {
-      selected[selector] = queryAll(selector).map((element) => element[REF_KEY]).filter((id) => id !== undefined);
+      matched[selector] = queryAll(selector);
+      for (const element of matched[selector]) keep.add(element);
     } catch (error) {
       invalid[selector] = error instanceof Error ? error.message : String(error);
     }
   }
-  const data = { nodes: read.nodes, ids: read.ids, truncated: read.truncated, title: document.title, viewport: { width: innerWidth, height: innerHeight }, selected, invalid };
+  const registry = ${JSON.stringify(REGISTRY_KEY)};
+  const read = readSemantics(document.documentElement, { ...options, registry, keep });
+  const listed = new Set(read.ids);
+  const selected = Object.create(null);
+  for (const selector in matched) selected[selector] = matched[selector].map((element) => element[REF_KEY]).filter((id) => listed.has(id));
+  const part = (read) => ({ nodes: read.nodes, ids: read.ids, truncated: read.truncated });
+  const data = { ...part(read), title: document.title, viewport: { width: innerWidth, height: innerHeight }, selected, invalid };
+  if (screen !== null) data.screen = part(readSemantics(document.documentElement, { ...options, mode: screen, registry }));
   try {
     if (/^function stringify\(\)\s*\{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(JSON.stringify)) && !('toJSON' in Object.prototype) && !('toJSON' in Array.prototype)) return JSON.stringify(data);
   } catch {
@@ -66,12 +83,25 @@ const PAGE_READ = String.raw`(options, selectors) => {
 }`;
 
 /**
- * Registers the scripts the reader depends on: before the app's own scripts
- * in every document the window loads from here on, and at once in the one it
- * already shows.
+ * Attaches to every window the app opens from here on, each held before its
+ * first document runs a script until `startWithReaderScripts` lets it go. A
+ * window already running when this is sent is attached and not held.
  */
-export async function installReaderScripts(session: Session): Promise<void> {
-  await Promise.all(READER_INIT_SCRIPTS.map((source) => session.send('Page.addScriptToEvaluateOnNewDocument', { source, runImmediately: true })));
+export async function holdNewWindows(root: Session): Promise<void> {
+  await root.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: 'page' }] });
+}
+
+/**
+ * Registers the scripts the reader depends on, before the app's own scripts
+ * in every document the window loads from here on and at once in the one it
+ * already shows, then lets a held window run. A held window answers nothing
+ * until it runs, so the release goes out behind the scripts without waiting
+ * for their answers: the session takes its commands in order. A window that
+ * was not held is not waiting, and the release does nothing.
+ */
+export function startWithReaderScripts(session: Session): void {
+  for (const source of READER_INIT_SCRIPTS) session.send('Page.addScriptToEvaluateOnNewDocument', { source, runImmediately: true }).catch(() => undefined);
+  session.send('Runtime.runIfWaitingForDebugger').catch(() => undefined);
 }
 
 let objectGroups = 0;
@@ -80,14 +110,6 @@ let objectGroups = 0;
 function newObjectGroup(): string {
   objectGroups += 1;
   return `${WORLD_NAME}${objectGroups}`;
-}
-
-/** One DOM snapshot of a window's main document, indexed, with the document's title. */
-export interface DocumentSnapshot {
-  readonly dom: DomSnapshot;
-  readonly title: string;
-  /** The URL the document resolves its relative links against: its <base href>, else its own. */
-  readonly baseUrl: string | undefined;
 }
 
 export class DevTools {
@@ -185,7 +207,7 @@ export class DevTools {
    */
   async read(page: PageTarget, options: PageReadOptions, selectors: readonly string[]): Promise<PageRead> {
     const { result, exceptionDetails } = await page.session.send('Runtime.evaluate', {
-      expression: `(${PAGE_READ})(${JSON.stringify(options)}, ${JSON.stringify(selectors)})`,
+      expression: `(${PAGE_READ})(${JSON.stringify({ ...options, screen: undefined })}, ${JSON.stringify(selectors)}, ${JSON.stringify(options.screen ?? null)})`,
       returnByValue: true,
     });
     if (exceptionDetails !== undefined) throw new Error(thrown(exceptionDetails));
@@ -211,9 +233,9 @@ export class DevTools {
   }
 
   /** One DOM snapshot of the window's main document, the only place one is captured; undefined while it has none. */
-  async snapshot(page: PageTarget): Promise<DocumentSnapshot | undefined> {
+  async snapshot(page: PageTarget): Promise<DomSnapshot | undefined> {
     const { documents, strings } = await page.session.send('DOMSnapshot.captureSnapshot', { computedStyles: [] });
     const document = documents[0];
-    return document === undefined ? undefined : { dom: new DomSnapshot(document, strings), title: strings[document.title] ?? '', baseUrl: strings[document.baseURL] };
+    return document === undefined ? undefined : new DomSnapshot(document, strings);
   }
 }

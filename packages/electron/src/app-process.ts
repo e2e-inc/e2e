@@ -9,7 +9,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import type { Protocol } from 'devtools-protocol';
 import { Deadline, EngineError, pollCondition, raceAbort, TestError, type EngineAppInfo, type EngineAttemptContext, type OperationContext } from '@e2e-dev/core/engine';
-import { installReaderScripts } from './devtools.ts';
+import { holdNewWindows, startWithReaderScripts } from './devtools.ts';
 import { answerWithin, Budget } from './budget.ts';
 import type { Connection, Session } from './cdp/connection.ts';
 import { HeldInput } from './cdp/input.ts';
@@ -323,7 +323,7 @@ export class AppProcess {
     });
     void root.send('Target.setDiscoverTargets', { discover: true }).catch(() => undefined);
     // Each new window waits, before its first document runs a script, for the scripts the reader depends on (`follow`).
-    void root.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: 'page' }] }).catch(() => undefined);
+    void holdNewWindows(root).catch(() => undefined);
     void app.process.exited.then((exit) => {
       for (const page of app.pages.values()) page.emit('close');
       app.pages.clear();
@@ -396,11 +396,8 @@ export class AppProcess {
       navigatedTo(url);
     });
     followOtherRenderers(page, session, browser);
-    // The window was held for the scripts (`watch`). A held window answers nothing until it runs, so the release is sent
-    // behind them without waiting for their answers: the session takes its commands in order. One attached while it
-    // already ran is not waiting, and the release does nothing.
-    installReaderScripts(session).catch(() => undefined);
-    session.send('Runtime.runIfWaitingForDebugger').catch(() => undefined);
+    // The window was held for the scripts (`watch`).
+    startWithReaderScripts(session);
     const enabled = session.send('Page.enable');
     for (const start of [
       session.send('Page.getFrameTree').then(({ frameTree }) => {
