@@ -575,7 +575,8 @@ await electron.locator('.toolbar [data-action="export"]').tap();
 ```
 
 - The selector matches in the window `screen` reads: in its document and in
-  each open shadow root, one root at a time. It never enters a frame.
+  each shadow root, one root at a time: an open one, or a closed one a script
+  attached. It never enters a frame.
 - Use it for an element no role, label, text, or test id names.
 
 | Throws | When |
@@ -802,7 +803,10 @@ These hold on an Electron target and differ from a web target.
 - **Password fields:** password values can't be read and are painted black in
   screenshots, below the window's edge too in a `fullPage` one. If a password field sits inside a closed shadow root where
   masks can't reach, screenshots of that window are withheld with
-  `POLICY_DENIED`.
+  `POLICY_DENIED`. A page script that replaces a built-in the reader calls,
+  such as `Element.prototype.matches`, can hide a password field from e2e,
+  which then reads its value as a plain field's. See
+  [where redaction stops](/reference/security#where-redaction-stops).
 - **Local file boundary:** if a window navigates to a `file:` path outside
   your app's directory, the agent gets no observation and screenshots and
   video frames of it are refused. The app's directory is what the main
