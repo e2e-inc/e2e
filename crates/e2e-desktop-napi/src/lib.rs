@@ -21,6 +21,8 @@ mod launch;
 #[cfg(target_os = "macos")]
 mod layout;
 mod refs;
+#[cfg(target_os = "macos")]
+mod renderer;
 mod roles;
 mod runs;
 #[cfg(target_os = "macos")]
@@ -131,6 +133,8 @@ pub async fn processes_carrying(token: String) -> Option<Vec<i32>> {
 #[napi]
 pub fn forget_process(pid: i32) {
     refs::forget_process(pid);
+    #[cfg(target_os = "macos")]
+    renderer::forget_process(pid);
 }
 
 #[napi(object)]
