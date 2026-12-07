@@ -1,6 +1,6 @@
 import type { LocatorExpression } from '@e2e-dev/core/engine';
 import { describe, expect, it } from 'vitest';
-import type { RawObservedNode } from '../../src/in-page/read-types.ts';
+import type { RawObservedNode } from '@e2e-dev/dom';
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
 import { locateInTab, observeTab, type ReadContext } from '../../src/read.ts';
 import { Tab } from '../../src/tab.ts';
@@ -258,6 +258,40 @@ describe('locateInTab', () => {
     const expression: LocatorExpression = { kind: 'filter', source: { kind: 'frame', selector: '#f', source: { kind: 'selector', selector: 'form' } }, has: button };
     const { nodes } = await locateInTab(new Tab(new BidiConnection(framedPage()), 'top'), readContext(), expression, Date.now() + 5_000);
     expect(nodes.map((found) => found.role)).toEqual(['form']);
+  });
+
+  it('leaves a node under aria-hidden out of a role query, in the page and in a frame, and in no other query', async () => {
+    const page = fakePage({
+      top: {
+        nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'button', name: 'Copy', ariaHidden: true }), node({ parent: 0, role: 'button', name: 'Save' }), node({ parent: 0, role: 'iframe', ...IFRAME })],
+        ids: ['1', '2', '3', '4'],
+        frames: ['frame-1'],
+        selected: { '#f': ['4'], button: ['2', '3'] },
+      },
+      'frame-1': { nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'button', name: 'Inner', ariaHidden: true })], ids: ['5', '6'], selected: { '#f': [], button: ['6'] } },
+    });
+    const locate = async (expression: LocatorExpression): Promise<(string | undefined)[]> => (await locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), expression, Date.now() + 5_000)).nodes.map((found) => found.name);
+    expect(await locate(button)).toEqual(['Save']);
+    expect(await locate({ kind: 'frame', selector: '#f', source: button })).toEqual([]);
+    expect(await locate({ kind: 'selector', selector: 'button' })).toEqual(['Copy', 'Save']);
+    expect(await locate({ kind: 'frame', selector: '#f', source: { kind: 'selector', selector: 'button' } })).toEqual(['Inner']);
+  });
+
+  it('leaves a frame under aria-hidden out of a role query with every frame inside it', async () => {
+    const page = fakePage({
+      top: { nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'iframe', ariaHidden: true, ...IFRAME })], ids: ['1', '2'], frames: ['frame-1'], selected: { '#f': ['2'], button: [] } },
+      'frame-1': {
+        nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'button', name: 'Inner' }), node({ parent: 0, role: 'iframe', ...IFRAME })],
+        ids: ['3', '4', '5'],
+        frames: ['frame-2'],
+        selected: { '#f': ['5'], button: ['4'] },
+      },
+      'frame-2': { nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'button', name: 'Deep' })], ids: ['6', '7'], selected: { '#f': [], button: ['7'] } },
+    });
+    const locate = async (expression: LocatorExpression): Promise<(string | undefined)[]> => (await locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), expression, Date.now() + 5_000)).nodes.map((found) => found.name);
+    expect(await locate(button)).toEqual([]);
+    expect(await locate({ kind: 'frame', selector: '#f', source: button })).toEqual([]);
+    expect(await locate({ kind: 'frame', selector: '#f', source: { kind: 'selector', selector: 'button' } })).toEqual(['Inner']);
   });
 
   it('reads again when a truncated read found no match', async () => {
