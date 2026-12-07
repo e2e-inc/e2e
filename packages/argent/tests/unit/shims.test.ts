@@ -181,6 +181,8 @@ if (args[0] === 'spawn') {
   console.log(JSON.stringify({ 'dev.runner': { Path: app } }));
 } else if (args[0] === 'simctl' && args[1] === 'launch') {
   fs.appendFileSync(dir + '/launches', process.env.SIMCTL_CHILD_AGENT_DEVICE_RUNNER_PORT + '\\n');
+} else if (args[0] === 'forward' && args[1] === 'start' && process.env.FAKE_FORWARD_HANGS) {
+  setInterval(() => {}, 1000);
 }
 `;
 
@@ -250,6 +252,15 @@ it('tears the tunnel, the runner and the log stream down after the runner shim i
   await exited;
   await until('the janitor\'s teardown', () => work().length === 0);
   expect(calls()).toEqual(expect.arrayContaining(['forward stop 41234', 'simctl terminate U1 dev.runner', 'stream stopped']));
+});
+
+it('stops the tunnel after the runner shim\'s group is SIGKILLed while the forward starts', async () => {
+  const { shim, exited, calls, work } = await startRunner({ FAKE_FORWARD_HANGS: '1' });
+  // As agent-device stops the runner: the hung `forward start` dies with the shim.
+  stopGroup(shim.pid!);
+  await exited;
+  await until('the janitor\'s teardown', () => work().length === 0);
+  expect(calls()).toContain('forward stop 41234');
 });
 
 it('makes no sim-remote call in the teardown of a released lease, whose session is logging out', async () => {
