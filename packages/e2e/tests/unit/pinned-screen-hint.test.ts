@@ -21,9 +21,9 @@ const locate: NonNullable<FakeEngineBehavior['locate']> = (expression) => (JSON.
 const HINT = 'screen stays on the first screen, and "Receipt" is active: take it with context.waitForScreen() or context.screens({ title: \'Receipt\' })';
 
 /** An attempt whose app opened a second screen titled `title`, active when `activate` says so. */
-async function withSecondScreen(title: string, activate: boolean, behavior: FakeEngineBehavior = { screens: {} }) {
+async function withSecondScreen(title: string, activate: boolean, behavior: FakeEngineBehavior = { screens: {} }, signal?: AbortSignal) {
   const fake = createFakeEngine({ locate, ...behavior });
-  const { fixtures } = attemptFixtures(fake.engine);
+  const { fixtures } = attemptFixtures(fake.engine, signal === undefined ? {} : { signal });
   const context = fixtures.context as WindowContext;
   if (fake.screens !== undefined) {
     fake.screens.add(title);
@@ -111,5 +111,16 @@ describe('a locator that finds nothing on the pinned screen', () => {
     expect(message).toContain('locator matched no nodes');
     expect(message).not.toContain('screen stays');
     expect(message).not.toContain('window server');
+  });
+
+  it('ends cancelled, not on the miss, when the attempt ends under the listing', async () => {
+    const attempt = new AbortController();
+    const { fake, fixtures } = await withSecondScreen('Receipt', true, { screens: {} }, attempt.signal);
+    fake.screens!.relist((open) => {
+      attempt.abort();
+      return open;
+    });
+    const missing = fixtures.screen.getByRole('button', 'Download');
+    await expect(missing.waitFor({ timeout: 50 })).rejects.toMatchObject({ code: 'CANCELLED' });
   });
 });

@@ -201,8 +201,11 @@ export class LocatorEngine {
   }
 
   /** What an error that found nothing on this engine's screen adds (`pinnedScreenHint`), read on the diagnostic budget; empty when nothing. */
-  missHint(): Promise<string> {
-    return pinnedScreenHint(this.session.windows, this.screen, () => this.operationWithin(Deadline.min(new Deadline(STEP_COUNT_BUDGET_MS), this.options.budget.deadline)));
+  async missHint(): Promise<string> {
+    const hint = await pinnedScreenHint(this.session.windows, this.screen, () => this.operationWithin(Deadline.min(new Deadline(STEP_COUNT_BUDGET_MS), this.options.budget.deadline)));
+    // A phase that ended under the listing cut the wait: it ends cancelled, not on the miss.
+    if (this.signal.aborted) throw abortError(this.signal, () => cancelledError());
+    return hint;
   }
 
   /** The reads of one wait on `deadline`: the last may run past it, up to the running phase's deadline. */

@@ -23,12 +23,14 @@ export interface AttemptFixturesOptions {
   readonly config?: Partial<E2EConfig>;
   /** The target's app; without one `app.open()` has nowhere to go. */
   readonly app?: TargetApp;
+  /** The attempt's signal, for a test that ends the attempt itself. */
+  readonly signal?: AbortSignal;
 }
 
 export function attemptFixtures(engine: EngineHandle, options: AttemptFixturesOptions = {}): { fixtures: AttemptFixtures['fixtures']; steps: StepRecorder; config: ReturnType<typeof resolveConfig> } {
   const target = { name: ATTEMPT_TARGET, engine, ...(options.app === undefined ? {} : { app: options.app }) };
   const config = resolveConfig({ targets: [target], cache: 'off', ...options.config }, { projectRoot: process.cwd(), env: {} });
-  const signal = new AbortController().signal;
+  const signal = options.signal ?? new AbortController().signal;
   const steps = new StepRecorder('attempt');
   const { fixtures } = createFixtures({
     config,
