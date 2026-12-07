@@ -1,15 +1,15 @@
 /**
  * How to start each agent with e2e's step tools as its only tools. ACP lets
  * a client add tools but not take the agent's own away, so each preset turns
- * them off the way its agent allows. The adapter runs from the install found
- * from the working directory up, never fetched by name at run time.
+ * them off the way its agent allows. npm adapters run from the install found
+ * from the working directory up. Native CLIs run from PATH.
  */
 
 import { execFile } from 'node:child_process';
-import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { createRequire } from 'node:module';
-import { dirname, join, parse } from 'node:path';
+import { dirname, join, parse, posix, win32 } from 'node:path';
 import { promisify } from 'node:util';
 import { registerProviderKey } from 'e2e/agent';
 import { ConfigurationError } from 'e2e/engine';
@@ -97,6 +97,92 @@ export function codexLaunch(options: AcpAgentOptions): () => Promise<AgentLaunch
       loginRefused: auth.loginRefused,
     };
   };
+}
+
+/** Starts Devin's native ACP server and lets its CLI resolve the model name. */
+export function devinLaunch(options: AcpAgentOptions, platform = process.platform): () => Promise<AgentLaunch> {
+  return async () => ({
+    adapter: 'devin',
+    command: 'devin',
+    args: options.model === undefined ? ['acp'] : ['acp', '--model', options.model],
+    env: options.env,
+    prepare: (directory, env, args) => prepareDevin(directory, env, args, platform),
+    missingCommand: 'Devin CLI was not found on PATH. Install it with `curl -fsSL https://cli.devin.ai/install.sh | bash` or `brew install --cask devin-cli`',
+    signIn: 'run `devin auth login`, or set WINDSURF_API_KEY',
+  });
+}
+
+/** The user settings Devin reads in ACP. Code mode keeps mutating MCP tools available. */
+const DEVIN_CONFIG = {
+  process_model: 'in-process',
+  auto_update: false,
+  subagents_enabled: false,
+  disabled_tools: ['edit', 'write', 'exec', 'webfetch', 'web_search'],
+  permissions: { deny: ['edit', 'write', 'exec', 'Fetch(*)', 'web_search'] },
+  read_config_from: {
+    agents_standard: false,
+    cursor: false,
+    windsurf: false,
+    claude: false,
+    copilot: false,
+    codex: false,
+    kiro: false,
+    opencode: false,
+    zed: false,
+    cloud: false,
+  },
+};
+
+/** Gives Devin its own config and workspace, leaving the saved login in place when it needs one. */
+function prepareDevin(directory: string, env: NodeJS.ProcessEnv, args: readonly string[], platform: NodeJS.Platform) {
+  const configHome = join(directory, 'config');
+  const config = join(configHome, 'devin', 'config.json');
+  const cwd = join(directory, 'workspace');
+  mkdirSync(dirname(config), { recursive: true });
+  writeFileSync(config, JSON.stringify(DEVIN_CONFIG));
+  // Devin gives organization policy precedence over this workspace's plugin settings.
+  mkdirSync(join(cwd, '.devin'), { recursive: true });
+  writeFileSync(join(cwd, '.devin', 'config.json'), JSON.stringify({ forbiddenPlugins: ['*'] }));
+  const hasKey = Boolean(env['WINDSURF_API_KEY']?.trim());
+  // Keep test conversations out of Devin's saved sessions and keep startup from sourcing the login shell.
+  const isolated = { DEVIN_SESSIONS_DIR: join(directory, 'sessions'), SHELL: '', ...pathFromProject(env, platform) };
+  if (platform === 'win32') {
+    return { cwd, args: ['--config', config, ...args], env: { ...isolated, ...(hasKey ? { APPDATA: configHome } : {}) } };
+  }
+  // Devin stores the saved login in its data directory, apart from its settings and MCP servers.
+  return {
+    cwd,
+    args,
+    env: {
+      ...isolated,
+      XDG_CONFIG_HOME: configHome,
+      ...(hasKey ? { XDG_DATA_HOME: join(directory, 'data') } : {}),
+    },
+  };
+}
+
+/** Keeps relative PATH entries relative to the project when Devin starts in its temporary workspace. */
+function pathFromProject(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): Record<string, string> {
+  const project = process.cwd();
+  if (platform !== 'win32') {
+    const path = env['PATH'];
+    if (path === undefined) return {};
+    return { PATH: path.split(posix.delimiter).map((entry) => posix.isAbsolute(entry) ? entry : `${project}/${entry}`).join(posix.delimiter) };
+  }
+  // Node passes only the first case-insensitive spelling of Path in sort order on Windows.
+  const name = Object.keys(env).toSorted().find((key) => key.toUpperCase() === 'PATH');
+  if (name === undefined) return {};
+  const entries = env[name]?.match(/"[^"]*"|'[^']*'|[^;]+/g) ?? [];
+  const resolved = entries.map((entry) => {
+    const absolute = win32.resolve(project, entry.replace(/^["']|["']$/g, ''));
+    return absolute.includes(win32.delimiter) ? `"${absolute}"` : absolute;
+  });
+  return { [name]: resolved.join(win32.delimiter) };
+}
+
+/** Has e2e releases that predate the Devin preset redact its API key too. */
+export function registerDevinKey(env: Readonly<Record<string, string>> | undefined): void {
+  registerProviderKey('WINDSURF_API_KEY', env?.['WINDSURF_API_KEY'] ?? process.env['WINDSURF_API_KEY']);
 }
 
 /**

@@ -2,11 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { AgentError, type ExecutorExtension, type JsonValue, type StepExecutor, type StepExecutorContext, type StepVerdict } from 'e2e';
 import { BASE_RULES, redactSecrets, redactStepText, registerProviderKeys, VERDICT_RULES } from 'e2e/agent';
 import { ConfigurationError } from 'e2e/engine';
-import { claudeCodeLaunch, codexLaunch, registerSavedCodexLogin } from './presets.ts';
+import { claudeCodeLaunch, codexLaunch, devinLaunch, registerDevinKey, registerSavedCodexLogin } from './presets.ts';
 import { holdSession, type HeldSession } from './held.ts';
 import type { AcpSession, AgentLaunch, TurnReport } from './session.ts';
 import { activeStep, missingTools, openingScreen, stepTools, verdictOf, type ActiveStep, type ExtraTools, type StepSlot } from './tools.ts';
-import type { ServedTool } from './mcp.ts';
+import { MCP_SERVER_NAME, type ServedTool } from './mcp.ts';
 import type { AcpAgentOptions, AcpOptions } from './types.ts';
 import { createAnswer } from './judgment.ts';
 import { message, turnUsage, untilAborted } from './turns.ts';
@@ -17,6 +17,9 @@ Use only the tools of this conversation. You have no access to the application's
 The rules below are for each step. A step ends when you call complete_step; then wait for the next message. For an assertion, judge the condition from the screen without changing anything.`;
 
 const RULES = `${SESSION_RULES}\n\n${BASE_RULES}\n\n${VERDICT_RULES}`;
+
+/** How Devin reaches the step tools through its MCP wrappers. */
+const DEVIN_MCP_RULES = `Use mcp_list_tools on the ${MCP_SERVER_NAME} server to discover the step tools. Call them through mcp_call_tool on that server, including complete_step. Use only that MCP server.`;
 
 /** How long a step waits for the turn of a step the runner gave up on to stop. */
 const LAST_TURN_GRACE_MS = 5_000;
@@ -35,14 +38,14 @@ interface Held {
  * Runs agent steps on any agent that speaks ACP on stdio: one agent session
  * per test attempt for `agent.act` and `agent.assert`, started by its first
  * agent step and closed when the attempt ends, and one more for
- * `agent.waitFor` and `agent.extract` (`judgment.ts`). `claudeCode()` and `codex()` start those
- * agents with the step tools as their only tools.
+ * `agent.waitFor` and `agent.extract` (`judgment.ts`). The presets configure
+ * Claude Code, Codex, and Devin to use the step tools.
  */
 export function acp(options: AcpOptions): StepExecutor {
   if (typeof options !== 'object' || options === null || typeof options.command !== 'string' || options.command === '') {
     throw new ConfigurationError(
       'INVALID_CONFIG',
-      "acp() takes { command, args }, e.g. acp({ command: 'agent', args: ['acp'] }), or use claudeCode() or codex()",
+      "acp() takes { command, args }, e.g. acp({ command: 'agent', args: ['acp'] }), or use claudeCode(), codex(), or devin()",
     );
   }
   const launch: AgentLaunch = {
@@ -66,6 +69,16 @@ export function codex(options: AcpAgentOptions = {}): StepExecutor {
   return executor(options.name ?? 'codex', options, { launch: codexLaunch(options), registerLogin: () => registerSavedCodexLogin(options.env), extra: {} });
 }
 
+/** Devin through its native ACP server, signed in with `devin auth login` or `WINDSURF_API_KEY`. */
+export function devin(options: AcpAgentOptions = {}): StepExecutor {
+  return executor(options.name ?? 'devin', options, {
+    launch: devinLaunch(options),
+    registerLogin: () => registerDevinKey(options.env),
+    rules: DEVIN_MCP_RULES,
+    extra: {},
+  });
+}
+
 /** How one executor starts its agent, and what it adds to the agent's session. */
 interface Agent {
   readonly launch: () => Promise<AgentLaunch>;
@@ -77,6 +90,8 @@ interface Agent {
    * returned.
    */
   readonly registerLogin: () => void;
+  /** How this agent discovers and calls the step tools, when it needs instructions of its own. */
+  readonly rules?: string;
   /** The tools an extension offers beside the step tools. */
   readonly extra: ExtraTools;
 }
@@ -101,7 +116,7 @@ function executor(name: string, options: AcpAgentOptions, agent: Agent): StepExe
       ctx.signal.throwIfAborted();
       const active = activeStep(ctx, extra);
       // With the step's own redactor, and only now: `system` is the config's text, which core never saw, and a key the agent's start or its saved login made known may be in step text core built before it knew the key.
-      const text = redactStepText(ctx, await untilAborted(stepMessage(active, held.tools, held.agent.introduced ? undefined : [RULES, options.system, ctx.agentContext]), ctx.signal));
+      const text = redactStepText(ctx, await untilAborted(stepMessage(active, held.tools, held.agent.introduced ? undefined : [RULES, agent.rules, options.system, ctx.agentContext]), ctx.signal));
       // A step that ended while its screen was read sends no prompt, which no cancel would reach.
       ctx.signal.throwIfAborted();
       held.agent.introduced = true;

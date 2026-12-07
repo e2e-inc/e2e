@@ -1,9 +1,9 @@
 /**
  * One ACP agent process and one session in it.
  *
- * The agent process starts in the project directory, so a command installed
- * there resolves, and gets `initialize` and one `session/new` in an empty
- * temporary directory with the step tools as its only MCP server. The
+ * The agent process normally starts in the project directory, so a command
+ * installed there resolves. The session gets a temporary workspace and the
+ * step tools as an MCP server. The
  * client advertises no file system or terminal capability, and answers
  * permission requests itself: calls of the step tools are allowed, anything
  * else is rejected. Each `prompt` is one `session/prompt` and resolves when
@@ -49,12 +49,21 @@ const STDERR_KEPT = 65_536;
 
 /** How to start one agent and what its session gets. */
 export interface AgentLaunch {
+  readonly adapter?: 'devin';
   readonly command: string;
   readonly args: readonly string[];
   readonly env?: Readonly<Record<string, string>> | undefined;
+  /** Sets up the agent's own configuration and working directory inside the session's temporary directory. */
+  readonly prepare?: (directory: string, env: NodeJS.ProcessEnv, args: readonly string[]) => {
+    readonly cwd: string;
+    readonly args: readonly string[];
+    readonly env?: Readonly<Record<string, string>> | undefined;
+  };
   readonly model?: string | undefined;
   readonly mode?: string | undefined;
   readonly sessionMeta?: Readonly<Record<string, unknown>> | undefined;
+  /** Installation instructions when the command cannot be found on PATH. */
+  readonly missingCommand?: string;
   /** How the user signs the agent in, for a session it refuses until they do. */
   readonly signIn?: string | undefined;
   /** What to do when a turn is refused although the session opened: credentials the provider no longer accepts. */
@@ -122,19 +131,28 @@ export async function startSession(
   const { client, methods, ndJsonStream, PROTOCOL_VERSION } = await import('@agentclientprotocol/sdk/unstable');
   // Nothing awaits between this check and the abort listener below, so an abort during the import is not missed.
   signal.throwIfAborted();
-  const cwd = mkdtempSync(join(tmpdir(), 'e2e-acp-'));
+  const directory = mkdtempSync(join(tmpdir(), 'e2e-acp-'));
+  const env = agentEnvironment({ ...process.env, ...launch.env });
+  let prepared: ReturnType<NonNullable<AgentLaunch['prepare']>> | undefined;
+  try {
+    prepared = launch.prepare?.(directory, env, launch.args);
+  } catch (error) {
+    await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
+  }
   let server: ToolServer | undefined;
   // Started before anything can fail, so teardown can close it even when the startup race is lost while it binds.
   const serving = serveTools(tools);
   serving.catch(() => undefined);
   const toolServerFailed = serving.then(started => started.failed);
   toolServerFailed.catch(() => undefined);
-  const env = agentEnvironment({ ...process.env, ...launch.env });
+  const childEnv = { ...env, ...prepared?.env };
   // A key the agent gets from its own `env` and not the runner's is one the run has not seen yet.
-  registerProviderKeys(env);
-  const child = spawn(launch.command, [...launch.args], {
+  registerProviderKeys(childEnv);
+  const child = spawn(launch.command, [...(prepared?.args ?? launch.args)], {
     stdio: ['pipe', 'pipe', 'pipe'],
-    env,
+    cwd: prepared?.cwd,
+    env: childEnv,
   });
   let stderr = '';
   child.stderr.setEncoding('utf8').on('data', (data: string) => {
@@ -144,7 +162,13 @@ export async function startSession(
   // A dead agent must not take the test worker down with a pipe error.
   child.stdin.on('error', () => undefined);
   const exited = new Promise<never>((_, reject) => {
-    child.on('error', (error) => reject(new Error(`could not start ${launch.command}: ${error.message}`)));
+    child.on('error', (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT' && launch.missingCommand !== undefined) {
+        reject(new ConfigurationError('INVALID_CONFIG', launch.missingCommand));
+      } else {
+        reject(new Error(`could not start ${launch.command}: ${error.message}`));
+      }
+    });
     child.on('exit', (code, exitSignal) =>
       reject(new Error(`the agent exited (${exitSignal ?? `code ${code}`})${stderr === '' ? '' : `: ${lastLine(stderr)}`}`)),
     );
@@ -160,11 +184,12 @@ export async function startSession(
   const startup = <T>(step: Promise<T>): Promise<T> => Promise.race([toolServerFailed, exited, aborted, step]);
 
   const ours = new Set(tools.map((tool) => tool.name));
+  const allowsTool: AllowsTool = (call, requestMeta) => isOurs(call, requestMeta, ours, launch.adapter);
   const calls = new Map<string, Partial<ToolCallUpdate>>();
   const turn: TurnState = { cost: undefined, text: '', own: { allowed: new Set(), rejected: new Map(), ran: new Map() } };
   const connection = client({ name: 'e2e' })
-    .onRequest(methods.client.session.requestPermission, ({ params }) => answerPermission(params, ours, calls, turn.own))
-    .onNotification(methods.client.session.update, ({ params }) => observe(params, ours, calls, turn, onOwnTool))
+    .onRequest(methods.client.session.requestPermission, ({ params }) => answerPermission(params, calls, turn.own, allowsTool, launch.adapter))
+    .onNotification(methods.client.session.update, ({ params }) => observe(params, calls, turn, onOwnTool, allowsTool, launch.adapter))
     .connect(ndJsonStream(Writable.toWeb(child.stdin) as WritableStream<Uint8Array>, Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>));
   const agent = connection.agent;
   const teardown = () => {
@@ -179,9 +204,9 @@ export async function startSession(
     // leaking the directory when the worker exits before the agent does,
     // and on Windows a process the agent started in the directory still
     // holds it, so early removal throws EPERM.
-    void rm(cwd, { recursive: true, force: true }).catch(() =>
+    void rm(directory, { recursive: true, force: true }).catch(() =>
       exited
-        .catch(() => rm(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
+        .catch(() => rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
         .catch(() => undefined),
     );
   };
@@ -203,7 +228,7 @@ export async function startSession(
     }
     const session = await startup(
       agent.request(methods.agent.session.new, {
-        cwd,
+        cwd: prepared?.cwd ?? directory,
         mcpServers: [{ type: 'http', name: MCP_SERVER_NAME, url: server.url, headers: [] }],
         ...(launch.sessionMeta === undefined ? {} : { _meta: { ...launch.sessionMeta } }),
       }),
@@ -220,14 +245,14 @@ export async function startSession(
       }
       await startup(agent.request(methods.agent.session.setConfigOption, { sessionId, configId: modelOption.id, value: launch.model }));
       modelId = launch.model;
-    } else if (modelOption?.type === 'select') {
+    } else if (modelOption?.type === 'select' && (launch.adapter !== 'devin' || modelOption.currentValue !== '')) {
       modelId = String(modelOption.currentValue);
     }
     if (launch.mode !== undefined) await startup(selectMode(agent, session, launch.mode, methods));
   } catch (error) {
     teardown();
     if (isAuthRequired(error)) {
-      throw new Error(`the agent is not signed in${launch.signIn === undefined ? '' : `: ${launch.signIn}`}`, { cause: error });
+      throw signedOut(launch, error);
     }
     throw withDetails(error);
   } finally {
@@ -246,8 +271,14 @@ export async function startSession(
       const started = Date.now();
       const prompt: ContentBlock[] = [{ type: 'text', text }, ...images.map((image) => ({ type: 'image' as const, ...image }))];
       const response = await Promise.race([agent.request(methods.agent.session.prompt, { sessionId, prompt }), toolServerFailed, exited]).catch((error: unknown) => {
-        if (isAuthRequired(error) && launch.loginRefused !== undefined) {
-          throw new Error(`the agent's credentials were refused: ${launch.loginRefused}`, { cause: error });
+        if (isAuthRequired(error)) {
+          if (launch.loginRefused !== undefined) {
+            throw new Error(`the agent's credentials were refused: ${launch.loginRefused}`, { cause: error });
+          }
+          // Devin also uses this code for other application errors.
+          if (launch.adapter === 'devin' && error instanceof Error && /^(?:Authentication required|Please log in to use Devin)\b/i.test(error.message)) {
+            throw signedOut(launch, error);
+          }
         }
         throw withDetails(error);
       });
@@ -306,6 +337,11 @@ function isAuthRequired(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === AUTH_REQUIRED;
 }
 
+/** The sign-in instructions for a request the agent refused with AUTH_REQUIRED. */
+function signedOut(launch: AgentLaunch, cause: unknown): Error {
+  return new Error(`the agent is not signed in${launch.signIn === undefined ? '' : `: ${launch.signIn}`}`, { cause });
+}
+
 async function selectMode(agent: ClientContext, session: NewSessionResponse, mode: string, methods: AcpMethods): Promise<void> {
   const option = session.configOptions?.find((entry) => entry.category === 'mode');
   if (option !== undefined && selectValues(option).includes(mode)) {
@@ -330,25 +366,29 @@ interface TurnState {
   own: OwnCalls;
 }
 
+/** Whether a session allows the tool named by a structured ACP call. */
+type AllowsTool = (call: Partial<ToolCallUpdate>, requestMeta?: Record<string, unknown>) => boolean;
+
 function observe(
   { update }: SessionNotification,
-  ours: ReadonlySet<string>,
   calls: Map<string, Partial<ToolCallUpdate>>,
   turn: TurnState,
   onOwnTool: (title: string) => void,
+  allowsTool: AllowsTool,
+  adapter: AgentLaunch['adapter'],
 ): void {
   switch (update.sessionUpdate) {
     case 'tool_call':
     case 'tool_call_update': {
       const { sessionUpdate: _, ...fields } = update;
-      const call = { ...calls.get(update.toolCallId), ...defined(fields) };
+      const call = mergeCall(calls.get(update.toolCallId), fields, adapter);
       calls.set(update.toolCallId, call);
       // A call of the agent's own that started or finished without a permission we rejected ran without asking:
       // caught when it starts, so a long one cannot feed what it read to the step tools before it ends.
       const started = call.status === 'in_progress' || call.status === 'completed' || call.status === 'failed';
       const { allowed, rejected, ran: already } = turn.own;
       const ran = started && !allowed.has(update.toolCallId) && !rejected.has(update.toolCallId) && !already.has(update.toolCallId);
-      if (ran && !isOurs(call, undefined, ours)) {
+      if (ran && !allowsTool(call)) {
         const title = titleOf(call);
         turn.own.ran.set(update.toolCallId, title);
         onOwnTool(title);
@@ -366,15 +406,16 @@ function observe(
   }
 }
 
-/** Allows calls of the step tools; rejects everything else. */
+/** Allows calls of the step tools and an adapter's supported MCP discovery. */
 function answerPermission(
   params: RequestPermissionRequest,
-  ours: ReadonlySet<string>,
   calls: Map<string, Partial<ToolCallUpdate>>,
   own: OwnCalls,
+  allowsTool: AllowsTool,
+  adapter: AgentLaunch['adapter'],
 ): RequestPermissionResponse {
-  const toolCall = { ...calls.get(params.toolCall.toolCallId), ...defined(params.toolCall) };
-  const allowed = isOurs(toolCall, params['_meta'] ?? undefined, ours);
+  const toolCall = mergeCall(calls.get(params.toolCall.toolCallId), params.toolCall, adapter);
+  const allowed = allowsTool(toolCall, params['_meta'] ?? undefined);
   // Remembered, since the call's later updates may not carry what the request named it by.
   if (allowed) own.allowed.add(params.toolCall.toolCallId);
   else own.rejected.set(params.toolCall.toolCallId, titleOf(toolCall));
@@ -385,13 +426,18 @@ function answerPermission(
 
 /**
  * Whether a tool call is one of ours. ACP has no standard field for the MCP
- * server behind a call, so this reads what the adapters fill in, never text
- * the agent wrote: the Claude adapter's `_meta.claudeCode.toolName`; the
- * server and tool of a call the Codex adapter marks as an MCP call; and
- * otherwise, for a call of no built-in kind, a raw input that is just a
- * server, a tool, and its arguments. Anything else is not ours.
+ * server behind a call, so this reads what the adapters fill in. Devin
+ * names the MCP wrapper in its metadata. Claude and Codex mark their MCP
+ * calls. For other calls of no built-in kind, the raw input must contain
+ * just a server, a tool, and its arguments.
  */
-function isOurs(toolCall: Partial<ToolCallUpdate>, requestMeta: Record<string, unknown> | undefined, ours: ReadonlySet<string>): boolean {
+function isOurs(
+  toolCall: Partial<ToolCallUpdate>,
+  requestMeta: Record<string, unknown> | undefined,
+  ours: ReadonlySet<string>,
+  adapter: AgentLaunch['adapter'],
+): boolean {
+  if (adapter === 'devin') return devinToolOf(toolCall, requestMeta, ours);
   const meta = (toolCall['_meta'] ?? {}) as { claudeCode?: { toolName?: unknown }; is_mcp_tool_call?: unknown };
   if (meta.claudeCode !== undefined) {
     const name = meta.claudeCode.toolName;
@@ -401,6 +447,47 @@ function isOurs(toolCall: Partial<ToolCallUpdate>, requestMeta: Record<string, u
   if (meta.is_mcp_tool_call === true || requestMeta?.['is_mcp_tool_approval'] === true) return mcpCallOf(toolCall.rawInput, ours);
   if (toolCall.kind != null && BUILT_IN_KINDS.has(toolCall.kind)) return false;
   return mcpCallOf(toolCall.rawInput, ours);
+}
+
+const DEVIN_TOOL_NAME = 'cognition.ai/toolName';
+const DEVIN_TOOL_ARGS = 'cognition.ai/toolArgs';
+
+/** Devin wraps MCP calls in named tools. Every reported input must target the same allowed scope. */
+function devinToolOf(
+  call: Partial<ToolCallUpdate>,
+  requestMeta: Record<string, unknown> | undefined,
+  ours: ReadonlySet<string>,
+): boolean {
+  if (ours.size === 0) return false;
+  const meta = call['_meta'];
+  const name = meta?.[DEVIN_TOOL_NAME] ?? requestMeta?.[DEVIN_TOOL_NAME];
+  if (requestMeta?.[DEVIN_TOOL_NAME] != null && requestMeta[DEVIN_TOOL_NAME] !== name) return false;
+  const inputs = [call.rawInput, meta?.[DEVIN_TOOL_ARGS], requestMeta?.[DEVIN_TOOL_ARGS]].filter((input) => input != null);
+  if (name === 'mcp_list_servers') return inputs.every((input) => recordOf(input) && Object.keys(input).length === 0);
+  return inputs.length > 0 && inputs.every((input) => devinInputOf(name, input, ours));
+}
+
+/** The routing fields of Devin's server-scoped MCP wrappers. */
+function devinInputOf(name: unknown, input: unknown, ours: ReadonlySet<string>): boolean {
+  if (!recordOf(input) || input['server_name'] !== MCP_SERVER_NAME) return false;
+  const keys = Object.keys(input);
+  switch (name) {
+    case 'mcp_list_tools':
+      return keys.length === 1;
+    case 'mcp_read_resource':
+      return keys.length === 2 && typeof input['resource_uri'] === 'string';
+    case 'mcp_call_tool':
+      return typeof input['tool_name'] === 'string'
+        && ours.has(input['tool_name'])
+        && keys.every((key) => key === 'server_name' || key === 'tool_name' || key === 'arguments');
+    default:
+      return false;
+  }
+}
+
+/** Whether a protocol field is a JSON object. */
+function recordOf(input: unknown): input is Record<string, unknown> {
+  return typeof input === 'object' && input !== null && !Array.isArray(input);
 }
 
 function titleOf(call: Partial<ToolCallUpdate>): string {
@@ -420,8 +507,15 @@ function mcpCallOf(rawInput: unknown, ours: ReadonlySet<string>): boolean {
 /** The fields of an MCP call's raw input as adapters report it. */
 const MCP_CALL_FIELDS = new Set(['server', 'serverName', 'server_name', 'tool', 'toolName', 'tool_name', 'arguments', 'args', 'input']);
 
-function defined<T extends object>(value: T): Partial<T> {
-  return Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined && field !== null)) as Partial<T>;
+/** Devin can report metadata across multiple updates of the same tool call. */
+function mergeCall(
+  previous: Partial<ToolCallUpdate> | undefined,
+  update: Partial<ToolCallUpdate>,
+  adapter: AgentLaunch['adapter'],
+): Partial<ToolCallUpdate> {
+  const call = { ...previous, ...Object.fromEntries(Object.entries(update).filter(([, field]) => field != null)) };
+  if (adapter === 'devin' && previous?.['_meta'] != null) call['_meta'] = { ...previous['_meta'], ...call['_meta'] };
+  return call;
 }
 
 /** The end of the last line the agent wrote. Redacted whole, before the line is taken and cut: a value can span lines, and half a key is no longer a match. */

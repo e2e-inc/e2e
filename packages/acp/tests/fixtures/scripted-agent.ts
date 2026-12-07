@@ -43,10 +43,17 @@ type Move =
       readonly rawInput?: Record<string, unknown>;
       readonly meta?: Record<string, unknown>;
       readonly requestMeta?: Record<string, unknown>;
-      readonly status?: 'completed';
+      readonly status?: 'completed' | 'failed';
     }
   /** `in_progress` leaves the tool running for the rest of the turn. */
-  | { readonly ran: string; readonly kind?: string; readonly status?: 'completed' | 'failed' | 'in_progress' }
+  | {
+      readonly ran: string;
+      readonly kind?: string;
+      readonly status?: 'completed' | 'failed' | 'in_progress';
+      readonly rawInput?: unknown;
+      readonly meta?: Record<string, unknown>;
+      readonly updateMeta?: Record<string, unknown>;
+    }
   | { readonly say: string }
   | { readonly fail: string }
   | { readonly refuse: true }
@@ -216,6 +223,7 @@ agent()
     await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url)));
     const { tools } = await mcp.listTools();
     log({ session: { cwd: params.cwd, server: server.name, meta: params._meta ?? null, tools: tools.map((tool) => tool.name), descriptions: Object.fromEntries(tools.map((tool) => [tool.name, tool.description])), readOnly: tools.filter((tool) => tool.annotations?.readOnlyHint === true).map((tool) => tool.name), closedWorld: tools.filter((tool) => tool.annotations?.openWorldHint === false).map((tool) => tool.name) } });
+    const model = process.env['ACP_CURRENT_MODEL'] ?? 'fast';
     return {
       sessionId: 's1',
       configOptions: [
@@ -224,8 +232,8 @@ agent()
           name: 'Model',
           category: 'model',
           type: 'select',
-          currentValue: 'fast',
-          options: [
+          currentValue: model,
+          options: model === '' ? [] : [
             { value: 'fast', name: 'Fast' },
             { value: 'slow', name: 'Slow' },
           ],
@@ -260,6 +268,8 @@ agent()
   })
   .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
     if (process.env['ACP_PROMPT_AUTH_REQUIRED'] === '1') throw new RequestError(-32000, 'Authentication required');
+    const promptError = process.env['ACP_PROMPT_ERROR'];
+    if (promptError !== undefined) throw new RequestError(-32000, promptError);
     const text = params.prompt.map((block) => (block.type === 'text' ? block.text : '')).join('\n');
     log({ prompt: text });
     const images = params.prompt.filter((block) => block.type === 'image').map((block) => (block.type === 'image' ? block.mimeType : ''));
@@ -294,11 +304,25 @@ agent()
           await client.notify(methods.client.session.update, { sessionId: 's1', update: { sessionUpdate: 'tool_call_update', toolCallId: toolCall.toolCallId, status: move.status } });
         }
       } else if ('ran' in move) {
-        // A tool of the agent's own that runs without asking.
+        // A tool that runs without asking. It can report a failure in its first update.
         const toolCallId = `ran-${turn}-${move.ran}`;
-        await client.notify(methods.client.session.update, { sessionId: 's1', update: { sessionUpdate: 'tool_call', toolCallId, title: move.ran, kind: (move.kind ?? 'read') as 'read', status: 'in_progress' } });
-        if (move.status !== 'in_progress') {
-          await client.notify(methods.client.session.update, { sessionId: 's1', update: { sessionUpdate: 'tool_call_update', toolCallId, status: move.status ?? 'completed' } });
+        await client.notify(methods.client.session.update, {
+          sessionId: 's1',
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId,
+            title: move.ran,
+            kind: (move.kind ?? 'read') as 'read',
+            status: move.status === 'failed' ? 'failed' : 'in_progress',
+            ...(move.rawInput === undefined ? {} : { rawInput: move.rawInput }),
+            ...(move.meta === undefined ? {} : { _meta: move.meta }),
+          },
+        });
+        if (move.status === undefined || move.status === 'completed') {
+          await client.notify(methods.client.session.update, {
+            sessionId: 's1',
+            update: { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', ...(move.updateMeta === undefined ? {} : { _meta: move.updateMeta }) },
+          });
         }
         log({ ran: move.ran });
       } else if ('batch' in move) {

@@ -3,7 +3,9 @@ export interface AcpAgentOptions {
   /** Variables added to the agent's environment, on top of this process's. */
   readonly env?: Readonly<Record<string, string>>;
   /**
-   * A value of the session's `model` config option, e.g. `sonnet`. The
+   * A model name or alias Devin CLI accepts, e.g. `swe`, for `devin()`.
+   * Devin can fall back to its default when it cannot resolve the name.
+   * For other agents, a value of the session's `model` config option. The
    * session fails to start when the agent does not offer it; the error lists
    * what it does offer. Omitted, the agent's own default model runs.
    */

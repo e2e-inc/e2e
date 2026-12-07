@@ -1,6 +1,6 @@
 ---
 title: Subscriptions
-description: "Run AI test steps on a plan you already pay for, such as ChatGPT Plus or Pro, GitHub Copilot, OpenCode Console, SuperGrok, Claude Max or Team credits, or a Claude Code or Codex login."
+description: "Run AI test steps on a plan you already pay for, such as ChatGPT Plus or Pro, GitHub Copilot, OpenCode Console, SuperGrok, Claude Max or Team credits, or a Claude Code, Codex, or Devin login."
 "og:image": "https://e2e.com/docs/images/og/subscriptions.png?v=174d49a0e9"
 "twitter:image": "https://e2e.com/docs/images/og/subscriptions.png?v=174d49a0e9"
 ---
@@ -15,7 +15,7 @@ the plan's model into `e2e.config.ts`.
 | OpenCode Console (OpenCode Zen and OpenCode Go) | `npx e2e login opencode-console` |
 | SuperGrok or X Premium+ | `npx e2e login spacexsi` |
 | Claude Max or Team (Claude Code) | API key, paid from the plan's monthly API credits, not its usage limits |
-| Claude Code or Codex login | [Run steps on your coding agent](#use-your-coding-agent) |
+| Claude Code, Codex, or Devin login | [Run steps on your coding agent](#use-your-coding-agent) |
 
 ## Set up
 
@@ -236,7 +236,7 @@ rotating refresh token works there only for a limited time.
 ## Use your coding agent
 
 `@e2e-dev/acp` runs every agent step and [`e2e explore`](/explore) on
-Claude Code or Codex over the
+Claude Code, Codex, or Devin over the
 [Agent Client Protocol](https://agentclientprotocol.com). The agent signs in
 with its own login or API key, so e2e needs no model provider.
 
@@ -316,35 +316,85 @@ export default {
 } satisfies E2EConfig;
 ```
   </Tab>
+  <Tab title="Devin">
+Available from `@e2e-dev/acp` 0.1.6.
+
+Install Devin CLI and make sure `devin` is on your `PATH`.
+On macOS or Linux, run `curl -fsSL https://cli.devin.ai/install.sh | bash`.
+On macOS with Homebrew, you can run `brew install --cask devin-cli`. For
+other platforms, see the [Devin CLI installation guide](https://docs.devin.ai/cli/).
+
+Run `devin auth login` or set `WINDSURF_API_KEY`, then install the package.
+
+<CodeGroup>
+```bash npm
+npm install -D @e2e-dev/acp
+```
+
+```bash pnpm
+pnpm add -D @e2e-dev/acp
+```
+
+```bash bun
+bun add -d @e2e-dev/acp
+```
+</CodeGroup>
+
+Add `devin()` as the default agent's executor in `e2e.config.ts`.
+
+```ts title="e2e.config.ts"
+import { devin } from '@e2e-dev/acp';
+
+export default {
+  // Keep your existing targets and settings.
+  agents: { default: { executor: devin({ model: 'swe' }) } },
+};
+```
+
+Devin resolves `model` using the same aliases, family names, and partial
+names as `devin acp --model`. To select a specific model such as SWE-2.1,
+use its name from Devin's `/model` picker. Devin can fall back to its default
+if it cannot resolve a name. If you omit `model`, Devin uses `DEVIN_MODEL`
+when set.
+
+If e2e reports that Devin does not accept MCP servers over HTTP, update
+the CLI with `devin update`. Homebrew installs can use
+`brew upgrade --cask devin-cli`.
+  </Tab>
 </Tabs>
 
-`claudeCode()` and `codex()` take these options:
+All three presets take these options:
 
 | Option | What it does |
 | --- | --- |
-| `model` | Which model to use (for example `'sonnet'`). Defaults to the agent's own default; if unsupported, the error lists available models. |
+| `model` | Which model to use. Omit it to use the agent's default. Claude Code and Codex list their offered models if the requested value is unavailable. |
 | `env` | Extra environment variables for the agent process. |
 | `system` | Extra instructions appended to the agent's initial prompt. |
 | `name` | Label shown for this executor in reports. |
 
 ### What the agent can use
 
-The agent gets the step tools only. An action taken with its own tools
-(like shell commands or web searches) isn't recorded and can't replay.
-
-- Both presets disable the agent's own tools, user MCP servers, shell commands,
-  and web search. Sessions start in an empty temp directory, and e2e's ACP
-  client provides no filesystem or terminal access.
-- e2e approves permission requests for step tools and rejects all others.
-- If the agent runs one of its own tools anyway, e2e fails the step and
-  closes the session, so later steps start clean.
+ACP sessions use a temporary directory without your project files. The e2e
+ACP client provides no filesystem or terminal access. e2e approves
+permission requests for its MCP tools and rejects requests for outside tools.
+If the agent runs an outside tool without asking, e2e fails the step and
+closes the session.
 
 <Accordion title="Per-preset isolation details">
-- **Claude Code:** no user/project/local settings, no saved sessions, and no
-  permission-prompt bypass.
-- **Codex:** read-only mode, no apps, plugins, browser, computer use, or shell
-  snapshots (which would copy environment keys to disk). If Codex spawns a
-  subagent, e2e fails the step like any other unauthorized tool.
+- **Claude Code** disables built-in tools, user and project settings, user MCP
+  servers, saved sessions, and permission-prompt bypass.
+- **Codex** uses read-only mode and disables shell commands, user MCP servers,
+  web search, apps, plugins, browser, computer use, and shell snapshots. Codex
+  can still start a subagent.
+- **Devin** uses Code mode so its e2e MCP calls can change the app. The preset
+  configures Devin to disable subagents, shell commands, file writes, web
+  fetch and search, workspace plugins, and imported settings. The preset keeps
+  the session database in its temporary directory. It isolates user MCP
+  configuration on macOS and Linux. On Windows with `WINDSURF_API_KEY`, it
+  redirects `APPDATA` to the temporary config. With a saved login on Windows,
+  Devin can still load user MCP servers. System and organization policy can
+  still apply. Devin can run built-in reads and searches such as `read` and
+  `grep` without asking under your account's OS permissions.
 </Accordion>
 
 ### Secrets

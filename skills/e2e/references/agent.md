@@ -48,9 +48,9 @@ export default {
   (exit 2) when the first test acquires `agent`. An unset key variable fails
   each model call with `MODEL_UNAVAILABLE`, a rejected key with
   `MODEL_PROVIDER_FAILED`.
-- `executor` replaces the built-in agent: `decisionExecutor()` from
-  `@e2e-dev/decision`, or `claudeCode()` / `codex()` from `@e2e-dev/acp`
-  for a coding agent the user is signed in to (no provider key).
+- `executor` replaces the built-in agent. Use `decisionExecutor()` from
+  `@e2e-dev/decision`, or use `claudeCode()`, `codex()`, or `devin()` from
+  `@e2e-dev/acp` with the coding agent's own credentials.
 - Pick an agent: `--agent <name>` on the CLI, `{ agent: '<name>' }` on a
   test, group, or one `agent.*` call; a list runs each test once per agent.
   Pair an agent with a `session` per persona.
