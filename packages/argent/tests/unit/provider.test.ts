@@ -145,6 +145,20 @@ it('downloads the pinned sim-remote when SIM_REMOTE_BIN is blank, runs it from t
   expect((await stat(path.join(bin, 'sim-remote'))).mode & 0o777).toBe(0o755);
 });
 
+it('shares one sim-remote download between acquires in parallel', async () => {
+  const fetch = serveSimRemote(FAKE);
+  // Answered late, so the second acquire looks for sim-remote while the first is still downloading it.
+  fetch.mockImplementation(() => new Promise((resolve) => setTimeout(() => resolve(new Response(FAKE)), 200)));
+  const acquire = () => argent({ device: 'iPhone 99' }).acquire(request({}, { SIM_REMOTE_BIN: undefined, PATH: '/usr/bin:/bin' }));
+  const results = await Promise.allSettled([acquire(), acquire()]);
+  expect(results).toEqual([
+    { status: 'rejected', reason: expect.objectContaining({ message: expect.stringMatching(/no simulator/) }) },
+    { status: 'rejected', reason: expect.objectContaining({ message: expect.stringMatching(/no simulator/) }) },
+  ]);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect((await recorded()).filter((call) => call.startsWith('login '))).toHaveLength(2);
+});
+
 it('refuses a downloaded sim-remote that does not match the pinned sha256, before leasing, and does not cache it', async () => {
   serveSimRemote(`${FAKE}# swapped\n`);
   await expect(argent().acquire(request({}, { SIM_REMOTE_BIN: undefined }))).rejects.toThrow(/does not match the sha256/);
