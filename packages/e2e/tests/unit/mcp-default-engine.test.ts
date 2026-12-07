@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { loadEngine } from '../../src/mcp/default-engine.ts';
+import { loadEngine } from '../../src/session/default-engine.ts';
 
 const { version } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string };
 
@@ -11,7 +11,7 @@ const { version } = JSON.parse(readFileSync(new URL('../../package.json', import
 const FACTORY = `export default (options) => ({ [Symbol.for('e2e.engine.v2')]: true, name: 'fake', options });\n`;
 
 let root: string;
-let lookup: { cwd: string; enginesDir: string };
+let lookup: { cwd: string; enginesDir: string; gateway: 'mcp' };
 
 /** Installs `name` under `dir/node_modules` with `source` as its entry, and `subpaths` as further entries, each exported under `condition`. */
 function install(dir: string, name: string, source: string, subpaths: Readonly<Record<string, string>> = {}, condition = 'default'): void {
@@ -25,7 +25,7 @@ function install(dir: string, name: string, source: string, subpaths: Readonly<R
 
 beforeEach(() => {
   root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'e2e-default-engine-')));
-  lookup = { cwd: path.join(root, 'project'), enginesDir: path.join(root, 'engines') };
+  lookup = { cwd: path.join(root, 'project'), enginesDir: path.join(root, 'engines'), gateway: 'mcp' };
   mkdirSync(lookup.cwd);
 });
 
@@ -180,10 +180,10 @@ describe('loadEngine runtime export conditions', () => {
     const program = [
       'const { loadEngine } = await import(process.argv[1]);',
       'const native = (await import("cond")).default({}).name;',
-      'const loaded = (await loadEngine({ package: "cond" }, { cwd: process.cwd(), enginesDir: process.cwd() })).name;',
+      'const loaded = (await loadEngine({ package: "cond" }, { cwd: process.cwd(), enginesDir: process.cwd(), gateway: "mcp" })).name;',
       'console.log(JSON.stringify({ native, loaded }));',
     ].join('\n');
-    const loader = new URL('../../src/mcp/default-engine.ts', import.meta.url).href;
+    const loader = new URL('../../src/session/default-engine.ts', import.meta.url).href;
     const child = spawnSync(process.execPath, [...flags, '--input-type=module', '-e', program, '--', loader], { cwd: lookup.cwd, encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '', ...env } });
     expect(child.status, child.stderr).toBe(0);
     expect(JSON.parse(child.stdout.trim())).toEqual({ native: expected, loaded: expected });
@@ -208,7 +208,7 @@ describe('loadEngine nested export conditions', () => {
   const PROGRAM = [
     'const { loadEngine } = await import(process.argv[1]);',
     'const spec = process.argv[2];',
-    'const lookup = { cwd: process.cwd(), enginesDir: process.cwd() };',
+    'const lookup = { cwd: process.cwd(), enginesDir: process.cwd(), gateway: "mcp" };',
     'const native = await import(spec).then((m) => m.default({}).name, (e) => ({ code: e.code }));',
     'const loaded = await loadEngine({ package: spec }, lookup).then((e) => e.name, (e) => ({ code: e.code, message: e.message }));',
     'console.log(JSON.stringify({ native, loaded }));',
@@ -222,7 +222,7 @@ describe('loadEngine nested export conditions', () => {
     writeFileSync(path.join(dir, 'outer.js'), FACTORY.replace('fake', 'outer'));
     writeFileSync(path.join(dir, 'other.js'), FACTORY.replace('fake', 'other'));
     writeFileSync(path.join(dir, 'inner.cjs'), FACTORY.replace('export default', 'module.exports =').replace('fake', 'inner'));
-    const loader = new URL('../../src/mcp/default-engine.ts', import.meta.url).href;
+    const loader = new URL('../../src/session/default-engine.ts', import.meta.url).href;
     const child = spawnSync(process.execPath, ['--input-type=module', '-e', PROGRAM, '--', loader, spec], { cwd: lookup.cwd, encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
     expect(child.status, child.stderr).toBe(0);
     const { native, loaded } = JSON.parse(child.stdout.trim()) as { native: unknown; loaded: unknown };

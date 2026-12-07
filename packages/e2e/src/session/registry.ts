@@ -1,5 +1,5 @@
 /**
- * The bookkeeping behind `e2e mcp`'s sessions: which exist and in what
+ * The bookkeeping behind the sessions of `e2e mcp` and `e2e session`: which exist and in what
  * phase, what each holds, the limit, and the errors a call that names a
  * session gets. A session is one entry from the moment it is admitted until
  * its attempt has closed, so the limit and the engine and config claims
@@ -11,6 +11,7 @@
 import type { EngineHandle } from '@e2e-dev/core/lib/engine/index';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
 import { uuidv7 } from '@e2e-dev/core/lib/internal/ids';
+import { sessionHints, type SessionGateway, type SessionHints } from '../session-tools/surface.ts';
 
 /** How many ended sessions keep the reason they ended, for the error a call naming one gets. */
 const ENDED_KEPT = 32;
@@ -49,11 +50,23 @@ export class SessionRegistry<S extends NamedSession> {
   /** Set once the server shuts down: nothing new is admitted, ever. */
   private draining = false;
 
-  constructor(private readonly limit: number) {}
+  private readonly hints: SessionHints;
+
+  constructor(
+    private readonly limit: number,
+    gateway: SessionGateway,
+  ) {
+    this.hints = sessionHints(gateway);
+  }
 
   /** Whether any session is live. */
   get hasLive(): boolean {
     return this.liveCount > 0;
+  }
+
+  /** Whether any session is admitted (opening, live, or closing). */
+  get hasAny(): boolean {
+    return this.entries.size > 0;
   }
 
   /** How many sessions are live. */
@@ -61,12 +74,17 @@ export class SessionRegistry<S extends NamedSession> {
     return this.live().length;
   }
 
+  /** Every currently live session, in admission order. */
+  list(): readonly S[] {
+    return this.live();
+  }
+
   /**
    * Admits a session and runs `open` for it under a fresh id. A session whose
    * open fails leaves once `open` has settled, after the host tore down what
    * it opened, so its claims hold until then.
    */
-  admit(open: (id: string) => Promise<string>): Promise<string> {
+  admit<T>(open: (id: string) => Promise<T>): Promise<T> {
     if (this.draining) return Promise.reject(new ConfigurationError('SESSION_OPEN', 'the server is shutting down; no session can open'));
     if (this.entries.size >= this.limit) return Promise.reject(this.limitReached());
     const id = uuidv7();
@@ -100,7 +118,7 @@ export class SessionRegistry<S extends NamedSession> {
       const [holderId] = holder;
       throw new ConfigurationError(
         'ENGINE_IN_USE',
-        `target "${target}" gets its engine instance from a package, so every session shares it, and session ${holderId} is driving it; create the engine in the config or a file it imports by path, or close_session ${holderId} first`,
+        `target "${target}" gets its engine instance from a package, so every session shares it, and session ${holderId} is driving it; create the engine in the config or a file it imports by path, or ${this.hints.closeSessionFirst(holderId)}`,
       );
     }
     this.require(id).engine = engine;
@@ -123,7 +141,7 @@ export class SessionRegistry<S extends NamedSession> {
       if (phase?.phase === 'live') return phase.session;
       if (phase?.phase === 'closing') throw new ConfigurationError('NO_SESSION', `session "${id}" is closing (${phase.reason})`);
       const ended = this.ended.get(id);
-      if (ended !== undefined) throw new ConfigurationError('NO_SESSION', `session "${id}" ended: ${ended}; call open_session for a new one`);
+      if (ended !== undefined) throw new ConfigurationError('NO_SESSION', `session "${id}" ended: ${ended}; call ${this.hints.openName} for a new one`);
       const live = this.live();
       throw new ConfigurationError('NO_SESSION', `session "${id}" is not open; ${live.length === 0 ? 'no session is open' : `open: ${describe(live)}`}`);
     }
@@ -131,9 +149,9 @@ export class SessionRegistry<S extends NamedSession> {
     const [only] = live;
     if (only === undefined) {
       const previous = [...this.ended.values()].at(-1);
-      throw new ConfigurationError('NO_SESSION', `no session is open; call open_session first${previous === undefined ? '' : ` (the previous session ended: ${previous})`}`);
+      throw new ConfigurationError('NO_SESSION', `no session is open; call ${this.hints.openName} first${previous === undefined ? '' : ` (the previous session ended: ${previous})`}`);
     }
-    if (live.length > 1) throw new ConfigurationError('SESSION_REQUIRED', `${live.length} sessions are open; pass session to name one: ${describe(live)}`);
+    if (live.length > 1) throw new ConfigurationError('SESSION_REQUIRED', `${live.length} sessions are open; ${this.hints.passSessionPrompt}: ${describe(live)}`);
     return only;
   }
 
@@ -159,8 +177,17 @@ export class SessionRegistry<S extends NamedSession> {
    * admits nothing from then on, so no session starts an app or a browser
    * while the server goes away. Returns what each close it ran reported.
    */
-  async closeAll(reason: string, teardown: (session: S) => Promise<string>): Promise<string[]> {
+  closeAll(reason: string, teardown: (session: S) => Promise<string>): Promise<string[]> {
     this.draining = true;
+    return this.closeEvery(reason, teardown);
+  }
+
+  /**
+   * Closes every session once the opens still running have settled, and
+   * keeps admitting new ones: a user closing all sessions, not a server going
+   * away. Returns what each close it ran reported.
+   */
+  async closeEvery(reason: string, teardown: (session: S) => Promise<string>): Promise<string[]> {
     await Promise.allSettled([...this.entries.values()].map((entry) => entry.opened));
     const closing = [...this.entries.values()].map((entry) => entry.phase).filter((phase) => phase.phase === 'closing');
     const summaries = await Promise.all(this.live().map((session) => this.close(session.id, reason, teardown)));
@@ -191,7 +218,7 @@ export class SessionRegistry<S extends NamedSession> {
     );
     return new ConfigurationError(
       'SESSION_OPEN',
-      `no session slot is free (e2e mcp --max-sessions ${this.limit}): ${slots.join(', ')}; close_session one first`,
+      `no session slot is free (${this.hints.maxSessionsFlag(this.limit)}): ${slots.join(', ')}; ${this.hints.closeOneFirst}`,
     );
   }
 

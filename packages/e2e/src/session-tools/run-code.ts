@@ -35,6 +35,7 @@ import { SoftFailures } from '@e2e-dev/core/lib/expect/soft';
 import { expect } from '../expect/index.ts';
 import { KeptFailure, Recorder, type Outcome } from './code-recorder.ts';
 import { asRunCodeCall, queueRunCodeMicrotask } from './code-strays.ts';
+import { sessionHints, type SessionGateway } from './surface.ts';
 
 /** How long one screen action or matcher may wait unless the call says otherwise, in milliseconds. */
 const RUN_CODE_TIMEOUT_MS = 5_000;
@@ -60,14 +61,16 @@ export interface RunCodeSession {
 }
 
 interface RunCodeOptions extends RunCodeSession {
+  /** Which gateway serves the session, for the names the API lines use. */
+  readonly gateway: SessionGateway;
   /** The session step, observed once the code ran. */
   readonly context: Pick<StepExecutorContext, 'observe'>;
   /** The session's presenter, so the screen comes back as changes since the one the agent holds. */
   readonly screen: Pick<ScreenPresenter, 'update'>;
   /** Told the source of every line that passed and is not a read, in the order they ran, for `test_lines`. */
   readonly record?: ((passed: readonly string[]) => void) | undefined;
-  /** Told the code a call failed with, for the session's count of failures by code. */
-  readonly onFailed?: ((code: string) => void) | undefined;
+  /** Told the code and cause a call failed with, for usage counting and error classification. */
+  readonly onFailed?: ((code: string, cause: unknown) => void) | undefined;
 }
 
 interface RunCodeArgs {
@@ -91,8 +94,13 @@ interface Ended {
 }
 
 /** What `run_code`'s code may call, as the session's opening and the tool's description both spell it. */
-export function runCodeApi(session: RunCodeSession): readonly string[] {
-  return [...RUN_CODE_API, contextLine(session)];
+export function runCodeApi(session: RunCodeSession, gateway: SessionGateway): readonly string[] {
+  const hints = sessionHints(gateway);
+  return [
+    ...RUN_CODE_API,
+    `Secrets: fill(credentials.user('name').password) and fill(secrets.get('name')) fill a configured value; credentials.user('name').username is the username. The names are the ones ${hints.openName} lists.`,
+    contextLine(session),
+  ];
 }
 
 /** What `context` holds: the core members, the window ones where the engine has screens, and what the engine adds, read off the context itself. */
@@ -117,7 +125,6 @@ const RUN_CODE_API: readonly string[] = [
   'expect(locator): toBeVisible, toBeHidden, toBeEnabled, toBeDisabled, toBeEditable, toBeChecked, toHaveText, toContainText, toHaveValue, toHaveAttribute, toHaveCount, toHaveAccessibleName, toHaveRole, with .not. expect(context): the matchers its engine attaches, such as toHaveURL and toHaveTitle on a browser. expect(value): toBe, toEqual, toContain, toMatch, toHaveLength, toBeGreaterThan, toBeLessThan, toBeTruthy.',
   'app: open(path?), restart(), clearState(), back().',
   "services: the config's services by name, the same as the services fixture. Their functions are async, so await them: await services.email.sent().",
-  "Secrets: fill(credentials.user('name').password) and fill(secrets.get('name')) fill a configured value; credentials.user('name').username is the username. The names are the ones open_session lists.",
 ];
 
 function scopeNames(): string {
@@ -136,7 +143,7 @@ export function runCodeTool(options: RunCodeOptions): ToolSet[string] {
       'It is ordinary JavaScript in Node, so variables, loops, conditionals, try/catch, functions, and await import() of a Node built-in or a file by its absolute path work. Read values, compute on them, and act on what you find in one call:',
       "const rows = screen.getByRole('listitem'); const prices = (await rows.allTextContents()).map((text) => Number(text.match(/\\$([\\d.]+)/)[1])); return { prices, sorted: prices.every((price, i) => i === 0 || prices[i - 1] <= price) };",
       'return a JSON value to get it back; console.log lines come back too. The result lists each test line the code ran, then what changed on screen.',
-      ...runCodeApi(options),
+      ...runCodeApi(options, options.gateway),
       `Actions and matchers wait like a test: on screen each waits timeout ms by default, and a timeout in a line's own options replaces it, so a loop rarely needs a sleep. Without timeout each waits ${String(RUN_CODE_TIMEOUT_MS)} ms, or the config's timeout when that is shorter.`,
       'A line that fails throws the error a test gets, whose code is the runner code (LOCATOR_NOT_FOUND, ASSERTION_FAILED, ...); uncaught, it stops the code and the app stays where it is. Await each line: a failure nothing awaited fails the call.',
       "Lines that pass, except reads, join test_lines' draft in the order they ran.",
@@ -187,25 +194,25 @@ async function runCode(options: RunCodeOptions, args: RunCodeArgs, signal: Abort
   const deadline = setTimeout(() => stop.abort(), PROGRAM_TIMEOUT_MS);
   try {
     const body = compile(args.code, Object.keys(own), Object.keys(aliases));
-    const call = asRunCodeCall(
-      (cause) => {
-        stray.push({ cause });
-        strayed(cause);
-      },
-      () => body(scope),
-    );
-    end = call.end;
-    // The code is left behind at a cancel, the timeout, or a stray error: it may never settle.
-    const run = (): Promise<unknown> => {
-      const result = Promise.race([call.result, firstStray]);
-      return signal === undefined ? result : withAbort(result, signal, cancelledError);
-    };
     const timedOut = (): Error => {
       stop.abort();
       return new TestError('ACTION_FAILED', `run_code: the code did not finish within ${String(PROGRAM_TIMEOUT_MS)} ms`);
     };
     // The cap ends with the race, so the session's budget is its own again whatever the code does.
-    value = await attempt.budget.capped(PROGRAM_TIMEOUT_MS, () => withTimeout(run(), PROGRAM_TIMEOUT_MS, timedOut), cut);
+    value = await attempt.budget.capped(PROGRAM_TIMEOUT_MS, () => {
+      // Started inside the cap: the code's first call on the app runs before its first await, and must follow the cancel too.
+      const call = asRunCodeCall(
+        (cause) => {
+          stray.push({ cause });
+          strayed(cause);
+        },
+        () => body(scope),
+      );
+      end = call.end;
+      // The code is left behind at a cancel, the timeout, or a stray error: it may never settle.
+      const result = Promise.race([call.result, firstStray]);
+      return withTimeout(signal === undefined ? result : withAbort(result, signal, cancelledError), PROGRAM_TIMEOUT_MS, timedOut);
+    }, cut);
   } catch (cause) {
     thrown = { cause };
     if (stray.length > 0 && stray[0]?.cause === cause) stop.abort();
@@ -221,7 +228,7 @@ async function runCode(options: RunCodeOptions, args: RunCodeArgs, signal: Abort
   const failure = thrown ?? lost ?? stray[0] ?? (softFailure === undefined ? undefined : { cause: softFailure });
   const ended: Ended = { value: failure === undefined ? plain(value) : undefined, error: failure === undefined ? undefined : describe(failure.cause, Object.keys(own)), logs, notes };
   const { outcomes } = recorder;
-  if (ended.error !== undefined) options.onFailed?.(ended.error.code ?? 'ERROR');
+  if (ended.error !== undefined) options.onFailed?.(ended.error.code ?? 'ERROR', failure?.cause);
   options.record?.(outcomes.flatMap((outcome) => ('error' in outcome || outcome.read ? [] : [outcome.source])));
   let screen: string;
   try {

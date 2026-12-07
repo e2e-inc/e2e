@@ -16,7 +16,8 @@ import type { SerializedError } from '@e2e-dev/core/lib/internal/errors';
 import type { AttemptRecord, ResultRecord, RunError, SerialAttemptRecord, SerialGroupRecord, SerialMemberRecord, WireResultRecord } from '@e2e-dev/core/lib/run/records';
 import type { SerialAttemptStart } from '../serial.ts';
 import type { McpToolResult } from '../../session-tools/tools.ts';
-import type { HeldTestOpening } from '../step-attachment-wire.ts';
+import type { SessionGateway } from '../../session-tools/surface.ts';
+import type { HeldTestOpening, HeldTestToolDetail } from '../step-attachment-wire.ts';
 import type { StepHold } from '../step-hold.ts';
 import type { StepProgress } from '@e2e-dev/core/lib/run/steps';
 import type { ServiceReply, ServiceWire } from '../services.ts';
@@ -183,6 +184,7 @@ export type StepAttachmentRequest =
       readonly holdId: string;
       readonly attachId: string;
       readonly sessionId: string;
+      readonly gateway: SessionGateway;
     }
   | { readonly kind: 'detail'; readonly attachmentId: string; readonly name: string }
   | {
@@ -356,8 +358,8 @@ type LogsReplyMessage = {
  */
 export type StepAttachmentResponse =
   | { readonly kind: 'attach'; readonly opening: HeldTestOpening }
-  | { readonly kind: 'detail'; readonly text: string }
-  | { readonly kind: 'call'; readonly result: McpToolResult; readonly errorCode: string | undefined }
+  | ({ readonly kind: 'detail' } & HeldTestToolDetail)
+  | { readonly kind: 'call'; readonly result: McpToolResult; readonly errorCode: string | undefined; readonly errorCategory?: SerializedError['category'] | undefined }
   | { readonly kind: 'detach'; readonly recording?: string }
   | { readonly kind: 'error'; readonly error: Pick<SerializedError, 'category' | 'code' | 'message'> };
 

@@ -1,15 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
-import type { McpSessionSummary } from '../../src/mcp/usage.ts';
+import type { McpSessionSummary } from '../../src/session/usage.ts';
 import type { ReportExplore } from '../../src/report/build.ts';
 import {
   cliSessionEvent,
   EVENT_CLI_SESSION,
   EVENT_INIT_COMPLETED,
+  EVENT_LIVE_SESSION,
   EVENT_MCP_SESSION,
   EVENT_RUN_COMPLETED,
   EVENT_UPGRADE_COMPLETED,
   initCompletedEvent,
+  liveSessionEvent,
   mcpSessionEvent,
   runCompletedEvent,
   upgradeCompletedEvent,
@@ -600,6 +602,15 @@ describe('the MCP session event', () => {
     });
     expect(JSON.stringify(event)).not.toContain('acme');
     expect(mcpSessionEvent(summary(), undefined).properties).toMatchObject({ client: null, client_version: null });
+  });
+
+  it('sends an e2e session session as its own event, with the MCP properties and no client', () => {
+    const { client: _client, client_version: _version, ...shared } = mcpSessionEvent(summary(), undefined).properties;
+    const event = liveSessionEvent(summary());
+    expect(event).toEqual({ name: EVENT_LIVE_SESSION, properties: shared });
+    expect(EVENT_LIVE_SESSION).toBe('e2e_session');
+    expect(event.properties).not.toHaveProperty('client');
+    expect(event.properties).not.toHaveProperty('client_version');
   });
 
   it("counts the session's own tools under their names", () => {

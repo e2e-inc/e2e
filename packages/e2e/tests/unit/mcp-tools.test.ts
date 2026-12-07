@@ -47,13 +47,13 @@ describe('firstScreenLine', () => {
   const observation = { revision: 'b1', text: '#n1 document "Home"\n #n2 button "Save"', truncated: false, path: '/', viewport: { width: 1280, height: 720 } };
 
   it('names the screen, says results are changes against it, and points at observe', () => {
-    expect(firstScreenLine(new ScreenPresenter(), observation)).toBe(
+    expect(firstScreenLine(new ScreenPresenter(), observation, 'mcp')).toBe(
       'Screen: revision b1, path /, 2 nodes, not listed. Action results report changes against it; call {tool: "observe"} lists its nodes.',
     );
   });
 
   it('points at screenshot when the screen has no tree to list', () => {
-    expect(firstScreenLine(new ScreenPresenter(), { ...observation, text: '[semantic capture unavailable: no nodes were read]', treeUnavailable: true })).toBe(
+    expect(firstScreenLine(new ScreenPresenter(), { ...observation, text: '[semantic capture unavailable: no nodes were read]', treeUnavailable: true }, 'mcp')).toBe(
       'Screen: revision b1, path /, semantic capture unavailable; call {tool: "screenshot"} shows it.',
     );
   });
@@ -77,7 +77,7 @@ describe('invokeTool', () => {
   it('does not run a tool whose request was cancelled while queued', async () => {
     const execute = vi.fn(async () => 'never');
     const reason = new Error('cancelled before dispatch');
-    await expect(invokeTool('tap', { ...tap, execute }, { target: 'n4' }, { signal: AbortSignal.abort(reason) })).rejects.toMatchObject({ code: 'CANCELLED' });
+    await expect(invokeTool('tap', { ...tap, execute }, { target: 'n4' }, { signal: AbortSignal.abort(reason) }, 'mcp')).rejects.toMatchObject({ code: 'CANCELLED' });
     expect(execute).not.toHaveBeenCalled();
   });
 
@@ -88,7 +88,7 @@ describe('invokeTool', () => {
     const inputSchema = z.object({ target: z.string() }).superRefine(async () => {
       controller.abort(reason);
     });
-    await expect(invokeTool('tap', { ...tap, inputSchema, execute }, { target: 'n4' }, { signal: controller.signal })).rejects.toMatchObject({ code: 'CANCELLED' });
+    await expect(invokeTool('tap', { ...tap, inputSchema, execute }, { target: 'n4' }, { signal: controller.signal }, 'mcp')).rejects.toMatchObject({ code: 'CANCELLED' });
     expect(execute).not.toHaveBeenCalled();
   });
 
@@ -101,18 +101,18 @@ describe('invokeTool', () => {
         return 'never';
       },
     };
-    await expect(invokeTool('tap', guarded, { target: 5 }, extra)).rejects.toMatchObject({
+    await expect(invokeTool('tap', guarded, { target: 5 }, extra, 'mcp')).rejects.toMatchObject({
       code: 'INVALID_ARGUMENT',
       message: expect.stringMatching(/^call tap: target: .*; tools \{tool: "tap"\} shows its arguments$/),
     });
-    await expect(invokeTool('tap', guarded, {}, extra)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(invokeTool('tap', guarded, {}, extra, 'mcp')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     expect(ran).toBe(false);
   });
 
   it('refuses an argument a grammar tool does not declare, before anything is dispatched', async () => {
     const { context, dispatched } = fakeExecutorContext();
     const grammar = createGrammarTools(context);
-    await expect(invokeTool('tap', grammar['tap']!, { target: 'n4', force: true }, extra)).rejects.toMatchObject({
+    await expect(invokeTool('tap', grammar['tap']!, { target: 'n4', force: true }, extra, 'mcp')).rejects.toMatchObject({
       code: 'INVALID_ARGUMENT',
       message: 'call tap: Unrecognized key: "force"; tools {tool: "tap"} shows its arguments',
     });
@@ -123,6 +123,7 @@ describe('invokeTool', () => {
     const { context, dispatched } = fakeExecutorContext();
     const resolveNow = vi.fn(async () => []);
     const { tools } = createSessionCatalog({
+      gateway: 'mcp',
       context,
       screen: new ScreenPresenter(),
       locator: { resolveNow } as never,
@@ -134,11 +135,11 @@ describe('invokeTool', () => {
       recorder: undefined,
       warn: () => undefined,
     });
-    await expect(invokeTool('observe', tools['observe']!, { verbose: true }, extra)).rejects.toMatchObject({
+    await expect(invokeTool('observe', tools['observe']!, { verbose: true }, extra, 'mcp')).rejects.toMatchObject({
       code: 'INVALID_ARGUMENT',
       message: 'call observe: Unrecognized key: "verbose"; tools {tool: "observe"} shows its arguments',
     });
-    await expect(invokeTool('locate', tools['locate']!, { role: 'button', selector: '#save' }, extra)).rejects.toMatchObject({
+    await expect(invokeTool('locate', tools['locate']!, { role: 'button', selector: '#save' }, extra, 'mcp')).rejects.toMatchObject({
       code: 'INVALID_ARGUMENT',
       message: 'call locate: Unrecognized key: "selector"; tools {tool: "locate"} shows its arguments',
     });
@@ -150,6 +151,7 @@ describe('invokeTool', () => {
     const { context } = fakeExecutorContext();
     const warn = vi.fn();
     const catalog = createSessionCatalog({
+      gateway: 'mcp',
       context,
       screen: new ScreenPresenter(),
       locator: {} as never,
@@ -175,12 +177,12 @@ describe('invokeTool', () => {
         throw new TestError('LOCATOR_NOT_FOUND', 'no observation has been captured yet');
       },
     };
-    await expect(invokeTool('observe', failing, {}, extra)).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+    await expect(invokeTool('observe', failing, {}, extra, 'mcp')).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
   });
 
   it('refuses a tool without an execute function', async () => {
     const inert: ToolSet[string] = { description: 'x', inputSchema: z.object({}) };
-    await expect(invokeTool('inert', inert, {}, extra)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    await expect(invokeTool('inert', inert, {}, extra, 'mcp')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
   });
 });
 

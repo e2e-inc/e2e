@@ -45,6 +45,7 @@ describe('SessionRecorder', () => {
       outDir,
       operation,
       timeoutMs: 1_000,
+      closeName: 'close_session',
     });
 
   beforeEach(() => {
