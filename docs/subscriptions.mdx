@@ -1,6 +1,6 @@
 ---
 title: Subscriptions
-description: "Run AI test steps on a plan you already pay for, such as ChatGPT Plus or Pro, GitHub Copilot, OpenCode Console, SuperGrok, Claude Max or Team credits, or a Claude Code, Codex, or Devin login."
+description: "Run AI test steps with your existing subscription or an ACP coding agent such as Claude Code, Codex, Devin, or Antigravity."
 "og:image": "https://e2e.com/docs/images/og/subscriptions.png?v=174d49a0e9"
 "twitter:image": "https://e2e.com/docs/images/og/subscriptions.png?v=174d49a0e9"
 ---
@@ -15,7 +15,7 @@ the plan's model into `e2e.config.ts`.
 | OpenCode Console (OpenCode Zen and OpenCode Go) | `npx e2e login opencode-console` |
 | SuperGrok or X Premium+ | `npx e2e login spacexsi` |
 | Claude Max or Team (Claude Code) | API key, paid from the plan's monthly API credits, not its usage limits |
-| Claude Code, Codex, or Devin login | [Run steps on your coding agent](#use-your-coding-agent) |
+| Claude Code, Codex, Devin, or Antigravity login | [Run steps on your coding agent](#use-your-coding-agent) |
 
 ## Set up
 
@@ -235,96 +235,13 @@ rotating refresh token works there only for a limited time.
 
 ## Use your coding agent
 
-`@e2e-dev/acp` runs every agent step and [`e2e explore`](/explore) on
-Claude Code, Codex, or Devin over the
-[Agent Client Protocol](https://agentclientprotocol.com). The agent signs in
-with its own login or API key, so e2e needs no model provider.
+`@e2e-dev/acp` runs agent steps and `e2e explore` through a coding agent's
+own login or API key. Use `acp({ command, args, env })` to launch an agent
+that speaks the Agent Client Protocol over stdio and accepts the e2e MCP
+server. Claude Code and Codex also have presets that configure their adapters.
+[Agent Client Protocol](https://agentclientprotocol.com)
 
-The agent gets `complete_step` and the built-in agent's action tools for
-the verbs the target's engine supports. The runner records every action, so
-steps replay from the [cache](/cache) without the agent. Your tests don't
-change.
-
-<Tabs>
-  <Tab title="Claude Code">
-Install the package and Zed's Claude Code adapter. Sign in with `claude`, or
-set `ANTHROPIC_API_KEY`.
-
-<CodeGroup>
-```bash npm
-npm install -D @e2e-dev/acp @agentclientprotocol/claude-agent-acp
-```
-
-```bash pnpm
-pnpm add -D @e2e-dev/acp @agentclientprotocol/claude-agent-acp
-```
-
-```bash bun
-bun add -d @e2e-dev/acp @agentclientprotocol/claude-agent-acp
-```
-</CodeGroup>
-
-```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
-import { web } from '@e2e-dev/web';
-import { claudeCode } from '@e2e-dev/acp';
-
-export default {
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
-  agents: { default: { executor: claudeCode({ model: 'sonnet' }) } },
-} satisfies E2EConfig;
-```
-  </Tab>
-  <Tab title="Codex">
-Install the package and the Codex adapter, then sign in with `codex login`,
-or set `OPENAI_API_KEY` or `CODEX_API_KEY`. When Codex has no login,
-`codex()` can sign it in with that key. Codex keeps it as its login until
-you run `codex logout`. The default store saves it in `CODEX_HOME/auth.json`.
-See the [environment reference](/reference/environment#model) for key precedence
-and sign-in rules.
-
-If `APP_SERVER_LOGS` has a non-empty value, use a saved login. `codex()` skips
-API-key sign-in because the adapter would log credentials in plaintext.
-
-To keep both environment keys out of Codex, pass
-`env: { CODEX_API_KEY: '', OPENAI_API_KEY: '' }`. This leaves any saved login
-in place. On a fresh `CODEX_HOME`, run the first session alone so Codex sets up
-its local state cleanly.
-
-<CodeGroup>
-```bash npm
-npm install -D @e2e-dev/acp @agentclientprotocol/codex-acp
-```
-
-```bash pnpm
-pnpm add -D @e2e-dev/acp @agentclientprotocol/codex-acp
-```
-
-```bash bun
-bun add -d @e2e-dev/acp @agentclientprotocol/codex-acp
-```
-</CodeGroup>
-
-```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
-import { web } from '@e2e-dev/web';
-import { codex } from '@e2e-dev/acp';
-
-export default {
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
-  agents: { default: { executor: codex() } },
-} satisfies E2EConfig;
-```
-  </Tab>
-  <Tab title="Devin">
-Available from `@e2e-dev/acp` 0.1.6.
-
-Install the latest Devin CLI and make sure `devin` is on your `PATH`.
-On macOS or Linux, run `curl -fsSL https://cli.devin.ai/install.sh | bash`.
-On macOS with Homebrew, you can run `brew install --cask devin-cli`. For
-other platforms, see the [Devin CLI installation guide](https://docs.devin.ai/cli/).
-
-Run `devin auth login` or set `WINDSURF_API_KEY`, then install the package.
+### Install the executor
 
 <CodeGroup>
 ```bash npm
@@ -340,64 +257,206 @@ bun add -d @e2e-dev/acp
 ```
 </CodeGroup>
 
-Use `acp()` to start Devin CLI as the default agent's executor in
-`e2e.config.ts`.
+### Choose your agent
+
+Add the snippet for your agent to `e2e.config.ts` and set
+`agents.default.executor` to `executor`.
+
+<Tabs>
+  <Tab title="Claude Code">
+Install the Claude Code ACP adapter. Sign in with `claude` or set
+`ANTHROPIC_API_KEY`.
+
+<CodeGroup>
+```bash npm
+npm install -D @agentclientprotocol/claude-agent-acp
+```
+
+```bash pnpm
+pnpm add -D @agentclientprotocol/claude-agent-acp
+```
+
+```bash bun
+bun add -d @agentclientprotocol/claude-agent-acp
+```
+</CodeGroup>
+
+```ts title="e2e.config.ts"
+import { claudeCode } from '@e2e-dev/acp';
+
+const executor = claudeCode({ model: 'sonnet' });
+```
+  </Tab>
+  <Tab title="Codex">
+Install the Codex ACP adapter, then run `codex login` or set
+`CODEX_API_KEY` or `OPENAI_API_KEY`.
+
+<CodeGroup>
+```bash npm
+npm install -D @agentclientprotocol/codex-acp
+```
+
+```bash pnpm
+pnpm add -D @agentclientprotocol/codex-acp
+```
+
+```bash bun
+bun add -d @agentclientprotocol/codex-acp
+```
+</CodeGroup>
+
+```ts title="e2e.config.ts"
+import { codex } from '@e2e-dev/acp';
+
+const executor = codex();
+```
+
+<Accordion title="Codex sign-in options">
+If Codex has no saved login, `codex()` can sign it in with an API key.
+Codex keeps that login until `codex logout`. The default store is
+`CODEX_HOME/auth.json`. On a fresh `CODEX_HOME`, run the first session alone
+so Codex can set up its local state. [Key precedence and sign-in rules](/reference/environment#model)
+
+Use a saved login when `APP_SERVER_LOGS` has a non-empty value, since the
+adapter would log credentials during API-key sign-in. To keep both keys
+out of the Codex process, pass `env: { CODEX_API_KEY: '', OPENAI_API_KEY: '' }`.
+</Accordion>
+  </Tab>
+  <Tab title="Devin">
+Available from `@e2e-dev/acp` 0.1.6.
+
+Install the latest Devin CLI and put `devin` on your `PATH`. On macOS or
+Linux, run `curl -fsSL https://cli.devin.ai/install.sh | bash`. With
+Homebrew, run `brew install --cask devin-cli`. Run `devin auth login` or
+set `WINDSURF_API_KEY`. [Devin CLI installation guide](https://docs.devin.ai/cli/)
 
 ```ts title="e2e.config.ts"
 import { acp } from '@e2e-dev/acp';
 
-export default {
-  // Keep your existing targets and settings.
-  agents: {
-    default: { executor: acp({ command: 'devin', args: ['acp', '--model', 'swe'] }) },
-  },
-};
+const executor = acp({ command: 'devin', args: ['acp', '--model', 'swe'] });
 ```
 
-Pass `--model` in `args` to let Devin resolve aliases, family names, and
-partial names. To select a specific model such as SWE-2.1, use its name
-from Devin's `/model` picker. Devin can fall back to its default if it cannot
-resolve a name. If you omit `--model`, Devin uses `DEVIN_MODEL` when set.
+`--model` lets Devin resolve `swe` and other family names or aliases. For a
+specific model such as SWE-2.1, use the name in Devin's `/model` picker.
+Devin can fall back to its default if it cannot resolve the name. You can
+also omit `--model` and set `env: { DEVIN_MODEL: 'swe' }`. [Devin ACP options](https://docs.devin.ai/cli/reference/commands.md#devin-acp)
 
-To update an existing install, run `devin update`. For Homebrew installs,
-run `brew upgrade --cask devin-cli`.
+If Devin cannot connect to the e2e tools, update with `devin update` or
+`brew upgrade --cask devin-cli` for a Homebrew install.
+  </Tab>
+  <Tab title="Antigravity">
+Available from `@e2e-dev/acp` 0.1.6.
+
+Install Antigravity CLI and put `agy` on your `PATH`.
+[Antigravity CLI installation](https://antigravity.google/docs/install/?tab=cli)
+
+Run `agy acp --login`. [Antigravity ACP setup](https://antigravity.google/docs/cli/acp/#quick-start)
+
+```ts title="e2e.config.ts"
+import { acp } from '@e2e-dev/acp';
+
+const executor = acp({ command: 'agy', args: ['acp'] });
+```
+  </Tab>
+  <Tab title="Other ACP agents">
+Install the agent or its adapter, then sign in with its CLI or set the
+environment variable it uses for authentication. Look up the command that
+starts its ACP server on stdio. If you already use the agent in an ACP
+editor, copy its executable, arguments, and environment settings.
+[Find agents in the ACP Registry](https://agentclientprotocol.com/get-started/registry)
+
+For example, if the launch command is `my-agent --acp`, use this config
+and replace the command and arguments with yours.
+
+```ts title="e2e.config.ts"
+import { acp } from '@e2e-dev/acp';
+
+const executor = acp({ command: 'my-agent', args: ['--acp'] });
+```
+
+Use an executable on `PATH` or its absolute path in `command`. Put each
+argument in a separate `args` entry. If the agent needs environment overrides,
+pass them in `env`. e2e adds them to the environment it gives the agent.
+
+The agent must accept the MCP server e2e supplies when it opens the session.
+e2e uses loopback HTTP if the agent advertises MCP over HTTP. Starting with
+`@e2e-dev/acp` 0.1.6, e2e uses stdio otherwise. The agent must report tool
+calls with structured server and tool names that e2e can recognize.
+[ACP session setup](https://agentclientprotocol.com/protocol/v1/session-setup#mcp-servers)
   </Tab>
 </Tabs>
 
-`acp()` starts an agent's ACP command over stdio. Pass its executable in
-`command` and its command-line arguments in `args`. The agent connects to
-the step tools over HTTP if it advertises HTTP support for MCP. Otherwise,
-it connects over stdio, available from `@e2e-dev/acp` 0.1.6.
+```ts title="e2e.config.ts"
+export default {
+  // Keep your existing targets and settings.
+  agents: { default: { executor } },
+};
+```
 
-For [Antigravity CLI](https://antigravity.google/docs/cli/acp/), sign in
-with `agy acp --login`, then use `acp({ command: 'agy', args: ['acp'] })`
-as the executor. Available from `@e2e-dev/acp` 0.1.6.
-
-The executors also take these options.
+<Accordion title="Executor options">
+For CLI model aliases, use the agent's model flag in `args` or its model
+environment variable in `env`.
 
 | Option | What it does |
 | --- | --- |
-| `model` | An exact value from the agent's session model options. If the value is unavailable, e2e lists the options the agent reported. Omit it to leave model selection to the agent. |
-| `env` | Extra environment variables for the agent process. |
-| `system` | Extra instructions appended to the agent's initial prompt. |
-| `name` | Label shown for this executor in reports. |
+| `model` | Select an exact ID from the agent's ACP session options. Omit it to use the agent's default. |
+| `env` | Add or override environment variables for the agent process. |
+| `system` | Append instructions to the agent's rules for its first step. |
+| `name` | Set the executor label in reports. |
+| `mode` | Select an ACP session mode by ID. Available on `acp()`. |
+| `sessionMeta` | Send the agent's documented options in ACP session metadata. Available on `acp()`. |
+</Accordion>
+
+### Check that the agent can run a step
+
+Pick a test with an `agent.act` step that changes something in your app and
+an `expect` that checks the result. Run it with `--no-cache` to start the
+agent even if the step has a recording. Use your test's path in the command.
+[Write an agent step](/quickstart#add-an-agent-step)
+
+<CodeGroup>
+```bash npm
+npx e2e run --no-cache tests/agent.e2e.ts
+```
+
+```bash pnpm
+pnpm exec e2e run --no-cache tests/agent.e2e.ts
+```
+
+```bash bun
+bunx e2e run --no-cache tests/agent.e2e.ts
+```
+</CodeGroup>
+
+<Accordion title="Troubleshoot an ACP run">
+Add `--trace=on` to keep a trace with the ACP transcript.
+
+| What you see | What to check |
+| --- | --- |
+| e2e cannot start the agent | Check `command` and `args` against the CLI's ACP launch instructions. Try an absolute executable path if the runner uses a different `PATH`. |
+| The agent is signed out | Sign in with the agent's CLI as the account running e2e, or set the agent's API key variable in the runner environment. |
+| The agent does not offer the model | Use an ID listed in the error, or omit `model` and select it with the agent's own CLI options. |
+| The agent cannot find the step tools | Check that the CLI version accepts MCP servers supplied by an ACP client. |
+| `POLICY_DENIED` | Check the reported tool. If it belongs to the agent, disable it in the agent's settings. If it belongs to e2e, the agent may report its identity in a form this version of e2e cannot recognize. |
+</Accordion>
 
 ### What the agent can use
 
-ACP sessions use a temporary directory without your project files. The e2e
-ACP client provides no filesystem or terminal access. e2e approves requests
-it can identify as calls to its MCP server or discovery of its tools. If
-the agent runs a tool without asking and e2e cannot identify it as its own,
-e2e fails the step and closes the session.
+e2e gives the ACP session a temporary working directory and provides no
+ACP filesystem or terminal access. The agent process runs with your OS
+permissions and can load its own tools and settings. e2e approves requests
+it recognizes as calls to its MCP server or discovery of its tools. If the
+agent reports running another tool without asking, e2e fails the step and
+closes the session.
 
 <Accordion title="Agent isolation details">
-- **Claude Code** disables built-in tools, user and project settings, user MCP
+- **`claudeCode()`** disables built-in tools, user and project settings, user MCP
   servers, saved sessions, and permission-prompt bypass.
-- **Codex** uses read-only mode and disables shell commands, user MCP servers,
+- **`codex()`** uses read-only mode and disables shell commands, user MCP servers,
   web search, apps, plugins, browser, computer use, and shell snapshots. Codex
   can still start a subagent.
-- **Devin** uses Code mode so its e2e MCP calls can change the app. When
-  `command` names the `devin` executable, e2e configures Devin to disable
+- **Devin** defaults to Code mode, which lets its e2e MCP calls change the app.
+  When `command` names the `devin` executable, e2e configures Devin to disable
   subagents, shell commands, file writes, web fetch and search, workspace
   plugins, and imported settings. It keeps the session database in its
   temporary directory and isolates user MCP configuration on macOS and
@@ -406,9 +465,9 @@ e2e fails the step and closes the session.
   MCP servers. System and organization policy can still apply. Devin can run
   built-in reads and searches such as `read` and `grep` without asking under
   your account's OS permissions.
-- **Antigravity** uses a unique MCP server name for each session. e2e checks
-  that each programmatic tool name belongs to that server and names an offered
-  tool. Antigravity can still load its own tools and settings.
+- **Antigravity** gets a unique MCP server name for each session when `command`
+  names the `agy` executable. Antigravity can still load its own tools and
+  settings.
 </Accordion>
 
 ### Secrets

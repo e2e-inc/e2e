@@ -49,10 +49,12 @@ export default {
   each model call with `MODEL_UNAVAILABLE`, a rejected key with
   `MODEL_PROVIDER_FAILED`.
 - `executor` replaces the built-in agent. Use `decisionExecutor()` from
-  `@e2e-dev/decision`, or use `acp()`, `claudeCode()`, or `codex()` from
-  `@e2e-dev/acp` with the coding agent's own credentials. For Devin, use
-  `acp({ command: 'devin', args: ['acp', '--model', 'swe'] })`. For Antigravity,
-  use `acp({ command: 'agy', args: ['acp'] })`.
+  `@e2e-dev/decision` or `acp({ command, args, env })` from `@e2e-dev/acp`.
+  Pass the agent's stdio ACP command. Use the agent's own login or API key.
+  For Devin, use `acp({ command: 'devin', args: ['acp', '--model', 'swe'] })`.
+  For Antigravity, use `acp({ command: 'agy', args: ['acp'] })`.
+  For Claude Code and Codex, `@e2e-dev/acp` also exports `claudeCode()` and
+  `codex()`.
 - Pick an agent: `--agent <name>` on the CLI, `{ agent: '<name>' }` on a
   test, group, or one `agent.*` call; a list runs each test once per agent.
   Pair an agent with a `session` per persona.
