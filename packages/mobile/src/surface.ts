@@ -2118,7 +2118,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       budget,
     );
     const read = projected.viewport;
-    // One capture: its logical size (simulators only) confirms the tree's size as the screen, else the learned size stands.
+    // One capture: its logical size (simulators only) confirms the tree's size as the screen, else the learned size stands (a resize that is not a rotation, with no observe() before the screenshot, is then masked by the old size on a device).
     const confirmed = screen !== undefined && read !== undefined && sameScreen(read, screen);
     if (confirmed) this.knownViewport = read;
     const viewport = confirmed ? read : this.knownViewport;
