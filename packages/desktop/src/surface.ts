@@ -38,7 +38,7 @@ import {
 } from '@e2e-dev/core/engine';
 import { call, DriverFailure, loadNativeDriver, translate, type ActOptions, type DesktopDriver, type Envelope, type PointerTarget, type PressOptions, type RawWindow } from './driver.ts';
 import { toCombo } from './keys.ts';
-import { checkBundle, inheritedEnv, sleep, sweepStateDirectories } from './launch-ownership.ts';
+import { checkAppPath, inheritedEnv, sleep, sweepStateDirectories } from './launch-ownership.ts';
 import { launchArgumentList } from './launch-arguments.ts';
 import type { WindowsRead } from './launch-report.ts';
 import { QUIT, windowReadable } from './launch-wait.ts';
@@ -188,6 +188,8 @@ export class DesktopSurface {
   private driverVersion = 'unknown';
   /** The run's environment cut to `INHERITED_ENV`: all the app is given of it. */
   private appEnv: Readonly<Record<string, string>> = {};
+  /** The worker's progress line, which tells an `e2e mcp` session it attached to the user's copy rather than launched one. */
+  private log: (line: string) => void = () => undefined;
 
   /** `loadDriver` is how the native driver is loaded; tests pass a scripted one. */
   constructor(
@@ -206,21 +208,34 @@ export class DesktopSurface {
   }
 
   async init(info: EngineInitInfo): Promise<void> {
+    // Before anything is touched: a test must start from a copy the engine launched, never from the user's own.
+    if (this.options.attach && info.liveSession !== true) {
+      throw new ConfigurationError(
+        'INVALID_CONFIG',
+        `desktop({ attach: true }) on target "${info.targetName}" attaches to a copy of the app the user already runs, which only an e2e mcp session may do; a test run launches its own copy and quits it at the end. Remove attach from the config`,
+      );
+    }
+    // The Windows driver cannot yet tell a copy the user started from one another run launched, so it never attaches.
+    if (this.options.attach && this.platform !== 'macos') {
+      throw new ConfigurationError('INVALID_CONFIG', `desktop({ attach: true }) on target "${info.targetName}" attaches on macOS only; on Windows the session launches its own copy. Remove attach from the config`);
+    }
     this.projectRoot = info.projectRoot;
     this.app = info.app;
+    this.log = info.log;
     // An engine handle can serve one host after another: nothing of the last one's app or screen carries over. Cleared before
     // anything below can throw, so a dispose after a failed init never quits the last host's app.
     this.appProcess.clearLaunch();
     this.forget();
     this.foreground = this.options.physicalInput || info.headed;
     const driver = (this.driver = this.loadDriver());
-    this.appEnv = inheritedEnv(info.env);
+    this.appEnv = inheritedEnv(info.env, this.platform);
     // A worker that was killed left its launch record behind, and maybe the app it launched.
     await sweepStateDirectories(driver);
     // A private state directory per worker, named for the process that owns it so a later sweep can tell it was left behind.
     await this.appProcess.open(driver);
     const status = driver.status();
     this.driverVersion = driver.version;
+    // Windows asks for no permission: `status` answers true for both there.
     if (!status.accessibility) {
       throw new EngineError(
         'ENGINE_FAILURE',
@@ -229,18 +244,19 @@ export class DesktopSurface {
       );
     }
     this.launchTarget = await this.resolveLaunchTarget(info.signal);
-    info.log(`desktop driver ${this.driverVersion} on macOS`);
+    info.log(`desktop driver ${this.driverVersion} on ${this.platform === 'windows' ? 'Windows' : 'macOS'}`);
   }
 
   /**
    * What `app.open()` launches. An `appPath` on macOS is an `.app` bundle,
    * which is what gets launched even when `bundleId` is set too, and its
-   * `CFBundleIdentifier` must then equal `bundleId`.
+   * `CFBundleIdentifier` must then equal `bundleId`. On Windows it is an
+   * `.exe`, which `bundleId` must then name.
    */
   private async resolveLaunchTarget(signal: AbortSignal): Promise<LaunchTarget | undefined> {
     if (this.app.appPath === undefined) return this.app.bundleId === undefined ? undefined : { bundleId: this.app.bundleId, label: this.app.bundleId };
     const bundle = path.resolve(this.projectRoot, this.app.appPath);
-    const checked = await checkBundle(bundle, this.app.bundleId, signal);
+    const checked = await checkAppPath(bundle, this.app.bundleId, this.platform, signal);
     if ('problem' in checked) throw new EngineError('ENGINE_FAILURE', checked.problem, { retryable: false });
     return { path: await realpath(bundle), label: checked.bundleId };
   }
@@ -286,8 +302,9 @@ export class DesktopSurface {
     }
     if (driver !== undefined) {
       const status = driver.status();
-      checks.push(
-        { id: 'desktop-driver', status: 'pass', message: `desktop driver ${driver.version}` },
+      checks.push({ id: 'desktop-driver', status: 'pass', message: `desktop driver ${driver.version}` });
+      // Windows asks for neither permission: UI Automation and window capture need none.
+      if (this.platform === 'macos') checks.push(
         status.accessibility
           ? { id: 'accessibility', status: 'pass', message: 'Accessibility permission granted' }
           : { id: 'accessibility', status: 'fail', message: 'Allow the app that starts e2e in System Settings > Privacy & Security > Accessibility' },
@@ -299,7 +316,7 @@ export class DesktopSurface {
     if (info.app.appPath !== undefined) {
       const bundle = path.resolve(info.projectRoot, info.app.appPath);
       // What init checks of the bundle, so a bundle doctor passes is one init accepts.
-      const checked = existsSync(bundle) ? await checkBundle(bundle, info.app.bundleId, info.signal) : { problem: `app.appPath ${bundle} does not exist; build the app or fix the path` };
+      const checked = existsSync(bundle) ? await checkAppPath(bundle, info.app.bundleId, this.platform, info.signal) : { problem: `app.appPath ${bundle} does not exist; build the app or fix the path` };
       checks.push('problem' in checked ? { id: 'app-path', status: 'fail', message: checked.problem } : { id: 'app-path', status: 'pass', message: bundle });
     }
     return checks;
@@ -314,6 +331,10 @@ export class DesktopSurface {
    * not launch (the developer's own) is left alone, and never read or
    * driven. A launch that failed after the app started still leaves the
    * engine owning the new process, so the end of the attempt quits it.
+   *
+   * With `desktop({ attach: true })`, which only an `e2e mcp` session
+   * accepts, a copy that runs already is attached to instead, as it is: it
+   * is not brought forward, given launch arguments, or ever quit.
    */
   async restart(context: OperationContext): Promise<void> {
     // The budget counts from the call, so time spent waiting for another launch or quit is part of it.
@@ -325,7 +346,20 @@ export class DesktopSurface {
   private async launchFresh(operation: OperationContext): Promise<void> {
     const target = this.launchTarget;
     if (target === undefined) throw unsupported("launching the app needs the target's app.bundleId or app.appPath");
-    const launched = await this.appProcess.launch(target, { arguments: launchArgumentList(this.app), environment: this.appEnv, activate: this.foreground }, operation);
+    if (this.options.attach) {
+      const copy = await this.appProcess.attach(target, operation);
+      this.forget();
+      if (copy !== undefined) {
+        // The copy runs with the arguments the user started it with: a session that needs its own cannot have them, so it fails rather than drive a copy set up otherwise.
+        if (launchArgumentList(this.app).length > 0) {
+          this.appProcess.drop();
+          throw invalidState(`${copy.app || target.label} is already running (process ${copy.pid}), and desktop({ attach: true }) cannot give a running copy the target's launchArguments; quit the app, or remove launchArguments`);
+        }
+        this.log(`attached to the copy of ${this.appProcess.appName ?? target.label} the user already runs (process ${copy.pid}), with the user's own documents and accounts; closing the session leaves it open`);
+        return;
+      }
+    }
+    const launched = await this.appProcess.launch(target, { arguments: launchArgumentList(this.app), macos: this.platform === 'macos', environment: this.appEnv, activate: this.foreground }, operation);
     this.forget();
     await windowReadable(operation, {
       app: this.appProcess.appName ?? target.label,
@@ -407,9 +441,11 @@ export class DesktopSurface {
     return chosen === undefined ? byPreference(windows)[0] : windows.find((window) => window.id === chosen);
   }
 
-  /** `desktop.closeApp()`: the app quit, as at the end of every test. */
+  /** `desktop.closeApp()`: the app quit, as at the end of every test. A copy the session attached to is the user's, and is never quit. */
   async closeApp(signal: AbortSignal, timeoutMs: number): Promise<void> {
-    await this.appProcess.quit(signal, timeoutMs);
+    await this.appProcess.quitLaunched(signal, timeoutMs, () =>
+      unsupported(`${this.appProcess.appName ?? 'the app'} is a copy the user started, which the session attached to; the engine never quits it. Ask the user to quit it`),
+    );
   }
 
   /** Every binding of the screen before: after a launch or a quit, none names a control that still exists. */
@@ -536,13 +572,13 @@ export class DesktopSurface {
   }
 
   /**
-   * Throws a retryable `NODE_STALE` while the Mac's screen is locked: macOS
+   * Throws a retryable `NODE_STALE` while the screen is locked: the OS
    * then lists the app's windows as unreadable, or none of them, which must
    * not read as a window that closed or an app with none open.
    */
   private unlessLocked(): void {
     if (this.requireDriver().screenLocked() !== true) return;
-    throw new EngineError('NODE_STALE', `the Mac's screen is locked, so no window of ${this.appProcess.appName ?? 'the app'} can be read through accessibility; reading again`, { retryable: true, cause: UNREADABLE });
+    throw new EngineError('NODE_STALE', `the screen is locked, so no window of ${this.appProcess.appName ?? 'the app'} can be read through accessibility; reading again`, { retryable: true, cause: UNREADABLE });
   }
 
   /** Throws `INVALID_STATE` unless the process the engine launched still runs. */
@@ -624,7 +660,7 @@ export class DesktopSurface {
   async locate(expression: LocatorExpression, context: OperationContext): Promise<readonly SemanticNode[]> {
     // A field's placeholder names it when it has no label, so a placeholder query would read the same text twice; it is refused, as before.
     if (queryKinds(expression).has('placeholder')) {
-      throw unsupported("macOS names a field with no label by its placeholder, so find it with getByRole('textbox', name) or getByLabel(name)");
+      throw unsupported("the desktop engine names a field with no label by its placeholder, so find it with getByRole('textbox', name) or getByLabel(name)");
     }
     // An app the engine has not launched, or closed, has nothing to find, ever: say so rather than let a locator wait
     // out its timeout, or a negative assertion pass on an empty screen. An app that runs with no window still reads empty.
@@ -762,7 +798,7 @@ export class DesktopSurface {
         break;
       case 'press': {
         // A key the engine cannot press is refused before focus moves, and so is one this Mac's keyboard layout cannot type (a digit shortcut on AZERTY).
-        const combo = toCombo(action.key);
+        const combo = toCombo(action.key, this.platform);
         const window = binding.windowId;
         if (window === undefined) throw notActionable(`node ${binding.id} was read in no window to press a key into`);
         await this.read((driver) => driver.checkCombo(combo), { label: 'press', input: false, signal: operation.signal, timeoutMs: operation.timeoutMs }).catch((cause: unknown) => Promise.reject(translate(cause, 'press', false)));
@@ -1036,10 +1072,11 @@ export class DesktopSurface {
 
   /**
    * Selects all the text of the focused field. Through accessibility first:
-   * Cmd+A sent to an app in the background goes to its menu bar, not the
+   * Cmd+A sent to a Mac app in the background goes to its menu bar, not the
    * field, and selects nothing, so the delete after it would remove one
-   * character. A field whose selection cannot be set gets the key only with
-   * `physicalInput`, through the real keyboard; without it, nothing is sent.
+   * character; Windows takes Ctrl+A from the real keyboard only. A field whose
+   * selection cannot be set gets the key only with `physicalInput`, through
+   * the real keyboard; without it, nothing is sent.
    */
   private async selectAll(focused: NodeBinding, window: string, operation: OperationContext): Promise<void> {
     try {
@@ -1047,16 +1084,16 @@ export class DesktopSurface {
     } catch (cause) {
       if (!(cause instanceof DriverFailure && cause.notDelivered && cause.code === 'ACTION_NOT_SUPPORTED')) throw translate(cause, 'select all', true);
       if (!this.options.physicalInput) {
-        throw notActionable("the focused field's text cannot be selected through accessibility, and Cmd+A sent to an app in the background selects nothing; use fill(), or set desktop({ physicalInput: true })");
+        throw notActionable("the focused field's text cannot be selected through accessibility, and Select All sent to an app in the background selects nothing; use fill(), or set desktop({ physicalInput: true })");
       }
-      await this.sendKey('cmd+a', window, 'select all', operation, focused.ref);
+      await this.sendKey(toCombo('ControlOrMeta+a', this.platform), window, 'select all', operation, focused.ref);
     }
   }
 
   /** One key to whatever holds focus in the app's window. */
   async pressKey(key: string, context: OperationContext): Promise<void> {
     const operation = withDeadline(context);
-    const combo = toCombo(key);
+    const combo = toCombo(key, this.platform);
     const window = await this.ownWindow(operation);
     if (window === undefined) {
       if (this.appProcess.pid === undefined || !(await this.appProcess.running(this.appProcess.pid))) throw invalidState('the app is not running; open it with app.open()');

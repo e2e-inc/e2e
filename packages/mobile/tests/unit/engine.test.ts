@@ -2101,6 +2101,169 @@ describe('perform', () => {
     expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual([key === 'Enter' ? 'command.keyboard' : 'interactions.type']);
   });
 
+  it('presses Backspace on a field as the delete key agent-device types for \\b, tapping an unfocused field first', async () => {
+    const h = harness();
+    await openAttempt(h);
+    const search = await observed(h, 'Search');
+    const before = h.fake.calls.length;
+    await h.engine.perform!(search.ref, { kind: 'press', key: 'Backspace' }, operation());
+    expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
+      ['interactions.press', { ref: '@e7', settle: true, settleQuietMs: 150 }],
+      ['interactions.type', { text: '\b' }],
+    ]);
+  });
+
+  it('refuses Backspace on a control that is not a text field, so it cannot delete from the field that kept focus', async () => {
+    const h = harness();
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'Application' },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'TextField', label: 'Search', value: 'abc', focused: true },
+        { ref: 'e3', index: 2, parentIndex: 0, depth: 1, type: 'Button', label: 'Done' },
+      ],
+    }));
+    await openAttempt(h);
+    const done = await observed(h, 'Done');
+    const before = h.fake.calls.length;
+    await expect(h.engine.perform!(done.ref, { kind: 'press', key: 'Backspace' }, operation())).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: expect.stringContaining('only press Backspace on an enabled, editable field'),
+    });
+    expect(h.fake.calls.slice(before).map((call) => call.method)).not.toContain('interactions.type');
+  });
+
+  it.each([
+    ['a disabled textbox', { type: 'TextField', enabled: false }],
+    ['a read-only textbox', { type: 'android.widget.EditText', editable: false }],
+  ] as const)('refuses Backspace on %s, which a tap cannot focus', async (name, field) => {
+    const h = harness();
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'Application' },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'TextField', label: 'Search', value: 'abc', focused: true },
+        { ref: 'e3', index: 2, parentIndex: 0, depth: 1, label: 'Code', value: '42', ...field },
+      ],
+    }));
+    await openAttempt(h);
+    const code = await observed(h, 'Code');
+    const before = h.fake.calls.length;
+    await expect(h.engine.perform!(code.ref, { kind: 'press', key: 'Backspace' }, operation())).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: expect.stringContaining(`is ${name}`),
+    });
+    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual([]);
+  });
+
+  it.each([
+    ['a searchbox', { type: 'searchbox', editable: true }],
+    ['an editable combobox', { type: 'android.widget.Spinner', editable: true }],
+  ] as const)('taps %s before Backspace, as it does a textbox', async (_name, field) => {
+    const h = harness();
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'Application' },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, label: 'Find', value: 'abc', ...field },
+      ],
+    }));
+    await openAttempt(h);
+    const find = await observed(h, 'Find');
+    const before = h.fake.calls.length;
+    await h.engine.perform!(find.ref, { kind: 'press', key: 'Backspace' }, operation());
+    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['interactions.press', 'interactions.type']);
+  });
+
+  it.each([
+    ['filled', { value: 'Grace' }, []],
+    ['empty, over its placeholder', {}, [{ ref: 'e3', index: 2, parentIndex: 1, depth: 2, type: 'StaticText', label: 'Ada Lovelace' }]],
+  ] as const)('taps an unclassified iOS element that fill takes, %s, before Enter, and refuses Backspace on it', async (_name, field, inside) => {
+    const h = harness();
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'Application' },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'Other', label: 'Account', ...field },
+        ...inside,
+      ],
+    }));
+    await openAttempt(h);
+    const account = await observed(h, 'Account');
+    let before = h.fake.calls.length;
+    await h.engine.perform!(account.ref, { kind: 'press', key: 'Enter' }, operation());
+    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['interactions.press', 'command.keyboard']);
+    // It may be a container of text, where a tap leaves focus in another field.
+    before = h.fake.calls.length;
+    await expect(h.engine.perform!(account.ref, { kind: 'press', key: 'Backspace' }, operation())).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: expect.stringContaining('use fill() or clear()'),
+    });
+    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual([]);
+  });
+
+  it('refuses Backspace on an unclassified iOS element that fill refuses, without tapping it', async () => {
+    const h = harness();
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'Application' },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'Other', label: 'Account' },
+      ],
+    }));
+    await openAttempt(h);
+    const account = await observed(h, 'Account');
+    const before = h.fake.calls.length;
+    await expect(h.engine.perform!(account.ref, { kind: 'press', key: 'Backspace' }, operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual([]);
+  });
+
+  it('presses Enter on a picker combobox where focus already is, without tapping it open', async () => {
+    const h = harness();
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'Application' },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.Spinner', label: 'Country', value: 'Poland' },
+      ],
+    }));
+    await openAttempt(h);
+    const country = await observed(h, 'Country');
+    const before = h.fake.calls.length;
+    await h.engine.perform!(country.ref, { kind: 'press', key: 'Enter' }, operation());
+    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['command.keyboard']);
+  });
+
+  it('refuses Backspace on a picker combobox, which takes no text, without tapping it', async () => {
+    const h = harness();
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'Application' },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.Spinner', label: 'Country', value: 'Poland' },
+      ],
+    }));
+    await openAttempt(h);
+    const country = await observed(h, 'Country');
+    const before = h.fake.calls.length;
+    await expect(h.engine.perform!(country.ref, { kind: 'press', key: 'Backspace' }, operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual([]);
+  });
+
+  it.each([
+    ['Enter', 'command.keyboard', { action: 'enter' }],
+    ['Backspace', 'interactions.type', { text: '\b' }],
+    ['Space', 'interactions.type', { text: ' ' }],
+    ['a', 'interactions.type', { text: 'a' }],
+  ] as const)('presses %s on the focused field through %s', async (key, method, args) => {
+    const h = harness();
+    await openAttempt(h);
+    const before = h.fake.calls.length;
+    await h.engine.keyboard!.press(key, operation());
+    expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([[method, args]]);
+  });
+
+  it.each(['Tab', 'Escape', 'Delete', 'ArrowLeft', 'Shift+Backspace'])('refuses %s on the focused field before any device call', async (key) => {
+    const h = harness();
+    await openAttempt(h);
+    const before = h.fake.calls.length;
+    await expect(h.engine.keyboard!.press(key, operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(h.fake.calls).toHaveLength(before);
+  });
+
   it.each(['e2', ''])('presses the innermost control even when the row ref is %j', async (rowRef) => {
     const h = harness();
     const switches = toggling(
@@ -2384,12 +2547,74 @@ describe('perform', () => {
     });
   });
 
-  it('reads a toggle that was renamed but stayed off as unchanged, not as already replaced', async () => {
+  it('passes a tapped switch the tap removed while another one with its name stays', async () => {
+    const base = SETTINGS_NODES.filter((node) => node.label !== 'Airplane Mode');
+    const row = (ref: string, index: number, y: number) => ({
+      ref, index, parentIndex: 0, depth: 1, type: 'switch', label: 'Complete', value: '0', rect: { x: 0, y, width: 390, height: 44 },
+    });
+    const h = harness({ transition: 0 });
+    let pressed = false;
+    h.fake.respond('capture.snapshot', () => ({
+      ...SETTINGS_SNAPSHOT,
+      nodes: [...base, row('@e6', 6, 170), ...(pressed ? [] : [row('@e7', 7, 214)])],
+    }));
+    h.fake.respond('interactions.press', () => {
+      pressed = true;
+    });
+    await openAttempt(h);
+    const { root } = await h.engine.observe!(operation());
+    const second = [...walk(root)].filter((node) => node.role === 'switch')[1]!;
+    await expect(h.engine.perform!(second.ref, { kind: 'check' }, { ...operation(), timeoutMs: 1_000 })).resolves.toBeUndefined();
+  });
+
+  it('follows a toggle with a test id whose label and bounds change with its state', async () => {
+    const h = harness({ transition: 0 });
+    let pressed = false;
+    h.fake.respond('capture.snapshot', () => ({
+      ...SETTINGS_SNAPSHOT,
+      nodes: SETTINGS_NODES.map((node) =>
+        node.label === 'Airplane Mode'
+          ? { ...node, identifier: 'airplane', ...(pressed ? { label: 'On', value: '1', rect: { x: 0, y: 100, width: 80, height: 44 } } : {}) }
+          : node,
+      ),
+    }));
+    h.fake.respond('interactions.press', () => {
+      pressed = true;
+    });
+    await openAttempt(h);
+    const toggle = await observed(h, 'Airplane Mode');
+    await expect(h.engine.perform!(toggle.ref, { kind: 'check' }, { ...operation(), timeoutMs: 1_000 })).resolves.toBeUndefined();
+  });
+
+  it('keeps reading after a slow first read until the budget is spent', async () => {
+    const h = harness({ transition: 0 });
+    const airplane = toggling(SETTINGS_NODES, { '@e6': [6] });
+    let pressed = false;
+    let reads = 0;
+    h.fake.respond('capture.snapshot', async () => {
+      if (!pressed) return { ...SETTINGS_SNAPSHOT, nodes: airplane.nodes() };
+      reads += 1;
+      if (reads === 1) {
+        await sleep(320);
+        return { ...SETTINGS_SNAPSHOT, nodes: SETTINGS_NODES };
+      }
+      return { ...SETTINGS_SNAPSHOT, nodes: airplane.nodes() };
+    });
+    h.fake.respond('interactions.press', (args) => {
+      pressed = true;
+      airplane.press(args);
+    });
+    await openAttempt(h);
+    const toggle = await observed(h, 'Airplane Mode');
+    await expect(h.engine.perform!(toggle.ref, { kind: 'check' }, { ...operation(), timeoutMs: 600 })).resolves.toBeUndefined();
+  });
+
+  it('reads a toggle with a test id that was renamed but stayed off as unchanged, not as already replaced', async () => {
     const h = harness();
     let pressed = false;
     const rows = () =>
       SETTINGS_NODES.map((node) =>
-        node.label === 'Airplane Mode' && pressed ? { ...node, label: 'Airplane Mode (connecting)' } : node,
+        node.label === 'Airplane Mode' ? { ...node, identifier: 'airplane', ...(pressed ? { label: 'Airplane Mode (connecting)' } : {}) } : node,
       );
     h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, nodes: rows() }));
     h.fake.respond('interactions.press', () => {
@@ -2404,15 +2629,16 @@ describe('perform', () => {
     expect(h.fake.methods().filter((method) => method === 'capture.snapshot').length).toBeGreaterThan(2);
   });
 
-  it('passes a toggle whose label spells its state when the stale read comes first', async () => {
+  it('passes a toggle with a test id whose label spells its state when the stale read comes first', async () => {
     const h = harness();
     let pressed = false;
     let reads = 0;
     h.fake.respond('capture.snapshot', () => {
-      if (!pressed) return SETTINGS_SNAPSHOT;
+      const tagged = SETTINGS_NODES.map((node) => (node.label === 'Airplane Mode' ? { ...node, identifier: 'airplane' } : node));
+      if (!pressed) return { ...SETTINGS_SNAPSHOT, nodes: tagged };
       reads += 1;
-      if (reads === 1) return SETTINGS_SNAPSHOT;
-      const nodes = SETTINGS_NODES.map((node) => (node.label === 'Airplane Mode' ? { ...node, label: 'Airplane Mode On', value: '1' } : node));
+      if (reads === 1) return { ...SETTINGS_SNAPSHOT, nodes: tagged };
+      const nodes = tagged.map((node) => (node.label === 'Airplane Mode' ? { ...node, label: 'Airplane Mode On', value: '1' } : node));
       return { ...SETTINGS_SNAPSHOT, nodes };
     });
     h.fake.respond('interactions.press', () => {
@@ -2449,18 +2675,7 @@ describe('perform', () => {
     return { result: h.engine.perform!(toggle.ref, { kind: 'check' }, { ...operation(), timeoutMs }), reads: () => reads };
   }
 
-  it('rethrows an unreadable capture that used the rest of the budget, not as an unchanged toggle', async () => {
-    const run = await unreadableAfterSlowRead(200, 400);
-    const outcome = await run.result.then(
-      () => undefined,
-      (error: unknown) => error,
-    );
-    expect(outcome).toMatchObject({ message: expect.stringContaining('insufficient foreground app content') });
-    expect(outcome).not.toMatchObject({ code: 'NOT_ACTIONABLE' });
-    expect(run.reads()).toBe(1);
-  });
-
-  it('reads again after an unreadable capture while a read as long as it still fits, with less than a margin to spare', async () => {
+  it('reads again after an unreadable capture while any budget is left, even less than the read took', async () => {
     const run = await unreadableAfterSlowRead(200, 425);
     await expect(run.result).resolves.toBeUndefined();
     expect(run.reads()).toBe(2);
@@ -2519,9 +2734,10 @@ describe('perform', () => {
       { kind: 'setInputFiles', paths: ['/tmp/x'] },
       { kind: 'setInputFilePayloads', files: [{ name: 'x', mimeType: 'text/plain', buffer: new Uint8Array([120]) }] },
       { kind: 'scrollIntoView' },
-      // Named keys other than Enter and Space, and every modifier, have no soft-keyboard equivalent.
+      // Named keys other than Enter, Space, and Backspace, and every modifier, have no soft-keyboard equivalent.
       { kind: 'press', key: 'Escape' },
       { kind: 'press', key: 'Tab' },
+      { kind: 'press', key: 'Delete' },
       { kind: 'press', key: 'Control+a' },
       { kind: 'press', key: 'Shift+Enter' },
       // A tap would activate the row; focus is for editable fields only.
@@ -2769,6 +2985,61 @@ describe('device fixture', () => {
     const before = h.fake.calls.length;
     await fixture(h).pressRemote(key);
     expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([['command.tvRemote', { platform: 'ios', button }]]);
+  });
+
+  it('device.keyboard types and presses into the focused field, labelling each step without the text', async () => {
+    const h = harness();
+    await openAttempt(h);
+    const device = fixture(h);
+    const before = h.fake.calls.length;
+    await device.keyboard.type('hello');
+    await device.keyboard.press('Backspace');
+    await device.keyboard.press('Enter');
+    expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
+      ['interactions.type', { text: 'hello' }],
+      ['interactions.type', { text: '\b' }],
+      ['command.keyboard', { action: 'enter' }],
+    ]);
+    expect(declared?.keyboard?.type?.label?.('hello')).toBe('5 chars');
+    expect(declared?.keyboard?.press?.label?.('Backspace')).toBe('Backspace');
+    // A character is typed input, so its label keeps only the length.
+    expect(declared?.keyboard?.press?.label?.('a')).toBe('1 chars');
+    expect(declared?.keyboard?.press?.label?.('hunter2')).toBe('7 chars');
+    // The recorder labels a step before the call validates its argument.
+    expect(declared?.keyboard?.type?.label?.(null as never)).toBe('object');
+    expect(declared?.keyboard?.press?.label?.(8 as never)).toBe('number');
+  });
+
+  it.each([
+    ['Tab', 'UNSUPPORTED_CAPABILITY'],
+    ['Control+a', 'UNSUPPORTED_CAPABILITY'],
+    ['Backspace2', 'INVALID_ARGUMENT'],
+    ['', 'INVALID_ARGUMENT'],
+    [8, 'INVALID_ARGUMENT'],
+    [8n, 'INVALID_ARGUMENT'],
+    [null, 'INVALID_ARGUMENT'],
+  ] as const)('device.keyboard.press(%s) fails with %s before any device call', async (key, code) => {
+    const h = harness();
+    await openAttempt(h);
+    const before = h.fake.calls.length;
+    await expect(fixture(h).keyboard.press(key as never)).rejects.toMatchObject({ code });
+    expect(h.fake.calls).toHaveLength(before);
+  });
+
+  it('device.keyboard.press names a string that is no key by its length only, since it may be typed input', async () => {
+    const h = harness();
+    await openAttempt(h);
+    const refused = fixture(h).keyboard.press('hunter2');
+    await expect(refused).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('a string of 7 chars') });
+    await expect(refused).rejects.not.toMatchObject({ message: expect.stringContaining('hunter2') });
+  });
+
+  it('device.keyboard.type refuses anything but a string, such as a Secret, before any device call', async () => {
+    const h = harness();
+    await openAttempt(h);
+    const before = h.fake.calls.length;
+    await expect(fixture(h).keyboard.type({ name: 'PASSWORD' } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(h.fake.calls).toHaveLength(before);
   });
 
   it.each(['Menu', 'Home', 'toString', '', 3])('device.pressRemote refuses %j, a name outside the list, before any device call', async (key) => {

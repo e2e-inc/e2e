@@ -5,7 +5,6 @@
  */
 
 import { rm } from 'node:fs/promises';
-import path from 'node:path';
 import type { EngineDisposeContext, EngineSnapshot, EngineState, ResolveSecretOptions } from '../engine/index.ts';
 import type { TargetSession, OperationContext, VideoSegment } from '../engine/surface.ts';
 import type { ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
@@ -24,6 +23,7 @@ import { targetIdentity, type SessionIdentity, type SessionStore } from './sessi
 import { EngineError } from '../engine/contract.ts';
 import { hostedVideoUrl } from '../engine/recording.ts';
 import { sessionRecordings } from './recordings.ts';
+import { artifactFile } from './artifacts.ts';
 
 /** What a worker's engine sessions need: the target, its config, and the worker's place in the run. */
 export interface EngineSessionsOptions {
@@ -34,6 +34,8 @@ export interface EngineSessionsOptions {
   readonly hostId?: string | undefined;
   readonly sessionStore: SessionStore;
   readonly headed: boolean;
+  /** Whether the worker serves a live `e2e mcp` session; see `EngineInitInfo.liveSession`. */
+  readonly liveSession?: boolean | undefined;
   /** This worker's slot among the target's workers; see `EngineInitInfo.workerSlot`. */
   readonly workerSlot: number;
   /** This worker's environment; see `EngineInitInfo.env`. */
@@ -145,6 +147,7 @@ export class EngineSessions {
             app: engineAppInfo(this.target.app),
             env: this.options.env,
             headed: this.options.headed,
+            ...(this.options.liveSession === true ? { liveSession: true } : {}),
             workerSlot: this.options.workerSlot,
             signal,
             log: (line) => this.options.events?.onNotice?.(`${this.target.name} worker ${String(this.options.workerSlot)}: ${line}`),
@@ -359,9 +362,8 @@ export class EngineSessions {
         const segments = await recordings.stopAttemptVideo(operation);
         // Recorded so a failure could be looked at; a pass has nothing to show.
         if (!keeps(video.keep, record.status)) {
-          await Promise.all(
-            segments.flatMap((segment) => ('path' in segment ? [rm(path.join(artifactSink.dir, segment.path), { force: true })] : [])),
-          );
+          const files = segments.flatMap((segment) => ('path' in segment ? [artifactFile(artifactSink.dir, segment.path)] : []));
+          await Promise.all(files.map((file) => rm(file, { force: true })));
           return;
         }
         registerVideos(artifactSink, segments);

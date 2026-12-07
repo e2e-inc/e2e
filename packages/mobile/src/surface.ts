@@ -18,8 +18,6 @@ import path from 'node:path';
 import { formatPinnedRef, type CaptureSnapshotResult } from 'agent-device';
 import {
   EngineError,
-  KEY_NAMES,
-  parseKey,
   raceAbort,
   rejectUnknownKeys,
   stopProviderRecording,
@@ -68,7 +66,7 @@ import {
   type ProjectedNode,
   type ProjectedSnapshot,
 } from './nodes.ts';
-import { keyboardDragStart, keyboardShownIn, type KeyboardUnknown } from './keyboard.ts';
+import { deletesFromNode, describeField, keyboardDragStart, keyboardShownIn, sendSoftKey, softKey, typesIntoNode, type KeyboardUnknown, type SoftKey } from './keyboard.ts';
 import { DEVICE_PERMISSIONS, type AgentDeviceClient, type ClientFactory, type DevicePermission, type LaunchPermissions, type MobileOptions, type MobilePlatform, type PermissionState } from './options.ts';
 import { maskPng } from './png.ts';
 import { above, clipTo, dragToEdge, EDGE_DIRECTION, regionSignature } from './scroll-to.ts';
@@ -198,6 +196,14 @@ function measuredKeyboard(raw: RawSnapshot): boolean | undefined {
 }
 
 /**
+ * agent-device lease providers whose Android devices take text through the
+ * provider's own backend, not agent-device's adb, so a typed `\b` never
+ * becomes the delete key: BrowserStack and TestMu AI type over WebDriver,
+ * and Revyl enters text only at a point.
+ */
+const NO_ADB_TEXT_PROVIDERS: ReadonlySet<string> = new Set(['browserstack', 'testmu', 'revyl']);
+
+/**
  * Whether a capture shows the soft keyboard, by {@link keyboardShownIn}: a
  * capture that cannot answer counts as no keyboard here, since a drag on a
  * guess costs more than a keyboard a later tap refuses against by name.
@@ -285,23 +291,26 @@ function sameRect(a: Rect | undefined, b: Rect | undefined): boolean {
 }
 
 /**
- * Whether a node was a different control before the tap: one with its role,
- * name and text stood at other bounds then, none stood at these, and none
- * stands at those old bounds now, so it left its place. A sibling that still
- * stands where it did (another toggle already showing the new label) is not
- * a mover. Two cases cannot be told from a label change in place, because the
- * tree holds no identity beyond a test id, which the caller already matches:
- * two toggles with the same role, name and text that swap places within one
- * tap, and state-labelled toggles that exclude each other (A "Off" and B "On",
- * where checking A turns B "Off": B's old "On" no longer stands at its bounds,
- * so A reads as moved in). Give such toggles a test id.
+ * The toggle a check or uncheck tapped, in a read taken after the tap, or
+ * `undefined` when it cannot be told from the screen (it counts as replaced).
+ * A test id names it: the one node with its role and test id, wherever it
+ * stands and whatever it reads, and with several of them the one at its old
+ * bounds. Without one, the tree holds no identity, so it is the node with the
+ * same role, name and text at the old bounds, unless fewer such nodes stand
+ * now than did before the tap: one of them left (the tapped row was removed),
+ * and the one at those bounds may be another that moved up into its place.
  */
-function movedIn(candidate: ProjectedNode, before: readonly ProjectedNode[], now: readonly ProjectedNode[]): boolean {
-  const same = (a: ProjectedNode, b: ProjectedNode): boolean =>
-    a.node.role === b.node.role && a.node.name === b.node.name && a.node.text === b.node.text;
-  const alike = before.filter((node) => same(node, candidate));
-  if (alike.length === 0 || alike.some((node) => sameRect(node.node.rect, candidate.node.rect))) return false;
-  return alike.some((node) => !now.some((current) => same(current, node) && sameRect(current.node.rect, node.node.rect)));
+function findTapped(entry: NodeBinding, index: readonly ProjectedNode[], before: readonly ProjectedNode[]): ProjectedNode | undefined {
+  const { role, testId, name, text, rect } = entry.node;
+  if (testId !== undefined) {
+    const named = index.filter((candidate) => candidate.node.role === role && candidate.node.testId === testId);
+    return named.length <= 1 ? named[0] : named.find((candidate) => sameRect(candidate.node.rect, rect));
+  }
+  const alike = (nodes: readonly ProjectedNode[]): ProjectedNode[] =>
+    nodes.filter((candidate) => candidate.node.role === role && candidate.node.name === name && candidate.node.text === text);
+  const now = alike(index);
+  if (now.length < alike(before).length) return undefined;
+  return now.find((candidate) => candidate.node.testId === undefined && sameRect(candidate.node.rect, rect));
 }
 
 const MAX_LOCATED_REFS = 2048;
@@ -1752,10 +1761,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * budget instead of passing. A control gone before any read found it took the tap
    * (an app that replaces a picked option, or navigates on change), so the
    * action is done. One that goes later, still in its old state, fails
-   * rather than passing on a tap the app may have rejected. Another read
-   * starts only while one as long as the last still fits the budget, so a
-   * toggle that never changes fails as unchanged rather than as a read the
-   * deadline cut off. Nothing here is retryable: the tap went out, and a
+   * rather than passing on a tap the app may have rejected. Reads go on
+   * until the budget is spent, each bounded by what is left of it. Nothing here is retryable: the tap went out, and a
    * retry reading a state the app has not reported yet would tap it again
    * and flip it back.
    */
@@ -1767,7 +1774,6 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     };
     let seen = false;
     for (;;) {
-      const startedMs = Date.now();
       let found: ProjectedNode | undefined;
       let truncated = false;
       let unreadable: unknown;
@@ -1775,23 +1781,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         const raw = await this.snapshot(operation.signal, false, budget);
         const index = this.project(raw).index;
         truncated = isTruncated(raw);
-        // A toggle whose label spells its state is a new name after the tap:
-        // the same role and test id in the same place, whatever its state. It
-        // goes first, so a sibling toggle that still carries the old label
-        // cannot be mistaken for the control, and a renamed toggle that did
-        // not change is read as unchanged, not as replaced.
-        // A sibling that moved into those bounds (the tapped row left, or
-        // the rows reordered) is not the control: it was another control
-        // before the tap.
-        const before = this.screenBeforeAction?.index ?? [];
-        found =
-          index.find(
-            (candidate) =>
-              candidate.node.role === entry.node.role &&
-              candidate.node.testId === entry.node.testId &&
-              sameRect(candidate.node.rect, entry.node.rect) &&
-              !movedIn(candidate, before, index),
-          ) ?? this.refind(entry, index);
+        found = findTapped(entry, index, this.screenBeforeAction?.index ?? []);
       } catch (cause) {
         if (operation.signal.aborted) throw cause;
         // A read the deadline cut off is a toggle that did not change in time.
@@ -1803,10 +1793,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         unreadable = cause;
         truncated = true;
       }
-      // One measurement decides both the unreadable-capture bound and the stop rule.
-      const readMs = Date.now() - startedMs;
       const remainingMs = budget.remainingMs();
-      if (unreadable !== undefined && remainingMs <= readMs) throw unreadable;
+      if (unreadable !== undefined && remainingMs <= 0) throw unreadable;
       // A truncated or sparse capture may simply omit the control, so a miss
       // there says nothing about replacement: read again.
       if (found === undefined && !truncated) {
@@ -1815,10 +1803,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       }
       if (found !== undefined) seen = true;
       if (found?.node.states?.checked === wanted) return;
-      // Read again while a read this long still fits; the margin for timer
-      // jitter only shortens the pause, so the last poll is a short one.
-      if (remainingMs <= readMs) throw unchanged();
-      const sleepMs = Math.max(1, Math.min(CHECKED_POLL_MS, remainingMs - readMs - CHECKED_MARGIN_MS));
+      // Read again while any time is left: each read is bounded by the
+      // budget, so a slow one cannot overrun it. The margin for timer jitter
+      // only shortens the pause, so the last poll is a short one.
+      if (remainingMs <= 0) throw unchanged();
+      const sleepMs = Math.max(1, Math.min(CHECKED_POLL_MS, remainingMs - CHECKED_MARGIN_MS));
       await sleep(sleepMs, operation.signal);
       if (operation.signal.aborted) throw new EngineError('CANCELLED', `${verb} cancelled`, { retryable: false });
     }
@@ -1889,33 +1878,44 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /**
-   * Keys on a touch surface, in the contract's key grammar: `Enter` submits
-   * through the soft keyboard, `Space` and any single character are typed
-   * into the focused field. agent-device exposes no key event bus, so
-   * modifiers and the other named keys (`Escape`, `Tab`, `Backspace`, the
-   * arrows) have nothing to land on and are refused.
+   * {@link softKey} on this device. On Android, the typed `\b` becomes
+   * `KEYCODE_DEL` only through agent-device's adb backend. The cloud
+   * providers in {@link NO_ADB_TEXT_PROVIDERS} take text through their own
+   * backend instead (a WebDriver session inserts the character, and Revyl
+   * types only at a point), so Backspace is refused there before anything is
+   * sent. Limrun reaches its Android instances over adb, so it keeps it.
    */
-  private async pressKey(client: AgentDeviceClient, entry: NodeBinding, key: string, settle: SettleOptions, input: InputBudget): Promise<unknown> {
-    const parsed = parseKey(key);
-    if (parsed === undefined) {
+  private softKey(key: string): SoftKey {
+    const sent = softKey(key);
+    const provider = this.device?.client?.leaseProvider;
+    if (sent.kind === 'delete' && this.options.platform === 'android' && provider !== undefined && NO_ADB_TEXT_PROVIDERS.has(provider)) {
       throw unsupported(
-        `"${key}" is not a key: press takes one key in the form [Modifier+]...Key, a named key (${KEY_NAMES.join(', ')}) or one character`,
+        `agent-device cannot press Backspace on an Android device leased from ${provider}: only its own adb backend types \\b as the delete key; clear the field with locator.clear() or fill() instead`,
       );
     }
-    if (parsed.modifiers.length > 0) {
-      throw unsupported(`agent-device cannot hold ${parsed.modifiers.join('+')} on a device surface; press the key alone`);
-    }
-    const enter = parsed.key.kind === 'named' && parsed.key.name === 'Enter';
-    if (!enter && parsed.key.kind === 'named' && parsed.key.name !== 'Space') {
-      throw unsupported(`agent-device cannot press ${parsed.key.name} on a device surface; only Enter, Space, and single characters reach the soft keyboard`);
+    return sent;
+  }
+
+  /**
+   * Keys on a touch surface, in the contract's key grammar, sent to the
+   * field once it holds focus: see {@link softKey}.
+   */
+  private async pressKey(client: AgentDeviceClient, entry: NodeBinding, key: string, settle: SettleOptions, input: InputBudget): Promise<unknown> {
+    const sent = this.softKey(key);
+    const field = typesIntoNode(entry);
+    // A tap on anything but a field, and on a disabled or read-only one,
+    // leaves focus where it was, so Backspace on it would delete from
+    // whichever field kept focus.
+    if (sent.kind === 'delete' && (!deletesFromNode(entry.node) || entry.node.states?.disabled === true || entry.node.states?.readonly === true)) {
+      const instead = field && entry.node.role === 'other' ? '; an unclassified element may hold text without being a field, so use fill() or clear() on it' : '';
+      throw unsupported(`agent-device can only press Backspace on an enabled, editable field; node ${entry.id} is ${describeField(entry.node)}${instead}`);
     }
     // A key reaches the field through the soft keyboard, which is up only
     // while the field holds focus.
-    if (entry.node.role === 'textbox' && entry.node.states?.focused !== true) {
+    if (field && entry.node.states?.focused !== true) {
       await input.press(client, { ...this.actionTarget(entry), ...settle });
     }
-    if (enter) return input.send(() => client.command.keyboard({ action: 'enter' }));
-    return input.send(() => client.interactions.type({ text: parsed.key.kind === 'char' ? parsed.key.char : ' ' }));
+    return input.send(() => sendSoftKey(client, sent));
   }
 
   /**
@@ -1951,29 +1951,13 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /**
-   * One key to the focused field, with the same reach as a node press: Enter
-   * submits through the soft keyboard, Space and single characters are typed.
-   * Modifiers and the other named keys have no event bus to land on.
+   * One key to the focused field, with the same reach as a node press: see
+   * {@link softKey}.
    */
   async pressFocusedKey(key: string, operation: OperationContext, input: InputBudget): Promise<void> {
-    const parsed = parseKey(key);
-    if (parsed === undefined) {
-      throw unsupported(
-        `"${key}" is not a key: press takes one key in the form [Modifier+]...Key, a named key (${KEY_NAMES.join(', ')}) or one character`,
-      );
-    }
-    if (parsed.modifiers.length > 0) {
-      throw unsupported(`agent-device cannot hold ${parsed.modifiers.join('+')} on a device surface; press the key alone`);
-    }
+    const sent = this.softKey(key);
     const before = this.latestScreen;
-    if (parsed.key.kind === 'named' && parsed.key.name === 'Enter') {
-      await this.command('keyboard.press', (client) => input.send(() => client.command.keyboard({ action: 'enter' })), operation.signal);
-    } else if (parsed.key.kind === 'char' || parsed.key.name === 'Space') {
-      const text = parsed.key.kind === 'char' ? parsed.key.char : ' ';
-      await this.command('keyboard.press', (client) => input.send(() => client.interactions.type({ text })), operation.signal);
-    } else {
-      throw unsupported(`agent-device cannot press ${parsed.key.name} on a device surface; only Enter, Space, and single characters reach the soft keyboard`);
-    }
+    await this.command('keyboard.press', (client) => input.send(() => sendSoftKey(client, sent)), operation.signal);
     this.markAction(before);
   }
 

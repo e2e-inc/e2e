@@ -146,55 +146,70 @@ the way a user would.
   desktop engine (native apps through the OS accessibility tree), built with
   the same public `defineEngine`, contributing the `desktop` fixture. It
   imports from `@e2e-dev/core/engine` only, and a target names it as
-  `engine: desktop()`. The engine drives macOS through its own Rust driver,
+  `engine: desktop()`. The engine drives macOS and Windows through its own Rust driver,
   `crates/e2e-desktop-napi` (a NAPI-RS crate), loaded into the worker's process and called
-  directly (`src/driver.ts`): no CLI process and no JSON-RPC. Every native
+  directly (`src/driver.ts`): no CLI process and no JSON-RPC. One `#[napi]` surface
+  serves both OSes: the macOS backend reads the AX tree, the Windows one (`src/win/`)
+  UI Automation, and the engine's platform label is the OS the config loads on
+  (`macos` or `windows`). Every native
   call that talks to another process runs on a blocking thread and resolves
   with an envelope that says whether input reached the app; `call` bounds it
   by the operation's budget and translates it. Unit tests drive
   `DesktopSurface` with a scripted driver (`tests/helpers/fake-driver.ts`)
   and run on any OS. The app it launches gets only a few variables of the
-  run's environment (`INHERITED_ENV` in `src/launch-ownership.ts`): the driver
-  launches through `open -n` with exactly that environment, since
-  LaunchServices hands the app the environment of the process that asks.
+  run's environment (`INHERITED_ENV` in `src/launch-ownership.ts`, one set per
+  OS): on macOS the driver launches through `open -n` with exactly that
+  environment, since LaunchServices hands the app the environment of the
+  process that asks, and on Windows through `CreateProcessW` with an explicit
+  environment block.
   `pnpm --filter @e2e-dev/desktop build:native` (needs `rustup` and `pnpm install`) builds
   `packages/desktop/desktop.<platform>-<arch>.node`, which the loader takes in a
   checkout, and writes `packages/desktop/src/native.ts`: the driver's functions and
   argument objects as NAPI-RS reads them from the crate's `#[napi]` items. That file
   types the loader, is never edited by hand, and is committed with any change to those
   items (CI's `native` job fails on a difference). What a call resolves with is still
-  written by hand in `driver.ts` and `nodes.ts`, named by `ts_return_type` in the crate. A release ships the addon in `@e2e-dev/desktop-darwin-arm64` and
-  `@e2e-dev/desktop-darwin-x64` (`packages/desktop/npm/<platform>`, where
+  written by hand in `driver.ts` and `nodes.ts`, named by `ts_return_type` in the crate. A release ships the addon in `@e2e-dev/desktop-darwin-arm64`,
+  `@e2e-dev/desktop-darwin-x64`, and `@e2e-dev/desktop-win32-x64` (`packages/desktop/npm/<platform>`, where
   every native addon's platform packages live), optional dependencies with `os`/`cpu` set,
   in a changesets `fixed` group with the engine, each with a
-  `THIRD_PARTY_LICENSES.md` of the crates the addon links. After a change under
-  `crates/`, run `cargo clippy --workspace` and `cargo fmt --all --check` at the root, rebuild, and
+  `THIRD_PARTY_LICENSES.md` of the crates that platform's addon links. After a change under
+  `crates/`, run `cargo clippy --workspace` and `cargo fmt --all --check` at the root (and
+  `cargo clippy -p e2e-desktop-napi --target x86_64-pc-windows-msvc` on a Mac for the Windows
+  backend, which CI's `native-windows` job builds and tests on Windows), rebuild, and
   run the desktop testbed; after a dependency change, also
-  `pnpm --filter @e2e-dev/desktop licenses:native`, which CI checks. Experimental, and runs on macOS only: `prepare`
-  and `init` refuse any other OS.
+  `pnpm --filter @e2e-dev/desktop licenses:native`, which CI checks. Experimental, and runs on macOS
+  and on Windows x64 only: `prepare` and `init` refuse any other OS.
 - `packages/electron` - the published `@e2e-dev/electron` package: the
   Electron engine, contributing the `electron` fixture, and the reference
   for an engine built outside this repository (ENG-892): it imports
-  `@e2e-dev/core/engine` and nothing else at run time: it starts the binary
+  `@e2e-dev/core/engine` and the shared reader (`@e2e-dev/dom`), nothing
+  else, at run time: it starts the binary
   and speaks the DevTools protocol itself (`src/cdp/`, typed by
   `devtools-protocol`), never another engine or an automation library. What it needs from core becomes public
   contract (`expressionSelectors` came from it). `app.open()` launches the project's `electron`
   package on `app.appPath` (or `executablePath`) with a private
   `--user-data-dir` per attempt; `prepare` downloads the Electron binary,
-  since Electron 45 has no install script. Reads join
-  `Accessibility.getFullAXTree` and one `DOMSnapshot` on backend node ids
-  (`src/tree.ts`, pure, tested on a captured read); actions run in an
+  since Electron 45 has no install script. Reads run the
+  shared reader (`@e2e-dev/dom`) in the page's own world, with the scripts
+  it depends on registered before a new window's first document runs its
+  own, though not for a window that was open before the engine attached
+  (`src/locate.ts`, `holdNewWindows` in `src/devtools.ts`), and frames are not entered; a
+  node id resolves to a backend node id on demand; actions run in an
   isolated world and send trusted input; the page-side code is typed
   functions in `src/in-page/`, sent as source text (`toString()`) and tested
   in Chromium (`tests/integration/`). Windows are the tabs. Screenshots
   mask password fields and nested documents, and are withheld when the DOM
   snapshot finds one inside a closed shadow root, which no mask reaches
-  (`unmaskableCount`, independent of the accessibility tree). The app gets
+  (`unmaskableCount`, independent of the read). The app gets
   only a few variables of the run's environment (`INHERITED_ENV` in
   `src/app-process.ts`) and `electron({ env })`. A window that shows a local
   file outside the app's directory is not observed, traced, or captured
   (`src/file-bound.ts`): an Electron target has no `app.url` for core's
   file-app bound to key on.
+- `packages/dom` - the published `@e2e-dev/dom` package, internal to the
+  browser engines: the in-page reader and its wire types. An engine lists it
+  under `dependencies` as `workspace:*` (an exact version once published),
+  never as a peer. No docs page; changesets are written for maintainers.
 - `packages/bidi` - the published `@e2e-dev/bidi` package: an experimental
   browser engine on W3C WebDriver BiDi, contributing a `browser` fixture that
   is a subset of the web engine's with the same names, and a sibling of
@@ -402,7 +417,12 @@ the way a user would.
   whole, each into its own report), `tests-physical/` the physical pointer and
   keyboard (`pnpm test:physical`, which moves your pointer), and
   `tests-agent/` one `agent.act`. Hand-run on a Mac with Accessibility
-  permission and the native driver built; no CI job runs it yet.
+  permission and the native driver built; no CI job runs them yet. For
+  Windows, a Windows Forms sign-in form and controls window
+  (`app/windows/SignInForm.cs`, built by `pnpm build:app:windows` with the C#
+  compiler of .NET Framework 4 into `build/SignInForm.exe`) and
+  `tests-windows/` (`e2e.windows.config.ts`, `pnpm test:windows`), which
+  `spec.yml`'s `native-windows` job runs.
 - `apps/electron-testbed` (`@e2e-dev/electron-testbed`, private) - a small
   Electron app (`app/`: context isolation, a preload bridge, IPC, a second
   window, a closed-shadow password field) and the e2e suites on
@@ -410,6 +430,11 @@ the way a user would.
   Its windows stay hidden unless `E2E_ELECTRON_HEADED=1`. The `electron`
   job in `spec.yml` runs it under xvfb, beside the package's integration tests
   (`pnpm test:electron-testbed` by hand).
+- `apps/dom-conformance` (`@e2e-dev/dom-conformance`, private) - the golden
+  observations: the fixture pages read through `@e2e-dev/web`'s,
+  `@e2e-dev/bidi`'s, and `@e2e-dev/electron`'s readers and compared (see
+  "Golden observations" below). It imports the engines' `src/` by path,
+  which only a private workspace may do: no engine depends on another.
 - `examples/` — standalone user-facing projects, one per technology
   (`with-vite`, `with-next`, `with-astro`, `with-angular`, `with-expo`, `with-swiftui`,
   `with-compose`, `with-kotlin-multiplatform`, `with-flutter`, `with-maui`), each the same
@@ -481,7 +506,9 @@ the way a user would.
   with `npx skills add e2e-inc/e2e --skill migrate-to-e2e`; not shipped
   in the package and not read by `e2e guide`.
 - `.dev/skills/` — the skills we use to work on this repo (`authoring-docs`,
-  `babysit`, `merge-risk`, `ship-pr`, `verify`, `writing-pr`).
+  `babysit`, `merge-risk`, `pr-review`, `pr-walkthrough`, `ship-pr`, `verify`,
+  `writing-pr`). `pr-review` is what the `e2e-oss-bot` account follows on its
+  scheduled runs: to change how the bot reviews, change that file.
   `npx skills add e2e-inc/e2e` offers only `skills/*`: its default scan never looks in `.dev/`, and it skips
   `.claude/skills/<name>`, the relative symlink to each that agents load
   them through, because it does not follow symlinked directories. Its
@@ -693,6 +720,33 @@ the fixture project (`tests/integration/agent-ai-trace.test.ts` shows how).
   runner's trace page per test (`.e2e/results/<test>/trace.md`). Say
   which.
 
+## Golden observations
+
+`apps/dom-conformance` reads the cross-check fixture pages, and three frame
+pages of its own (`src/fixtures.ts`), through each DOM engine's intake
+(`src/intakes.ts`: web on Playwright, bidi on the same Chromium build, bidi
+on Firefox, electron in a window of its pinned Electron) and keeps what the in-page reader answered, before any host
+projection, beside the tree the projection built. `pnpm test:dom` runs it,
+and so does the `web` leg of `spec.yml`, under `xvfb-run` for the Electron
+window.
+
+- `goldens/<page>.json` is web's read of a page. Any change fails.
+- `expected/<intake>.txt` lists how another intake reads the pages
+  differently from web, one line per difference with its reason. A new
+  difference fails, and so does a listed one that stopped happening.
+- `boxes/<platform>/<intake>.json` holds every box, checked only on the
+  platform it was written on: boxes follow the host's fonts, the browser,
+  and the engine's launch (`src/normalize.ts` lists every normalization).
+  Only macOS has recorded boxes, so CI checks none: after a browser pin
+  changes, run `pnpm test:dom` on macOS and update them.
+- `E2E_DOM_GOLDENS_UPDATE=1 pnpm test:dom` rewrites all three, keeping the
+  reasons and marking new lines `TODO`, which fails until someone writes
+  one. `E2E_DOM_INTAKES=web,bidi-chromium` runs only the intakes named;
+  web always runs, as the reference.
+- A change to the reader (`packages/dom/src/in-page/read-semantics.ts`) or
+  projection (`packages/dom/src/project.ts`, and each engine's frame walk in
+  `observation.ts` and `read.ts`) runs it before the PR.
+
 ## Cross-checking the web engine's tree
 
 `packages/web/tests/integration/crosscheck.test.ts` reads every node of the
@@ -717,7 +771,7 @@ CROSSCHECK_BENCHMARK_URL=http://127.0.0.1:4280 pnpm --filter @e2e-dev/web exec v
 - Deliberate vocabulary choices (a `listitem` named from content, `box`, an
   editor host as `textbox`, Chrome's own role names) are policies at the top
   of `tests/crosscheck/crosscheck.ts`, each with its reason, not lines.
-- A reader change (`src/in-page/read-semantics.ts`) runs it before the PR.
+- A reader change (`packages/dom/src/in-page/read-semantics.ts`) runs it before the PR.
   A bug in that family starts as a fixture page line here.
 - Pages load with Playwright's clock paused (`openCheckPage`), so a timer
   cannot replace a node between the engine's read and the oracles'. Content a
@@ -906,7 +960,16 @@ trees, on both platforms, without a device.
     is proven, and the sanitized prior-step records. Pixels mask secure
     fields only, before and after a secret fill: a value the app shows
     elsewhere is in the image, a documented limit (`docs/security.mdx`), not
-    a gap to close with taint or text-matching heuristics. Text downloads are
+    a gap to close with taint or text-matching heuristics. A tool's
+    definition goes out with every request of the tool loop: its description
+    and each `description`, `title` and `$comment` in its input schema are
+    masked there (`agent/tool-definitions.ts`), and the ACP executor masks a
+    tool's own description when its coding agent reads the list. The same
+    walk masks a judgment's response schema (`agent.extract`'s) in
+    `Invocation.ask`, before either the model or an executor's `answer`
+    sees it. A schema too deep for the walk is `POLICY_DENIED`, never
+    sent. The rest of a definition (a name, a field name, an allowed value,
+    an example) is sent as written, a documented limit. Text downloads are
     rewritten whenever the session's ledger holds a value
     (`redactsDownloads` in `run/secrecy.ts`), since a plain string reaches
     the app unseen. What an executor keeps in `attempt.memory` is its own;
@@ -941,9 +1004,9 @@ trees, on both platforms, without a device.
     receives still sets `additionalProperties: false`. A project tool keeps
     the schema given to `defineTool`. A node id not on the current screen is
     `LOCATOR_NOT_FOUND`, an action failure the model reads and re-aims from.
-    `POLICY_DENIED` is for denied destinations, forbidden fills, and withheld
-    pixels. Model text is never evaluated as code, selectors, shell, or
-    config. The one exception is `e2e mcp`'s `run_code`, which runs a coding
+    `POLICY_DENIED` is for denied destinations, forbidden fills, withheld
+    pixels, and a schema too deep to mask. Model text is never evaluated
+    as code, selectors, shell, or config. The one exception is `e2e mcp`'s `run_code`, which runs a coding
     agent's JavaScript in the server's process with a test file's authority
     (`session-tools/run-code.ts`): that agent can already write a test and
     run it. The code can read every configured secret and credential (the
@@ -1131,11 +1194,19 @@ trees, on both platforms, without a device.
   committed to main as `chore: release`. A `changeset publish` typed by hand
   needs `node scripts/restore-peer-ranges.ts` after it, or `pnpm check` fails
   on the pin.
-  The canary build also builds the desktop driver into both platform
-  packages (`build:desktop-native`), so it runs on a Mac with rustup. In
-  `release.yml`, a macOS `native` job builds the driver and loads both
-  builds the same way before it uploads them, and the release
-  and nightly jobs place it into the platform packages (`scripts/native/place-native.ts`)
+  The canary build also builds the desktop driver into both Mac platform
+  packages (`build:desktop-native`), so it runs on a Mac with rustup. It
+  cannot build the Windows one: copy a `desktop.win32-x64.node` built on
+  Windows (`node scripts/native/build-native.ts desktop --target
+  x86_64-pc-windows-msvc --out packages/desktop/npm/win32-x64`, after the
+  version step) into `packages/desktop/npm/win32-x64` with its `.build.json`
+  before `canary:publish`, which checks every platform package's addon
+  (`check-native.ts desktop --all`) and publishes nothing when one is
+  missing or stale. In
+  `release.yml`, a macOS `native` job builds the Mac drivers and loads both
+  builds the same way, and a `native-windows` job builds and loads the
+  Windows one, before they upload them; the release
+  and nightly jobs place them into the platform packages (`scripts/native/place-native.ts`)
   before they publish.
 - The runner publishes as the unscoped `e2e` (entry points `e2e`, `e2e/agent`,
   `e2e/engine`, `e2e/runner`, `e2e/reporters`, `e2e/oauth/chatgpt`, `e2e/oauth/copilot`, `e2e/oauth/grok`, `e2e/oauth/opencode-console`; the bin is `e2e` too); engines, reporters, and integrations publish public
