@@ -246,7 +246,7 @@ export function resolveProjectConfig(
   const cli = options.cli ?? {};
   const ci = isCiMode(env);
 
-  if (!isRecord(raw)) {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     throw new ConfigurationError('INVALID_CONFIG', 'config must be an object');
   }
   for (const key of Object.keys(raw)) {
@@ -1004,7 +1004,7 @@ function resolveAgents(
   raw: ProjectConfig['agents'],
   selected: readonly string[] | undefined,
 ): { agents: ReadonlyMap<string, ResolvedAgentConfig>; agentNames: readonly string[]; agent: ResolvedAgentConfig } {
-  if (raw !== undefined && (!isRecord(raw) || isStepExecutor(raw))) {
+  if (raw !== undefined && (typeof raw !== 'object' || raw === null || Array.isArray(raw) || isStepExecutor(raw))) {
     throw new ConfigurationError(
       'INVALID_CONFIG',
       'agents must be an object of agents by name: agents: { default: { model } }',
