@@ -98,6 +98,8 @@ class SessionRecordings {
     }
     this.holder = undefined;
     const segments = await this.session.artifacts.stopVideo!(operation);
+    // Every file is checked before the first one moves, so a refused path leaves none half-moved.
+    for (const segment of segments) if ('path' in segment) artifactFile(sink.dir, segment.path);
     const ids: string[] = [];
     const videos: RecordedVideo[] = [];
     for (const [position, segment] of segments.entries()) {
@@ -112,10 +114,9 @@ class SessionRecordings {
       }
       const part = position === 0 ? '' : `-part${String(position + 1)}`;
       const relative = path.join('recordings', `${span.stem}${part}${path.extname(segment.path)}`);
-      const source = artifactFile(sink.dir, segment.path);
       const absolute = path.join(sink.dir, relative);
       mkdirSync(path.dirname(absolute), { recursive: true });
-      renameSync(source, absolute);
+      renameSync(path.join(sink.dir, segment.path), absolute);
       ids.push(sink.register('video', relative, { startedAt: segment.startedAt }));
       videos.push({ path: absolute, startedAt: segment.startedAt });
     }

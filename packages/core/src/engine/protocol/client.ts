@@ -604,13 +604,16 @@ function setMember(engine: Record<string, unknown>, member: string, value: unkno
  * file whose path stays under the artifact directory of the attempt that
  * asked, since the harness deletes, moves, and reads it, or a link, whose
  * URL is checked where it is registered. Anything else fails the stop.
+ * Each `startedAt` is rewritten as a UTC ISO timestamp.
  */
 function decodeVideos(attempt: EngineAttemptContext | undefined, result: unknown): readonly VideoSegment[] {
   if (!Array.isArray(result)) throw malformedVideos();
   return result.map((segment: unknown): VideoSegment => {
     if (typeof segment !== 'object' || segment === null) throw malformedVideos();
-    const { path: file, url, mediaType, startedAt } = segment as Record<string, unknown>;
-    if (typeof startedAt !== 'string' || Number.isNaN(Date.parse(startedAt))) throw malformedVideos();
+    const { path: file, url, mediaType, startedAt: started } = segment as Record<string, unknown>;
+    if (typeof started !== 'string' || Number.isNaN(Date.parse(started))) throw malformedVideos();
+    // The report takes one spelling of a time; a server in another language may send an offset.
+    const startedAt = new Date(started).toISOString();
     if (typeof file === 'string') {
       if (attempt === undefined) throw new EngineError('INVALID_STATE', 'video stopped outside an attempt', { retryable: false });
       if (joinInside(attempt.artifactsDir, file) === undefined) {

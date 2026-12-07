@@ -1164,7 +1164,7 @@ describe('engine protocol against a server written from the messages alone', () 
     await remote.startAttempt!({ attemptId: 'attempt-1', artifactsDir, signal: new AbortController().signal, resolveSecret: async () => '', appLog: () => {}, navigation: () => {}, environment: () => {} });
 
     answer = [
-      { path: 'video/one.webm', startedAt, extra: 'dropped' },
+      { path: 'video/one.webm', startedAt: '2026-01-01T01:00:00+01:00', extra: 'dropped' },
       { url: 'https://videos.example/1', mediaType: 'video/mp4', startedAt },
     ];
     await expect(remote.artifacts!.stopVideo!(operation())).resolves.toEqual([
