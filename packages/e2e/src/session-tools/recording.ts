@@ -109,6 +109,8 @@ export class SessionRecorder {
         active.stopped = { segments: await this.options.stopVideo(this.options.operation(this.options.timeoutMs)), at };
       }
       const { segments, at } = active.stopped;
+      // Every file is checked before the first one moves, so a refused path leaves none half-moved.
+      for (const segment of segments) if ('path' in segment) artifactFile(this.options.attemptDir, segment.path);
       const files = segments.map((segment, position) => this.keep(active, segment, position));
       this.active = undefined;
       const startedAt = segments[0]?.startedAt ?? active.startedAt.toISOString();

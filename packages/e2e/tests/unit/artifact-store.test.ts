@@ -218,7 +218,7 @@ describe('createAttemptArtifacts with an ArtifactStore', () => {
     // `../attempt-0/video.webm` climbs out and back: the file is inside, but the report path would not be.
     mkdirSync(path.join(artifacts.dir, 'video'));
     writeFileSync(path.join(artifacts.dir, 'video', 'one.webm'), 'inside');
-    for (const escaping of ['../../../outside.webm', outside, 'linked.webm', '../attempt-0/video/one.webm', '', '.']) {
+    for (const escaping of ['../../../outside.webm', outside, 'linked.webm', '../attempt-0/video/one.webm', '', '.', 'video/one.webm\0']) {
       expect(() => artifacts.sink.register('video', escaping), escaping).toThrow(expect.objectContaining({ code: 'ENGINE_FAILURE' }));
     }
     await artifacts.settle();
