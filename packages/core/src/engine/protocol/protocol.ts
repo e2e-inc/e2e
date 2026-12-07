@@ -15,7 +15,7 @@
 
 import { E2EError, ConfigurationError, ERROR_CATEGORIES, InfrastructureError, TestError, asEngineError, isE2EError } from '../../internal/errors.ts';
 import { ENGINE_ERROR_CODES, EngineError, type EngineErrorCode, type EngineSpiVersion, type LocatorAction, type LocatorActionKind, type PointerActionKind } from '../contract.ts';
-import type { Engine, EngineSnapshot } from '../index.ts';
+import type { Engine, EngineSnapshot, ObservationPixels } from '../index.ts';
 import { RPC_ERRORS, isRpcErrorObject, type RpcErrorObject } from './connection.ts';
 
 /** The protocol version this runner speaks; `initialize` refuses any other. */
@@ -28,8 +28,12 @@ export interface OperationMethod {
   readonly member: string;
   /** The member's arguments, named as the params carry them; `operation` is its `OperationContext`. */
   readonly args: readonly string[];
-  /** A result that is not plain JSON: a snapshot's pixels cross as base64, a screenshot may cross as its bytes. */
-  readonly result?: 'snapshot' | 'screenshot';
+  /**
+   * A result the client decodes rather than passes through: a snapshot's
+   * pixels cross as base64, a screenshot may cross as its bytes, and a
+   * video's file paths are checked against the attempt's directory.
+   */
+  readonly result?: 'snapshot' | 'screenshot' | 'video';
 }
 
 /** A method that carries one lifecycle hook, whose single argument is an info or cleanup object. */
@@ -59,9 +63,9 @@ export const METHODS = {
   'keyboard/dismiss': operation('keyboard.dismiss', ['operation']),
   'state/capture': operation('state.capture', ['operation']),
   'state/restore': operation('state.restore', ['state', 'operation']),
-  'artifacts/screenshot': operation('artifacts.screenshot', ['label', 'operation'], 'screenshot'),
+  'artifacts/screenshot': operation('artifacts.screenshot', ['label', 'operation', 'options'], 'screenshot'),
   'artifacts/startVideo': operation('artifacts.startVideo', ['operation']),
-  'artifacts/stopVideo': operation('artifacts.stopVideo', ['operation']),
+  'artifacts/stopVideo': operation('artifacts.stopVideo', ['operation'], 'video'),
   'session/open': operation('session.open', ['url', 'operation']),
   'session/openLink': operation('session.openLink', ['url', 'operation']),
   'session/back': operation('session.back', ['operation']),
@@ -107,7 +111,7 @@ export interface EngineManifest {
   readonly name: string;
   readonly version: string;
   readonly spiVersion: EngineSpiVersion;
-  readonly platform?: string;
+  readonly platform: string;
   readonly workers?: number;
   /** The engine methods the server answers; a method left out is a capability the engine lacks. */
   readonly methods: readonly EngineMethod[];
@@ -125,6 +129,8 @@ export interface EngineManifest {
   readonly launchArgumentValues?: boolean;
   /** See `Engine.fileApps`. */
   readonly fileApps?: boolean;
+  /** See `Engine.fullPageScreenshots`. */
+  readonly fullPageScreenshots?: boolean;
   /** See `Engine.isolation`; left out for `attempt`. */
   readonly isolation?: 'worker';
 }
@@ -182,13 +188,7 @@ export interface WireCleanup {
 }
 
 /** `ObservationPixels` on the wire: `data` is base64. */
-export interface WirePixels {
-  readonly data: string;
-  readonly mediaType: 'image/png';
-  readonly width: number;
-  readonly height: number;
-  readonly scale: number;
-}
+export type WirePixels = Omit<ObservationPixels, 'data'> & { readonly data: string };
 
 /** `EngineSnapshot` on the wire. */
 export type WireSnapshot = Omit<EngineSnapshot, 'pixels'> & { readonly pixels?: WirePixels };

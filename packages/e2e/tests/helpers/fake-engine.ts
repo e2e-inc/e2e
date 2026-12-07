@@ -31,6 +31,15 @@ import type {
 import { defineEngine, ENGINE_SPI_VERSION, LOCATOR_ACTION_KINDS } from './engine-runtime.ts';
 import { createScene, type Scene, type ScriptedNode, type Stage } from './scripted-scene.ts';
 
+/**
+ * An engine that declares `platform` and nothing else: the engine a target
+ * needs in a test that never opens an attempt on it, such as one of config
+ * resolution or test selection.
+ */
+export function stubEngine<Platform extends string>(platform: Platform, name = 'stub'): EngineHandle<{}, Platform> {
+  return defineEngine({ name, version: '1.0.0', spiVersion: ENGINE_SPI_VERSION, platform });
+}
+
 /** The EBML magic every WebM file starts with, followed by nothing worth decoding. */
 const FAKE_WEBM = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x00, 0x00, 0x00, 0x00]);
 /** The PNG signature, followed by nothing worth decoding. */
@@ -137,9 +146,11 @@ export interface FakeEngineBehavior {
   keyboard?: boolean;
   /** Declares `tapModifiers`, so modifiers on the tap actions reach `perform`. */
   tapModifiers?: boolean;
+  /** Declares `fullPageScreenshots`, so a full-page observation reaches `pixels`; needs `artifacts`. */
+  fullPageScreenshots?: boolean;
   /** Declares `session.back`, `restart`, and `reset` beside `open`; with a scene, the last two close the app. */
   navigation?: boolean;
-  /** The platform the engine declares it drives; default none, so its target names one. */
+  /** The platform the engine declares it drives; default `fake`. */
   platform?: string;
   /**
    * A device with a pinned app: no `session.open`, and `restart` relaunches
@@ -148,6 +159,8 @@ export interface FakeEngineBehavior {
   device?: boolean;
   /** With `device`, declares `session.openLink`: every call is a `session` record, and the app opens at the link. */
   links?: boolean;
+  /** With `device`, a line `restart` logs through `init`'s `log`, as an engine says how it opened the app. */
+  restartLog?: string;
   /** Declares the state capability. */
   state?: boolean;
   /** Declares the artifacts capability (screenshot only). */
@@ -259,15 +272,17 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
   let videoStartedAt: string | undefined;
 
   const { preparedWorkers } = behavior;
+  let workerLog: ((line: string) => void) | undefined;
   const engine = defineEngine({
     name: 'fake',
     version: '1.0.0',
     spiVersion: ENGINE_SPI_VERSION,
-    ...(behavior.platform === undefined ? {} : { platform: behavior.platform }),
+    platform: behavior.platform ?? 'fake',
     ...(preparedWorkers === undefined ? {} : { prepare: async () => ({ workers: preparedWorkers }) }),
     async init(info) {
       events.push('init');
       inits.push(info);
+      workerLog = info.log;
       await behavior.onInit?.(info);
     },
     async startAttempt(context) {
@@ -325,6 +340,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
         record('session.restart', operation);
         calls.push({ kind: 'session', attemptId: operation.attemptId, method: 'restart' });
         sceneOf(operation)?.open(location);
+        if (behavior.restartLog !== undefined) workerLog?.(behavior.restartLog);
       },
       ...(behavior.links === true
         ? {
@@ -373,6 +389,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
       await behavior.perform?.(ref, action, operation, current);
     },
     ...(behavior.tapModifiers === undefined ? {} : { tapModifiers: behavior.tapModifiers }),
+    ...(behavior.fullPageScreenshots === undefined ? {} : { fullPageScreenshots: behavior.fullPageScreenshots }),
     ...(behavior.isolation === undefined ? {} : { isolation: behavior.isolation }),
     ...(behavior.pointerActions === undefined
       ? {}

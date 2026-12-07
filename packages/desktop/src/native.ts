@@ -1,5 +1,5 @@
 // Written by `node scripts/native/build-native.ts desktop --types` from crates/e2e-desktop-napi. Do not edit.
-import type { Envelope, Launched, RawWindow } from './driver.ts';
+import type { Envelope, Launched, RawWindow, RunningCopy } from './driver.ts';
 import type { RawSnapshot } from './nodes.ts';
 
 /** One action on the element a ref names. */
@@ -23,7 +23,7 @@ export interface ActOptions {
 export declare function cancelInput(inputId: number): void
 
 /**
- * Checks that a key combo can be pressed on this Mac's keyboard layout, the way `press` reads it, and sends nothing: a
+ * Checks that a key combo can be pressed on this computer's keyboard layout, the way `press` reads it, and sends nothing: a
  * caller that moves focus first can refuse a combo the layout cannot type before anything changed.
  */
 export declare function checkCombo(combo: string): Promise<Envelope<unknown>>
@@ -104,13 +104,21 @@ export interface PressOptions {
 }
 
 /**
- * Every process that carries the launch `token`; `null` when the processes cannot be listed. It reads
+ * Every process the worker may signal that carries the launch `token`, and their descendants; `null` when the processes cannot be listed. It reads
  * every process, which takes tens of milliseconds, so it runs on a blocking thread, off the JavaScript thread.
  */
 export declare function processesCarrying(token: string): Promise<Array<number> | null>
 
 /** When a process started, in microseconds since the epoch; `null` when it is not running. */
 export declare function processStarted(pid: number): number | null
+
+/** The copies of an app that run now, for a session that attaches to one rather than launching its own. */
+export declare function runningCopies(options: RunningOptions): Promise<Envelope<readonly RunningCopy[]>>
+
+export interface RunningOptions {
+  path?: string
+  bundleId?: string
+}
 
 /** Whether the screen is locked; `null` when that cannot be told. */
 export declare function screenLocked(): boolean | null

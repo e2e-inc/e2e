@@ -1,8 +1,8 @@
 /**
  * The Electron surface: one app per attempt, launched by `app.open()` with
- * an empty user-data directory of the attempt's own, its windows read
- * through Chromium's accessibility tree over the DevTools protocol and
- * driven with trusted input events. Everything here goes through the engine
+ * an empty user-data directory of the attempt's own, its windows read by
+ * the in-page reader the web engines use, carried over the DevTools
+ * protocol, and driven with trusted input events. Everything here goes through the engine
  * contract of `@e2e-dev/core/engine` and the DevTools protocol itself: the
  * engine starts the binary and speaks the protocol with no library between.
  *
@@ -27,6 +27,7 @@ import type {
   EngineDoctorInfo,
   EngineInitInfo,
   EngineObserveOptions,
+  EngineScreenshotOptions,
   EnginePrepareInfo,
   EngineSnapshot,
   LocatorAction,
@@ -49,7 +50,7 @@ import { checkJsonArgument, EvaluateError, functionSource } from './evaluate.ts'
 import { ensureFfmpeg } from './ffmpeg.ts';
 import { outsideApp } from './file-bound.ts';
 import { appPathProblem, describeExecutable, ensureElectronBinary, resolveExecutable } from './executable.ts';
-import { locateIn, projectRead, readWindow, type ProjectionContext, type RawRead } from './locate.ts';
+import { locateIn, readWindow, snapshotOf, type ReadContext, type WindowRead } from './locate.ts';
 import { checkCwd, checkLaunchArguments, type ResolvedElectronOptions } from './options.ts';
 import type { WindowMatcher } from './fixtures.ts';
 import { Recorder } from './video.ts';
@@ -79,7 +80,6 @@ export class ElectronSurface {
   private userDataDir: string | undefined;
   /** What `electron.launch()` added to this attempt's launches. */
   private launchExtra: LaunchExtra = NO_EXTRA;
-  private uploadsDir: string | undefined;
   private artifactCounter = 0;
   private recorder: Recorder | undefined;
   /** Recordings started this attempt, for their file names. */
@@ -136,19 +136,13 @@ export class ElectronSurface {
     this.recorder = undefined;
     await uncollected?.abandon().catch(() => undefined);
     await this.app.serialized(() => this.app.quit(context, DISCARD_CLOSE_MS));
-    const { userDataDir, uploadsDir } = this;
+    const { userDataDir } = this;
     this.userDataDir = undefined;
-    this.uploadsDir = undefined;
     this.attempt = undefined;
     // settleAttempt reported what the attempt's dialogs left; its handlers go with it.
     this.dialogs.reset();
-    try {
-      // Retried: Chromium's helper processes can still be closing their files in it.
-      if (userDataDir !== undefined) rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    } finally {
-      // Removed even when the user-data directory could not be, so the next attempt never finds this one's files.
-      if (uploadsDir !== undefined) rmSync(uploadsDir, { recursive: true, force: true });
-    }
+    // Retried: Chromium's helper processes can still be closing their files in it.
+    if (userDataDir !== undefined) rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   /** A dialog the test's last step opened has no next step to fail: the attempt fails with it, as a step would. */
@@ -229,7 +223,7 @@ export class ElectronSurface {
 
   // --- reading ---
 
-  private projection(): ProjectionContext {
+  private readContext(): ReadContext {
     return { testIdAttribute: this.options.testIdAttribute, open: this.windowList.open() };
   }
 
@@ -240,7 +234,12 @@ export class ElectronSurface {
    * read waits, until `deadline`, for the app to load it again, then says it
    * crashed. Undefined when no window is open.
    */
-  private async readShown(deadline: Deadline): Promise<RawRead | undefined> {
+  private async readShown(deadline: Deadline): Promise<WindowRead | undefined> {
+    return await this.inShown(deadline, (window) => readWindow(this.devtools, window, 'tree', this.readContext()));
+  }
+
+  /** Runs one read of the shown window, as `readShown` describes. */
+  private async inShown<T>(deadline: Deadline, read: (window: AppWindow) => Promise<T>): Promise<T | undefined> {
     for (;;) {
       const window = this.windowList.current();
       if (window === undefined) return undefined;
@@ -263,7 +262,7 @@ export class ElectronSurface {
         stopWaiting = window.page.on('crash', () => resolve('crashed'));
       });
       try {
-        const raw = await Promise.race([readWindow(this.devtools, window), crash]);
+        const raw = await Promise.race([read(window), crash]);
         if (raw !== 'crashed') return raw;
       } catch (cause) {
         if (!this.closedUnder(window, cause)) throw cause;
@@ -292,8 +291,8 @@ export class ElectronSurface {
       // An observation goes to a model, a report, or a file: never of a local file the app's own pages are not.
       const left = this.leftApp(raw.window);
       if (left !== undefined) throw new ConfigurationError('POLICY_DENIED', left);
-      const snapshot = projectRead(raw, 'tree', this.projection());
-      return options?.pixels === true ? await withPixels(this.devtools, raw, snapshot) : snapshot;
+      const snapshot = snapshotOf(raw, this.readContext());
+      return options?.pixels === true ? await withPixels(this.devtools, raw, snapshot, { fullPage: options.fullPage === true }) : snapshot;
     });
   }
 
@@ -304,25 +303,19 @@ export class ElectronSurface {
     return await withBudget(operation, 'locate', async (budget) => {
       // A crashed window is waited on briefly, for a reload already under way; every read waiting the whole timeout
       // would make each step of a test whose app crashed take it.
-      for (;;) {
-        const raw = await this.readShown(new Deadline(Math.min(CRASH_RELOAD_WAIT_MS, budget.waits.remaining())));
-        if (raw === undefined) return [];
-        const sink = this.attempt?.screen;
-        if (sink !== undefined && this.leftApp(raw.window) === undefined) {
-          try {
-            sink(projectRead(raw, 'tree', this.projection()));
-          } catch {
-            // The trace is evidence; a sink that throws never fails the step.
-          }
-        }
+      const sink = this.attempt?.screen;
+      const located = await this.inShown(new Deadline(Math.min(CRASH_RELOAD_WAIT_MS, budget.waits.remaining())), (window) =>
+        locateIn(this.devtools, window, expression, this.readContext(), sink !== undefined),
+      );
+      if (located === undefined) return [];
+      if (sink !== undefined && located.screen !== undefined && this.leftApp(located.screen.window) === undefined) {
         try {
-          return await locateIn(this.devtools, raw, expression, this.projection());
-        } catch (cause) {
-          // The window closed between its read and the query (a popup that closes itself): the window shown in its
-          // place is the one to find the node in, as a read that met the closed window does.
-          if (!this.closedUnder(raw.window, cause)) throw cause;
+          sink(snapshotOf(located.screen, this.readContext()));
+        } catch {
+          // The trace is evidence; a sink that throws never fails the step.
         }
       }
+      return located.nodes;
     });
   }
 
@@ -335,7 +328,7 @@ export class ElectronSurface {
     if (sink === undefined) return;
     try {
       const raw = await answerWithin(this.readShown(new Deadline(0)), TRACE_READ_MS);
-      if (raw !== undefined && this.leftApp(raw.window) === undefined) sink(projectRead(raw, 'tree', this.projection()));
+      if (raw !== undefined && this.leftApp(raw.window) === undefined) sink(snapshotOf(raw, this.readContext()));
     } catch {
       // The trace is evidence; a read that fails or a sink that throws never fails the step.
     }
@@ -348,10 +341,6 @@ export class ElectronSurface {
       devtools: this.devtools,
       windows: this.windowList,
       projectRoot: this.projectRoot,
-      uploads: () => {
-        this.uploadsDir ??= mkdtempSync(path.join(tmpdir(), 'e2e-electron-uploads-'));
-        return this.uploadsDir;
-      },
     };
   }
 
@@ -393,11 +382,11 @@ export class ElectronSurface {
       return;
     }
     this.failOnDialog();
-    const { window, backendNodeId } = this.windowList.bind(ref);
-    await this.act(operation, action.kind, window, (budget) => {
+    const { window, node } = this.windowList.bind(ref);
+    await this.act(operation, action.kind, window, async (budget) => {
       // Bound again once its turn has come: the gesture before it may have loaded another document.
       this.windowList.bind(ref);
-      return performOnNode(this.actions(), window, backendNodeId, action, budget);
+      return await performOnNode(this.actions(), window, await this.devtools.backendNodeOf(window.page, node), action, budget);
     });
   }
 
@@ -442,7 +431,7 @@ export class ElectronSurface {
 
   // --- what the fixture asks ---
 
-  /** The app's open windows, in the order they opened. */
+  /** The app's open windows, in the order they were registered (see `Windows.open`). */
   openWindows(): readonly AppWindow[] {
     return this.windowList.open();
   }
@@ -619,13 +608,13 @@ export class ElectronSurface {
 
   async readStyle(ref: NodeRef, properties: readonly ComputedStyleProperty[], operation: OperationContext): Promise<ComputedStyleValues> {
     const requested = validateComputedStyleProperties(properties);
-    const { window, backendNodeId } = this.windowList.bind(ref);
-    return await withBudget(operation, 'read computed style', () => this.devtools.callOn(window.page, backendNodeId, 'readStyle', requested));
+    const { window, node } = this.windowList.bind(ref);
+    return await withBudget(operation, 'read computed style', async () => this.devtools.callOn(window.page, await this.devtools.backendNodeOf(window.page, node), 'readStyle', requested));
   }
 
   async viewportIntersection(ref: NodeRef, operation: OperationContext): Promise<ViewportIntersection> {
-    const { window, backendNodeId } = this.windowList.bind(ref);
-    return await withBudget(operation, 'measure viewport intersection', () => this.devtools.callOn(window.page, backendNodeId, 'viewportIntersection'));
+    const { window, node } = this.windowList.bind(ref);
+    return await withBudget(operation, 'measure viewport intersection', async () => this.devtools.callOn(window.page, await this.devtools.backendNodeOf(window.page, node), 'viewportIntersection'));
   }
 
   // --- history ---
@@ -638,7 +627,28 @@ export class ElectronSurface {
       const { currentIndex, entries } = await session.send('Page.getNavigationHistory');
       const previous = entries[currentIndex - 1];
       if (previous === undefined) throw notActionable('the window has no page to go back to');
+      const { page } = window;
+      const before = { document: page.generation, withinDocument: page.sameDocumentNavigations, inChildFrames: page.childFrameNavigations };
       await budget.send(() => session.send('Page.navigateToHistoryEntry', { entryId: previous.id }));
+      // The command answers as the navigation starts: the step ends once the window shows the entry, a document that
+      // loaded or, for an entry of the same document (a fragment, pushState, at the same URL too), the navigation to it,
+      // as web()'s back waits for load. An entry only a frame inside the page made moves no part of the page's own
+      // document, and is at the URL the window shows: a frame's navigation ends the step only while the window shows
+      // the entry's URL, so a frame of the page being left that navigates on its own does not end a back to another
+      // URL. The history's current entry cannot tell: it names the pending entry as soon as the command answers. Out of
+      // time, the window may already be on its way to the entry (a document that committed and is still loading): a
+      // timeout, which the budget reports as a back that may have happened, so the next step checks the window first.
+      await pollCondition({
+        deadline: budget.waits,
+        signal: operation.signal,
+        negated: false,
+        evaluate: () => {
+          if (page.generation !== before.document) return Promise.resolve(page.hasLoaded);
+          if (page.sameDocumentNavigations !== before.withinDocument) return Promise.resolve(true);
+          return Promise.resolve(page.childFrameNavigations !== before.inChildFrames && page.url() === previous.url);
+        },
+        onTimeout: () => new EngineError('OPERATION_TIMEOUT', 'the window did not show its previous page in time', { retryable: false }),
+      });
     });
   }
 
@@ -698,13 +708,14 @@ export class ElectronSurface {
 
   // --- pixels ---
 
-  async screenshot(label: string | undefined, operation: OperationContext): Promise<string> {
+  /** The window's viewport, or with `options` its whole page, cut to their clip. */
+  async screenshot(label: string | undefined, operation: OperationContext, options?: EngineScreenshotOptions): Promise<string> {
     const window = this.requireWindow();
     const attempt = this.attempt;
     if (attempt === undefined) throw invalidState('a screenshot is taken inside a test');
     return await withBudget(operation, 'screenshot', async () => {
       this.artifactCounter += 1;
-      return await screenshotFile(this.devtools, window, attempt.artifactsDir, screenshotName(this.artifactCounter, label), () => this.leftApp(window));
+      return await screenshotFile(this.devtools, window, attempt.artifactsDir, screenshotName(this.artifactCounter, label), () => this.leftApp(window), options);
     });
   }
 

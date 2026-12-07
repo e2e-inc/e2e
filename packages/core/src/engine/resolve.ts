@@ -36,6 +36,14 @@ export interface ResolveExpressionOptions {
    * `hasText` reads the name, the text, and the value either way.
    */
   readonly textQuery?: 'nameOrText' | 'text';
+  /**
+   * Whether a node is out of the accessibility tree though it may render, as
+   * one under `aria-hidden` is on the web. A role query leaves such a node
+   * out, as it leaves out a hidden one; every other kind still answers with
+   * it, and `visible` keeps it. Without it a role query reads
+   * `states.hidden` alone.
+   */
+  readonly offTree?: (node: SemanticNode) => boolean;
 }
 
 /**
@@ -59,12 +67,12 @@ export function shownText(node: Pick<SemanticNode, 'name' | 'text'>): string | u
  * alone with `textQuery: 'text'`), and both answer with the innermost match,
  * since a container echoing a descendant's text is not a second match;
  * `placeholder`, `displayValue`, and `testId` compare their one field.
- * `visible` drops hidden nodes from any kind. `scope` searches strict
- * descendants of the scope's matches; `filter` keeps a match whose own or
- * descendants' name, text, or value matches `hasText`, so it also keeps a
- * node a `text` query skips (one that shows other text under that name), and
- * whose descendants answer `has`; `index` picks `first`, `last`, or a
- * position.
+ * `visible` drops hidden nodes from any kind. `scope`, on a query or a
+ * selector, searches strict descendants of the scope's matches; `filter`
+ * keeps a match whose own or descendants' name, text, or value matches
+ * `hasText`, so it also keeps a node a `text` query skips (one that shows
+ * other text under that name), and whose descendants answer `has`; `index`
+ * picks `first`, `last`, or a position.
  * `frame` is `FRAME_NOT_FOUND`: a semantic tree has no nested documents.
  */
 export function resolveExpression(
@@ -89,6 +97,8 @@ export function expressionSelectors(expression: LocatorExpression): readonly str
   const walk = (node: LocatorExpression): void => {
     switch (node.kind) {
       case 'selector':
+        // `resolveExpression` resolves the scope before it asks for the selector.
+        if (node.scope !== undefined) walk(node.scope);
         found.add(node.selector);
         return;
       case 'query':
@@ -170,7 +180,9 @@ function resolve(
       const textQuery = options.textQuery ?? 'nameOrText';
       const scope = expression.scope === undefined ? undefined : resolve(expression.scope, within, tree, options);
       const pool = scope === undefined ? [within] : descendantRanges(scope, within, tree);
-      const matchesQuery = compileQueryMatcher(expression.query, textQuery);
+      const matchesKind = compileQueryMatcher(expression.query, textQuery);
+      const { offTree } = options;
+      const matchesQuery = expression.query.kind === 'role' && offTree !== undefined ? (node: SemanticNode): boolean => matchesKind(node) && !offTree(node) : matchesKind;
       const inside: SemanticNode[] = [];
       for (const { start, end } of pool) {
         for (let index = start; index < end; index += 1) {
@@ -213,7 +225,12 @@ function resolve(
           { retryable: false },
         );
       }
-      return [...options.selector(expression.selector, tree.all.slice(within.start, within.end))];
+      const ranges =
+        expression.scope === undefined
+          ? [within]
+          : descendantRanges(resolve(expression.scope, within, tree, options), within, tree);
+      // One call over every candidate, even none, so the hook still parses the selector.
+      return [...options.selector(expression.selector, ranges.flatMap(({ start, end }) => tree.all.slice(start, end)))];
     }
     case 'frame':
       throw new EngineError(

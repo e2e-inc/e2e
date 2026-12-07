@@ -137,7 +137,12 @@ export interface Electron extends Expectable<ElectronExpectation> {
   evaluate<R>(fn: (electron: ElectronMainModule) => R | Promise<R>): Promise<R>;
   /** Runs `fn` in the main process with `arg`, which a function that takes one must be given. */
   evaluate<R, A>(fn: (electron: ElectronMainModule, arg: A) => R | Promise<R>, arg: A): Promise<R>;
-  /** The app's open windows, in the order they opened. */
+  /**
+   * The app's open windows, in the order the engine registered them: each once
+   * it has a renderer, after it started loading its first page. This is not
+   * strictly load-start order: two windows that start loading at about the
+   * same time can come in either order.
+   */
   windows(): readonly ElectronWindow[];
   /**
    * Runs a trigger and waits for the window it opens, then resolves with that
@@ -167,8 +172,8 @@ export interface Electron extends Expectable<ElectronExpectation> {
   /**
    * A locator for a CSS selector in the window `screen` reads, for an element
    * no role, label, text, or test id names. It matches in the window's
-   * document and in each open shadow root, one root at a time, and never
-   * enters a frame.
+   * document and in each shadow root (an open one, or a closed one a script
+   * attached), one root at a time, and never enters a frame.
    */
   locator(selector: string): Locator;
 }
