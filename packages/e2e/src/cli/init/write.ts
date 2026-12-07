@@ -1,4 +1,4 @@
-/** The writes `e2e init` makes once every question is answered, each reported as it lands. */
+/** The writes `e2e init` makes once every question is answered, each reported as it lands, and the `.gitignore` plan among them. */
 
 import * as clack from '@clack/prompts';
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';

@@ -454,7 +454,7 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
   }
 
   // An example's package.json, config, and tests stay as the example has them.
-  const files: PlannedFile[] = example !== undefined ? [] : [
+  const files: readonly PlannedFile[] = example !== undefined ? [] : [
     ...(pkg.original === undefined || dependencies.additions.length > 0 || scripts.length > 0
       ? [{ relative: 'package.json', content: serializePackage(manifest, pkg.original), existing: pkg.original !== undefined }]
       : []),
