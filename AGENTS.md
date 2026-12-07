@@ -417,9 +417,12 @@ the way a user would.
   locators only (`pnpm test`), `tests-swiftui/` TaskBoard
   (`e2e.swiftui.config.ts`, `pnpm test:swiftui`; `pnpm test:all` runs both
   whole, each into its own report), `tests-physical/` the physical pointer and
-  keyboard (`pnpm test:physical`, which moves your pointer), and
-  `tests-agent/` one `agent.act`. Hand-run on a Mac with Accessibility
-  permission and the native driver built; no CI job runs them yet. For
+  keyboard (`pnpm test:physical`, which moves your pointer), `tests-web/` a
+  local page in Playwright's Chrome for Testing, read through the
+  accessibility tree (`e2e.web.config.ts`, `pnpm test:web`; a change to the
+  web content handling runs it), and `tests-agent/` one `agent.act`. Hand-run
+  on a Mac with Accessibility permission and the native driver built; no CI
+  job runs them yet. For
   Windows, a Windows Forms sign-in form and controls window
   (`app/windows/SignInForm.cs`, built by `pnpm build:app:windows` with the C#
   compiler of .NET Framework 4 into `build/SignInForm.exe`) and
