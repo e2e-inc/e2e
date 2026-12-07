@@ -1808,7 +1808,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       // Read again while a read can still start with a margin to spare: each
       // read is bounded by the budget, so a slow one cannot overrun it, and
       // the last one is not begun just to be cut off.
-      if (remainingMs <= CHECKED_MARGIN_MS) throw unchanged();
+      if (remainingMs <= CHECKED_MARGIN_MS) throw unchanged('', unreadable);
       const sleepMs = Math.min(CHECKED_POLL_MS, remainingMs - CHECKED_MARGIN_MS);
       await sleep(sleepMs, operation.signal);
       if (operation.signal.aborted) throw new EngineError('CANCELLED', `${verb} cancelled`, { retryable: false });
