@@ -73,6 +73,7 @@ describe('a string placeholder query', () => {
   it('matches exactly after normalizing whitespace on both sides', async () => {
     expect(await testIds(exact('Search products'))).toEqual(['doubled']);
     expect(await testIds(exact('Search  products'))).toEqual(['doubled']);
+    expect(await testIds(exact('search \t products'))).toEqual(['lower']);
     expect(await testIds(exact('Email'))).toEqual(['trailing']);
     expect(await testIds(exact('  Email\t'))).toEqual(['trailing']);
     expect(await testIds(exact('Line one Line two'))).toEqual(['broken']);
