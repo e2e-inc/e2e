@@ -77,8 +77,10 @@ const PINNED_PACKAGE = /^(?:e2e|ai|zod)$/u;
 const PACKAGE = /^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/u;
 const RANGE = /^\^?\d+\.\d+\.\d+$/u;
 /** The words an import cannot bind, which the pattern alone would let through into a config that does not parse. */
+/** What every config declares besides its engine imports: the type it satisfies, and the CI flag of an app it starts. */
+const SCAFFOLD_NAMES = new Set(['E2EConfig', 'ci']);
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/u;
-const RESERVED = new Set(['await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger', 'default', 'delete', 'do', 'else', 'enum', 'export', 'extends', 'false', 'finally', 'for', 'function', 'if', 'implements', 'import', 'in', 'instanceof', 'interface', 'let', 'new', 'null', 'package', 'private', 'protected', 'public', 'return', 'static', 'super', 'switch', 'this', 'throw', 'true', 'try', 'typeof', 'var', 'void', 'while', 'with', 'yield']);
+const RESERVED = new Set(['arguments', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger', 'default', 'delete', 'do', 'else', 'enum', 'eval', 'export', 'extends', 'false', 'finally', 'for', 'function', 'if', 'implements', 'import', 'in', 'instanceof', 'interface', 'let', 'new', 'null', 'package', 'private', 'protected', 'public', 'return', 'static', 'super', 'switch', 'this', 'throw', 'true', 'try', 'typeof', 'var', 'void', 'while', 'with', 'yield']);
 
 /** What of a fetched entry {@link isPlainEntry} judges. */
 interface FetchedEntry {
@@ -109,7 +111,7 @@ function isPlainEntry(entry: FetchedEntry): boolean {
   const [, binding, specifier] = /^import \{ (\w+) \} from '([^']+)';$/u.exec(entry.import) ?? [];
   const call = /^(\w+)\((?:\{model\})?\)$/u.exec(entry.expression)?.[1];
   if (binding === undefined || specifier === undefined || call !== binding || !IDENTIFIER.test(binding) || RESERVED.has(binding)) return false;
-  if (entry.signIn !== undefined || getEnginePresets().some((engine) => engine.imports.some((line) => line.startsWith(`import { ${binding} }`)))) return false;
+  if (entry.signIn !== undefined || SCAFFOLD_NAMES.has(binding) || getEnginePresets().some((engine) => engine.imports.some((line) => line.startsWith(`import { ${binding} }`)))) return false;
   const packages = Object.entries(entry.dependencies);
   const siblings = packages.filter(([name]) => name.startsWith('@e2e-dev/'));
   const others = packages.filter(([name]) => !name.startsWith('@e2e-dev/'));
