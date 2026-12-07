@@ -617,6 +617,8 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
     : execCommand(manager, 'e2e run');
   // A subscription gateway has no key to set; the sign-in is the step before the first run.
   const subscription = model?.gateway.login;
+  // A coding agent signs in with its own command, unless a key in the environment already does.
+  const signIn = model?.gateway.keys?.some((key) => process.env[key] !== undefined) === true ? undefined : model?.gateway.signIn;
   const projectDir = example === undefined || example.project === '.'
     ? options.directory
     : path.join(options.directory ?? '.', example.project);
@@ -624,6 +626,7 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
     projectDir === undefined ? undefined : `cd ${shellArgument(projectDir)}`,
     install ? undefined : `${manager} install`,
     subscription === undefined ? undefined : execCommand(manager, `e2e login ${subscription}`),
+    signIn === undefined ? undefined : `${signIn} to sign in`,
     // A native app's README.md sits beside the e2e/ folder the line has just changed into.
     example?.build === true ? `build and install the app as ${example.project === '.' ? '' : '../'}README.md describes` : undefined,
     ...(options.continueWith === undefined || existingConfig !== undefined ? [] : continueSteps(engines, model)),
@@ -869,7 +872,7 @@ function noJobEngines(): string[] {
  */
 function continueSteps(engines: readonly EngineId[], model: ScaffoldModel | undefined): string[] {
   // A coding agent signed in on this machine needs no key here.
-  const keys = model === undefined || model.gateway.signsInLocally === true ? [] : model.gateway.keys ?? [];
+  const keys = model === undefined || model.gateway.signIn !== undefined ? [] : model.gateway.keys ?? [];
   return [
     ...(model === undefined ? ['add a model to agents in e2e.config.ts'] : []),
     ...(keys.length > 0 && !keys.some((key) => process.env[key] !== undefined) ? [`set ${keys[0]}`] : []),

@@ -18,7 +18,7 @@ const CATALOG_URL = 'https://raw.githubusercontent.com/e2e-inc/e2e/main/packages
 const CATALOG_TIMEOUT_MS = 2500;
 const MODELS_TIMEOUT_MS = 10_000;
 /** A model id is written into the config as a string literal. */
-const MODEL_ID = /^[\w.:/@+-]+$/u;
+const MODEL_ID = /^[\w.:/@+~-]+$/u;
 
 async function fetchJson(url: string, timeout: number, signal: AbortSignal | undefined): Promise<unknown> {
   const limit = AbortSignal.timeout(timeout);
@@ -34,10 +34,10 @@ async function fetchJson(url: string, timeout: number, signal: AbortSignal | und
  * The providers to offer: the ones this release ships, then any `main` has
  * added since. The shipped list alone when GitHub does not answer in time.
  */
-export async function loadGateways(): Promise<readonly GatewayPreset[]> {
+export async function loadGateways(signal?: AbortSignal): Promise<readonly GatewayPreset[]> {
   let latest: GatewayPreset[];
   try {
-    latest = parseGateways(await fetchJson(CATALOG_URL, CATALOG_TIMEOUT_MS, undefined), true);
+    latest = parseGateways(await fetchJson(CATALOG_URL, CATALOG_TIMEOUT_MS, signal), true);
   } catch {
     return GATEWAYS;
   }
@@ -52,9 +52,9 @@ export interface ListedModel {
 
 /**
  * The models at a provider's public `/models` URL that an agent step can
- * run on: language models that take tools, where the listing says, newest
- * first where it dates them. Throws when the provider does not answer with
- * a list.
+ * run on, as far as the listing says: language models that take tools and
+ * images over the chat endpoint, newest first where it dates them. Throws
+ * when the provider does not answer with a list.
  */
 export async function listModels(url: string, signal?: AbortSignal): Promise<ListedModel[]> {
   const body = await fetchJson(url, MODELS_TIMEOUT_MS, signal);
@@ -62,10 +62,15 @@ export async function listModels(url: string, signal?: AbortSignal): Promise<Lis
   if (!Array.isArray(data)) throw new Error(`${new URL(url).host} sent no model list`);
   const models = data.flatMap((entry: unknown): (ListedModel & { readonly date: number })[] => {
     if (!isRecord(entry)) return [];
-    const { id, name, type, supported_parameters: parameters, released, created } = entry;
+    const { id, name, type, supported_parameters: parameters, endpoints, released, created } = entry;
+    // Vercel names the inputs under `modalities`, OpenRouter under `architecture`.
+    const inputs = isRecord(entry['modalities']) ? entry['modalities']['input'] : isRecord(entry['architecture']) ? entry['architecture']['input_modalities'] : undefined;
     if (typeof id !== 'string' || !MODEL_ID.test(id)) return [];
     if (typeof type === 'string' && type !== 'language') return [];
     if (Array.isArray(parameters) && !parameters.includes('tools')) return [];
+    if (Array.isArray(inputs) && !inputs.includes('image')) return [];
+    // A batch-only model answers no chat request.
+    if (Array.isArray(endpoints) && !endpoints.some((endpoint) => typeof endpoint === 'string' && endpoint.endsWith('/chat/completions'))) return [];
     const date = typeof released === 'number' ? released : typeof created === 'number' ? created : 0;
     return [{ id, date, ...(typeof name === 'string' && name !== id ? { name } : {}) }];
   });

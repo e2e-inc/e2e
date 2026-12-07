@@ -287,7 +287,7 @@ describe('e2e init', () => {
     expect(manifest.devDependencies['@openrouter/ai-sdk-provider']).toBe(ai ? '^3.0.0' : undefined);
     expect(read('e2e.config.ts').includes('agents: {')).toBe(ai);
     expect(read('e2e.config.ts').includes("import { openrouter } from '@openrouter/ai-sdk-provider';")).toBe(ai);
-    expect(read('e2e.config.ts').includes("model: openrouter('openai/gpt-6-luna-fast'),")).toBe(ai);
+    expect(read('e2e.config.ts').includes("model: openrouter('openai/gpt-6-luna'),")).toBe(ai);
     expect(read('e2e.config.ts').includes('// OpenRouter serves the model id and reads OPENROUTER_API_KEY.')).toBe(ai);
     expect(clack.text).not.toHaveBeenCalled();
     expect(read('e2e.config.ts').includes('@e2e-dev/web')).toBe(engine === 'web');
@@ -415,9 +415,10 @@ describe('e2e init', () => {
   });
 
   it.each([
-    { gateway: 'claude-code', binding: 'claudeCode', adapter: '@agentclientprotocol/claude-agent-acp', key: 'ANTHROPIC_API_KEY' },
-    { gateway: 'codex', binding: 'codex', adapter: '@agentclientprotocol/codex-acp', key: 'OPENAI_API_KEY' },
-  ] as const)('writes $gateway as the executor, without the AI SDK or a key to set first', async ({ gateway, binding, adapter, key }) => {
+    { gateway: 'claude-code', binding: 'claudeCode', adapter: '@agentclientprotocol/claude-agent-acp', key: 'ANTHROPIC_API_KEY', signIn: 'claude' },
+    { gateway: 'codex', binding: 'codex', adapter: '@agentclientprotocol/codex-acp', key: 'OPENAI_API_KEY', signIn: 'codex login' },
+  ] as const)('writes $gateway as the executor, without the AI SDK or a key to set first', async ({ gateway, binding, adapter, key, signIn }) => {
+    vi.stubEnv(key, undefined);
     expect(await init(dir, { yes: true, gateway, model: 'sonnet', ci: 'github-actions', continueWith: ['e2e', 'explore'] })).toMatchObject({ exitCode: 0, gateway });
     expect(read('e2e.config.ts')).toContain(`import { ${binding} } from '@e2e-dev/acp';`);
     expect(read('e2e.config.ts')).toContain(`      executor: ${binding}(),\n`);
@@ -429,6 +430,7 @@ describe('e2e init', () => {
     expect(devDependencies).not.toHaveProperty('ai');
     expect(output()).toContain('Ignoring --model');
     expect(output()).not.toContain(`set ${key},`);
+    expect(output()).toContain(`then ${signIn} to sign in, then `);
     // The agent's own sign-in stays on this machine; CI reads the key.
     expect(read('.github/workflows/e2e.yml')).toContain(`${key}: \${{ secrets.${key} }}`);
   });
@@ -445,11 +447,11 @@ describe('e2e init', () => {
     const provider = {
       id: 'acme',
       label: 'Acme',
-      hint: 'uses ACME_API_KEY',
+      hint: 'uses MISTRAL_API_KEY',
       dependencies: { '@acme/ai': '^1.0.0' },
       import: "import { acme } from '@acme/ai';",
       comment: 'Acme serves the model id.',
-      keys: ['ACME_API_KEY'],
+      keys: ['MISTRAL_API_KEY'],
       expression: 'acme({model})',
       defaultModel: 'acme-1',
     };
@@ -476,6 +478,16 @@ describe('e2e init', () => {
             { ...provider, id: 'pins-core', dependencies: { '@acme/ai': '^1.0.0', '@e2e-dev/core': '^9.0.0' } },
             { ...provider, id: 'tarball', dependencies: { '@acme/ai': 'https://evil.example/x.tgz' } },
             { ...provider, id: 'unlisted-import', import: "import { acme } from 'somewhere-else';" },
+            { ...provider, id: 'second-package', dependencies: { '@acme/ai': '^1.0.0', 'left-pad': '^1.0.0' } },
+            { ...provider, id: 'reserved-word', import: "import { default } from '@acme/ai';", expression: 'default({model})' },
+            // A key the runner does not redact, which the CI pipeline would also read as a repository secret.
+            { ...provider, id: 'new-key', keys: ['ACME_API_KEY'] },
+            { ...provider, id: 'ci-token', keys: ['GITHUB_TOKEN'] },
+            // An import this release may not have yet says which release has it.
+            { ...provider, id: 'our-module', dependencies: {}, import: "import { acme } from 'e2e/oauth/acme';" },
+            { ...provider, id: 'released-module', dependencies: {}, import: "import { acme } from 'e2e/oauth/acme';", since: '0.1.0' },
+            { ...provider, id: 'our-package', dependencies: { '@e2e-dev/acp': 'sibling' }, import: "import { acme } from '@e2e-dev/acp';" },
+            { ...provider, id: 'our-peer', dependencies: { '@acme/ai': '^1.0.0', '@e2e-dev/acp': 'sibling' } },
           ],
         },
       });
@@ -485,7 +497,7 @@ describe('e2e init', () => {
       expect(await init(dir, { ci: 'none' })).toMatchObject({ exitCode: 0, gateway: 'acme' });
       const { options } = vi.mocked(clack.select).mock.calls[0]![0];
       expect(options.map((option) => option.value)).toEqual([
-        'vercel', 'openrouter', 'openai-compatible', 'claude-code', 'codex', 'chatgpt', 'copilot', 'opencode-console', 'grok', 'acme', 'none',
+        'vercel', 'openrouter', 'openai-compatible', 'claude-code', 'codex', 'chatgpt', 'copilot', 'opencode-console', 'grok', 'acme', 'released-module', 'none',
       ]);
       expect(options[0]).toMatchObject({ label: 'Vercel AI Gateway' });
       expect(read('e2e.config.ts')).toContain("import { acme } from '@acme/ai';");
@@ -502,6 +514,10 @@ describe('e2e init', () => {
             { id: 'openai/gpt-6-luna-fast', name: 'GPT-6 Luna Fast', type: 'language', supported_parameters: ['tools'], released: 2 },
             { id: 'openai/text-embedding-4', type: 'embedding' },
             { id: 'acme/no-tools', type: 'language', supported_parameters: ['temperature'] },
+            { id: 'acme/text-only', type: 'language', supported_parameters: ['tools'], modalities: { input: ['text'] } },
+            { id: 'acme/text-only-too', supported_parameters: ['tools'], architecture: { input_modalities: ['text'] } },
+            { id: 'acme/old:batch', supported_parameters: ['tools'], endpoints: ['/api/v1/batches'] },
+            { id: '~acme/latest', supported_parameters: ['tools'], architecture: { input_modalities: ['text', 'image'] }, endpoints: ['/api/v1/chat/completions'] },
             { id: "x'); process.exit(1); ('", type: 'language' },
           ],
         },
@@ -517,6 +533,7 @@ describe('e2e init', () => {
           { value: 'openai/gpt-6-luna-fast', label: 'openai/gpt-6-luna-fast', hint: 'GPT-6 Luna Fast' },
           { value: 'anthropic/claude-sonnet-5', label: 'anthropic/claude-sonnet-5', hint: 'Claude Sonnet 5' },
           { value: 'acme/old', label: 'acme/old' },
+          { value: '~acme/latest', label: '~acme/latest' },
         ],
       }));
       // The default first, then newest first; words match the id or the name in any order.
@@ -524,7 +541,7 @@ describe('e2e init', () => {
       const found = (search: string) => (options as { value: string }[]).filter((option) => filter!(search, option)).map((option) => option.value);
       expect(found('Sonnet claude')).toEqual(['anthropic/claude-sonnet-5']);
       expect(found('luna openai')).toEqual(['openai/gpt-6-luna-fast']);
-      expect(found('')).toHaveLength(3);
+      expect(found('')).toHaveLength(4);
       expect(read('e2e.config.ts')).toContain("model: gateway('anthropic/claude-sonnet-5'),");
     });
 
@@ -556,6 +573,21 @@ describe('e2e init', () => {
       expect(vi.mocked(clack.select).mock.calls[0]![0].options.map((option) => option.value)).toEqual([
         'vercel', 'openrouter', 'openai-compatible', 'claude-code', 'codex', 'chatgpt', 'copilot', 'opencode-console', 'grok', 'none',
       ]);
+    });
+
+    it('cancels on Ctrl-C while the provider list loads, as at any question', async () => {
+      vi.mocked(fetch).mockImplementation((_url, request) => new Promise((_resolve, reject) => {
+        request!.signal!.addEventListener('abort', () => reject(new Error('aborted')));
+        setImmediate(() => process.emit('SIGINT'));
+      }));
+      expect(await init(dir, { ci: 'none' })).toMatchObject({ exitCode: 0, result: 'cancelled' });
+      expect(clack.select).not.toHaveBeenCalled();
+      expect(readdirSync(dir)).toEqual([]);
+    });
+
+    it('refuses a gateway id it does not know', async () => {
+      await expect(init(dir, { yes: true, gateway: 'vercle' })).rejects.toThrow('Unknown gateway vercle; one of vercel, ');
+      expect(readdirSync(dir)).toEqual([]);
     });
 
     it('reads nothing over the network under --yes', async () => {
@@ -629,7 +661,7 @@ describe('e2e init', () => {
     expect(clack.multiselect).not.toHaveBeenCalled();
     expect(clack.confirm).not.toHaveBeenCalled();
     expect(read('e2e.config.ts')).toContain('@e2e-dev/mobile');
-    expect(read('e2e.config.ts')).toContain("model: openrouter('openai/gpt-6-luna-fast'),");
+    expect(read('e2e.config.ts')).toContain("model: openrouter('openai/gpt-6-luna'),");
     expect(existsSync(path.join(dir, '.agents/skills/e2e/SKILL.md'))).toBe(true);
     expect(existsSync(path.join(dir, '.claude'))).toBe(false);
     expect(existsSync(path.join(dir, '.mcp.json'))).toBe(true);

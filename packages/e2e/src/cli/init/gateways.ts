@@ -4,12 +4,17 @@
  * model or an executor with it; the runner itself knows none of them and
  * takes the constructed instance. Adding a provider is adding an entry to
  * that file, which the wizard also fetches from GitHub (see `catalog.ts`).
+ *
+ * A released CLI reads an entry on `main` the day it merges. An entry whose
+ * import this release may lack, from `e2e/...` or an `@e2e-dev/*` package,
+ * names the release that first has it in `since`.
  */
 
 import { isLoopbackHost } from '@e2e-dev/core/lib/internal/urls';
 import { packageVersion, readJson } from '@e2e-dev/core/lib/internal/package-version';
+import { PROVIDER_KEY_VARIABLES } from '@e2e-dev/core/lib/run/secrecy';
 import { compareVersions, parseVersion } from '../../internal/semver.ts';
-import { siblingDependency } from './versions.ts';
+import { recordedSiblingRange, siblingDependency } from './versions.ts';
 
 /** The local server an OpenAI-compatible gateway points at unless an endpoint is given. */
 export const DEFAULT_ENDPOINT = 'http://127.0.0.1:11434/v1';
@@ -31,8 +36,8 @@ export interface GatewayPreset {
   readonly login?: string;
   /** The environment variables the provider authenticates with, any one of them enough; the first is the one to set. */
   readonly keys?: readonly string[];
-  /** True when a sign-in on this machine stands in for `keys`, as for a coding agent; only CI needs the key then. */
-  readonly signsInLocally?: true;
+  /** For a coding agent: the command that signs it in on this machine, which stands in for `keys`; only CI needs the key then. */
+  readonly signIn?: string;
   /** The `provider` a model instance of this gateway reports, by which `e2e doctor` finds the `keys` it reads. */
   readonly provider?: string;
   /** True when the provider package sends an empty variable as the key, where the others read an empty one as unset. */
@@ -66,24 +71,47 @@ function runsSince(since: string): boolean {
   return version !== undefined && (RUNNER_VERSION === undefined || compareVersions(version, RUNNER_VERSION) <= 0);
 }
 
-/** The packages a fetched entry may not set a range for: the runner's own, and the ones every scaffold pins. */
-const PINNED_PACKAGE = /^(?:e2e|ai|zod|@e2e-dev\/.+)$/u;
 const PACKAGE = /^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/u;
 const RANGE = /^\^?\d+\.\d+\.\d+$/u;
+/** The words an import cannot bind, which `\w+` would let through into a config that does not parse. */
+const RESERVED = new Set(['await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger', 'default', 'delete', 'do', 'else', 'enum', 'export', 'extends', 'false', 'finally', 'for', 'function', 'if', 'implements', 'import', 'in', 'instanceof', 'interface', 'let', 'new', 'null', 'package', 'private', 'protected', 'public', 'return', 'static', 'super', 'switch', 'this', 'throw', 'true', 'try', 'typeof', 'var', 'void', 'while', 'with', 'yield']);
+
+/** What of a fetched entry {@link isPlainEntry} judges. */
+interface FetchedEntry {
+  readonly import: string;
+  readonly expression: string;
+  readonly dependencies: Readonly<Record<string, unknown>>;
+  readonly keys: readonly string[];
+  readonly since: string | undefined;
+}
 
 /**
  * Whether a fetched entry writes only what a release could not be tricked
- * into: one call of the function it imports, from a package it lists at a
- * plain range (or `ai`, or this runner), with no say over the pinned packages.
- * The shipped file is reviewed with the release and is not held to this.
+ * into. The shipped file is reviewed with the release and is not held to this.
+ *
+ * - One call of the function it imports, from `ai`, this runner, or the one
+ *   package it lists at a plain range. No other package but an `@e2e-dev/*`
+ *   one at the version this build recorded.
+ * - An import from this runner or an `@e2e-dev/*` package only with `since`,
+ *   or a release from before the export existed would write it.
+ * - Keys from the list this runner redacts. A new name would reach reports in
+ *   the clear, and the CI pipeline as a secret of the repository's.
  */
-function isPlainEntry(importLine: string, expression: string, dependencies: Readonly<Record<string, unknown>>): boolean {
-  const [, binding, specifier] = /^import \{ (\w+) \} from '([^']+)';$/u.exec(importLine) ?? [];
-  const call = /^(\w+)\((?:\{model\})?\)$/u.exec(expression)?.[1];
-  const ranges = Object.entries(dependencies);
-  return binding !== undefined && call === binding
-    && (specifier === 'ai' || specifier!.startsWith('e2e/') || Object.hasOwn(dependencies, specifier!))
-    && ranges.every(([name, range]) => PACKAGE.test(name) && (name.startsWith('@e2e-dev/') ? range === 'sibling' : !PINNED_PACKAGE.test(name) && typeof range === 'string' && RANGE.test(range)));
+function isPlainEntry(entry: FetchedEntry): boolean {
+  const [, binding, specifier] = /^import \{ (\w+) \} from '([^']+)';$/u.exec(entry.import) ?? [];
+  const call = /^(\w+)\((?:\{model\})?\)$/u.exec(entry.expression)?.[1];
+  if (binding === undefined || specifier === undefined || call !== binding || RESERVED.has(binding)) return false;
+  const packages = Object.entries(entry.dependencies);
+  const siblings = packages.filter(([name]) => name.startsWith('@e2e-dev/'));
+  const others = packages.filter(([name]) => !name.startsWith('@e2e-dev/'));
+  const ours = specifier.startsWith('e2e/') || specifier.startsWith('@e2e-dev/');
+  if (ours ? entry.since === undefined : siblings.length > 0) return false;
+  if (!siblings.every(([name, range]) => range === 'sibling' && recordedSiblingRange(name) !== undefined)) return false;
+  if (specifier.startsWith('@e2e-dev/') && !Object.hasOwn(entry.dependencies, specifier)) return false;
+  const imported = ours || specifier === 'ai' ? [] : [specifier];
+  return others.length === imported.length
+    && others.every(([name, range]) => name === specifier && PACKAGE.test(name) && typeof range === 'string' && RANGE.test(range))
+    && entry.keys.every((key) => PROVIDER_KEY_VARIABLES.includes(key));
 }
 
 /**
@@ -101,7 +129,7 @@ function parsePreset(entry: unknown, fetched: boolean): GatewayPreset | undefine
   const [id, label, hint, comment, expression, importLine] = ['id', 'label', 'hint', 'comment', 'expression', 'import'].map(text);
   const { dependencies, keys } = entry;
   const field = entry['field'] ?? 'model';
-  const [login, provider, defaultModel, models, since] = ['login', 'provider', 'defaultModel', 'models', 'since'].map(text);
+  const [login, provider, defaultModel, models, since, signIn] = ['login', 'provider', 'defaultModel', 'models', 'since', 'signIn'].map(text);
   if (id === undefined || label === undefined || hint === undefined || comment === undefined || expression === undefined || importLine === undefined) return undefined;
   if (!/^[a-z0-9][a-z0-9-]*$/u.test(id) || id === 'none' || !IMPORT_LINE.test(importLine)) return undefined;
   // Each is written on one line: the label and hint in the prompt, the comment behind `//` in the config, the model id in a string.
@@ -109,9 +137,10 @@ function parsePreset(entry: unknown, fetched: boolean): GatewayPreset | undefine
   if (defaultModel !== undefined && LINE_BREAK.test(defaultModel)) return undefined;
   if (field !== 'model' && field !== 'executor') return undefined;
   if (!isRecord(dependencies) || (keys !== undefined && !isStrings(keys))) return undefined;
-  // A key is written into the CI pipeline as a variable name, and a login into the `e2e login` line as an argument.
+  // A key is written into the CI pipeline as a variable name, a login into the `e2e login` line as an argument, and a sign-in into the closing line as a command.
   if (keys?.some((key) => !/^[A-Z_][A-Z0-9_]*$/u.test(key)) === true || (login !== undefined && !/^[a-z0-9-]+$/u.test(login))) return undefined;
-  if (fetched && !isPlainEntry(importLine, expression, dependencies)) return undefined;
+  if (signIn !== undefined && !/^[a-z0-9-]+(?: [a-z0-9-]+)*$/u.test(signIn)) return undefined;
+  if (fetched && !isPlainEntry({ import: importLine, expression, dependencies, keys: keys ?? [], since })) return undefined;
   const ranges = Object.entries(dependencies).map(([name, range]) => [name, range === 'sibling' ? siblingDependency(name)[name] : range] as const);
   if (!ranges.every((pair): pair is readonly [string, string] => typeof pair[1] === 'string')) return undefined;
   if (expression.includes('{model}') && defaultModel === undefined) return undefined;
@@ -128,7 +157,7 @@ function parsePreset(entry: unknown, fetched: boolean): GatewayPreset | undefine
     expression,
     ...(login === undefined ? {} : { login }),
     ...(keys === undefined ? {} : { keys }),
-    ...(entry['signsInLocally'] === true ? { signsInLocally: true } : {}),
+    ...(signIn === undefined ? {} : { signIn }),
     ...(provider === undefined ? {} : { provider }),
     ...(entry['sendsEmptyKey'] === true ? { sendsEmptyKey: true } : {}),
     ...(defaultModel === undefined ? {} : { defaultModel }),

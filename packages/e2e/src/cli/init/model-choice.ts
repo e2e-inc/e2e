@@ -29,7 +29,8 @@ interface ModelAnswers {
  */
 export async function chooseModel(given: ModelAnswers): Promise<ScaffoldModel | undefined | symbol> {
   // A flag names a provider this release ships; only the question offers the ones added since.
-  const gateways = given.gateway === undefined ? await loadGateways() : GATEWAYS;
+  const gateways = given.gateway === undefined ? await offeredGateways() : GATEWAYS;
+  if (isCancelled(gateways)) return gateways;
   const id = given.gateway ?? await clack.select<string>({
     message: 'Which model for agent steps? No API key needed during setup.',
     initialValue: DEFAULT_GATEWAY,
@@ -41,6 +42,7 @@ export async function chooseModel(given: ModelAnswers): Promise<ScaffoldModel | 
   if (isCancelled(id)) return id;
   const gateway = gateways.find((preset) => preset.id === id);
   if (gateway === undefined) {
+    if (id !== 'none') throw new Error(`Unknown gateway ${id}; one of ${[...gateways.map((preset) => preset.id), 'none'].join(', ')}`);
     if (given.model !== undefined) clack.log.warn('Ignoring --model: no provider was chosen');
     return undefined;
   }
@@ -63,6 +65,18 @@ export async function chooseModel(given: ModelAnswers): Promise<ScaffoldModel | 
   const model = given.model ?? (given.yes ? undefined : await pickModel(gateway));
   if (isCancelled(model)) return model;
   return { gateway, ...(endpoint === undefined ? {} : { endpoint }), ...(model === undefined ? {} : { model }) };
+}
+
+/** The providers to ask about, or the cancel symbol for a Ctrl-C while the list on `main` loads. */
+async function offeredGateways(): Promise<readonly GatewayPreset[] | symbol> {
+  // The spinner takes over SIGINT and SIGTERM while it spins; its cancel stops the download.
+  const interrupt = new AbortController();
+  const spinner = clack.spinner({ onCancel: () => interrupt.abort() });
+  spinner.start('Loading providers');
+  const gateways = await loadGateways(interrupt.signal);
+  if (interrupt.signal.aborted) return clack.CANCEL_SYMBOL;
+  spinner.clear();
+  return gateways;
 }
 
 /**

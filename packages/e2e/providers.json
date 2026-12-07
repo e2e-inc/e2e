@@ -24,7 +24,7 @@
       "provider": "openrouter",
       "sendsEmptyKey": true,
       "expression": "openrouter({model})",
-      "defaultModel": "openai/gpt-6-luna-fast",
+      "defaultModel": "openai/gpt-6-luna",
       "models": "https://openrouter.ai/api/v1/models"
     },
     {
@@ -45,7 +45,7 @@
       "import": "import { claudeCode } from '@e2e-dev/acp';",
       "comment": "Claude Code runs the agent steps with its own sign-in: run `claude` once, or set ANTHROPIC_API_KEY.",
       "keys": ["ANTHROPIC_API_KEY"],
-      "signsInLocally": true,
+      "signIn": "claude",
       "field": "executor",
       "expression": "claudeCode()"
     },
@@ -57,7 +57,7 @@
       "import": "import { codex } from '@e2e-dev/acp';",
       "comment": "Codex runs the agent steps with its own sign-in: run `codex login` once, or set OPENAI_API_KEY.",
       "keys": ["OPENAI_API_KEY", "CODEX_API_KEY"],
-      "signsInLocally": true,
+      "signIn": "codex login",
       "field": "executor",
       "expression": "codex()"
     },
