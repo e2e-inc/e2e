@@ -963,7 +963,7 @@ point the click lands on still fails `ACTION_FAILED`.
 
 | Throws | When |
 | --- | --- |
-| `ACTION_FAILED` | The control's checked state did not change after the click or tap before the timeout. A device control the read after the tap no longer finds took the tap, or cannot be told from a lookalike, and passes unconfirmed; only one found still in its old state fails. |
+| `ACTION_FAILED` | The control's checked state did not change after the click or tap before the timeout. A device control that stood among lookalikes, or that the read after the tap cannot find, passes unconfirmed; only one found still in its old state fails. |
 
 #### `uncheck`
 
@@ -977,7 +977,7 @@ await screen.getByRole('checkbox', 'Remember me').uncheck();
 
 | Throws | When |
 | --- | --- |
-| `ACTION_FAILED` | A checked radio button (on the web, a native one; on a device, any radio), which only another radio in its group clears, or a control whose checked state did not change after the click or tap before the timeout. A device control the read after the tap no longer finds took the tap, or cannot be told from a lookalike, and passes unconfirmed; only one found still in its old state fails. |
+| `ACTION_FAILED` | A checked radio button (on the web, a native one; on a device, any radio), which only another radio in its group clears, or a control whose checked state did not change after the click or tap before the timeout. A device control that stood among lookalikes, or that the read after the tap cannot find, passes unconfirmed; only one found still in its old state fails. |
 
 #### `selectOption`
 

@@ -2437,7 +2437,7 @@ describe('perform', () => {
 
   it('counts a toggle gone at any read after the press as done, since nothing can confirm it', async () => {
     const withoutAirplane = SETTINGS_NODES.filter((node) => node.label !== 'Airplane Mode');
-    for (const [readsBeforeGone, outcome] of [[0, 'done'], [1, 'done']] as const) {
+    for (const readsBeforeGone of [0, 1]) {
       const h = harness();
       let pressed = false;
       let reads = 0;
@@ -2452,7 +2452,6 @@ describe('perform', () => {
       await openAttempt(h);
       const toggle = await observed(h, 'Airplane Mode');
       const performed = h.engine.perform!(toggle.ref, { kind: 'check' }, operation());
-      expect(outcome).toBe('done');
       await expect(performed).resolves.toBeUndefined();
     }
   });
@@ -2604,6 +2603,47 @@ describe('perform', () => {
       const first = [...walk(root)].find((node) => node.role === 'switch')!;
       await expect(h.engine.perform!(first.ref, { kind: 'check' }, { ...operation(), timeoutMs: 1_000 })).resolves.toBeUndefined();
     }
+  });
+
+  it('passes when same-named rows reorder or a list refills, since lookalikes confirm nothing', async () => {
+    const base = SETTINGS_NODES.filter((node) => node.label !== 'Airplane Mode');
+    const row = (ref: string, index: number, y: number, on = false) => ({
+      ref, index, parentIndex: 0, depth: 1, type: 'switch', label: 'Done', value: on ? '1' : '0', rect: { x: 0, y, width: 390, height: 44 },
+    });
+    const layouts = {
+      reordered: [row('@e6', 6, 170), row('@e7', 7, 214, true)],
+      refilled: [row('@e6', 6, 170), row('@e7', 7, 214), row('@e8', 8, 258)],
+    };
+    for (const [name, after] of Object.entries(layouts)) {
+      const h = harness({ transition: 0 });
+      let pressed = false;
+      h.fake.respond('capture.snapshot', () => ({
+        ...SETTINGS_SNAPSHOT,
+        nodes: [...base, ...(pressed ? after : [row('@e6', 6, 170), row('@e7', 7, 214), row('@e8', 8, 258)])],
+      }));
+      h.fake.respond('interactions.press', () => {
+        pressed = true;
+      });
+      await openAttempt(h);
+      const { root } = await h.engine.observe!(operation());
+      const first = [...walk(root)].find((node) => node.role === 'switch')!;
+      await expect(h.engine.perform!(first.ref, { kind: 'check' }, { ...operation(), timeoutMs: 1_000 }), name).resolves.toBeUndefined();
+    }
+  });
+
+  it('passes a test id that turns up twice after the tap, since the first copy may be another row', async () => {
+    const h = harness({ transition: 0 });
+    let pressed = false;
+    h.fake.respond('capture.snapshot', () => {
+      const nodes = SETTINGS_NODES.map((node) => (node.label === 'Airplane Mode' ? { ...node, identifier: 'airplane' } : node));
+      return { ...SETTINGS_SNAPSHOT, nodes: pressed ? [...nodes, { ...nodes.find((node) => node.identifier === 'airplane')!, ref: '@e40', index: 40 }] : nodes };
+    });
+    h.fake.respond('interactions.press', () => {
+      pressed = true;
+    });
+    await openAttempt(h);
+    const toggle = await observed(h, 'Airplane Mode');
+    await expect(h.engine.perform!(toggle.ref, { kind: 'check' }, { ...operation(), timeoutMs: 1_000 })).resolves.toBeUndefined();
   });
 
   it('keeps reading after a slow first read until the budget is spent', async () => {

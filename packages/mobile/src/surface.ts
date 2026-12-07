@@ -265,6 +265,7 @@ const GESTURE_STEADY_POLL_MS = 100;
 
 /** Pause between the reads that confirm a toggle took the state a check or uncheck tapped it into. */
 const CHECKED_POLL_MS = 100;
+/** Time left below which a read-back stops, so the last read is not begun just to be cut off. */
 const CHECKED_MARGIN_MS = 50;
 
 /** How one screenshot is taken. */
@@ -293,27 +294,27 @@ function sameRect(a: Rect | undefined, b: Rect | undefined): boolean {
 /**
  * The toggle a check or uncheck tapped, in a read taken after the tap, or
  * `undefined` when the screen cannot tell it (the caller counts that as
- * replaced and confirms nothing). A test id names it, when exactly one node
- * had it before the tap and one has it now, wherever it stands and whatever
- * it reads. Otherwise the tree holds no identity, so it is the node with the
- * same role, name and text at the old bounds, and only while no fewer such
- * nodes stand than did before the tap: one of them left (the tapped row was
- * removed), and the one at those bounds may be another that moved up into its
- * place. Lookalikes that reorder or are replaced one for one cannot be told
- * apart, and nothing here claims to.
+ * replaced and confirms nothing). The tree holds no identity, so only a
+ * toggle that stood alone before the tap is followed: the one node with its
+ * role and test id, else the one with its role, test id, name and text. It
+ * is then looked up by its test id when it has one, wherever it stands and
+ * whatever it reads, else by role, name and text at its old bounds. With
+ * lookalikes on the screen nothing is confirmed, since a row that left, moved
+ * or was refilled cannot be told from the tapped one. A lookalike that
+ * replaces it at the same bounds on the next screen cannot be told either.
  */
 function findTapped(entry: NodeBinding, index: readonly ProjectedNode[], before: readonly ProjectedNode[]): ProjectedNode | undefined {
   const { role, testId, name, text, rect } = entry.node;
-  if (testId !== undefined) {
-    const named = (nodes: readonly ProjectedNode[]): ProjectedNode[] => nodes.filter((candidate) => candidate.node.role === role && candidate.node.testId === testId);
-    const now = named(index);
-    if (named(before).length === 1) return now.length === 1 ? now[0] : undefined;
-  }
+  const named = (nodes: readonly ProjectedNode[]): ProjectedNode[] =>
+    nodes.filter((candidate) => candidate.node.role === role && candidate.node.testId === testId);
   const alike = (nodes: readonly ProjectedNode[]): ProjectedNode[] =>
-    nodes.filter((candidate) => candidate.node.role === role && candidate.node.testId === testId && candidate.node.name === name && candidate.node.text === text);
-  const now = alike(index);
-  if (now.length < alike(before).length) return undefined;
-  return now.find((candidate) => sameRect(candidate.node.rect, rect));
+    named(nodes).filter((candidate) => candidate.node.name === name && candidate.node.text === text);
+  if (testId !== undefined && named(before).length === 1) {
+    const now = named(index);
+    return now.length === 1 ? now[0] : undefined;
+  }
+  if (alike(before).length !== 1) return undefined;
+  return alike(index).find((candidate) => sameRect(candidate.node.rect, rect));
 }
 
 const MAX_LOCATED_REFS = 2048;
@@ -1766,7 +1767,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * the tap, or cannot be told from a lookalike, so nothing is confirmed and
    * the action is done, as it was before the read-back; only a control found
    * still in its old state fails. Reads go on
-   * until the budget is spent, each bounded by what is left of it. Nothing here is retryable: the tap went out, and a
+   * until the budget is nearly spent, each bounded by what is left of it. Nothing here is retryable: the tap went out, and a
    * retry reading a state the app has not reported yet would tap it again
    * and flip it back.
    */
