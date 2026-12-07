@@ -7,7 +7,7 @@
 
 import { obj, type EngineAppInfo, type EngineHandle, type EnginePrepareInfo, type EnginePrepareResult } from '@e2e-dev/core/engine';
 import { buildEngine } from '../../src/engine.ts';
-import type { MobileOptions } from '../../src/options.ts';
+import type { MobileOptions, XcrunRunner } from '../../src/options.ts';
 import type { DeviceConnection } from '../../src/bindings.ts';
 import { AgentDeviceSurface } from '../../src/surface.ts';
 import { createFakeClient, SETTINGS_SNAPSHOT, type FakeClient } from './fake-client.ts';
@@ -55,11 +55,16 @@ export interface Harness {
   prepare(info: Omit<EnginePrepareInfo, 'app'>): Promise<EnginePrepareResult | void>;
 }
 
+/** The `xcrun` of a harness that scripts none: no unit test runs the real one. */
+const unscriptedXcrun: XcrunRunner = async (args) => {
+  throw new Error(`unscripted xcrun call: ${args.join(' ')}`);
+};
+
 /** The engine's options and its target's app, in one literal: what a test varies. */
 export type HarnessOptions = Partial<MobileOptions> & Pick<EngineAppInfo, 'bundleId' | 'appPath' | 'launchArguments' | 'launchArgumentValues' | 'permissions' | 'allPermissions'>;
 
-/** An engine over the scripted client; `pinned` false leaves the target's `bundleId` out. */
-export function harness(options: HarnessOptions = {}, pinned = true): Harness {
+/** An engine over the scripted client; `pinned` false leaves the target's `bundleId` out, and `xcrun` scripts the simulator's `xcrun` calls. */
+export function harness(options: HarnessOptions = {}, pinned = true, xcrun: XcrunRunner = unscriptedXcrun): Harness {
   const fake = createFakeClient({
     'capture.snapshot': () => SETTINGS_SNAPSHOT,
     'apps.open': () => ({ session: 's', appName: 'Settings', appBundleId: 'com.apple.Preferences', identifiers: {} }),
@@ -73,7 +78,7 @@ export function harness(options: HarnessOptions = {}, pinned = true): Harness {
     sessions.push(session);
     connections.push(connection);
     return fake.client;
-  });
+  }, xcrun);
   const engine = buildEngine(surface);
   const app = obj({ bundleId: bundleId ?? (pinned ? 'Settings' : undefined), appPath, launchArguments, launchArgumentValues, permissions, allPermissions });
   return { engine, fake, sessions, connections, surface, app, prepare: (info) => engine.prepare!({ ...info, app }) };

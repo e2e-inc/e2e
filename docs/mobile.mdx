@@ -264,6 +264,13 @@ await device.openLink('myapp://orders/42');
 await expect(screen.getByText('Order #42')).toBeVisible();
 ```
 
+From `@e2e-dev/mobile` 0.14.0, `device.openLink` and `app.open(path)` open
+a custom-scheme link directly in the app on a local iOS simulator when you
+name the app by its bundle id and the app declares that scheme in
+`Info.plist`: earlier releases stop at iOS's "Open in ...?" prompt on the
+first open. See [openLink](/reference/mobile#openlink) for when the prompt
+can still show and how to tap `Open`.
+
 `device.setNetwork('offline')` and `device.setAirplaneMode(true)` only work
 on Android. Because iOS simulators share the host Mac's network, calling
 them on iOS throws an unsupported capability error. Calling

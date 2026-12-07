@@ -12,9 +12,12 @@
  * scrolls the whole screen.
  */
 
+import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { formatPinnedRef, type CaptureSnapshotResult } from 'agent-device';
 import {
   EngineError,
@@ -67,8 +70,9 @@ import {
   type ProjectedSnapshot,
 } from './nodes.ts';
 import { deletesFromNode, describeField, keyboardDragStart, keyboardShownIn, sendSoftKey, softKey, typesIntoNode, type KeyboardUnknown, type SoftKey } from './keyboard.ts';
-import { DEVICE_PERMISSIONS, type AgentDeviceClient, type ClientFactory, type DevicePermission, type LaunchPermissions, type MobileOptions, type MobilePlatform, type PermissionState } from './options.ts';
+import { DEVICE_PERMISSIONS, type AgentDeviceClient, type ClientFactory, type DevicePermission, type LaunchPermissions, type MobileOptions, type MobilePlatform, type PermissionState, type XcrunRunner } from './options.ts';
 import { maskPng } from './png.ts';
+import { parsePlistDict } from './plist.ts';
 import { above, clipTo, dragToEdge, EDGE_DIRECTION, regionSignature } from './scroll-to.ts';
 import { mobileDoctor } from './doctor.ts';
 import { deviceLabel, deviceSelection, pinnedApp, type DeviceSelection, type SlotBinding } from './bindings.ts';
@@ -89,6 +93,23 @@ import {
   InputBudget,
   type InstallIdentity,
 } from './support.ts';
+
+const exec = promisify(execFile);
+
+/** How long one `xcrun` call may run before it is killed: a `simctl` that hangs fails the call instead of waiting for the test's deadline. */
+const XCRUN_TIMEOUT_MS = 10_000;
+
+/** Runs `xcrun` on this machine and resolves with its standard output; the engine's `XcrunRunner` outside unit tests. */
+async function runXcrun(args: readonly string[], signal: AbortSignal): Promise<string> {
+  const { stdout } = await exec('xcrun', args, { signal, timeout: XCRUN_TIMEOUT_MS });
+  return stdout;
+}
+
+/** A simulator on this machine that `xcrun` reaches, and the simulator device set agent-device's daemon lists it in. */
+type LocalSimulator = {
+  readonly udid: string;
+  readonly deviceSet: string | undefined;
+};
 
 /** Hinge poses `device.fold` accepts: `closed` lights the outer display, `half-open` and `open` the inner one. */
 export type FoldPose = 'closed' | 'half-open' | 'open';
@@ -536,6 +557,12 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private bound: BoundDevice | undefined;
   /** How this worker's device records through its provider: set in init when the pool's provider records and the slot rides one of its leases. */
   private leaseRecorder: LeaseRecorder | undefined;
+  /** The simulator `init` booted, when it runs on this machine and `xcrun` reaches it; undefined for any other device. */
+  private localSimulator: LocalSimulator | undefined;
+  /** The app each link scheme is approved to open in on that simulator, keyed by scheme. */
+  private readonly approvedSchemes = new Map<string, string>();
+  /** The link schemes each app registers in its installed `Info.plist` on that simulator, lowercased, keyed by bundle id. */
+  private readonly registeredSchemes = new Map<string, ReadonlySet<string>>();
   /**
    * SDK requests still pending, including uncancelled commands abandoned
    * by their caller. Cancelled press promises can settle before native
@@ -574,6 +601,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   constructor(
     readonly options: MobileOptions<Platform>,
     private readonly createClient: ClientFactory,
+    private readonly xcrun: XcrunRunner = runXcrun,
   ) {
     rejectUnknownKeys('mobile()', options, MOBILE_OPTION_KEYS);
     this.pool = new DevicePool(options, createClient);
@@ -697,8 +725,24 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       provider === undefined || lease === undefined
         ? undefined
         : { provider, lease, runId: info.runId, targetName: info.targetName, env: info.env };
+    this.localSimulator = undefined;
+    this.approvedSchemes.clear();
+    this.registeredSchemes.clear();
+
     const booted = await this.command('boot', (client) => client.devices.boot(bootRequest(this.selection())), info.signal);
     this.bound = { session, deviceId: booted.id, deviceName: booted.device };
+
+    // A provider's lease lives on another machine, out of `xcrun`'s reach.
+    // Without one, the client reaches the daemon in AGENT_DEVICE_DAEMON_BASE_URL
+    // of this process when it is set, which agent-device reads untrimmed.
+    const local =
+      binding?.leaseId === undefined &&
+      !process.env.AGENT_DEVICE_DAEMON_BASE_URL;
+    if (this.options.platform === 'ios' && booted.kind === 'simulator' && local) {
+      // The local daemon this process starts inherits its environment, and lists simulators in this set.
+      this.localSimulator = { udid: booted.id, deviceSet: process.env.AGENT_DEVICE_IOS_SIMULATOR_DEVICE_SET?.trim() || undefined };
+    }
+
     // Nothing is installed here: a device provider that installed the build
     // from `appPath` says so on the binding, and otherwise the suite installs
     // it where it wants to, with `device.installApp()`.
@@ -872,6 +916,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const recording = this.recording;
     this.client = undefined;
     this.bound = undefined;
+    this.localSimulator = undefined;
     this.attempt = undefined;
     this.screenSink = undefined;
     this.generation = new Map();
@@ -988,7 +1033,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * no identity, and the package that took the link as its bundle id when
    * the OS told it; the next snapshot names the foreground app either way.
    */
-  async openLink(url: URL, app: string | undefined, signal: AbortSignal, input?: InputBudget): Promise<void> {
+  async openLink(url: URL, app: string | undefined, signal: AbortSignal, input: InputBudget): Promise<void> {
     const target = app ?? this.pinnedApp;
     if (target === undefined && this.options.platform === 'ios') {
       throw new TestError(
@@ -996,16 +1041,109 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         "openLink needs an app on iOS: pass `app`, or pin one with the target's app.bundleId or app.appPath; the session observes the app a link is opened into",
       );
     }
+
+    const scheme = url.protocol.slice(0, -1);
+    const simulator = this.localSimulator;
+    // agent-device trims the app name before it resolves it.
+    const appId = target?.trim();
+
+    // agent-device takes an app name with a dot for a bundle id, and looks any other name up.
+    if (
+      appId?.includes('.') &&
+      simulator !== undefined &&
+      scheme !== 'http' &&
+      scheme !== 'https' &&
+      this.approvedSchemes.get(scheme) !== appId
+    ) {
+      // FIXME: The first time a custom scheme opens an app, iOS asks
+      // "Open in <App>?" with a system alert. `simctl openurl`, which
+      // agent-device opens the link through, returns while the alert is up,
+      // so the link never reaches the app. Pressing Open saves the choice in
+      // the scheme approval defaults, and writing it there first skips the
+      // alert. It goes through `defaults write` in the simulator, because
+      // LaunchServices caches a scheme it has looked up, and an edit to the
+      // plist file on disk is not seen after that. This can go once
+      // agent-device approves the scheme itself.
+      const deviceSet = simulator.deviceSet === undefined ? [] : ['--set', simulator.deviceSet];
+
+      // Only an app that registers the scheme in its Info.plist gets the
+      // approval: one written for `mailto:` or another app's scheme would
+      // replace the choice saved for the app that owns it. The plist is read
+      // on this machine, binary or XML, and an entry that is not a list of
+      // strings is skipped.
+      const readSchemes = async (readSignal: AbortSignal): Promise<ReadonlySet<string>> => {
+        const container = (await this.xcrun(['simctl', ...deviceSet, 'get_app_container', simulator.udid, appId, 'app'], readSignal)).trim();
+        const info = parsePlistDict(await readFile(path.join(container, 'Info.plist'), { signal: readSignal }));
+        if (info === undefined) {
+          throw new Error(`${path.join(container, 'Info.plist')} is not a property list`);
+        }
+
+        const types: unknown = info['CFBundleURLTypes'];
+        const entries: readonly unknown[] = Array.isArray(types) ? types : [];
+        const schemes = entries.flatMap((type): readonly unknown[] =>
+          typeof type === 'object' && type !== null && 'CFBundleURLSchemes' in type && Array.isArray(type.CFBundleURLSchemes) ? type.CFBundleURLSchemes : [],
+        );
+
+        return new Set(schemes.filter((registered) => typeof registered === 'string').map((registered) => registered.toLowerCase()));
+      };
+
+      const args = [
+        'simctl',
+        ...deviceSet,
+        'spawn',
+        simulator.udid,
+        'defaults',
+        'write',
+        'com.apple.launchservices.schemeapproval',
+        `com.apple.CoreSimulator.CoreSimulatorBridge-->${scheme}`,
+        '-string',
+        appId,
+      ];
+
+      try {
+        let schemes = this.registeredSchemes.get(appId);
+        if (schemes === undefined) {
+          schemes = await runCommand(`device.openLink: reading the link schemes ${appId} registers`, () => input.read(readSchemes), signal, this.where);
+          this.registeredSchemes.set(appId, schemes);
+        }
+
+        // iOS matches a scheme in any letter case, and a URL's protocol is lowercase.
+        if (schemes.has(scheme)) {
+          // A write for another app that fails or is cancelled may have replaced the old approval.
+          this.approvedSchemes.delete(scheme);
+          await runCommand(
+            `device.openLink: approving ${scheme} links for ${appId}`,
+            // Within the operation's budget, so a write that hangs fails the operation before the link is sent.
+            () => input.read((approveSignal) => this.xcrun(args, approveSignal)),
+            signal,
+            this.where,
+          );
+          this.approvedSchemes.set(scheme, appId);
+        }
+      } catch (error) {
+        // Without the approval the link still opens, behind iOS's prompt as
+        // before, so a failed read or write does not fail the open: an app
+        // that is not installed fails it with agent-device's own error.
+        // Cancellation and the operation's timeout end the open here. The
+        // timeout is not left to the send below: its timer can fire a
+        // millisecond before `Date.now()` reaches the deadline, and the send
+        // would then see budget left and open the link after the timeout.
+        if (signal.aborted || (error instanceof EngineError && error.code === 'OPERATION_TIMEOUT')) {
+          throw error;
+        }
+      }
+    }
+
     const result = await this.command(
       'device.openLink',
-      (client) => {
-        const open = () => client.apps.open({
-          ...this.selection(),
-          ...(target === undefined ? { app: url.href } : { app: target, url: url.href }),
-        });
-        // An `app.open(path)` is an input like a tap: past its budget the link may have opened, so it is never repeated.
-        return input === undefined ? open() : input.send(open);
-      },
+      (client) =>
+        // A link open is an input like a tap: past its budget the link may have opened, so it is never repeated.
+        input.send(() =>
+          client.apps.open({
+            ...this.selection(),
+            ...(target === undefined ? { app: url.href } : { app: target, url: url.href }),
+          }),
+        ),
       signal,
     );
     this.launched(result.appBundleId ?? (target === undefined ? undefined : (result.appName ?? target)));
@@ -1071,6 +1209,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (options.reinstall === true && app === undefined) {
       throw invalidState("reinstall needs an app: pass `app`, or pin one with the target's app.bundleId or app.appPath");
     }
+    // A new build may register other link schemes, and which app it is may not be known until the install ends.
+    this.registeredSchemes.clear();
     const result: InstallIdentity = await this.command(
       `install ${resolved}`,
       (client) =>
@@ -1095,6 +1235,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    */
   async uninstallApp(app: string | undefined, signal: AbortSignal): Promise<boolean> {
     const target = this.appArgument('uninstallApp', app);
+    // The next build installed may register other link schemes. The saved approval outlives the app.
+    this.registeredSchemes.clear();
     const result = await this.command(`uninstall ${target}`, (client) => client.apps.uninstall({ ...this.selection(), app: target }), signal);
     // agent-device resolves display names too: compare the id it removed, not only the string the caller passed.
     const removed = typeof result['appId'] === 'string' ? result['appId'] : target;

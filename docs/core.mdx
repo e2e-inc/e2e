@@ -171,9 +171,12 @@ await session.app.open('/products/A-1001');
 `app.open()` launches the app and takes no path. `linkBase` also works in an
 `e2e.config.ts` target; see [config](/reference/config#linkbase).
 
-The iOS simulator can stop a custom-scheme link at an "Open in ...?" prompt.
-Tap its `Open` button when it shows:
-`session.screen.getByRole('button', 'Open')`.
+From `@e2e-dev/mobile` 0.14.0, `session.app.open(path)` opens a
+custom-scheme link directly in the app on a local iOS simulator when you
+name the app by its bundle id and the app declares that scheme in
+`Info.plist`: earlier releases stop at iOS's "Open in ...?" prompt on the
+first open. See [openLink](/reference/mobile#openlink) for when the prompt
+can still show and how to tap `Open`.
 
 ## Drive a desktop app
 
