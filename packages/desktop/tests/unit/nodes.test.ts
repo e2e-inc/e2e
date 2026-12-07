@@ -554,8 +554,8 @@ describe('projectSnapshot', () => {
           role: 'window',
           name: 'W',
           children: [
-            { role: 'treeitem', name: 'Collapsed', available_actions: ['Expand'], ref_id: '@s:e1' },
-            { role: 'treeitem', name: 'Expanded', states: ['expanded'], available_actions: ['Collapse'], ref_id: '@s:e2' },
+            { role: 'treeitem', name: 'Collapsed', available_actions: ['Expand', 'Collapse'], ref_id: '@s:e1' },
+            { role: 'treeitem', name: 'Expanded', states: ['expanded'], available_actions: ['Expand', 'Collapse'], ref_id: '@s:e2' },
             { role: 'treeitem', name: 'Leaf', ref_id: '@s:e3' },
           ],
         },
