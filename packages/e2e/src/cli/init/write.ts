@@ -40,6 +40,7 @@ export interface GitignorePlan {
   readonly missing: readonly string[];
 }
 
+/** Reads the project's `.gitignore` and names the entries it lacks; writes nothing. */
 export function planGitignore(cwd: string): GitignorePlan {
   const file = path.join(cwd, '.gitignore');
   const existing = existsSync(file) ? readFileSync(file, 'utf8') : '';
@@ -47,6 +48,7 @@ export function planGitignore(cwd: string): GitignorePlan {
   return { path: file, existing, missing: GITIGNORE_ENTRIES.filter((entry) => !lines.includes(entry)) };
 }
 
+/** Everything `writeChanges` puts on disk, already decided. */
 export interface InitWrites {
   readonly cwd: string;
   readonly manager: PackageManager;
@@ -93,6 +95,7 @@ export function writeChanges(writes: InitWrites): void {
   writeGitignore(writes.gitignore);
 }
 
+/** Installs one agent skill as a link or a copy, removing the stale links it replaces first. */
 function writeSkill(cwd: string, skill: SkillInstall): void {
   for (const link of skill.links) unlinkSync(path.join(cwd, link.relative));
   if (skill.kind === 'link') {
@@ -108,6 +111,7 @@ function writeSkill(cwd: string, skill: SkillInstall): void {
   clack.log.success(`${verb} ${skill.relative}/ (${describeCopy(skill)})`);
 }
 
+/** Appends the missing entries, and says the replay cache is ignored when that entry is new. */
 function writeGitignore({ path: file, existing, missing }: GitignorePlan): void {
   if (missing.length === 0) return;
   const prefix = existing === '' || existing.endsWith('\n') ? '' : '\n';
