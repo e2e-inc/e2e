@@ -131,8 +131,12 @@ const ConfigSchema = z
 
 type ConfigProviders = z.infer<typeof ConfigSchema>;
 
-async function readConfig(fetch: FetchFunction, consoleUrl: string, signal?: AbortSignal): Promise<ConfigProviders> {
-  const response = await fetch(new Request(`${consoleUrl}/api/config`, signal === undefined ? {} : { signal }));
+async function readConfig(fetch: FetchFunction, consoleUrl: string): Promise<ConfigProviders> {
+  return parseConfig(await fetch(new Request(`${consoleUrl}/api/config`)));
+}
+
+/** The workspace config in a `/api/config` response; FLOW_FAILED when the response is not one. */
+async function parseConfig(response: Response): Promise<ConfigProviders> {
   if (!response.ok) throw new OAuthError('FLOW_FAILED', `OpenCode Console did not return the workspace config: ${await describeResponse(response)}`);
   return readJsonBody(response, ConfigSchema, 'the OpenCode Console workspace config');
 }
@@ -182,11 +186,18 @@ export function opencodeConsoleChatRoute(modelId: string): OpencodeConsoleRoute 
  * could not be read, so the caller asks again rather than remembering a guess.
  */
 export async function opencodeConsoleRouteFor(modelId: string, fetch: FetchFunction, signal: AbortSignal): Promise<OpencodeConsoleRoute | undefined> {
+  let response: Response;
+  try {
+    response = await fetch(new Request(`${CONSOLE_URL}/api/config`, { signal }));
+  } catch (error) {
+    // The login's own failures (signed out, a rejected refresh, a renewal that could not be saved) belong to the call.
+    if (error instanceof OAuthError) throw error;
+    return undefined;
+  }
   let providers: ConfigProviders;
   try {
-    providers = await readConfig(fetch, CONSOLE_URL, signal);
-  } catch (error) {
-    if (error instanceof OAuthError && error.code !== 'FLOW_FAILED') throw error;
+    providers = await parseConfig(response);
+  } catch {
     return undefined;
   }
   const { go, id } = splitModelId(modelId);

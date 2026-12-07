@@ -6,7 +6,8 @@ import { promptCacheKey } from '@e2e-dev/core/lib/agent/model/provider-hints';
 import { createOAuthFetch } from '../../../src/oauth/fetch.ts';
 import { opencodeConsole } from '../../../src/oauth/opencode-console.ts';
 import { listModels } from '../../../src/oauth/models.ts';
-import { createOpencodeConsoleProvider } from '../../../src/oauth/providers/opencode-console.ts';
+import { createOpencodeConsoleProvider, opencodeConsoleRouteFor } from '../../../src/oauth/providers/opencode-console.ts';
+import { OAuthError } from '../../../src/oauth/errors.ts';
 import type { CodexCredentials } from '../../../src/oauth/providers/openai.ts';
 import { MemoryCredentialStore } from './helpers/store.ts';
 import { json, useServers, type Received } from '../../helpers/recording-server.ts';
@@ -279,6 +280,13 @@ describe('opencodeConsole()', () => {
     expect(api.requests.map((request) => request.url)).toEqual(['/console/api/config', '/inference/openai/v1/chat/completions', '/console/api/config', '/inference/anthropic/v1/messages']);
     const [fallback, routed] = inference(api.requests);
     expect(routed!.headers['x-opencode-session']).toBe(fallback!.headers['x-opencode-session']);
+  });
+
+  it('fails the call, not over to chat, when the login itself fails while the config is read', async () => {
+    const signal = new AbortController().signal;
+    const unsaved = new OAuthError('FLOW_FAILED', 'the renewed OpenCode Console login could not be saved (ENOSPC: no space left on device)');
+    await expect(opencodeConsoleRouteFor('claude-sonnet-5', async () => Promise.reject(unsaved), signal)).rejects.toBe(unsaved);
+    await expect(opencodeConsoleRouteFor('claude-sonnet-5', async () => Promise.reject(new TypeError('fetch failed')), signal)).resolves.toBeUndefined();
   });
 
   it('uses OPENCODE_API_KEY in place of the stored login, a key with no workspace header to send', async () => {
