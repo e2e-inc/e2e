@@ -42,7 +42,7 @@ export interface WindowRead {
 /** A locator's read of a window: every element, and what the expression's selectors matched among them. */
 interface LocateRead extends WindowRead {
   /** The node ids each selector matched, by selector, in document order. */
-  readonly selected: ReadonlyMap<string, readonly string[]>;
+  readonly selected: ReadonlyMap<string, ReadonlySet<string>>;
   /** The ids of the nodes under `aria-hidden`. */
   readonly ariaHidden: ReadonlySet<string>;
   /** The observation of the same document, read in the same call, when the read asked for one. */
@@ -90,7 +90,7 @@ async function readAll(devtools: DevTools, window: AppWindow, context: ReadConte
   const idOf = (id: string): string => nodeId(window, generation, id);
   return {
     ...read,
-    selected: new Map(Object.entries(answer.selected).map(([selector, ids]) => [selector, ids.map(idOf)])),
+    selected: new Map(Object.entries(answer.selected).map(([selector, ids]) => [selector, new Set(ids.map(idOf))])),
     ariaHidden: new Set(answer.ids.filter((_, index) => answer.nodes[index]?.ariaHidden === true).map(idOf)),
     ...(answer.screen === undefined ? {} : { screen: built(window, generation, answer, answer.screen, true) }),
   };
@@ -177,9 +177,10 @@ export async function locateIn(
     // The tree carries every element's text, so a text query reads it alone, as web() does.
     textQuery: 'text',
     offTree: (node) => read.ariaHidden.has(node.ref.id),
+    // In the tree's order, which a role query answers in too, so `nth()` picks the same element in both.
     selector: (selector, candidates) => {
-      const order = new Map((read.selected.get(selector) ?? []).map((id, index) => [id, index]));
-      return candidates.filter((node) => order.has(node.ref.id)).toSorted((a, b) => order.get(a.ref.id)! - order.get(b.ref.id)!);
+      const matched = read.selected.get(selector);
+      return matched === undefined ? [] : candidates.filter((node) => matched.has(node.ref.id));
     },
   });
   // A read cut at its node cap can leave a match out, so neither no match nor the last of several is what the window holds: the locator reads again until its deadline.

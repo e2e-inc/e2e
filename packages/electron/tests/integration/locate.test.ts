@@ -47,6 +47,36 @@ describe('a role query', () => {
     expect(await locate({ ...role('button'), scope: css('[aria-hidden="true"]') } as LocatorExpression)).toHaveLength(0);
   });
 
+  it('leaves out a control a slot draws under aria-hidden in the shadow tree', async () => {
+    await opened.setContent(`<div id="host"><button>Slotted</button></div><button>Outside</button>`);
+    await opened.inPage(() => {
+      document.querySelector('#host')!.attachShadow({ mode: 'open' }).innerHTML = '<div aria-hidden="true"><slot></slot></div>';
+    });
+    expect((await locate(role('button'))).map((node) => node.name)).toEqual(['Outside']);
+    expect((await locate(css('button'))).map((node) => node.name)).toEqual(['Slotted', 'Outside']);
+  });
+
+  it('finds the controls of a form that has one named children', async () => {
+    await opened.setContent(`<form><input name="children"><button>Submit</button></form>`);
+    expect(await locate(role('button', 'Submit'))).toHaveLength(1);
+  });
+
+  it('matches a level only where the element states one', async () => {
+    await opened.setContent(`<div role="heading">Bare</div><div role="heading" aria-level="2">Stated</div><h2>Tag</h2>`);
+    const level2: LocatorExpression = { kind: 'query', query: { kind: 'role', value: text('heading'), level: 2 } };
+    expect((await locate(level2)).map((node) => node.name)).toEqual(['Stated', 'Tag']);
+  });
+
+  it('answers in the order a selector does around a shadow host', async () => {
+    await opened.setContent(`<div id="host"><button>light</button></div><button>after</button>`);
+    await opened.inPage(() => {
+      document.querySelector('#host')!.attachShadow({ mode: 'open' }).innerHTML = '<slot></slot><button>shadow</button>';
+    });
+    const names = ['light', 'shadow', 'after'];
+    expect((await locate(role('button'))).map((node) => node.name)).toEqual(names);
+    expect((await locate(css('button'))).map((node) => node.name)).toEqual(names);
+  });
+
   it('finds a checkbox its label draws, and not one a display: none ancestor hides', async () => {
     const box = 'style="position:absolute;width:0;height:0;margin:0;border:0;padding:0"';
     await opened.setContent(`

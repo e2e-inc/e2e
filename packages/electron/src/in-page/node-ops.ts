@@ -486,15 +486,14 @@ export function activeUnder(root: Node): Element | null {
 
 /**
  * The elements a CSS selector matches in the document and in each shadow
- * root, open or recorded by the reader's script as closed, in document order.
- * It never enters a frame. Sent as source text: self-contained.
+ * root, open or recorded by the reader's script as closed, in no order across
+ * roots: the caller orders them by the tree it read. It never enters a frame.
+ * Sent as source text: self-contained.
  */
 export function queryAll(selector: string): Element[] {
   const closed = (globalThis as Record<symbol, WeakMap<Element, ShadowRoot> | undefined>)[Symbol.for('e2e.closedShadowRoots')];
   const found: Element[] = [];
-  let roots = 0;
   const visit = (root: Document | ShadowRoot): void => {
-    roots += 1;
     found.push(...root.querySelectorAll(selector));
     for (const element of root.querySelectorAll('*')) {
       const shadow = element.shadowRoot ?? closed?.get(element) ?? null;
@@ -502,25 +501,7 @@ export function queryAll(selector: string): Element[] {
     }
   };
   visit(document);
-  // One root answers in document order already; matches of several are put in it, a shadow tree's where its host is.
-  if (roots < 2 || found.length < 2) return found;
-  const position = (element: Element): Node[] => {
-    const path: Node[] = [];
-    for (let at: Node | null = element; at !== null; at = at.parentNode ?? (at instanceof ShadowRoot ? at.host : null)) path.unshift(at);
-    return path;
-  };
-  const paths = new Map(found.map((element) => [element, position(element)]));
-  return found.toSorted((a, b) => {
-    const left = paths.get(a)!;
-    const right = paths.get(b)!;
-    let at = 0;
-    while (at < left.length && at < right.length && left[at] === right[at]) at += 1;
-    if (at === left.length || at === right.length) return left.length - right.length;
-    // A shadow root is no child of its host: its tree comes before the host's own children, as it is drawn.
-    if (left[at] instanceof ShadowRoot) return -1;
-    if (right[at] instanceof ShadowRoot) return 1;
-    return left[at]!.compareDocumentPosition(right[at]!) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
-  });
+  return found;
 }
 
 /** Resolves after the next frame renders, or at once in a hidden window, which renders none. Sent as source text: self-contained. */
