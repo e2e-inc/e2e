@@ -793,7 +793,7 @@ await device.openApp('com.example.app', { relaunch: true, launchArguments: { App
 | --- | --- |
 | `POLICY_DENIED` | A `file:`, `data:`, `javascript:`, `view-source:`, `blob:`, or `filesystem:` link. |
 | `INVALID_ARGUMENT` | Any other link, with a message pointing at `openLink`; an invalid permission name or state; or `launchArguments` outside the declared shape, or one Android cannot carry (see [Launch arguments and permissions](#launch-arguments-and-permissions)). |
-| `TEST_SETUP_FAILED` | The device has no app with that Android package or display name. The message names the app and the session, and the device when the target selects one. A missing dotted bundle id is `ENGINE_FAILURE` on an iOS simulator when no permission is set, and `TEST_SETUP_FAILED` on a physical iPhone relaunch: agent-device launches it without an install check. |
+| `TEST_SETUP_FAILED` | The device has no app with that Android package or display name. The message names the app and the session, and the device when the target selects one. A missing dotted bundle id is `ENGINE_FAILURE` on an iOS simulator when no permission is set, and on a physical iPhone open without `relaunch`: agent-device launches it without an install check. On a physical iPhone relaunch it is `TEST_SETUP_FAILED`. |
 
 #### `openLink`
 
@@ -823,7 +823,7 @@ await expect(screen.getByText('Order #42')).toBeVisible();
 | `POLICY_DENIED` | A `file:`, `data:`, `javascript:`, `view-source:`, `blob:`, or `filesystem:` link. |
 | `INVALID_ARGUMENT` | No app on iOS. |
 | `INVALID_ARGUMENT` | A string that does not parse as an absolute URL. The message names no part of the input, which may carry a magic-link token in its query, path, or userinfo. |
-| `TEST_SETUP_FAILED` | A launch agent-device attempts for the link's app (a web link on iOS, a link bound to an app on Android) reports that app as not installed. On an iOS simulator, a custom scheme is handed to the OS rather than launched as the named app, so a missing app is not reported there; on a physical iPhone agent-device launches the named app with the URL, so a missing app by display name is reported. A link bound to a missing dotted package or bundle id is `ENGINE_FAILURE` on Android and on a physical iPhone. `app.open(path)` on a target with `app.linkBase` is such a link. |
+| `TEST_SETUP_FAILED` | A launch agent-device attempts for the link's app (a web link on iOS, a link bound to an app on Android) reports that app as not installed. On an iOS simulator, a custom scheme is handed to the OS rather than launched as the named app, so a missing app is not reported there; on a physical iPhone agent-device launches the named app with the URL, so a missing app by display name is reported. A link bound to a missing dotted package or bundle id is `ENGINE_FAILURE` on Android, on an iOS simulator for a web link, and on a physical iPhone. `app.open(path)` on a target with `app.linkBase` is such a link. |
 
 #### `closeApp`
 
