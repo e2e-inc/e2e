@@ -14,6 +14,10 @@ test('a web test reads its tabs as screens', async ({ context, screen }) => {
 
   const popup = await context.waitForScreen(() => screen.getByRole('link', 'Help').tap());
   void (popup satisfies WebScreen);
+  void ((await context.waitForScreen({ title: 'Receipt', url: /\/receipt/ })) satisfies WebScreen);
+  void (popup.isActive() satisfies Promise<boolean>);
+  // @ts-expect-error a tab has no reload of its own: that is the Electron screen's
+  void popup.reload();
   void ((await popup.title()) satisfies string);
   await popup.close();
   const [first] = await context.screens({ title: /Help/ });

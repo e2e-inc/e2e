@@ -600,16 +600,18 @@ test('pays in the popup', async ({ app, screen, context }) => {
   first being `screen`. Web and bidi only: `context.newScreen()` opens a
   blank tab.
 - A screen is driven in the background, with no switching. It adds
-  `title()`, `isClosed()`, `activate()`, `close()`; on web also `url()`,
-  `goto()`, `locator(css)`, `evaluate()`; on Electron `url()`,
-  `locator(css)`, `evaluate()`.
+  `title()`, `isClosed()`, `isActive()`, `activate()`, `close()`; on web
+  also `url()`, `goto()`, `locator(css)`, `evaluate()`; on Electron `url()`,
+  `locator(css)`, `evaluate()`, `reload()`.
 - `screen.keyboard.type(text)` and `screen.keyboard.press(key)` send keys
   to whatever has focus on that screen, on every engine.
 - The agent and the engine fixtures (`browser`, `electron`, `desktop`) act
   on the active screen, which a popup does not become. Call
-  `popup.activate()` before an `agent.act` that works in it.
-  `browser.waitForPopup`, `electron.waitForWindow`, and
-  `desktop.waitForWindow` make the new one active but do not move `screen`.
+  `popup.activate()` before an `agent.act` that works in it. The fixtures'
+  own tab and window methods (`browser.waitForPopup`, `electron.window`,
+  `desktop.windows`, and the like) are deprecated: use `context`.
+  `context.waitForScreen({ title })` waits for a screen the app opens on its
+  own.
 - A mobile target has one screen and none of these members. Its
   `screen.keyboard.dismiss()` hides the on-screen keyboard.
 

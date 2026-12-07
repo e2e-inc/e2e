@@ -18,7 +18,7 @@ test.describe('context screens', { platforms: ['web'] }, () => {
 
   test('fails as ACTION_FAILED when the trigger opens no screen', async ({ screen, context }) => {
     const waiting = context.waitForScreen(() => screen.getByRole('status').tap(), { timeout: 400 });
-    await expect(waiting).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('no screen opened in time') });
+    await expect(waiting).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('no new screen was open in time') });
   });
 
   test('drives a popup as its own screen while screen stays on the opener', async ({ screen, context, browser }) => {
@@ -27,10 +27,18 @@ test.describe('context screens', { platforms: ['web'] }, () => {
     expect(await popup.url()).toContain('/content?html=');
     // Opening it did not make it the active tab.
     await expect(browser).toHaveTitle('Checkout');
+    expect([await screen.isActive(), await popup.isActive()]).toEqual([true, false]);
+    // A matcher finds the open popup by its URL or title, and waits for one that is not open yet.
+    expect((await context.waitForScreen({ title: 'Receipt', url: /\/content\?html=/ })) === popup).toBe(true);
+    await expect(context.waitForScreen({ title: 'Refund' }, { timeout: 400 })).rejects.toMatchObject({
+      code: 'ACTION_FAILED',
+      message: expect.stringContaining('no screen with title "Refund" was open in time; open: "Checkout", "Receipt"'),
+    });
     await popup.getByRole('textbox', 'Note').fill('order 7');
     await popup.getByRole('button', 'Confirm').tap();
 
     await popup.activate();
+    expect([await screen.isActive(), await popup.isActive()]).toEqual([false, true]);
     await expect(browser).toHaveTitle('Receipt');
     // The popup is the active tab, and `screen` still reads the opener.
     await expect(screen.getByRole('status')).toHaveText('Paid: order 7');

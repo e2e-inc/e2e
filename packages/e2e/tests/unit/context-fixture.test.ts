@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { FIRST_SCREEN, type EngineFixtureContext } from '@e2e-dev/core/lib/engine/index';
 import { protocolEngine } from '@e2e-dev/core/lib/engine/protocol/client';
@@ -129,8 +130,23 @@ describe('context.screens', () => {
     expect(await context.screens({ title: /^Receipt/g })).toHaveLength(2);
     expect((await context.screens({ title: 'Main' }))[0]).toBe(fixtures.screen);
     expect(await context.screens({ title: 'receipt' })).toEqual([]);
-    expect(await failure(() => context.screens({ url: '/receipt' } as never))).toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('url') });
+    expect(await context.screens({ title: runInNewContext('/^Receipt$/') as RegExp })).toEqual([receipt]);
+    expect(await failure(() => context.screens({ name: 'Receipt' } as never))).toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('name') });
     expect(await failure(() => context.screens({ title: 5 } as never))).toMatchObject({ code: 'INVALID_ARGUMENT' });
+  });
+
+  it('filters by url, with the title when both are given, and matches no screen that has no URL', async () => {
+    const { context, windows } = windowed();
+    windows.add('Receipt');
+    windows.add('Receipt');
+    const [, receipt, second] = await context.screens();
+    expect(await context.screens({ url: /receipt/ })).toEqual([]);
+    windows.relist((open) => open.map((each, index) => (index === 0 ? each : { ...each, location: `https://shop.test/receipt/${index}` })));
+    expect(await context.screens({ url: 'https://shop.test/receipt/2' })).toEqual([second]);
+    expect(await context.screens({ url: /\/receipt\// })).toEqual([receipt, second]);
+    expect(await context.screens({ title: 'Receipt', url: /1$/ })).toEqual([receipt]);
+    expect(await context.screens({ title: 'Main', url: /receipt/ })).toEqual([]);
+    expect(await failure(() => context.screens({ url: 5 } as never))).toMatchObject({ code: 'INVALID_ARGUMENT' });
   });
 });
 
@@ -283,9 +299,32 @@ describe('context.waitForScreen', () => {
     expect(await popup.isClosed()).toBe(true);
   });
 
+  it('with a matcher, resolves with a screen that is open already or opens later, without activating it', async () => {
+    const { fake, context, windows, steps } = windowed();
+    windows.add('Settings');
+    const settings = await context.waitForScreen({ title: 'Settings' });
+    expect(settings).toBe((await context.screens())[1]);
+    setTimeout(() => windows.add('About'), 30);
+    const about = await context.waitForScreen({ title: /^About/ });
+    expect(await about.title()).toBe('About');
+    expect(fake.operations.some((operation) => operation.method.startsWith('screens.activate'))).toBe(false);
+    expect(apis(steps)).toEqual(['context.waitForScreen:passed', 'context.waitForScreen:passed']);
+  });
+
+  it('with a matcher, fails with ACTION_FAILED naming what it waited for and what was open', async () => {
+    const { context, windows } = windowed();
+    windows.add('Popup');
+    expect(await failure(() => context.waitForScreen({ title: 'Settings', url: /settings/ }, { timeout: 60 }))).toMatchObject({
+      code: 'ACTION_FAILED',
+      message: 'context.waitForScreen: no screen with title "Settings" and url /settings/ was open in time; open: "Main", "Popup"',
+    });
+  });
+
   it('refuses a trigger that is no function, and an unknown option', async () => {
     const { context, steps } = windowed();
     expect(await failure(() => context.waitForScreen(5 as never))).toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(await failure(() => context.waitForScreen({}))).toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('a title or a url') });
+    expect(await failure(() => context.waitForScreen({ name: 'x' } as never))).toMatchObject({ code: 'INVALID_ARGUMENT' });
     expect(await failure(() => context.waitForScreen(async () => undefined, { within: 5 } as never))).toMatchObject({ code: 'INVALID_ARGUMENT' });
     // Neither refusal ran as a step.
     expect(steps.all()).toHaveLength(0);
@@ -310,9 +349,11 @@ describe('a screen of the context', () => {
     const [first, popup] = (await context.screens()) as [WindowScreen, WindowScreen];
     expect([await first.title(), await popup.title()]).toEqual(['Main', 'Popup']);
     expect([await first.isClosed(), await popup.isClosed()]).toEqual([false, false]);
+    expect([await first.isActive(), await popup.isActive()]).toEqual([true, false]);
 
     await popup.activate();
     expect(windows.list().map((screen) => screen.active)).toEqual([false, true]);
+    expect([await first.isActive(), await popup.isActive()]).toEqual([false, true]);
     // The first screen is named by the constant, not by its id: it is another one after a relaunch.
     await (fixtures.screen as WindowScreen).activate();
     expect(windows.list().map((screen) => screen.active)).toEqual([true, false]);
@@ -325,6 +366,7 @@ describe('a screen of the context', () => {
     expect(apis(steps)).toEqual(['screen.activate:passed', 'screen.activate:passed', 'screen.close:passed']);
 
     expect(await popup.isClosed()).toBe(true);
+    expect(await popup.isActive()).toBe(false);
     expect(await failure(() => popup.title())).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('the screen has closed') });
     expect(await context.screens()).toEqual([first]);
     expect(await failure(() => popup.activate())).toMatchObject({ code: 'ACTION_FAILED' });

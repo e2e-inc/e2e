@@ -14,6 +14,7 @@ const WAIT_MARGIN_MS = 250;
 /**
  * One window of the running app. The same window is the same object for as
  * long as it stays open. Its reads ask the OS, so each is a promise.
+ * @deprecated Use the window as a screen: `context.screens()` and `context.waitForScreen()` give a `WindowScreen`. Removed no earlier than June 7, 2027.
  */
 export interface DesktopWindow {
   /** The window's current title. Rejects with `ACTION_FAILED` when it has closed. */
@@ -36,7 +37,10 @@ export interface DesktopWindow {
   close(): Promise<void>;
 }
 
-/** Which window `desktop.window` finds: the first whose title matches, a string exactly or a RegExp. */
+/**
+ * Which window `desktop.window` finds: the first whose title matches, a string exactly or a RegExp.
+ * @deprecated Use `ScreenMatcher` from `e2e` with `context.waitForScreen()`. Removed no earlier than June 7, 2027.
+ */
 export interface WindowMatcher {
   readonly title: string | RegExp;
 }
@@ -45,18 +49,23 @@ export interface WindowMatcher {
 export interface Desktop {
   /** The OS the app runs on. */
   readonly platform: DesktopPlatform;
-  /** The app's open windows. */
+  /**
+   * The app's open windows.
+   * @deprecated Use `context.screens()`. Removed no earlier than June 7, 2027.
+   */
   windows(): Promise<readonly DesktopWindow[]>;
   /**
    * Runs a trigger and waits for the window it opens, then resolves with that
    * window once it is the active one. Rejects with `ACTION_FAILED` when no
    * window opens within `timeout` milliseconds, or else the action timeout.
+   * @deprecated Use `context.waitForScreen()`, and `activate()` on the screen it gives when the agent or `desktop.keyboard` must act on it. Removed no earlier than June 7, 2027.
    */
   waitForWindow(trigger: () => Promise<void>, options?: { readonly timeout?: number }): Promise<DesktopWindow>;
   /**
    * The first open window whose title matches, waiting for it to open up to
    * `timeout` milliseconds or else the action timeout. It does not become
    * active; call `activate()`.
+   * @deprecated Use `context.waitForScreen({ title })`. Removed no earlier than June 7, 2027.
    */
   window(which: WindowMatcher, options?: { readonly timeout?: number }): Promise<DesktopWindow>;
   /** The keyboard, for whatever has focus in the active window. */

@@ -6,7 +6,7 @@
  * same on the other.
  */
 
-import type { ActionOptions, App, ScreenMatcher, WindowContext, WindowScreen } from '@e2e-dev/core';
+import type { App, WindowContext, WindowScreen } from '@e2e-dev/core';
 import type { Expectable, JsonValue, Locator, Screen, TextMatch } from '@e2e-dev/core/engine';
 import type { DialogHandler } from './dialogs.ts';
 import type { BrowserName } from './install/index.ts';
@@ -34,10 +34,7 @@ export interface BidiFixtures {
 export interface BidiScreen extends WindowScreen, Pick<BidiBrowser, 'url' | 'goto' | 'locator' | 'evaluate'> {}
 
 /** `context` on a bidi target: the attempt's tabs, each a screen of its own. */
-export interface BidiContext extends WindowContext {
-  readonly screen: BidiScreen;
-  screens(match?: ScreenMatcher): Promise<readonly BidiScreen[]>;
-  waitForScreen(trigger: () => Promise<void>, options?: ActionOptions): Promise<BidiScreen>;
+export interface BidiContext extends WindowContext<BidiScreen> {
   /** Opens a blank tab of the attempt, sharing its cookies and storage. It does not become the active one, and `screen` stays the first. */
   newScreen(): Promise<BidiScreen>;
 }
@@ -100,6 +97,7 @@ export interface FrameScreen extends Screen {
  * One tab of the attempt: its first, one the app opened, or one
  * `browser.newTab` opened. The same tab is the same object for the whole
  * attempt.
+ * @deprecated Use the tab as a screen: `context.screens()`, `context.waitForScreen()`, and `context.newScreen()` give a `BidiScreen`. Removed no earlier than June 7, 2027.
  */
 export interface BidiBrowserTab {
   /** Returns the tab's current URL. */
@@ -165,11 +163,20 @@ export interface BidiBrowser extends Expectable<BidiBrowserExpectation> {
   setViewport(size: { width: number; height: number }): Promise<void>;
   /** Registers an attempt-scoped dialog handler and returns an unsubscribe function. */
   onDialog(handler: DialogHandler): Promise<() => Promise<void>>;
-  /** Returns the open tabs, in the order they opened. */
+  /**
+   * Returns the open tabs, in the order they opened.
+   * @deprecated Use `context.screens()`. Removed no earlier than June 7, 2027.
+   */
   tabs(): readonly BidiBrowserTab[];
-  /** Runs a trigger and waits for the tab it opens, then resolves with that tab once it is the active tab. */
+  /**
+   * Runs a trigger and waits for the tab it opens, then resolves with that tab once it is the active tab.
+   * @deprecated Use `context.waitForScreen()`, and `activate()` on the screen it gives when the agent or `browser` must act on it. Removed no earlier than June 7, 2027.
+   */
   waitForPopup(trigger: () => Promise<void>, options?: { timeout?: number }): Promise<BidiBrowserTab>;
-  /** Opens a blank tab of the attempt, sharing its cookies and storage, and makes it the active tab. */
+  /**
+   * Opens a blank tab of the attempt, sharing its cookies and storage, and makes it the active tab.
+   * @deprecated Use `context.newScreen()`, and `activate()` on the screen it gives. Removed no earlier than June 7, 2027.
+   */
   newTab(): Promise<BidiBrowserTab>;
   /** Viewport-level keyboard, for whatever has focus. */
   readonly keyboard: {

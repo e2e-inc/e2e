@@ -526,11 +526,11 @@ export class ElectronSurface {
     return (await withBudget(operation, api, () => run)) as R;
   }
 
-  /** `window.reload()`: the window's document loaded again. */
-  async reloadWindow(window: AppWindow, operation: OperationContext): Promise<void> {
+  /** `window.reload()` and `screen.reload()`: the window's document loaded again. */
+  async reloadWindow(window: AppWindow, operation: OperationContext, api = 'window.reload'): Promise<void> {
     this.failOnDialog();
-    if (window.page.isClosed()) throw new TestError('ACTION_FAILED', 'window.reload: the window has closed');
-    await withBudget(operation, 'window.reload', (budget) => budget.send(() => window.page.reload()));
+    if (window.page.isClosed()) throw new TestError('ACTION_FAILED', `${api}: the window has closed`);
+    await withBudget(operation, api, (budget) => budget.send(() => window.page.reload()));
   }
 
   /** `electron.window()`: the first open window `which` matches, waited for until the operation's deadline. */

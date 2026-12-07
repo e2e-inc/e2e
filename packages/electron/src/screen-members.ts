@@ -1,6 +1,6 @@
 /**
  * What this engine adds to each `screen` of a `context`: the window's own
- * URL, a CSS locator in it, and code run in its page. The harness makes one
+ * URL, a CSS locator in it, code run in its page, and its reload. The harness makes one
  * per screen, over a context whose operations name that window, and copies
  * these onto the core screen.
  */
@@ -12,7 +12,7 @@ import type { ElectronSurface } from './surface.ts';
 import type { AppWindow } from './windows.ts';
 
 /** What `ElectronScreen` has beside the core screen. */
-export type ElectronScreenMembers = Pick<ElectronScreen, 'url' | 'locator' | 'evaluate'>;
+export type ElectronScreenMembers = Pick<ElectronScreen, 'url' | 'locator' | 'evaluate' | 'reload'>;
 
 export function createScreenMembers(surface: ElectronSurface, context: EngineFixtureContext): ElectronScreenMembers {
   // Read per call: the first window is another one after a relaunch.
@@ -25,5 +25,6 @@ export function createScreenMembers(surface: ElectronSurface, context: EngineFix
       if (holdsSecret(arg)) throw new ConfigurationError('POLICY_DENIED', 'screen.evaluate cannot take a secret as its argument: fill it into a field with locator.fill');
       return await surface.evaluateInWindow(window(), fn, arg as A, context.operation(), 'screen.evaluate');
     },
-  }, { url: resource, evaluate: resource });
+    reload: async () => surface.reloadWindow(window(), context.operation(), 'screen.reload'),
+  }, { url: resource, evaluate: resource, reload: resource });
 }

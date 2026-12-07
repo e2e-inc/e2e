@@ -1222,8 +1222,14 @@ The `browser` page methods, `expect(browser)`, and the agent act on the
 active tab instead. A tab the app opens stays in the background, and the
 active tab stays where it was. When the active tab closes, the tab that
 opened it is active again, or the open tab that was active most recently
-when the opener is gone too. The `browser` tab methods change the active
-tab:
+when the opener is gone too.
+
+The `browser` tab methods and `BrowserTab` are deprecated from `@e2e-dev/web` 0.18.0:
+use [`context.screens()`](/reference/context#screens),
+[`context.waitForScreen()`](/reference/context#waitforscreen), and
+[`context.newScreen()`](/reference/context#newscreen), and `activate()` on a
+screen to make it the active tab. They will be removed no earlier than
+June 7, 2027. They change the active tab:
 
 ```ts
 const popup = await browser.waitForPopup(() =>

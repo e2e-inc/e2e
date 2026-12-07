@@ -632,6 +632,8 @@ export interface WindowScreen extends Screen {
   title(): Promise<string>;
   /** Whether the screen has closed. */
   isClosed(): Promise<boolean>;
+  /** Whether this is the active screen, the one an engine fixture and the agent act on. `false` once it has closed. */
+  isActive(): Promise<boolean>;
   /** Makes this the active screen, the one an engine fixture and the agent act on. Whether it also comes to the front is the engine's: bidi and Electron bring it there. */
   activate(): Promise<void>;
   /** Closes the screen. Idempotent: a screen that has closed stays as it is. */
@@ -642,6 +644,8 @@ export interface WindowScreen extends Screen {
 export interface ScreenMatcher {
   /** A string matches the whole title; a RegExp tests it. */
   title?: string | RegExp;
+  /** A string matches the whole URL; a RegExp tests it. A screen with no URL, as a desktop window, matches none. */
+  url?: string | RegExp;
 }
 
 /**
@@ -704,6 +708,12 @@ export interface WindowContext<S extends WindowScreen = WindowScreen> extends Co
    * looked for at least once, and waited for only for what is left.
    */
   waitForScreen(trigger: () => Promise<void>, options?: ActionOptions): Promise<S>;
+  /**
+   * Resolves with the first open screen `match` picks, waiting for one to
+   * open: for a screen the app opens on its own. It does not become the
+   * active one. Rejects with `ACTION_FAILED` when none is open in time.
+   */
+  waitForScreen(match: ScreenMatcher, options?: ActionOptions): Promise<S>;
 }
 
 export interface Locator extends Omit<Screen, 'tree' | 'debug' | 'pause' | 'keyboard'> {

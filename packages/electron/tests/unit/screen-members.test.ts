@@ -21,11 +21,12 @@ function members(surface: ElectronSurface, screen: string) {
 }
 
 describe('a screen of an app that is not running', () => {
-  it('fails url() and evaluate() with ACTION_FAILED, on `screen` and on a window by id', async () => {
+  it('fails url(), evaluate(), and reload() with ACTION_FAILED, on `screen` and on a window by id', async () => {
     const surface = new ElectronSurface(resolveOptions({}));
     const notRunning = { code: 'ACTION_FAILED', message: expect.stringMatching(/the app is not running/) };
     await expect(members(surface, FIRST_SCREEN).url()).rejects.toMatchObject(notRunning);
     await expect(members(surface, FIRST_SCREEN).evaluate(() => 1)).rejects.toMatchObject(notRunning);
+    await expect(members(surface, FIRST_SCREEN).reload()).rejects.toMatchObject(notRunning);
     const closed = { code: 'ACTION_FAILED', message: expect.stringMatching(/has closed/) };
     await expect(members(surface, '1').url()).rejects.toMatchObject(closed);
     await expect(members(surface, '1').evaluate(() => 1)).rejects.toMatchObject(closed);

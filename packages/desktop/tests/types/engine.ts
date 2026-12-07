@@ -7,6 +7,7 @@ void (desktop().isolation satisfies 'attempt' | undefined);
 
 declare const fixtures: DesktopFixtures;
 void (fixtures.context.screens() satisfies Promise<readonly WindowScreen[]>);
+void (fixtures.context.waitForScreen({ title: 'Settings' }) satisfies Promise<WindowScreen>);
 // @ts-expect-error a desktop target hosts one context per test, so its context has no create().
 void fixtures.context.create({ name: 'second' });
 test('a desktop context has no create()', async ({ context }) => {

@@ -402,9 +402,16 @@ test.describe('windows', () => {
     const settings = await electron.waitForWindow(() => screen.getByRole('button', 'Open settings').tap());
     expect(await settings.title()).toBe('Settings');
     expect(settings.isActive()).toBe(true);
-    const [settingsScreen] = await context.screens({ title: 'Settings' });
-    await settingsScreen!.getByRole('switch', 'Dark mode').check();
-    await expect(settingsScreen!.getByTestId('theme')).toHaveText('Theme: dark');
+    const settingsScreen = await context.waitForScreen({ title: 'Settings' });
+    expect((await context.screens({ url: /settings/ }))[0] === settingsScreen).toBe(true);
+    expect([await screen.isActive(), await settingsScreen.isActive()]).toEqual([false, true]);
+    await settingsScreen.getByRole('switch', 'Dark mode').check();
+    await expect(settingsScreen.getByTestId('theme')).toHaveText('Theme: dark');
+    // A reload of the screen starts its document over, and leaves the first window as it was.
+    await settingsScreen.reload();
+    await expect(settingsScreen.getByTestId('theme')).toHaveText('Theme: light');
+    await settingsScreen.getByRole('switch', 'Dark mode').check();
+    await expect(settingsScreen.getByTestId('theme')).toHaveText('Theme: dark');
     const [main, second] = electron.windows();
     // The same window is the same object, however a test came by it.
     expect(second).toBe(settings);

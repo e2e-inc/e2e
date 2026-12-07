@@ -167,9 +167,10 @@ for how elements map to roles.
 
 ## The desktop fixture
 
-`desktop` is what a test asks of the desktop itself: list and switch windows
-with `windows()`, `waitForWindow()`, and `window()`, send keys with
+`desktop` is what a test asks of the desktop itself: send keys with
 `keyboard.press()` and `keyboard.type()`, and end the app with `closeApp()`.
+Its window methods are deprecated: windows are screens of
+[`context`](/reference/context).
 The [desktop engine reference](/reference/desktop#the-desktop-fixture) lists
 every member with its parameters, defaults, and errors.
 
@@ -198,7 +199,7 @@ keys to the front window. For a window that's already open, such as a dialog
 the app showed by itself, pick it from `context.screens({ title })`.
 
 The `desktop` fixture and the agent act on one active window instead: the
-one a test made active with `activate()` or `desktop.waitForWindow()`, else
+one a test made active with `activate()`, else
 the app's focused window. See
 [Windows and the active window](/reference/desktop#windows-and-the-active-window).
 

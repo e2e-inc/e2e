@@ -5,13 +5,14 @@
  */
 
 import type { Expectable, Locator, TextMatch } from '@e2e-dev/core/engine';
-import type { ActionOptions, ScreenMatcher, WindowContext, WindowScreen } from '@e2e-dev/core';
+import type { WindowContext, WindowScreen } from '@e2e-dev/core';
 import type { DialogHandler } from './dialogs.ts';
 
 /**
  * One window of the running app: a `BrowserWindow`, a `WebContentsView`, or a
  * `<webview>` guest. The same window is the same object for as long as the
  * app runs.
+ * @deprecated Use the window as a screen: `context.screens()` and `context.waitForScreen()` give an `ElectronScreen`. Removed no earlier than June 7, 2027.
  */
 export interface ElectronWindow {
   /** The document's current title, or the OS window's when the document has none. */
@@ -39,7 +40,10 @@ export interface ElectronWindow {
   close(): Promise<void>;
 }
 
-/** Which window `electron.window` finds: the first whose title (the document's or the OS window's) and URL match, a string exactly or a RegExp. */
+/**
+ * Which window `electron.window` finds: the first whose title (the document's or the OS window's) and URL match, a string exactly or a RegExp.
+ * @deprecated Use `ScreenMatcher` from `e2e` with `context.waitForScreen()`. Removed no earlier than June 7, 2027.
+ */
 export interface WindowMatcher {
   readonly title?: string | RegExp;
   readonly url?: string | RegExp;
@@ -118,7 +122,10 @@ export interface Electron extends Expectable<ElectronExpectation> {
    * to them.
    */
   launch(options?: ElectronLaunchOptions): Promise<void>;
-  /** The active window, the one the `electron` fixture and the agent act on. Throws `INVALID_STATE` when the app has no open window. */
+  /**
+   * The active window, the one the `electron` fixture and the agent act on. Throws `INVALID_STATE` when the app has no open window.
+   * @deprecated Use `isActive()` on the screens `context.screens()` gives. Removed no earlier than June 7, 2027.
+   */
   activeWindow(): ElectronWindow;
   /**
    * Waits for the active window's URL to match: a string is an absolute URL,
@@ -144,18 +151,21 @@ export interface Electron extends Expectable<ElectronExpectation> {
    * it has a renderer, after it started loading its first page. This is not
    * strictly load-start order: two windows that start loading at about the
    * same time can come in either order.
+   * @deprecated Use `context.screens()`. Removed no earlier than June 7, 2027.
    */
   windows(): readonly ElectronWindow[];
   /**
    * Runs a trigger and waits for the window it opens, then resolves with that
    * window once it is the active one. Rejects with `ACTION_FAILED` when no
    * window opens within `timeout` milliseconds, or else the action timeout.
+   * @deprecated Use `context.waitForScreen()`, and `activate()` on the screen it gives when the agent or `electron` must act on it. Removed no earlier than June 7, 2027.
    */
   waitForWindow(trigger: () => Promise<void>, options?: { readonly timeout?: number }): Promise<ElectronWindow>;
   /**
    * The first open window whose title or URL matches, waiting for it to open
    * up to `timeout` milliseconds or else the action timeout: for a window
    * the app opens on its own. It does not become active; call `activate()`.
+   * @deprecated Use `context.waitForScreen({ title, url })`. Removed no earlier than June 7, 2027.
    */
   window(which: WindowMatcher, options?: { readonly timeout?: number }): Promise<ElectronWindow>;
   /**
@@ -202,21 +212,12 @@ export interface ElectronScreen extends WindowScreen {
   evaluate<R>(fn: () => R | Promise<R>): Promise<R>;
   /** Runs `fn` in the window's page with `arg`, which must be JSON. */
   evaluate<R, A>(fn: (arg: A) => R | Promise<R>, arg: A): Promise<R>;
+  /** Reloads the window's document and resolves once it has loaded again. Rejects with `ACTION_FAILED` in the states `url()` does. */
+  reload(): Promise<void>;
 }
 
 /** The test's `context` on an `electron()` target: the app, and each of its windows as a screen. */
-export interface ElectronContext extends WindowContext {
-  /** The first window the app showed, for the whole test: it stays this one when another window is active. */
-  readonly screen: ElectronScreen;
-  /** The open windows, `screen` first and the rest in the order they opened; with `match`, only the ones it picks. */
-  screens(match?: ScreenMatcher): Promise<readonly ElectronScreen[]>;
-  /**
-   * Runs `trigger` and resolves with the window it opened. The new window
-   * does not become the active one. Rejects with `ACTION_FAILED` when none
-   * opens in time.
-   */
-  waitForScreen(trigger: () => Promise<void>, options?: ActionOptions): Promise<ElectronScreen>;
-}
+export type ElectronContext = WindowContext<ElectronScreen>;
 
 /** What a session on an `electron()` target holds beside `app`: the `electron` fixture, and `context` and `screen` with each window's own members. */
 export interface ElectronFixtures {

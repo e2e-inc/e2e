@@ -80,12 +80,14 @@ const [receipt] = await context.screens({ title: /^Receipt/ });
 
 - `title` picks screens by title: a string matches the whole title, and a
   `RegExp` is tested against it.
+- `url` picks them by URL the same way. A desktop window has no URL and
+  matches none.
 - The same screen is the same object for the whole test, so `===` compares
   two results.
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | An option other than `title`, or a `title` that is neither a string nor a `RegExp`. |
+| `INVALID_ARGUMENT` | An option other than `title` and `url`, or one that is neither a string nor a `RegExp`. |
 
 #### `waitForScreen`
 
@@ -105,15 +107,23 @@ const settings = await context.waitForScreen(
   keeps waiting after the trigger returned.
 - The timeout counts from the call and includes the trigger's own time.
 - A screen that closes itself right after it opens, such as a print or
-  sign-in popup, is missed. On the web, take it with
-  [`browser.waitForPopup()`](/reference/web#tabs).
+  sign-in popup, is missed.
 - A trigger that throws fails with its own error.
 - It is a recorded step named `context.waitForScreen`.
 
+For a screen the app opens on its own, pass a
+[matcher](#screens) instead of a trigger. It resolves with the first open
+screen that matches, one already open included, and waits for one to open.
+
+```ts
+const updates = await context.waitForScreen({ title: 'Updates' });
+const docs = await context.waitForScreen({ url: /\/docs\// });
+```
+
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | `trigger` is not a function, or an option other than `timeout`. |
-| `ACTION_FAILED` | No new screen was open in time. |
+| `INVALID_ARGUMENT` | The first argument is neither a function nor a matcher with a `title` or a `url`, or an option other than `timeout`. |
+| `ACTION_FAILED` | No new screen, or none that matches, was open in time. For a matcher the message lists the open titles. |
 
 #### `newScreen`
 
@@ -192,12 +202,14 @@ these members too:
 | --- | --- |
 | [`title`](#screen-title) | `Promise<string>` |
 | [`isClosed`](#screen-isclosed) | `Promise<boolean>` |
+| [`isActive`](#screen-isactive) | `Promise<boolean>` |
 | [`activate`](#screen-activate) | `Promise<void>` |
 | [`close`](#screen-close) | `Promise<void>` |
 | [`url`](#screen-url) | `Promise<string>` |
 | [`goto`](#screen-goto) | `Promise<void>` |
 | [`locator`](#screen-locator) | `Locator` |
 | [`evaluate`](#screen-evaluate) | `Promise<T>` |
+| [`reload`](#screen-reload) | `Promise<void>` |
 
 Every call goes to that screen, in the background. Only `activate()` makes it
 the active one. The `screen` fixture has these members as well.
@@ -218,6 +230,11 @@ bar. Once the screen has closed it fails with `ACTION_FAILED`:
 #### `screen.isClosed`
 
 Whether the screen has closed.
+
+#### `screen.isActive`
+
+Whether this is the [active screen](#which-screen-a-call-goes-to). `false`
+once it has closed.
 
 #### `screen.activate`
 
@@ -254,6 +271,11 @@ in and out, by the rules of [`browser.evaluate`](/reference/web#evaluate) on
 the web and of a [window's `evaluate`](/reference/electron#windows-and-the-active-window)
 on Electron.
 
+#### `screen.reload`
+
+Electron only. Reloads the window's document and resolves once it has loaded
+again.
+
 ```ts
 const theme = await popup.evaluate(() => localStorage.getItem('theme'));
 ```
@@ -270,9 +292,8 @@ const theme = await popup.evaluate(() => localStorage.getItem('theme'));
   reads and acts on itself, whichever screen is active.
 - The agent, the engine's own fixture (`browser`, `electron`, `desktop`), and
   matchers on it such as `expect(browser).toHaveURL()` act on the active
-  screen. That is the first screen until `activate()`,
-  `browser.waitForPopup()`, `electron.waitForWindow()`,
-  `desktop.waitForWindow()`, or the agent's `switch_tab` changes it.
+  screen. That is the first screen until `activate()` or the agent's
+  `switch_tab` changes it.
 - When the first screen closes while another is open, `screen` and `app`
   calls fail with `ACTION_FAILED`. They never read another screen in its
   place. `app.restart()` starts a new first screen. So does closing the
@@ -281,10 +302,20 @@ const theme = await popup.evaluate(() => localStorage.getItem('theme'));
   another screen is `INVALID_LOCATOR`. A locator from the engine's fixture,
   such as `browser.locator()`, goes with any screen.
 
-Prefer `context.waitForScreen()` and `screen.activate()`. Use
-`browser.waitForPopup()` or `electron.waitForWindow()` only for what a tab
-or window handle has on its own, such as `isActive()` or an Electron
-window's `reload()`.
+The tab and window handles of the engine fixtures are deprecated from `e2e`
+0.27.0, and will be removed no earlier than June 7, 2027:
+
+| Deprecated | Use |
+| --- | --- |
+| `browser.tabs()`, `electron.windows()`, `desktop.windows()` | `context.screens()` |
+| `browser.waitForPopup()`, `electron.waitForWindow()`, `desktop.waitForWindow()` | `context.waitForScreen(trigger)`, then `activate()` when the agent or the engine fixture must act on it |
+| `electron.window()`, `desktop.window()` | `context.waitForScreen({ title, url })` |
+| `browser.newTab()` | `context.newScreen()`, then `activate()` |
+| `electron.activeWindow()` | `isActive()` on a screen |
+| `BrowserTab`, `ElectronWindow`, `DesktopWindow`, `WindowMatcher` | `WebScreen`, `ElectronScreen`, `WindowScreen`, `ScreenMatcher` |
+
+The deprecated calls that wait for a tab or window also make it the active
+one. `context.waitForScreen()` does not.
 
 To let the agent work in a popup, activate it first:
 
@@ -300,9 +331,10 @@ await agent.act('Pay with the saved card');
 | --- | --- | --- | --- | --- |
 | `context.screens`, `context.waitForScreen` | yes | yes | yes | - |
 | `context.newScreen` | yes | - | - | - |
-| `title`, `isClosed`, `activate`, `close` on a screen | yes | yes | yes | - |
+| `title`, `isClosed`, `isActive`, `activate`, `close` on a screen | yes | yes | yes | - |
 | `url`, `locator`, `evaluate` on a screen | yes | yes | - | - |
 | `goto` on a screen | yes | - | - | - |
+| `reload` on a screen | - | yes | - | - |
 | [`keyboard.dismiss`](/reference/screen#screen-keyboard-dismiss) on a screen | - | - | - | yes |
 | `context.create` | yes | yes | - | - |
 | `context.create({ session })` | yes | - | - | - |
@@ -338,17 +370,20 @@ export interface WindowContext<S extends WindowScreen = WindowScreen> extends Co
   readonly screen: S;
   screens(match?: ScreenMatcher): Promise<readonly S[]>;
   waitForScreen(trigger: () => Promise<void>, options?: ActionOptions): Promise<S>;
+  waitForScreen(match: ScreenMatcher, options?: ActionOptions): Promise<S>;
 }
 
 export interface WindowScreen extends Screen {
   title(): Promise<string>;
   isClosed(): Promise<boolean>;
+  isActive(): Promise<boolean>;
   activate(): Promise<void>;
   close(): Promise<void>;
 }
 
 export interface ScreenMatcher {
   title?: string | RegExp;
+  url?: string | RegExp;
 }
 ```
 

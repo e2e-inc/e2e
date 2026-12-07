@@ -155,20 +155,18 @@ await expect(screen.getByRole('button', 'Open settings')).toBeVisible();
 ```
 
 A screen has everything `screen` has, and `title()`, `url()`, `locator()`,
-`evaluate()`, `isClosed()`, `activate()`, and `close()`. It's driven in the
-background, whichever window is active. For a window the app opens by
-itself, wait for it with `electron.window()`, then pick its screen from
-`context.screens()`:
+`evaluate()`, `reload()`, `isClosed()`, `isActive()`, `activate()`, and
+`close()`. It's driven in the background, whichever window is active. For a
+window the app opens by itself, wait for it by title or URL:
 
 ```ts
-await electron.window({ title: 'Updates' });
-const [updates] = await context.screens({ title: 'Updates' });
+const updates = await context.waitForScreen({ title: 'Updates' });
 ```
 
 The `electron` fixture, `expect(electron)`, and the agent act on one active
 window instead, starting with the first that loads. A window the app opens
-doesn't become active on its own: `activate()` on its screen,
-`electron.waitForWindow()`, or the agent makes it active. The agent sees
+doesn't become active on its own: `activate()` on its screen or the agent
+makes it active. The agent sees
 windows as tabs and switches between them on its own. See
 [Windows and the active window](/reference/electron#windows-and-the-active-window)
 for the `electron` window methods, including
@@ -356,8 +354,8 @@ folders. Name the `.exe` inside the version folder.
 
 - If the build disables the `EnableNodeCliInspectArguments` fuse, `screen`,
   `expect`, and the agent still work, but `electron.evaluate()` and
-  `electron.waitForDownload()` fail and `electron.window({ title })` matches
-  document titles only. On Windows and
+  `electron.waitForDownload()` fail and a screen's `title()` is the
+  document's only. On Windows and
   Linux, a screenshot of a window the app hid with `hide()` also times out,
   and a recording of one has no frames.
 - On macOS, an unsigned build that reads the keychain (`safeStorage`) can
@@ -426,7 +424,7 @@ details.
 
 ### Not supported yet
 
-- Content inside an `iframe` or `webview` (a `webview` guest is listed as a window, so `electron.window()` reaches it)
+- Content inside an `iframe` or `webview` (a `webview` guest is listed as a window, so `context.screens()` reaches it)
 - Routes and cookies (use `session.defaultSession` in `electron.evaluate()` instead)
 - Session save and restore
 - Reading the app's console from a test

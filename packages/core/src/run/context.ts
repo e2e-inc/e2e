@@ -4,6 +4,7 @@
  * screen the app opened.
  */
 
+import { isRegExp } from 'node:util/types';
 import { FIRST_SCREEN } from '../engine/contract.ts';
 import type { EngineScreen } from '../engine/surface.ts';
 import { asEngineError, ConfigurationError, TestError } from '../internal/errors.ts';
@@ -82,6 +83,7 @@ function asWindowScreen(screen: Screen, context: ScreenContext, id: string): Win
       return found.title;
     },
     isClosed: async (): Promise<boolean> => (await find()) === undefined,
+    isActive: async (): Promise<boolean> => (await find())?.active === true,
     activate: (): Promise<void> => steps.run('screen', 'screen.activate', '', () => windows.activate(id, engine.operation())),
     close: (): Promise<void> =>
       steps.run('screen', 'screen.close', '', async () => {
@@ -110,17 +112,34 @@ export function ownScreen(pinned: ScreenContext, members: ((context: ScreenConte
     : { windowed: false, screen: createScreen(pinned) };
 }
 
+const MATCHED = ['title', 'url'] as const satisfies readonly (keyof ScreenMatcher)[];
+
+function matchesText(text: string | undefined, wanted: string | RegExp | undefined): boolean {
+  if (wanted === undefined) return true;
+  // A screen with no URL, as a desktop window, matches none.
+  if (text === undefined) return false;
+  return typeof wanted === 'string' ? text === wanted : testPattern(wanted.source, wanted.flags, text);
+}
+
 function matches(screen: EngineScreen, match: ScreenMatcher | undefined): boolean {
-  if (match?.title === undefined) return true;
-  return typeof match.title === 'string' ? screen.title === match.title : testPattern(match.title.source, match.title.flags, screen.title);
+  return matchesText(screen.title, match?.title) && matchesText(screen.location, match?.url);
 }
 
 function checkMatcher(api: string, match: ScreenMatcher | undefined): void {
-  rejectUnknownOptions(api, match, ['title']);
-  const title = match?.title;
-  if (title !== undefined && typeof title !== 'string' && !(title instanceof RegExp)) {
-    throw new TestError('INVALID_ARGUMENT', `${api} takes { title }, a string or a RegExp`);
+  rejectUnknownOptions(api, match, MATCHED);
+  for (const name of MATCHED) {
+    const wanted = match?.[name];
+    // A RegExp of another realm, as a config loaded in its own context makes, is one too.
+    if (wanted !== undefined && typeof wanted !== 'string' && !isRegExp(wanted)) {
+      throw new TestError('INVALID_ARGUMENT', `${api} takes { title, url }, each a string or a RegExp`);
+    }
   }
+}
+
+function describeMatcher(match: ScreenMatcher): string {
+  return MATCHED.filter((name) => match[name] !== undefined)
+    .map((name) => `${name} ${typeof match[name] === 'string' ? JSON.stringify(match[name]) : String(match[name])}`)
+    .join(' and ');
 }
 
 /** The members a context has only with an owner (`ContextOwnerParts`); an engine's member may take none of their names anywhere. */
@@ -180,13 +199,27 @@ function withScreens<Built extends OwnerlessContext>(context: Built, parts: Cont
       checkMatcher('context.screens', match);
       return (await windows.list(engine.operation())).filter((each) => matches(each, match)).map(screenOf);
     },
-    waitForScreen(trigger: () => Promise<void>, options?: ActionOptions): Promise<WindowScreen> {
-      if (typeof trigger !== 'function') throw new TestError('INVALID_ARGUMENT', 'context.waitForScreen() takes the function that opens the screen');
+    waitForScreen(what: (() => Promise<void>) | ScreenMatcher, options?: ActionOptions): Promise<WindowScreen> {
+      const match = typeof what === 'function' ? undefined : what;
+      if (match !== undefined) {
+        if (match === null || typeof match !== 'object') {
+          throw new TestError('INVALID_ARGUMENT', 'context.waitForScreen() takes the function that opens the screen, or { title, url } for one the app opens on its own');
+        }
+        checkMatcher('context.waitForScreen', match);
+        if (MATCHED.every((name) => match[name] === undefined)) throw new TestError('INVALID_ARGUMENT', 'context.waitForScreen() takes a title or a url to wait for');
+      }
       rejectUnknownOptions('context.waitForScreen', options, ['timeout']);
       return steps.run('screen', 'context.waitForScreen', '', async () => {
         const deadline = engine.deadline(options?.timeout);
-        const before = new Set((await windows.list(engine.operationWithin(deadline))).map((each) => each.id));
-        await trigger();
+        let wanted: (each: EngineScreen) => boolean;
+        if (typeof what === 'function') {
+          const before = new Set((await windows.list(engine.operationWithin(deadline))).map((each) => each.id));
+          await what();
+          wanted = (each) => !before.has(each.id);
+        } else {
+          wanted = (each) => matches(each, what);
+        }
+        let last: readonly EngineScreen[] = [];
         for (;;) {
           let cut: unknown;
           const listed = await windows.list(engine.operationWithin(deadline)).catch((error: unknown) => {
@@ -195,12 +228,15 @@ function withScreens<Built extends OwnerlessContext>(context: Built, parts: Cont
             cut = error;
             return undefined;
           });
-          const opened = listed?.find((each) => !before.has(each.id));
-          if (opened !== undefined) return screenOf(opened);
+          const found = listed?.find(wanted);
+          if (found !== undefined) return screenOf(found);
+          last = listed ?? last;
           if (deadline.remaining() <= 0) {
             throw new TestError(
               'ACTION_FAILED',
-              'context.waitForScreen: no new screen was open in time; the trigger must open a tab or a window, and one that closes itself right after it opens is missed',
+              match === undefined
+                ? 'context.waitForScreen: no new screen was open in time; the trigger must open a tab or a window, and one that closes itself right after it opens is missed'
+                : `context.waitForScreen: no screen with ${describeMatcher(match)} was open in time; open: ${last.map((each) => JSON.stringify(each.title)).join(', ') || 'none'}`,
               cut === undefined ? {} : { cause: cut },
             );
           }

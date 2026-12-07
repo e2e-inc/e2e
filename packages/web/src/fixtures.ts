@@ -1,6 +1,6 @@
 /** The fixtures a `web()` target contributes, as types only. */
 
-import type { ActionOptions, App, JsonValue, Locator, ScreenMatcher, WindowContext, WindowScreen } from '@e2e-dev/core';
+import type { App, JsonValue, Locator, WindowContext, WindowScreen } from '@e2e-dev/core';
 import type { Browser } from './browser.ts';
 import type { GotoOptions } from './page-members.ts';
 
@@ -31,10 +31,7 @@ export interface WebScreen extends WindowScreen {
 }
 
 /** The context of a web target: one browser context, and its tabs as screens. */
-export interface WebContext extends WindowContext {
-  readonly screen: WebScreen;
-  screens(match?: ScreenMatcher): Promise<readonly WebScreen[]>;
-  waitForScreen(trigger: () => Promise<void>, options?: ActionOptions): Promise<WebScreen>;
+export interface WebContext extends WindowContext<WebScreen> {
   /** Opens a blank tab, which becomes neither the active one nor `screen`. */
   newScreen(): Promise<WebScreen>;
 }

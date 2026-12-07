@@ -309,6 +309,7 @@ export interface FrameScreen extends Screen {
  * One tab of the browser the attempt drives: the attempt's own, one the app
  * opened, or one `browser.newTab` opened. The same tab is the same object for
  * the whole attempt.
+ * @deprecated Use the tab as a screen: `context.screens()`, `context.waitForScreen()`, and `context.newScreen()` give a `WebScreen`. Removed no earlier than June 7, 2027.
  */
 export interface BrowserTab {
   /** Returns the tab's current URL. */
@@ -452,7 +453,10 @@ export interface Browser extends Expectable<BrowserExpectation> {
   setNetwork(state: 'online' | 'offline'): Promise<void>;
   /** Registers an attempt-scoped dialog handler and returns an unsubscribe function. */
   onDialog(handler: DialogHandler): Promise<() => Promise<void>>;
-  /** Returns the open tabs, in the order they opened. */
+  /**
+   * Returns the open tabs, in the order they opened.
+   * @deprecated Use `context.screens()`. Removed no earlier than June 7, 2027.
+   */
   tabs(): readonly BrowserTab[];
   /**
    * Runs a trigger and waits for the tab it opens, then resolves with that
@@ -460,9 +464,13 @@ export interface Browser extends Expectable<BrowserExpectation> {
    * opens after it starts, which can be one an earlier action opened whose
    * page loaded only now. Rejects with `ACTION_FAILED` when no tab opens
    * within the timeout, naming the page when a tab was still loading it.
+   * @deprecated Use `context.waitForScreen()`, and `activate()` on the screen it gives when the agent or `browser` must act on it. Removed no earlier than June 7, 2027.
    */
   waitForPopup(trigger: () => Promise<void>, options?: { timeout?: number }): Promise<BrowserTab>;
-  /** Opens a blank tab in the same browser context, sharing its cookies and storage, and makes it the active tab. */
+  /**
+   * Opens a blank tab in the same browser context, sharing its cookies and storage, and makes it the active tab.
+   * @deprecated Use `context.newScreen()`, and `activate()` on the screen it gives. Removed no earlier than June 7, 2027.
+   */
   newTab(): Promise<BrowserTab>;
   /** Runs a trigger and waits for its download, in whichever tab it starts. */
   waitForDownload(
