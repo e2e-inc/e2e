@@ -1,12 +1,12 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import type { DeviceRequest } from '@e2e-dev/mobile';
-import { agentDevice } from '../../src/daemon.ts';
+import { agentDevice, startDaemon, stopDaemon } from '../../src/daemon.ts';
 import { argent } from '../../src/provider.ts';
 
 // The pinned sim-remote, which a test points at the fake below for this machine.
@@ -16,6 +16,14 @@ vi.mock('../../src/sim-remote.ts', async (importActual) => {
   Object.assign(pin, structuredClone(SIM_REMOTE));
   return { SIM_REMOTE: pin };
 });
+
+// The lease's agent-device daemon, which a successful acquire starts and release stops: stand-ins
+// that note the stop in sim-remote's calls, to show its order against the logout.
+vi.mock('../../src/daemon.ts', async (importActual) => ({
+  ...await importActual<typeof import('../../src/daemon.ts')>(),
+  startDaemon: vi.fn(async () => {}),
+  stopDaemon: vi.fn(async () => { await appendFile(calls, 'agent-device daemon stop\n'); }),
+}));
 
 let root: string;
 let simRemote: string;
@@ -28,8 +36,10 @@ echo "$*" >>"$FAKE_CALLS"
 echo "\${ARGENT_CLOUD_SESSION:-$SIM_REMOTE_SESSION} \${ARGENT_CLOUD_API_KEY:-$SIM_ROUTER_API_KEY}" >>"$FAKE_CALLS.env"
 case "$1 $2" in
   "login "*) echo "Acquired machine m1." ;;
-  "install-shims --dir") echo "install-shims ran" >>"\${3%/*}/shims.log" ;;
-  "reverse start") echo "error: reverse refused" >&2; exit 1 ;;
+  "install-shims --dir") echo "install-shims ran" >>"\${3%/*}/shims.log"
+    # Its plutil, which the lease's plutil runs off macOS: plists here are JSON already.
+    mkdir -p "$3" && printf '#!/bin/sh\nexec cat "$5"\n' >"$3/plutil" && chmod +x "$3/plutil" ;;
+  "reverse start") [ -n "$FAKE_REVERSE_OK" ] || { echo "error: reverse refused" >&2; exit 1; } ;;
   "simctl list") [ -z "$FAKE_TRUNCATED_STATE" ] || { d=$(echo "$FAKE_TRUNCATED_STATE"/e2e-argent-*)/argent-xcodebuild-x; mkdir "$d" && printf '{"pid":' >"$d/state.json"; }
     echo '{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-26-0":[{"udid":"U1","name":"'"$FAKE_SIMULATOR"'","state":"Booted"}]}}' ;;
 esac
@@ -207,6 +217,23 @@ it('keeps the logs of a lease that failed after its shims ran, readable by this 
   expect(await readFile(path.join(kept!, 'shims.log'), 'utf8')).toContain('install-shims ran');
   expect((await stat(path.dirname(kept!))).mode & 0o777).toBe(0o700);
   expect((await recorded()).slice(-2)).toEqual(['logout', 'daemon stop']);
+});
+
+it('installs the build on the leased simulator, opens the reverse ports, and on release stops the daemon, logs out and removes the lease', async () => {
+  const app = path.join(root, 'HelloApp.app');
+  await mkdir(app);
+  await writeFile(path.join(app, 'Info.plist'), JSON.stringify({ CFBundleIdentifier: 'dev.e2e.hello' }));
+  const provider = argent({ reversePorts: [8081] });
+  const lease = await provider.acquire(request({ appPath: app }, { FAKE_REVERSE_OK: '1' }));
+  const [dir] = await leaseDirs();
+  expect(lease).toEqual({ id: expect.stringMatching(/^e2e-/), client: { stateDir: path.join(root, dir!, 'state') }, deviceId: 'U1', installedApp: 'dev.e2e.hello' });
+  expect(await recorded()).toEqual(expect.arrayContaining(['reverse start U1 8081', `simctl install U1 ${app}`]));
+  expect(vi.mocked(startDaemon)).toHaveBeenCalledWith({ stateDir: path.join(root, dir!, 'state'), udid: 'U1' }, expect.objectContaining({ SIM_REMOTE_BIN: simRemote }), expect.anything());
+
+  await provider.release(lease, { runId: 'run-a', targetName: 'ios', env: {}, signal: new AbortController().signal, log: vi.fn() });
+  expect(vi.mocked(stopDaemon)).toHaveBeenCalledWith(path.join(root, dir!, 'state'), expect.anything(), expect.anything());
+  expect((await recorded()).slice(-3)).toEqual(['agent-device daemon stop', 'logout', 'daemon stop']);
+  expect(await leaseDirs()).toEqual([]);
 });
 
 // On a Mac the cache is in ~/Library/Caches, whatever XDG_CACHE_HOME says.
