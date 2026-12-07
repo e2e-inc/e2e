@@ -102,12 +102,34 @@ const GLYPH_OR_SPACE = '[\\s\\p{Co}]';
  * string name.
  */
 function glyphTolerantName(name: string, exact: boolean): RegExp {
-  const body = name
+  const body = escapedWords(name).join(`${GLYPH_OR_SPACE}+`);
+  return selectorSafeRegExp(exact ? new RegExp(`^${GLYPH_OR_SPACE}*${body}${GLYPH_OR_SPACE}*$`, 'u') : new RegExp(body, 'iu'));
+}
+
+/**
+ * A string placeholder query as a pattern for the raw attribute, which
+ * Playwright compares as written: core compares both sides after whitespace
+ * normalization (`compileTextMatcher`), so each run of whitespace in the query
+ * matches any run, and an exact query may have whitespace at either end.
+ * Exact is whole and case-sensitive, else a case-insensitive substring. No `u`
+ * flag, so Playwright escapes the quotes and `>>` it writes into the selector.
+ */
+function whitespaceTolerantText(text: string, exact: boolean): RegExp {
+  const body = escapedWords(text).join('\\s+');
+  return exact ? new RegExp(`^\\s*${body}\\s*$`) : new RegExp(body, 'i');
+}
+
+/**
+ * The words of `text` between runs of whitespace, each escaped to match itself
+ * in a RegExp. A backslash becomes `\x5c`, never `\\`: Playwright keeps only
+ * the last backslash pair before a quote it escapes in a selector, so `\\\\"`
+ * would reach the page as `\\"`.
+ */
+function escapedWords(text: string): string[] {
+  return text
     .trim()
     .split(/\s+/)
-    .map((word) => word.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'))
-    .join(`${GLYPH_OR_SPACE}+`);
-  return selectorSafeRegExp(exact ? new RegExp(`^${GLYPH_OR_SPACE}*${body}${GLYPH_OR_SPACE}*$`, 'u') : new RegExp(body, 'iu'));
+    .map((word) => word.replace(/[.*+?^${}()|[\]\\/]/g, (char) => (char === '\\' ? '\\x5c' : `\\${char}`)));
 }
 
 /**
@@ -145,8 +167,11 @@ function candidatesOf(query: SemanticQuery, testIdAttribute: string): Candidates
             selector: exactLabelSelector({ value: query.value.value, testIdAttribute, secureFieldSelector: SECURE_FIELD_SELECTOR }),
           }
         : { kind: 'playwright', locate: (roots) => roots.getByLabel(patternToPw(query.value), { exact: false }) };
-    case 'placeholder':
-      return { kind: 'playwright', locate: (roots) => roots.getByPlaceholder(patternToPw(query.value), { exact: patternExact(query.value) }) };
+    case 'placeholder': {
+      const value = query.value;
+      const pattern = value.kind === 'string' ? whitespaceTolerantText(value.value, value.exact) : patternToPw(value);
+      return { kind: 'playwright', locate: (roots) => roots.getByPlaceholder(pattern) };
+    }
     case 'text':
       return { kind: 'playwright', locate: (roots) => roots.getByText(patternToPw(query.value), { exact: patternExact(query.value) }) };
     case 'displayValue':

@@ -28,6 +28,8 @@ function fakeLocator(chain: readonly string[]): PwLocator {
       fakeLocator([...chain, `label(${String(text)}${options?.exact ? ',exact' : ''})`]),
     getByText: (text: string | RegExp, options?: { exact?: boolean }) =>
       fakeLocator([...chain, `text(${String(text)}${options?.exact ? ',exact' : ''})`]),
+    getByPlaceholder: (text: string | RegExp, options?: { exact?: boolean }) =>
+      fakeLocator([...chain, `placeholder(${String(text)}${options?.exact ? ',exact' : ''})`]),
     filter: (options: { hasText?: string | RegExp; has?: PwLocator; hasNot?: PwLocator; visible?: boolean }) =>
       fakeLocator([
         ...chain,
@@ -115,6 +117,20 @@ describe('projectExpression', () => {
       query: { kind: 'label', value: { kind: 'string', value: 'Display', exact: false } },
     });
     expect(loose.name).toBeNull();
+  });
+
+  it('projects a string placeholder query onto a whitespace-normalized pattern, and a RegExp as written', () => {
+    const placeholder = (value: TextPattern) => chainOf(projectExpression(page, { kind: 'query', query: { kind: 'placeholder', value } }).locator);
+    expect(placeholder({ kind: 'string', value: '  Search  products\n', exact: true })).toEqual([ROOTS, 'placeholder(/^\\s*Search\\s+products\\s*$/)']);
+    // Substring is case-insensitive. Neither carries the `u` flag, so Playwright escapes quotes and `>>` itself.
+    expect(placeholder({ kind: 'string', value: 'Say "hi" >> now', exact: false })).toEqual([ROOTS, 'placeholder(/Say\\s+"hi"\\s+>>\\s+now/i)']);
+    expect(placeholder({ kind: 'string', value: 'a/b (c) [d]*', exact: true })).toEqual([
+      ROOTS,
+      'placeholder(/^\\s*a\\/b\\s+\\(c\\)\\s+\\[d\\]\\*\\s*$/)',
+    ]);
+    // A backslash is a hex escape: Playwright drops a backslash pair before a quote it escapes.
+    expect(placeholder({ kind: 'string', value: 'a\\\\"', exact: true })).toEqual([ROOTS, 'placeholder(/^\\s*a\\x5c\\x5c"\\s*$/)']);
+    expect(placeholder({ kind: 'regexp', source: 'Search {2}products', flags: '' })).toEqual([ROOTS, 'placeholder(/Search {2}products/)']);
   });
 
   it('narrows a visible query inside the selector for every kind, CSS candidates included', () => {
