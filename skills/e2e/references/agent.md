@@ -52,7 +52,6 @@ export default {
   `@e2e-dev/decision` or `acp({ command, args, env })` from `@e2e-dev/acp`.
   Pass the agent's stdio ACP command. Use the agent's own login or API key.
   For Devin, use `acp({ command: 'devin', args: ['acp', '--model', 'swe'] })`.
-  For Antigravity, use `acp({ command: 'agy', args: ['acp'] })`.
   For Claude Code and Codex, `@e2e-dev/acp` also exports `claudeCode()` and
   `codex()`.
 - Pick an agent: `--agent <name>` on the CLI, `{ agent: '<name>' }` on a

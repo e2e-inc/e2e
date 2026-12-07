@@ -91,7 +91,7 @@ describe('acp', () => {
     const { executor, log } = scripted([[
       { own: 'read a project file', kind: 'read', status: 'failed' },
       { own: 'tap through MCP', rawInput: { server: '{server}', tool: 'tap' }, status: 'completed' },
-      { own: 'Conclude', name: 'mcp_{server}_complete_step', kind: 'other', startsBeforePermission: true },
+      { own: 'Conclude', rawInput: { server: '{server}', tool: 'complete_step' }, kind: 'other', startsBeforePermission: true },
       { call: 'tap', args: { target: 'n2' } },
       pass,
     ]], { env: { ACP_STDIO_ONLY: '1', GEMINI_API_KEY: key } });

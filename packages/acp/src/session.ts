@@ -125,7 +125,7 @@ export async function startSession(
   const directory = mkdtempSync(join(tmpdir(), 'e2e-acp-'));
   const env = agentEnvironment(process.env, launch.env);
   let server: ToolServer | undefined;
-  // Some agents join the server and tool with one underscore. Keep that boundary unambiguous and the server unique to this session.
+  // Keep the step server distinct from MCP servers configured by the agent.
   const serverName = `e2e${randomBytes(8).toString('hex')}`;
   // Started before anything can fail, so teardown can close it even when the startup race is lost while it binds.
   const serving = serveTools(tools, serverName);

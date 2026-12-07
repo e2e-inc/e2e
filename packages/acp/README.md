@@ -12,7 +12,7 @@ Set `agents.default.executor` to `acp({ command, args, env })` in `e2e.config.ts
 Use the executable and arguments that start your agent in ACP mode over
 stdio. Set `env` to add or override environment variables for the agent
 process. For this example, install Devin CLI and run `devin auth login`.
-Devin and Antigravity support is available from `@e2e-dev/acp` 0.1.6.
+Devin support is available from `@e2e-dev/acp` 0.1.6.
 
 ```ts
 import type { E2EConfig } from 'e2e';
@@ -32,7 +32,6 @@ export default {
 | Agent | Also install | Sign in | Executor |
 | --- | --- | --- | --- |
 | Devin | Devin CLI | `devin auth login` or `WINDSURF_API_KEY` | `acp({ command: 'devin', args: ['acp'] })` |
-| Antigravity | Antigravity CLI | `agy acp --login` | `acp({ command: 'agy', args: ['acp'] })` |
 | Claude Code | `@agentclientprotocol/claude-agent-acp` | `claude` or `ANTHROPIC_API_KEY` | `claudeCode()` |
 | Codex | `@agentclientprotocol/codex-acp` | `codex login`, `CODEX_API_KEY`, or `OPENAI_API_KEY` | `codex()` |
 

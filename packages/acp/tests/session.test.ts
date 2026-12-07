@@ -142,10 +142,10 @@ describe('ACP MCP wrapper metadata', () => {
   });
 });
 
-describe('ACP session tools with structured names', () => {
+describe('ACP session tools with structured addresses', () => {
   it('allows an offered MCP tool that is reported in progress before its permission request', async () => {
     const { report, log, ownTool, server } = await turn([
-      { own: 'Observe the screen', name: 'mcp_{server}_observe', kind: 'other', rawInput: { toolSummary: 'Read the screen' }, startsBeforePermission: true, status: 'completed' },
+      { own: 'Observe the screen', kind: 'other', rawInput: { server: '{server}', tool: 'observe' }, startsBeforePermission: true, status: 'completed' },
       { call: 'observe' },
     ]);
     expect(server).toMatch(/^[a-zA-Z0-9-]+$/);
@@ -158,17 +158,16 @@ describe('ACP session tools with structured names', () => {
 
   it('denies unknown, foreign, conflicting, title-only, and built-in tools', async () => {
     const { report, log, ownTool, server } = await turn([
-      { own: 'Unknown tool', name: 'mcp_{server}_unknown', kind: 'other', status: 'failed' },
-      { own: 'Foreign server', name: 'mcp_foreign_observe', kind: 'other', status: 'failed' },
-      { own: 'Foreign name', name: 'mcp_foreign_observe', kind: 'other', rawInput: { server: '{server}', tool: 'observe' }, status: 'failed' },
-      { own: 'Foreign input', name: 'mcp_{server}_observe', kind: 'other', rawInput: { server: 'foreign', tool: 'observe' }, status: 'failed' },
+      { own: 'Unknown tool', kind: 'other', rawInput: { server: '{server}', tool: 'unknown' }, status: 'failed' },
+      { own: 'Foreign server', kind: 'other', rawInput: { server: 'foreign', tool: 'observe' }, status: 'failed' },
+      { own: 'Name without address', name: 'mcp_{server}_observe', kind: 'other', rawInput: { toolSummary: 'Read' }, status: 'failed' },
       { own: 'Conflicting server aliases', kind: 'execute', rawInput: { server: '{server}', serverName: 'foreign', tool: 'observe' }, meta: { is_mcp_tool_call: true }, status: 'failed' },
       { own: 'Conflicting tool aliases', kind: 'other', rawInput: { server: '{server}', tool: 'observe', toolName: 'unknown' }, status: 'failed' },
       { own: 'Mixed foreign input', name: 'mcp_{server}_observe', kind: 'other', rawInput: { server: 'foreign', tool: 'observe', toolSummary: 'Read' }, status: 'failed' },
       { own: 'Run mcp_{server}_observe', kind: 'other', status: 'failed' },
-      { own: 'Built-in read', name: 'mcp_{server}_observe', kind: 'read', status: 'failed' },
+      { own: 'Built-in read', kind: 'read', rawInput: { server: '{server}', tool: 'observe' }, status: 'failed' },
     ]);
-    const rejected = ['Unknown tool', 'Foreign server', 'Foreign name', 'Foreign input', 'Conflicting server aliases', 'Conflicting tool aliases', 'Mixed foreign input', `Run mcp_${server}_observe`, 'Built-in read'];
+    const rejected = ['Unknown tool', 'Foreign server', 'Name without address', 'Conflicting server aliases', 'Conflicting tool aliases', 'Mixed foreign input', `Run mcp_${server}_observe`, 'Built-in read'];
     expect(log.filter((entry) => 'permission' in entry)).toEqual(rejected.map((permission) => ({ permission, outcome: { outcome: 'selected', optionId: 'no' } })));
     expect(report.rejected).toEqual(rejected);
     expect(report.ran).toEqual([]);
