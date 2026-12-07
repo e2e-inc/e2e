@@ -74,6 +74,18 @@ export function relativeToProjectRoot(projectRoot: string, target: string): stri
   return strictlyRelative(path.relative(realpathOfExisting(projectRoot), realpathOfExisting(target)));
 }
 
+/**
+ * `relative` joined onto `directory` when it names a path strictly below it,
+ * judged as `relativeToProjectRoot` judges (symlinks of existing ancestors
+ * resolved); undefined for an absolute path or one that climbs out. For a
+ * path someone else reported, such as an engine's artifact path.
+ */
+export function joinInside(directory: string, relative: string): string | undefined {
+  if (path.isAbsolute(relative)) return undefined;
+  const joined = path.join(directory, relative);
+  return relativeToProjectRoot(directory, path.resolve(joined)) === undefined ? undefined : joined;
+}
+
 /** Lexical containment for paths whose existing parents the caller has resolved. */
 export function isStrictlyInside(directory: string, target: string): boolean {
   return strictlyRelative(path.relative(directory, target)) !== undefined;

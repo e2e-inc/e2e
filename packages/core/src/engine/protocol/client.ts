@@ -18,7 +18,7 @@ import path from 'node:path';
 import { InfrastructureError } from '../../internal/errors.ts';
 import { obj } from '../../internal/objects.ts';
 import { packageVersion } from '../../internal/package-version.ts';
-import { relativeToProjectRoot } from '../../internal/paths.ts';
+import { joinInside } from '../../internal/paths.ts';
 import { abortError, cancelledError, NEVER_ABORTS, withAbort, withinCleanupBudget } from '../../internal/time.ts';
 import { secretHandle } from '../../secrets.ts';
 import { EngineError } from '../contract.ts';
@@ -41,6 +41,7 @@ import type {
   LocatorExpression,
   LocatorAction,
   OperationContext,
+  VideoSegment,
 } from '../index.ts';
 import type { JsonValue, Secret } from '../../types.ts';
 import { Connection, RpcError, RPC_ERRORS } from './connection.ts';
@@ -281,6 +282,7 @@ class EngineClient {
     const result = await this.#call(link, method, params);
     if (spec.result === 'snapshot') return decodeSnapshot(result as WireSnapshot);
     if (spec.result === 'screenshot') return this.#screenshot(attempt, result as ScreenshotResult, params['label'] as string | undefined);
+    if (spec.result === 'video') return decodeVideos(attempt, result);
     return result ?? undefined;
   }
 
@@ -420,7 +422,7 @@ class EngineClient {
    */
   async #screenshot(attempt: EngineAttemptContext | undefined, result: ScreenshotResult, label: string | undefined): Promise<string> {
     if ('path' in result) {
-      if (attempt !== undefined && (path.isAbsolute(result.path) || relativeToProjectRoot(attempt.artifactsDir, path.resolve(attempt.artifactsDir, result.path)) === undefined)) {
+      if (attempt !== undefined && joinInside(attempt.artifactsDir, result.path) === undefined) {
         throw new EngineError('ENGINE_FAILURE', `engine server wrote a screenshot outside the attempt's artifact directory: ${result.path}`, { retryable: false });
       }
       return result.path;
@@ -584,6 +586,34 @@ class EngineClient {
 }
 
 /** Sets a `member` path of `METHODS` on an engine being built: a top-level member, or a hook of a nested one. */
+/**
+ * The segments `artifacts/stopVideo` answered, held to `VideoSegment`: a
+ * file whose path stays under the artifact directory of the attempt that
+ * asked, since the harness deletes, moves, and reads it, or a link, whose
+ * URL is checked where it is registered. Anything else fails the stop.
+ */
+function decodeVideos(attempt: EngineAttemptContext | undefined, result: unknown): readonly VideoSegment[] {
+  if (!Array.isArray(result)) throw malformedVideos();
+  return result.map((segment: unknown): VideoSegment => {
+    if (typeof segment !== 'object' || segment === null) throw malformedVideos();
+    const { path: file, url, mediaType, startedAt } = segment as Record<string, unknown>;
+    if (typeof startedAt !== 'string') throw malformedVideos();
+    if (typeof file === 'string') {
+      if (attempt === undefined) throw new EngineError('INVALID_STATE', 'video stopped outside an attempt', { retryable: false });
+      if (joinInside(attempt.artifactsDir, file) === undefined) {
+        throw new EngineError('ENGINE_FAILURE', `engine server wrote a video outside the attempt's artifact directory: ${JSON.stringify(file)}`, { retryable: false });
+      }
+      return { path: file, startedAt };
+    }
+    if (typeof url === 'string' && typeof mediaType === 'string') return { url, mediaType, startedAt };
+    throw malformedVideos();
+  });
+}
+
+function malformedVideos(): EngineError {
+  return new EngineError('ENGINE_FAILURE', 'engine server answered artifacts/stopVideo with something other than a list of video files and links', { retryable: false });
+}
+
 function setMember(engine: Record<string, unknown>, member: string, value: unknown): void {
   const [group, hook] = member.split('.') as [string, string | undefined];
   if (hook === undefined) {

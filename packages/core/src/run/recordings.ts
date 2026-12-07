@@ -14,6 +14,7 @@ import { hostedVideoUrl } from '../engine/recording.ts';
 import { EngineError, type OperationContext, type TargetSession, type VideoSegment } from '../engine/surface.ts';
 import { ConfigurationError, TestError } from '../internal/errors.ts';
 import type { RecordedVideo } from '../types.ts';
+import { artifactFile } from './artifacts.ts';
 import type { ArtifactSink } from './fixtures.ts';
 
 /** A span `app.startRecording` started: its number in the attempt and its file name stem. */
@@ -113,7 +114,7 @@ class SessionRecordings {
       const relative = path.join('recordings', `${span.stem}${part}${path.extname(segment.path)}`);
       const absolute = path.join(sink.dir, relative);
       mkdirSync(path.dirname(absolute), { recursive: true });
-      renameSync(path.join(sink.dir, segment.path), absolute);
+      renameSync(artifactFile(sink.dir, segment.path), absolute);
       ids.push(sink.register('video', relative, { startedAt: segment.startedAt }));
       videos.push({ path: absolute, startedAt: segment.startedAt });
     }

@@ -1137,4 +1137,36 @@ describe('engine protocol against a server written from the messages alone', () 
     await expect(remote.artifacts!.screenshot(undefined, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     await remote.dispose!(cleanup);
   });
+
+  it('hands over a server\'s video files and links, and refuses a file outside the attempt directory or an answer that is not segments', async () => {
+    const methods = ['engine/observe', 'artifacts/screenshot', 'artifacts/startVideo', 'artifacts/stopVideo', 'lifecycle/startAttempt'] as const;
+    const startedAt = '2026-01-01T00:00:00.000Z';
+    let answer: unknown;
+    const { transport } = handWritten(methods, { 'artifacts/startVideo': async () => null, 'artifacts/stopVideo': async () => answer });
+    const remote = connectEngine({ manifest: { name: 'hand', version: '1', spiVersion: 1, platform: 'hand', methods: [...methods] }, transport });
+    const artifactsDir = mkdtempSync(path.join(tmpdir(), 'e2e-protocol-'));
+    await remote.init!(initInfo());
+    await remote.startAttempt!({ attemptId: 'attempt-1', artifactsDir, signal: new AbortController().signal, resolveSecret: async () => '', appLog: () => {}, navigation: () => {}, environment: () => {} });
+
+    answer = [
+      { path: 'video/one.webm', startedAt, extra: 'dropped' },
+      { url: 'https://videos.example/1', mediaType: 'video/mp4', startedAt },
+    ];
+    await expect(remote.artifacts!.stopVideo!(operation())).resolves.toEqual([
+      { path: 'video/one.webm', startedAt },
+      { url: 'https://videos.example/1', mediaType: 'video/mp4', startedAt },
+    ]);
+    for (const refused of [
+      [{ path: '../../elsewhere.webm', startedAt }],
+      [{ path: path.join(artifactsDir, 'video', 'one.webm'), startedAt }],
+      { path: 'video/one.webm', startedAt },
+      [{ path: 'video/one.webm' }],
+      [{ url: 'https://videos.example/1', startedAt }],
+    ]) {
+      answer = refused;
+      await expect(remote.artifacts!.stopVideo!(operation()), JSON.stringify(refused)).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    }
+    await remote.dispose!(cleanup);
+    rmSync(artifactsDir, { recursive: true, force: true });
+  });
 });

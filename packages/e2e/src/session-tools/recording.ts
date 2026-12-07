@@ -14,6 +14,7 @@ import path from 'node:path';
 import type { ToolSet } from 'ai';
 import { z } from 'zod';
 import type { OperationContext, VideoSegment } from '@e2e-dev/core/lib/engine/surface';
+import { artifactFile } from '@e2e-dev/core/lib/run/artifacts';
 
 export interface SessionRecorderOptions {
   /** Checks whether this session may use the engine's recorder. */
@@ -153,7 +154,7 @@ export class SessionRecorder {
       .filter((part) => part !== undefined)
       .join('-');
     const destination = path.join(this.options.outDir, `${stem}${path.extname(segment.path)}`);
-    const source = path.join(this.options.attemptDir, segment.path);
+    const source = artifactFile(this.options.attemptDir, segment.path);
     if (!existsSync(source) && existsSync(destination)) return destination;
     mkdirSync(this.options.outDir, { recursive: true });
     renameSync(source, destination);

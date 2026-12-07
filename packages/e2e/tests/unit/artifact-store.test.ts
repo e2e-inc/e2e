@@ -6,7 +6,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -206,6 +206,21 @@ describe('createAttemptArtifacts with an ArtifactStore', () => {
     expect(artifacts.records[0]!.path).toBeDefined();
     expect(artifacts.records[1]!.path).toBeUndefined();
     expect(artifacts.records[1]!.ref).toBeUndefined();
+  });
+
+  it('refuses a path outside the attempt directory before reading it or handing it to the store', async () => {
+    const store = capturing();
+    const artifactsRoot = root();
+    const artifacts = createAttemptArtifacts({ artifactsRoot, segments: ['web', 'test-1', 'attempt-0'], attemptId: 'att-1', store });
+    const outside = path.join(artifactsRoot, 'outside.webm');
+    writeFileSync(outside, 'not the attempt\'s');
+    symlinkSync(outside, path.join(artifacts.dir, 'linked.webm'));
+    for (const escaping of ['../../../outside.webm', outside, 'linked.webm']) {
+      expect(() => artifacts.sink.register('video', escaping), escaping).toThrow(expect.objectContaining({ code: 'ENGINE_FAILURE' }));
+    }
+    await artifacts.settle();
+    expect(artifacts.records).toEqual([]);
+    expect(store.puts).toEqual([]);
   });
 
   it('without a store measures by streaming and records no ref', async () => {
