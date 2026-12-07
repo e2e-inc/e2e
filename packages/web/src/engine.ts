@@ -66,6 +66,11 @@ export interface WebEngine<Platform extends string = string, Isolation extends E
   extends EngineHandle<WebFixtures, Platform, Isolation> {}
 
 export function web(options: WebOptions = {}): WebEngine<'web', 'attempt'> {
+  return engineOn(options, undefined);
+}
+
+/** The engine of `options`; on the browser of `host` when given, for a second context of its test. */
+function engineOn(options: WebOptions, host: PlaywrightSurface | undefined): WebEngine<'web', 'attempt'> {
   if ('allowedOrigins' in options) {
     throw new ConfigurationError(
       'INVALID_CONFIG',
@@ -118,7 +123,7 @@ export function web(options: WebOptions = {}): WebEngine<'web', 'attempt'> {
       `${mode} uses a persistent context; ${creationOptions.join(', ')} ${creationOptions.length === 1 ? 'requires' : 'require'} a newly created context`,
     );
   }
-  const surface = new PlaywrightSurface(options);
+  const surface = new PlaywrightSurface(options, host);
   const handle = defineEngine<WebFixtures, 'web', 'attempt'>({
     name: 'web',
     version: ownVersion(),
@@ -186,16 +191,10 @@ export function web(options: WebOptions = {}): WebEngine<'web', 'attempt'> {
     members: {
       screen: (context) => createScreenMembers(surface, context),
     },
-    // A persistent context is the one the browser has: a second handle would attach to the same cookies and storage.
+    // A second browser context on the test's own browser: no second launch or lease. A persistent context is the one its browser has.
     sibling: () => {
       if (recoverable) throw persistentContextLimit('context.create()', mode, provider !== undefined);
-      if (provider?.appPerBrowser === true) {
-        throw new ConfigurationError(
-          'UNSUPPORTED_CAPABILITY',
-          `context.create() is unavailable with browser provider "${provider.name}" here: each browser it leases runs its own copy of the app, so a second context would not see what the test's own did`,
-        );
-      }
-      return web(options);
+      return engineOn(options, host ?? surface);
     },
   });
   surfaces.set(handle, surface);

@@ -979,7 +979,9 @@ export interface Engine {
   /**
    * A fresh handle with the same options: a host on it is isolated from
    * this one's, with cookies, storage, and app data of its own, and both
-   * run at once. `context.create()` hosts the context it makes on one.
+   * run at once. `context.create()` hosts the context it makes on one. It
+   * may borrow what keeps the two apart, such as the first handle's browser
+   * for a browser context of its own.
    * Without it the engine cannot host a second context beside the test's.
    * Read in the process that holds the handle, never over the protocol.
    */

@@ -160,8 +160,10 @@ test('two users', { sessions: ['reviewer'] }, async ({ context }) => {
 - `session` is a session a setup test saved. The test must list it in its
   [`sessions`](/reference/test#sessions) or `session` option, so the setup
   test runs first. Without `session` the context starts signed out.
-- The new context is a second browser on the web and a second app process on
-  Electron. It uses the target's app as configured and starts no app command.
+- On the web engine the new context is a second browser context in the
+  test's own browser: no second browser starts, and a browser provider
+  leases none. On bidi it is a second browser, and on Electron a second app
+  process. It uses the target's app as configured and starts no app command.
 - It has its own `app`, `screen`, and `agent`, and the same screen members as
   the test's context. It has no `browser` or `electron` fixture: use its
   screens' `url` and `evaluate`, and on the web `goto`.

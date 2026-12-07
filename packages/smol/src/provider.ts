@@ -319,8 +319,6 @@ export function smol(options: SmolOptions = {}): BrowserProvider {
   return {
     name: 'smol',
     scope,
-    // The app runs inside each machine, beside its browser: a second browser would open a second copy of it.
-    appPerBrowser: app !== undefined,
     async acquire(request: BrowserRequest): Promise<BrowserLease> {
       if (scope === 'worker') {
         // A worker whose browser dropped leases a replacement for its slot while the dropped one is still held,

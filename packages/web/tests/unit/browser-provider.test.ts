@@ -221,11 +221,6 @@ describe('web({ browser: provider })', () => {
         'context.create() is unavailable with browser provider "toy-cloud" with scope "attempt": it makes a second browser context, and the attempt rides one persistent context; scope "worker" can make one',
     }));
     expect(perWorker.sibling!()).toMatchObject({ name: 'web' });
-    // A second browser of a provider that runs the app beside each one would open another copy of the app.
-    expect(() => web({ browser: { ...provider().impl, appPerBrowser: true } }).sibling!()).toThrow(expect.objectContaining({
-      code: 'UNSUPPORTED_CAPABILITY',
-      message: expect.stringContaining('each browser it leases runs its own copy of the app'),
-    }));
   });
 });
 
@@ -412,6 +407,41 @@ describe('worker scope', () => {
 
     await runner.finish(finishInfo());
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-2', 'lease-3', 'lease-0', 'lease-1']);
+  });
+
+  it('opens a second context on the worker\'s browser: no lease, attach, or release of its own, and the browser outlives it', async () => {
+    const cloud = provider();
+    const browsers: ReturnType<typeof fakeBrowser>[] = [];
+    vi.mocked(connectCdp).mockImplementation(async ({ endpoint }) => {
+      const fake = fakeBrowser(`context-${endpoint}`);
+      browsers.push(fake);
+      return fake.browser;
+    });
+    const { runner, env } = await prepared(cloud.impl, 1);
+    const variable = leasesVariableIn(env);
+    const worker = new PlaywrightSurface({ browser: cloud.impl });
+    const second = new PlaywrightSurface({ browser: cloud.impl }, worker);
+    await expect(second.init(initInfo(0))).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await worker.init(initInfo(0, { [variable]: env[variable] }));
+    await worker.startAttempt(attempt('a1'));
+
+    // The host that opens it prepares it with no hand-off of its own.
+    expect(await second.prepare(prepareInfo(1))).toBeUndefined();
+    await second.init(initInfo(0));
+    await second.startAttempt(attempt('a1-second'));
+    expect(second.requireSession().current().browser).toBe(worker.requireSession().current().browser);
+    await second.endAttempt(cleanup());
+    await second.dispose(cleanup());
+    await second.finish(finishInfo());
+    expect(cloud.acquired).toHaveLength(1);
+    expect(cloud.released).toEqual([]);
+    expect(connectCdp).toHaveBeenCalledTimes(1);
+    expect(browsers[0]!.browser.isConnected()).toBe(true);
+
+    await worker.endAttempt(cleanup());
+    await worker.dispose(cleanup());
+    await runner.finish(finishInfo());
+    expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);
   });
 
   it('reports the progress a replacement lease logs through the worker\'s line to the reporter', async () => {

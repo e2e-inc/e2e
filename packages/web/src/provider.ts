@@ -172,13 +172,6 @@ export interface BrowserProvider {
    */
   readonly downloads?: BrowserProviderDownloads | undefined;
   /**
-   * True when each leased browser reaches a copy of the app under test that
-   * is its own, with its own data, as a browser machine that runs the app
-   * beside the browser does. `context.create()` leases a second browser, so
-   * its user would act on another copy than the test's: it is refused.
-   */
-  readonly appPerBrowser?: boolean | undefined;
-  /**
    * Releases every lease of the run and target the provider still holds
    * open, and resolves to their ids. Called once per target from `finish`,
    * in the runner, after every worker exited and the leases `prepare` made

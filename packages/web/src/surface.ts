@@ -344,7 +344,7 @@ export class PlaywrightSurface {
   dialogs = new DialogRouter(this.latch);
 
   private readonly browserName: BrowserName;
-  private readonly connection = new BrowserConnection();
+  private readonly connection: BrowserConnection;
   private readonly chromiumSandbox: boolean;
   /** What the options add to the launch of the browser the engine launches. */
   private readonly launch: BrowserLaunchOptions;
@@ -401,10 +401,17 @@ export class PlaywrightSurface {
    */
   private routes: StoredRoute[] = [];
 
-  constructor(options: WebOptions) {
+  /**
+   * `host` is the surface whose browser this one borrows, for a second
+   * context of one test (`Engine.sibling`): its attempts are browser
+   * contexts on the host's browser, which the host alone launches, leases,
+   * and closes.
+   */
+  constructor(options: WebOptions, private readonly host?: PlaywrightSurface) {
     this.browserName = typeof options.browser === 'string' ? options.browser : 'chromium';
     this.chromiumSandbox = options.chromiumSandbox ?? defaultChromiumSandbox();
-    this.leases = typeof options.browser === 'object' && options.browser !== null ? new LeasedBrowsers(options.browser) : undefined;
+    this.connection = host?.connection ?? new BrowserConnection();
+    this.leases = host !== undefined ? host.leases : typeof options.browser === 'object' && options.browser !== null ? new LeasedBrowsers(options.browser) : undefined;
     this.connect = options.connect;
     this.launch = options.webmcp === true ? webmcpLaunch(this.browserName) : {};
     this.viewport = options.viewport === undefined ? DEFAULT_VIEWPORT : options.viewport;
@@ -433,6 +440,7 @@ export class PlaywrightSurface {
    */
   async prepare(info: EnginePrepareInfo): Promise<EnginePrepareResult | void> {
     await this.configuredInitScripts.load(info.projectRoot);
+    if (this.host !== undefined) return;
     if (this.leases !== undefined) return this.leases.prepare(info);
     if (this.connect !== undefined) return;
     await ensureBrowsersInstalled([this.browserName], { env: info.env, signal: info.signal, log: info.log, headed: info.headed });
@@ -451,11 +459,12 @@ export class PlaywrightSurface {
 
   /** Releases the browsers `prepare` leased; a local launch or a `connect` has nothing to release. */
   async finish(info: EngineFinishInfo): Promise<void> {
-    await this.leases?.finish(info);
+    if (this.host === undefined) await this.leases?.finish(info);
   }
 
   /** Provisions the shared browser once per worker: a local launch, or a CDP attach. */
   async init(info: EngineInitInfo): Promise<void> {
+    if (this.host?.started === false) throw invalidState('a second context opens on the browser of the handle its test runs on, which has not started in this process');
     this.started = true;
     // A runner older than the peer floor passes no origin; fail rather than send the credentials nowhere.
     if (info.app.origin === undefined && (this.headers !== undefined || this.basicAuth !== undefined)) {
@@ -465,7 +474,7 @@ export class PlaywrightSurface {
     this.credentialScope = credentialOrigins(info.app.origin, this.credentialOrigins);
     this.projectRoot = info.projectRoot;
     this.headed = info.headed;
-    this.leases?.init(info);
+    if (this.host === undefined) this.leases?.init(info);
     // The browser was installed in `prepare`; a launch or attach is the one
     // boot step left that can outlive a launch budget, and it honours the
     // init signal. A failed init-script read throws only after the launch
@@ -653,7 +662,8 @@ export class PlaywrightSurface {
       },
       clockUsed: () => clockState.used,
       ...(persistent === undefined ? {} : { persistent }),
-      record: this.leases?.recorder(context.attemptId),
+      // A provider records the whole browser, for the test whose browser it is: a second context has the page screencast.
+      record: this.host === undefined ? this.leases?.recorder(context.attemptId) : undefined,
     });
     this.session = session;
     await session.start(context.signal);
@@ -694,8 +704,10 @@ export class PlaywrightSurface {
   async dispose(context: EngineCleanupContext): Promise<void> {
     const tasks = [
       () => this.endAttempt(context),
-      () => withinCleanupBudget(this.connection.dispose(), context),
-      async () => this.leases?.dispose(context),
+      // A borrowed browser and its lease are the host's to close and release.
+      ...(this.host === undefined
+        ? [() => withinCleanupBudget(this.connection.dispose(), context), async () => this.leases?.dispose(context)]
+        : []),
     ];
     let failure: { cause: unknown } | undefined;
     for (const task of tasks) {

@@ -615,9 +615,9 @@ test('pays in the popup', async ({ app, screen, context }) => {
 - A mobile target has one screen and none of these members. Its
   `screen.keyboard.dismiss()` hides the on-screen keyboard.
 
-A second user in the same test is `context.create()`: a second browser (or
-Electron app process) on the same target, with its own cookies, `app`,
-`screen`, and `agent`.
+A second user in the same test is `context.create()`: a second browser
+context in the test's own browser (a second browser on bidi, a second app
+process on Electron), with its own cookies, `app`, `screen`, and `agent`.
 
 ```ts
 test('a reviewer sees the comment', { session: 'author', sessions: ['reviewer'] }, async ({ app, screen, context }) => {

@@ -1432,7 +1432,9 @@ members: {
 `sibling()` returns a fresh handle of the same engine with the same options.
 A host on it shares no cookies, storage, or app data with this one, and both
 run at once. `context.create()` hosts the context it makes on one. Without
-`sibling`, `context.create()` fails with `UNSUPPORTED_CAPABILITY`.
+`sibling`, `context.create()` fails with `UNSUPPORTED_CAPABILITY`. The
+handle may borrow what keeps the two apart, as the web engine's does: its
+sibling opens browser contexts on the first handle's browser.
 
 ```ts title="src/index.ts"
 export function hyperdrive(options: HyperdriveOptions = {}) {
