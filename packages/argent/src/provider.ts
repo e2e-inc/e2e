@@ -1,6 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { access, chmod, constants, copyFile, cp, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +11,9 @@ import { ConfigurationError, rejectUnknownKeys } from 'e2e/engine';
 import { boot, type CloudSession, installShims, login, logout, pickSimulator, reverse, simRemote, simulators } from './cloud.ts';
 import { agentDevice, identify, startDaemon, stopDaemon } from './daemon.ts';
 import { binaryPath } from 'argent-cloud';
+
+/** How this package names itself to Argent Cloud, as `@e2e-dev/e2b` does to E2B: sim-remote sends it with its own version. */
+const CLIENT = `e2e-argent/${(createRequire(import.meta.url)('../package.json') as { version: string }).version}`;
 
 const exec = promisify(execFile);
 
@@ -131,6 +135,7 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
           ARGENT_CLOUD_SESSION: name,
           SIM_ROUTER_API_KEY: apiKey,
           ARGENT_CLOUD_API_KEY: apiKey,
+          ARGENT_CLOUD_CLIENT: CLIENT,
           ...(request.env['ARGENT_CLOUD_URL'] ? { SIM_ROUTER_URL: request.env['ARGENT_CLOUD_URL'] } : {}),
         },
       };

@@ -31,6 +31,7 @@ const FAKE = `#!/bin/sh
 echo "$*" >>"$FAKE_CALLS"
 # The session and key sim-remote 1.2.0 would use: the ARGENT_CLOUD_ names first.
 echo "\${ARGENT_CLOUD_SESSION:-$SIM_REMOTE_SESSION} \${ARGENT_CLOUD_API_KEY:-$SIM_ROUTER_API_KEY}" >>"$FAKE_CALLS.env"
+echo "$ARGENT_CLOUD_CLIENT" >>"$FAKE_CALLS.client"
 case "$1 $2" in
   "login "*) echo "Acquired machine m1." ;;
   "install-shims --dir") echo "install-shims ran" >>"\${3%/*}/shims.log"
@@ -109,6 +110,12 @@ it('logs out, stops the session daemon and removes the lease when acquire fails 
 it('logs out when a runner shim left a truncated state file in the lease', async () => {
   await expect(argent({ device: 'iPhone 99' }).acquire(request({}, { FAKE_TRUNCATED_STATE: root }))).rejects.toThrow(/no simulator named "iPhone 99"/);
   expect((await recorded()).slice(-2)).toEqual(['logout', 'daemon stop']);
+});
+
+it('names itself to Argent Cloud with its package version', async () => {
+  await expect(argent({ device: 'iPhone 99' }).acquire(request())).rejects.toThrow(/no simulator named "iPhone 99"/);
+  const { version } = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string };
+  expect(new Set((await readFile(`${calls}.client`, 'utf8')).split('\n').filter(Boolean))).toEqual(new Set([`e2e-argent/${version}`]));
 });
 
 it('runs a SIM_REMOTE_BIN path relative to the project root', async () => {
