@@ -14,9 +14,9 @@ on an Electron target unchanged.
 > `package.json`, with no `^`, and read the
 > [release notes](https://github.com/e2e-inc/e2e/releases) before you upgrade.
 
-It is also the reference for an engine built outside this repository: it
-imports only `@e2e-dev/core/engine` and speaks the DevTools protocol itself,
-with no automation library and never another engine.
+It is also the reference for an engine built outside this repository, which
+needs only `@e2e-dev/core/engine`. This one speaks the DevTools protocol
+itself, with no automation library and never another engine.
 Its page reader, `@e2e-dev/dom`, is internal to the first-party engines:
 an outside engine should not depend on it.
 
