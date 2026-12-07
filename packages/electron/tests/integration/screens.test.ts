@@ -239,14 +239,14 @@ describe('screens', () => {
 
     // A window that closes under its read: closed as the read asks for its DOM, so the read fails as a closed window's does.
     const devtools = new DevTools();
-    const snapshot = devtools.snapshot.bind(devtools);
+    const read = devtools.read.bind(devtools);
     let closing: PageTarget | undefined;
-    devtools.snapshot = async (page) => {
+    devtools.read = async (page, ...rest) => {
       if (page === closing) {
         closing = undefined;
         await app.closeWindow(page);
       }
-      return await snapshot(page);
+      return await read(page, ...rest);
     };
     const surface = new ElectronSurface(resolveOptions({}));
     Object.assign(surface, { app, windowList: windows, dialogs, devtools });

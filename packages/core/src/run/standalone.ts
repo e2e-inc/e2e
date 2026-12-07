@@ -61,6 +61,8 @@ export interface WorkerPolicy<Sessions extends EngineSessions = EngineSessions, 
    * worker's own preparation then wins on a clash; otherwise `env` does.
    */
   readonly inheritsEnv?: boolean;
+  /** Whether the worker serves a live `e2e mcp` session, which its engine is told; see `EngineInitInfo.liveSession`. */
+  readonly liveSession?: boolean;
   /** The worker's engine sessions, given where its results go. */
   sessions(options: EngineSessionsOptions & { readonly artifactsRoot: string }): Sessions;
 }
@@ -183,7 +185,7 @@ export async function openWorker<Sessions extends EngineSessions, Extra>(
 
     executor = policy.sessions({
       config, target, runId, hostId: options.hostId, artifactsRoot: layout.results, sessionStore,
-      headed: options.headed, workerSlot: 0, env: policy.inheritsEnv === true ? { ...options.env, ...prepared?.env } : { ...prepared?.env, ...options.env },
+      headed: options.headed, ...(policy.liveSession === true ? { liveSession: true } : {}), workerSlot: 0, env: policy.inheritsEnv === true ? { ...options.env, ...prepared?.env } : { ...prepared?.env, ...options.env },
       interruptSignal: signal, debug, services: options.services, holdSecrets: options.holdSecrets,
       events: { onNotice: (message) => notice(target.name, message) },
     });

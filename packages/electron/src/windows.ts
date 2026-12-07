@@ -31,12 +31,12 @@ export type WindowTitle = (page: PageTarget) => Promise<string | undefined>;
 
 /**
  * The node id a window's node carries: the window's serial, which of its
- * documents the node was read in, and the node's backend id. `generation` is
- * the page's when the read began, not when the id is made: a navigation may
- * have landed in between.
+ * documents the node was read in, and the id the reader stamped on its
+ * element. `generation` is the page's when the read began, not when the id is
+ * made: a navigation may have landed in between.
  */
-export function nodeId(window: AppWindow, generation: number, backendNodeId: number): string {
-  return `${window.serial}.${generation}.${backendNodeId}`;
+export function nodeId(window: AppWindow, generation: number, id: string): string {
+  return `${window.serial}.${generation}.${id}`;
 }
 
 /** The id a window has as a screen (`OperationContext.screen`): its serial, which no later window of the worker gets. */
@@ -210,19 +210,20 @@ export class Windows {
   }
 
   /**
-   * The window and backend node a ref names, in the window `screen` names or
-   * else the shown one; a stale error when the node is gone or from another
-   * window, and `ACTION_FAILED` when the window the call names has closed.
+   * The window a ref names and its node's id in that window's document, in
+   * the window `screen` names or else the shown one; a stale error when the
+   * node is gone or from another window, and `ACTION_FAILED` when the window
+   * the call names has closed.
    */
-  bind(ref: NodeRef, screen?: string): { readonly window: AppWindow; readonly backendNodeId: number } {
-    const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(ref.id);
+  bind(ref: NodeRef, screen?: string): { readonly window: AppWindow; readonly node: string } {
+    const match = /^(\d+)\.(\d+)\.(n\d+)$/.exec(ref.id);
     if (match === null) throw stale(`node ${ref.id} is not a node of this app`);
     const where = this.resolve(screen);
     if (where.kind === 'closed') throw closedScreen(where.screen);
     if (where.kind === 'none' || where.window.serial !== Number(match[1])) throw stale(screen === undefined ? `node ${ref.id} is in a window that is not shown now` : `node ${ref.id} is in another window than the one the call names`);
     const { window } = where;
     if (window.page.generation !== Number(match[2])) throw stale(`node ${ref.id} is in a document the window no longer shows`);
-    return { window, backendNodeId: Number(match[3]) };
+    return { window, node: match[3]! };
   }
 
   /** Shows the open window at `index`. */

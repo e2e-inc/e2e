@@ -171,8 +171,8 @@ describe('Windows', () => {
     const first = open(windows);
     const second = open(windows);
     const shown = windows.current()!;
-    expect(windows.bind({ id: nodeId(shown, 0, 42), revision: '' })).toEqual({ window: shown, backendNodeId: 42 });
-    expect(() => windows.bind({ id: `${second.serial}.0.42`, revision: '' })).toThrow(/not shown now/);
+    expect(windows.bind({ id: nodeId(shown, 0, 'n42'), revision: '' })).toEqual({ window: shown, node: 'n42' });
+    expect(() => windows.bind({ id: `${second.serial}.0.n42`, revision: '' })).toThrow(/not shown now/);
     expect(() => windows.bind({ id: 'window', revision: '' })).toThrow(/not a node of this app/);
     expect(first.serial).not.toBe(second.serial);
   });
@@ -182,15 +182,15 @@ describe('Windows', () => {
     const first = open(windows);
     const second = open(windows);
     const [shown, background] = windows.open();
-    const inBackground = { id: nodeId(background!, 0, 42), revision: '' };
-    expect(windows.bind(inBackground, screenId(background!))).toEqual({ window: background, backendNodeId: 42 });
+    const inBackground = { id: nodeId(background!, 0, 'n42'), revision: '' };
+    expect(windows.bind(inBackground, screenId(background!))).toEqual({ window: background, node: 'n42' });
     expect(windows.current()).toBe(shown);
     expect(() => windows.bind(inBackground, screenId(shown!))).toThrow(expect.objectContaining({ code: 'NODE_STALE', message: expect.stringMatching(/another window than the one the call names/) }));
     expect(() => windows.bind(inBackground, FIRST_SCREEN)).toThrow(/another window than the one the call names/);
-    expect(() => windows.bind({ id: nodeId(shown!, 0, 7), revision: '' }, screenId(background!))).toThrow(/another window than the one the call names/);
+    expect(() => windows.bind({ id: nodeId(shown!, 0, 'n7'), revision: '' }, screenId(background!))).toThrow(/another window than the one the call names/);
     // The first window stays the one FIRST_SCREEN binds in once another is shown.
     windows.show(1);
-    expect(windows.bind({ id: nodeId(shown!, 0, 7), revision: '' }, FIRST_SCREEN)).toEqual({ window: shown, backendNodeId: 7 });
+    expect(windows.bind({ id: nodeId(shown!, 0, 'n7'), revision: '' }, FIRST_SCREEN)).toEqual({ window: shown, node: 'n7' });
     second.page.close();
     expect(() => windows.bind(inBackground, String(second.serial))).toThrow(expect.objectContaining({ code: 'ACTION_FAILED' }));
     expect(first.serial).not.toBe(second.serial);
@@ -256,10 +256,10 @@ describe('Windows', () => {
     const windows = new Windows();
     const { page } = open(windows);
     const shown = windows.current()!;
-    const before = nodeId(shown, page.generation, 7);
+    const before = nodeId(shown, page.generation, 'n7');
     page.generation += 1;
     expect(() => windows.bind({ id: before, revision: '' })).toThrow(/a document the window no longer shows/);
-    expect(windows.bind({ id: nodeId(shown, page.generation, 7), revision: '' })).toEqual({ window: shown, backendNodeId: 7 });
+    expect(windows.bind({ id: nodeId(shown, page.generation, 'n7'), revision: '' })).toEqual({ window: shown, node: 'n7' });
   });
 
   it('refuses to close the only window, and a window that is not there', () => {
