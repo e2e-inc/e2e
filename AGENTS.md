@@ -23,7 +23,11 @@ There is no separate spec. The code is the contract, pinned in three places:
   `tests/integration/agent-policy.test.ts` and the secret-ledger unit tests.
 - Behavior changes update the matching `docs/**/*.mdx` page in the same
   change, including "not implemented yet" callouts, and `skills/e2e/` when the
-  changed surface is described there. `scripts/check-error-codes.ts` (in
+  changed surface is described there. The site builds from `main`, so a page
+  marks an API that isn't on npm yet with the version that will ship it,
+  "Available from `e2e` 0.27.0." (`authoring-docs`, "Unreleased APIs");
+  `scripts/check-docs-versions.ts` (in `pnpm docs:check`) fails on a version
+  that is neither in a changelog nor the next release. `scripts/check-error-codes.ts` (in
   `pnpm check`) fails when an error code in source is missing from
   `reference/errors.mdx` or `reference/engine.mdx`, or documented but raised
   nowhere.
@@ -191,6 +195,29 @@ the way a user would.
   file outside the app's directory is not observed, traced, or captured
   (`src/file-bound.ts`): an Electron target has no `app.url` for core's
   file-app bound to key on.
+- `packages/dom` - the published `@e2e-dev/dom` package, internal to the
+  browser engines: the in-page reader and its wire types. An engine lists it
+  under `dependencies` as `workspace:*` (an exact version once published),
+  never as a peer. No docs page; changesets are written for maintainers.
+- `packages/bidi` - the published `@e2e-dev/bidi` package: an experimental
+  browser engine on W3C WebDriver BiDi, contributing a `browser` fixture that
+  is a subset of the web engine's with the same names, and a sibling of
+  `@e2e-dev/web` rather than its replacement. A target names it as
+  `engine: bidi({ browser: 'chromium' | 'firefox' })`. It imports
+  `@e2e-dev/core/engine` and nothing else at run time: its own BiDi client
+  (`src/protocol/`), no automation library. Firefox speaks BiDi natively;
+  Chromium runs the `chromium-bidi` mapper in a child process over the
+  browser's DevTools socket (`src/launch/mapper-process.ts`), never
+  chromedriver. It downloads a pinned Chrome for Testing or Firefox build
+  with a SHA-256 per platform (`src/install/builds.ts`; a bump re-pins every
+  URL and hash). Each attempt is one user context. The in-page reader
+  (`src/in-page/`) is adapted from the web engine's and sent as source text,
+  so `src/page-lib.ts`'s `LIBRARY` string is JavaScript no type checker
+  sees (`tests/unit/page-lib.test.ts` parses it). An HTML drag from a
+  `draggable` element is fired in the page, untrusted, since the mapper
+  intercepts no drag. The testbed runs a subset of its suite on it with
+  `pnpm --filter @e2e-dev/testbed test:bidi` (`E2E_BIDI_BROWSER=firefox` for
+  Firefox); no CI job runs it yet.
 - `packages/core/src/engine/protocol/` - the engine protocol: the engine
   contract as LSP-style JSON-RPC (`connectEngine` client, `serveEngine`
   server, spawn/socket/loopback transports), so an engine can run in
@@ -395,6 +422,11 @@ the way a user would.
   `@e2e-dev/argent`. Hand-run: build the app on a Mac (`pnpm build:app`), then
   `pnpm test` with `ARGENT_CLOUD_API_KEY` set (the provider downloads
   `sim-remote`); no CI job runs it.
+- `apps/dom-conformance` (`@e2e-dev/dom-conformance`, private) - the golden
+  observations: the fixture pages read through `@e2e-dev/web`'s and
+  `@e2e-dev/bidi`'s readers and compared (see "Golden observations" below).
+  It imports both engines' `src/` by path, which only a private workspace
+  may do: neither engine depends on the other.
 - `examples/` — standalone user-facing projects, one per technology
   (`with-vite`, `with-next`, `with-astro`, `with-angular`, `with-expo`, `with-swiftui`,
   `with-compose`, `with-kotlin-multiplatform`, `with-flutter`, `with-maui`), each the same
@@ -678,6 +710,32 @@ the fixture project (`tests/integration/agent-ai-trace.test.ts` shows how).
   runner's trace page per test (`.e2e/results/<test>/trace.md`). Say
   which.
 
+## Golden observations
+
+`apps/dom-conformance` reads the cross-check fixture pages, and three frame
+pages of its own (`src/fixtures.ts`), through each DOM engine's intake
+(`src/intakes.ts`: web on Playwright, bidi on the same Chromium build, bidi
+on Firefox) and keeps what the in-page reader answered, before any host
+projection, beside the tree the projection built. `pnpm test:dom` runs it,
+and so does the `web` leg of `spec.yml`.
+
+- `goldens/<page>.json` is web's read of a page. Any change fails.
+- `expected/<intake>.txt` lists how another intake reads the pages
+  differently from web, one line per difference with its reason. A new
+  difference fails, and so does a listed one that stopped happening.
+- `boxes/<platform>/<intake>.json` holds every box, checked only on the
+  platform it was written on: boxes follow the host's fonts, the browser,
+  and the engine's launch (`src/normalize.ts` lists every normalization).
+  Only macOS has recorded boxes, so CI checks none: after a browser pin
+  changes, run `pnpm test:dom` on macOS and update them.
+- `E2E_DOM_GOLDENS_UPDATE=1 pnpm test:dom` rewrites all three, keeping the
+  reasons and marking new lines `TODO`, which fails until someone writes
+  one. `E2E_DOM_INTAKES=web,bidi-chromium` runs only the intakes named;
+  web always runs, as the reference.
+- A change to the reader (`packages/dom/src/in-page/read-semantics.ts`) or
+  projection (`packages/dom/src/project.ts`, and each engine's frame walk in
+  `observation.ts` and `read.ts`) runs it before the PR.
+
 ## Cross-checking the web engine's tree
 
 `packages/web/tests/integration/crosscheck.test.ts` reads every node of the
@@ -702,7 +760,7 @@ CROSSCHECK_BENCHMARK_URL=http://127.0.0.1:4280 pnpm --filter @e2e-dev/web exec v
 - Deliberate vocabulary choices (a `listitem` named from content, `box`, an
   editor host as `textbox`, Chrome's own role names) are policies at the top
   of `tests/crosscheck/crosscheck.ts`, each with its reason, not lines.
-- A reader change (`src/in-page/read-semantics.ts`) runs it before the PR.
+- A reader change (`packages/dom/src/in-page/read-semantics.ts`) runs it before the PR.
   A bug in that family starts as a fixture page line here.
 - Pages load with Playwright's clock paused (`openCheckPage`), so a timer
   cannot replace a node between the engine's read and the oracles'. Content a
@@ -806,7 +864,7 @@ pnpm microbench --tool time --case redact                      # local smoke run
   instruction counts). `--expect-same` (implied by one directory twice)
   makes the run a repeatability check, which exits 1 when any case's ranges
   separate, under the floor too.
-- `.github/workflows/microbench.yml` runs both checks on a Blacksmith runner
+- `.github/workflows/microbench.yml` runs both checks on a GitHub-hosted runner
   with one pinned Node version; dispatch it with a `base` ref to compare. On
   a pull request from this repository it posts the comparison and the
   repeatability result as one comment and edits it on every run; a fork's or
@@ -891,7 +949,16 @@ trees, on both platforms, without a device.
     is proven, and the sanitized prior-step records. Pixels mask secure
     fields only, before and after a secret fill: a value the app shows
     elsewhere is in the image, a documented limit (`docs/security.mdx`), not
-    a gap to close with taint or text-matching heuristics. Text downloads are
+    a gap to close with taint or text-matching heuristics. A tool's
+    definition goes out with every request of the tool loop: its description
+    and each `description`, `title` and `$comment` in its input schema are
+    masked there (`agent/tool-definitions.ts`), and the ACP executor masks a
+    tool's own description when its coding agent reads the list. The same
+    walk masks a judgment's response schema (`agent.extract`'s) in
+    `Invocation.ask`, before either the model or an executor's `answer`
+    sees it. A schema too deep for the walk is `POLICY_DENIED`, never
+    sent. The rest of a definition (a name, a field name, an allowed value,
+    an example) is sent as written, a documented limit. Text downloads are
     rewritten whenever the session's ledger holds a value
     (`redactsDownloads` in `run/secrecy.ts`), since a plain string reaches
     the app unseen. What an executor keeps in `attempt.memory` is its own;
@@ -926,9 +993,9 @@ trees, on both platforms, without a device.
     receives still sets `additionalProperties: false`. A project tool keeps
     the schema given to `defineTool`. A node id not on the current screen is
     `LOCATOR_NOT_FOUND`, an action failure the model reads and re-aims from.
-    `POLICY_DENIED` is for denied destinations, forbidden fills, and withheld
-    pixels. Model text is never evaluated as code, selectors, shell, or
-    config. The one exception is `e2e mcp`'s `run_code`, which runs a coding
+    `POLICY_DENIED` is for denied destinations, forbidden fills, withheld
+    pixels, and a schema too deep to mask. Model text is never evaluated
+    as code, selectors, shell, or config. The one exception is `e2e mcp`'s `run_code`, which runs a coding
     agent's JavaScript in the server's process with a test file's authority
     (`session-tools/run-code.ts`): that agent can already write a test and
     run it. The code can read every configured secret and credential (the
@@ -995,7 +1062,7 @@ trees, on both platforms, without a device.
   the last of them every package no other names; each job runs one or two of
   the root `test:*` scripts that `pnpm test` runs in turn), the CLI on Bun 1.4.3 and the
   latest Bun, `scripts/install-smoke.ts`, a fresh install of the packed
-  packages with pnpm 11 and 12, and `crates` and `native` on `blacksmith-6vcpu-macos-26`
+  packages with pnpm 11 and 12, and `crates` and `native` on `macos-26`
   (the desktop driver's `cargo fmt --check`, clippy, and `cargo test`, then a
   build for both Mac architectures with each one's architecture checked by
   `lipo`, a load of the arm64 build, also
@@ -1024,12 +1091,16 @@ trees, on both platforms, without a device.
   the Expo app on a cache miss, since main's caches are the ones every pull
   request restores. A new build input or benchmark dependency goes into
   `filters.yml` in the same change. Every workflow
-  pins actions by SHA; keep new actions SHA-pinned. Every job runs on
-  Blacksmith, like the e2e-inc repos. Linux jobs use
-  `blacksmith-4vcpu-ubuntu-2404` and macOS jobs `blacksmith-6vcpu-macos-26`;
-  keep new jobs on those labels. The one exception is the `release` job:
-  npm Trusted Publishing rejects OIDC tokens from self-hosted runners, and
-  Blacksmith counts as one, so it stays on `ubuntu-latest`.
+  pins actions by SHA; keep new actions SHA-pinned. Jobs run on
+  GitHub's standard hosted runners, which are free for a public repository.
+  Linux jobs use `ubuntu-24.04` and macOS jobs `macos-26`; keep new jobs on
+  those labels (the two publishing jobs in `release.yml` are on
+  `ubuntu-latest`). Never use a larger runner (`*-large`, `*-xlarge`) or a
+  third-party runner service: both are billed, and npm Trusted Publishing
+  rejects the OIDC token of a self-hosted runner, which is what a
+  third-party service registers as. The one exception is the iOS jobs in
+  `mobile.yml`, on Blacksmith's `blacksmith-6vcpu-macos-26`: the standard
+  Mac's 3 vCPUs and 7 GB are too slow for the simulator suites.
 - Commits follow Conventional Commits; PRs are squash-merged with the number in
   the subject.
 - PR titles and bodies follow the `writing-pr` skill

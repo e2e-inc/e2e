@@ -227,6 +227,14 @@ export interface ActOptions extends AgentOption {
   /** Model-call budget; defaults to `agents.<name>.maxModelCalls` and can only lower it. */
   maxModelCalls?: number;
   /**
+   * Tools from `defineTool` offered for this call only, beside the agent's
+   * configured `tools`; a tool here replaces a configured one of the same
+   * name. An `undefined` entry is the tool left out. A custom `StepExecutor`
+   * receives them as `step.tools` only when it declares `tools: true`;
+   * otherwise the call fails with `UNSUPPORTED_CAPABILITY`.
+   */
+  tools?: Readonly<Record<string, AgentTool | undefined>>;
+  /**
    * Runs after each action the step completes, once the screen settles, and
    * before the next one. Awaited, and its time counts toward `timeout`.
    * Observe only: drive nothing from it. A throw fails the step.
@@ -1383,13 +1391,27 @@ export interface ScreenExpectation {
 /** Options of `expect(screen).toHaveScreenshot`: those of a locator's, and the part of the screen `app.screenshot` takes. */
 export interface ScreenScreenshotOptions extends ScreenshotOptions, AppScreenshotOptions {}
 
+/** The `expect` config key: defaults of the matchers. */
+export interface ExpectConfig {
+  /** Default `expect` deadline in milliseconds; default 5000. */
+  timeout?: number;
+  /** Default timeout and pauses for `expect(fn).toPass()`. */
+  toPass?: PassOptions;
+  /**
+   * Default tolerance of every `toHaveScreenshot` call. A call's `threshold`
+   * replaces the config's, and a call that sets `maxDiffPixels` or
+   * `maxDiffPixelRatio` uses neither of the config's.
+   */
+  toHaveScreenshot?: Pick<ScreenshotOptions, 'threshold' | 'maxDiffPixels' | 'maxDiffPixelRatio'>;
+}
+
 /** Options of `toHaveScreenshot`. */
 export interface ScreenshotOptions {
-  /** How far one pixel's color may drift and still count as the same, from 0 (exact) to 1. Default `0.2`. */
+  /** How far one pixel's color may drift and still count as the same, from 0 (exact) to 1. Default `config.expect.toHaveScreenshot.threshold`, else `0.2`. */
   threshold?: number;
-  /** How many pixels may differ. Default `0`. */
+  /** How many pixels may differ. Default `0`, or `config.expect.toHaveScreenshot`'s when the call sets no `maxDiffPixelRatio` either. */
   maxDiffPixels?: number;
-  /** What share of the pixels may differ, from 0 to 1. Default `0`. */
+  /** What share of the pixels may differ, from 0 to 1. Default `0`, or `config.expect.toHaveScreenshot`'s when the call sets no `maxDiffPixels` either. */
   maxDiffPixelRatio?: number;
   /** Locators painted over before comparing, for content that changes from run to run. */
   mask?: readonly Locator[];
@@ -1545,7 +1567,7 @@ export type SoftValueExpectation<T> = Omit<ValueExpectation<T>, 'toMatchSchema' 
 };
 
 export interface PollOptions {
-  /** Deadline in milliseconds. Default `config.assertionTimeout` in an e2e test, suite hook, or `openHost()` session, else 5000. */
+  /** Deadline in milliseconds. Default `config.expect.timeout` in an e2e test, suite hook, or `openHost()` session, else 5000. */
   timeout?: number;
   /**
    * Pause between reads in milliseconds.
@@ -1560,13 +1582,13 @@ export interface PollOptions {
 
 export type PassOptions = {
   /**
-   * Timeout in milliseconds. In `config.toPass` it defaults to 0: only the test, hook, or session deadline applies.
+   * Timeout in milliseconds. In `config.expect.toPass` it defaults to 0: only the test, hook, or session deadline applies.
    * On a call it defaults to the configured value when an e2e test, suite hook, or `openHost()` session
    * supplies it, else 0. With none of them active, 0 is `INVALID_CONFIG`.
    */
   timeout?: number;
   /**
-   * Pauses between tries in milliseconds. The last pause is repeated. In `config.toPass` they default to
+   * Pauses between tries in milliseconds. The last pause is repeated. In `config.expect.toPass` they default to
    * [100, 250, 500, 1000]. On a call they default to the configured value when an e2e test, suite hook,
    * or `openHost()` session supplies it, else [100, 250, 500, 1000].
    */
@@ -1954,13 +1976,24 @@ export interface CacheConfig {
 
 /**
  * One produced artifact as handed to an `ArtifactStore`, the moment it is
- * complete on disk: its bytes, digest, and report identity. `path` is the
+ * complete on disk: its file, digest, and report identity. `path` is the
  * report-relative path the record carries, stable across runs of the same
  * test, so a host may use it as its own key.
  */
 export interface StoredArtifact {
   readonly kind: 'screenshot' | 'video' | 'download' | 'log';
   readonly mediaType: string;
+  /**
+   * The absolute path of the finished file, there until the store's call
+   * settles or runs out of time. Stream it from here, as
+   * `fs.openAsBlob(artifact.file)` or `fs.createReadStream(artifact.file)`
+   * do, so a long video never sits in memory whole.
+   */
+  readonly file: string;
+  /**
+   * The whole file, read synchronously the first time it is accessed.
+   * @deprecated Read `file` instead. Removed no earlier than April 1, 2027.
+   */
   readonly bytes: Uint8Array;
   readonly size: number;
   readonly sha256: string;
@@ -1992,11 +2025,13 @@ export interface StoredArtifact {
  * returns its own reference, which the report records as the artifact's
  * `ref` beside the local path. The cloud seam for evidence, the way
  * `CacheStore` is for the replay cache. A failed `put` never fails the run: the
- * record simply carries no `ref`. Like every live value, a store never
- * crosses a process boundary.
+ * record simply carries no `ref`. The attempt waits for each call at most
+ * five minutes, then aborts its `signal` and records no `ref`, so a store
+ * that hangs delays its test by five minutes at most; a store that retries
+ * does so within that time. Like every live value, a store never crosses a process boundary.
  */
 export interface ArtifactStore {
-  put(artifact: StoredArtifact): Promise<{ readonly ref: string }>;
+  put(artifact: StoredArtifact, options: ArtifactStoreCallOptions): Promise<{ readonly ref: string }>;
   /**
    * Receives a video a hosted service keeps (a browser or device provider's
    * own recording): a link with no bytes, so `put` never sees it. Returns a
@@ -2005,7 +2040,13 @@ export interface ArtifactStore {
    * under `retain-on-failure` is never handed over, since the report leaves
    * it out. A failed `putLink` never fails the run, like `put`.
    */
-  putLink?(link: StoredArtifactLink): Promise<{ readonly ref: string }>;
+  putLink?(link: StoredArtifactLink, options: ArtifactStoreCallOptions): Promise<{ readonly ref: string }>;
+}
+
+/** What the runner hands each `ArtifactStore` call beside the artifact. */
+export interface ArtifactStoreCallOptions {
+  /** Aborts when the attempt stops waiting for the call; hand it to the upload so nothing runs on. */
+  readonly signal: AbortSignal;
 }
 
 /** One provider-hosted recording, handed to `store.putLink` once the attempt stopped it. */
@@ -2143,10 +2184,12 @@ export interface ProjectConfig<Services = Readonly<Record<string, unknown>>> {
   launchTimeout?: number;
   /** Budget of every engine operation in milliseconds; default 30000. */
   actionTimeout?: number;
-  /** Default `expect` deadline in milliseconds; default 5000. */
+  /** The older spelling of `expect.timeout`. Setting both is `INVALID_CONFIG`. */
   assertionTimeout?: number;
-  /** Default timeout and pauses for `expect(fn).toPass()`. */
+  /** The older spelling of `expect.toPass`. Setting both is `INVALID_CONFIG`. */
   toPass?: PassOptions;
+  /** Defaults of the `expect` matchers. */
+  expect?: ExpectConfig;
   /** Budget of each `afterEach` hook, fixture teardown, and engine cleanup in milliseconds; default 30000. */
   cleanupTimeout?: number;
   /** Retries per test, 0 through 10; default 1 in CI, else 0. */
@@ -2197,6 +2240,13 @@ export interface ProjectConfig<Services = Readonly<Record<string, unknown>>> {
    */
   output?: string;
   /**
+   * Where `toHaveScreenshot` keeps a stored screenshot, relative to the
+   * project root; default `{testFilePath}-snapshots/{arg}-{target}-{platform}{ext}`.
+   * Tokens: `{testFilePath}`, `{testFileDir}`, `{testFileName}`, `{arg}` (the
+   * screenshot's name), `{target}`, `{platform}` (`process.platform`), and `{ext}` (`.png`).
+   */
+  snapshotPathTemplate?: string;
+  /**
    * The agents by name, each one plain object: the built-in agent's options,
    * or `{ executor }` for a custom brain. `default` is the one tests run
    * with; `e2e run --agent <name>` runs them with another. Every agent starts
@@ -2215,6 +2265,11 @@ export interface ProjectConfig<Services = Readonly<Record<string, unknown>>> {
    * of trust in the cache it restores.
    */
   cache?: CacheMode | CacheConfig;
+  /**
+   * Every `toHaveScreenshot` passes without reading the screen or a stored
+   * screenshot; default false. `--ignore-snapshots` turns it on for one run.
+   */
+  ignoreSnapshots?: boolean;
   /**
    * Named accounts. `credentials.user(name).password` is the handle of a
    * credential's password, a secret named `<name>.password`; `secrets.get()`

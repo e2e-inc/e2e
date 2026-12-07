@@ -451,7 +451,9 @@ await expect(loadOrder(-1)).rejects.toThrow(NotFoundError); // resolves/rejects:
 - Screenshots: `await expect(screen).toHaveScreenshot('home.png')`. The
   first run writes the file and fails: look at it, commit it, rerun.
   Files are per target and OS, so write CI's from a CI job with `-u`
-  (docs/visual-testing.mdx). `{ clip: { x, y, width, height } }` compares
+  (docs/visual-testing.mdx). On a machine with no files of its own,
+  `ignoreSnapshots: true` or `--ignore-snapshots` passes every call
+  without comparing. `{ clip: { x, y, width, height } }` compares
   one rectangle, and on the web and Electron `{ fullPage: true }` the whole page;
   `app.screenshot(label, options)` takes the same two.
 
@@ -604,8 +606,9 @@ background: `waitForPopup(() => trigger)` makes it active and returns it.
 - **Identity:** `name` (`'chromium'`, `'firefox'`, or `'webkit'`; always
   `'chromium'` over CDP) and `version` are properties. Skip on a browser in
   the body: `test.skip(browser.name === 'firefox', 'reason')`.
-- `locator(css)` and `keyboard`/`mouse` are last resorts: prefer a
-  `screen` locator.
+- `locator(css, { within? })` and `keyboard`/`mouse` are last resorts:
+  prefer a `screen` locator. `within: row` runs the selector inside another
+  locator, like Playwright's `row.locator(css)`.
 
 Patterns use Playwright's glob grammar (`*` within one path segment, `**`
 across `/`); a relative one resolves against the base URL. In strings that

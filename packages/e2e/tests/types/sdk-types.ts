@@ -47,6 +47,7 @@ import {
   type StepExecutorContext,
   type StepVerdict,
   type StepTurn,
+  type StoredArtifact,
   type StoredArtifactLink,
   type Target,
   type TargetApp,
@@ -238,10 +239,20 @@ customExecutorObservation.keyboardVisible satisfies boolean | undefined;
 // @ts-expect-error telemetry is a boolean
 ({ targets, telemetry: 'off' }) satisfies E2EConfig;
 ({ targets: [{ engine, fullyParallel: false }], fullyParallel: true }) satisfies E2EConfig;
+({ targets, snapshotPathTemplate: '__screenshots__/{testFilePath}/{arg}{ext}' }) satisfies E2EConfig;
 ({ targets, toPass: { timeout: 200, intervals: [10, 20] } }) satisfies E2EConfig;
 // @ts-expect-error Only timeout and intervals are valid in toPass config.
 ({ targets, toPass: { timeout: 200, interval: 10 } }) satisfies E2EConfig;
+({ targets, expect: { timeout: 250, toPass: { timeout: 200, intervals: [10, 20] } } }) satisfies E2EConfig;
+// @ts-expect-error The deadline under expect is timeout.
+({ targets, expect: { assertionTimeout: 250 } }) satisfies E2EConfig;
+({ targets, expect: { toHaveScreenshot: { threshold: 0.1, maxDiffPixels: 10, maxDiffPixelRatio: 0.01 } } }) satisfies E2EConfig;
+// @ts-expect-error Only the tolerance options are valid in expect.toHaveScreenshot config.
+({ targets, expect: { toHaveScreenshot: { mask: [] } } }) satisfies E2EConfig;
 ({ targets, cache: { mode: 'read-only', store: remoteStore, dir: 'shared-cache' } }) satisfies E2EConfig;
+// @ts-expect-error ignoreSnapshots is a boolean.
+({ targets, ignoreSnapshots: 'linux' }) satisfies E2EConfig;
+({ targets, ignoreSnapshots: process.platform !== 'linux' }) satisfies E2EConfig;
 // @ts-expect-error every target names the engine that drives it
 ({ targets: [{ name: 'api' }] }) satisfies E2EConfig;
 // @ts-expect-error a target's platform is its engine's; the target declares none
@@ -385,6 +396,10 @@ unique(7);
 // @ts-expect-error trace is a mode, not a boolean
 ({ targets: [{ name: 'phone', engine, trace: true }] }) satisfies E2EConfig;
 ({ put: async (artifact) => ({ ref: artifact.startedAt ?? artifact.sha256 }) }) satisfies ArtifactStore;
+// A store streams the file and hands the run's signal to its request; `bytes` stays readable while deprecated.
+({ put: async (artifact, { signal }) => ({ ref: `${artifact.file}:${String(signal.aborted)}:${artifact.bytes.byteLength}` }) }) satisfies ArtifactStore;
+// @ts-expect-error the file path is read-only
+((artifact: StoredArtifact) => { artifact.file = '/tmp/x'; });
 ({
   put: async (artifact) => ({ ref: artifact.sha256 }),
   putLink: async (link: StoredArtifactLink) => ({ ref: `${link.url}#${link.attemptId}@${link.startedAt}` }),
@@ -407,6 +422,8 @@ declare const reporter: Reporter;
   onRunFinished: async (finished) => [{ label: 'Results', text: finished.report.run.id }],
 }) satisfies Reporter;
 declare const runEvent: RunEvent;
+// The CI service is an open set of names, not a closed union.
+'jenkins' satisfies NonNullable<NonNullable<Extract<RunEvent, { type: 'run-started' }>['ci']>['provider']>;
 if (runEvent.type === 'step') {
   runEvent.progress.identity?.attemptId satisfies string | undefined;
   runEvent.progress.identity?.attemptIndex satisfies number | undefined;
@@ -1722,6 +1739,11 @@ declare const brain: StepExecutor;
 ({ targets, agents: { default: { executor: brain, model, judge: model, context: 'Plans are called tiers.', maxModelCalls: 10 } } }) satisfies E2EConfig;
 // An executor that declares vision receives the assert option as step.vision.
 ({ name: 'seeing', vision: true, runStep: async (ctx) => ({ status: 'passed', summary: ctx.step.vision === 'only' ? 'pixels' : 'tree' }) }) satisfies StepExecutor;
+// An act call takes tools for itself, and an executor that declares tools receives them as step.tools.
+await agent.act('seed the cart', { tools: { seedCart, skipped: undefined } });
+// @ts-expect-error a tool comes from defineTool
+await agent.act('seed the cart', { tools: { seedCart: () => 'seeded' } });
+({ name: 'tooled', tools: true, runStep: async (ctx) => ({ status: 'passed', summary: String(ctx.step.tools?.['seedCart']?.annotations.mutates) }) }) satisfies StepExecutor;
 // An executor may answer judgment questions on its own model, and take an extension.
 ({
   name: 'answering',
