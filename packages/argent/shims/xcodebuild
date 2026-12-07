@@ -304,14 +304,15 @@ async function main() {
     }
     if (remotePort === undefined) return stop(1);
 
+    // Recorded first: a kill while the forward starts still leaves the teardown a tunnel to stop.
+    state.tunnel = localPort;
+    saveState();
     for (let attempt = 0; ; attempt++) {
       const forwarded = simRemote(['forward', 'start', udid, `${localPort}:${remotePort}`], { allowFailure: true, timeoutMs: 30_000 });
       if (forwarded.status === 0) break;
       if (attempt === 9) throw new Error(`cannot forward 127.0.0.1:${localPort}: ${forwarded.stderr.trim()}`);
       await sleep(1000);
     }
-    state.tunnel = localPort;
-    saveState();
     log(`runner ready: 127.0.0.1:${localPort} -> ${udid} 127.0.0.1:${remotePort}`);
 
     // Serve until stopped. The daemon that started this owns it; outlive it and nothing will stop us.
