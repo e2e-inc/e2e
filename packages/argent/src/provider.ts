@@ -283,6 +283,7 @@ async function releaseRunner(version: string, signal: AbortSignal): Promise<stri
   }
   const archive = Buffer.from(await (await download(`${base}.app.tar.gz`, signal)).arrayBuffer());
   if (createHash('sha256').update(archive).digest('hex') !== sha256) throw new Error(`agent-device ${version} runner does not match its release sha256`);
+  await mkdir(cacheDir(), { recursive: true });
   const staging = await mkdtemp(path.join(cacheDir(), `.runner-${version}-`));
   try {
     await writeFile(path.join(staging, 'runner.tar.gz'), archive);

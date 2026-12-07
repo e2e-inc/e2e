@@ -1,7 +1,9 @@
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import type { DeviceRequest } from '@e2e-dev/mobile';
 import { agentDevice } from '../../src/daemon.ts';
@@ -179,6 +181,20 @@ it('rejects a runner archive that does not match the release sha256 before leasi
   expect(await recorded()).toEqual([]);
   expect(await leaseDirs()).toEqual([]);
   expect((await readdir(cache())).filter((entry) => entry.includes('runner-'))).toEqual([]);
+});
+
+it('downloads the runner into a cache that does not exist yet, with SIM_REMOTE_BIN set', async () => {
+  const version = agentDevice().version;
+  await rm(cache(), { recursive: true });
+  const staged = path.join(root, 'staged');
+  await mkdir(path.join(staged, `agent-device-ios-runner-${version}.app`), { recursive: true });
+  await promisify(execFile)('tar', ['-czf', path.join(root, 'runner.tar.gz'), '-C', staged, '.']);
+  const archive = await readFile(path.join(root, 'runner.tar.gz'));
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => (url.endsWith('.manifest.json')
+    ? Response.json({ sha256: createHash('sha256').update(archive).digest('hex'), platform_target: 'iphonesimulator' })
+    : new Response(archive))));
+  await expect(argent({ device: 'iPhone 99' }).acquire(request())).rejects.toThrow(/no simulator named "iPhone 99"/);
+  expect((await stat(path.join(cache(), `runner-${version}`, 'Runner.app'))).isDirectory()).toBe(true);
 });
 
 it('keeps the logs of a lease that failed after its shims ran, readable by this user only', async () => {
