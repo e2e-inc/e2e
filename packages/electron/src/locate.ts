@@ -41,7 +41,7 @@ export interface WindowRead {
 
 /** A locator's read of a window: every element, and what the expression's selectors matched among them. */
 interface LocateRead extends WindowRead {
-  /** The node ids each selector matched, by selector, in document order. */
+  /** The node ids each selector matched, by selector; the tree gives their order. */
   readonly selected: ReadonlyMap<string, ReadonlySet<string>>;
   /** The ids of the nodes under `aria-hidden`. */
   readonly ariaHidden: ReadonlySet<string>;

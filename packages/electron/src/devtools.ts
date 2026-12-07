@@ -38,7 +38,7 @@ export interface PageRead extends PageNodes {
   readonly title: string;
   /** The window's inner size, in CSS pixels. */
   readonly viewport: { readonly width: number; readonly height: number };
-  /** The ids of the elements each selector matched, by selector, in document order. */
+  /** The ids of the elements each selector matched, by selector, in no order across shadow roots. */
   readonly selected: Record<string, string[]>;
   /** Selectors the page could not parse, with why. */
   readonly invalid: Record<string, string>;
