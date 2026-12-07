@@ -22,6 +22,9 @@ pub struct Entry {
     pub element: Element,
     pub pid: i32,
     pub window: u32,
+    /// Whether the element is in a web page.
+    #[cfg(target_os = "macos")]
+    pub web_content: bool,
 }
 
 #[derive(Default)]
