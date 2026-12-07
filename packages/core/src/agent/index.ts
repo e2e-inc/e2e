@@ -16,8 +16,8 @@ import { rejectUnknownOptions } from '../internal/options.ts';
 import { describeIssue, requireStandardSchema } from '../internal/standard-schema.ts';
 import { sleep } from '../internal/time.ts';
 import type { StepRunOptions } from '../run/steps.ts';
-import type { Agent, AgentParams, ExtractOptions, JsonValue, StandardSchemaV1, VisionMode } from '../types.ts';
-import { redactParams, prepareInstruction, validateParams } from './act-validation.ts';
+import type { Agent, AgentParams, JsonValue, StandardSchemaV1, VisionMode } from '../types.ts';
+import { redactParams, requireInstruction, validateParams } from './act-validation.ts';
 import { AgentError, isAgentError, toAgentError } from './error.ts';
 import { isUnservedModelError, unservedModelError } from './model/sdk.ts';
 import { resolveBoundedBudget, resolveTimeout } from './call-options.ts';
@@ -71,25 +71,6 @@ const WAIT_FOR_KEYS = ['params', 'timeout', 'interval', 'maxModelCalls', 'vision
 const EXTRACT_KEYS = ['schema', 'timeout', 'vision', 'agent'] as const;
 const ASSERT_KEYS = ['params', 'timeout', 'screenshot', 'vision', 'agent', 'explore', 'maxSteps', 'maxModelCalls'] as const;
 
-/** Each fixture's `extract` without the instruction checks, for `extractForRunner`. */
-const runnerExtracts = new WeakMap<Agent, Agent['extract']>();
-
-/**
- * `agent.extract` for an instruction the runner writes itself, such as the
- * explore planner's: the checks and the byte cap are for what a test passes,
- * and a planner prompt that carries the run so far grows past the cap. Only
- * the fixture object itself is looked up, so a wrapper or proxy of it runs
- * its public `extract`, cap included: a runner caller passes the fixture.
- */
-export function extractForRunner<Schema extends StandardSchemaV1>(
-  agent: Agent,
-  instruction: string,
-  options: ExtractOptions<Schema>,
-): Promise<StandardSchemaV1.InferOutput<Schema>> {
-  const extract = runnerExtracts.get(agent);
-  return extract === undefined ? agent.extract(instruction, options) : extract(instruction, options);
-}
-
 /** Builds the agent fixture for one attempt. */
 export function createAgentFixture(runtime: AgentContext): Agent {
 
@@ -116,15 +97,18 @@ export function createAgentFixture(runtime: AgentContext): Agent {
   /**
    * Runs one agent method as a top-level step carrying agent metrics. A
    * judgment (`assert`, `waitFor`) is a verification step: its passing is what
-   * confirms the action traces staged before it (cache/context.ts).
+   * confirms the action traces staged before it (cache/context.ts). An
+   * instruction that is not a string or holds only whitespace rejects before
+   * the step opens, as `agent.act` does, since a judge asked nothing still answers.
    */
   const step = async <Value>(
     options: InvocationOptions,
     label: string,
     body: (invocation: Invocation) => Promise<Value>,
     stepOptions: StepRunOptions = {},
-  ): Promise<Value> =>
-    runtime.steps.run(
+  ): Promise<Value> => {
+    requireInstruction(label, options.api);
+    return runtime.steps.run(
       'agent',
       options.api,
       label,
@@ -143,6 +127,7 @@ export function createAgentFixture(runtime: AgentContext): Agent {
       // Resolved before the step opens: an unknown name fails the call, and the step names its agent.
       { ...stepOptions, agent: runtime.select(options.agent).name },
     );
+  };
 
   /**
    * One judgment call against a fresh observation. The judge is shown the
@@ -171,79 +156,11 @@ export function createAgentFixture(runtime: AgentContext): Agent {
     return projected === undefined ? undefined : redactParams(projected, templates, runtime.redact, api).params;
   };
 
-  /**
-   * `agent.extract` past its instruction checks: the public method runs them
-   * first, and `extractForRunner` skips them for a prompt the runner writes.
-   */
-  const extractData: Agent['extract'] = (instruction, options) => {
-    rejectUnknownOptions('agent.extract', options, EXTRACT_KEYS);
-    requireStandardSchema(options?.schema, 'schema');
-    const schema = options.schema;
-    const { config } = runtime.select(options.agent);
-    const vision = resolveVision(options.vision);
-    return step(
-      {
-        api: 'agent.extract',
-        agent: options.agent,
-        task: 'extract structured data from the observation',
-        timeoutMs: resolveTimeout(options.timeout, config.judgmentTimeout),
-        maxModelCalls: EXTRACT_MODEL_CALLS,
-        vision,
-      },
-      instruction,
-      async (invocation) => {
-        // The shape of the caller's schema lets the provider enforce it;
-        // without one the repair loop is the only shape signal.
-        const shape = await deriveJsonSchema(schema);
-        const observation = await invocation.observe();
-        let repair: PromptInput['repair'];
-        for (;;) {
-          const answer = await invocation.ask({
-            schemaName: EXTRACT_SCHEMA_NAME,
-            schema: shape === undefined ? undefined : extractSchema(shape),
-            validate: validateExtractResponse,
-            prompt: {
-              request: EXTRACT_REQUEST,
-              instruction,
-              observation,
-              ...(repair === undefined ? {} : { repair }),
-            },
-          });
-          if (!answer.found) {
-            const missing = answer.missing ?? 'the observation does not show the requested data';
-            invocation.note({ explanation: missing });
-            throw new AgentError(
-              'ASSERTION_INCONCLUSIVE',
-              explain({ verdict: 'inconclusive', explanation: `nothing to extract: ${missing}` }, vision),
-            );
-          }
-          const validation = await schema['~standard'].validate(answer.value);
-          if (validation.issues === undefined) return validation.value;
-          const issue = validation.issues.map(describeIssue).join('; ');
-          invocation.recordSchemaRejection(EXTRACT_SCHEMA_NAME);
-          if (!invocation.canAsk()) {
-            throw new AgentError(
-              'MODEL_OUTPUT_INVALID',
-              `extracted data failed schema validation: ${issue}`,
-            );
-          }
-          repair = {
-            issue,
-            rawText: safeJson({ found: true, value: answer.value, missing: null }),
-            requiredFields: requiredFields(validation.issues),
-            outlet: EXTRACT_REPAIR_OUTLET,
-          };
-        }
-      },
-    );
-  };
-
   const agent: Agent = {
     // The rest parameter exists only to catch the pre-0.8 three-argument call.
     act: (instruction, options, ...legacy: readonly unknown[]) =>
       runActStep(runtime, instruction, options, legacy.length),
-    waitFor(rawCondition, options) {
-      const condition = prepareInstruction(rawCondition, 'agent.waitFor', runtime.redact);
+    waitFor(condition, options) {
       rejectUnknownOptions('agent.waitFor', options, WAIT_FOR_KEYS);
       const params = judgmentParams(options?.params, 'agent.waitFor');
       const intervalMs = validateInterval(options?.interval);
@@ -283,10 +200,70 @@ export function createAgentFixture(runtime: AgentContext): Agent {
       );
     },
 
-    extract: (instruction, options) => extractData(prepareInstruction(instruction, 'agent.extract', runtime.redact), options),
+    extract(instruction, options) {
+      rejectUnknownOptions('agent.extract', options, EXTRACT_KEYS);
+      requireStandardSchema(options?.schema, 'schema');
+      const schema = options.schema;
+      const { config } = runtime.select(options.agent);
+      const vision = resolveVision(options.vision);
+      return step(
+        {
+          api: 'agent.extract',
+          agent: options.agent,
+          task: 'extract structured data from the observation',
+          timeoutMs: resolveTimeout(options.timeout, config.judgmentTimeout),
+          maxModelCalls: EXTRACT_MODEL_CALLS,
+          vision,
+        },
+        instruction,
+        async (invocation) => {
+          // The shape of the caller's schema lets the provider enforce it;
+          // without one the repair loop is the only shape signal.
+          const shape = await deriveJsonSchema(schema);
+          const observation = await invocation.observe();
+          let repair: PromptInput['repair'];
+          for (;;) {
+            const answer = await invocation.ask({
+              schemaName: EXTRACT_SCHEMA_NAME,
+              schema: shape === undefined ? undefined : extractSchema(shape),
+              validate: validateExtractResponse,
+              prompt: {
+                request: EXTRACT_REQUEST,
+                instruction,
+                observation,
+                ...(repair === undefined ? {} : { repair }),
+              },
+            });
+            if (!answer.found) {
+              const missing = answer.missing ?? 'the observation does not show the requested data';
+              invocation.note({ explanation: missing });
+              throw new AgentError(
+                'ASSERTION_INCONCLUSIVE',
+                explain({ verdict: 'inconclusive', explanation: `nothing to extract: ${missing}` }, vision),
+              );
+            }
+            const validation = await schema['~standard'].validate(answer.value);
+            if (validation.issues === undefined) return validation.value;
+            const issue = validation.issues.map(describeIssue).join('; ');
+            invocation.recordSchemaRejection(EXTRACT_SCHEMA_NAME);
+            if (!invocation.canAsk()) {
+              throw new AgentError(
+                'MODEL_OUTPUT_INVALID',
+                `extracted data failed schema validation: ${issue}`,
+              );
+            }
+            repair = {
+              issue,
+              rawText: safeJson({ found: true, value: answer.value, missing: null }),
+              requiredFields: requiredFields(validation.issues),
+              outlet: EXTRACT_REPAIR_OUTLET,
+            };
+          }
+        },
+      );
+    },
 
-    assert(rawAssertion, options) {
-      const assertion = prepareInstruction(rawAssertion, 'agent.assert', runtime.redact);
+    assert(assertion, options) {
       rejectUnknownOptions('agent.assert', options, ASSERT_KEYS);
       if (options?.explore !== undefined && typeof options.explore !== 'boolean') {
         throw new TestError('INVALID_ARGUMENT', 'explore must be a boolean');
@@ -354,7 +331,6 @@ export function createAgentFixture(runtime: AgentContext): Agent {
     }
   }
 
-  runnerExtracts.set(agent, extractData);
   return agent;
 }
 
