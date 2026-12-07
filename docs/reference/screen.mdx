@@ -417,7 +417,9 @@ await screen.tapAt({ x: '50%', y: '50%' });
   space `boundingBox()` reports in, or a
   percentage of the viewport from `'0%'` through `'100%'`, rounded to the
   nearest pixel (`'100%'` is the last one). They may mix: `{ x: '50%', y: 120 }`.
-- Nothing is resolved or waited for; the page decides what the tap lands on.
+- Nothing is resolved; the page decides what the tap lands on. On a mobile
+  target the tap first waits out the remaining `transition` budget
+  ([mobile reference](/reference/mobile)), within `actionTimeout`.
 - Uses `config.actionTimeout`.
 - Prefer a locator when the tree lists the control, since a point moves with
   the layout. For a point inside a node, `tap({ position })` reads the node's

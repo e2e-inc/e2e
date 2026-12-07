@@ -221,9 +221,11 @@ moved. Raise it for slower transitions.
   `screen.doubleTapAt`, `screen.swipe({ from, to })`): a point has no control
   to check for movement, so consecutive point actions wait between them even
   on a still screen.
-- `tap({ position })`, `click({ position })`, and a replayed `tap_at` wait too,
-  but they read the control's box before the wait. To tap a control that is
-  still arriving, call `tap()` without a `position`.
+- `tap({ position })`, `click({ position })`, and a replayed `tap_at` or
+  `swipe_at` wait too, but they place the point before the wait: a control's
+  box is read first, so to tap a control that is still arriving, call `tap()`
+  without a `position`. A point placed as a percentage of the viewport fails
+  with `NODE_STALE` if the viewport changed (a rotation) during the wait.
 - The wait counts against the action's timeout. A timeout too short for the
   rest of the budget, or for a swipe's `duration` after it, fails with
   `ACTION_FAILED` and sends nothing.

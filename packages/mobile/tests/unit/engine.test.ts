@@ -4647,6 +4647,20 @@ describe('deterministic actions', () => {
     expect(h.fake.calls.filter((call) => call.method === 'interactions.press')).toHaveLength(1);
   });
 
+  it('refuses a point when the viewport changed during the transition wait', async () => {
+    const h = harness({ transition: 120 });
+    await openAttempt(h);
+    await observed(h, 'About');
+    await h.engine.performAt!({ x: 10, y: 20 }, { kind: 'tap' }, test());
+    const taps = h.fake.calls.filter((call) => call.method === 'interactions.press').length;
+    h.fake.respond('capture.screenshot', () => ({ logicalWidth: 844, logicalHeight: 390, width: 2532, height: 1170, pixelDensity: 3 }));
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, viewport: { width: 844, height: 390 } }));
+
+    await expect(h.engine.performAt!({ x: 10, y: 20 }, { kind: 'tap' }, test())).rejects.toMatchObject({ code: 'NODE_STALE' });
+
+    expect(h.fake.calls.filter((call) => call.method === 'interactions.press')).toHaveLength(taps);
+  });
+
   it('keeps agent-origin point actions immediate', async () => {
     const h = harness({ transition: 120 });
     await openAttempt(h);

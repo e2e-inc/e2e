@@ -1473,6 +1473,22 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /**
+   * The transition wait of a test's point action. Core placed the point on the
+   * viewport it read before the call, so when the wait changed the viewport
+   * (a rotation) the point is stale: refuse it rather than tap elsewhere.
+   */
+  private async waitOutTransitionAtPoint(operation: OperationContext, budget: InputBudget): Promise<void> {
+    const known = this.knownViewport;
+    const waits = this.transitionMs - (Date.now() - this.lastActionAt) > 0;
+    await this.waitOutTransition(operation, budget);
+    if (!waits || known === undefined) return;
+    const now = await this.viewport(operation, budget);
+    if (Math.abs(now.width - known.width) >= 1 || Math.abs(now.height - known.height) >= 1) {
+      throw new EngineError('NODE_STALE', 'the viewport changed during the transition wait; place the point again', { retryable: true });
+    }
+  }
+
+  /**
    * Waits for a control that arrived or moved with the last action, returning
    * whether it needs a fresh capture. Controls already present at the same
    * place need no wait, unless keyboard state changed: a keyboard change can
@@ -1816,7 +1832,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   async performAt(point: ViewportPoint, action: PointerAction, operation: OperationContext, input: InputBudget): Promise<void> {
     const deterministic = operation.origin === 'test';
     const settle = deterministic ? {} : this.settleOptions;
-    if (deterministic) await this.waitOutTransition(operation, input);
+    if (deterministic) await this.waitOutTransitionAtPoint(operation, input);
     const before = this.latestScreen;
     const label = `${action.kind} at point`;
     await this.command(label, (client) => pointerInteraction(client, point, action, settle, gestureStabilization(operation), input).catch(async (cause: unknown) => {
