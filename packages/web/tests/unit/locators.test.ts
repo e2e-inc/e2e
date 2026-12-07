@@ -121,16 +121,43 @@ describe('projectExpression', () => {
 
   it('projects a string placeholder query onto a whitespace-normalized pattern, and a RegExp as written', () => {
     const placeholder = (value: TextPattern) => chainOf(projectExpression(page, { kind: 'query', query: { kind: 'placeholder', value } }).locator);
-    expect(placeholder({ kind: 'string', value: '  Search  products\n', exact: true })).toEqual([ROOTS, 'placeholder(/^\\s*Search\\s+products\\s*$/)']);
-    // Substring is case-insensitive. Neither carries the `u` flag, so Playwright escapes quotes and `>>` itself.
-    expect(placeholder({ kind: 'string', value: 'Say "hi" >> now', exact: false })).toEqual([ROOTS, 'placeholder(/Say\\s+"hi"\\s+>>\\s+now/i)']);
+    expect(placeholder({ kind: 'string', value: '  Search  products\n', exact: true })).toEqual([
+      ROOTS,
+      'placeholder(/^\\s*Search\\s+products\\s*$/u)',
+    ]);
+    // Substring is case-insensitive with Unicode case folding; `u`/`iu` routes quotes and `>>` through selectorSafeRegExp.
+    expect(placeholder({ kind: 'string', value: 'Say "hi" >> now', exact: false })).toEqual([
+      ROOTS,
+      'placeholder(/Say\\s+\\x22hi\\x22\\s+>\\x3e\\s+now/iu)',
+    ]);
+    expect(placeholder({ kind: 'string', value: 'Example: {"name":""}', exact: true })).toEqual([
+      ROOTS,
+      'placeholder(/^\\s*Example:\\s+\\{\\x22name\\x22:\\x22\\x22\\}\\s*$/u)',
+    ]);
+    expect(placeholder({ kind: 'string', value: "e.g. 5' 10''", exact: true })).toEqual([
+      ROOTS,
+      'placeholder(/^\\s*e\\.g\\.\\s+5\\x27\\s+10\\x27\\x27\\s*$/u)',
+    ]);
+    expect(placeholder({ kind: 'string', value: '""', exact: false })).toEqual([ROOTS, 'placeholder(/\\x22\\x22/iu)']);
+    expect(placeholder({ kind: 'string', value: "10''", exact: false })).toEqual([ROOTS, 'placeholder(/10\\x27\\x27/iu)']);
     expect(placeholder({ kind: 'string', value: 'a/b (c) [d]*', exact: true })).toEqual([
       ROOTS,
-      'placeholder(/^\\s*a\\/b\\s+\\(c\\)\\s+\\[d\\]\\*\\s*$/)',
+      'placeholder(/^\\s*a\\/b\\s+\\(c\\)\\s+\\[d\\]\\*\\s*$/u)',
     ]);
-    // A backslash is a hex escape: Playwright drops a backslash pair before a quote it escapes.
-    expect(placeholder({ kind: 'string', value: 'a\\\\"', exact: true })).toEqual([ROOTS, 'placeholder(/^\\s*a\\x5c\\x5c"\\s*$/)']);
+    // Backslashes stay literal escapes under `u`; quotes become hex escapes so Playwright does not rewrite the pattern.
+    expect(placeholder({ kind: 'string', value: 'a\\\\"', exact: true })).toEqual([ROOTS, 'placeholder(/^\\s*a\\\\\\\\\\x22\\s*$/u)']);
+    expect(placeholder({ kind: 'string', value: 'a\\', exact: true })).toEqual([ROOTS, 'placeholder(/^\\s*a\\\\\\s*$/u)']);
+    // Empty or whitespace-only exact queries collapse to a single `\\s*` to avoid quadratic backtracking.
+    expect(placeholder({ kind: 'string', value: '', exact: true })).toEqual([ROOTS, 'placeholder(/^\\s*$/u)']);
+    expect(placeholder({ kind: 'string', value: '   \t\n ', exact: true })).toEqual([ROOTS, 'placeholder(/^\\s*$/u)']);
+    expect(placeholder({ kind: 'string', value: '', exact: false })).toEqual([ROOTS, 'placeholder(/(?:)/iu)']);
+    expect(placeholder({ kind: 'string', value: '   ', exact: false })).toEqual([ROOTS, 'placeholder(/(?:)/iu)']);
+    // Unicode case folding uses `iu`.
+    expect(placeholder({ kind: 'string', value: 'straße', exact: false })).toEqual([ROOTS, 'placeholder(/straße/iu)']);
+    expect(placeholder({ kind: 'string', value: 'scale k', exact: false })).toEqual([ROOTS, 'placeholder(/scale\\s+k/iu)']);
+    expect(placeholder({ kind: 'string', value: '𐐨', exact: false })).toEqual([ROOTS, 'placeholder(/𐐨/iu)']);
     expect(placeholder({ kind: 'regexp', source: 'Search {2}products', flags: '' })).toEqual([ROOTS, 'placeholder(/Search {2}products/)']);
+    expect(placeholder({ kind: 'regexp', source: '"" >>', flags: 'u' })).toEqual([ROOTS, 'placeholder(/\\x22\\x22 >\\x3e/u)']);
   });
 
   it('narrows a visible query inside the selector for every kind, CSS candidates included', () => {
@@ -223,6 +250,11 @@ describe('projectExpression', () => {
       query: { kind: 'role', value: { kind: 'string', value: 'image', exact: true }, name: { kind: 'string', value: 'Map', exact: true } },
     };
     expect(chainOf(projectExpression(page, image).locator)).toEqual([ROOTS, exactRoleName('img', 'Map')]);
+    const emptyRole: LocatorExpression = {
+      kind: 'query',
+      query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true }, name: { kind: 'string', value: '', exact: true } },
+    };
+    expect(chainOf(projectExpression(page, emptyRole).locator)).toEqual([ROOTS, 'role(button,{"name":"/^[\\\\s\\\\p{Co}]*$/u"})']);
     const tablist: LocatorExpression = {
       kind: 'query',
       query: { kind: 'role', value: { kind: 'string', value: 'tablist', exact: true } },

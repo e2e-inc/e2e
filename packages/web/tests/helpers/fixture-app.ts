@@ -344,6 +344,14 @@ Line two"></textarea>
 <input data-testid="special" placeholder="a/b (c) [d]*">
 <input data-testid="backslashes" placeholder="a\\\\&quot;b &#39;c\\\\&#39; d\\\\&#96;">
 <input data-testid="one-backslash" placeholder="a\\&quot;b &#39;c\\&#39; d\\&#96;">
+<input data-testid="adjacent-double" placeholder="Example: {&quot;name&quot;:&quot;&quot;}">
+<input data-testid="adjacent-single" placeholder="e.g. 5&#39; 10&#39;&#39;">
+<input data-testid="sharp-s" placeholder="PLZ / STRAẞE">
+<input data-testid="kelvin" placeholder="Scale &#x212A;">
+<input data-testid="deseret" placeholder="&#x10400;">
+<input data-testid="empty" placeholder="">
+<input data-testid="spaces" placeholder="   ">
+<input data-testid="long-spaces-x" placeholder="${' '.repeat(30_000)}x">
 </body>
 </html>`;
 

@@ -88,6 +88,10 @@ describe('a string placeholder query', () => {
     expect(await testIds(exact('a/b (c) [d]'))).toEqual([]);
     expect(await testIds(exact('a\\\\"b \'c\\\\\' d\\\\`'))).toEqual(['backslashes']);
     expect(await testIds(exact('a\\"b \'c\\\' d\\`'))).toEqual(['one-backslash']);
+    expect(await testIds(exact('Example: {"name":""}'))).toEqual(['adjacent-double']);
+    expect(await testIds(exact("e.g. 5' 10''"))).toEqual(['adjacent-single']);
+    expect(await testIds(exact(''))).toEqual(['empty', 'spaces']);
+    expect(await testIds(exact('   '))).toEqual(['empty', 'spaces']);
     expect(await testIds(exact('Search\u00a0products'))).toEqual(['doubled']);
   });
 
@@ -96,6 +100,11 @@ describe('a string placeholder query', () => {
     expect(await testIds(substring(' SEARCH '))).toEqual(['doubled', 'lower', 'search']);
     expect(await testIds(substring('one line'))).toEqual(['broken']);
     expect(await testIds(substring('"hi" >>'))).toEqual(['quoted']);
+    expect(await testIds(substring('""'))).toEqual(['adjacent-double']);
+    expect(await testIds(substring("10''"))).toEqual(['adjacent-single']);
+    expect(await testIds(substring('straße'))).toEqual(['sharp-s']);
+    expect(await testIds(substring('scale k'))).toEqual(['kelvin']);
+    expect(await testIds(substring('𐐨'))).toEqual(['deseret']);
     expect(await testIds(substring('\\\\"'))).toEqual(['backslashes']);
   });
 
