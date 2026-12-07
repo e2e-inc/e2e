@@ -9,6 +9,7 @@ import type { DeviceProvider, DeviceRequest } from '@e2e-dev/mobile';
 import { ConfigurationError, rejectUnknownKeys } from 'e2e/engine';
 import { boot, type CloudSession, installShims, login, logout, pickSimulator, reverse, simRemote, simulators } from './cloud.ts';
 import { agentDevice, identify, startDaemon, stopDaemon } from './daemon.ts';
+import { SIM_REMOTE } from './sim-remote.ts';
 
 const exec = promisify(execFile);
 
@@ -19,7 +20,7 @@ export interface ArgentOptions {
   readonly acquireTimeout?: number;
   /** Local ports the simulator reaches on this machine, such as a Metro dev server's `8081`. */
   readonly reversePorts?: readonly number[];
-  /** The `sim-remote` executable. Defaults to `SIM_REMOTE_BIN` in the run environment, then `sim-remote` on `PATH`. */
+  /** Path to the `sim-remote` executable. Defaults to `SIM_REMOTE_BIN` in the run environment, then a pinned sim-remote downloaded on first use. */
   readonly simRemote?: string;
 }
 
@@ -93,16 +94,15 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
         throw new ConfigurationError('INVALID_CONFIG', `argent(): DEVELOPER_DIR is ${developerDir}, where agent-device finds no Xcode version files. Unset it: without an Xcode the provider uses a stand-in`);
       }
       const hostPath = request.env['PATH'] ?? '';
-      const configured = options.simRemote ?? (request.env['SIM_REMOTE_BIN']?.trim() || 'sim-remote');
+      const configured = options.simRemote ?? request.env['SIM_REMOTE_BIN']?.trim();
       // A path is relative to the project, not to this process's directory; every later process gets it absolute.
-      const bin = configured.includes('/') ? path.resolve(request.projectRoot, configured) : configured;
-      const resolved = await resolveExecutable(bin, hostPath);
-      if (resolved === undefined) {
-        throw new ConfigurationError('INVALID_CONFIG', `argent() cannot find sim-remote: ${bin} is not an executable${bin.includes('/') ? '' : ' on PATH'}. Install sim-remote, or set SIM_REMOTE_BIN or the simRemote option to its path`);
+      const bin = configured ? path.resolve(request.projectRoot, configured) : await pinnedSimRemote(request.signal);
+      if (!await access(bin, constants.X_OK).then(() => true, () => false)) {
+        throw new ConfigurationError('INVALID_CONFIG', `argent() cannot run sim-remote: ${bin} is not an executable. Fix SIM_REMOTE_BIN or the simRemote option, or unset both to use the sim-remote the provider downloads`);
       }
-      if (path.basename(resolved) !== 'sim-remote') {
+      if (path.basename(bin) !== 'sim-remote') {
         // sim-remote 1.0.1 starts its daemon by that name: under another it runs whichever `sim-remote` is on PATH.
-        throw new ConfigurationError('INVALID_CONFIG', `sim-remote must be installed under the name \`sim-remote\` (rename the downloaded sim-remote-<target> file), not ${resolved}: sim-remote 1.0.1 starts its daemon by that name`);
+        throw new ConfigurationError('INVALID_CONFIG', `sim-remote must be installed under the name \`sim-remote\` (rename the downloaded sim-remote-<target> file), not ${bin}: sim-remote 1.0.1 starts its daemon by that name`);
       }
       request.signal.throwIfAborted();
 
@@ -208,15 +208,6 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
   };
 }
 
-/** The file `bin` runs, as named on PATH (a link named `sim-remote` is fine), or `undefined` when there is none. */
-async function resolveExecutable(bin: string, hostPath: string): Promise<string | undefined> {
-  const candidates = bin.includes('/') ? [bin] : hostPath.split(':').filter(Boolean).map((entry) => path.resolve(entry, bin));
-  for (const file of candidates) {
-    if (await access(file, constants.X_OK).then(() => true, () => false)) return file;
-  }
-  return undefined;
-}
-
 /** Whether a runner xcodebuild shim of the lease in `dir`, or its janitor, still runs. */
 async function shimRunning(dir: string): Promise<boolean> {
   for (const entry of (await readdir(dir).catch(() => [])).filter((name) => name.startsWith('argent-xcodebuild-'))) {
@@ -302,6 +293,37 @@ async function releaseRunner(version: string, signal: AbortSignal): Promise<stri
   } finally {
     await rm(staging, { recursive: true, force: true });
   }
+}
+
+/**
+ * The sim-remote this package is tested with, from its GitHub release, checked against the sha256
+ * pinned here and kept in the cache. It is written whole under a temporary name and renamed into
+ * place, so parallel workers never run a partial file and a bad download is never cached.
+ */
+async function pinnedSimRemote(signal: AbortSignal): Promise<string> {
+  const { version, assets } = SIM_REMOTE;
+  const asset = assets[`${process.platform}-${process.arch}`];
+  if (asset === undefined) {
+    throw new ConfigurationError('INVALID_CONFIG', `argent() has no sim-remote for ${process.platform} ${process.arch}: sim-remote ships for Apple silicon Macs and Linux x86_64 or arm64. Set SIM_REMOTE_BIN to a sim-remote that runs here`);
+  }
+  const bin = path.join(cacheDir(), `sim-remote-${version}`, 'sim-remote');
+  if (await access(bin, constants.X_OK).then(() => true, () => false)) return bin;
+  const url = `https://github.com/software-mansion/sim-remote-releases/releases/download/v${version}/${asset.name}`;
+  const file = await download(url, signal).then(async (response) => Buffer.from(await response.arrayBuffer())).catch((cause: unknown) => {
+    if (signal.aborted) throw signal.reason;
+    throw new Error(`argent() could not download sim-remote ${version} from ${url}: ${messageOf(cause)}. Set SIM_REMOTE_BIN to a sim-remote ${version} to run without github.com`, { cause });
+  });
+  if (createHash('sha256').update(file).digest('hex') !== asset.sha256) throw new Error(`sim-remote ${version} from ${url} does not match the sha256 @e2e-dev/argent pins for it`);
+  await mkdir(path.dirname(bin), { recursive: true });
+  const temp = `${bin}.${process.pid}-${Math.random().toString(36).slice(2)}`;
+  try {
+    await writeFile(temp, file, { mode: 0o755 });
+    await chmod(temp, 0o755);
+    await rename(temp, bin);
+  } finally {
+    await rm(temp, { force: true });
+  }
+  return bin;
 }
 
 /**

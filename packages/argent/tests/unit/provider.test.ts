@@ -1,10 +1,19 @@
+import { createHash } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import type { DeviceRequest } from '@e2e-dev/mobile';
 import { agentDevice } from '../../src/daemon.ts';
 import { argent } from '../../src/provider.ts';
+
+// The pinned sim-remote, which a test points at the fake below for this machine.
+const pin = vi.hoisted(() => ({ version: '', assets: {} as Record<string, { name: string; sha256: string } | undefined> }));
+vi.mock('../../src/sim-remote.ts', async (importActual) => {
+  const { SIM_REMOTE } = await importActual<typeof import('../../src/sim-remote.ts')>();
+  Object.assign(pin, structuredClone(SIM_REMOTE));
+  return { SIM_REMOTE: pin };
+});
 
 let root: string;
 let simRemote: string;
@@ -92,9 +101,55 @@ it('runs a SIM_REMOTE_BIN path relative to the project root', async () => {
   expect((await recorded())[0]).toMatch(/^login /);
 });
 
-it('runs sim-remote from PATH when SIM_REMOTE_BIN is blank', async () => {
-  await expect(argent({ device: 'iPhone 99' }).acquire(request({}, { SIM_REMOTE_BIN: ' ', PATH: `${path.dirname(simRemote)}:${process.env['PATH']}` }))).rejects.toThrow(/no simulator/);
-  expect((await recorded())[0]).toMatch(/^login /);
+const cache = () => path.join(root, ...(process.platform === 'darwin' ? ['Library', 'Caches'] : ['.cache']), 'e2e-argent');
+const here = `${process.platform}-${process.arch}`;
+/** Pins the fake as this machine's sim-remote and serves `body` for it; returns the fetch mock. */
+const serveSimRemote = (body: string) => {
+  const real = pin.assets[here];
+  pin.assets[here] = { name: 'sim-remote-test', sha256: createHash('sha256').update(FAKE).digest('hex') };
+  onTestFinished(() => { pin.assets[here] = real; });
+  const fetch = vi.fn(async () => new Response(body));
+  vi.stubGlobal('fetch', fetch);
+  return fetch;
+};
+
+it('downloads the pinned sim-remote when SIM_REMOTE_BIN is blank, runs it from the cache, and downloads it only once', async () => {
+  const fetch = serveSimRemote(FAKE);
+  // No sim-remote on PATH counts: only the download can run the fake.
+  for (let run = 0; run < 2; run++) {
+    await expect(argent({ device: 'iPhone 99' }).acquire(request({}, { SIM_REMOTE_BIN: ' ', PATH: '/usr/bin:/bin' }))).rejects.toThrow(/no simulator/);
+  }
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch.mock.calls[0]).toEqual([`https://github.com/software-mansion/sim-remote-releases/releases/download/v${pin.version}/sim-remote-test`, expect.anything()]);
+  expect((await recorded()).filter((call) => call.startsWith('login '))).toHaveLength(2);
+  const bin = path.join(cache(), `sim-remote-${pin.version}`);
+  expect(await readdir(bin)).toEqual(['sim-remote']);
+  expect((await stat(path.join(bin, 'sim-remote'))).mode & 0o777).toBe(0o755);
+});
+
+it('refuses a downloaded sim-remote that does not match the pinned sha256, before leasing, and does not cache it', async () => {
+  serveSimRemote(`${FAKE}# swapped\n`);
+  await expect(argent().acquire(request({}, { SIM_REMOTE_BIN: undefined }))).rejects.toThrow(/does not match the sha256/);
+  expect(await recorded()).toEqual([]);
+  expect(await leaseDirs()).toEqual([]);
+  expect((await readdir(cache(), { recursive: true }).catch(() => [])).filter((entry) => entry.includes('sim-remote'))).toEqual([]);
+});
+
+it('refuses a machine sim-remote ships no build for as a configuration error, without a download', async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  const { platform, arch } = process;
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  Object.defineProperty(process, 'arch', { value: 'x64' });
+  try {
+    await expect(argent().acquire(request({}, { SIM_REMOTE_BIN: undefined }))).rejects.toMatchObject({ name: 'ConfigurationError', code: 'INVALID_CONFIG', message: expect.stringMatching(/SIM_REMOTE_BIN/) });
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform });
+    Object.defineProperty(process, 'arch', { value: arch });
+  }
+  expect(fetch).not.toHaveBeenCalled();
+  expect(await recorded()).toEqual([]);
+  expect(await leaseDirs()).toEqual([]);
 });
 
 it('runs sim-remote in the lease session with the resolved key, over ARGENT_CLOUD_ names in the run environment', async () => {
@@ -116,6 +171,5 @@ it('rejects a runner archive that does not match the release sha256, and does no
   expect((await stat(path.dirname(kept!))).mode & 0o777).toBe(0o700);
   expect(fetch).toHaveBeenCalledTimes(2);
   expect((await recorded()).slice(-2)).toEqual(['logout', 'daemon stop']);
-  const caches = path.join(root, ...(process.platform === 'darwin' ? ['Library', 'Caches'] : ['.cache']), 'e2e-argent');
-  expect((await readdir(caches)).filter((entry) => entry.includes('runner-'))).toEqual([]);
+  expect((await readdir(cache())).filter((entry) => entry.includes('runner-'))).toEqual([]);
 });
