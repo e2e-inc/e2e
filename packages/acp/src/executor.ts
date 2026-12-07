@@ -1,11 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { basename } from 'node:path';
 import { AgentError, type ExecutorExtension, type JsonValue, type StepExecutor, type StepExecutorContext, type StepVerdict } from 'e2e';
-import { BASE_RULES, redactSecrets, redactStepText, registerProviderKey, registerProviderKeys, VERDICT_RULES } from 'e2e/agent';
+import { BASE_RULES, redactSecrets, redactStepText, VERDICT_RULES } from 'e2e/agent';
 import { ConfigurationError } from 'e2e/engine';
-import { claudeCodeLaunch, codexLaunch, devinLaunch, registerDevinKey, registerSavedCodexLogin } from './presets.ts';
+import { claudeCodeLaunch, codexLaunch, registerSavedCodexLogin } from './presets.ts';
 import { holdSession, type HeldSession } from './held.ts';
-import type { AcpSession, AgentLaunch, TurnReport } from './session.ts';
+import { registerAgentProviderKeys, type AcpSession, type AgentLaunch, type TurnReport } from './session.ts';
 import { activeStep, missingTools, openingScreen, stepTools, verdictOf, type ActiveStep, type ExtraTools, type StepSlot } from './tools.ts';
 import type { ServedTool } from './mcp.ts';
 import type { AcpAgentOptions, AcpOptions } from './types.ts';
@@ -18,21 +17,6 @@ Use only the tools of this conversation. You have no access to the application's
 The rules below are for each step. A step ends when you call complete_step; then wait for the next message. For an assertion, judge the condition from the screen without changing anything.`;
 
 const RULES = `${SESSION_RULES}\n\n${BASE_RULES}\n\n${VERDICT_RULES}`;
-
-interface CommandAdapter {
-  readonly launch: (base: AgentLaunch) => AgentLaunch;
-  readonly registerLogin?: (env: AcpOptions['env']) => void;
-  readonly rules?: Agent['rules'];
-}
-
-/** Launch overrides for CLIs that need their own configuration. */
-const COMMAND_ADAPTERS: ReadonlyMap<string, CommandAdapter> = new Map([
-  ['devin', {
-    launch: devinLaunch,
-    registerLogin: registerDevinKey,
-    rules: (server) => `Use mcp_list_tools on the ${server} server to discover the step tools. Call the tools on that server, including complete_step. If a tool is not exposed directly, call it through mcp_call_tool on the same server.`,
-  }],
-]);
 
 /** How long a step waits for the turn of a step the runner gave up on to stop. */
 const LAST_TURN_GRACE_MS = 5_000;
@@ -60,8 +44,6 @@ export function acp(options: AcpOptions): StepExecutor {
       "acp() takes { command, args }, e.g. acp({ command: 'agent', args: ['acp'] }), or use claudeCode() or codex()",
     );
   }
-  const commandName = basename(options.command);
-  const executable = process.platform === 'win32' ? commandName.toLowerCase().replace(/\.exe$/, '') : commandName;
   const launch: AgentLaunch = {
     command: options.command,
     args: options.args ?? [],
@@ -70,15 +52,7 @@ export function acp(options: AcpOptions): StepExecutor {
     mode: options.mode,
     sessionMeta: options.sessionMeta,
   };
-  // Redact this key even on releases of e2e before it joined the provider key list.
-  registerProviderKey('GEMINI_API_KEY', options.env?.['GEMINI_API_KEY'] ?? process.env['GEMINI_API_KEY']);
-  const adapter = COMMAND_ADAPTERS.get(executable);
-  return executor(options.name ?? 'acp', options, {
-    launch: async () => adapter?.launch(launch) ?? launch,
-    registerLogin: () => adapter?.registerLogin?.(launch.env),
-    rules: adapter?.rules,
-    extra: {},
-  });
+  return executor(options.name ?? 'acp', options, { launch: async () => launch, registerLogin: NO_LOGIN, extra: {} });
 }
 
 /** Claude Code through Zed's adapter (`@agentclientprotocol/claude-agent-acp`), signed in with your `claude` login. */
@@ -102,8 +76,6 @@ interface Agent {
    * returned.
    */
   readonly registerLogin: () => void;
-  /** How this agent discovers and calls the step tools, when it needs instructions of its own. */
-  readonly rules?: ((server: string) => string) | undefined;
   /** The tools an extension offers beside the step tools. */
   readonly extra: ExtraTools;
 }
@@ -112,8 +84,8 @@ const NO_LOGIN = (): void => undefined;
 
 function executor(name: string, options: AcpAgentOptions, agent: Agent): StepExecutor {
   const { launch, registerLogin, extra } = agent;
-  // A key only the agent's own `env` holds, known before the first step's text is built.
-  registerProviderKeys(options.env ?? {});
+  // Know the agent's keys before the first step's text is built.
+  registerAgentProviderKeys({ ...process.env, ...options.env });
   // A login the agent saved before this run, known before its first start: that start's stderr or the first step's text may quote it.
   registerLogin();
   // Where an attempt's session lives in `attempt.memory`: one key per executor, so two ACP agents never share a session.
@@ -128,7 +100,12 @@ function executor(name: string, options: AcpAgentOptions, agent: Agent): StepExe
       ctx.signal.throwIfAborted();
       const active = activeStep(ctx, extra);
       // With the step's own redactor, and only now: `system` is the config's text, which core never saw, and a key the agent's start or its saved login made known may be in step text core built before it knew the key.
-      const rules = held.agent.introduced ? undefined : [RULES, agent.rules?.(session.serverName), options.system, ctx.agentContext];
+      const rules = held.agent.introduced ? undefined : [
+        RULES,
+        `Use the tools on the ${session.serverName} MCP server. If they are not listed directly, use your MCP discovery and call tools with that server name.`,
+        options.system,
+        ctx.agentContext,
+      ];
       const text = redactStepText(ctx, await untilAborted(stepMessage(active, held.tools, rules), ctx.signal));
       // A step that ended while its screen was read sends no prompt, which no cancel would reach.
       ctx.signal.throwIfAborted();

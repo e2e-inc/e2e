@@ -1,7 +1,9 @@
+import { randomUUID } from 'node:crypto';
+import { redactSecrets } from 'e2e/agent';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { ServedTool } from '../src/mcp.ts';
-import { startSession, type AgentLaunch } from '../src/session.ts';
+import { registerAgentProviderKeys, startSession } from '../src/session.ts';
 import { AGENT, cleanups, scriptedAgent } from './scripted.ts';
 
 const scope = { server_name: '{server}' };
@@ -21,33 +23,50 @@ function meta(name: string, args?: unknown): Record<string, unknown> {
 }
 
 /** One turn of structured ACP updates through the same session the executor uses. */
-async function turn(moves: unknown[], adapter: Pick<AgentLaunch, 'adapter'> = { adapter: 'devin' }, served = tools) {
+async function turn(moves: unknown[], served = tools) {
   const { env, log } = scriptedAgent([moves]);
   const ownTool = vi.fn();
-  const session = await startSession({ command: process.execPath, args: [AGENT], env, ...adapter }, served, new AbortController().signal, ownTool);
+  const session = await startSession({ command: process.execPath, args: [AGENT], env }, served, new AbortController().signal, ownTool);
   cleanups.push(() => session.close());
   return { report: await session.prompt('Read the screen.'), log: log(), ownTool, server: session.serverName };
 }
 
-describe('Devin ACP startup errors', () => {
-  const signIn = 'run `devin auth login`, or set WINDSURF_API_KEY';
-
+describe('ACP session errors', () => {
   it.each([
-    ['Please log in to use Devin. Use `/login` to authenticate again.', `the agent is not signed in: ${signIn}`],
+    ['Please log in to use Devin. Use `/login` to authenticate again.', 'the agent is not signed in'],
     ['The model is temporarily unavailable.', 'The model is temporarily unavailable.'],
-  ])('reports a startup error of %s', async (startupError, message) => {
-    const launch: AgentLaunch = {
-      adapter: 'devin',
-      command: process.execPath,
-      args: [AGENT],
-      env: { ACP_SESSION_ERROR: startupError },
-      signIn,
-    };
+  ])('classifies startup error %s without inspecting the command', async (startupError, message) => {
+    const launch = { command: process.execPath, args: [AGENT], env: { ACP_SESSION_ERROR: startupError } };
     await expect(startSession(launch, tools, new AbortController().signal)).rejects.toMatchObject({ message });
+  });
+
+  it.each(['Please log in to use Devin.', 'The model is temporarily unavailable.'])('preserves the agent error at prompt time: %s', async (message) => {
+    const launch = { command: process.execPath, args: [AGENT], env: { ACP_PROMPT_ERROR: message } };
+    const session = await startSession(launch, tools, new AbortController().signal);
+    cleanups.push(() => session.close());
+    await expect(session.prompt('Read the screen.')).rejects.toMatchObject({ message });
+  });
+
+  it('treats an empty session model as unset', async () => {
+    const launch = { command: process.execPath, args: [AGENT], env: { ACP_CURRENT_MODEL: '' } };
+    const session = await startSession(launch, tools, new AbortController().signal);
+    cleanups.push(() => session.close());
+    expect(session.modelId).toBeUndefined();
   });
 });
 
-describe('Devin ACP session tools', () => {
+it.each(['GEMINI_API_KEY', 'WINDSURF_API_KEY'])('redacts the effective Windows value of %s', (name) => {
+  const key = `provider-key-${randomUUID()}`;
+  const env = { [name.toLowerCase()]: key };
+  registerAgentProviderKeys(env, 'linux');
+  expect(redactSecrets(key)).toBe(key);
+  registerAgentProviderKeys({ ...env, [name]: '' }, 'win32');
+  expect(redactSecrets(key)).toBe(key);
+  registerAgentProviderKeys(env, 'win32');
+  expect(redactSecrets(key)).toBe(`<secret:${name}>`);
+});
+
+describe('ACP MCP wrapper metadata', () => {
   it('accepts discovery and tool calls on the step server', async () => {
     const { report, log, ownTool } = await turn([
       { ran: 'list servers', meta: meta('mcp_list_servers', {}) },
@@ -105,13 +124,18 @@ describe('Devin ACP session tools', () => {
     expect(ownTool).not.toHaveBeenCalled();
   });
 
-  it('requires the Devin executable to allow Devin discovery', async () => {
-    const { report } = await turn([{ ran: 'list tools', meta: meta('mcp_list_tools', scope) }], {});
-    expect(report.ran).toEqual(['list tools']);
+  it('rejects conflicting or unrecognized MCP wrapper markers', async () => {
+    const moves = [
+      { ran: 'wrong wrapper', kind: 'other', rawInput: observation, meta: meta('exec') },
+      { ran: 'missing name', kind: 'other', rawInput: observation, meta: { 'cognition.ai/toolArgs': observation } },
+      { ran: 'different namespace', meta: { 'foreign.ai/toolName': 'mcp_list_tools', 'foreign.ai/toolArgs': scope } },
+    ];
+    const { report } = await turn(moves);
+    expect(report.ran).toEqual(moves.map((move) => move.ran));
   });
 
-  it('keeps Devin judgment sessions tool-less', async () => {
-    const { report } = await turn([{ ran: 'list servers', meta: meta('mcp_list_servers', {}) }], { adapter: 'devin' }, []);
+  it('keeps judgment sessions tool-less', async () => {
+    const { report } = await turn([{ ran: 'list servers', meta: meta('mcp_list_servers', {}) }], []);
     expect(report.ran).toEqual(['list servers']);
   });
 });
@@ -121,7 +145,7 @@ describe('ACP session tools with structured names', () => {
     const { report, log, ownTool, server } = await turn([
       { own: 'Observe the screen', name: 'mcp_{server}_observe', kind: 'other', rawInput: { toolSummary: 'Read the screen' }, startsBeforePermission: true, status: 'completed' },
       { call: 'observe' },
-    ], {});
+    ]);
     expect(server).toMatch(/^[a-zA-Z0-9-]+$/);
     expect(log).toContainEqual({ permission: 'Observe the screen', outcome: { outcome: 'selected', optionId: 'yes' } });
     expect(log).toContainEqual(expect.objectContaining({ call: 'observe', result: expect.objectContaining({ content: [{ type: 'text', text: 'Current screen' }] }) }));
@@ -138,7 +162,7 @@ describe('ACP session tools with structured names', () => {
       { own: 'Foreign input', name: 'mcp_{server}_observe', kind: 'other', rawInput: { server: 'foreign', tool: 'observe' }, status: 'failed' },
       { own: 'Run mcp_{server}_observe', kind: 'other', status: 'failed' },
       { own: 'Built-in read', name: 'mcp_{server}_observe', kind: 'read', status: 'failed' },
-    ], {});
+    ]);
     const rejected = ['Unknown tool', 'Foreign server', 'Foreign name', 'Foreign input', `Run mcp_${server}_observe`, 'Built-in read'];
     expect(log.filter((entry) => 'permission' in entry)).toEqual(rejected.map((permission) => ({ permission, outcome: { outcome: 'selected', optionId: 'no' } })));
     expect(report.rejected).toEqual(rejected);

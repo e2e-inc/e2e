@@ -343,6 +343,12 @@ also omit `--model` and set `env: { DEVIN_MODEL: 'swe' }`. [Devin ACP options](h
 
 If Devin cannot connect to the e2e tools, update with `devin update` or
 `brew upgrade --cask devin-cli` for a Homebrew install.
+
+To use a dedicated Devin config for tests, put `--config` and the absolute
+path before `acp` in `args`. For example, use
+`['--config', '/absolute/path/to/devin-e2e.json', 'acp', '--model', 'swe']`.
+Set permissions, subagents, and settings imports in the config file. Manage
+other MCP servers through Devin's MCP settings. [Devin CLI configuration](https://docs.devin.ai/cli/reference/configuration/config-file.md)
   </Tab>
   <Tab title="Antigravity">
 Available from `@e2e-dev/acp` 0.1.6.
@@ -444,11 +450,11 @@ Add `--trace=on` to keep a trace with the ACP transcript.
 ### What the agent can use
 
 e2e gives the ACP session a temporary working directory and provides no
-ACP filesystem or terminal access. The agent process runs with your OS
-permissions and can load its own tools and settings. e2e approves requests
-it recognizes as calls to its MCP server or discovery of its tools. If the
-agent reports running another tool without asking, e2e fails the step and
-closes the session.
+ACP filesystem or terminal access. The agent process starts in the runner's
+working directory. It runs with your OS permissions and can load its own tools
+and settings. e2e approves requests it recognizes as calls to its MCP server
+or tool discovery. If the agent reports running another tool without asking,
+e2e fails the step and closes the session.
 
 <Accordion title="Agent isolation details">
 - **`claudeCode()`** disables built-in tools, user and project settings, user MCP
@@ -456,18 +462,10 @@ closes the session.
 - **`codex()`** uses read-only mode and disables shell commands, user MCP servers,
   web search, apps, plugins, browser, computer use, and shell snapshots. Codex
   can still start a subagent.
-- **Devin** defaults to Code mode, which lets its e2e MCP calls change the app.
-  When `command` names the `devin` executable, e2e configures Devin to disable
-  subagents, shell commands, file writes, web fetch and search, workspace
-  plugins, and imported settings. It keeps the session database in its
-  temporary directory and isolates user MCP configuration on macOS and
-  Linux. On Windows with `WINDSURF_API_KEY`, e2e sets `APPDATA` to the
-  temporary config directory. This setting has been tested in isolation.
-  Native Windows startup remains unverified. With a saved login on Windows,
-  Devin can still load user MCP servers, and discovery can list their names.
-  e2e only approves tool calls to its own server. System and organization
-  policy can still apply. Devin can run `read` and `grep` without asking
-  under your account's OS permissions.
+- **Devin** can load its configured MCP servers and list their names during
+  discovery. e2e approves MCP tool calls to its own server only. Devin can run
+  read-only tools such as `read` and `grep` without asking. Configure Devin's
+  settings to restrict the tools it can run. [Devin CLI permissions](https://docs.devin.ai/cli/reference/permissions.md)
 - **Antigravity** can load its own tools and settings.
 </Accordion>
 
