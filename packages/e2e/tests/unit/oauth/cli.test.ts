@@ -51,6 +51,21 @@ describe('e2e login / logout', () => {
     expect(printed.join('').split('\n')).toContain(url);
     expect(printed.join('')).toContain('ABCD-1234');
   });
+
+  it('strips terminal controls from what a vendor sent before printing it', async () => {
+    vi.mocked(login).mockImplementationOnce(async (_id, { callbacks }) => {
+      callbacks.onAuth({ url: 'https://auth.example.test/device\u001b]52;c;eA==\u0007', userCode: 'ABCD\u001b[2K-1234', instructions: 'Enter the code\u001b[1A.' });
+      throw new OAuthError('FLOW_FAILED', 'Acme device login failed: \u001b]0;owned\u0007denied');
+    });
+    const out: string[] = [];
+    expect(await cli.runLogin('openai', {}, { ...quietIo(out), openUrl: () => undefined })).toBe(1);
+    const printed = out.join('');
+    // oxlint-disable-next-line no-control-regex -- the control range is the point
+    expect(printed).not.toMatch(/\u001b|\u0007/);
+    expect(printed).toContain('https://auth.example.test/device');
+    expect(printed).toContain('Code: ABCD-1234');
+    expect(printed).toContain('Acme device login failed: denied');
+  });
 });
 
 describe('e2e models', () => {

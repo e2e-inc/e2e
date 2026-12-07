@@ -15,6 +15,7 @@ import type { FetchFunction, OAuthCredentials, OAuthProvider, SubscriptionModel 
 
 /** Console accepts any client id. */
 const CLIENT_ID = 'e2e';
+const OPENCODE_HOST = 'opencode.ai';
 const CONSOLE_URL = 'https://opencode.ai/console';
 const INFERENCE_URL = 'https://opencode.ai/inference';
 const GO_PREFIX = 'go/';
@@ -80,8 +81,19 @@ export function createOpencodeConsoleProvider(options: OpencodeConsoleProviderOp
   };
 }
 
-/** Names the workspace as each API expects, and drops the Google SDK's placeholder key header. */
+/**
+ * True for an `https:` URL on opencode.ai or a host under it. The token is a
+ * bearer for the whole workspace, and where inference goes is read from the
+ * workspace config, so it is sent nowhere else.
+ */
+function onOpencode(url: string): boolean {
+  const parsed = URL.parse(url);
+  return parsed?.protocol === 'https:' && (parsed.hostname === OPENCODE_HOST || parsed.hostname.endsWith(`.${OPENCODE_HOST}`));
+}
+
+/** Names the workspace as each API expects, and drops the Google SDK's placeholder key header. A request off opencode.ai is refused before it carries the token anywhere. */
 async function sendOpencodeConsoleRequest(request: Request, credentials: OpencodeConsoleCredentials, upstream: FetchFunction, consoleUrl: string): Promise<Response> {
+  if (!request.url.startsWith(`${consoleUrl}/`) && !onOpencode(request.url)) throw offOpencode(request.url);
   const headers = new Headers(request.headers);
   headers.delete('x-goog-api-key');
   if (credentials.orgId !== undefined) headers.set(request.url.startsWith(`${consoleUrl}/`) ? 'x-org-id' : 'x-opencode-org-id', credentials.orgId);
@@ -194,7 +206,13 @@ export async function opencodeConsoleRouteFor(modelId: string, fetch: FetchFunct
   const npm = model.provider?.npm ?? provider.npm;
   const baseURL = model.provider?.api ?? provider.api;
   if (npm === undefined || baseURL === undefined) return undefined;
+  if (!onOpencode(baseURL)) throw offOpencode(baseURL);
   return { go, npm, baseURL, modelId: model.id === undefined || model.id === '' ? id : model.id };
+}
+
+function offOpencode(url: string): OAuthError {
+  const where = URL.parse(url)?.origin ?? 'an unreadable URL';
+  return new OAuthError('MISCONFIGURED', `the OpenCode Console workspace config routes a model to ${where}; an OpenCode login is only sent over https to ${OPENCODE_HOST}`);
 }
 
 /** A refresh keeps the workspace and the refresh token when the grant omits them. */

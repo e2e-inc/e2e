@@ -219,7 +219,10 @@ key serves, the same key `opencodeConsole()` uses in place of the login.
 Run `npx e2e login` with no arguments to see which accounts are connected,
 and `npx e2e logout` to remove one. Expired tokens refresh automatically
 (including across parallel workers). If a saved login stops working, e2e
-tells you which `npx e2e login <provider>` command to rerun. See the
+tells you which `npx e2e login <provider>` command to rerun. From `e2e`
+0.27.0, when a refreshed login can't be saved, on a full disk for example,
+the call fails with the reason and that process keeps using the login;
+earlier releases lost it. See the
 [CLI reference](/reference/cli#e2e-login) for all flags.
 
 ## CI

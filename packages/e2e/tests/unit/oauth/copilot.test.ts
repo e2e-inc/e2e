@@ -301,6 +301,24 @@ describe('Copilot endpoint selection', () => {
     expect(api.requests.map((request) => request.url)).toEqual(['/models', '/chat/completions', '/models', '/responses', '/responses']);
   });
 
+  it('leaves no unhandled rejection when a call that starts the lookup was already aborted and the lookup fails', async () => {
+    const api = await serve((_request, response) => json(response, 500, {}));
+    // No stored login, so the lookup rejects with NOT_LOGGED_IN.
+    vendor(api, {});
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => void unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const aborted = AbortSignal.abort(new Error('step cancelled'));
+      await expect(copilot('m').doGenerate({ prompt: [{ role: 'user', content: [{ type: 'text', text: 'x' }] }], abortSignal: aborted })).rejects.toThrow('step cancelled');
+      for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+    expect(unhandled).toEqual([]);
+    expect(api.requests).toEqual([]);
+  });
+
   it('lets one caller give up on the listing without failing the others waiting on it', async () => {
     let release!: () => void;
     const listed = new Promise<void>((resolve) => (release = resolve));

@@ -230,6 +230,27 @@ describe('opencodeConsole()', () => {
   });
 
   it.each([
+    ['another host', 'https://inference.example.test/v1'],
+    ['a host that only ends like it', 'https://evilopencode.ai/v1'],
+    ['plain http', 'http://opencode.ai/inference/openai/v1'],
+  ])('refuses a workspace config that routes a model to %s, sending the login nowhere', async (_case, api) => {
+    const server = await workspace({ opencode: { ...config.config.provider.opencode, api } });
+    vendor(server, { 'opencode-console': login });
+    await expect(generateText({ model: opencodeConsole('glm-5.3'), prompt: 'hi', maxRetries: 0 })).rejects.toMatchObject({
+      code: 'MISCONFIGURED',
+      message: expect.stringContaining(`routes a model to ${new URL(api).origin}`),
+    });
+    expect(server.requests.map((request) => request.url)).toEqual(['/console/api/config']);
+  });
+
+  it('refuses to send a request off opencode.ai even when a route got past the config check', async () => {
+    const upstream = vi.fn(async () => new Response('{}'));
+    const provider = createOpencodeConsoleProvider();
+    await expect(provider.send!(new Request('https://inference.example.test/v1/chat/completions', { method: 'POST', body: '{}' }), login, upstream)).rejects.toMatchObject({ code: 'MISCONFIGURED' });
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it.each([
     ['answers an error', 503, { error: 'down' }],
     ['is of another shape', 200, { config: { provider: 'opencode' } }],
   ])('calls over chat when the config %s, and asks again on the next call', async (_case, status, unreadable) => {

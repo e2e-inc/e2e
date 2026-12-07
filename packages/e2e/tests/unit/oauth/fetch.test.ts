@@ -221,6 +221,62 @@ describe('createOAuthFetch', () => {
     expect(api.requests.map((request) => request.headers['authorization'])).toEqual(['Bearer fresh-1', 'Bearer fresh-1']);
   });
 
+  it('shares one refresh between model instances that each read the same environment variable', async () => {
+    const api = await serve((_request, response) => json(response, 200, {}));
+    const snapshot = JSON.stringify({ test: { access: 'stale', refresh: 'rt-0', expires: Date.now() + 1_000 } });
+    const testProvider = provider();
+    // Each model constructor builds its own store over the variable.
+    const first = createOAuthFetch(testProvider, { store: new EnvCredentialStore(snapshot), userAgent: 'p' });
+    const second = createOAuthFetch(testProvider, { store: new EnvCredentialStore(snapshot), userAgent: 'p' });
+    await first(api.url);
+    await second(api.url);
+    expect(testProvider.refreshes).toEqual(['rt-0']);
+    expect(api.requests.map((request) => request.headers['authorization'])).toEqual(['Bearer fresh-1', 'Bearer fresh-1']);
+  });
+
+  it('keeps a renewed login the store failed to save, reports the failure, and saves it on the next refresh', async () => {
+    const api = await serve((_request, response) => json(response, 200, {}));
+    const store = new MemoryCredentialStore({ test: { access: 'stale', refresh: 'rt-0', expires: Date.now() + 1_000 } });
+    const replace = store.replace.bind(store);
+    store.replace = async () => {
+      throw new Error('ENOSPC: no space left on device');
+    };
+    const testProvider = provider({
+      async refresh(credentials) {
+        if (testProvider.refreshes.includes(credentials.refresh)) throw new OAuthError('LOGIN_REQUIRED', `refresh token ${credentials.refresh} was already used`);
+        testProvider.refreshes.push(credentials.refresh);
+        const n = testProvider.refreshes.length;
+        // The first renewal lapses at once, so the next call refreshes the kept login again.
+        return { access: `fresh-${n}`, refresh: `rt-${n}`, expires: n === 1 ? Date.now() : Date.now() + 3_600_000 };
+      },
+    });
+    const fetch = createOAuthFetch(testProvider, { store, userAgent: 'p', loginHint: 'run `npx e2e login test`' });
+    await expect(fetch(api.url)).rejects.toMatchObject({
+      code: 'FLOW_FAILED',
+      message: 'the renewed Test login could not be saved (ENOSPC: no space left on device); this process keeps using it, other processes have to run `npx e2e login test`',
+    });
+    store.replace = replace;
+    await fetch(api.url);
+    expect(testProvider.refreshes).toEqual(['rt-0', 'rt-1']);
+    expect(api.requests.map((request) => request.headers['authorization'])).toEqual(['Bearer fresh-2']);
+    expect(await store.get('test')).toMatchObject({ access: 'fresh-2', refresh: 'rt-2' });
+  });
+
+  it('drops a kept login once a login replaces the one it stood in for', async () => {
+    const api = await serve((_request, response) => json(response, 200, {}));
+    const store = new MemoryCredentialStore({ test: { access: 'stale', refresh: 'rt-0', expires: Date.now() + 1_000 } });
+    store.replace = async () => {
+      throw new Error('EACCES: permission denied');
+    };
+    const testProvider = provider();
+    const fetch = createOAuthFetch(testProvider, { store, userAgent: 'p' });
+    await expect(fetch(api.url)).rejects.toMatchObject({ code: 'FLOW_FAILED' });
+    await fetch(api.url);
+    await store.set('test', { access: 'signed-in', refresh: 'rt-new', expires: Date.now() + 3_600_000 });
+    await fetch(api.url);
+    expect(api.requests.map((request) => request.headers['authorization'])).toEqual(['Bearer fresh-1', 'Bearer signed-in']);
+  });
+
   it('fails with LOGIN_REQUIRED and the hint when the refresh token is rejected for good', async () => {
     const store = new MemoryCredentialStore({ test: { access: 'stale', refresh: 'rt-0', expires: Date.now() + 1_000 } });
     const testProvider = provider();
