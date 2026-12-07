@@ -96,13 +96,16 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
       const hostPath = request.env['PATH'] ?? '';
       const configured = options.simRemote ?? request.env['SIM_REMOTE_BIN']?.trim();
       // A path is relative to the project, not to this process's directory; every later process gets it absolute.
-      const bin = configured ? path.resolve(request.projectRoot, configured) : await pinnedSimRemote(request.signal);
+      // Worker slots acquire in parallel: they share one download in flight; later calls find it cached.
+      const bin = configured ? path.resolve(request.projectRoot, configured) : await (simRemoteDownload ??= pinnedSimRemote(request.signal).finally(() => {
+        simRemoteDownload = undefined;
+      }));
       if (!await access(bin, constants.X_OK).then(() => true, () => false)) {
-        throw new ConfigurationError('INVALID_CONFIG', `argent() cannot run sim-remote: ${bin} is not an executable. Fix SIM_REMOTE_BIN or the simRemote option, or unset both to use the sim-remote the provider downloads`);
+        throw new ConfigurationError('INVALID_CONFIG', `argent() cannot run sim-remote: ${bin} is not an executable${configured?.includes('/') === false ? ' (a bare name is a file in the project root; PATH is not searched)' : ''}. Fix SIM_REMOTE_BIN or the simRemote option, or unset both to use the sim-remote the provider downloads`);
       }
       if (path.basename(bin) !== 'sim-remote') {
-        // sim-remote 1.0.1 starts its daemon by that name: under another it runs whichever `sim-remote` is on PATH.
-        throw new ConfigurationError('INVALID_CONFIG', `sim-remote must be installed under the name \`sim-remote\` (rename the downloaded sim-remote-<target> file), not ${bin}: sim-remote 1.0.1 starts its daemon by that name`);
+        // sim-remote starts its daemon by that name: under another it runs whichever `sim-remote` is on PATH.
+        throw new ConfigurationError('INVALID_CONFIG', `sim-remote must be installed under the name \`sim-remote\` (rename a downloaded sim-remote-<target> file), not ${bin}: sim-remote starts its daemon by that name`);
       }
       request.signal.throwIfAborted();
 
@@ -300,18 +303,20 @@ async function releaseRunner(version: string, signal: AbortSignal): Promise<stri
  * pinned here and kept in the cache. It is written whole under a temporary name and renamed into
  * place, so parallel workers never run a partial file and a bad download is never cached.
  */
+let simRemoteDownload: Promise<string> | undefined;
+
 async function pinnedSimRemote(signal: AbortSignal): Promise<string> {
   const { version, assets } = SIM_REMOTE;
   const asset = assets[`${process.platform}-${process.arch}`];
   if (asset === undefined) {
-    throw new ConfigurationError('INVALID_CONFIG', `argent() has no sim-remote for ${process.platform} ${process.arch}: sim-remote ships for Apple silicon Macs and Linux x86_64 or arm64. Set SIM_REMOTE_BIN to a sim-remote that runs here`);
+    throw new ConfigurationError('INVALID_CONFIG', `argent() has no sim-remote for ${process.platform} ${process.arch}: sim-remote ships for Apple silicon Macs and Linux x86_64 or arm64 only`);
   }
   const bin = path.join(cacheDir(), `sim-remote-${version}`, 'sim-remote');
   if (await access(bin, constants.X_OK).then(() => true, () => false)) return bin;
   const url = `https://github.com/software-mansion/sim-remote-releases/releases/download/v${version}/${asset.name}`;
   const file = await download(url, signal).then(async (response) => Buffer.from(await response.arrayBuffer())).catch((cause: unknown) => {
     if (signal.aborted) throw signal.reason;
-    throw new Error(`argent() could not download sim-remote ${version} from ${url}: ${messageOf(cause)}. Set SIM_REMOTE_BIN to a sim-remote ${version} to run without github.com`, { cause });
+    throw new Error(`argent() could not download sim-remote ${version} from ${url}: ${messageOf(cause)}. It is downloaded once per machine and cached in ${cacheDir()}; in CI, cache that directory`, { cause });
   });
   if (createHash('sha256').update(file).digest('hex') !== asset.sha256) throw new Error(`sim-remote ${version} from ${url} does not match the sha256 @e2e-dev/argent pins for it`);
   await mkdir(path.dirname(bin), { recursive: true });

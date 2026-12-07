@@ -142,7 +142,7 @@ it('refuses a machine sim-remote ships no build for as a configuration error, wi
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   Object.defineProperty(process, 'arch', { value: 'x64' });
   try {
-    await expect(argent().acquire(request({}, { SIM_REMOTE_BIN: undefined }))).rejects.toMatchObject({ name: 'ConfigurationError', code: 'INVALID_CONFIG', message: expect.stringMatching(/SIM_REMOTE_BIN/) });
+    await expect(argent().acquire(request({}, { SIM_REMOTE_BIN: undefined }))).rejects.toMatchObject({ name: 'ConfigurationError', code: 'INVALID_CONFIG', message: expect.stringMatching(/Apple silicon Macs and Linux/) });
   } finally {
     Object.defineProperty(process, 'platform', { value: platform });
     Object.defineProperty(process, 'arch', { value: arch });
