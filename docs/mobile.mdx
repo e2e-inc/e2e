@@ -885,7 +885,8 @@ installs `app.appPath`) in an `auto: true` worker fixture before
 `app.open()`, use a device provider that installs the build, or fix the
 bundle id. This code is from `@e2e-dev/mobile` 0.14.0: earlier releases fail
 with `ENGINE_FAILURE`. On an iOS simulator, opening a dotted bundle id the
-device does not have, with no `app.permissions` to set, still fails as
+device does not have, with no `app.permissions` to set, or on a physical iPhone
+without `relaunch`, still fails as
 `ENGINE_FAILURE`: agent-device launches it without an install check.
 
 **`device.installApp()` can't detect the Android package.** If agent-device
