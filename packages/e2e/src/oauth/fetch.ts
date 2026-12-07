@@ -72,11 +72,13 @@ export function createOAuthFetch<Credentials extends OAuthCredentials>(
   const remedy = options.loginHint ?? 'sign in again';
 
   async function current(): Promise<Credentials> {
+    const before = shared.renewed.get(provider.id);
     const stored = await store.get(provider.id);
     // What this process renewed wins while the source still holds the login it stands in for; a login or logout meanwhile wins over it.
     const kept = shared.renewed.get(provider.id);
     if (kept !== undefined) {
-      if (sameLogin(stored, kept.over)) return known(kept.credentials as Credentials);
+      // One renewed while the store answered is newer than `stored`, whatever `stored` holds.
+      if (kept !== before || sameLogin(stored, kept.over)) return known(kept.credentials as Credentials);
       shared.renewed.delete(provider.id);
     }
     if (stored === undefined) {

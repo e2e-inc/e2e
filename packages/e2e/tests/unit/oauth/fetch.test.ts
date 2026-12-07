@@ -278,6 +278,36 @@ describe('createOAuthFetch', () => {
     expect(api.requests.map((request) => request.headers['authorization'])).toEqual(['Bearer fresh-1', 'Bearer signed-in']);
   });
 
+  it('keeps a login renewed while a slow store read was answering, over what that read returns', async () => {
+    const api = await serve((_request, response) => json(response, 200, {}));
+    const store = new MemoryCredentialStore({ test: { access: 'old', refresh: 'rt-old', expires: Date.now() + 3_600_000 } });
+    store.replace = async () => {
+      throw new Error('ENOSPC: no space left on device');
+    };
+    // The next read returns what the store held when it started, once released.
+    const get = store.get.bind(store);
+    let release: (() => void) | undefined;
+    let held: Promise<void> | undefined = new Promise<void>((resolve) => (release = resolve));
+    store.get = async (id) => {
+      const value = await get(id);
+      const wait = held;
+      held = undefined;
+      await wait;
+      return value;
+    };
+    const testProvider = provider();
+    const fetch = createOAuthFetch(testProvider, { store, userAgent: 'p' });
+    const slow = fetch(api.url);
+    // Meanwhile a login lands, expiring, and another call renews it but cannot save the result.
+    await store.set('test', { access: 'signed-in', refresh: 'rt-signed-in', expires: Date.now() + 1_000 });
+    await expect(fetch(api.url)).rejects.toMatchObject({ code: 'FLOW_FAILED' });
+    release!();
+    await slow;
+    await fetch(api.url);
+    expect(testProvider.refreshes).toEqual(['rt-signed-in']);
+    expect(api.requests.map((request) => request.headers['authorization'])).toEqual(['Bearer fresh-1', 'Bearer fresh-1']);
+  });
+
   it('fails with LOGIN_REQUIRED and the hint when the refresh token is rejected for good', async () => {
     const store = new MemoryCredentialStore({ test: { access: 'stale', refresh: 'rt-0', expires: Date.now() + 1_000 } });
     const testProvider = provider();
