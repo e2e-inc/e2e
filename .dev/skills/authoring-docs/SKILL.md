@@ -141,10 +141,7 @@ group in `docs/docs.json`. Don't add a separate "Deep dive" group.
 (Examples), never into a group nested inside another group. Each level
 hides pages behind one more click and makes the sidebar harder to scan.
 When a group grows long, merge pages or move some into a group they fit
-better; don't add a sub-group. The one exception is Integrations: a new
-integration page goes into the sub-group for its kind (Browsers, Devices,
-Browsers and devices, Email, API emulators), and a new sub-group there is
-only for a kind none of them covers.
+better; don't add a sub-group.
 
 ## Unreleased APIs
 
