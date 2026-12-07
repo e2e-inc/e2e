@@ -2593,7 +2593,7 @@ describe('perform', () => {
       let pressed = false;
       h.fake.respond('capture.snapshot', () => ({
         ...SETTINGS_SNAPSHOT,
-        nodes: [...base, row('@e6', 6, 170, extra), ...(pressed ? [] : [row('@e7', 7, 214, extra)])],
+        nodes: [...base, ...(pressed ? [row('@e7', 7, 170, extra)] : [row('@e6', 6, 170, extra), row('@e7', 7, 214, extra)])],
       }));
       h.fake.respond('interactions.press', () => {
         pressed = true;

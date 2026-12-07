@@ -964,6 +964,7 @@ point the click lands on still fails `ACTION_FAILED`.
 | Throws | When |
 | --- | --- |
 | `ACTION_FAILED` | The control's checked state did not change after the click or tap before the timeout. A device control that stood among lookalikes, or that the read after the tap cannot find, passes unconfirmed; only one found still in its old state fails, which includes a lookalike or a control with its test id that takes its place. |
+| `UNSUPPORTED_CAPABILITY` | On a device, the matched toggle exposes no checked state, so the tap would flip it blind. Thrown before the tap. |
 
 #### `uncheck`
 
@@ -978,6 +979,7 @@ await screen.getByRole('checkbox', 'Remember me').uncheck();
 | Throws | When |
 | --- | --- |
 | `ACTION_FAILED` | A checked radio button (on the web, a native one; on a device, any radio), which only another radio in its group clears, or a control whose checked state did not change after the click or tap before the timeout. A device control that stood among lookalikes, or that the read after the tap cannot find, passes unconfirmed; only one found still in its old state fails, which includes a lookalike or a control with its test id that takes its place. |
+| `UNSUPPORTED_CAPABILITY` | On a device, the matched toggle exposes no checked state, so the tap would flip it blind. Thrown before the tap. |
 
 #### `selectOption`
 
