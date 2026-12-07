@@ -136,6 +136,15 @@ Guides and deep dives are the same kind of page. A walkthrough of one task
 (`docs/security.mdx`, `docs/self-healing.mdx`) both go in the one "Guides"
 group in `docs/docs.json`. Don't add a separate "Deep dive" group.
 
+**Keep the sidebar flat.** A page goes straight into a top-level group in
+`docs/docs.json`, never into a group nested inside another group. Each
+level hides pages behind one more click and makes the sidebar harder to
+scan. When a group grows long, split it into two top-level groups or merge
+pages; don't add a sub-group. The one exception is Integrations: a new
+integration page goes into the sub-group for its kind (Browsers, Devices,
+Browsers and devices, Email, API emulators), and a new sub-group there is
+only for a kind none of them covers.
+
 ## Unreleased APIs
 
 **Mark every API you document before it's on npm with the version that
