@@ -1394,8 +1394,8 @@ export interface EngineScreens {
 - An `id` is never reused within an attempt, and is never `FIRST_SCREEN`'s
   value, `first`.
 - Once the first screen has closed it stays closed, until the session has no
-  open screen and a navigation opens one. `open` never opens the first
-  screen.
+  open screen and a navigation, or `open` with none open, opens one. The
+  screen `open` returns is never the first.
 
 | Throws | When |
 | --- | --- |

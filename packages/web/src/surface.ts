@@ -827,7 +827,7 @@ export class PlaywrightSurface {
   async targetOf(operation: OperationContext, options: OpenPage = {}): Promise<TabTarget> {
     this.latch.throwPending();
     const target = await this.requireSession().readyTarget(operation.screen, options);
-    if (operation.signal.aborted) throw connectionAbort(operation.signal, 'tab setup');
+    target.checkpoint(operation.signal, 'tab setup')();
     return target;
   }
 
@@ -1018,9 +1018,10 @@ export class PlaywrightSurface {
    * when it is next shown or named.
    */
   resize(size: ViewportSize, operation: OperationContext): Promise<void> {
-    return this.acted(operation, this.guard(operation, 'resize', async () => {
+    return this.acted(operation, this.guard(operation, 'resize', async (currentOperation) => {
       await this.setViewport(size);
-      if (operation.screen !== undefined) await this.targetOf(operation);
+      if (currentOperation.signal.aborted) throw connectionAbort(currentOperation.signal, 'resize');
+      if (operation.screen !== undefined) await this.targetOf(currentOperation);
     }));
   }
 
