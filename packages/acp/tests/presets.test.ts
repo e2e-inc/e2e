@@ -115,6 +115,24 @@ await import(${JSON.stringify(new URL('./fixtures/scripted-agent.ts', import.met
   return { executor, log };
 }
 
+it.skipIf(process.platform === 'win32')('routes the agy command through its MCP permissions and registers its key', async () => {
+  const directory = project();
+  const command = join(directory, 'agy');
+  const log = join(directory, 'agent.jsonl');
+  const key = `gemini-${randomUUID()}`;
+  symlinkSync(process.execPath, join(directory, 'node'));
+  writeFileSync(command, `#!/usr/bin/env node\nimport ${JSON.stringify(new URL('./fixtures/scripted-agent.ts', import.meta.url).href)};\n`, { mode: 0o755 });
+  const executor = acp({ command, args: ['acp'], env: {
+    PATH: directory,
+    GEMINI_API_KEY: key,
+    ACP_STDIO_ONLY: '1',
+    ACP_LOG: log,
+    ACP_SCRIPT: JSON.stringify([[{ own: 'Conclude', name: 'mcp_{server}_complete_step', kind: 'other', startsBeforePermission: true }, pass]]),
+  } });
+  expect(redactSecrets(key)).toBe('<secret:GEMINI_API_KEY>');
+  expect(await runStep(executor, log)).toContainEqual({ permission: 'Conclude', outcome: { outcome: 'selected', optionId: 'yes' } });
+});
+
 describe('Devin through acp()', () => {
   it('reports how to install Devin when PATH has no executable', async () => {
     await expect(acp({ command: 'devin', args: ['acp'], env: { PATH: project() } }).runStep(stepContext())).rejects.toMatchObject({

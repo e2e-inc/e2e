@@ -27,6 +27,8 @@ export default {
 - `acp({ command, args, env })` starts an ACP command. For Devin, install the
   CLI and run `devin auth login` or set `WINDSURF_API_KEY`. Use
   `acp({ command: 'devin', args: ['acp', '--model', 'swe'] })` as the executor.
+  For Antigravity, sign in with `agy acp --login` and use
+  `acp({ command: 'agy', args: ['acp'] })`.
 
 The runner records every action, so steps replay from the cache without the
 agent. See the [guide](https://e2e.com/docs/subscriptions#use-your-coding-agent) for options,

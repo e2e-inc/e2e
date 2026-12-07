@@ -280,11 +280,14 @@ earlier replies, and the config's `system` text.
 | A [subscription login](/subscriptions) the run sends | `<provider>.access-token`, `<provider>.refresh-token` |
 | The login `codex()` finds in `auth.json` under the agent's `CODEX_HOME`, or `.codex` in its home | `codex.api-key`, `codex.id-token`, `codex.access-token`, `codex.refresh-token` |
 | The API key in an explicit `DEFAULT_AUTH_REQUEST` that `codex()` sends to its adapter | `codex.api-key` |
+| `GEMINI_API_KEY` when `acp()` starts the `agy` executable | `GEMINI_API_KEY` |
 | A key you register with [`registerProviderKey`](/executors#provider-keys) | The name you give |
 
 Redaction of `WINDSURF_API_KEY` is available from `e2e` 0.27.0.
 When `acp()` starts the `devin` executable, it also registers the key with
 older compatible versions of `e2e`.
+Redaction of `GEMINI_API_KEY` for Antigravity is available from
+`@e2e-dev/acp` 0.1.6.
 
 | Rule | Detail |
 | --- | --- |

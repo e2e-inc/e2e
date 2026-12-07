@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
 import { AgentError, type ExecutorExtension, type JsonValue, type StepExecutor, type StepExecutorContext, type StepVerdict } from 'e2e';
-import { BASE_RULES, redactSecrets, redactStepText, registerProviderKeys, VERDICT_RULES } from 'e2e/agent';
+import { BASE_RULES, redactSecrets, redactStepText, registerProviderKey, registerProviderKeys, VERDICT_RULES } from 'e2e/agent';
 import { ConfigurationError } from 'e2e/engine';
 import { claudeCodeLaunch, codexLaunch, devinLaunch, registerDevinKey, registerSavedCodexLogin } from './presets.ts';
 import { holdSession, type HeldSession } from './held.ts';
@@ -20,7 +20,7 @@ The rules below are for each step. A step ends when you call complete_step; then
 const RULES = `${SESSION_RULES}\n\n${BASE_RULES}\n\n${VERDICT_RULES}`;
 
 /** How Devin reaches the step tools through its MCP wrappers. */
-const DEVIN_MCP_RULES = `Use mcp_list_tools on the ${MCP_SERVER_NAME} server to discover the step tools. Call them through mcp_call_tool on that server, including complete_step. Use only that MCP server.`;
+const DEVIN_MCP_RULES = `Use mcp_list_tools on the ${MCP_SERVER_NAME} server to discover the step tools. Call the tools on that server, including complete_step. If a tool is not exposed directly, call it through mcp_call_tool on the same server.`;
 
 /** How long a step waits for the turn of a step the runner gave up on to stop. */
 const LAST_TURN_GRACE_MS = 5_000;
@@ -48,6 +48,8 @@ export function acp(options: AcpOptions): StepExecutor {
       "acp() takes { command, args }, e.g. acp({ command: 'agent', args: ['acp'] }), or use claudeCode() or codex()",
     );
   }
+  const commandName = basename(options.command);
+  const executable = process.platform === 'win32' ? commandName.toLowerCase().replace(/\.exe$/, '') : commandName;
   const launch: AgentLaunch = {
     command: options.command,
     args: options.args ?? [],
@@ -55,10 +57,9 @@ export function acp(options: AcpOptions): StepExecutor {
     model: options.model,
     mode: options.mode,
     sessionMeta: options.sessionMeta,
+    ...(executable === 'agy' ? { adapter: 'antigravity', signIn: 'run `agy acp --login`' } : {}),
   };
-  const executable = basename(options.command);
-  const isDevin = process.platform === 'win32' ? /^devin(?:\.exe)?$/i.test(executable) : executable === 'devin';
-  if (isDevin) {
+  if (executable === 'devin') {
     return executor(options.name ?? 'acp', options, {
       launch: async () => devinLaunch(launch),
       registerLogin: () => registerDevinKey(options.env),
@@ -66,7 +67,10 @@ export function acp(options: AcpOptions): StepExecutor {
       extra: {},
     });
   }
-  return executor(options.name ?? 'acp', options, { launch: async () => launch, registerLogin: NO_LOGIN, extra: {} });
+  const registerLogin = executable === 'agy'
+    ? () => registerProviderKey('GEMINI_API_KEY', options.env?.['GEMINI_API_KEY'] ?? process.env['GEMINI_API_KEY'])
+    : NO_LOGIN;
+  return executor(options.name ?? 'acp', options, { launch: async () => launch, registerLogin, extra: {} });
 }
 
 /** Claude Code through Zed's adapter (`@agentclientprotocol/claude-agent-acp`), signed in with your `claude` login. */

@@ -51,7 +51,7 @@ export interface ToolServer {
 }
 
 /** Starts the tool server on an ephemeral 127.0.0.1 port. The MCP SDK loads here, with the first server, not with the config. */
-export async function serveTools(tools: readonly ServedTool[]): Promise<ToolServer> {
+export async function serveTools(tools: readonly ServedTool[], name = MCP_SERVER_NAME): Promise<ToolServer> {
   const [{ createMcpHandler, McpServer }, { serveStdio, StdioServerTransport }] = await Promise.all([
     import('@modelcontextprotocol/server'),
     import('@modelcontextprotocol/server/stdio'),
@@ -59,7 +59,7 @@ export async function serveTools(tools: readonly ServedTool[]): Promise<ToolServ
   const route = `/${randomUUID()}/mcp`;
   /** An MCP instance with the same tool catalog for either transport. */
   const factory = () => {
-    const server = new McpServer({ name: MCP_SERVER_NAME, version: '1' }, { capabilities: { tools: {} } });
+    const server = new McpServer({ name, version: '1' }, { capabilities: { tools: {} } });
     for (const tool of tools) {
       server.registerTool(
         tool.name,
@@ -126,7 +126,7 @@ export async function serveTools(tools: readonly ServedTool[]): Promise<ToolServ
     stdioConfig() {
       if (!stdioEnabled) http.on('upgrade', upgrade);
       stdioEnabled = true;
-      return { name: MCP_SERVER_NAME, command: process.execPath, args: [STDIO_RELAY], env: [{ name: 'E2E_ACP_MCP_URL', value: url }] };
+      return { name, command: process.execPath, args: [STDIO_RELAY], env: [{ name: 'E2E_ACP_MCP_URL', value: url }] };
     },
     failed,
     close: async () => {

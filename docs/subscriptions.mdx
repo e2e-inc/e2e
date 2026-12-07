@@ -369,6 +369,10 @@ run `brew upgrade --cask devin-cli`.
 the step tools over HTTP if it advertises HTTP support for MCP. Otherwise,
 it connects over stdio, available from `@e2e-dev/acp` 0.1.6.
 
+For [Antigravity CLI](https://antigravity.google/docs/cli/acp/), sign in
+with `agy acp --login`, then use `acp({ command: 'agy', args: ['acp'] })`
+as the executor. Available from `@e2e-dev/acp` 0.1.6.
+
 The executors also take these options.
 
 | Option | What it does |
@@ -402,6 +406,9 @@ e2e fails the step and closes the session.
   MCP servers. System and organization policy can still apply. Devin can run
   built-in reads and searches such as `read` and `grep` without asking under
   your account's OS permissions.
+- **Antigravity** uses a unique MCP server name for each session. e2e checks
+  that each programmatic tool name belongs to that server and names an offered
+  tool. Antigravity can still load its own tools and settings.
 </Accordion>
 
 ### Secrets

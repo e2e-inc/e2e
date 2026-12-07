@@ -37,13 +37,15 @@ type Move =
   | { readonly call: string; readonly on?: string; readonly args?: Record<string, unknown> }
   /** Calls sent at once, the way an agent batches parallel tool calls. */
   | { readonly batch: readonly { readonly call: string; readonly args?: Record<string, unknown> }[] }
-  /** `requestMeta` goes on the permission request only; `status` is reported for the call after the answer. */
+  /** `requestMeta` goes on the request only. `{server}` in the name or title expands to the injected server name. */
   | {
       readonly own: string;
+      readonly name?: string;
       readonly kind?: string;
       readonly rawInput?: Record<string, unknown>;
       readonly meta?: Record<string, unknown>;
       readonly requestMeta?: Record<string, unknown>;
+      readonly startsBeforePermission?: boolean;
       readonly status?: 'completed' | 'failed';
     }
   /** `in_progress` leaves the tool running for the rest of the turn. */
@@ -200,6 +202,7 @@ if (exitDelayMs > 0) {
 }
 
 let mcp: Client | undefined;
+let mcpServerName = '';
 /** The screen lines the agent read this turn, newest first: each tool result's changes, then the prompt's screen. */
 let screen = '';
 let turn = 0;
@@ -220,6 +223,7 @@ agent()
   .onRequest(methods.agent.session.new, async ({ params }) => {
     if (process.env['ACP_AUTH_REQUIRED'] === '1') throw new RequestError(-32000, 'Authentication required');
     const server = params.mcpServers[0]!;
+    mcpServerName = server.name;
     const transport = 'command' in server
       ? new StdioClientTransport({ command: server.command, args: server.args, env: Object.fromEntries(server.env.map(({ name, value }) => [name, value])) })
       : new StreamableHTTPClientTransport(new URL((server as Extract<McpServer, { type: 'http' }>).url));
@@ -287,24 +291,30 @@ agent()
       } else if ('fail' in move) {
         throw RequestError.internalError({ message: move.fail });
       } else if ('own' in move) {
+        const title = move.own.replaceAll('{server}', mcpServerName);
+        const name = move.name?.replaceAll('{server}', mcpServerName);
         const toolCall = {
-          toolCallId: `own-${turn}-${move.own}`,
-          title: move.own,
+          toolCallId: `own-${turn}-${title}`,
+          title,
+          ...(name === undefined ? {} : { name }),
           ...(move.kind === undefined ? {} : { kind: move.kind as 'execute' }),
           ...(move.rawInput === undefined ? {} : { rawInput: move.rawInput }),
           ...(move.meta === undefined ? {} : { _meta: move.meta }),
         };
-        await client.notify(methods.client.session.update, { sessionId: 's1', update: { sessionUpdate: 'tool_call', ...toolCall } });
+        await client.notify(methods.client.session.update, {
+          sessionId: 's1',
+          update: { sessionUpdate: 'tool_call', ...toolCall, ...(move.startsBeforePermission === true ? { status: 'in_progress' } : {}) },
+        });
         const answer: RequestPermissionResponse = await client.request(methods.client.session.requestPermission, {
           sessionId: 's1',
-          toolCall,
+          toolCall: { ...toolCall, ...(move.startsBeforePermission === true ? { status: 'pending' } : {}) },
           ...(move.requestMeta === undefined ? {} : { _meta: move.requestMeta }),
           options: [
             { optionId: 'yes', name: 'Allow', kind: 'allow_once' },
             { optionId: 'no', name: 'Reject', kind: 'reject_once' },
           ],
         });
-        log({ permission: move.own, outcome: answer.outcome });
+        log({ permission: title, outcome: answer.outcome });
         if (move.status !== undefined) {
           await client.notify(methods.client.session.update, { sessionId: 's1', update: { sessionUpdate: 'tool_call_update', toolCallId: toolCall.toolCallId, status: move.status } });
         }

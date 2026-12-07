@@ -33,13 +33,15 @@ describe('Devin ACP session tools', () => {
   it('accepts discovery and tool calls on the step server', async () => {
     const { report, log, ownTool } = await turn([
       { ran: 'list servers', meta: meta('mcp_list_servers', {}) },
-      { ran: 'list tools', rawInput: scope, meta: meta('mcp_list_tools'), updateMeta: { 'cognition.ai/mcpResultMeta': {} } },
+      { ran: 'list tools', rawInput: scope, meta: { 'cognition.ai/inferenceToolName': 'mcp_list_tools' }, updateMeta: { 'cognition.ai/mcpResultMeta': {} } },
       { ran: 'read resource', meta: meta('mcp_read_resource', { ...scope, resource_uri: 'mcp://status' }) },
       { own: 'approve observation', kind: 'execute', requestMeta: meta('mcp_call_tool', observation), status: 'completed' },
+      { own: 'approve a direct MCP tool', meta: { ...meta('mcp__e2e_step__observe'), 'cognition.ai/inferenceToolName': 'mcp__e2e_step__observe' }, rawInput: {}, status: 'completed' },
       { ran: 'observe', kind: 'execute', rawInput: observation, meta: meta('mcp_call_tool') },
       { call: 'observe' },
     ]);
     expect(log).toContainEqual({ permission: 'approve observation', outcome: { outcome: 'selected', optionId: 'yes' } });
+    expect(log).toContainEqual({ permission: 'approve a direct MCP tool', outcome: { outcome: 'selected', optionId: 'yes' } });
     expect(log).toContainEqual(expect.objectContaining({ call: 'observe', result: expect.objectContaining({ content: [{ type: 'text', text: 'Current screen' }] }) }));
     expect(report.ran).toEqual([]);
     expect(report.rejected).toEqual([]);
@@ -55,6 +57,7 @@ describe('Devin ACP session tools', () => {
       { ran: 'list another server', meta: meta('mcp_list_tools', { server_name: 'other' }) },
       { ran: 'read another server', meta: meta('mcp_read_resource', { server_name: 'other', resource_uri: 'mcp://status' }) },
       { ran: 'conflicting metadata', rawInput: observation, meta: meta('mcp_call_tool', { ...observation, server_name: 'other' }) },
+      { ran: 'conflicting names', rawInput: observation, meta: { ...meta('mcp_call_tool'), 'cognition.ai/inferenceToolName': 'exec' } },
       { ran: 'read', kind: 'read', rawInput: observation, meta: meta('read') },
       { ran: 'grep', kind: 'search', meta: meta('grep') },
       { ran: 'exec', kind: 'execute', meta: meta('exec'), status: 'failed' },
@@ -92,5 +95,36 @@ describe('Devin ACP session tools', () => {
   it('keeps Devin judgment sessions tool-less', async () => {
     const { report } = await turn([{ ran: 'list servers', meta: meta('mcp_list_servers', {}) }], { adapter: 'devin' }, []);
     expect(report.ran).toEqual(['list servers']);
+  });
+});
+
+describe('Antigravity ACP session tools', () => {
+  it('allows an offered MCP tool that is reported in progress before its permission request', async () => {
+    const { report, log, ownTool } = await turn([
+      { own: 'Observe the screen', name: 'mcp_{server}_observe', kind: 'other', rawInput: { toolSummary: 'Read the screen' }, startsBeforePermission: true, status: 'completed' },
+      { call: 'observe' },
+    ], { adapter: 'antigravity' });
+    const server = (log.find((entry) => 'session' in entry)?.['session'] as { server: string } | undefined)?.server;
+    expect(server).toMatch(/^[a-zA-Z0-9-]+$/);
+    expect(log).toContainEqual({ permission: 'Observe the screen', outcome: { outcome: 'selected', optionId: 'yes' } });
+    expect(log).toContainEqual(expect.objectContaining({ call: 'observe', result: expect.objectContaining({ content: [{ type: 'text', text: 'Current screen' }] }) }));
+    expect(report.ran).toEqual([]);
+    expect(report.rejected).toEqual([]);
+    expect(ownTool).not.toHaveBeenCalled();
+  });
+
+  it('denies unknown, foreign, title-only, and built-in tools', async () => {
+    const { report, log, ownTool } = await turn([
+      { own: 'Unknown tool', name: 'mcp_{server}_unknown', kind: 'other', status: 'failed' },
+      { own: 'Foreign server', name: 'mcp_foreign_observe', kind: 'other', status: 'failed' },
+      { own: 'Run mcp_{server}_observe', kind: 'other', status: 'failed' },
+      { own: 'Built-in read', name: 'mcp_{server}_observe', kind: 'read', status: 'failed' },
+    ], { adapter: 'antigravity' });
+    const server = (log.find((entry) => 'session' in entry)?.['session'] as { server: string } | undefined)?.server;
+    const rejected = ['Unknown tool', 'Foreign server', `Run mcp_${server}_observe`, 'Built-in read'];
+    expect(log.filter((entry) => 'permission' in entry)).toEqual(rejected.map((permission) => ({ permission, outcome: { outcome: 'selected', optionId: 'no' } })));
+    expect(report.rejected).toEqual(rejected);
+    expect(report.ran).toEqual([]);
+    expect(ownTool).not.toHaveBeenCalled();
   });
 });

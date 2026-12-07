@@ -11,6 +11,7 @@
  */
 
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -49,7 +50,7 @@ const STDERR_KEPT = 65_536;
 
 /** How to start one agent and what its session gets. */
 export interface AgentLaunch {
-  readonly adapter?: 'devin';
+  readonly adapter?: 'devin' | 'antigravity';
   readonly command: string;
   readonly args: readonly string[];
   readonly env?: Readonly<Record<string, string>> | undefined;
@@ -141,8 +142,10 @@ export async function startSession(
     throw error;
   }
   let server: ToolServer | undefined;
+  // Antigravity separates the server and tool with one underscore. A unique name without underscores makes that boundary unambiguous.
+  const serverName = launch.adapter === 'antigravity' ? `e2e${randomBytes(8).toString('hex')}` : MCP_SERVER_NAME;
   // Started before anything can fail, so teardown can close it even when the startup race is lost while it binds.
-  const serving = serveTools(tools);
+  const serving = serveTools(tools, serverName);
   serving.catch(() => undefined);
   const toolServerFailed = serving.then(started => started.failed);
   toolServerFailed.catch(() => undefined);
@@ -184,7 +187,9 @@ export async function startSession(
   const startup = <T>(step: Promise<T>): Promise<T> => Promise.race([toolServerFailed, exited, aborted, step]);
 
   const ours = new Set(tools.map((tool) => tool.name));
-  const allowsTool: AllowsTool = (call, requestMeta) => isOurs(call, requestMeta, ours, launch.adapter);
+  const allowsTool: AllowsTool = launch.adapter === 'antigravity'
+    ? (call) => call.kind === 'other' && isNamedTool(call.name, `mcp_${serverName}_`, ours)
+    : (call, requestMeta) => isOurs(call, requestMeta, ours, launch.adapter);
   const calls = new Map<string, Partial<ToolCallUpdate>>();
   const turn: TurnState = { cost: undefined, text: '', own: { allowed: new Set(), rejected: new Map(), ran: new Map() } };
   const connection = client({ name: 'e2e' })
@@ -227,7 +232,7 @@ export async function startSession(
       agent.request(methods.agent.session.new, {
         cwd: prepared?.cwd ?? directory,
         mcpServers: [initialize.agentCapabilities?.mcpCapabilities?.http === true
-          ? { type: 'http', name: MCP_SERVER_NAME, url: server.url, headers: [] }
+          ? { type: 'http', name: serverName, url: server.url, headers: [] }
           : server.stdioConfig()],
         ...(launch.sessionMeta === undefined ? {} : { _meta: { ...launch.sessionMeta } }),
       }),
@@ -439,16 +444,20 @@ function isOurs(
   if (adapter === 'devin') return devinToolOf(toolCall, requestMeta, ours);
   const meta = (toolCall['_meta'] ?? {}) as { claudeCode?: { toolName?: unknown }; is_mcp_tool_call?: unknown };
   if (meta.claudeCode !== undefined) {
-    const name = meta.claudeCode.toolName;
-    const prefix = `mcp__${MCP_SERVER_NAME}__`;
-    return typeof name === 'string' && name.startsWith(prefix) && ours.has(name.slice(prefix.length));
+    return isNamedTool(meta.claudeCode.toolName, `mcp__${MCP_SERVER_NAME}__`, ours);
   }
   if (meta.is_mcp_tool_call === true || requestMeta?.['is_mcp_tool_approval'] === true) return mcpCallOf(toolCall.rawInput, ours);
   if (toolCall.kind != null && BUILT_IN_KINDS.has(toolCall.kind)) return false;
   return mcpCallOf(toolCall.rawInput, ours);
 }
 
+/** Checks a programmatic MCP name against the injected server and tool catalog. */
+function isNamedTool(name: unknown, prefix: string, ours: ReadonlySet<string>): boolean {
+  return typeof name === 'string' && name.startsWith(prefix) && ours.has(name.slice(prefix.length));
+}
+
 const DEVIN_TOOL_NAME = 'cognition.ai/toolName';
+const DEVIN_INFERENCE_TOOL_NAME = 'cognition.ai/inferenceToolName';
 const DEVIN_TOOL_ARGS = 'cognition.ai/toolArgs';
 
 /** Devin wraps MCP calls in named tools. Every reported input must target the same allowed scope. */
@@ -459,8 +468,11 @@ function devinToolOf(
 ): boolean {
   if (ours.size === 0) return false;
   const meta = call['_meta'];
-  const name = meta?.[DEVIN_TOOL_NAME] ?? requestMeta?.[DEVIN_TOOL_NAME];
-  if (requestMeta?.[DEVIN_TOOL_NAME] != null && requestMeta[DEVIN_TOOL_NAME] !== name) return false;
+  const names = [meta?.[DEVIN_TOOL_NAME], meta?.[DEVIN_INFERENCE_TOOL_NAME], requestMeta?.[DEVIN_TOOL_NAME], requestMeta?.[DEVIN_INFERENCE_TOOL_NAME]]
+    .filter((name) => name != null);
+  const name = names[0];
+  if (names.some((reported) => reported !== name)) return false;
+  if (isNamedTool(name, `mcp__${MCP_SERVER_NAME}__`, ours)) return true;
   const inputs = [call.rawInput, meta?.[DEVIN_TOOL_ARGS], requestMeta?.[DEVIN_TOOL_ARGS]].filter((input) => input != null);
   if (name === 'mcp_list_servers') return inputs.every((input) => recordOf(input) && Object.keys(input).length === 0);
   return inputs.length > 0 && inputs.every((input) => devinInputOf(name, input, ours));
