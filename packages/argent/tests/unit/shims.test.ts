@@ -1,6 +1,6 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -223,8 +223,9 @@ async function startRunner(env: Record<string, string>) {
   onTestFinished(() => stopGroup(shim.pid!));
   const calls = () => readFileSync(path.join(root, 'calls'), 'utf8').split('\n').filter(Boolean);
   const launched = () => readFileSync(path.join(root, 'launches'), 'utf8').split('\n').filter(Boolean);
+  const work = () => readdirSync(lease).filter((entry) => entry.startsWith('argent-xcodebuild-'));
   await until('the forward', () => calls().some((call) => call.startsWith('forward start')));
-  return { shim, exited, calls, launched };
+  return { shim, exited, lease, calls, launched, work };
 }
 
 it('launches the runner once its log stream has started, on another port after a failed listener, and forwards agent-device\'s port to it', async () => {
@@ -241,4 +242,100 @@ it('launches the runner once its log stream has started, on another port after a
     shim.kill('SIGTERM');
     await exited;
   }
+});
+
+it('tears the tunnel, the runner and the log stream down after the runner shim is SIGKILLed', async () => {
+  const { shim, exited, calls, work } = await startRunner({});
+  shim.kill('SIGKILL');
+  await exited;
+  await until('the janitor\'s teardown', () => work().length === 0);
+  expect(calls()).toEqual(expect.arrayContaining(['forward stop 41234', 'simctl terminate U1 dev.runner', 'stream stopped']));
+});
+
+it('makes no sim-remote call in the teardown of a released lease, whose session is logging out', async () => {
+  const { shim, exited, lease, calls, work } = await startRunner({});
+  await writeFile(path.join(lease, 'released'), '');
+  shim.kill('SIGKILL');
+  await exited;
+  await until('the janitor\'s teardown', () => work().length === 0);
+  const made = calls();
+  expect(made).toContain('stream stopped');
+  expect(made.filter((call) => call.startsWith('forward stop') || call.startsWith('simctl terminate'))).toEqual([]);
+});
+
+it('lays the release runner out where agent-device looks for its build-for-testing products', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'argent-xcodebuild-'));
+  roots.push(root);
+  const release = path.join(root, 'Runner.app');
+  await mkdir(release);
+  await writeFile(path.join(release, 'Info.plist'), 'runner info');
+  for (const symroot of [undefined, path.join(root, 'symroot')]) {
+    const derived = path.join(root, 'derived');
+    const products = symroot ?? path.join(derived, 'Build', 'Products');
+    await mkdir(products, { recursive: true });
+    await writeFile(path.join(products, 'stale.xctestrun'), '');
+    execFileSync(process.execPath, [path.join(shims, 'xcodebuild'), 'build-for-testing', '-derivedDataPath', derived, ...(symroot ? [`SYMROOT=${symroot}`] : [])], { env: { PATH: process.env.PATH, ARGENT_RUNNER_APP: release } });
+    const xctestruns = readdirSync(products).filter((entry) => entry.endsWith('.xctestrun'));
+    expect(xctestruns).toHaveLength(1);
+    const xctestrun = readFileSync(path.join(products, xctestruns[0]!), 'utf8');
+    for (const key of ['TestHostPath', 'UITargetAppPath']) {
+      const app = new RegExp(`<key>${key}</key><string>__TESTROOT__/([^<]+)</string>`).exec(xctestrun)?.[1];
+      expect(readFileSync(path.join(products, app!, 'Info.plist'), 'utf8')).toBe('runner info');
+    }
+  }
+});
+
+// A sim-remote recorder: it reports "Recording started" after FAKE_START_MS, ignoring SIGINT until
+// then as sim-remote does under a shell; on SIGINT it writes the movie to its last argument and exits.
+const FAKE_RECORDER = `#!/usr/bin/env node
+const fs = require('node:fs');
+const out = process.argv[process.argv.length - 1];
+const record = (line) => fs.appendFileSync(process.env.FAKE_CALLS, line + '\\n');
+record('running');
+process.on('SIGINT', () => {});
+process.on('SIGTERM', () => { record('SIGTERM'); process.exit(143); });
+setTimeout(() => {
+  process.removeAllListeners('SIGINT');
+  process.on('SIGINT', () => { record('SIGINT'); setTimeout(() => { fs.writeFileSync(out, 'movie'); process.exit(0); }, 300); });
+  console.log('Recording started');
+}, Number(process.env.FAKE_START_MS));
+setInterval(() => {}, 1000);
+`;
+
+async function startRecording(startMs: number) {
+  const root = await mkdtemp(path.join(tmpdir(), 'argent-xcrun-'));
+  roots.push(root);
+  const recorder = path.join(root, 'sim-remote');
+  await writeFile(recorder, FAKE_RECORDER);
+  await chmod(recorder, 0o755);
+  await writeFile(path.join(root, 'calls'), '');
+  const movie = path.join(root, 'out.mp4');
+  const shim = spawn(path.join(shims, 'xcrun'), ['simctl', 'io', 'U1', 'recordVideo', '--codec=h264', '--force', movie], {
+    stdio: 'ignore',
+    detached: true,
+    env: { PATH: process.env.PATH, SIM_REMOTE_BIN: recorder, ARGENT_LEASE_DIR: root, FAKE_CALLS: path.join(root, 'calls'), FAKE_START_MS: String(startMs) },
+  });
+  const exited = new Promise<number | null>((resolve) => shim.once('exit', resolve));
+  onTestFinished(() => stopGroup(shim.pid!));
+  return { shim, exited, movie, calls: () => readFileSync(path.join(root, 'calls'), 'utf8').split('\n').filter(Boolean) };
+}
+
+it('creates the recording file once sim-remote records, and on SIGINT stops sim-remote and waits for it to write the movie', async () => {
+  const { shim, exited, movie, calls } = await startRecording(200);
+  // agent-device waits for the file to appear before it takes the recording as started.
+  await until('the recording file', () => existsSync(movie));
+  shim.kill('SIGINT');
+  expect(await exited).toBe(0);
+  expect(readFileSync(movie, 'utf8')).toBe('movie');
+  expect(calls()).toEqual(['running', 'SIGINT']);
+});
+
+it('stops a recording that was stopped before sim-remote reported it started', async () => {
+  const { shim, exited, movie, calls } = await startRecording(1000);
+  // The shell has set its trap and started sim-remote, which has not started recording yet.
+  await until('sim-remote', () => calls().length > 0);
+  shim.kill('SIGINT');
+  expect(await exited).toBe(0);
+  expect(readFileSync(movie, 'utf8')).toBe('movie');
+  expect(calls()).toEqual(['running', 'SIGINT']);
 });
