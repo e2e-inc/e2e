@@ -10,7 +10,7 @@
 import { z } from 'zod';
 import { startCallbackServer, type CallbackAnswer, type CallbackServer } from '../callback-server.ts';
 import { runDeviceFlow } from '../device-code.ts';
-import { OAuthError, describeResponse, readJsonBody } from '../errors.ts';
+import { OAuthError, describeResponse, readJsonBody, vendorText } from '../errors.ts';
 import { decodeJwtPayload } from '../jwt.ts';
 import { generatePkce, randomState } from '../pkce.ts';
 import { foldResponsesStream } from '../sse.ts';
@@ -221,7 +221,7 @@ async function answerOrPaste(server: CallbackServer, callbacks: OAuthLoginCallba
   if ('error' in answer) {
     throw answer.error === 'access_denied'
       ? new OAuthError('CANCELLED', 'the sign-in was declined in the browser')
-      : new OAuthError('FLOW_FAILED', `ChatGPT refused the sign-in: ${answer.error}`);
+      : new OAuthError('FLOW_FAILED', `ChatGPT refused the sign-in: ${vendorText(answer.error)}`);
   }
   return answer.code;
 }

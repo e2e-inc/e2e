@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
-import { EnvCredentialStore, FileCredentialStore } from '../../../src/oauth/store.ts';
+import { CREDENTIALS_ENV, EnvCredentialStore, FileCredentialStore, defaultCredentialStore } from '../../../src/oauth/store.ts';
 import { OAuthError } from '../../../src/oauth/errors.ts';
 import { createOAuthFetch } from '../../../src/oauth/fetch.ts';
 import { type OAuthCredentials, type OAuthProvider } from '../../../src/oauth/types.ts';
@@ -223,15 +223,16 @@ describe('createOAuthFetch', () => {
 
   it('shares one refresh between model instances that each read the same environment variable', async () => {
     const api = await serve((_request, response) => json(response, 200, {}));
-    const snapshot = JSON.stringify({ test: { access: 'stale', refresh: 'rt-0', expires: Date.now() + 1_000 } });
+    // A login no other test uses: refresh state is shared by the variable's value for the whole process.
+    const env = { [CREDENTIALS_ENV]: JSON.stringify({ test: { access: 'env-stale', refresh: 'rt-0', expires: Date.now() + 1_000 } }) };
     const testProvider = provider();
     // Each model constructor builds its own store over the variable.
-    const first = createOAuthFetch(testProvider, { store: new EnvCredentialStore(snapshot), userAgent: 'p' });
-    const second = createOAuthFetch(testProvider, { store: new EnvCredentialStore(snapshot), userAgent: 'p' });
-    await first(api.url);
+    const first = createOAuthFetch(testProvider, { store: defaultCredentialStore(env), userAgent: 'p' });
+    const second = createOAuthFetch(testProvider, { store: defaultCredentialStore(env), userAgent: 'p' });
+    await Promise.all([first(api.url), second(api.url)]);
     await second(api.url);
     expect(testProvider.refreshes).toEqual(['rt-0']);
-    expect(api.requests.map((request) => request.headers['authorization'])).toEqual(['Bearer fresh-1', 'Bearer fresh-1']);
+    expect(api.requests.map((request) => request.headers['authorization'])).toEqual(['Bearer fresh-1', 'Bearer fresh-1', 'Bearer fresh-1']);
   });
 
   it('keeps a renewed login the store failed to save, reports the failure, and saves it on the next refresh', async () => {

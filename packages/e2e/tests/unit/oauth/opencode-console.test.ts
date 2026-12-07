@@ -243,6 +243,15 @@ describe('opencodeConsole()', () => {
     expect(server.requests.map((request) => request.url)).toEqual(['/console/api/config']);
   });
 
+  it('names the scheme of a route with no host', async () => {
+    const server = await workspace({ opencode: { ...config.config.provider.opencode, api: 'file:///etc/inference' } });
+    vendor(server, { 'opencode-console': login });
+    await expect(generateText({ model: opencodeConsole('glm-5.3'), prompt: 'hi', maxRetries: 0 })).rejects.toMatchObject({
+      code: 'MISCONFIGURED',
+      message: expect.stringContaining('routes a model to file:;'),
+    });
+  });
+
   it('refuses to send a request off opencode.ai even when a route got past the config check', async () => {
     const upstream = vi.fn(async () => new Response('{}'));
     const provider = createOpencodeConsoleProvider();

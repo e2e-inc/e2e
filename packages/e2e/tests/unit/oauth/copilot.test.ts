@@ -319,6 +319,14 @@ describe('Copilot endpoint selection', () => {
     expect(api.requests).toEqual([]);
   });
 
+  it('starts no lookup for a call that was aborted before it started', async () => {
+    const api = await serve((_request, response) => json(response, 200, { data: [] }));
+    vendor(api, { 'github-copilot': { access: 'gho_x', refresh: '', expires: 0 } });
+    const aborted = AbortSignal.abort(new Error('step cancelled'));
+    await expect(copilot('m').doGenerate({ prompt: [{ role: 'user', content: [{ type: 'text', text: 'x' }] }], abortSignal: aborted })).rejects.toThrow('step cancelled');
+    expect(api.requests).toEqual([]);
+  });
+
   it('lets one caller give up on the listing without failing the others waiting on it', async () => {
     let release!: () => void;
     const listed = new Promise<void>((resolve) => (release = resolve));

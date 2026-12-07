@@ -75,7 +75,10 @@ export function createOAuthFetch<Credentials extends OAuthCredentials>(
     const stored = await store.get(provider.id);
     // What this process renewed wins while the source still holds the login it stands in for; a login or logout meanwhile wins over it.
     const kept = shared.renewed.get(provider.id);
-    if (kept !== undefined && sameLogin(stored, kept.over)) return known(kept.credentials as Credentials);
+    if (kept !== undefined) {
+      if (sameLogin(stored, kept.over)) return known(kept.credentials as Credentials);
+      shared.renewed.delete(provider.id);
+    }
     if (stored === undefined) {
       throw new OAuthError(
         'NOT_LOGGED_IN',

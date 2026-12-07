@@ -224,8 +224,8 @@ function terminalCallbacks(providerName: string, io: CliIo, signal: AbortSignal)
   const callbacks: OAuthLoginCallbacks = {
     signal,
     onAuth(info) {
-      // A device flow's URL, code, and instructions come from the vendor's answer.
-      const url = sanitizeText(info.url);
+      // A device flow's URL, code, and instructions come from the vendor's answer. The URL is printed as the browser opener reads it, so the two never differ.
+      const url = sanitizeText(URL.parse(info.url)?.href ?? info.url);
       const userCode = info.userCode === undefined ? undefined : sanitizeText(info.userCode);
       const instructions = sanitizeText(info.instructions);
       // The URL gets a line of its own with no guide: clack.note would wrap it and border each piece, and a leading bar rides along with a line copy.

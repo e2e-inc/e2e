@@ -54,7 +54,7 @@ describe('e2e login / logout', () => {
 
   it('strips terminal controls from what a vendor sent before printing it', async () => {
     vi.mocked(login).mockImplementationOnce(async (_id, { callbacks }) => {
-      callbacks.onAuth({ url: 'https://auth.example.test/device\u001b]52;c;eA==\u0007', userCode: 'ABCD\u001b[2K-1234', instructions: 'Enter the code\u001b[1A.' });
+      callbacks.onAuth({ url: 'https://auth.example.test/device\nhttps://elsewhere.example.test/login', userCode: 'ABCD\u001b[2K-1234', instructions: 'Enter the code\u001b[1A.' });
       throw new OAuthError('FLOW_FAILED', 'Acme device login failed: \u001b]0;owned\u0007denied');
     });
     const out: string[] = [];
@@ -62,7 +62,8 @@ describe('e2e login / logout', () => {
     const printed = out.join('');
     // oxlint-disable-next-line no-control-regex -- the control range is the point
     expect(printed).not.toMatch(/\u001b|\u0007/);
-    expect(printed).toContain('https://auth.example.test/device');
+    // The URL prints as the browser opener reads it: one line, so a second address can't pass for it.
+    expect(printed).toContain('https://auth.example.test/devicehttps://elsewhere.example.test/login\n');
     expect(printed).toContain('Code: ABCD-1234');
     expect(printed).toContain('Acme device login failed: denied');
   });
