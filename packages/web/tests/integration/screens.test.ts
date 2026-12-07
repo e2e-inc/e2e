@@ -501,6 +501,23 @@ describe('screens', () => {
     });
   });
 
+  it('sends no key to a background tab whose setup outlasted the call', async () => {
+    await withAttempt(async ({ engine, browser, members }) => {
+      const popup = await openPopup(engine);
+      await tap(engine, NOTE, popup.id);
+      await engine.observe!(operation(popup.id));
+      // The popup's page stops answering for a while, which holds the setup a new viewport asks of it.
+      await members(popup.id).evaluate('setTimeout(() => { for (const end = Date.now() + 1_500; Date.now() < end;); }, 50)');
+      await browser.setViewport({ width: 640, height: 480 });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      await expect(engine.keyboard!.press('a', { ...operation(popup.id), timeoutMs: 300 })).rejects.toThrow(/timed out/);
+      // The setup ends once the page answers again: the key of the call that failed must not follow it.
+      await expect.poll(() => members(popup.id).evaluate('window.innerWidth'), { timeout: 10_000 }).toBe(640);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(await members(popup.id).evaluate("document.querySelector('input').value")).toBe('');
+    });
+  });
+
   it('the first screen after a restart is the new first tab', async () => {
     await withAttempt(async ({ engine }) => {
       const popup = await openPopup(engine);
