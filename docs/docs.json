@@ -169,6 +169,13 @@
             ]
           },
           {
+            "group": "Integrations",
+            "hidden": true,
+            "pages": [
+              "integrations/index"
+            ]
+          },
+          {
             "group": "Guides",
             "icon": "book-open",
             "pages": [
