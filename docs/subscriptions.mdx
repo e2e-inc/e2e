@@ -237,9 +237,9 @@ rotating refresh token works there only for a limited time.
 
 `@e2e-dev/acp` runs agent steps and `e2e explore` through a coding agent's
 own login or API key. Use `acp({ command, args, env })` to launch an agent
-that speaks the Agent Client Protocol over stdio and accepts the e2e MCP
-server. Claude Code and Codex also have presets that configure their adapters.
-[Agent Client Protocol](https://agentclientprotocol.com)
+that speaks the [Agent Client Protocol](https://agentclientprotocol.com)
+over stdio and accepts the e2e MCP server. Claude Code and Codex also have
+presets that configure their adapters.
 
 ### Install the executor
 
@@ -382,6 +382,7 @@ The agent must accept the MCP server e2e supplies when it opens the session.
 e2e uses loopback HTTP if the agent advertises MCP over HTTP. Starting with
 `@e2e-dev/acp` 0.1.6, e2e uses stdio otherwise. The agent must report tool
 calls with structured server and tool names that e2e can recognize.
+e2e gives the MCP server a unique name for each session.
 [ACP session setup](https://agentclientprotocol.com/protocol/v1/session-setup#mcp-servers)
   </Tab>
 </Tabs>
@@ -460,14 +461,14 @@ closes the session.
   subagents, shell commands, file writes, web fetch and search, workspace
   plugins, and imported settings. It keeps the session database in its
   temporary directory and isolates user MCP configuration on macOS and
-  Linux. On Windows with `WINDSURF_API_KEY`, it redirects `APPDATA` to the
-  temporary config. With a saved login on Windows, Devin can still load user
-  MCP servers. System and organization policy can still apply. Devin can run
-  built-in reads and searches such as `read` and `grep` without asking under
-  your account's OS permissions.
-- **Antigravity** gets a unique MCP server name for each session when `command`
-  names the `agy` executable. Antigravity can still load its own tools and
-  settings.
+  Linux. On Windows with `WINDSURF_API_KEY`, e2e sets `APPDATA` to the
+  temporary config directory. This setting has been tested in isolation.
+  Native Windows startup remains unverified. With a saved login on Windows,
+  Devin can still load user MCP servers, and discovery can list their names.
+  e2e only approves tool calls to its own server. System and organization
+  policy can still apply. Devin can run `read` and `grep` without asking
+  under your account's OS permissions.
+- **Antigravity** can load its own tools and settings.
 </Accordion>
 
 ### Secrets

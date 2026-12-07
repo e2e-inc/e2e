@@ -31,7 +31,7 @@ import type {
 } from '@agentclientprotocol/sdk/unstable';
 import { redactSecrets, registerProviderKeys } from 'e2e/agent';
 import { ConfigurationError } from 'e2e/engine';
-import { MCP_SERVER_NAME, serveTools, type ServedTool, type ToolResult, type ToolServer } from './mcp.ts';
+import { serveTools, type ServedTool, type ToolResult, type ToolServer } from './mcp.ts';
 
 /** The ACP SDK's request names, which `selectMode` takes from the session that loaded the SDK. */
 type AcpMethods = typeof import('@agentclientprotocol/sdk/unstable').methods;
@@ -50,7 +50,7 @@ const STDERR_KEPT = 65_536;
 
 /** How to start one agent and what its session gets. */
 export interface AgentLaunch {
-  readonly adapter?: 'devin' | 'antigravity';
+  readonly adapter?: 'devin';
   readonly command: string;
   readonly args: readonly string[];
   readonly env?: Readonly<Record<string, string>> | undefined;
@@ -63,7 +63,7 @@ export interface AgentLaunch {
   readonly model?: string | undefined;
   readonly mode?: string | undefined;
   readonly sessionMeta?: Readonly<Record<string, unknown>> | undefined;
-  /** Installation instructions when the command cannot be found on PATH. */
+  /** Installation instructions when the executable cannot be found. */
   readonly missingCommand?: string;
   /** How the user signs the agent in, for a session it refuses until they do. */
   readonly signIn?: string | undefined;
@@ -113,6 +113,7 @@ export interface AcpSession {
   /** The model the session runs, when the agent names it. */
   readonly modelId: string | undefined;
   readonly agentName: string | undefined;
+  readonly serverName: string;
 }
 
 /**
@@ -142,8 +143,8 @@ export async function startSession(
     throw error;
   }
   let server: ToolServer | undefined;
-  // Antigravity separates the server and tool with one underscore. A unique name without underscores makes that boundary unambiguous.
-  const serverName = launch.adapter === 'antigravity' ? `e2e${randomBytes(8).toString('hex')}` : MCP_SERVER_NAME;
+  // Some agents join the server and tool with one underscore. Keep that boundary unambiguous and the server unique to this session.
+  const serverName = `e2e${randomBytes(8).toString('hex')}`;
   // Started before anything can fail, so teardown can close it even when the startup race is lost while it binds.
   const serving = serveTools(tools, serverName);
   serving.catch(() => undefined);
@@ -166,11 +167,13 @@ export async function startSession(
   child.stdin.on('error', () => undefined);
   const exited = new Promise<never>((_, reject) => {
     child.on('error', (error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT' && launch.missingCommand !== undefined) {
-        reject(new ConfigurationError('INVALID_CONFIG', launch.missingCommand));
-      } else {
+      if (error.code !== 'ENOENT') {
         reject(new Error(`could not start ${launch.command}: ${error.message}`));
+        return;
       }
+      reject(launch.missingCommand === undefined
+        ? new Error(`ACP executable ${launch.command} was not found. Install the agent's CLI or adapter and put its executable on PATH, or set command to its absolute path. See https://e2e.com/docs/subscriptions#use-your-coding-agent`, { cause: error })
+        : new ConfigurationError('INVALID_CONFIG', launch.missingCommand));
     });
     child.on('exit', (code, exitSignal) =>
       reject(new Error(`the agent exited (${exitSignal ?? `code ${code}`})${stderr === '' ? '' : `: ${lastLine(stderr)}`}`)),
@@ -187,9 +190,7 @@ export async function startSession(
   const startup = <T>(step: Promise<T>): Promise<T> => Promise.race([toolServerFailed, exited, aborted, step]);
 
   const ours = new Set(tools.map((tool) => tool.name));
-  const allowsTool: AllowsTool = launch.adapter === 'antigravity'
-    ? (call) => call.kind === 'other' && isNamedTool(call.name, `mcp_${serverName}_`, ours)
-    : (call, requestMeta) => isOurs(call, requestMeta, ours, launch.adapter);
+  const allowsTool: AllowsTool = (call, requestMeta) => isOurs(call, requestMeta, serverName, ours, launch.adapter);
   const calls = new Map<string, Partial<ToolCallUpdate>>();
   const turn: TurnState = { cost: undefined, text: '', own: { allowed: new Set(), rejected: new Map(), ran: new Map() } };
   const connection = client({ name: 'e2e' })
@@ -255,7 +256,7 @@ export async function startSession(
     if (launch.mode !== undefined) await startup(selectMode(agent, session, launch.mode, methods));
   } catch (error) {
     teardown();
-    if (isAuthRequired(error)) {
+    if (isAuthRequired(error, launch.adapter)) {
       throw signedOut(launch, error);
     }
     throw withDetails(error);
@@ -266,6 +267,7 @@ export async function startSession(
   let closed = false;
   return {
     modelId,
+    serverName,
     agentName: initialize.agentInfo?.name,
     acceptsImages: initialize.agentCapabilities?.promptCapabilities?.image === true,
     async prompt(text, images = []) {
@@ -275,12 +277,11 @@ export async function startSession(
       const started = Date.now();
       const prompt: ContentBlock[] = [{ type: 'text', text }, ...images.map((image) => ({ type: 'image' as const, ...image }))];
       const response = await Promise.race([agent.request(methods.agent.session.prompt, { sessionId, prompt }), toolServerFailed, exited]).catch((error: unknown) => {
-        if (isAuthRequired(error)) {
+        if (isAuthRequired(error, launch.adapter)) {
           if (launch.loginRefused !== undefined) {
             throw new Error(`the agent's credentials were refused: ${launch.loginRefused}`, { cause: error });
           }
-          // Devin also uses this code for other application errors.
-          if (launch.adapter === 'devin' && error instanceof Error && /^(?:Authentication required|Please log in to use Devin)\b/i.test(error.message)) {
+          if (launch.adapter === 'devin') {
             throw signedOut(launch, error);
           }
         }
@@ -337,8 +338,10 @@ function detailsOf(error: unknown): string | undefined {
   return typeof details === 'string' && details !== '' ? details : undefined;
 }
 
-function isAuthRequired(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === AUTH_REQUIRED;
+function isAuthRequired(error: unknown, adapter: AgentLaunch['adapter']): boolean {
+  if (typeof error !== 'object' || error === null || (error as { code?: unknown }).code !== AUTH_REQUIRED) return false;
+  // Devin also uses this code for other application errors.
+  return adapter !== 'devin' || (error instanceof Error && /^(?:Authentication required|Please log in to use Devin)\b/i.test(error.message));
 }
 
 /** The sign-in instructions for a request the agent refused with AUTH_REQUIRED. */
@@ -432,23 +435,32 @@ function answerPermission(
  * Whether a tool call is one of ours. ACP has no standard field for the MCP
  * server behind a call, so this reads what the adapters fill in. Devin
  * names the MCP wrapper in its metadata. Claude and Codex mark their MCP
- * calls. For other calls of no built-in kind, the raw input must contain
- * just a server, a tool, and its arguments.
+ * calls. Other agents can report a namespaced tool name or a raw input
+ * containing the server, the tool, and its arguments.
  */
 function isOurs(
   toolCall: Partial<ToolCallUpdate>,
   requestMeta: Record<string, unknown> | undefined,
+  serverName: string,
   ours: ReadonlySet<string>,
   adapter: AgentLaunch['adapter'],
 ): boolean {
-  if (adapter === 'devin') return devinToolOf(toolCall, requestMeta, ours);
+  if (adapter === 'devin') return devinToolOf(toolCall, requestMeta, serverName, ours);
   const meta = (toolCall['_meta'] ?? {}) as { claudeCode?: { toolName?: unknown }; is_mcp_tool_call?: unknown };
   if (meta.claudeCode !== undefined) {
-    return isNamedTool(meta.claudeCode.toolName, `mcp__${MCP_SERVER_NAME}__`, ours);
+    return isNamedTool(meta.claudeCode.toolName, `mcp__${serverName}__`, ours);
   }
-  if (meta.is_mcp_tool_call === true || requestMeta?.['is_mcp_tool_approval'] === true) return mcpCallOf(toolCall.rawInput, ours);
+  const address = mcpAddressOf(toolCall.rawInput);
+  const addressedToUs = address?.server === serverName && typeof address.tool === 'string' && ours.has(address.tool);
+  if (meta.is_mcp_tool_call === true || requestMeta?.['is_mcp_tool_approval'] === true) return addressedToUs;
   if (toolCall.kind != null && BUILT_IN_KINDS.has(toolCall.kind)) return false;
-  return mcpCallOf(toolCall.rawInput, ours);
+  const name = toolCall.name;
+  if (name?.startsWith('mcp_')) {
+    const prefix = `mcp_${serverName}_`;
+    return toolCall.kind === 'other' && isNamedTool(name, prefix, ours)
+      && (address === undefined || (addressedToUs && address.tool === name.slice(prefix.length)));
+  }
+  return addressedToUs;
 }
 
 /** Checks a programmatic MCP name against the injected server and tool catalog. */
@@ -464,6 +476,7 @@ const DEVIN_TOOL_ARGS = 'cognition.ai/toolArgs';
 function devinToolOf(
   call: Partial<ToolCallUpdate>,
   requestMeta: Record<string, unknown> | undefined,
+  serverName: string,
   ours: ReadonlySet<string>,
 ): boolean {
   if (ours.size === 0) return false;
@@ -472,15 +485,15 @@ function devinToolOf(
     .filter((name) => name != null);
   const name = names[0];
   if (names.some((reported) => reported !== name)) return false;
-  if (isNamedTool(name, `mcp__${MCP_SERVER_NAME}__`, ours)) return true;
+  if (isNamedTool(name, `mcp__${serverName}__`, ours)) return true;
   const inputs = [call.rawInput, meta?.[DEVIN_TOOL_ARGS], requestMeta?.[DEVIN_TOOL_ARGS]].filter((input) => input != null);
   if (name === 'mcp_list_servers') return inputs.every((input) => recordOf(input) && Object.keys(input).length === 0);
-  return inputs.length > 0 && inputs.every((input) => devinInputOf(name, input, ours));
+  return inputs.length > 0 && inputs.every((input) => devinInputOf(name, input, serverName, ours));
 }
 
 /** The routing fields of Devin's server-scoped MCP wrappers. */
-function devinInputOf(name: unknown, input: unknown, ours: ReadonlySet<string>): boolean {
-  if (!recordOf(input) || input['server_name'] !== MCP_SERVER_NAME) return false;
+function devinInputOf(name: unknown, input: unknown, serverName: string, ours: ReadonlySet<string>): boolean {
+  if (!recordOf(input) || input['server_name'] !== serverName) return false;
   const keys = Object.keys(input);
   switch (name) {
     case 'mcp_list_tools':
@@ -505,14 +518,12 @@ function titleOf(call: Partial<ToolCallUpdate>): string {
   return call.title ?? call.kind ?? 'tool';
 }
 
-/** Whether a raw input is an MCP call of one of our tools: our server, the tool's name, and its arguments, nothing else. */
-function mcpCallOf(rawInput: unknown, ours: ReadonlySet<string>): boolean {
-  if (typeof rawInput !== 'object' || rawInput === null || Array.isArray(rawInput)) return false;
-  const fields = rawInput as Record<string, unknown>;
-  if (!Object.keys(fields).every((key) => MCP_CALL_FIELDS.has(key))) return false;
-  const server = fields['server'] ?? fields['serverName'] ?? fields['server_name'];
-  const tool = fields['tool'] ?? fields['toolName'] ?? fields['tool_name'];
-  return server === MCP_SERVER_NAME && typeof tool === 'string' && ours.has(tool);
+/** Reads the address from a raw input containing MCP routing fields and arguments. */
+function mcpAddressOf(input: unknown): { server: unknown; tool: unknown } | undefined {
+  if (!recordOf(input) || !Object.keys(input).every((key) => MCP_CALL_FIELDS.has(key))) return undefined;
+  const server = input['server'] ?? input['serverName'] ?? input['server_name'];
+  const tool = input['tool'] ?? input['toolName'] ?? input['tool_name'];
+  return server === undefined || tool === undefined ? undefined : { server, tool };
 }
 
 /** The fields of an MCP call's raw input as adapters report it. */

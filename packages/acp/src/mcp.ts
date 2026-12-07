@@ -14,9 +14,6 @@ import type { McpServerStdio } from '@agentclientprotocol/sdk/unstable';
 import type { StdioServerTransport as StdioTransport } from '@modelcontextprotocol/server/stdio';
 import type { z } from 'zod';
 
-/** The MCP server name the agent sees. Distinct from `e2e mcp`'s `e2e`, so a permission request naming it is about these tools. */
-export const MCP_SERVER_NAME = 'e2e_step';
-
 const STDIO_PROTOCOL = 'e2e-mcp-stdio';
 
 const STDIO_RELAY = fileURLToPath(new URL('./mcp-stdio-relay.ts', import.meta.url)).replace(/\.ts$/, import.meta.url.endsWith('.ts') ? '.ts' : '.js');
@@ -51,7 +48,7 @@ export interface ToolServer {
 }
 
 /** Starts the tool server on an ephemeral 127.0.0.1 port. The MCP SDK loads here, with the first server, not with the config. */
-export async function serveTools(tools: readonly ServedTool[], name = MCP_SERVER_NAME): Promise<ToolServer> {
+export async function serveTools(tools: readonly ServedTool[], name = 'e2e_step'): Promise<ToolServer> {
   const [{ createMcpHandler, McpServer }, { serveStdio, StdioServerTransport }] = await Promise.all([
     import('@modelcontextprotocol/server'),
     import('@modelcontextprotocol/server/stdio'),
@@ -187,7 +184,7 @@ async function forward(
 /** Node stream errors caused by a peer ending its connection. */
 function isDisconnect(error: unknown): boolean {
   if (typeof error !== 'object' || error === null || !('code' in error)) return false;
-  return error.code === 'ERR_STREAM_PREMATURE_CLOSE' || error.code === 'ECONNRESET';
+  return error.code === 'ERR_STREAM_PREMATURE_CLOSE' || error.code === 'ECONNRESET' || error.code === 'EPIPE';
 }
 
 async function readAll(stream: IncomingMessage): Promise<Uint8Array<ArrayBuffer>> {

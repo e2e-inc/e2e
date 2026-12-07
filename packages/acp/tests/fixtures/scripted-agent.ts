@@ -12,7 +12,9 @@
  * each turn reports. With `ACP_HANG_INIT` set, the agent never answers
  * `initialize`; with `ACP_IMAGES=1` it takes images in a prompt and logs
  * their types; with `ACP_AUTH_REQUIRED=1` it refuses `session/new` as
- * not signed in, and with `ACP_PROMPT_AUTH_REQUIRED=1` every prompt.
+ * not signed in, and with `ACP_PROMPT_AUTH_REQUIRED=1` every prompt. With
+ * `ACP_SESSION_ERROR` set, it refuses `session/new` with that message and
+ * Devin's shared error code for authentication and application errors.
  */
 
 import { spawn } from 'node:child_process';
@@ -37,7 +39,7 @@ type Move =
   | { readonly call: string; readonly on?: string; readonly args?: Record<string, unknown> }
   /** Calls sent at once, the way an agent batches parallel tool calls. */
   | { readonly batch: readonly { readonly call: string; readonly args?: Record<string, unknown> }[] }
-  /** `requestMeta` goes on the request only. `{server}` in the name or title expands to the injected server name. */
+  /** `requestMeta` goes on the request only. */
   | {
       readonly own: string;
       readonly name?: string;
@@ -65,7 +67,7 @@ type Move =
   | { readonly ignoreCancel: true };
 
 /** Moves per turn in order, or per step: the moves of the first key the prompt contains. */
-const script = JSON.parse(process.env['ACP_SCRIPT'] ?? '[]') as Move[][] | Record<string, Move[]>;
+let script: Move[][] | Record<string, Move[]> = [];
 const movesFor = (prompt: string, index: number): Move[] =>
   Array.isArray(script) ? (script[index] ?? []) : (Object.entries(script).find(([key]) => prompt.includes(key))?.[1] ?? []);
 const log = (entry: unknown) => {
@@ -202,7 +204,6 @@ if (exitDelayMs > 0) {
 }
 
 let mcp: Client | undefined;
-let mcpServerName = '';
 /** The screen lines the agent read this turn, newest first: each tool result's changes, then the prompt's screen. */
 let screen = '';
 let turn = 0;
@@ -222,8 +223,11 @@ agent()
   )
   .onRequest(methods.agent.session.new, async ({ params }) => {
     if (process.env['ACP_AUTH_REQUIRED'] === '1') throw new RequestError(-32000, 'Authentication required');
+    const sessionError = process.env['ACP_SESSION_ERROR'];
+    if (sessionError !== undefined) throw new RequestError(-32000, sessionError);
     const server = params.mcpServers[0]!;
-    mcpServerName = server.name;
+    // Tests can refer to the injected server by name in a call, its inputs, or metadata.
+    script = JSON.parse((process.env['ACP_SCRIPT'] ?? '[]').replaceAll('{server}', server.name)) as typeof script;
     const transport = 'command' in server
       ? new StdioClientTransport({ command: server.command, args: server.args, env: Object.fromEntries(server.env.map(({ name, value }) => [name, value])) })
       : new StreamableHTTPClientTransport(new URL((server as Extract<McpServer, { type: 'http' }>).url));
@@ -291,8 +295,7 @@ agent()
       } else if ('fail' in move) {
         throw RequestError.internalError({ message: move.fail });
       } else if ('own' in move) {
-        const title = move.own.replaceAll('{server}', mcpServerName);
-        const name = move.name?.replaceAll('{server}', mcpServerName);
+        const { own: title, name } = move;
         const toolCall = {
           toolCallId: `own-${turn}-${title}`,
           title,

@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { MCP_SERVER_NAME, type ServedTool } from '../src/mcp.ts';
+import type { ServedTool } from '../src/mcp.ts';
 import { startSession, type AgentLaunch } from '../src/session.ts';
 import { AGENT, cleanups, scriptedAgent } from './scripted.ts';
 
-const scope = { server_name: MCP_SERVER_NAME };
+const scope = { server_name: '{server}' };
 const observation = { ...scope, tool_name: 'observe', arguments: {} };
 const tools: readonly ServedTool[] = [{
   name: 'observe',
@@ -26,8 +26,26 @@ async function turn(moves: unknown[], adapter: Pick<AgentLaunch, 'adapter'> = { 
   const ownTool = vi.fn();
   const session = await startSession({ command: process.execPath, args: [AGENT], env, ...adapter }, served, new AbortController().signal, ownTool);
   cleanups.push(() => session.close());
-  return { report: await session.prompt('Read the screen.'), log: log(), ownTool };
+  return { report: await session.prompt('Read the screen.'), log: log(), ownTool, server: session.serverName };
 }
+
+describe('Devin ACP startup errors', () => {
+  const signIn = 'run `devin auth login`, or set WINDSURF_API_KEY';
+
+  it.each([
+    ['Please log in to use Devin. Use `/login` to authenticate again.', `the agent is not signed in: ${signIn}`],
+    ['The model is temporarily unavailable.', 'The model is temporarily unavailable.'],
+  ])('reports a startup error of %s', async (startupError, message) => {
+    const launch: AgentLaunch = {
+      adapter: 'devin',
+      command: process.execPath,
+      args: [AGENT],
+      env: { ACP_SESSION_ERROR: startupError },
+      signIn,
+    };
+    await expect(startSession(launch, tools, new AbortController().signal)).rejects.toMatchObject({ message });
+  });
+});
 
 describe('Devin ACP session tools', () => {
   it('accepts discovery and tool calls on the step server', async () => {
@@ -36,7 +54,7 @@ describe('Devin ACP session tools', () => {
       { ran: 'list tools', rawInput: scope, meta: { 'cognition.ai/inferenceToolName': 'mcp_list_tools' }, updateMeta: { 'cognition.ai/mcpResultMeta': {} } },
       { ran: 'read resource', meta: meta('mcp_read_resource', { ...scope, resource_uri: 'mcp://status' }) },
       { own: 'approve observation', kind: 'execute', requestMeta: meta('mcp_call_tool', observation), status: 'completed' },
-      { own: 'approve a direct MCP tool', meta: { ...meta('mcp__e2e_step__observe'), 'cognition.ai/inferenceToolName': 'mcp__e2e_step__observe' }, rawInput: {}, status: 'completed' },
+      { own: 'approve a direct MCP tool', meta: { ...meta('mcp__{server}__observe'), 'cognition.ai/inferenceToolName': 'mcp__{server}__observe' }, rawInput: {}, status: 'completed' },
       { ran: 'observe', kind: 'execute', rawInput: observation, meta: meta('mcp_call_tool') },
       { call: 'observe' },
     ]);
@@ -62,7 +80,7 @@ describe('Devin ACP session tools', () => {
       { ran: 'grep', kind: 'search', meta: meta('grep') },
       { ran: 'exec', kind: 'execute', meta: meta('exec'), status: 'failed' },
       { ran: 'edit', kind: 'edit', meta: meta('edit') },
-      { ran: `mcp_call_tool ${MCP_SERVER_NAME} observe`, rawInput: observation },
+      { ran: 'unmarked call with the step server in raw input', rawInput: observation },
       { ran: 'text input', rawInput: JSON.stringify(observation), meta: meta('mcp_call_tool') },
     ];
     const { report, ownTool } = await turn(moves);
@@ -98,13 +116,12 @@ describe('Devin ACP session tools', () => {
   });
 });
 
-describe('Antigravity ACP session tools', () => {
+describe('ACP session tools with structured names', () => {
   it('allows an offered MCP tool that is reported in progress before its permission request', async () => {
-    const { report, log, ownTool } = await turn([
+    const { report, log, ownTool, server } = await turn([
       { own: 'Observe the screen', name: 'mcp_{server}_observe', kind: 'other', rawInput: { toolSummary: 'Read the screen' }, startsBeforePermission: true, status: 'completed' },
       { call: 'observe' },
-    ], { adapter: 'antigravity' });
-    const server = (log.find((entry) => 'session' in entry)?.['session'] as { server: string } | undefined)?.server;
+    ], {});
     expect(server).toMatch(/^[a-zA-Z0-9-]+$/);
     expect(log).toContainEqual({ permission: 'Observe the screen', outcome: { outcome: 'selected', optionId: 'yes' } });
     expect(log).toContainEqual(expect.objectContaining({ call: 'observe', result: expect.objectContaining({ content: [{ type: 'text', text: 'Current screen' }] }) }));
@@ -113,15 +130,16 @@ describe('Antigravity ACP session tools', () => {
     expect(ownTool).not.toHaveBeenCalled();
   });
 
-  it('denies unknown, foreign, title-only, and built-in tools', async () => {
-    const { report, log, ownTool } = await turn([
+  it('denies unknown, foreign, conflicting, title-only, and built-in tools', async () => {
+    const { report, log, ownTool, server } = await turn([
       { own: 'Unknown tool', name: 'mcp_{server}_unknown', kind: 'other', status: 'failed' },
       { own: 'Foreign server', name: 'mcp_foreign_observe', kind: 'other', status: 'failed' },
+      { own: 'Foreign name', name: 'mcp_foreign_observe', kind: 'other', rawInput: { server: '{server}', tool: 'observe' }, status: 'failed' },
+      { own: 'Foreign input', name: 'mcp_{server}_observe', kind: 'other', rawInput: { server: 'foreign', tool: 'observe' }, status: 'failed' },
       { own: 'Run mcp_{server}_observe', kind: 'other', status: 'failed' },
       { own: 'Built-in read', name: 'mcp_{server}_observe', kind: 'read', status: 'failed' },
-    ], { adapter: 'antigravity' });
-    const server = (log.find((entry) => 'session' in entry)?.['session'] as { server: string } | undefined)?.server;
-    const rejected = ['Unknown tool', 'Foreign server', `Run mcp_${server}_observe`, 'Built-in read'];
+    ], {});
+    const rejected = ['Unknown tool', 'Foreign server', 'Foreign name', 'Foreign input', `Run mcp_${server}_observe`, 'Built-in read'];
     expect(log.filter((entry) => 'permission' in entry)).toEqual(rejected.map((permission) => ({ permission, outcome: { outcome: 'selected', optionId: 'no' } })));
     expect(report.rejected).toEqual(rejected);
     expect(report.ran).toEqual([]);

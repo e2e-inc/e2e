@@ -7,8 +7,7 @@ import type { StepExecutor, StepExecutorContext } from 'e2e';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { redactSecrets, registerProviderKey } from 'e2e/agent';
 import { acp, claudeCode, codex, type AcpOptions } from '../src/index.ts';
-import { MCP_SERVER_NAME } from '../src/mcp.ts';
-import { codexLaunch, devinLaunch } from '../src/presets.ts';
+import { codexLaunch, devinLaunch, registerDevinKey } from '../src/presets.ts';
 
 const AGENT = fileURLToPath(new URL('./fixtures/scripted-agent.ts', import.meta.url));
 const pass = { call: 'complete_step', args: { status: 'passed', summary: 'done' } };
@@ -106,7 +105,7 @@ await import(${JSON.stringify(new URL('./fixtures/scripted-agent.ts', import.met
     PATH: relative(process.cwd(), directory),
     ACP_LOG: log,
     ACP_SCRIPT: JSON.stringify([[
-      { ran: 'list tools', meta: { 'cognition.ai/toolName': 'mcp_list_tools', 'cognition.ai/toolArgs': { server_name: MCP_SERVER_NAME } } },
+      { ran: 'list tools', meta: { 'cognition.ai/toolName': 'mcp_list_tools', 'cognition.ai/toolArgs': { server_name: '{server}' } } },
       pass,
     ]]),
     WINDSURF_API_KEY: '',
@@ -115,29 +114,14 @@ await import(${JSON.stringify(new URL('./fixtures/scripted-agent.ts', import.met
   return { executor, log };
 }
 
-it.skipIf(process.platform === 'win32')('routes the agy command through its MCP permissions and registers its key', async () => {
-  const directory = project();
-  const command = join(directory, 'agy');
-  const log = join(directory, 'agent.jsonl');
-  const key = `gemini-${randomUUID()}`;
-  symlinkSync(process.execPath, join(directory, 'node'));
-  writeFileSync(command, `#!/usr/bin/env node\nimport ${JSON.stringify(new URL('./fixtures/scripted-agent.ts', import.meta.url).href)};\n`, { mode: 0o755 });
-  const executor = acp({ command, args: ['acp'], env: {
-    PATH: directory,
-    GEMINI_API_KEY: key,
-    ACP_STDIO_ONLY: '1',
-    ACP_LOG: log,
-    ACP_SCRIPT: JSON.stringify([[{ own: 'Conclude', name: 'mcp_{server}_complete_step', kind: 'other', startsBeforePermission: true }, pass]]),
-  } });
-  expect(redactSecrets(key)).toBe('<secret:GEMINI_API_KEY>');
-  expect(await runStep(executor, log)).toContainEqual({ permission: 'Conclude', outcome: { outcome: 'selected', optionId: 'yes' } });
-});
-
 describe('Devin through acp()', () => {
-  it('reports how to install Devin when PATH has no executable', async () => {
-    await expect(acp({ command: 'devin', args: ['acp'], env: { PATH: project() } }).runStep(stepContext())).rejects.toMatchObject({
+  it.each(['PATH', 'absolute path'])('reports how to install Devin when its executable is missing from %s', async (location) => {
+    const directory = project();
+    const binary = process.platform === 'win32' ? 'devin.exe' : 'devin';
+    const command = location === 'PATH' ? binary : join(directory, binary);
+    await expect(acp({ command, args: ['acp'], env: { PATH: directory } }).runStep(stepContext())).rejects.toMatchObject({
       code: 'INVALID_CONFIG',
-      message: expect.stringMatching(/curl -fsSL https:\/\/cli\.devin\.ai\/install\.sh \| bash.*brew install --cask devin-cli/),
+      message: expect.stringMatching(/Devin CLI was not found\. See https:\/\/docs\.devin\.ai\/cli\/.*macOS or Linux.*curl .*Homebrew.*brew install --cask devin-cli/),
     });
   });
 
@@ -154,10 +138,10 @@ describe('Devin through acp()', () => {
     const startup = entries[0];
     expect(startup).toMatchObject({ args: ['acp', '--model', 'swe'], hasKey: true, hasSecret: false, shell: '' });
     expect(entries.some((entry) => 'config' in entry && entry !== startup)).toBe(false);
-    expect(entries).toContainEqual(expect.objectContaining({ prompt: expect.stringContaining(`Use mcp_list_tools on the ${MCP_SERVER_NAME} server`) }));
     const configHome = startup?.['configHome'] as string;
     const workspace = startup?.['cwd'] as string;
-    const session = entries.find((entry) => 'session' in entry)?.['session'] as { cwd: string };
+    const session = entries.find((entry) => 'session' in entry)?.['session'] as { cwd: string; server: string };
+    expect(entries).toContainEqual(expect.objectContaining({ prompt: expect.stringContaining(`Use mcp_list_tools on the ${session.server} server`) }));
     expect(realpathSync(session.cwd)).toBe(workspace);
     expect(startup?.['dataHome']).toBe(join(dirname(configHome), 'data'));
     expect(startup?.['sessions']).toBe(join(dirname(configHome), 'sessions'));
@@ -182,15 +166,30 @@ describe('Devin through acp()', () => {
     expect(startup?.['sessions']).not.toBe(previous);
   });
 
-  it.each([false, true])('passes an explicit Windows config with API key present = %s', async (hasKey) => {
+  it.each([
+    { label: 'no key', env: {}, isolate: false },
+    { label: 'an uppercase key', env: { WINDSURF_API_KEY: 'test-key' }, isolate: true },
+    { label: 'a lowercase key', env: { windsurf_api_key: 'test-key' }, isolate: true },
+    { label: 'an empty uppercase key and a lowercase key', env: { windsurf_api_key: 'test-key', WINDSURF_API_KEY: '' }, isolate: false },
+  ])('passes an explicit Windows config with $label', ({ env, isolate }) => {
     const directory = project();
     const launch = devinLaunch({ command: 'devin', args: ['acp', '--model', 'swe'] }, 'win32');
-    const prepared = launch.prepare?.(directory, hasKey ? { WINDSURF_API_KEY: 'test-key' } : {}, launch.args);
+    const prepared = launch.prepare?.(directory, env, launch.args);
     const configHome = join(directory, 'config');
     const config = join(configHome, 'devin', 'config.json');
     expect(prepared?.args).toEqual(['--config', config, 'acp', '--model', 'swe']);
-    expect(prepared?.env?.['APPDATA']).toBe(hasKey ? configHome : undefined);
+    expect(prepared?.env?.['APPDATA']).toBe(isolate ? configHome : undefined);
     expect(existsSync(config)).toBe(true);
+  });
+
+  it('registers the lowercase Windows key for redaction only on Windows', () => {
+    vi.stubEnv('WINDSURF_API_KEY', undefined);
+    const key = `windsurf-${randomUUID()}`;
+    const env = { windsurf_api_key: key };
+    registerDevinKey(env, 'linux');
+    expect(redactSecrets(key)).toBe(key);
+    registerDevinKey(env, 'win32');
+    expect(redactSecrets(key)).toBe('<secret:WINDSURF_API_KEY>');
   });
 
   it('resolves Windows Path entries before changing directories', () => {

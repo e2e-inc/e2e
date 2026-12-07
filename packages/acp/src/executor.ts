@@ -7,7 +7,7 @@ import { claudeCodeLaunch, codexLaunch, devinLaunch, registerDevinKey, registerS
 import { holdSession, type HeldSession } from './held.ts';
 import type { AcpSession, AgentLaunch, TurnReport } from './session.ts';
 import { activeStep, missingTools, openingScreen, stepTools, verdictOf, type ActiveStep, type ExtraTools, type StepSlot } from './tools.ts';
-import { MCP_SERVER_NAME, type ServedTool } from './mcp.ts';
+import type { ServedTool } from './mcp.ts';
 import type { AcpAgentOptions, AcpOptions } from './types.ts';
 import { createAnswer } from './judgment.ts';
 import { message, turnUsage, untilAborted } from './turns.ts';
@@ -20,7 +20,9 @@ The rules below are for each step. A step ends when you call complete_step; then
 const RULES = `${SESSION_RULES}\n\n${BASE_RULES}\n\n${VERDICT_RULES}`;
 
 /** How Devin reaches the step tools through its MCP wrappers. */
-const DEVIN_MCP_RULES = `Use mcp_list_tools on the ${MCP_SERVER_NAME} server to discover the step tools. Call the tools on that server, including complete_step. If a tool is not exposed directly, call it through mcp_call_tool on the same server.`;
+function devinMcpRules(server: string): string {
+  return `Use mcp_list_tools on the ${server} server to discover the step tools. Call the tools on that server, including complete_step. If a tool is not exposed directly, call it through mcp_call_tool on the same server.`;
+}
 
 /** How long a step waits for the turn of a step the runner gave up on to stop. */
 const LAST_TURN_GRACE_MS = 5_000;
@@ -57,20 +59,18 @@ export function acp(options: AcpOptions): StepExecutor {
     model: options.model,
     mode: options.mode,
     sessionMeta: options.sessionMeta,
-    ...(executable === 'agy' ? { adapter: 'antigravity', signIn: 'run `agy acp --login`' } : {}),
   };
+  // Redact this key even on releases of e2e before it joined the provider key list.
+  registerProviderKey('GEMINI_API_KEY', options.env?.['GEMINI_API_KEY'] ?? process.env['GEMINI_API_KEY']);
   if (executable === 'devin') {
     return executor(options.name ?? 'acp', options, {
       launch: async () => devinLaunch(launch),
       registerLogin: () => registerDevinKey(options.env),
-      rules: DEVIN_MCP_RULES,
+      rules: devinMcpRules,
       extra: {},
     });
   }
-  const registerLogin = executable === 'agy'
-    ? () => registerProviderKey('GEMINI_API_KEY', options.env?.['GEMINI_API_KEY'] ?? process.env['GEMINI_API_KEY'])
-    : NO_LOGIN;
-  return executor(options.name ?? 'acp', options, { launch: async () => launch, registerLogin, extra: {} });
+  return executor(options.name ?? 'acp', options, { launch: async () => launch, registerLogin: NO_LOGIN, extra: {} });
 }
 
 /** Claude Code through Zed's adapter (`@agentclientprotocol/claude-agent-acp`), signed in with your `claude` login. */
@@ -95,7 +95,7 @@ interface Agent {
    */
   readonly registerLogin: () => void;
   /** How this agent discovers and calls the step tools, when it needs instructions of its own. */
-  readonly rules?: string;
+  readonly rules?: (server: string) => string;
   /** The tools an extension offers beside the step tools. */
   readonly extra: ExtraTools;
 }
@@ -120,7 +120,8 @@ function executor(name: string, options: AcpAgentOptions, agent: Agent): StepExe
       ctx.signal.throwIfAborted();
       const active = activeStep(ctx, extra);
       // With the step's own redactor, and only now: `system` is the config's text, which core never saw, and a key the agent's start or its saved login made known may be in step text core built before it knew the key.
-      const text = redactStepText(ctx, await untilAborted(stepMessage(active, held.tools, held.agent.introduced ? undefined : [RULES, agent.rules, options.system, ctx.agentContext]), ctx.signal));
+      const rules = held.agent.introduced ? undefined : [RULES, agent.rules?.(session.serverName), options.system, ctx.agentContext];
+      const text = redactStepText(ctx, await untilAborted(stepMessage(active, held.tools, rules), ctx.signal));
       // A step that ended while its screen was read sends no prompt, which no cancel would reach.
       ctx.signal.throwIfAborted();
       held.agent.introduced = true;

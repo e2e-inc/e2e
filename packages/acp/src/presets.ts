@@ -106,7 +106,7 @@ export function devinLaunch(launch: AgentLaunch, platform = process.platform): A
     adapter: 'devin',
     command: basename(launch.command) === launch.command ? launch.command : resolve(launch.command),
     prepare: (directory, env, args) => prepareDevin(directory, env, args, platform),
-    missingCommand: 'Devin CLI was not found on PATH. Install it with `curl -fsSL https://cli.devin.ai/install.sh | bash` or `brew install --cask devin-cli`',
+    missingCommand: 'Devin CLI was not found. See https://docs.devin.ai/cli/ for installation. On macOS or Linux, run `curl -fsSL https://cli.devin.ai/install.sh | bash`. On macOS with Homebrew, run `brew install --cask devin-cli`.',
     signIn: 'run `devin auth login`, or set WINDSURF_API_KEY',
   };
 }
@@ -142,7 +142,7 @@ function prepareDevin(directory: string, env: NodeJS.ProcessEnv, args: readonly 
   // Devin gives organization policy precedence over this workspace's plugin settings.
   mkdirSync(join(cwd, '.devin'), { recursive: true });
   writeFileSync(join(cwd, '.devin', 'config.json'), JSON.stringify({ forbiddenPlugins: ['*'] }));
-  const hasKey = Boolean(env['WINDSURF_API_KEY']?.trim());
+  const hasKey = Boolean(devinKey(env, platform)?.trim());
   // Keep test conversations out of Devin's saved sessions and keep startup from sourcing the login shell.
   const isolated = { DEVIN_SESSIONS_DIR: join(directory, 'sessions'), SHELL: '', ...pathFromProject(env, platform) };
   if (platform === 'win32') {
@@ -168,8 +168,7 @@ function pathFromProject(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): Rec
     if (path === undefined) return {};
     return { PATH: path.split(posix.delimiter).map((entry) => posix.isAbsolute(entry) ? entry : `${project}/${entry}`).join(posix.delimiter) };
   }
-  // Node passes only the first case-insensitive spelling of Path in sort order on Windows.
-  const name = Object.keys(env).toSorted().find((key) => key.toUpperCase() === 'PATH');
+  const name = windowsEnvName(env, 'PATH');
   if (name === undefined) return {};
   const entries = env[name]?.match(/"[^"]*"|'[^']*'|[^;]+/g) ?? [];
   const resolved = entries.map((entry) => {
@@ -179,9 +178,19 @@ function pathFromProject(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): Rec
   return { [name]: resolved.join(win32.delimiter) };
 }
 
-/** Has e2e releases that predate the Devin preset redact its API key too. */
-export function registerDevinKey(env: Readonly<Record<string, string>> | undefined): void {
-  registerProviderKey('WINDSURF_API_KEY', env?.['WINDSURF_API_KEY'] ?? process.env['WINDSURF_API_KEY']);
+/** Node passes only the first case-insensitive spelling of a key in sort order on Windows. */
+function windowsEnvName(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  return Object.keys(env).toSorted().find((key) => key.toUpperCase() === name);
+}
+
+function devinKey(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string | undefined {
+  const name = platform === 'win32' ? windowsEnvName(env, 'WINDSURF_API_KEY') : 'WINDSURF_API_KEY';
+  return name === undefined ? undefined : env[name];
+}
+
+/** Registers Devin's API key on e2e versions that lack it in their provider key list. */
+export function registerDevinKey(env: Readonly<Record<string, string>> | undefined, platform = process.platform): void {
+  registerProviderKey('WINDSURF_API_KEY', devinKey({ ...process.env, ...env }, platform));
 }
 
 /**
