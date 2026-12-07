@@ -139,7 +139,6 @@
             "group": "Browsers and devices",
             "icon": "cloud",
             "pages": [
-              "integrations/index",
               "integrations/kernel",
               "integrations/browser-run",
               "integrations/notte",
