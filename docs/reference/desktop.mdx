@@ -107,9 +107,10 @@ readonly physicalInput?: boolean | undefined;
 desktop({ physicalInput: true }); // default: false
 ```
 
-Turns on the real pointer and keyboard. `app.open()` brings the app forward,
-keys and typing go through the real keyboard, and the engine also offers
-`doubleTap`, `hover`, and taps at a point. [Input](#input) lists what each
+Turns on the real pointer and keyboard. `app.open()` brings the app it
+launches forward (a copy it [attaches](#attach) to stays where it is), keys and
+typing go through the real keyboard, and the engine also offers `doubleTap`,
+`hover`, and taps at a point. [Input](#input) lists what each
 mode sends and what it refuses.
 
 #### `settle`
