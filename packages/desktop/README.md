@@ -86,7 +86,8 @@ test('signs in', async ({ app, screen }) => {
 - An observation is one snapshot of the app's window. Roles map
   onto the ARIA names other engines use (`textbox`, `checkbox`, `combobox`,
   `button`); the developer id (`AXIdentifier` on macOS, `AutomationId` on
-  Windows) is the node's test id, so `getByTestId` finds it.
+  Windows) is the node's test id, so `getByTestId` finds it. In a web page on
+  macOS, the element's HTML `id` is the test id when it has no `AXIdentifier`.
 - Actions go through the accessibility API, and keys and typing into the
   app's own event queue (its window's message queue on Windows), so they
   leave your pointer, focus, and typing alone. On Windows, some actions can
@@ -100,8 +101,10 @@ test('signs in', async ({ app, screen }) => {
   hands it to the app under test through the accessibility API; no helper
   process sees it. A secure field reports no value, and screenshots paint over its
   bounds; when a secure field has no bounds, the screenshot is withheld.
-- Not supported yet: the menu bar, and web content (a browser window, an
-  Electron app, a web view).
+- The web content of Electron apps and Chromium browsers reads through the
+  accessibility tree, which the engine asks Chromium to build (see "Web
+  content" in the reference). Not supported yet: the menu bar, and other web
+  views, such as Safari and WebKit views.
 - One worker per target: its workers would share one screen. Two desktop
   targets run at the same time. With `physicalInput: true` they would share the
   pointer and keyboard too, so set the run's `workers: 1`.
