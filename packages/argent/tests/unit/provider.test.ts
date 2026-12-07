@@ -135,6 +135,13 @@ it('refuses a downloaded sim-remote that does not match the pinned sha256, befor
   expect((await readdir(cache(), { recursive: true }).catch(() => [])).filter((entry) => entry.includes('sim-remote'))).toEqual([]);
 });
 
+it('says how to get past a first run that cannot reach github.com, before leasing', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('fetch failed'); }));
+  await expect(argent().acquire(request({}, { SIM_REMOTE_BIN: undefined }))).rejects.toThrow(/fetch failed\. .*release-assets\.githubusercontent\.com.*#troubleshooting/);
+  expect(await recorded()).toEqual([]);
+  expect(await leaseDirs()).toEqual([]);
+});
+
 it('refuses a machine sim-remote ships no build for as a configuration error, without a download', async () => {
   const fetch = vi.fn();
   vi.stubGlobal('fetch', fetch);

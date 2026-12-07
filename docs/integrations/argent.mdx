@@ -13,7 +13,6 @@ The machine is released when the run ends.
 - An Argent Cloud API key.
 - A Mac with Apple silicon, or Linux on x86_64 or arm64. No Xcode is needed
   to run tests. Intel Macs are not supported.
-- Access to github.com the first time you run on a machine.
 - Your app, built for the iOS simulator.
 
 ## Set up
@@ -97,8 +96,8 @@ export default {
   ```
   </CodeGroup>
 
-  The first run on a machine downloads the Argent Cloud client. Later runs
-  start right away.
+  The first run on a machine downloads the Argent Cloud client from GitHub.
+  Later runs start right away.
   </Step>
 </Steps>
 
@@ -138,6 +137,25 @@ test('greets the name you type', async ({ app, screen }) => {
 - Cache the client between jobs, so each job skips the download:
   - macOS: `~/Library/Caches/e2e-argent`
   - Linux: `$XDG_CACHE_HOME/e2e-argent`, by default `~/.cache/e2e-argent`
+
+## Troubleshooting
+
+<Accordion title="The first run can't download from github.com">
+The first run on a machine downloads two files from GitHub: the Argent Cloud
+client (`sim-remote`) and agent-device's iOS runner. Behind a firewall the run
+stops before leasing a machine, with an error that starts
+`argent() could not download`.
+
+To fix it, do one of these:
+
+- Allow `github.com` and `release-assets.githubusercontent.com`.
+- Copy the cache directory from a machine that has run the tests:
+  - macOS: `~/Library/Caches/e2e-argent`
+  - Linux: `$XDG_CACHE_HOME/e2e-argent`, by default `~/.cache/e2e-argent`
+
+The download doesn't go through `HTTPS_PROXY`. `SIM_REMOTE_BIN` replaces only
+the client download, not the runner's.
+</Accordion>
 
 ## How it works
 

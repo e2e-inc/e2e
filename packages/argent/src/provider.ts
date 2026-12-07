@@ -314,10 +314,11 @@ async function pinnedSimRemote(signal: AbortSignal): Promise<string> {
   const bin = path.join(cacheDir(), `sim-remote-${version}`, 'sim-remote');
   if (await access(bin, constants.X_OK).then(() => true, () => false)) return bin;
   const url = `https://github.com/software-mansion/sim-remote-releases/releases/download/v${version}/${asset.name}`;
-  const file = await download(url, signal).then(async (response) => Buffer.from(await response.arrayBuffer())).catch((cause: unknown) => {
+  const response = await download(url, signal);
+  const file = Buffer.from(await response.arrayBuffer().catch((cause: unknown) => {
     if (signal.aborted) throw signal.reason;
-    throw new Error(`argent() could not download sim-remote ${version} from ${url}: ${messageOf(cause)}. It is downloaded once per machine and cached in ${cacheDir()}; in CI, cache that directory`, { cause });
-  });
+    throw unreachable(url, cause);
+  }));
   if (createHash('sha256').update(file).digest('hex') !== asset.sha256) throw new Error(`sim-remote ${version} from ${url} does not match the sha256 @e2e-dev/argent pins for it`);
   await mkdir(path.dirname(bin), { recursive: true });
   const temp = `${bin}.${process.pid}-${Math.random().toString(36).slice(2)}`;
@@ -357,9 +358,21 @@ async function standInXcode(): Promise<string> {
 const STAND_IN_XCODE = { version: '27.2', build: '27B52', sdkVersion: '27.2', sdkBuild: '24B8118' };
 
 async function download(url: string, signal: AbortSignal): Promise<Response> {
-  const response = await fetch(url, { signal });
-  if (!response.ok) throw new Error(`GET ${url} answered ${response.status}`);
+  const response = await fetch(url, { signal }).catch((cause: unknown) => {
+    if (signal.aborted) throw signal.reason;
+    throw unreachable(url, cause);
+  });
+  if (!response.ok) throw unreachable(url, new Error(`it answered ${response.status}`));
   return response;
+}
+
+/** A first run's download that failed, with what to do on a machine that can't reach GitHub. */
+function unreachable(url: string, cause: unknown): Error {
+  return new Error(
+    `argent() could not download ${url}: ${messageOf(cause)}. A machine's first run downloads the Argent Cloud client and agent-device's iOS runner from github.com. ` +
+      `Allow github.com and release-assets.githubusercontent.com, or copy ${cacheDir()} from a machine that has run the tests: https://e2e.com/integrations/argent#troubleshooting`,
+    { cause },
+  );
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
