@@ -136,7 +136,7 @@ export class AppProcess {
    * in the launch record, which the next run's sweep quits.
    */
   async close(quit: boolean): Promise<void> {
-    const leftRunning = !quit && ((this.pid !== undefined && !this.attached) || this.pending !== undefined);
+    const leftRunning = !quit && (this.pid !== undefined || this.pending !== undefined);
     if (this.home !== undefined) await (leftRunning ? abandon(this.home) : rm(this.home, { recursive: true, force: true })).catch(() => undefined);
     this.home = undefined;
   }
