@@ -12,7 +12,7 @@ import { didYouMean } from '../internal/suggest.ts';
 import { isRecordingMode, legacyTraceSpelling, RECORDING_MODES, type RecordingKind, type ResolvedRecording } from '../internal/recording-modes.ts';
 import { isStepExecutor } from '../agent/executor.ts';
 import { compileGlob, compileGlobList, literalPrefix } from '../internal/globs.ts';
-import { isRecord } from './command.ts';
+import { isRecord } from '../internal/objects.ts';
 import { resolveExpectConfig } from './expect-group.ts';
 import { boundedInt, describeValue, optionalBoolean, timerMs } from './validate.ts';
 import type { ArtifactStore, ArtifactsConfig, CacheMode, ModelInstance, PassOptions, SecretProvider, SecretPurpose, RecordingMode, CacheStore, ProjectConfig } from '../types.ts';
@@ -246,7 +246,7 @@ export function resolveProjectConfig(
   const cli = options.cli ?? {};
   const ci = isCiMode(env);
 
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+  if (!isRecord(raw)) {
     throw new ConfigurationError('INVALID_CONFIG', 'config must be an object');
   }
   for (const key of Object.keys(raw)) {
@@ -1004,7 +1004,7 @@ function resolveAgents(
   raw: ProjectConfig['agents'],
   selected: readonly string[] | undefined,
 ): { agents: ReadonlyMap<string, ResolvedAgentConfig>; agentNames: readonly string[]; agent: ResolvedAgentConfig } {
-  if (raw !== undefined && (typeof raw !== 'object' || raw === null || Array.isArray(raw) || isStepExecutor(raw))) {
+  if (raw !== undefined && (!isRecord(raw) || isStepExecutor(raw))) {
     throw new ConfigurationError(
       'INVALID_CONFIG',
       'agents must be an object of agents by name: agents: { default: { model } }',
