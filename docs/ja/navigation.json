@@ -11,18 +11,15 @@
     "Features": "機能",
     "Models and agents": "モデルとエージェント",
     "Run in CI": "CI で実行する",
-    "Integrations": "連携",
     "Extend": "拡張する",
     "Engines": "エンジン",
     "Guides": "ガイド",
     "Migrate": "移行",
     "Test API": "テスト API",
     "Project": "プロジェクト",
-    "Browsers": "ブラウザ",
-    "Devices": "デバイス",
     "Browsers and devices": "ブラウザとデバイス",
     "Email": "メール",
-    "API emulators": "API エミュレーター",
+    "Digital twins": "デジタルツイン",
     "Ecosystem": "エコシステム"
   }
 }
