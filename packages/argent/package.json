@@ -46,7 +46,7 @@
     "test:unit": "vitest run tests/unit"
   },
   "peerDependencies": {
-    "@e2e-dev/mobile": ">=0.13.2 <1",
+    "@e2e-dev/mobile": ">=0.14.0 <1",
     "e2e": ">=0.15.0 <1"
   },
   "devDependencies": {
