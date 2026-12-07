@@ -215,6 +215,10 @@ export class DesktopSurface {
         `desktop({ attach: true }) on target "${info.targetName}" attaches to a copy of the app the user already runs, which only an e2e mcp session may do; a test run launches its own copy and quits it at the end. Remove attach from the config`,
       );
     }
+    // The Windows driver cannot yet tell a copy the user started from one another run launched, so it never attaches.
+    if (this.options.attach && this.platform !== 'macos') {
+      throw new ConfigurationError('INVALID_CONFIG', `desktop({ attach: true }) on target "${info.targetName}" attaches on macOS only; on Windows the session launches its own copy. Remove attach from the config`);
+    }
     this.projectRoot = info.projectRoot;
     this.app = info.app;
     this.log = info.log;

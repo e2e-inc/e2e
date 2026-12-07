@@ -81,6 +81,7 @@ boolean or a number is `INVALID_CONFIG`.
 | `INVALID_CONFIG` | `maxDepth` is not a whole number from 1 to 50. |
 | `INVALID_CONFIG` | `attach` is not a boolean. |
 | `INVALID_CONFIG` | `attach` is `true` in a test run: only an `e2e mcp` session that runs no test takes it. Fails when the worker starts. |
+| `INVALID_CONFIG` | `attach` is `true` on Windows, which cannot attach yet. Fails when the worker starts. |
 
 #### `snapshot`
 
@@ -154,8 +155,8 @@ readonly attach?: boolean | undefined;
 }
 ```
 
-For an `e2e mcp` session only. `app.open()` attaches to the copy of the app
-you already run, with your documents and signed-in accounts, instead of
+For an `e2e mcp` session on macOS only. `app.open()` attaches to the copy of
+the app you already run, with your documents and signed-in accounts, instead of
 launching a fresh one.
 
 - The copy stays as it is. It is not brought forward, and no launch argument
