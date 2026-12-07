@@ -2653,7 +2653,7 @@ describe('perform', () => {
     });
     const layouts = {
       refilled: [row('@e6', 400, true), row('@e7', 170)],
-      navigated: [{ ...row('@e6', 300), label: 'I agree' }],
+      navigated: [row('@e6', 300)],
     };
     for (const [name, after] of Object.entries(layouts)) {
       const h = harness({ transition: 0 });
