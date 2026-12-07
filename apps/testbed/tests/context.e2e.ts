@@ -23,7 +23,8 @@ test.describe('context screens', { platforms: ['web'] }, () => {
 
   test('drives a popup as its own screen while screen stays on the opener', async ({ screen, context, browser }) => {
     const popup = await context.waitForScreen(() => screen.getByRole('button', 'Pay').tap());
-    expect(await popup.title()).toBe('Receipt');
+    // A popup is listed once its navigation commits, which is before its document has a title.
+    await expect.poll(() => popup.title()).toBe('Receipt');
     expect(await popup.url()).toContain('/content?html=');
     // Opening it did not make it the active tab.
     await expect(browser).toHaveTitle('Checkout');

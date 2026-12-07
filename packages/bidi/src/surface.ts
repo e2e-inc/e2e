@@ -391,13 +391,14 @@ export class BidiSurface {
     const context = await this.createContext(background);
     if (generation !== this.generation) throw superseded();
     const tab = new Tab(this.connection(), context);
-    this.tabs.add(tab, 'attempt');
+    this.tabs.add(tab, background ? 'blank' : 'attempt');
     try {
       await this.sizeTab(tab);
       // Firefox starts a new tab's pointer where the previous attempt left it, so the first page it loads sees a hover there; a move puts it at the corner, where `Mouse` says it is. A tab behind the others gets it when it comes to the front (`Foreground`): until then Firefox would move the pointer of the tab in front.
       if (!background) await tab.mouse.move(0, 0);
     } catch (cause) {
       // A tab that could not be set up is no tab of the attempt: left open it would be listed, and could be the first, with nothing shown.
+      this.tabs.drop(tab);
       await this.closeContext(tab).catch(() => undefined);
       throw cause;
     }
@@ -437,6 +438,7 @@ export class BidiSurface {
         // The step may have ended while the tab opened: then it shows nothing and keeps no tab the step did not finish.
         budget.check();
       } catch (cause) {
+        this.tabs.drop(tab);
         await this.closeContext(tab).catch(() => undefined);
         throw cause;
       }
@@ -471,13 +473,14 @@ export class BidiSurface {
     });
   }
 
+  /** Closes a tab, which stays one of the attempt's when the browser refused: a close that did not happen is not reported as one. */
   private async closeContext(tab: Tab): Promise<void> {
-    this.tabs.drop(tab);
     await this.connection()
       .send('browsingContext.close', { context: tab.context, promptUnload: false })
       .catch((cause: unknown) => {
         if (!closedTab(cause)) throw cause;
       });
+    this.tabs.drop(tab);
   }
 
   // --- saved sessions ---

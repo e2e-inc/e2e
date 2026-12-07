@@ -69,7 +69,7 @@ import { SHOWN_SELECTOR } from './shown-selector.ts';
 import { withHiddenCaret } from './screenshot-caret.ts';
 import { NAVIGATION_EVENT_GRACE_MS, watchDocuments } from './document-watch.ts';
 import { measureViewportIntersection } from './viewport-measure.ts';
-import { withOperationDeadline, type OperationBound } from './operation-budget.ts';
+import { connectionAbort, withOperationDeadline, type OperationBound } from './operation-budget.ts';
 import { CLOSED_SHADOW_ROOTS_KEY } from './closed-shadow.ts';
 import { installReaderScripts } from './document-scripts.ts';
 import { scrollToEdge } from './scroll-to.ts';
@@ -826,7 +826,9 @@ export class PlaywrightSurface {
    */
   async targetOf(operation: OperationContext, options: OpenPage = {}): Promise<TabTarget> {
     this.latch.throwPending();
-    return this.requireSession().readyTarget(operation.screen, options);
+    const target = await this.requireSession().readyTarget(operation.screen, options);
+    if (operation.signal.aborted) throw connectionAbort(operation.signal, 'tab setup');
+    return target;
   }
 
   /**
@@ -837,7 +839,12 @@ export class PlaywrightSurface {
   onTab<T>(operation: OperationContext, work: (tab: TabTarget) => Promise<T>): Promise<T> {
     this.latch.throwPending();
     const { target, ready } = this.requireSession().resolved(operation.screen);
-    return ready === undefined ? work(target) : ready.then(() => work(target));
+    if (ready === undefined) return work(target);
+    // The setup can outlast the operation: nothing reaches the page once its caller was told it failed.
+    return ready.then(() => {
+      target.checkpoint(operation.signal, 'tab setup')();
+      return work(target);
+    });
   }
 
   requirePage(): Page {
@@ -922,13 +929,13 @@ export class PlaywrightSurface {
   /** Opens one URL the harness resolved; the attempt's page is created on first use. */
   open(url: string, operation: OperationContext): Promise<void> {
     return this.acted(operation, this.guard(operation, 'navigation', (currentOperation) =>
-      this.navigating(operation, (page) => page.goto(url, { waitUntil: 'load', timeout: currentOperation.timeoutMs }), { openPage: true }),
+      this.navigating(currentOperation, (page) => page.goto(url, { waitUntil: 'load', timeout: currentOperation.timeoutMs }), { openPage: true }),
     ));
   }
 
   back(operation: OperationContext): Promise<void> {
     return this.acted(operation, this.guard(operation, 'navigation', (currentOperation) =>
-      this.navigating(operation, (page) => page.goBack({ waitUntil: 'load', timeout: currentOperation.timeoutMs })),
+      this.navigating(currentOperation, (page) => page.goBack({ waitUntil: 'load', timeout: currentOperation.timeoutMs })),
     ));
   }
 
@@ -1118,7 +1125,7 @@ export class PlaywrightSurface {
   /** Reads computed styles from the element an observation ref names, without input or actionability waits. */
   async readStyle(ref: NodeRef, properties: readonly ComputedStyleProperty[], operation: OperationContext): Promise<ComputedStyleValues> {
     const requested = validateComputedStyleProperties(properties);
-    return this.guard(operation, 'read computed style', (currentOperation) => this.onTab(operation, async ({ refs }) => {
+    return this.guard(operation, 'read computed style', (currentOperation) => this.onTab(currentOperation, async ({ refs }) => {
       const target = await refs.lookup(ref);
       if (target.kind !== 'element') {
         throw new EngineError('NODE_STALE', `node reference ${ref.id} is not from an observation`, { retryable: false });
@@ -1144,7 +1151,7 @@ export class PlaywrightSurface {
    * `IntersectionObserver` changes what it reads.
    */
   viewportIntersection(ref: NodeRef, operation: OperationContext): Promise<ViewportIntersection> {
-    return this.guard(operation, 'measure viewport intersection', (currentOperation) => this.readingTab(operation, async (tab) => {
+    return this.guard(operation, 'measure viewport intersection', (currentOperation) => this.readingTab(currentOperation, async (tab) => {
       const target = await tab.refs.lookup(ref);
       let element: ElementHandle;
       if (target.kind === 'element') {
@@ -1189,7 +1196,7 @@ export class PlaywrightSurface {
     return this.guard(
       operation,
       'locate',
-      (currentOperation) => this.readingTab(operation, async (tab) => {
+      (currentOperation) => this.readingTab(currentOperation, async (tab) => {
         try {
           return await this.locateNow(tab, expression, currentOperation);
         } catch (cause) {
@@ -1318,7 +1325,7 @@ export class PlaywrightSurface {
     return this.acted(operation, this.guard(
       operation,
       action.kind,
-      (currentOperation) => this.onTab(operation, async (tab) => {
+      (currentOperation) => this.onTab(currentOperation, async (tab) => {
         const { refs, page } = tab;
         if (action.kind === 'swipe' && ref.id === ROOT_NODE_ID) {
           tab.requireObservation();
@@ -1346,7 +1353,7 @@ export class PlaywrightSurface {
 
   /** One pointer action at a viewport point in CSS pixels, with nothing resolved behind it; see `dispatchPointerAction`. */
   performAt(point: ViewportPoint, action: PointerAction, operation: OperationContext): Promise<void> {
-    return this.acted(operation, this.guard(operation, `${action.kind} at point`, (currentOperation) => this.onTab(operation, async (tab) => {
+    return this.acted(operation, this.guard(operation, `${action.kind} at point`, (currentOperation) => this.onTab(currentOperation, async (tab) => {
       tab.requireObservation();
       return dispatchPointerAction(tab.page, point, action, currentOperation.signal);
     }), classifyInputError));
@@ -1360,7 +1367,7 @@ export class PlaywrightSurface {
    * scoped by the browser to the whole editing host, so it is opt-in.
    */
   typeText(text: string, options: { readonly replace: boolean }, operation: OperationContext): Promise<void> {
-    return this.acted(operation, this.guard(operation, 'keyboard.type', (currentOperation) => this.onTab(operation, async (tab) => {
+    return this.acted(operation, this.guard(operation, 'keyboard.type', (currentOperation) => this.onTab(currentOperation, async (tab) => {
       tab.requireObservation();
       const checkpoint = tab.checkpoint(currentOperation.signal, 'keyboard.type');
       const { page } = tab;
@@ -1378,7 +1385,7 @@ export class PlaywrightSurface {
 
   /** Sends one key to whatever holds focus, in the contract's key grammar Playwright shares. */
   pressKey(key: string, operation: OperationContext): Promise<void> {
-    return this.acted(operation, this.guard(operation, 'keyboard.press', (currentOperation) => this.onTab(operation, async (tab) => {
+    return this.acted(operation, this.guard(operation, 'keyboard.press', (currentOperation) => this.onTab(currentOperation, async (tab) => {
       tab.requireObservation();
       const character = requireCharacterPress(key, this.browserName);
       const { page } = tab;
@@ -1501,7 +1508,7 @@ export class PlaywrightSurface {
 
   /** Redacted at the source: secure fields in every frame are masked, and the caret is hidden without editing styles, as in observation pixels. The whole page with `options`. */
   screenshot(label: string | undefined, operation: OperationContext, options?: EngineScreenshotOptions): Promise<string> {
-    return this.guard(operation, 'screenshot', (currentOperation) => this.onTab(operation, async ({ page }) => {
+    return this.guard(operation, 'screenshot', (currentOperation) => this.onTab(currentOperation, async ({ page }) => {
       const { relative, absolute } = this.artifactPath('screenshots', label, '.png');
       const deadline = new Deadline(currentOperation.timeoutMs);
       // The masks are resolved in the document showing when the capture
@@ -1604,7 +1611,7 @@ export class PlaywrightSurface {
     return this.guard(
       operation,
       'observe',
-      (currentOperation) => this.readingTab(operation, (tab) => tab.observeInTurn(currentOperation, (turn) => this.captureInTurn(tab, turn, options))),
+      (currentOperation) => this.readingTab(currentOperation, (tab) => tab.observeInTurn(currentOperation, (turn) => this.captureInTurn(tab, turn, options))),
       navigationStaleOr,
     );
   }

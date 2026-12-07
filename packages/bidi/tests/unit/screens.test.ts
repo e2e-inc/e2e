@@ -336,6 +336,30 @@ describe('BidiSurface screens', () => {
     expect(surface.openTabs().map((tab) => tab.context)).toEqual([first]);
     expect(surface.shownTab().context).toBe(first);
   });
+
+  it('keeps a tab the browser refused to close, so the close is not reported as one', async () => {
+    const { fake, surface, second, first, other } = await withTwoTabs();
+    fake.answers.set('browsingContext.close', () => ({ error: 'unknown error' }));
+    await expect(surface.closeScreen(second.id, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    expect(surface.openTabs().map((tab) => tab.context)).toEqual([first, other]);
+    fake.answers.delete('browsingContext.close');
+    await surface.closeScreen(second.id, operation());
+    expect(surface.openTabs().map((tab) => tab.context)).toEqual([first]);
+  });
+
+  it('never makes a blank tab the first one, though the only tab closed while it opened', async () => {
+    const fake = fakeBrowser();
+    withPages(fake);
+    const surface = await started(fake);
+    const created = deferred<Answer>();
+    fake.answers.set('browsingContext.create', () => created.promise);
+    const opening = surface.openScreen(operation());
+    await vi.waitFor(() => expect(fake.calls('browsingContext.create')).toHaveLength(2));
+    await surface.closeScreen(FIRST_SCREEN, operation());
+    created.resolve({ result: { context: 'blank' } });
+    expect(await opening).toMatchObject({ first: false });
+    await expect(surface.observe(named(FIRST_SCREEN))).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+  });
 });
 
 describe('BidiSurface input on Firefox', () => {

@@ -14,7 +14,7 @@ import type { Tab } from './tab.ts';
 export const NO_TAB_OPEN = 'no app page is open; call app.open() or browser.goto() first';
 
 /** Who opened a tab: the attempt (its own page, `newTab`, `newScreen`), or the app (`window.open`, a link with a target). */
-export type TabOrigin = 'attempt' | 'app';
+export type TabOrigin = 'attempt' | 'blank' | 'app';
 
 /** The failure of a call that names a tab that closed, or an id that names none: the two read the same once a tab is forgotten. */
 function closedScreen(screen: string): TestError {
@@ -51,6 +51,8 @@ export class TabSet {
    * has been none, or none is open, whatever closed before it. One the app
    * opened never is: whether it opened before or after the last tab closed
    * is the browser's event order, which decides nothing here.
+   * Nor is a `blank` one, which `context.newScreen()` opened behind the
+   * others: the tab it opened behind can close while it opens.
    */
   add(tab: Tab, origin: TabOrigin): void {
     if (origin === 'attempt' && (this.first === undefined || !this.anyOpen)) this.first = tab;

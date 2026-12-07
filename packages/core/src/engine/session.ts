@@ -236,8 +236,8 @@ function leftSince(operation: OperationContext, startedMs: number): OperationCon
  */
 async function retryListing(list: (operation: OperationContext) => Promise<readonly EngineScreen[]>, operation: OperationContext): Promise<readonly EngineScreen[]> {
   const startedMs = Date.now();
+  let spentMs = 0;
   for (;;) {
-    const spentMs = Date.now() - startedMs;
     try {
       return await list(spentMs === 0 ? operation : { ...operation, timeoutMs: operation.timeoutMs - spentMs });
     } catch (cause) {
@@ -246,6 +246,7 @@ async function retryListing(list: (operation: OperationContext) => Promise<reado
       // Only while a read can still follow the wait: at the end of the budget the failure being retried stands.
       if (asEngineError(cause)?.retryable !== true || operation.timeoutMs - elapsedMs <= wait) throw cause;
       await sleep(wait, operation.signal);
+      spentMs = Date.now() - startedMs;
     }
   }
 }
