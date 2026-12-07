@@ -225,8 +225,10 @@ export default {
   launch. An object entry becomes `-name value`, as on iOS, so on macOS
   `{ AppleLanguages: ['fr'] }` opens the app in French.
 - On macOS, every launch also gets `-ApplePersistenceIgnoreState YES` first,
-  so no window or document the app saved at its last quit comes back.
-  Windows has no such switch, so an app that restores its own windows does.
+  so no window or document the app saved at its last quit comes back. An
+  Electron app or a Chromium browser doesn't get it: such an app restores its
+  own windows and reads its arguments its own way. Windows has no such switch,
+  so an app that restores its own windows does.
 - `app.open()` quits the copy the engine launched before, then launches the
   app fresh. It leaves the app in the background unless the run is `--headed`
   or [`physicalInput`](#physicalinput) is on.
