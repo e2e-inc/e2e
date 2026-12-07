@@ -480,6 +480,9 @@ describe('e2e init', () => {
             { ...provider, id: 'tarball', dependencies: { '@acme/ai': 'https://evil.example/x.tgz' } },
             { ...provider, id: 'unlisted-import', import: "import { acme } from 'somewhere-else';" },
             { ...provider, id: 'second-package', dependencies: { '@acme/ai': '^1.0.0', 'left-pad': '^1.0.0' } },
+            { ...provider, id: 'digit-first', import: "import { 1acme } from '@acme/ai';", expression: '1acme({model})' },
+            { ...provider, id: 'engine-name', import: "import { web } from '@acme/ai';", expression: 'web({model})' },
+            { ...provider, id: 'runs-a-command', signIn: 'acme login' },
             { ...provider, id: 'reserved-word', import: "import { default } from '@acme/ai';", expression: 'default({model})' },
             // A key the runner does not redact, which the CI pipeline would also read as a repository secret.
             { ...provider, id: 'new-key', keys: ['ACME_API_KEY'] },
@@ -989,6 +992,15 @@ describe('e2e init', () => {
       expect(await init(dir, { continueWith: explore })).toMatchObject({ exitCode: 0, result: 'scaffolded', ready: true });
       expect(output()).toContain(`Starting ${quoted} on http://localhost:3000 (set APP_URL for another URL)`);
       expect(output()).not.toContain('Next:');
+    });
+
+    it.skipIf(process.platform === 'win32')('hands over to a coding agent without its key, since its own sign-in is not init\'s to see', async () => {
+      vi.stubEnv('ANTHROPIC_API_KEY', undefined);
+      vi.mocked(clack.select).mockResolvedValueOnce('claude-code');
+      vi.mocked(clack.confirm).mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+      vi.mocked(spawnSync).mockReturnValueOnce(spawnResult(0));
+      expect(await init(dir, { continueWith: explore })).toMatchObject({ exitCode: 0, result: 'scaffolded', ready: true });
+      expect(output()).toContain(`Starting ${quoted}`);
     });
 
     it.skipIf(process.platform === 'win32').each([

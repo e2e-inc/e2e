@@ -14,6 +14,7 @@ import { isLoopbackHost } from '@e2e-dev/core/lib/internal/urls';
 import { packageVersion, readJson } from '@e2e-dev/core/lib/internal/package-version';
 import { PROVIDER_KEY_VARIABLES } from '@e2e-dev/core/lib/run/secrecy';
 import { compareVersions, parseVersion } from '../../internal/semver.ts';
+import { getEnginePresets } from './engines.ts';
 import { recordedSiblingRange, siblingDependency } from './versions.ts';
 
 /** The local server an OpenAI-compatible gateway points at unless an endpoint is given. */
@@ -75,7 +76,8 @@ function runsSince(since: string): boolean {
 const PINNED_PACKAGE = /^(?:e2e|ai|zod)$/u;
 const PACKAGE = /^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/u;
 const RANGE = /^\^?\d+\.\d+\.\d+$/u;
-/** The words an import cannot bind, which `\w+` would let through into a config that does not parse. */
+/** The words an import cannot bind, which the pattern alone would let through into a config that does not parse. */
+const IDENTIFIER = /^[A-Za-z_$][\w$]*$/u;
 const RESERVED = new Set(['await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger', 'default', 'delete', 'do', 'else', 'enum', 'export', 'extends', 'false', 'finally', 'for', 'function', 'if', 'implements', 'import', 'in', 'instanceof', 'interface', 'let', 'new', 'null', 'package', 'private', 'protected', 'public', 'return', 'static', 'super', 'switch', 'this', 'throw', 'true', 'try', 'typeof', 'var', 'void', 'while', 'with', 'yield']);
 
 /** What of a fetched entry {@link isPlainEntry} judges. */
@@ -85,6 +87,7 @@ interface FetchedEntry {
   readonly dependencies: Readonly<Record<string, unknown>>;
   readonly keys: readonly string[];
   readonly since: string | undefined;
+  readonly signIn: string | undefined;
 }
 
 /**
@@ -97,13 +100,16 @@ interface FetchedEntry {
  *   the one package it runs on, as a coding agent's adapter.
  * - An import from this runner or an `@e2e-dev/*` package only with `since`,
  *   or a release from before the export existed would write it.
+ * - A name the config's engine imports do not bind already.
+ * - No sign-in command: the closing line would tell the user to run it.
  * - Keys from the list this runner redacts. A new name would reach reports in
  *   the clear, and the CI pipeline as a secret of the repository's.
  */
 function isPlainEntry(entry: FetchedEntry): boolean {
   const [, binding, specifier] = /^import \{ (\w+) \} from '([^']+)';$/u.exec(entry.import) ?? [];
   const call = /^(\w+)\((?:\{model\})?\)$/u.exec(entry.expression)?.[1];
-  if (binding === undefined || specifier === undefined || call !== binding || RESERVED.has(binding)) return false;
+  if (binding === undefined || specifier === undefined || call !== binding || !IDENTIFIER.test(binding) || RESERVED.has(binding)) return false;
+  if (entry.signIn !== undefined || getEnginePresets().some((engine) => engine.imports.some((line) => line.startsWith(`import { ${binding} }`)))) return false;
   const packages = Object.entries(entry.dependencies);
   const siblings = packages.filter(([name]) => name.startsWith('@e2e-dev/'));
   const others = packages.filter(([name]) => !name.startsWith('@e2e-dev/'));
@@ -142,7 +148,7 @@ function parsePreset(entry: unknown, fetched: boolean): GatewayPreset | undefine
   // A key is written into the CI pipeline as a variable name, a login into the `e2e login` line as an argument, and a sign-in into the closing line as a command.
   if (keys?.some((key) => !/^[A-Z_][A-Z0-9_]*$/u.test(key)) === true || (login !== undefined && !/^[a-z0-9-]+$/u.test(login))) return undefined;
   if (signIn !== undefined && !/^[a-z0-9-]+(?: [a-z0-9-]+)*$/u.test(signIn)) return undefined;
-  if (fetched && !isPlainEntry({ import: importLine, expression, dependencies, keys: keys ?? [], since })) return undefined;
+  if (fetched && !isPlainEntry({ import: importLine, expression, dependencies, keys: keys ?? [], since, signIn })) return undefined;
   const ranges = Object.entries(dependencies).map(([name, range]) => [name, range === 'sibling' ? siblingDependency(name)[name] : range] as const);
   if (!ranges.every((pair): pair is readonly [string, string] => typeof pair[1] === 'string')) return undefined;
   if (expression.includes('{model}') && defaultModel === undefined) return undefined;

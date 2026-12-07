@@ -619,6 +619,7 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
   const subscription = model?.gateway.login;
   // A coding agent signs in with its own command, unless a key in the environment already does; an empty one does not.
   const signIn = model?.gateway.keys?.some((key) => (process.env[key] ?? '') !== '') === true ? undefined : model?.gateway.signIn;
+  const signInStep = signIn === undefined ? undefined : `${signIn} to sign in`;
   const projectDir = example === undefined || example.project === '.'
     ? options.directory
     : path.join(options.directory ?? '.', example.project);
@@ -626,7 +627,7 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
     projectDir === undefined ? undefined : `cd ${shellArgument(projectDir)}`,
     install ? undefined : `${manager} install`,
     subscription === undefined ? undefined : execCommand(manager, `e2e login ${subscription}`),
-    signIn === undefined ? undefined : `${signIn} to sign in`,
+    signInStep,
     // A native app's README.md sits beside the e2e/ folder the line has just changed into.
     example?.build === true ? `build and install the app as ${example.project === '.' ? '' : '../'}README.md describes` : undefined,
     ...(options.continueWith === undefined || existingConfig !== undefined ? [] : continueSteps(engines, model)),
@@ -639,7 +640,8 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
   };
   if (options.continueWith !== undefined) {
     const command = options.continueWith.map(shellArgument).join(' ');
-    if (before.length === 0) {
+    // Init cannot see an agent's own sign-in, so that step alone does not hold the command back.
+    if (before.every((step) => step === signInStep)) {
       const target = app !== undefined
         ? ` on ${app.url}`
         : needsAppUrl ? ` on ${process.env['APP_URL'] ?? 'http://localhost:3000'} (set APP_URL for another URL)` : '';
