@@ -169,147 +169,147 @@ if (env.ARGENT_XCODEBUILD_JANITOR) {
 }
 
 async function main() {
-const args = process.argv.slice(2);
-const xctestrunPath = argValue(args, '-xctestrun');
-if (!args.includes('test-without-building') || !xctestrunPath) delegate();
-const xctestrun = plistJson(xctestrunPath);
-const target = runnerTarget(xctestrun);
-if (!target) delegate();
+  const args = process.argv.slice(2);
+  const xctestrunPath = argValue(args, '-xctestrun');
+  if (!args.includes('test-without-building') || !xctestrunPath) delegate();
+  const xctestrun = plistJson(xctestrunPath);
+  const target = runnerTarget(xctestrun);
+  if (!target) delegate();
 
-const destination = argValue(args, '-destination') ?? '';
-const udid = /(?:^|,)id=([^,]+)/.exec(destination)?.[1];
-if (!udid) throw new Error(`no simulator id in -destination '${destination}'`);
+  const destination = argValue(args, '-destination') ?? '';
+  const udid = /(?:^|,)id=([^,]+)/.exec(destination)?.[1];
+  if (!udid) throw new Error(`no simulator id in -destination '${destination}'`);
 
-const testRoot = path.dirname(xctestrunPath);
-const runnerApp = target.TestHostPath.replaceAll('__TESTROOT__', testRoot);
-const resolve = (value) => value.replaceAll('__TESTROOT__', testRoot).replaceAll('__TESTHOST__', runnerApp);
-const targetApp = target.UITargetAppPath ? resolve(target.UITargetAppPath) : undefined;
-const bundleId = (app) => plistJson(path.join(app, 'Info.plist')).CFBundleIdentifier;
-const runnerInfo = plistJson(path.join(runnerApp, 'Info.plist'));
-const runnerBundleId = target.TestHostBundleIdentifier ?? runnerInfo.CFBundleIdentifier;
-const runnerProcess = runnerInfo.CFBundleExecutable;
-const targetBundleId = targetApp ? bundleId(targetApp) : runnerBundleId;
-const testBundle = path.basename(resolve(target.TestBundlePath));
-const runnerEnv = target.EnvironmentVariables;
-const localPort = runnerEnv.AGENT_DEVICE_RUNNER_PORT;
+  const testRoot = path.dirname(xctestrunPath);
+  const runnerApp = target.TestHostPath.replaceAll('__TESTROOT__', testRoot);
+  const resolve = (value) => value.replaceAll('__TESTROOT__', testRoot).replaceAll('__TESTHOST__', runnerApp);
+  const targetApp = target.UITargetAppPath ? resolve(target.UITargetAppPath) : undefined;
+  const bundleId = (app) => plistJson(path.join(app, 'Info.plist')).CFBundleIdentifier;
+  const runnerInfo = plistJson(path.join(runnerApp, 'Info.plist'));
+  const runnerBundleId = target.TestHostBundleIdentifier ?? runnerInfo.CFBundleIdentifier;
+  const runnerProcess = runnerInfo.CFBundleExecutable;
+  const targetBundleId = targetApp ? bundleId(targetApp) : runnerBundleId;
+  const testBundle = path.basename(resolve(target.TestBundlePath));
+  const runnerEnv = target.EnvironmentVariables;
+  const localPort = runnerEnv.AGENT_DEVICE_RUNNER_PORT;
 
-// In the lease directory, which release removes even if this shim and its janitor are killed first.
-const work = mkdtempSync(path.join(env.ARGENT_LEASE_DIR || tmpdir(), 'argent-xcodebuild-'));
-// pid and janitor: release waits for these before it stops the session's sim-remote daemon.
-const state = { pid: process.pid, janitor: undefined, work, udid, runnerBundleId, tunnel: undefined, stream: undefined, staged: undefined, launched: false };
-const statePath = path.join(work, 'state.json');
-// Written aside and renamed over: a shim killed mid-write never leaves a truncated state for its readers.
-const saveState = () => {
-  writeFileSync(`${statePath}.tmp`, JSON.stringify(state));
-  renameSync(`${statePath}.tmp`, statePath);
-};
-saveState();
-const janitor = spawn(process.execPath, [process.argv[1]], { detached: true, stdio: 'ignore', env: { ...env, ARGENT_XCODEBUILD_JANITOR: `${process.pid}:${statePath}` } });
-janitor.unref();
-state.janitor = janitor.pid;
-saveState();
-let stopping = false;
-const stop = (code) => {
-  if (stopping) return;
-  stopping = true;
-  try { cleanup(statePath); } finally { process.exit(code); }
-};
-process.on('SIGTERM', () => stop(143));
-process.on('SIGINT', () => stop(130));
-process.on('SIGHUP', () => stop(129));
-try {
-  await run();
-} catch (error) {
-  log(error instanceof Error ? error.message : String(error));
-  stop(1);
-}
-
-async function run() {
-  for (const app of new Set([targetApp, runnerApp].filter(Boolean))) {
-    log(`installing ${path.basename(app)} on ${udid}`);
-    simRemote(['simctl', 'install', udid, app]);
-  }
-  const apps = JSON.parse(spawnSync('plutil', ['-convert', 'json', '-o', '-', '-'], { input: simRemote(['simctl', 'listapps', udid]).stdout, encoding: 'utf8' }).stdout);
-  const remoteRunner = apps[runnerBundleId]?.Path;
-  const remoteTarget = apps[targetBundleId]?.Path;
-  if (!remoteRunner || !remoteTarget) throw new Error(`the runner apps are not on ${udid} after install`);
-
-  // Stage the configuration through the orchestrator's per-device upload directory, under the runner host's home.
-  const home = remoteRunner.split('/Library/Developer/CoreSimulator/')[0];
-  const configName = `agent-device-${randomBytes(6).toString('hex')}.xctestconfiguration`;
-  const configFile = path.join(work, configName);
-  writeFileSync(configFile, xctestConfiguration({
-    testBundle: path.join(remoteRunner, 'PlugIns', testBundle),
-    targetApp: remoteTarget,
-    targetBundleId,
-    module: target.ProductModuleName ?? path.basename(testBundle, '.xctest'),
-  }));
-  simRemote(['dylib', 'add', udid, configFile]);
-  const remoteConfig = `${home}/.radon-orchestrator/spawn/${udid}/dylibs/${configName}`;
-
-  const streamLog = path.join(work, 'runner.log');
-  const out = openSync(streamLog, 'a');
-  const stream = spawn(SIM_REMOTE, ['spawn', udid, '--', 'log', 'stream', '--level', 'info', '--style', 'compact', '--predicate', `process == "${runnerProcess}" AND eventMessage CONTAINS "AGENT_DEVICE_RUNNER_"`], { stdio: ['ignore', out, out], env });
-  closeSync(out);
-  state.stream = stream.pid;
+  // In the lease directory, which release removes even if this shim and its janitor are killed first.
+  const work = mkdtempSync(path.join(env.ARGENT_LEASE_DIR || tmpdir(), 'argent-xcodebuild-'));
+  // pid and janitor: release waits for these before it stops the session's sim-remote daemon.
+  const state = { pid: process.pid, janitor: undefined, work, udid, runnerBundleId, tunnel: undefined, stream: undefined, staged: undefined, launched: false };
+  const statePath = path.join(work, 'state.json');
+  // Written aside and renamed over: a shim killed mid-write never leaves a truncated state for its readers.
+  const saveState = () => {
+    writeFileSync(`${statePath}.tmp`, JSON.stringify(state));
+    renameSync(`${statePath}.tmp`, statePath);
+  };
   saveState();
-  // A pid freed when the stream exits may be reused: from then on the teardown has no stream to stop.
-  stream.once('exit', () => {
-    state.stream = undefined;
-    if (!stopping) saveState();
-  });
-  await sleep(3000);
-
-  const childEnv = {};
-  for (const [name, value] of Object.entries(runnerEnv)) {
-    if (name !== 'DYLD_INSERT_LIBRARIES') childEnv[`SIMCTL_CHILD_${name}`] = value;
+  const janitor = spawn(process.execPath, [process.argv[1]], { detached: true, stdio: 'ignore', env: { ...env, ARGENT_XCODEBUILD_JANITOR: `${process.pid}:${statePath}` } });
+  janitor.unref();
+  state.janitor = janitor.pid;
+  saveState();
+  let stopping = false;
+  const stop = (code) => {
+    if (stopping) return;
+    stopping = true;
+    try { cleanup(statePath); } finally { process.exit(code); }
+  };
+  process.on('SIGTERM', () => stop(143));
+  process.on('SIGINT', () => stop(130));
+  process.on('SIGHUP', () => stop(129));
+  try {
+    await run();
+  } catch (error) {
+    log(error instanceof Error ? error.message : String(error));
+    stop(1);
   }
-  let remotePort;
-  for (let attempt = 1; attempt <= 3 && remotePort === undefined; attempt++) {
-    const port = randomInt(20_000, 61_000);
-    const offset = readFileSync(streamLog, 'utf8').length;
-    log(`launching ${runnerBundleId} on remote port ${port}`);
-    state.launched = true;
+
+  async function run() {
+    for (const app of new Set([targetApp, runnerApp].filter(Boolean))) {
+      log(`installing ${path.basename(app)} on ${udid}`);
+      simRemote(['simctl', 'install', udid, app]);
+    }
+    const apps = JSON.parse(spawnSync('plutil', ['-convert', 'json', '-o', '-', '-'], { input: simRemote(['simctl', 'listapps', udid]).stdout, encoding: 'utf8' }).stdout);
+    const remoteRunner = apps[runnerBundleId]?.Path;
+    const remoteTarget = apps[targetBundleId]?.Path;
+    if (!remoteRunner || !remoteTarget) throw new Error(`the runner apps are not on ${udid} after install`);
+
+    // Stage the configuration through the orchestrator's per-device upload directory, under the runner host's home.
+    const home = remoteRunner.split('/Library/Developer/CoreSimulator/')[0];
+    const configName = `agent-device-${randomBytes(6).toString('hex')}.xctestconfiguration`;
+    const configFile = path.join(work, configName);
+    writeFileSync(configFile, xctestConfiguration({
+      testBundle: path.join(remoteRunner, 'PlugIns', testBundle),
+      targetApp: remoteTarget,
+      targetBundleId,
+      module: target.ProductModuleName ?? path.basename(testBundle, '.xctest'),
+    }));
+    simRemote(['dylib', 'add', udid, configFile]);
+    const remoteConfig = `${home}/.radon-orchestrator/spawn/${udid}/dylibs/${configName}`;
+
+    const streamLog = path.join(work, 'runner.log');
+    const out = openSync(streamLog, 'a');
+    const stream = spawn(SIM_REMOTE, ['spawn', udid, '--', 'log', 'stream', '--level', 'info', '--style', 'compact', '--predicate', `process == "${runnerProcess}" AND eventMessage CONTAINS "AGENT_DEVICE_RUNNER_"`], { stdio: ['ignore', out, out], env });
+    closeSync(out);
+    state.stream = stream.pid;
     saveState();
-    simRemote(['simctl', 'launch', '--terminate-running-process', udid, runnerBundleId], {
-      env: {
-        ...childEnv,
-        SIMCTL_CHILD_AGENT_DEVICE_RUNNER_PORT: String(port),
-        SIMCTL_CHILD_AGENT_DEVICE_RUNNER_BIND_IP: '127.0.0.1',
-        SIMCTL_CHILD_XCTestConfigurationFilePath: remoteConfig,
-        SIMCTL_CHILD_DYLD_FALLBACK_LIBRARY_PATH: `${REMOTE_SIM_DEV}/usr/lib`,
-        SIMCTL_CHILD_DYLD_FALLBACK_FRAMEWORK_PATH: `${REMOTE_SIM_DEV}/Library/Frameworks`,
-      },
+    // A pid freed when the stream exits may be reused: from then on the teardown has no stream to stop.
+    stream.once('exit', () => {
+      state.stream = undefined;
+      if (!stopping) saveState();
     });
-    for (let second = 0; second < STARTUP_SECONDS; second++) {
-      const seen = readFileSync(streamLog, 'utf8').slice(offset);
-      if (seen.includes('AGENT_DEVICE_RUNNER_LISTENER_READY')) { remotePort = port; break; }
-      if (seen.includes('AGENT_DEVICE_RUNNER_LISTENER_FAILED')) { log(`the runner could not listen on ${port}; trying another port`); break; }
+    await sleep(3000);
+
+    const childEnv = {};
+    for (const [name, value] of Object.entries(runnerEnv)) {
+      if (name !== 'DYLD_INSERT_LIBRARIES') childEnv[`SIMCTL_CHILD_${name}`] = value;
+    }
+    let remotePort;
+    for (let attempt = 1; attempt <= 3 && remotePort === undefined; attempt++) {
+      const port = randomInt(20_000, 61_000);
+      const offset = readFileSync(streamLog, 'utf8').length;
+      log(`launching ${runnerBundleId} on remote port ${port}`);
+      state.launched = true;
+      saveState();
+      simRemote(['simctl', 'launch', '--terminate-running-process', udid, runnerBundleId], {
+        env: {
+          ...childEnv,
+          SIMCTL_CHILD_AGENT_DEVICE_RUNNER_PORT: String(port),
+          SIMCTL_CHILD_AGENT_DEVICE_RUNNER_BIND_IP: '127.0.0.1',
+          SIMCTL_CHILD_XCTestConfigurationFilePath: remoteConfig,
+          SIMCTL_CHILD_DYLD_FALLBACK_LIBRARY_PATH: `${REMOTE_SIM_DEV}/usr/lib`,
+          SIMCTL_CHILD_DYLD_FALLBACK_FRAMEWORK_PATH: `${REMOTE_SIM_DEV}/Library/Frameworks`,
+        },
+      });
+      for (let second = 0; second < STARTUP_SECONDS; second++) {
+        const seen = readFileSync(streamLog, 'utf8').slice(offset);
+        if (seen.includes('AGENT_DEVICE_RUNNER_LISTENER_READY')) { remotePort = port; break; }
+        if (seen.includes('AGENT_DEVICE_RUNNER_LISTENER_FAILED')) { log(`the runner could not listen on ${port}; trying another port`); break; }
+        await sleep(1000);
+      }
+      if (remotePort === undefined && !readFileSync(streamLog, 'utf8').slice(offset).includes('LISTENER_FAILED')) {
+        log(`the runner logged no listener within ${STARTUP_SECONDS}s; last stream lines:\n${readFileSync(streamLog, 'utf8').split('\n').slice(-15).join('\n')}`);
+        return stop(1);
+      }
+    }
+    if (remotePort === undefined) return stop(1);
+
+    for (let attempt = 0; ; attempt++) {
+      const forwarded = simRemote(['forward', 'start', udid, `${localPort}:${remotePort}`], { allowFailure: true, timeoutMs: 30_000 });
+      if (forwarded.status === 0) break;
+      if (attempt === 9) throw new Error(`cannot forward 127.0.0.1:${localPort}: ${forwarded.stderr.trim()}`);
       await sleep(1000);
     }
-    if (remotePort === undefined && !readFileSync(streamLog, 'utf8').slice(offset).includes('LISTENER_FAILED')) {
-      log(`the runner logged no listener within ${STARTUP_SECONDS}s; last stream lines:\n${readFileSync(streamLog, 'utf8').split('\n').slice(-15).join('\n')}`);
-      return stop(1);
-    }
-  }
-  if (remotePort === undefined) return stop(1);
+    state.tunnel = localPort;
+    saveState();
+    log(`runner ready: 127.0.0.1:${localPort} -> ${udid} 127.0.0.1:${remotePort}`);
 
-  for (let attempt = 0; ; attempt++) {
-    const forwarded = simRemote(['forward', 'start', udid, `${localPort}:${remotePort}`], { allowFailure: true, timeoutMs: 30_000 });
-    if (forwarded.status === 0) break;
-    if (attempt === 9) throw new Error(`cannot forward 127.0.0.1:${localPort}: ${forwarded.stderr.trim()}`);
-    await sleep(1000);
+    // Serve until stopped. The daemon that started this owns it; outlive it and nothing will stop us.
+    const parent = process.ppid;
+    setInterval(() => {
+      try { process.kill(parent, 0); } catch { log('parent exited'); stop(0); }
+    }, 1000);
   }
-  state.tunnel = localPort;
-  saveState();
-  log(`runner ready: 127.0.0.1:${localPort} -> ${udid} 127.0.0.1:${remotePort}`);
-
-  // Serve until stopped. The daemon that started this owns it; outlive it and nothing will stop us.
-  const parent = process.ppid;
-  setInterval(() => {
-    try { process.kill(parent, 0); } catch { log('parent exited'); stop(0); }
-  }, 1000);
-}
 }
 
 /**
