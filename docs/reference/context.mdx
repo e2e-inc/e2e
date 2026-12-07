@@ -8,6 +8,11 @@ on the web, an app process on Electron and the desktop, the app on a device.
 It holds the `app`, `screen`, and `agent` a test gets, and on an engine with
 tabs or windows, every other screen the app opened.
 
+Available from `e2e` 0.27.0, with `@e2e-dev/web` 0.18.0,
+`@e2e-dev/electron` 0.2.0, `@e2e-dev/desktop` 0.2.0, or `@e2e-dev/mobile`
+0.14.0. Earlier releases have no `context`, and `screen` follows the active
+tab or window.
+
 ```ts title="tests/checkout.e2e.ts"
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';

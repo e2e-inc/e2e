@@ -137,6 +137,9 @@ To launch this way in every test, call `electron.launch()` from a
 
 ## Work with several windows
 
+Available from `e2e` 0.27.0 with `@e2e-dev/electron` 0.2.0: earlier
+releases read the active window through `screen`.
+
 Each window is a screen of the test's [`context`](/reference/context).
 `screen` is the first window for the whole test.
 `context.waitForScreen()` runs the step that opens another window and

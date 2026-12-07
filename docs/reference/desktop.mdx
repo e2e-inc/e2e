@@ -404,6 +404,9 @@ trigger Quit from the app's own controls; the engine refuses
 
 #### Windows and the active window
 
+Available from `@e2e-dev/desktop` 0.2.0 with `e2e` 0.27.0: in earlier
+releases `screen` reads the active window.
+
 `screen` reads the app's first window for the whole test: the one a launch
 showed. Every other window is a screen of the test's
 [`context`](/reference/context), and `context.screens()` lists them with the

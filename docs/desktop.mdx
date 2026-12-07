@@ -175,6 +175,9 @@ every member with its parameters, defaults, and errors.
 
 ## Work with several windows
 
+Available from `e2e` 0.27.0 with `@e2e-dev/desktop` 0.2.0: earlier releases
+read the active window through `screen`.
+
 Each window is a screen of the test's [`context`](/reference/context).
 `screen` is the app's first window for the whole test, with its sheets and
 open menus. `context.waitForScreen()` runs the step that opens another

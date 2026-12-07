@@ -734,7 +734,8 @@ window, starting with the window that loaded when the app launched. A window
 the app opens does not become active on its own:
 [`waitForWindow`](#waitforwindow) or `activate()` makes it so.
 
-`screen` does not follow the active window. It stays on the first window,
+From `@e2e-dev/electron` 0.2.0 with `e2e` 0.27.0, `screen` does not follow
+the active window; in earlier releases it does. It stays on the first window,
 and each other window is a screen of the test's
 [`context`](/reference/context), from `context.waitForScreen()` or
 `context.screens()`.

@@ -667,7 +667,7 @@ const conditions = browser.locator(
   See [Shadow DOM](#shadow-dom).
 
 Pass `within` to run the selector inside another locator, as Playwright's
-`within.locator(selector)` does. It's available from `e2e` 0.27.0 and `@e2e-dev/web` 0.17.3:
+`within.locator(selector)` does. It's available from `e2e` 0.27.0 and `@e2e-dev/web` 0.18.0:
 
 ```ts
 const row = screen.getByRole('row', { name: /Ada Lovelace/ });
@@ -1193,6 +1193,9 @@ export type DialogHandler = 'accept' | 'dismiss' | ((dialog: Dialog) => void | P
 ```
 
 #### Tabs
+
+Available from `@e2e-dev/web` 0.18.0 with `e2e` 0.27.0: in earlier releases
+`screen` follows the active tab.
 
 Each tab is a screen of the test's [`context`](/reference/context). `screen`
 is the first tab for the whole test, and
