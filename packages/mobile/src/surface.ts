@@ -2119,7 +2119,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     );
     const read = projected.viewport;
     // One capture: its logical size (simulators only) confirms the tree's size as the screen, else the learned size stands.
-    const viewport = screen !== undefined && read !== undefined && sameScreen(read, screen) ? read : this.knownViewport;
+    const confirmed = screen !== undefined && read !== undefined && sameScreen(read, screen);
+    if (confirmed) this.knownViewport = read;
+    const viewport = confirmed ? read : this.knownViewport;
     const masked = await redactSecure(data, secure, viewport);
     if (masked === 'turned') {
       throw new ConfigurationError('POLICY_DENIED', 'the screenshot is turned 90 degrees from the screen size the app reports (a rotated simulator capture, or an app window in another orientation than the screen), so the secure fields on screen cannot be masked; screenshot withheld');

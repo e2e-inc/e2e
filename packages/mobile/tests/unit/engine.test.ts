@@ -1629,6 +1629,34 @@ describe('observation', () => {
     expect(written.pixels[(320 * written.width + 400) * written.channels]).toBe(0);
   });
 
+  it('keeps a resize the capture confirmed for the next screenshot, whose snapshot omits the size', async () => {
+    const h = harness();
+    const png = encodePng({ width: 800, height: 600, channels: 3, pixels: new Uint8Array(800 * 600 * 3).fill(200) });
+    let confirmed = true;
+    h.fake.respond('capture.screenshot', (args) => {
+      writeFileSync((args as { path: string }).path, png);
+      return { path: (args as { path: string }).path, ...(confirmed ? { logicalWidth: 800, logicalHeight: 600 } : {}) };
+    });
+    let sized = true;
+    let size = { width: 1194, height: 834 };
+    h.fake.respond('capture.snapshot', () => ({
+      ...(sized ? { viewport: size } : {}),
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'application', label: 'Bank', ...(sized ? { rect: { x: 0, y: 0, ...size } } : {}) },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'SecureTextField', label: 'Password', rect: { x: 100, y: 300, width: 600, height: 40 } },
+      ],
+    }));
+    await openAttempt(h);
+    await h.engine.observe!(operation(), {});
+    size = { width: 800, height: 600 };
+    await h.engine.artifacts!.screenshot('first', operation());
+    confirmed = false;
+    sized = false;
+    const file = await h.engine.artifacts!.screenshot('second', operation());
+    const written = decodePng(new Uint8Array(readFileSync(path.join(artifactsDir, file))));
+    expect(written.pixels[(320 * written.width + 400) * written.channels]).toBe(0);
+  });
+
   it('takes a screenshot of a screen with no secure field without needing the screen size', async () => {
     const h = harness();
     const png = encodePng({ width: 195, height: 422, channels: 3, pixels: new Uint8Array(195 * 422 * 3).fill(200) });
