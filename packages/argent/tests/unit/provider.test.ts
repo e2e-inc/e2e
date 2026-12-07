@@ -205,3 +205,13 @@ it('keeps the logs of a lease that failed after its shims ran, readable by this 
   expect((await stat(path.dirname(kept!))).mode & 0o777).toBe(0o700);
   expect((await recorded()).slice(-2)).toEqual(['logout', 'daemon stop']);
 });
+
+// On a Mac the cache is in ~/Library/Caches, whatever XDG_CACHE_HOME says.
+it.runIf(process.platform === 'linux')('keeps its downloads in the run environment\'s XDG_CACHE_HOME', async () => {
+  serveSimRemote(FAKE);
+  vi.stubEnv('XDG_CACHE_HOME', path.join(root, 'not-the-run'));
+  const xdg = path.join(root, 'xdg');
+  await mkdir(path.join(xdg, 'e2e-argent', `runner-${agentDevice().version}`, 'Runner.app'), { recursive: true });
+  await expect(argent({ device: 'iPhone 99' }).acquire(request({}, { SIM_REMOTE_BIN: undefined, XDG_CACHE_HOME: xdg }))).rejects.toThrow(/no simulator/);
+  expect((await stat(path.join(xdg, 'e2e-argent', `sim-remote-${pin.version}`, 'sim-remote'))).isFile()).toBe(true);
+});

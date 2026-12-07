@@ -27,6 +27,8 @@ export interface ArgentOptions {
 /** What `acquire` holds for one lease until `release`. */
 interface Held {
   readonly dir: string;
+  /** The cache directory of the run's environment. */
+  readonly cache: string;
   readonly stateDir: string;
   readonly session: CloudSession;
   readonly daemonEnv: NodeJS.ProcessEnv;
@@ -70,7 +72,7 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
     await writeFile(path.join(resource.dir, 'released'), '').catch(() => {});
     // Logging out releases the machine; the orchestrator erases its simulators for the next tenant.
     const loggedOut = await logout(resource.session, signal).then(() => true, (error: unknown) => { errors.push(error); return false; });
-    if (failed || errors.length > 0) await keepLogs(id, resource.dir, log);
+    if (failed || errors.length > 0) await keepLogs(id, resource.dir, resource.cache, log);
     // Kept when logout failed: the lease's watchdog then logs out once this process exits.
     if (loggedOut) await rm(resource.dir, { recursive: true, force: true });
     held.delete(id);
@@ -94,12 +96,11 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
         throw new ConfigurationError('INVALID_CONFIG', `argent(): DEVELOPER_DIR is ${developerDir}, where agent-device finds no Xcode version files. Unset it: without an Xcode the provider uses a stand-in`);
       }
       const hostPath = request.env['PATH'] ?? '';
+      const cache = cacheDir(request.env);
       const configured = options.simRemote ?? request.env['SIM_REMOTE_BIN']?.trim();
       // A path is relative to the project, not to this process's directory; every later process gets it absolute.
       // Worker slots acquire in parallel: they share one download in flight; later calls find it cached.
-      const bin = configured ? path.resolve(request.projectRoot, configured) : await (simRemoteDownload ??= pinnedSimRemote(request.signal).finally(() => {
-        simRemoteDownload = undefined;
-      }));
+      const bin = configured ? path.resolve(request.projectRoot, configured) : await pinnedSimRemoteOnce(cache, request.signal);
       if (!await access(bin, constants.X_OK).then(() => true, () => false)) {
         throw new ConfigurationError('INVALID_CONFIG', `argent() cannot run sim-remote: ${bin} is not an executable${configured?.includes('/') === false ? ' (a bare name is a file in the project root; PATH is not searched)' : ''}. Fix SIM_REMOTE_BIN or the simRemote option, or unset both to use the sim-remote the provider downloads`);
       }
@@ -108,10 +109,10 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
         throw new ConfigurationError('INVALID_CONFIG', `sim-remote must be installed under the name \`sim-remote\` (rename a downloaded sim-remote-<target> file), not ${bin}: sim-remote starts its daemon by that name`);
       }
       // Before leasing, as sim-remote's: a machine that can't reach GitHub holds no cloud machine.
-      const runnerApp = await releaseRunner(installed, request.signal);
+      const runnerApp = await releaseRunner(installed, cache, request.signal);
       request.signal.throwIfAborted();
 
-      const logs = await logsDir();
+      const logs = await logsDir(cache);
       const dir = await mkdtemp(path.join(tmpdir(), 'e2e-argent-'));
       const name = `e2e-${createHash('sha256').update(dir).digest('hex').slice(0, 12)}`;
       const session: CloudSession = {
@@ -131,6 +132,7 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
       const simRemoteShims = path.join(dir, 'sim-remote-shims');
       const resource: Held = {
         dir,
+        cache,
         stateDir: path.join(dir, 'state'),
         session,
         keepaliveAbort: new AbortController(),
@@ -181,7 +183,7 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
         await copyFile(path.join(SHIMS, 'xctestconfiguration.plist'), path.join(binDir, 'xctestconfiguration.plist'));
         await installShims(session, simRemoteShims, request.signal);
         resource.daemonEnv['ARGENT_RUNNER_APP'] = runnerApp;
-        if (process.platform !== 'darwin' || !await xcodeReadable(session.env['DEVELOPER_DIR'])) resource.daemonEnv['DEVELOPER_DIR'] = await standInXcode();
+        if (process.platform !== 'darwin' || !await xcodeReadable(session.env['DEVELOPER_DIR'])) resource.daemonEnv['DEVELOPER_DIR'] = await standInXcode(cache);
         for (const port of options.reversePorts ?? []) await reverse(session, simulator.udid, port, request.signal);
 
         resource.daemonStarted = true;
@@ -227,8 +229,8 @@ async function shimRunning(dir: string): Promise<boolean> {
 }
 
 /** Keeps a failed lease's agent-device home, daemon state and shim log, and only the newest few of those. */
-async function keepLogs(id: string, dir: string, log: (line: string) => void): Promise<void> {
-  const logs = await logsDir();
+async function keepLogs(id: string, dir: string, cache: string, log: (line: string) => void): Promise<void> {
+  const logs = await logsDir(cache);
   const kept = path.join(logs, id);
   let copied = false;
   for (const entry of ['home', 'state', 'shims.log']) {
@@ -246,8 +248,8 @@ async function keepLogs(id: string, dir: string, log: (line: string) => void): P
 const KEPT_LOGS = 20;
 
 /** Lease logs hold the shims' full command lines: readable by this user only. */
-async function logsDir(): Promise<string> {
-  const logs = path.join(cacheDir(), 'logs');
+async function logsDir(cache: string): Promise<string> {
+  const logs = path.join(cache, 'logs');
   await mkdir(logs, { recursive: true, mode: 0o700 });
   await chmod(logs, 0o700);
   return logs;
@@ -272,19 +274,19 @@ async function xcodeReadable(developerDir: string | undefined): Promise<boolean>
  * agent-device's own prebuilt runner for `version`, from its GitHub release, checked against the
  * release manifest's sha256 and kept in the cache. It is what Limrun runs, and it needs no Xcode here.
  */
-async function releaseRunner(version: string, signal: AbortSignal): Promise<string> {
-  const app = path.join(cacheDir(), `runner-${version}`, 'Runner.app');
+async function releaseRunner(version: string, cache: string, signal: AbortSignal): Promise<string> {
+  const app = path.join(cache, `runner-${version}`, 'Runner.app');
   if (await stat(app).then(() => true, () => false)) return app;
   const base = `https://github.com/callstack/agent-device/releases/download/v${version}/agent-device-ios-runner-${version}`;
-  const manifest: unknown = await (await download(`${base}.manifest.json`, signal)).json();
+  const manifest: unknown = await (await download(`${base}.manifest.json`, cache, signal)).json();
   const sha256 = isRecord(manifest) ? manifest['sha256'] : undefined;
   if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256) || isRecord(manifest) && manifest['platform_target'] !== 'iphonesimulator') {
     throw new Error(`agent-device ${version} publishes no iOS simulator runner manifest`);
   }
-  const archive = Buffer.from(await (await download(`${base}.app.tar.gz`, signal)).arrayBuffer());
+  const archive = Buffer.from(await (await download(`${base}.app.tar.gz`, cache, signal)).arrayBuffer());
   if (createHash('sha256').update(archive).digest('hex') !== sha256) throw new Error(`agent-device ${version} runner does not match its release sha256`);
-  await mkdir(cacheDir(), { recursive: true });
-  const staging = await mkdtemp(path.join(cacheDir(), `.runner-${version}-`));
+  await mkdir(cache, { recursive: true });
+  const staging = await mkdtemp(path.join(cache, `.runner-${version}-`));
   try {
     await writeFile(path.join(staging, 'runner.tar.gz'), archive);
     await exec('tar', ['-xzf', 'runner.tar.gz'], { cwd: staging, signal });
@@ -306,21 +308,31 @@ async function releaseRunner(version: string, signal: AbortSignal): Promise<stri
  * pinned here and kept in the cache. It is written whole under a temporary name and renamed into
  * place, so parallel workers never run a partial file and a bad download is never cached.
  */
-let simRemoteDownload: Promise<string> | undefined;
+const simRemoteDownloads = new Map<string, Promise<string>>();
 
-async function pinnedSimRemote(signal: AbortSignal): Promise<string> {
+/** The pinned sim-remote in `cache`, by the one download in flight there, if any. */
+function pinnedSimRemoteOnce(cache: string, signal: AbortSignal): Promise<string> {
+  let pending = simRemoteDownloads.get(cache);
+  if (pending === undefined) {
+    pending = pinnedSimRemote(cache, signal).finally(() => simRemoteDownloads.delete(cache));
+    simRemoteDownloads.set(cache, pending);
+  }
+  return pending;
+}
+
+async function pinnedSimRemote(cache: string, signal: AbortSignal): Promise<string> {
   const { version, assets } = SIM_REMOTE;
   const asset = assets[`${process.platform}-${process.arch}`];
   if (asset === undefined) {
     throw new ConfigurationError('INVALID_CONFIG', `argent() has no sim-remote for ${process.platform} ${process.arch}: sim-remote ships for Apple silicon Macs and Linux x86_64 or arm64 only`);
   }
-  const bin = path.join(cacheDir(), `sim-remote-${version}`, 'sim-remote');
+  const bin = path.join(cache, `sim-remote-${version}`, 'sim-remote');
   if (await access(bin, constants.X_OK).then(() => true, () => false)) return bin;
   const url = `https://github.com/software-mansion/sim-remote-releases/releases/download/v${version}/${asset.name}`;
-  const response = await download(url, signal);
+  const response = await download(url, cache, signal);
   const file = Buffer.from(await response.arrayBuffer().catch((cause: unknown) => {
     if (signal.aborted) throw signal.reason;
-    throw unreachable(url, cause);
+    throw unreachable(url, cache, cause);
   }));
   if (createHash('sha256').update(file).digest('hex') !== asset.sha256) throw new Error(`sim-remote ${version} from ${url} does not match the sha256 @e2e-dev/argent pins for it`);
   await mkdir(path.dirname(bin), { recursive: true });
@@ -340,8 +352,8 @@ async function pinnedSimRemote(signal: AbortSignal): Promise<string> {
  * versions are those of the Xcode the release runner is built with; nothing else reads them.
  * It lives in the cache: agent-device refuses a DEVELOPER_DIR on a path others can write to.
  */
-async function standInXcode(): Promise<string> {
-  const developer = path.join(cacheDir(), `xcode-${STAND_IN_XCODE.version}`, 'Xcode.app', 'Contents', 'Developer');
+async function standInXcode(cache: string): Promise<string> {
+  const developer = path.join(cache, `xcode-${STAND_IN_XCODE.version}`, 'Xcode.app', 'Contents', 'Developer');
   const sdk = path.join(developer, 'Platforms', 'iPhoneSimulator.platform', 'Developer', 'SDKs', 'iPhoneSimulator.sdk');
   const plist = (entries: Record<string, string>) => `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<dict>\n${Object.entries(entries).map(([key, value]) => `\t<key>${key}</key>\n\t<string>${value}</string>\n`).join('')}</dict>\n</plist>\n`;
   // Shared by parallel leases: a file is replaced whole, never seen half written.
@@ -360,20 +372,20 @@ async function standInXcode(): Promise<string> {
 
 const STAND_IN_XCODE = { version: '27.2', build: '27B52', sdkVersion: '27.2', sdkBuild: '24B8118' };
 
-async function download(url: string, signal: AbortSignal): Promise<Response> {
+async function download(url: string, cache: string, signal: AbortSignal): Promise<Response> {
   const response = await fetch(url, { signal }).catch((cause: unknown) => {
     if (signal.aborted) throw signal.reason;
-    throw unreachable(url, cause);
+    throw unreachable(url, cache, cause);
   });
-  if (!response.ok) throw unreachable(url, new Error(`it answered ${response.status}`));
+  if (!response.ok) throw unreachable(url, cache, new Error(`it answered ${response.status}`));
   return response;
 }
 
 /** A first run's download that failed, with what to do on a machine that can't reach GitHub. */
-function unreachable(url: string, cause: unknown): Error {
+function unreachable(url: string, cache: string, cause: unknown): Error {
   return new Error(
     `argent() could not download ${url}: ${messageOf(cause)}. A machine's first run downloads the Argent Cloud client and agent-device's iOS runner from github.com. ` +
-      `Allow github.com and release-assets.githubusercontent.com, or copy ${cacheDir()} from a machine that has run the tests: https://e2e.com/docs/integrations/argent#troubleshooting`,
+      `Allow github.com and release-assets.githubusercontent.com, or copy ${cache} from a machine that has run the tests: https://e2e.com/docs/integrations/argent#troubleshooting`,
     { cause },
   );
 }
@@ -388,9 +400,10 @@ async function bundleId(app: string, env: NodeJS.ProcessEnv): Promise<string> {
   return stdout.trim();
 }
 
-function cacheDir(): string {
+/** Where downloads and failed leases' logs are kept, by the run's environment. */
+function cacheDir(env: DeviceRequest['env']): string {
   if (process.platform === 'darwin') return path.join(homedir(), 'Library', 'Caches', 'e2e-argent');
-  return path.join(process.env['XDG_CACHE_HOME'] || path.join(homedir(), '.cache'), 'e2e-argent');
+  return path.join(env['XDG_CACHE_HOME'] || path.join(homedir(), '.cache'), 'e2e-argent');
 }
 
 function definedEnv(env: DeviceRequest['env']): NodeJS.ProcessEnv {
