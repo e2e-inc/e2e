@@ -16,13 +16,15 @@ import { keeps, type Keep } from '@e2e-dev/core/lib/internal/recording-modes';
 import { withTimeout } from '@e2e-dev/core/lib/internal/time';
 import type { ArtifactSink } from '@e2e-dev/core/lib/run/fixtures';
 import { mirrorGuestSteps, type AttemptGuests, type GuestHost, type GuestMirror, type GuestSeat, type GuestSession, type GuestSteps } from '@e2e-dev/core/lib/run/guest-steps';
-import type { AttemptRecord, SessionScreenshot, SessionVideo } from '@e2e-dev/core/lib/run/records';
+import type { AttemptRecord, SessionRecording, SessionScreenshot, SessionVideo } from '@e2e-dev/core/lib/run/records';
 import type { StepRecorder } from '@e2e-dev/core/lib/run/steps';
 
 /** Where an attempt's videos go, beside its own `video.webm`; a report path, so POSIX. */
 const VIDEO_DIR = 'video';
 /** Where an attempt's screenshots go, beside its own; a report path, so POSIX. */
 const SCREENSHOT_DIR = 'screenshots';
+/** Where a session's `app.startRecording` recordings go, as the test's own do. */
+const RECORDING_DIR = 'recordings';
 
 /** Who a session's steps and files are the attempt's under. */
 interface GuestName {
@@ -66,8 +68,8 @@ export class AttemptGuestSessions {
   /** The openings not settled yet, each with the call it is: a cancelled one is still closing what it had opened. */
   private readonly unsettled = new Map<Promise<void>, string>();
   private readonly videos: HeldVideo[] = [];
-  /** Screenshot paths reserved under the attempt's artifacts so concurrent or repeated captures never collide. */
-  private readonly screenshots = new Set<string>();
+  /** Screenshot and recording paths reserved under the attempt's artifacts so concurrent or repeated captures never collide. */
+  private readonly reserved = new Set<string>();
   /** Serializes guest screenshot copies so report artifact order matches capture order. */
   private screenshotQueue: Promise<void> = Promise.resolve();
   /** Copies still being written; `settle` waits for them, so none outlives it unregistered. */
@@ -163,12 +165,13 @@ export class AttemptGuestSessions {
   }
 
   /**
-   * Stops sharing the secrets of the hosts the test launched. Call it last,
+   * Stops sharing the secrets of the hosts the test launched and the contexts it made. Call it last,
    * once the artifacts have settled: a download still being rewritten is
    * redacted with them.
    */
   release(): void {
     for (const { opened } of this.hosts) opened.release();
+    for (const { opened } of this.sessions) opened.release?.();
   }
 
   private cancelOpenings(): void {
@@ -223,6 +226,7 @@ export class AttemptGuestSessions {
       placed: mirror.placed,
       video: (recording) => this.hold(name, recording),
       screenshot: (capture) => this.holdScreenshot(name, mirror, capture),
+      recording: (capture) => this.holdRecording(name, mirror, capture),
     };
   }
 
@@ -290,18 +294,49 @@ export class AttemptGuestSessions {
     return copying;
   }
 
-  /** Reserves a report-relative path under `screenshots/` for one guest screenshot, deduplicating collisions. */
+  /**
+   * Takes a recording `app.startRecording` made in a session, whatever the
+   * test's `video` says: the test asked for this one by name. Copied for the
+   * reason a screenshot is, and filed as the test's own recordings are.
+   */
+  private holdRecording({ actor, key }: GuestName, mirror: GuestMirror, capture: SessionRecording): Promise<void> {
+    if (!this.holding) return Promise.resolve();
+    const step = mirror.step(capture.stepId);
+    const file = this.reservePath(RECORDING_DIR, key, capture, { name: 'recording', ext: '.webm' });
+    const copying = (async () => {
+      await mkdir(path.join(this.artifacts.dir, RECORDING_DIR), { recursive: true });
+      await copyFile(capture.path, path.join(this.artifacts.dir, file));
+      const id = this.artifacts.register('video', file, {
+        actor,
+        ...(step === undefined ? {} : { stepId: step.id }),
+        ...(capture.startedAt === undefined ? {} : { startedAt: capture.startedAt }),
+      });
+      step?.attachArtifact(id);
+    })().catch((cause: unknown) => {
+      this.failures.push(classifyError(cause));
+    });
+    this.copying.add(copying);
+    void copying.finally(() => this.copying.delete(copying));
+    return copying;
+  }
+
+  /** Reserves a report-relative path under `screenshots/` for one guest screenshot. */
   private reserveScreenshotPath(key: string, capture: SessionScreenshot): string {
+    return this.reservePath(SCREENSHOT_DIR, key, capture, { name: 'screenshot', ext: '.png' });
+  }
+
+  /** Reserves a report-relative path under `dir` for one file a guest hands on, deduplicating collisions; `fallback` names one that has no usable name. */
+  private reservePath(dir: string, key: string, capture: SessionScreenshot, fallback: { readonly name: string; readonly ext: string }): string {
     const rawBase = path.posix.basename(capture.relativePath.replaceAll('\\', '/'));
-    const safeBase = rawBase === '' || rawBase === '.' || rawBase === '..' ? 'screenshot.png' : rawBase;
-    const ext = path.posix.extname(safeBase) || path.extname(capture.path) || '.png';
+    const safeBase = rawBase === '' || rawBase === '.' || rawBase === '..' ? `${fallback.name}${fallback.ext}` : rawBase;
+    const ext = path.posix.extname(safeBase) || path.extname(capture.path) || fallback.ext;
     const stem = safeBase.endsWith(ext) ? safeBase.slice(0, -ext.length) : safeBase;
     const prefix = `${this.options.videoPrefix}${key}-${stem}`;
-    let file = path.posix.join(SCREENSHOT_DIR, `${prefix}${ext}`);
-    for (let n = 2; this.screenshots.has(file) || existsSync(path.join(this.artifacts.dir, file)); n += 1) {
-      file = path.posix.join(SCREENSHOT_DIR, `${prefix}-${n}${ext}`);
+    let file = path.posix.join(dir, `${prefix}${ext}`);
+    for (let n = 2; this.reserved.has(file) || existsSync(path.join(this.artifacts.dir, file)); n += 1) {
+      file = path.posix.join(dir, `${prefix}-${n}${ext}`);
     }
-    this.screenshots.add(file);
+    this.reserved.add(file);
     return file;
   }
 }

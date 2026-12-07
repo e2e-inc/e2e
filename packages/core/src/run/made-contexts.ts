@@ -178,28 +178,34 @@ export class MadeContexts implements ContextMaker {
       // Only what the test's record lists goes to the artifact store: the copies the attempt takes of the context's video and screenshots.
       const config: ResolvedConfig = { ...environment.config, output: output.dir, artifactStore: undefined };
       const notice = hosting.notice?.bind(hosting);
+      const held: (() => void)[] = [];
+      const release = (): void => {
+        for (const each of held.splice(0)) each();
+      };
       const host = await openWorker<EngineSessions, undefined>(
         {
           config, target, env: hosting.env, headed: hosting.headed, hostId: randomBytes(12).toString('hex'),
           signal: guest.signal,
           services: environment.services,
+          holdSecrets: (each) => held.push(each),
           ...(environment.debug === undefined ? {} : { debug: environment.debug }),
           ...(notice === undefined ? {} : { notice: (_target: string, message: string) => notice(`context "${name}": ${message}`) }),
         },
         {
           claimsEngine: true,
           holdsRegistry: false,
+          inheritsEnv: true,
           sessions: (options) => new EngineSessions(options),
           identity: () => ({ testId: environment.attempt.testId, segments: ['context', key] }),
         },
       );
-      return this.openSession(made, host, output, state, guest);
+      return this.openSession(made, host, output, state, guest, release);
     });
     return opened;
   }
 
   /** Opens the context's one session on `host`, and hands both to the attempt. Closes the host itself when it fails. */
-  private async openSession(made: MadeGuest, host: StandaloneHost<undefined>, output: HostOutput, state: RestoredState | undefined, guest: OwnedGuest): Promise<Context> {
+  private async openSession(made: MadeGuest, host: StandaloneHost<undefined>, output: HostOutput, state: RestoredState | undefined, guest: OwnedGuest, release: () => void): Promise<Context> {
     const { environment, hosting } = this;
     const { name, key } = made;
     let attempt: StandaloneAttempt | undefined;
@@ -232,6 +238,7 @@ export class MadeContexts implements ContextMaker {
           if (progress.phase === 'end' && attempt !== undefined) guest.verified(attempt.steps.lastVerifiedStepIndex);
         },
         onScreenshot: guest.screenshot,
+        onRecording: guest.recording,
         ...(guest.recordsVideo ? { video: { keep: 'always', policy: 'best-effort' } as const } : {}),
         cancelsOnClose: {
           closed: () => new E2EError('infrastructure', 'CANCELLED', `context "${name}" is closed`),
@@ -252,12 +259,14 @@ export class MadeContexts implements ContextMaker {
         },
       });
       attempt = opened;
-      if (!guest.attach({ root: environment.config.projectRoot, busy: () => opened.steps.busy, abandonRunning: () => opened.steps.abandonRunning(), close })) {
+      if (!guest.attach({ root: environment.config.projectRoot, busy: () => opened.steps.busy, abandonRunning: () => opened.steps.abandonRunning(), close, release })) {
         throw new E2EError('infrastructure', 'CANCELLED', `the test that made context "${name}" ended before it was open`);
       }
       return opened.fixtures.context;
     } catch (cause) {
       await close().catch(() => undefined);
+      // No test took the context, so nothing reads a screen beside it any more.
+      release();
       throw cause;
     }
   }

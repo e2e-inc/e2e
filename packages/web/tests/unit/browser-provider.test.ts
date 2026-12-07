@@ -221,6 +221,11 @@ describe('web({ browser: provider })', () => {
         'context.create() is unavailable with browser provider "toy-cloud" with scope "attempt": it makes a second browser context, and the attempt rides one persistent context; scope "worker" can make one',
     }));
     expect(perWorker.sibling!()).toMatchObject({ name: 'web' });
+    // A second browser of a provider that runs the app beside each one would open another copy of the app.
+    expect(() => web({ browser: { ...provider().impl, appPerBrowser: true } }).sibling!()).toThrow(expect.objectContaining({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: expect.stringContaining('each browser it leases runs its own copy of the app'),
+    }));
   });
 });
 

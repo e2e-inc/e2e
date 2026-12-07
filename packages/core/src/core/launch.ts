@@ -225,7 +225,13 @@ async function launchHost<Fixtures extends object>(engine: EngineHandle<Fixtures
       );
       // Set past resolution, which keeps a run's output inside its project: a host's lives where the program says.
       const config: ResolvedConfig = { ...resolved, output: dir };
-      withdrawSecrets = shareStaticSecrets(config.allSecrets);
+      const withdrawStatic = shareStaticSecrets(config.allSecrets);
+      // What a session of a test's host came to know stays shared as long: the test can close the session and go on reading screens that show it.
+      const held: (() => void)[] = [];
+      withdrawSecrets = () => {
+        withdrawStatic();
+        for (const release of held.splice(0)) release();
+      };
       const target = config.targets[0]!;
       const notice = options.onNotice;
       const host = await openCoreHost({
@@ -234,6 +240,7 @@ async function launchHost<Fixtures extends object>(engine: EngineHandle<Fixtures
         // Random, so hosts in other processes, worker threads, or copies of this package differ too.
         hostId: randomBytes(12).toString('hex'),
         signal: anySignal(options.signal, seat?.signal),
+        ...(seat === undefined ? {} : { holdSecrets: (release: () => void) => held.push(release) }),
         ...(notice === undefined ? {} : { notice: (_target: string, message: string) => notice(message) }),
       });
       return { config, target, host };
@@ -302,6 +309,7 @@ async function launchHost<Fixtures extends object>(engine: EngineHandle<Fixtures
       onProgress: failures.onProgress,
       mirror: guest.mirror,
       onScreenshot: guest.screenshot,
+      onRecording: guest.recording,
       // A test that keeps videos keeps one of each session it opens too, when the engine can record it; a program's own session records none.
       ...(guest.recordsVideo ? { video: { keep: 'always', policy: 'best-effort' } as const } : {}),
       cancelsOnClose: {

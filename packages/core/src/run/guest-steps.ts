@@ -12,7 +12,7 @@
 import path from 'node:path';
 import { redactSerializedError } from '../internal/errors.ts';
 import { projectRelativePath, type SourceLocation } from '../internal/source.ts';
-import type { SessionScreenshot, SessionVideo } from './records.ts';
+import type { SessionRecording, SessionScreenshot, SessionVideo } from './records.ts';
 import type { StepProgress, StepProgressFact, StepRecord, StepRecorder } from './steps.ts';
 
 /** What a session offers the attempt it joins. */
@@ -25,6 +25,8 @@ export interface GuestSession {
   abandonRunning(): Error | undefined;
   /** Closes the session: cancels what runs on it, and hands over the video it recorded. */
   close(): Promise<void>;
+  /** Stops sharing the secrets the session knew, as `GuestHost.release` does a host's; absent where the session's host holds them. */
+  release?(): void;
 }
 
 /** What a host a test launched offers the attempt that takes charge of it. */
@@ -51,6 +53,8 @@ export interface GuestSteps {
    * another installed copy of the package.
    */
   screenshot?(capture: SessionScreenshot): Promise<void>;
+  /** Takes a recording `app.startRecording` made in the session, as `screenshot` takes a screenshot; optional for the same reason. */
+  recording?(capture: SessionRecording): Promise<void>;
   /**
    * Says a check passed on the session: the step at `index` of the session's
    * own record confirms what every session of the test did before it. Read

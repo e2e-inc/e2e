@@ -485,6 +485,51 @@ describe('context.create() on an engine whose sibling refuses', { timeout: 60_00
   });
 });
 
+describe('context.create() on an engine whose prepare hands its workers a lease', { timeout: 60_000 }, () => {
+  it('gives the made context the lease its own handle prepared, not the test\'s', async () => {
+    let leased = 0;
+    const fake = createFakeEngine({ scene, sibling: true, preparedEnv: () => ({ FAKE_LEASE: `lease-${++leased}` }) });
+    const { outcome, project } = await runProject({ 'tests/one.e2e.ts': UNSUPPORTED }, { config: engineConfig(fake.engine) });
+    try {
+      expect(resultByTitle(outcome, 'asks an engine that hosts one context').status).toBe('passed');
+      expect(fake.inits.map((info) => info.env['FAKE_LEASE'])).toEqual(['lease-1']);
+      expect(fake.siblings[0]!.inits.map((info) => info.env['FAKE_LEASE'])).toEqual(['lease-2']);
+    } finally {
+      project.cleanup();
+    }
+  });
+});
+
+const RECORDED = `import { test } from 'e2e';
+
+test('records a span in a made context', { video: 'off' }, async ({ app, context }) => {
+  await app.open();
+  const guest = await context.create({ name: 'guest' });
+  await guest.app.open('/guest');
+  await guest.app.startRecording({ name: 'checkout' });
+  await guest.app.stopRecording();
+  await guest.close();
+});
+`;
+
+describe('app.startRecording in a made context', { timeout: 60_000 }, () => {
+  it('keeps the recording among the test\'s artifacts after the context closed, with the test\'s video off', async () => {
+    const fake = createFakeEngine({ video: true, sibling: true, scene });
+    const { outcome, project } = await runProject({ 'tests/one.e2e.ts': RECORDED }, { config: engineConfig(fake.engine) });
+    try {
+      const attempt = resultByTitle(outcome, 'records a span in a made context').attempts[0]!;
+      expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
+      const videos = attempt.artifacts.filter((artifact) => artifact.kind === 'video');
+      expect(videos.map((video) => [video.actor, video.path?.split('/').slice(-2).join('/')])).toEqual([['guest', 'recordings/guest-001-checkout.webm']]);
+      expect(existsSync(path.join(project.dir, '.e2e', 'results', videos[0]!.path!))).toBe(true);
+      const stopped = attempt.steps.find((step) => step.api === 'app.stopRecording');
+      expect(stopped?.artifacts).toEqual([videos[0]!.id]);
+    } finally {
+      project.cleanup();
+    }
+  });
+});
+
 const RETRIED = `import { test, expect } from 'e2e';
 
 test('makes a context again after its first opening failed', async ({ context }) => {

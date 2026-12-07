@@ -6,7 +6,7 @@
 
 import { FIRST_SCREEN } from '../engine/contract.ts';
 import type { EngineScreen } from '../engine/surface.ts';
-import { ConfigurationError, TestError } from '../internal/errors.ts';
+import { asEngineError, ConfigurationError, TestError } from '../internal/errors.ts';
 import { rejectUnknownOptions } from '../internal/options.ts';
 import { testPattern } from '../internal/regexp.ts';
 import { POLL_INTERVAL_MS, sleep } from '../internal/time.ts';
@@ -86,7 +86,13 @@ function asWindowScreen(screen: Screen, context: ScreenContext, id: string): Win
     close: (): Promise<void> =>
       steps.run('screen', 'screen.close', '', async () => {
         // Engines refuse an id that names no open screen, and closing is idempotent everywhere else: a closed screen is already what was asked for.
-        if ((await find()) !== undefined) await windows.close(id, engine.operation());
+        if ((await find()) === undefined) return;
+        try {
+          await windows.close(id, engine.operation());
+        } catch (error) {
+          // It closed between the listing and the call, by itself or through a second close().
+          if ((await find()) !== undefined) throw error;
+        }
       }),
   });
 }
@@ -182,11 +188,21 @@ function withScreens<Built extends OwnerlessContext>(context: Built, parts: Cont
         const before = new Set((await windows.list(engine.operationWithin(deadline))).map((each) => each.id));
         await trigger();
         for (;;) {
-          // On its own timeout: the read that finds the deadline passed must still finish, to say so as this call.
-          const opened = (await windows.list(engine.operation())).find((each) => !before.has(each.id));
+          let cut: unknown;
+          const listed = await windows.list(engine.operationWithin(deadline)).catch((error: unknown) => {
+            // A listing that could not be read yet is this call still waiting, and at the deadline its cause: not a failure of its own.
+            if (asEngineError(error)?.retryable !== true && deadline.remaining() > 0) throw error;
+            cut = error;
+            return undefined;
+          });
+          const opened = listed?.find((each) => !before.has(each.id));
           if (opened !== undefined) return screenOf(opened);
           if (deadline.remaining() <= 0) {
-            throw new TestError('ACTION_FAILED', 'context.waitForScreen: no screen opened in time; the trigger must open a tab or a window');
+            throw new TestError(
+              'ACTION_FAILED',
+              'context.waitForScreen: no new screen was open in time; the trigger must open a tab or a window, and one that closes itself right after it opens is missed',
+              cut === undefined ? {} : { cause: cut },
+            );
           }
           await sleep(Math.min(POLL_INTERVAL_MS, deadline.remaining()), engine.signal);
         }

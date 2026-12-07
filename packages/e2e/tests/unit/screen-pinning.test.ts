@@ -103,6 +103,13 @@ describe('screen.keyboard', () => {
     ]);
   });
 
+  it('is not on a locator, whose keys would go to whatever holds focus and not to its element', () => {
+    const { fixtures } = attemptFixtures(createFakeEngine({ keyboard: true }).engine);
+    const refused = expect.objectContaining({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('a locator has no keyboard') });
+    expect(() => (fixtures.screen.getByRole('button') as unknown as { keyboard: Keyboard }).keyboard).toThrow(refused);
+    expect(() => (fixtures.screen.getByRole('group').getByRole('button') as unknown as { keyboard: Keyboard }).keyboard).toThrow(refused);
+  });
+
   it('names no screen on an engine that declares none', async () => {
     const fake = createFakeEngine({ keyboard: true });
     const { fixtures } = attemptFixtures(fake.engine);

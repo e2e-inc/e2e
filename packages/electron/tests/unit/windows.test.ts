@@ -47,6 +47,25 @@ function open(windows: Windows, address?: string): { readonly page: FakePage; re
 }
 
 describe('Windows', () => {
+  it('lists no window that closed while the titles were read, and says which is first after the wait', async () => {
+    const windows = new Windows();
+    const main = open(windows);
+    const popup = open(windows);
+    const listing = windows.screens(async (window) => {
+      // The popup closes while the main window's renderer is still answering.
+      if (window.serial === main.serial) popup.page.close();
+      return `window ${window.serial}`;
+    });
+    expect(await listing).toEqual([{ id: String(main.serial), title: `window ${main.serial}`, location: 'file:///app/index.html', active: true, first: true }]);
+
+    const next = open(windows);
+    const closing = windows.screens(async (window) => {
+      if (window.serial === next.serial) main.page.close();
+      return '';
+    });
+    expect((await closing).map(({ id, active, first }) => [id, active, first])).toEqual([[String(next.serial), true, false]]);
+  });
+
   it('shows the first window the app opened, and one a later window does not take over', () => {
     const windows = new Windows();
     const first = open(windows);

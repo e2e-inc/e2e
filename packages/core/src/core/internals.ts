@@ -11,7 +11,7 @@ import { currentAttempt } from '../expect/attempt.ts';
 import { currentPollScope, outlivesTest } from '../expect/poll-scope.ts';
 import { TestError } from '../internal/errors.ts';
 import type { AttemptGuests, GuestSeat, GuestSession, GuestSteps, MadeGuest } from '../run/guest-steps.ts';
-import type { SessionScreenshot, SessionVideo } from '../run/records.ts';
+import type { SessionRecording, SessionScreenshot, SessionVideo } from '../run/records.ts';
 import type { StandaloneAttempt } from '../run/standalone-attempt.ts';
 import type { StepProgress, StepRecord, StepRecorder } from '../run/steps.ts';
 
@@ -106,7 +106,9 @@ export interface SessionGuest {
   attach(session: GuestSession): boolean;
   /** Hands on a screenshot the session captured while its file is still on disk. */
   readonly screenshot: (capture: SessionScreenshot) => void;
-  /** Waits for in-flight screenshot handoffs before the session's host removes its output directory. */
+  /** Hands on a recording `app.startRecording` made in the session while its file is still on disk. */
+  readonly recording: (capture: SessionRecording) => void;
+  /** Waits for in-flight screenshot and recording handoffs before the session's host removes its output directory. */
   settleScreenshots(): Promise<void>;
   /** Hands on the videos the session recorded. */
   videos(recordings: readonly SessionVideo[]): Promise<void>;
@@ -139,11 +141,11 @@ export function sessionGuest(): SessionGuest {
 export function ownedGuest(opener: AttemptGuests, made?: MadeGuest): OwnedGuest {
   const seat = opener.session(made);
   let steps: GuestSteps | undefined;
-  const pendingScreenshots = new Set<Promise<void>>();
-  const trackScreenshot = (work: Promise<void> | undefined): void => {
+  const pendingCaptures = new Set<Promise<void>>();
+  const trackCapture = (work: Promise<void> | undefined): void => {
     if (work === undefined) return;
-    pendingScreenshots.add(work);
-    void work.finally(() => pendingScreenshots.delete(work));
+    pendingCaptures.add(work);
+    void work.finally(() => pendingCaptures.delete(work));
   };
   return {
     recordsVideo: opener.video,
@@ -162,9 +164,10 @@ export function ownedGuest(opener: AttemptGuests, made?: MadeGuest): OwnedGuest 
     get attached() {
       return steps !== undefined;
     },
-    screenshot: (capture) => trackScreenshot(steps?.screenshot?.(capture)),
+    screenshot: (capture) => trackCapture(steps?.screenshot?.(capture)),
+    recording: (capture) => trackCapture(steps?.recording?.(capture)),
     settleScreenshots: async () => {
-      while (pendingScreenshots.size > 0) await Promise.all(pendingScreenshots);
+      while (pendingCaptures.size > 0) await Promise.all(pendingCaptures);
     },
     videos: async (recordings) => {
       for (const recording of recordings) await steps?.video(recording);
@@ -178,11 +181,11 @@ function visitingGuest(): SessionGuest {
   let session: GuestSession | undefined;
   /** The test the session last started a step in, and where that test takes its steps. */
   let visited: { readonly guests: AttemptGuests | undefined; readonly steps: GuestSteps | undefined } = { guests: undefined, steps: undefined };
-  const pendingScreenshots = new Set<Promise<void>>();
-  const trackScreenshot = (work: Promise<void> | undefined): void => {
+  const pendingCaptures = new Set<Promise<void>>();
+  const trackCapture = (work: Promise<void> | undefined): void => {
     if (work === undefined) return;
-    pendingScreenshots.add(work);
-    void work.finally(() => pendingScreenshots.delete(work));
+    pendingCaptures.add(work);
+    void work.finally(() => pendingCaptures.delete(work));
   };
   return {
     recordsVideo: false,
@@ -200,9 +203,10 @@ function visitingGuest(): SessionGuest {
       session = opened;
       return true;
     },
-    screenshot: (capture) => trackScreenshot(visited.steps?.screenshot?.(capture)),
+    screenshot: (capture) => trackCapture(visited.steps?.screenshot?.(capture)),
+    recording: (capture) => trackCapture(visited.steps?.recording?.(capture)),
     settleScreenshots: async () => {
-      while (pendingScreenshots.size > 0) await Promise.all(pendingScreenshots);
+      while (pendingCaptures.size > 0) await Promise.all(pendingCaptures);
     },
     videos: () => Promise.resolve(),
   };

@@ -8,7 +8,7 @@ import type { ImageTolerance } from '@e2e-dev/core/lib/internal/image';
 import { checkStepTimeout } from '@e2e-dev/core/lib/internal/time';
 import { isPlainObject, rejectUnknownOptions } from '@e2e-dev/core/lib/internal/options';
 import { parseScreenshotRegion, type ScreenshotRegion } from '@e2e-dev/core/lib/internal/screenshot-region';
-import { locatorInternals } from '@e2e-dev/core/lib/locator/screen';
+import { locatorInternals, ownedLocator, type ScreenContext } from '@e2e-dev/core/lib/locator/screen';
 import type { ScreenshotContext } from '@e2e-dev/core/lib/run/screenshots';
 import type { ScreenScreenshotOptions } from '@e2e-dev/core/lib/types';
 
@@ -51,6 +51,7 @@ const unnamedCalls = new WeakMap<ScreenshotContext, number>();
  */
 export function parseScreenshotCall(
   api: string,
+  context: ScreenContext,
   store: ScreenshotContext,
   subject: LocatorExpression | undefined,
   nameOrOptions: string | ScreenScreenshotOptions | undefined,
@@ -81,7 +82,7 @@ export function parseScreenshotCall(
       maxDiffPixels: budget.maxDiffPixels,
       maxDiffPixelRatio: budget.maxDiffPixelRatio,
     },
-    masks: maskExpressions(api, options?.mask),
+    masks: maskExpressions(api, context, options?.mask),
     maskColor: options?.maskColor === undefined ? DEFAULT_MASK_COLOR : parseColor(api, options.maskColor),
     timeout,
     target: subject === undefined
@@ -142,14 +143,13 @@ function cutToBytes(text: string, maxBytes: number): string {
   return text.slice(0, end);
 }
 
-/** The `mask` option's locators as expressions. */
-function maskExpressions(api: string, mask: unknown): readonly LocatorExpression[] {
+/** The `mask` option's locators as expressions; `INVALID_LOCATOR` for one another screen made, which would resolve on this one. */
+function maskExpressions(api: string, context: ScreenContext, mask: unknown): readonly LocatorExpression[] {
   if (mask === undefined) return [];
   if (!Array.isArray(mask)) throw new TestError('INVALID_ARGUMENT', `${api} option mask must be an array of locators`);
   return mask.map((entry: unknown) => {
-    const internals = locatorInternals(entry);
-    if (internals === undefined) throw new TestError('INVALID_ARGUMENT', `${api} option mask must be an array of locators`);
-    return internals.expression;
+    if (locatorInternals(entry) === undefined) throw new TestError('INVALID_ARGUMENT', `${api} option mask must be an array of locators`);
+    return ownedLocator(context, entry, `${api} option mask`).expression;
   });
 }
 

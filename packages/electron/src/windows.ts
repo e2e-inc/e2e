@@ -5,7 +5,7 @@
  * that name a node in one.
  */
 
-import { FIRST_SCREEN, pollCondition, TestError, type NodeRef, type OperationContext } from '@e2e-dev/core/engine';
+import { FIRST_SCREEN, pollCondition, TestError, type EngineScreen, type NodeRef, type OperationContext } from '@e2e-dev/core/engine';
 import { invalidState, notActionable, stale } from './errors.ts';
 import { answerWithin, Budget } from './budget.ts';
 import type { WindowMatcher } from './fixtures.ts';
@@ -183,6 +183,22 @@ export class Windows {
   /** Whether `window` is one of the open windows. */
   includes(window: AppWindow): boolean {
     return this.byPage.get(window.page) === window && isOpen(window);
+  }
+
+  /**
+   * `screens.list`: the open windows in the order they opened, each with the
+   * id that names it in an operation. The titles are read at once, so a busy
+   * window's, which is waited for, holds no other window's back; a window
+   * that closed during the wait is left out, and which is shown and first is
+   * read after it.
+   */
+  async screens(title: (window: AppWindow) => Promise<string>): Promise<readonly EngineScreen[]> {
+    const titled = await Promise.all(this.open().map(async (window) => ({ window, title: await title(window) })));
+    const shown = this.current();
+    const first = this.first();
+    return titled
+      .filter(({ window }) => this.includes(window))
+      .map(({ window, title: read }) => ({ id: screenId(window), title: read, location: window.page.url(), active: window === shown, first: window === first }));
   }
 
   /** Where a call goes, by its `OperationContext.screen`. Never throws: every caller maps `none` and `closed` to its own failure. */

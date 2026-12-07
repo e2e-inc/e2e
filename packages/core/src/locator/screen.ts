@@ -445,6 +445,11 @@ class LocatorImpl extends ScreenImpl implements Locator {
     return describeExpression(this.expression);
   }
 
+  /** Keys go to whatever holds focus on a screen, so a locator's would not go to its element. */
+  override get keyboard(): never {
+    throw new TestError('INVALID_ARGUMENT', 'a locator has no keyboard: screen.keyboard sends keys to whatever holds focus, and locator.press() and locator.fill() send them to this element');
+  }
+
   private action(api: string, body: () => Promise<void>): Promise<void> {
     return this.context.steps.run('locator', api, this.label, body);
   }

@@ -98,6 +98,8 @@ export type RecordedCall = RecordedPerform | RecordedPointerAction | RecordedKey
 export interface FakeEngineBehavior {
   /** The worker cap `prepare` reports to the run; without it the engine has no `prepare`. */
   preparedWorkers?: number;
+  /** What `prepare` adds to the environment of the workers, as a provider hands over what it leased; a sibling's `prepare` calls it again. */
+  preparedEnv?(): Readonly<Record<string, string>>;
   /** Throw to fail worker boot. Called before any attempt. */
   onInit?(info: EngineInitInfo): void | Promise<void>;
   /** Throw or hang to fail attempt launches. */
@@ -324,7 +326,9 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
     version: '1.0.0',
     spiVersion: ENGINE_SPI_VERSION,
     platform: behavior.platform ?? 'fake',
-    ...(preparedWorkers === undefined ? {} : { prepare: async () => ({ workers: preparedWorkers }) }),
+    ...(preparedWorkers === undefined && behavior.preparedEnv === undefined
+      ? {}
+      : { prepare: async () => ({ ...(preparedWorkers === undefined ? {} : { workers: preparedWorkers }), ...(behavior.preparedEnv === undefined ? {} : { env: behavior.preparedEnv() }) }) }),
     ...(behavior.sibling === true
       ? {
           sibling() {

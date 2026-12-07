@@ -38,3 +38,18 @@ describe('a screen of an app that is not running', () => {
     await expect(surface.pressKey('Enter', operation(FIRST_SCREEN))).rejects.toMatchObject({ code: 'INVALID_STATE', message: expect.stringMatching(/the app is not running/) });
   });
 });
+
+describe('screens.list', () => {
+  it('lists a window that left the app\'s directory with no title', async () => {
+    const surface = new ElectronSurface(resolveOptions({}));
+    const page = (address: string, title: string) => ({ url: () => address, title: async () => title, isClosed: () => false, on: () => undefined });
+    const windows = (surface as unknown as { windowList: { add(page: unknown): unknown } }).windowList;
+    windows.add(page('https://app.example/', 'Checkout'));
+    // No app directory is known here, so every local file is outside it.
+    windows.add(page('file:///Users/someone/notes.html', 'Private notes'));
+    expect((await surface.screens(operation())).map(({ title, location }) => [title, location])).toEqual([
+      ['Checkout', 'https://app.example/'],
+      ['', 'file:///Users/someone/notes.html'],
+    ]);
+  });
+});

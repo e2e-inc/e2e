@@ -632,7 +632,7 @@ export interface WindowScreen extends Screen {
   title(): Promise<string>;
   /** Whether the screen has closed. */
   isClosed(): Promise<boolean>;
-  /** Makes this the active screen, the one an engine fixture and the agent act on, and brings it to the front. */
+  /** Makes this the active screen, the one an engine fixture and the agent act on. Whether it also comes to the front is the engine's: bidi and Electron bring it there. */
   activate(): Promise<void>;
   /** Closes the screen. Idempotent: a screen that has closed stays as it is. */
   close(): Promise<void>;

@@ -259,6 +259,11 @@ describe('smol()', () => {
     expect(sdk.state.deleted).toEqual([lease.id]);
   });
 
+  it('says each browser has its own copy of the app only when the app runs in the machine', () => {
+    expect(smol({ scope: 'worker' }).appPerBrowser).toBe(false);
+    expect(smol({ scope: 'worker', app: { start: 'node server.mjs', port: 3000 } }).appPerBrowser).toBe(true);
+  });
+
   it('leases a replacement for a worker slot while the dropped browser is still held', async () => {
     const provider = smol({ scope: 'worker' });
     const dropped = await provider.acquire(request({ slot: 1 }));

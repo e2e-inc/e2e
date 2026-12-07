@@ -3,6 +3,9 @@ import { FIRST_SCREEN, type EngineFixtureContext } from '@e2e-dev/core/lib/engin
 import { protocolEngine } from '@e2e-dev/core/lib/engine/protocol/client';
 import type { Locator, WindowContext, WindowScreen } from '@e2e-dev/core/lib/types';
 import { createEngineSession } from '@e2e-dev/core/lib/engine/session';
+import { locatorInternals } from '@e2e-dev/core/lib/locator/screen';
+import type { ScreenshotContext } from '@e2e-dev/core/lib/run/screenshots';
+import { parseScreenshotCall } from '../../src/expect/screenshot-call.ts';
 import { ATTEMPT_TARGET, attemptFixtures } from '../helpers/attempt-fixtures.ts';
 import { engineFailure } from '../helpers/engine-runtime.ts';
 import { createFakeEngine, type FakeEngineBehavior, type FakeEngineHandle } from '../helpers/fake-engine.ts';
@@ -252,17 +255,40 @@ describe('context.waitForScreen', () => {
     expect(await popup.title()).toBe('Late');
   });
 
-  it('fails with ACTION_FAILED when no screen opens in time, and refuses a trigger that is no function', async () => {
+  it('fails with ACTION_FAILED when no screen opens in time', async () => {
     const { context, steps } = windowed();
     expect(await failure(() => context.waitForScreen(async () => undefined, { timeout: 60 }))).toMatchObject({
       code: 'ACTION_FAILED',
-      message: expect.stringContaining('no screen opened in time'),
+      message: expect.stringContaining('no new screen was open in time'),
     });
     expect(steps.all().at(-1)).toMatchObject({ api: 'context.waitForScreen', status: 'failed' });
+  });
+
+  it('stops at its own timeout while the screens cannot be listed, and names that as the cause', async () => {
+    const { context, windows } = windowed();
+    const unreadable = engineFailure('NODE_STALE', 'the screen is locked', true);
+    const startedMs = Date.now();
+    const failed = await failure(() => context.waitForScreen(async () => windows.relist(() => {
+      throw unreadable;
+    }), { timeout: 60 }));
+    expect(failed).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('no new screen was open in time'), cause: unreadable });
+    expect(Date.now() - startedMs).toBeLessThan(1_000);
+  });
+
+  it('closes a screen once when close() runs twice at the same time', async () => {
+    const { context, windows } = windowed();
+    windows.add('Popup');
+    const popup = (await context.screens())[1]!;
+    await Promise.all([popup.close(), popup.close()]);
+    expect(await popup.isClosed()).toBe(true);
+  });
+
+  it('refuses a trigger that is no function, and an unknown option', async () => {
+    const { context, steps } = windowed();
     expect(await failure(() => context.waitForScreen(5 as never))).toMatchObject({ code: 'INVALID_ARGUMENT' });
     expect(await failure(() => context.waitForScreen(async () => undefined, { within: 5 } as never))).toMatchObject({ code: 'INVALID_ARGUMENT' });
     // Neither refusal ran as a step.
-    expect(steps.all()).toHaveLength(1);
+    expect(steps.all()).toHaveLength(0);
   });
 });
 
@@ -357,6 +383,11 @@ describe('a screen of the context', () => {
     expect(await failure(() => fixtures.screen.getByRole('button').dragTo(popup.getByRole('button')))).toMatchObject(foreign);
     expect(await failure(() => popup.getByRole('button').or(fixtures.screen.getByRole('button')))).toMatchObject(foreign);
     expect(await failure(() => popup.scrollUntilVisible(fixtures.screen.getByRole('button')))).toMatchObject(foreign);
+    // A mask resolves on the screen the screenshot is of, so one from another screen would cover the wrong element.
+    const store = { tolerance: { threshold: 0.2 } } as ScreenshotContext;
+    const masked = (mask: Locator) => parseScreenshotCall('toHaveScreenshot', locatorInternals(popup.getByRole('button'))!.context, store, undefined, 'popup', { mask: [mask] });
+    expect(() => masked(fixtures.screen.getByRole('button'))).toThrow(expect.objectContaining(foreign));
+    expect(masked(popup.getByText('Submit')).masks).toHaveLength(1);
     // An engine fixture's locator is on the active screen, whichever that is, so it goes with any screen.
     const gadget = (fixtures as unknown as { gadget: { frame(): { getByRole(role: string): Locator } } }).gadget;
     expect(await failure(() => popup.getByRole('button').or(gadget.frame().getByRole('button')))).toBeUndefined();

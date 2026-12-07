@@ -39,7 +39,7 @@ with what that engine adds.
 | [`screens`](#screens) | `Promise<readonly WindowScreen[]>` |
 | [`waitForScreen`](#waitforscreen) | `Promise<WindowScreen>` |
 | [`newScreen`](#newscreen) | `Promise<WebScreen>` |
-| [`create`](#create) | `Promise<Context>` |
+| [`create`](#create) | `Promise<this>` |
 | [`close`](#close) | `Promise<void>` |
 
 `screens`, `waitForScreen`, and `newScreen` exist only where
@@ -104,13 +104,16 @@ const settings = await context.waitForScreen(
 - It takes the first screen that was not open before the trigger ran, and
   keeps waiting after the trigger returned.
 - The timeout counts from the call and includes the trigger's own time.
+- A screen that closes itself right after it opens, such as a print or
+  sign-in popup, is missed. On the web, take it with
+  [`browser.waitForPopup()`](/reference/web#tabs).
 - A trigger that throws fails with its own error.
 - It is a recorded step named `context.waitForScreen`.
 
 | Throws | When |
 | --- | --- |
 | `INVALID_ARGUMENT` | `trigger` is not a function, or an option other than `timeout`. |
-| `ACTION_FAILED` | No screen opened in time. |
+| `ACTION_FAILED` | No new screen was open in time. |
 
 #### `newScreen`
 
@@ -163,7 +166,7 @@ test('two users', { sessions: ['reviewer'] }, async ({ context }) => {
 | --- | --- |
 | `INVALID_ARGUMENT` | A `name` that breaks the rules above or that an open context has, an unknown option, or a `session` that is not a name. |
 | `INVALID_CONFIG` | `session` names a session the test lists in neither `sessions` nor `session`. |
-| `UNSUPPORTED_CAPABILITY` | The engine hosts one context per test: desktop, mobile, and a web target on `connect.reconnectEndpoint` or a browser provider with `scope: 'attempt'`. Also in an [`openHost`](/reference/runner) session, where no test would close the context. |
+| `UNSUPPORTED_CAPABILITY` | The engine hosts one context per test: desktop, mobile, and a web target on `connect.reconnectEndpoint` or a browser provider with `scope: 'attempt'` or one that runs the app beside each browser, such as [smol](/integrations/smol) with `app`. Also in a `beforeAll` or `afterAll` hook and in an `e2e mcp` or [`openHost`](/reference/runner) session, where no test would close the context. |
 
 #### `close`
 
@@ -218,8 +221,10 @@ Whether the screen has closed.
 
 #### `screen.activate`
 
-Makes this the [active screen](#which-screen-a-call-goes-to) and brings it
-to the front. A recorded step named `screen.activate`.
+Makes this the [active screen](#which-screen-a-call-goes-to). Bidi and
+Electron also bring it to the front. A headed browser on `@e2e-dev/web`
+keeps showing the tab it showed, and the desktop leaves the window where it
+is. A recorded step named `screen.activate`.
 
 #### `screen.close`
 
@@ -303,8 +308,10 @@ await agent.act('Pay with the saved card');
 | `context.create({ session })` | yes | - | - | - |
 
 A member marked - is a type error when `test` comes from the engine's
-package. `context.create()` on a web target without a fresh browser context,
-and `close()` on the test's own context, compile and fail at run time.
+package, with one exception: `context.create({ session })` compiles on
+Electron, where no setup test can save a session to name.
+`context.create()` on a web target without a fresh browser context, and
+`close()` on the test's own context, compile and fail at run time.
 
 A mobile target has one screen. Electron and the desktop engine save no
 sessions.
@@ -327,10 +334,10 @@ export interface ContextOptions {
   session?: string;
 }
 
-export interface WindowContext extends Context {
-  readonly screen: WindowScreen;
-  screens(match?: ScreenMatcher): Promise<readonly WindowScreen[]>;
-  waitForScreen(trigger: () => Promise<void>, options?: ActionOptions): Promise<WindowScreen>;
+export interface WindowContext<S extends WindowScreen = WindowScreen> extends Context {
+  readonly screen: S;
+  screens(match?: ScreenMatcher): Promise<readonly S[]>;
+  waitForScreen(trigger: () => Promise<void>, options?: ActionOptions): Promise<S>;
 }
 
 export interface WindowScreen extends Screen {

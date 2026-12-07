@@ -60,6 +60,8 @@ export interface ArtifactRegistration {
   readonly actor?: string;
   /** The step that produced it, when not the recorder's currently running own step. */
   readonly stepId?: string;
+  /** A video `app.startRecording` recorded, which the sink tells its owner of (`onRecording`). */
+  readonly recording?: boolean;
 }
 
 export interface AttemptEnvironment {

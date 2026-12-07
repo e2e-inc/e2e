@@ -585,16 +585,16 @@ export class BidiSurface {
   }
 
   /**
-   * Where a node of the attempt lives; stale when no tab of the attempt has
-   * it, or when the operation names another tab than the one that has it: a
-   * call that names a screen never acts on a node of another one.
+   * Where a node lives in the tab the call goes to (`tabFor`); stale when
+   * that tab does not have it. A call never acts on a node of another tab:
+   * not one that names a screen, and not one that names none after the shown
+   * tab changed, where a node id read earlier would reach a background tab.
    */
   private home(ref: { readonly id: string }, operation: OperationContext): NodeHome {
-    if (ref.id === ROOT_ID) return this.tabFor(operation).home(ROOT_ID);
-    const named = operation.screen === undefined ? undefined : this.tabs.named(operation.screen);
-    const tab = this.tabs.open.find((each) => each.owns(ref.id));
-    if (tab === undefined) throw stale(`node ${ref.id} is in no open tab`);
-    if (named !== undefined && named !== tab) throw stale(`node ${ref.id} is in another tab than the one the call names`);
+    const tab = this.tabFor(operation);
+    if (ref.id !== ROOT_ID && !tab.owns(ref.id)) {
+      throw stale(`node ${ref.id} is not in the tab the call ${operation.screen === undefined ? 'goes to, the shown one' : 'names'}`);
+    }
     return tab.home(ref.id);
   }
 

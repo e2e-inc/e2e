@@ -73,6 +73,24 @@ describe('OpenWindows', () => {
     expect(open.firstId).toBe('103');
   });
 
+  it('takes the next window for the first once the first closed with only an unreadable window left', () => {
+    const { screen, open } = openWindows();
+    const helper: RawWindow = { id: '60', accessible: false };
+    open.see([MAIN, helper]);
+    open.see([helper]);
+    expect(open.resolve(FIRST_SCREEN, [helper])).toEqual({ kind: 'pendingFirst' });
+    open.see([helper, PANEL]);
+    expect(open.resolve(FIRST_SCREEN, [helper, PANEL])).toEqual(window('102'));
+
+    // A locked screen lists the windows as unreadable: the first stays closed while another was open beside it.
+    open.see([helper, PANEL, { id: '103' }]);
+    open.see([helper, { id: '103' }]);
+    screen.locked = true;
+    open.see([helper, { id: '103', accessible: false }]);
+    screen.locked = false;
+    expect(() => open.resolve(FIRST_SCREEN, [helper, { id: '103' }])).toThrow(expect.objectContaining({ code: 'ACTION_FAILED' }));
+  });
+
   it('does not take the empty listing of a locked screen for windows that closed', () => {
     const { open, screen } = openWindows();
     open.see([MAIN, PANEL]);

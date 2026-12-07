@@ -55,7 +55,7 @@ import { locateIn, projectRead, readWindow, type ProjectionContext, type RawRead
 import { checkCwd, checkLaunchArguments, type ResolvedElectronOptions } from './options.ts';
 import type { WindowMatcher } from './fixtures.ts';
 import { Recorder } from './video.ts';
-import { closedScreen, ROOT_ID, screenId, Windows, type AppWindow } from './windows.ts';
+import { closedScreen, ROOT_ID, Windows, type AppWindow } from './windows.ts';
 
 /** How long a read waits for a crashed window to load again. */
 const CRASH_RELOAD_WAIT_MS = 2_000;
@@ -452,13 +452,9 @@ export class ElectronSurface {
   // --- windows as screens ---
 
   /** `screens.list`: the open windows in the order they opened, each with the id that names it in an operation. */
-  async screens(operation: OperationContext): Promise<readonly EngineScreen[]> {
-    const open = this.windowList.open();
-    const shown = this.windowList.current();
-    const first = this.windowList.first();
-    // Read at once: a busy window's title, which is waited for, holds no other window's back.
-    const titles = await Promise.all(open.map((window) => this.windowTitle(window, operation)));
-    return open.map((window, index) => ({ id: screenId(window), title: titles[index] ?? '', location: window.page.url(), active: window === shown, first: window === first }));
+  screens(operation: OperationContext): Promise<readonly EngineScreen[]> {
+    // No title of a window that left the app's directory: nothing of it is read, and a listed title reaches errors and reports.
+    return this.windowList.screens(async (window) => (this.leftApp(window) === undefined ? this.windowTitle(window, operation) : ''));
   }
 
   /**
@@ -580,9 +576,11 @@ export class ElectronSurface {
    * does not. Either is a title `electron.window({ title })` matches.
    */
   async windowTitle(window: AppWindow, operation: OperationContext): Promise<string> {
+    const startedMs = Date.now();
     const document = await answerWithin(window.page.title(), Math.min(TITLE_MS, operation.timeoutMs));
     if (document !== undefined && document !== '') return document;
-    return (await this.app.windowTitle(window.page)) ?? '';
+    // Within what the operation has left: the OS title has a bound of its own, which a short operation ends before.
+    return (await answerWithin(this.app.windowTitle(window.page), operation.timeoutMs - (Date.now() - startedMs))) ?? '';
   }
 
   /**

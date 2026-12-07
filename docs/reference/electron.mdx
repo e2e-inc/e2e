@@ -822,8 +822,9 @@ These hold on an Electron target and differ from a web target.
   masks can't reach, screenshots of that window are withheld with
   `POLICY_DENIED`.
 - **Local file boundary:** if a window navigates to a `file:` path outside
-  your app's directory, the agent gets no observation and screenshots and
-  video frames of it are refused. The app's directory is what the main
+  your app's directory, the agent gets no observation, screenshots and
+  video frames of it are refused, and `context.screens()` lists it with an
+  empty title. The app's directory is what the main
   process reports, else `app.appPath`, else the directory or `.asar` archive
   of the first local page the app showed. When `app.appPath` names a main
   script, it is the script's package inside the project. When none is known,

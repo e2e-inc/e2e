@@ -196,11 +196,13 @@ describe('BidiSurface screens', () => {
     const { fake, surface, second } = await withTwoTabs();
     const [button] = await surface.locate(BUTTON, named(second.id));
     const from = fake.sent.length;
-    await expect(surface.perform(button!.ref, { kind: 'tap' }, named(FIRST_SCREEN))).rejects.toMatchObject({ code: 'NODE_STALE', message: expect.stringMatching(/another tab/) });
+    await expect(surface.perform(button!.ref, { kind: 'tap' }, named(FIRST_SCREEN))).rejects.toMatchObject({ code: 'NODE_STALE', message: expect.stringMatching(/not in the tab the call names/) });
     await expect(surface.readStyle(button!.ref, ['display'], named(FIRST_SCREEN))).rejects.toMatchObject({ code: 'NODE_STALE' });
     await expect(surface.viewportIntersection(button!.ref, named(FIRST_SCREEN))).rejects.toMatchObject({ code: 'NODE_STALE' });
+    // With no screen named the call goes to the shown tab, the first: a node id read on the other reaches no background tab.
+    await expect(surface.readStyle(button!.ref, ['display'], operation())).rejects.toMatchObject({ code: 'NODE_STALE', message: expect.stringMatching(/the shown one/) });
     expect(fake.sent.slice(from)).toEqual([]);
-    // With no screen named, the node is found in its own tab, as before.
+    await surface.activateScreen(second.id, operation());
     expect(await surface.readStyle(button!.ref, ['display'], operation())).toEqual({ display: surface.openTabs()[1]!.context });
   });
 

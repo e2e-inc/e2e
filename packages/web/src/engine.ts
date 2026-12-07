@@ -189,6 +189,12 @@ export function web(options: WebOptions = {}): WebEngine<'web', 'attempt'> {
     // A persistent context is the one the browser has: a second handle would attach to the same cookies and storage.
     sibling: () => {
       if (recoverable) throw persistentContextLimit('context.create()', mode, provider !== undefined);
+      if (provider?.appPerBrowser === true) {
+        throw new ConfigurationError(
+          'UNSUPPORTED_CAPABILITY',
+          `context.create() is unavailable with browser provider "${provider.name}" here: each browser it leases runs its own copy of the app, so a second context would not see what the test's own did`,
+        );
+      }
       return web(options);
     },
   });
