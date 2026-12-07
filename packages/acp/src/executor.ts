@@ -19,10 +19,20 @@ The rules below are for each step. A step ends when you call complete_step; then
 
 const RULES = `${SESSION_RULES}\n\n${BASE_RULES}\n\n${VERDICT_RULES}`;
 
-/** How Devin reaches the step tools through its MCP wrappers. */
-function devinMcpRules(server: string): string {
-  return `Use mcp_list_tools on the ${server} server to discover the step tools. Call the tools on that server, including complete_step. If a tool is not exposed directly, call it through mcp_call_tool on the same server.`;
+interface CommandAdapter {
+  readonly launch: (base: AgentLaunch) => AgentLaunch;
+  readonly registerLogin?: (env: AcpOptions['env']) => void;
+  readonly rules?: Agent['rules'];
 }
+
+/** Launch overrides for CLIs that need their own configuration. */
+const COMMAND_ADAPTERS: ReadonlyMap<string, CommandAdapter> = new Map([
+  ['devin', {
+    launch: devinLaunch,
+    registerLogin: registerDevinKey,
+    rules: (server) => `Use mcp_list_tools on the ${server} server to discover the step tools. Call the tools on that server, including complete_step. If a tool is not exposed directly, call it through mcp_call_tool on the same server.`,
+  }],
+]);
 
 /** How long a step waits for the turn of a step the runner gave up on to stop. */
 const LAST_TURN_GRACE_MS = 5_000;
@@ -62,15 +72,13 @@ export function acp(options: AcpOptions): StepExecutor {
   };
   // Redact this key even on releases of e2e before it joined the provider key list.
   registerProviderKey('GEMINI_API_KEY', options.env?.['GEMINI_API_KEY'] ?? process.env['GEMINI_API_KEY']);
-  if (executable === 'devin') {
-    return executor(options.name ?? 'acp', options, {
-      launch: async () => devinLaunch(launch),
-      registerLogin: () => registerDevinKey(options.env),
-      rules: devinMcpRules,
-      extra: {},
-    });
-  }
-  return executor(options.name ?? 'acp', options, { launch: async () => launch, registerLogin: NO_LOGIN, extra: {} });
+  const adapter = COMMAND_ADAPTERS.get(executable);
+  return executor(options.name ?? 'acp', options, {
+    launch: async () => adapter?.launch(launch) ?? launch,
+    registerLogin: () => adapter?.registerLogin?.(launch.env),
+    rules: adapter?.rules,
+    extra: {},
+  });
 }
 
 /** Claude Code through Zed's adapter (`@agentclientprotocol/claude-agent-acp`), signed in with your `claude` login. */
@@ -95,7 +103,7 @@ interface Agent {
    */
   readonly registerLogin: () => void;
   /** How this agent discovers and calls the step tools, when it needs instructions of its own. */
-  readonly rules?: (server: string) => string;
+  readonly rules?: ((server: string) => string) | undefined;
   /** The tools an extension offers beside the step tools. */
   readonly extra: ExtraTools;
 }
