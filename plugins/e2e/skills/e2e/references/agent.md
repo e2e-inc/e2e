@@ -118,6 +118,8 @@ expect(data.titles).toContain('Buy milk');
 - `assert` does not poll. False is `ASSERTION_FAILED` with the model's
   explanation; too little on screen is `ASSERTION_INCONCLUSIVE`, also a
   failure, so reach the right screen first and ask about what is visible.
+- An instruction that is not a string, or is empty or only whitespace, is
+  `INVALID_ARGUMENT` before any model call.
 - Judgments see the assertion, its params, the agent's context, the test
   title, and the current screen, never prior steps. `assert` and `waitFor`
   take `params` like `act`; the judge sees a `Secret` by name only, so check
@@ -291,7 +293,10 @@ flow. Full reference: docs/debugging.mdx.
    `agent.act(goal, { tools: { seedCart } })`. Keep secret values out of a
    tool's definition: only its description and the `description`, `title`
    and `$comment` texts of a plain-data input schema are masked, and under
-   the ACP executor only the tool's own description.
+   the ACP executor only the tool's own description. To call a configured
+   service, make an agent's entry a function `({ services }) => defineTool(...)`
+   in `defineConfig`. In a separate file, type the parameter with
+   `ServiceValues<...>` from `e2e`.
 5. **The model.** `providerOptions` for reasoning effort, or another model
    for one persona.
 
