@@ -156,7 +156,7 @@
           },
           {
             "group": "Email",
-            "icon": "envelope",
+            "icon": "plug",
             "pages": [
               "integrations/agentmail",
               "integrations/resend"
@@ -164,7 +164,7 @@
           },
           {
             "group": "Digital twins",
-            "icon": "clone",
+            "icon": "server",
             "pages": [
               "integrations/emulate"
             ]
