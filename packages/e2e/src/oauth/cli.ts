@@ -216,6 +216,11 @@ function describeExpiry(expires: number | undefined): string {
   return expires <= Date.now() ? 'signed in, token expired (refreshes on the next call)' : `signed in, token valid until ${new Date(expires).toLocaleString()}`;
 }
 
+/** Vendor text printed as one line: controls stripped and line breaks folded, so it can't add a line that passes for ours. */
+function oneLine(text: string): string {
+  return sanitizeText(text).replace(/\s*\n\s*/g, ' ');
+}
+
 /** Clack prompts around a login flow; plain lines when there is no terminal. */
 function terminalCallbacks(providerName: string, io: CliIo, signal: AbortSignal) {
   const spinner = io.isTTY ? clack.spinner() : undefined;
@@ -225,9 +230,9 @@ function terminalCallbacks(providerName: string, io: CliIo, signal: AbortSignal)
     signal,
     onAuth(info) {
       // A device flow's URL, code, and instructions come from the vendor's answer. The URL is printed as the browser opener reads it, so the two never differ.
-      const url = sanitizeText(URL.parse(info.url)?.href ?? info.url);
-      const userCode = info.userCode === undefined ? undefined : sanitizeText(info.userCode);
-      const instructions = sanitizeText(info.instructions);
+      const url = oneLine(URL.parse(info.url)?.href ?? info.url);
+      const userCode = info.userCode === undefined ? undefined : oneLine(info.userCode);
+      const instructions = oneLine(info.instructions);
       // The URL gets a line of its own with no guide: clack.note would wrap it and border each piece, and a leading bar rides along with a line copy.
       if (io.isTTY) {
         clack.log.step(`Opening your browser. If it does not open, use this link${userCode === undefined ? '' : ' and enter the code'}:`);

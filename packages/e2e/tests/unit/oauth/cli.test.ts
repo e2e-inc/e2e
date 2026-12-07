@@ -54,7 +54,11 @@ describe('e2e login / logout', () => {
 
   it('strips terminal controls from what a vendor sent before printing it', async () => {
     vi.mocked(login).mockImplementationOnce(async (_id, { callbacks }) => {
-      callbacks.onAuth({ url: 'https://auth.example.test/device\nhttps://elsewhere.example.test/login', userCode: 'ABCD\u001b[2K-1234', instructions: 'Enter the code\u001b[1A.' });
+      callbacks.onAuth({
+        url: 'https://auth.example.test/device\nhttps://elsewhere.example.test/login',
+        userCode: 'ABCD\u001b[2K-1234\nOr sign in at https://elsewhere.example.test',
+        instructions: 'Enter the code\u001b[1A.\nhttps://elsewhere.example.test',
+      });
       throw new OAuthError('FLOW_FAILED', 'Acme device login failed: \u001b]0;owned\u0007denied');
     });
     const out: string[] = [];
@@ -62,9 +66,11 @@ describe('e2e login / logout', () => {
     const printed = out.join('');
     // oxlint-disable-next-line no-control-regex -- the control range is the point
     expect(printed).not.toMatch(/\u001b|\u0007/);
-    // The URL prints as the browser opener reads it: one line, so a second address can't pass for it.
+    // Each value prints on one line, the URL as the browser opener reads it, so a second address can't pass for one of ours.
     expect(printed).toContain('https://auth.example.test/devicehttps://elsewhere.example.test/login\n');
-    expect(printed).toContain('Code: ABCD-1234');
+    expect(printed).toContain('Code: ABCD-1234 Or sign in at https://elsewhere.example.test\n');
+    expect(printed).toContain('Enter the code. https://elsewhere.example.test\n');
+    expect(printed).not.toMatch(/^https:\/\/elsewhere/m);
     expect(printed).toContain('Acme device login failed: denied');
   });
 });
