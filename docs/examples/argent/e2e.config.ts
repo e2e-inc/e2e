@@ -8,7 +8,7 @@ export default {
     engine: mobile({ platform: 'ios', device: argent() }),
     app: {
       bundleId: 'dev.e2e.examples.swiftui',
-      appPath: 'build/HelloApp.app',
+      appPath: 'build/Build/Products/Debug-iphonesimulator/HelloApp.app',
     },
   }],
   workers: 2,

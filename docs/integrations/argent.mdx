@@ -4,50 +4,64 @@ sidebarTitle: Argent Cloud
 description: "Run e2e mobile app tests on Argent Cloud's hosted iOS simulators with @e2e-dev/argent, which installs your app and releases each machine."
 ---
 
-`@e2e-dev/argent` is a hosted device provider for the mobile engine.
-It leases an [Argent Cloud](https://argent.swmansion.com) machine and iOS simulator for each worker, installs your app, and releases the machine when the run ends.
-Use the standard `app`, `screen`, and `expect` APIs to test your app's user flows.
+`@e2e-dev/argent` runs your iOS tests on [Argent Cloud](https://argent.swmansion.com) simulators.
+Each worker gets its own cloud machine and simulator, with your app installed.
+The machine is released when the run ends.
 
-## Install and authenticate
+## Requirements
 
-Install the integration alongside the mobile engine:
+- An Argent Cloud API key.
+- A Mac with Apple silicon, or Linux on x86_64 or arm64. No Xcode is needed
+  to run tests. Intel Macs are not supported.
+- Access to github.com the first time you run on a machine.
+- Your app, built for the iOS simulator.
 
-<CodeGroup>
-```bash npm
-npm install --save-dev e2e @e2e-dev/mobile @e2e-dev/argent
-```
+## Set up
 
-```bash pnpm
-pnpm add -D e2e @e2e-dev/mobile @e2e-dev/argent
-```
+<Steps>
+  <Step title="Install the packages">
+  <CodeGroup>
+  ```bash npm
+  npm install --save-dev e2e @e2e-dev/mobile @e2e-dev/argent
+  ```
 
-```bash bun
-bun add -d e2e @e2e-dev/mobile @e2e-dev/argent
-```
-</CodeGroup>
+  ```bash pnpm
+  pnpm add -D e2e @e2e-dev/mobile @e2e-dev/argent
+  ```
 
-Set `ARGENT_CLOUD_API_KEY` in the environment that starts e2e. In CI, store
-it as a secret.
+  ```bash bun
+  bun add -d e2e @e2e-dev/mobile @e2e-dev/argent
+  ```
+  </CodeGroup>
+  </Step>
 
-The provider talks to Argent Cloud through `sim-remote`. On first use it
-downloads the sim-remote version it's tested with from github.com, checks its
-sha256, and caches it in `~/Library/Caches/e2e-argent` on macOS or
-`$XDG_CACHE_HOME/e2e-argent` (default `~/.cache/e2e-argent`) on Linux, next to
-the agent-device runner it downloads the same way. Each machine needs
-github.com access once; in CI, cache that directory. To use another
-`sim-remote` build, set `SIM_REMOTE_BIN` to it. The provider doesn't look for
-one on `PATH`.
+  <Step title="Set your API key">
+  Set `ARGENT_CLOUD_API_KEY` in the environment that runs e2e:
 
-The test runner works on Apple silicon Macs and on Linux (x86_64 or arm64)
-and needs no local Xcode or simulator. Intel Macs are not supported: there is
-no `sim-remote` for them. Leave `DEVELOPER_DIR` unset unless it
-names a full Xcode. Build your app separately for an iOS simulator.
+  ```bash
+  export ARGENT_CLOUD_API_KEY=<your key>
+  ```
 
-## Configure a target
+  In CI, store the key as a secret. Without it, the run fails with
+  `INVALID_CONFIG`.
+  </Step>
 
-Set `device: argent()` on the mobile engine and point `appPath` at your build.
-This config runs the SwiftUI app from the
-[with-swiftui example](https://github.com/e2e-inc/e2e/tree/main/examples/with-swiftui).
+  <Step title="Build your app for the simulator">
+  Build a `.app` for the iOS simulator, for example on a Mac:
+
+  ```bash
+  xcodebuild build -scheme HelloApp -sdk iphonesimulator \
+    -destination 'generic/platform=iOS Simulator' \
+    -derivedDataPath build CODE_SIGNING_ALLOWED=NO
+  ```
+
+  The app is at `build/Build/Products/Debug-iphonesimulator/HelloApp.app`.
+  </Step>
+
+  <Step title="Point a target at Argent Cloud">
+  Set `device: argent()` on the mobile engine and `appPath` to your build.
+  This config runs the app from the
+  [with-swiftui example](https://github.com/e2e-inc/e2e/tree/main/examples/with-swiftui).
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
@@ -60,18 +74,33 @@ export default {
     engine: mobile({ platform: 'ios', device: argent() }),
     app: {
       bundleId: 'dev.e2e.examples.swiftui',
-      appPath: 'build/HelloApp.app',
+      appPath: 'build/Build/Products/Debug-iphonesimulator/HelloApp.app',
     },
   }],
   workers: 2,
 } satisfies E2EConfig;
 ```
+  </Step>
 
-Point `appPath` at the simulator `.app` from your build, such as
-`Build/Products/Debug-iphonesimulator/HelloApp.app` under the derived data
-path of an `xcodebuild -sdk iphonesimulator` build. Argent Cloud runs iOS
-simulators only. Paths resolve against the project root. The provider
-installs the build before tests start.
+  <Step title="Run the tests">
+  <CodeGroup>
+  ```bash npm
+  npx e2e run
+  ```
+
+  ```bash pnpm
+  pnpm exec e2e run
+  ```
+
+  ```bash bun
+  bunx e2e run
+  ```
+  </CodeGroup>
+
+  The first run on a machine downloads the Argent Cloud client. Later runs
+  start right away.
+  </Step>
+</Steps>
 
 ## Test an app flow
 
@@ -101,16 +130,38 @@ test('greets the name you type', async ({ app, screen }) => {
 | `device` | A booted iPhone, else the first iPhone on the newest iOS | Simulator to lease by name, such as `'iPhone 17 Pro'`. |
 | `acquireTimeout` | `600` | Seconds to wait for a free machine. |
 | `reversePorts` | None | Local ports the simulator reaches, such as Metro's `8081`. |
-| `simRemote` | `SIM_REMOTE_BIN`, then the downloaded sim-remote | Path to the `sim-remote` executable. |
+| `simRemote` | `SIM_REMOTE_BIN`, then the downloaded client | Path to a `sim-remote` executable. |
 
-Each worker that runs tests gets its own `sim-remote` session, one Argent Cloud machine, and
-an isolated agent-device daemon on the test runner. The integration pins the
-same agent-device version as the mobile engine and checks that before
-allocation. On first use it downloads agent-device's prebuilt iOS runner from
-GitHub, checks its sha256, and caches it.
+## Run in CI
 
-The engine releases every machine when the run finishes or is interrupted. If
-the test runner process dies first, a watchdog releases the machine.
+- Store `ARGENT_CLOUD_API_KEY` as a secret.
+- Cache the client between jobs, so each job skips the download:
+  - macOS: `~/Library/Caches/e2e-argent`
+  - Linux: `$XDG_CACHE_HOME/e2e-argent`, by default `~/.cache/e2e-argent`
+
+## How it works
+
+<Accordion title="The Argent Cloud client">
+The provider talks to Argent Cloud through `sim-remote`, Argent Cloud's client.
+
+- On first use, it downloads the `sim-remote` version it's tested with from
+  github.com and checks its sha256.
+- It keeps the client in the cache directory above, next to agent-device's
+  iOS runner, which it downloads and checks the same way.
+- To use another build, set `SIM_REMOTE_BIN` to it. The provider doesn't look
+  for `sim-remote` on `PATH`.
+</Accordion>
+
+<Accordion title="Machines and cleanup">
+- Each worker that runs tests gets its own `sim-remote` session, one Argent
+  Cloud machine, and its own agent-device daemon on the test runner.
+- The provider uses the same agent-device version as the mobile engine, and
+  checks it before leasing a machine.
+- Every machine is released when the run finishes or is interrupted. If the
+  test runner process dies first, a watchdog releases it.
+- Leave `DEVELOPER_DIR` unset unless it names a full Xcode. Without Xcode,
+  the provider uses a stand-in.
+</Accordion>
 
 ## Next
 
