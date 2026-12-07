@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { ElementHandle, Locator as PwLocator, Page } from 'playwright-core';
 import { afterAll, describe, expect, it, vi } from 'vitest';
-import { EngineError, TestError, type LocatorAction } from '@e2e-dev/core/engine';
+import { EngineError, TestError, type LocatorAction, type SelectOption } from '@e2e-dev/core/engine';
 import { classifyActionError, dispatchLocatorAction, dispatchPointerAction } from '../../src/actions.ts';
 import { dispatchedInput, type ActionTarget } from '../../src/support.ts';
 
@@ -132,6 +132,44 @@ describe('classifyActionError', () => {
       const waiting = pwTimeout(log);
       expect(classifyActionError(waiting, TAP).message).toBe(`tap did not become actionable in time: ${waiting.message}`);
     }
+  });
+
+  /** A `selectOption` timeout whose call log holds these lines, as Playwright prints them. */
+  const selectTimeout = (log: readonly string[]): Error => {
+    const error = new Error(`elementHandle.selectOption: Timeout 5000ms exceeded.\nCall log:\n${log.map((line) => `  - ${line}`).join('\n')}\n`);
+    error.name = 'TimeoutError';
+    return error;
+  };
+  const select = (value: SelectOption): LocatorAction => ({ kind: 'selectOption', value });
+
+  it('says a select has no such option when that is why selectOption timed out', () => {
+    const missing = selectTimeout(['attempting select option action', 'did not find some options', 'retrying select option action']);
+    for (const [value, wanted] of [
+      ['Poland', 'labeled "Poland"'],
+      [{ label: 'Poland' }, 'labeled "Poland"'],
+      [{ value: 'pl' }, 'with value "pl"'],
+      [{ index: 190 }, 'at index 190'],
+    ] as const) {
+      const error = classifyActionError(missing, select(value));
+      expect(error).toMatchObject({ code: 'NOT_ACTIONABLE', retryable: false });
+      expect(error.message).toBe(`selectOption found no option ${wanted}: ${missing.message}`);
+    }
+    // A select that was disabled while its options loaded, then enabled without the option.
+    const loaded = selectTimeout(['element is not enabled', 'retrying select option action', 'did not find some options']);
+    expect(classifyActionError(loaded, select('Poland')).message).toMatch(/^selectOption found no option labeled "Poland": /);
+  });
+
+  it('keeps the old headline when a missing option is not why selectOption timed out', () => {
+    const UNCHANGED = /^selectOption did not become actionable in time: /;
+    // The select itself never appeared: the log says nothing about options.
+    expect(classifyActionError(selectTimeout(["waiting for locator('#country')"]), select('Poland')).message).toMatch(UNCHANGED);
+    // A select that never became enabled is not a missing option.
+    expect(classifyActionError(selectTimeout(['element is not enabled', 'retrying select option action']), select('Poland')).message).toMatch(UNCHANGED);
+    // Only a whole call-log line counts: a locator that quotes the words is not the cause.
+    expect(classifyActionError(selectTimeout(['waiting for getByText("did not find some options")']), select('Poland')).message).toMatch(UNCHANGED);
+    // Another action never gets the select headline.
+    const tapTimeout = selectTimeout(['did not find some options']);
+    expect(classifyActionError(tapTimeout, TAP).message).toMatch(/^tap did not become actionable in time: /);
   });
 
   it('maps a timeout whose log reached the dispatch to ACTION_MAY_HAVE_COMMITTED', () => {
