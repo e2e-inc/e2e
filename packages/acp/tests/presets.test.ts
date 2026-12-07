@@ -96,6 +96,7 @@ describe('agent presets', () => {
     const store = join(project([name]), 'node_modules', name);
     const directory = project();
     const yarn = nodeModule as { findPnpApi?: (from: string) => { resolveToUnqualified(request: string, issuer: string): string } };
+    const { findPnpApi } = yarn;
     yarn.findPnpApi = (from) => ({
       resolveToUnqualified: (request, issuer) => {
         if (request === name && issuer === from && from.startsWith(process.cwd())) return store;
@@ -103,7 +104,8 @@ describe('agent presets', () => {
       },
     });
     cleanups.push(() => {
-      delete yarn.findPnpApi;
+      if (findPnpApi === undefined) delete yarn.findPnpApi;
+      else yarn.findPnpApi = findPnpApi;
     });
     const log = join(directory, 'agent.jsonl');
     const executor = inProject(directory, () => claudeCode({ env: { ACP_SCRIPT: JSON.stringify([[pass]]), ACP_LOG: log } }));

@@ -415,10 +415,11 @@ describe('e2e init', () => {
   });
 
   it.each([
-    { gateway: 'claude-code', binding: 'claudeCode', adapter: '@agentclientprotocol/claude-agent-acp', key: 'ANTHROPIC_API_KEY', signIn: 'claude' },
-    { gateway: 'codex', binding: 'codex', adapter: '@agentclientprotocol/codex-acp', key: 'OPENAI_API_KEY', signIn: 'codex login' },
-  ] as const)('writes $gateway as the executor, without the AI SDK or a key to set first', async ({ gateway, binding, adapter, key, signIn }) => {
-    vi.stubEnv(key, undefined);
+    { gateway: 'claude-code', binding: 'claudeCode', adapter: '@agentclientprotocol/claude-agent-acp', key: 'ANTHROPIC_API_KEY', keys: ['ANTHROPIC_API_KEY'], signIn: 'claude' },
+    { gateway: 'codex', binding: 'codex', adapter: '@agentclientprotocol/codex-acp', key: 'OPENAI_API_KEY', keys: ['OPENAI_API_KEY', 'CODEX_API_KEY'], signIn: 'codex login' },
+  ] as const)('writes $gateway as the executor, without the AI SDK or a key to set first', async ({ gateway, binding, adapter, key, keys, signIn }) => {
+    // An empty key signs nobody in.
+    for (const name of keys) vi.stubEnv(name, '');
     expect(await init(dir, { yes: true, gateway, model: 'sonnet', ci: 'github-actions', continueWith: ['e2e', 'explore'] })).toMatchObject({ exitCode: 0, gateway });
     expect(read('e2e.config.ts')).toContain(`import { ${binding} } from '@e2e-dev/acp';`);
     expect(read('e2e.config.ts')).toContain(`      executor: ${binding}(),\n`);
@@ -487,6 +488,8 @@ describe('e2e init', () => {
             { ...provider, id: 'our-module', dependencies: {}, import: "import { acme } from 'e2e/oauth/acme';" },
             { ...provider, id: 'released-module', dependencies: {}, import: "import { acme } from 'e2e/oauth/acme';", since: '0.1.0' },
             { ...provider, id: 'our-package', dependencies: { '@e2e-dev/acp': 'sibling' }, import: "import { acme } from '@e2e-dev/acp';" },
+            { ...provider, id: 'our-adapters', dependencies: { '@acme/ai': '^1.0.0', 'left-pad': '^1.0.0' }, import: "import { acme } from 'e2e/oauth/acme';", since: '0.1.0' },
+            { ...provider, id: 'our-adapter', dependencies: { '@acme/agent': '^1.0.0' }, import: "import { acme } from 'e2e/oauth/acme';", since: '0.1.0' },
             { ...provider, id: 'our-peer', dependencies: { '@acme/ai': '^1.0.0', '@e2e-dev/acp': 'sibling' } },
           ],
         },
@@ -497,7 +500,7 @@ describe('e2e init', () => {
       expect(await init(dir, { ci: 'none' })).toMatchObject({ exitCode: 0, gateway: 'acme' });
       const { options } = vi.mocked(clack.select).mock.calls[0]![0];
       expect(options.map((option) => option.value)).toEqual([
-        'vercel', 'openrouter', 'openai-compatible', 'claude-code', 'codex', 'chatgpt', 'copilot', 'opencode-console', 'grok', 'acme', 'released-module', 'none',
+        'vercel', 'openrouter', 'openai-compatible', 'claude-code', 'codex', 'chatgpt', 'copilot', 'opencode-console', 'grok', 'acme', 'released-module', 'our-adapter', 'none',
       ]);
       expect(options[0]).toMatchObject({ label: 'Vercel AI Gateway' });
       expect(read('e2e.config.ts')).toContain("import { acme } from '@acme/ai';");

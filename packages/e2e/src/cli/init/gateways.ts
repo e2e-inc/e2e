@@ -71,6 +71,8 @@ function runsSince(since: string): boolean {
   return version !== undefined && (RUNNER_VERSION === undefined || compareVersions(version, RUNNER_VERSION) <= 0);
 }
 
+/** The packages every scaffold pins, which a fetched entry has no say over. */
+const PINNED_PACKAGE = /^(?:e2e|ai|zod)$/u;
 const PACKAGE = /^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/u;
 const RANGE = /^\^?\d+\.\d+\.\d+$/u;
 /** The words an import cannot bind, which `\w+` would let through into a config that does not parse. */
@@ -91,7 +93,8 @@ interface FetchedEntry {
  *
  * - One call of the function it imports, from `ai`, this runner, or the one
  *   package it lists at a plain range. No other package but an `@e2e-dev/*`
- *   one at the version this build recorded.
+ *   one at the version this build recorded, and beside an import of ours
+ *   the one package it runs on, as a coding agent's adapter.
  * - An import from this runner or an `@e2e-dev/*` package only with `since`,
  *   or a release from before the export existed would write it.
  * - Keys from the list this runner redacts. A new name would reach reports in
@@ -108,9 +111,8 @@ function isPlainEntry(entry: FetchedEntry): boolean {
   if (ours ? entry.since === undefined : siblings.length > 0) return false;
   if (!siblings.every(([name, range]) => range === 'sibling' && recordedSiblingRange(name) !== undefined)) return false;
   if (specifier.startsWith('@e2e-dev/') && !Object.hasOwn(entry.dependencies, specifier)) return false;
-  const imported = ours || specifier === 'ai' ? [] : [specifier];
-  return others.length === imported.length
-    && others.every(([name, range]) => name === specifier && PACKAGE.test(name) && typeof range === 'string' && RANGE.test(range))
+  if (ours ? others.length > 1 : others.length !== (specifier === 'ai' ? 0 : 1)) return false;
+  return others.every(([name, range]) => (ours || name === specifier) && PACKAGE.test(name) && !PINNED_PACKAGE.test(name) && typeof range === 'string' && RANGE.test(range))
     && entry.keys.every((key) => PROVIDER_KEY_VARIABLES.includes(key));
 }
 

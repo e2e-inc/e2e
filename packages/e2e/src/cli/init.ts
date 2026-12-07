@@ -617,8 +617,8 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
     : execCommand(manager, 'e2e run');
   // A subscription gateway has no key to set; the sign-in is the step before the first run.
   const subscription = model?.gateway.login;
-  // A coding agent signs in with its own command, unless a key in the environment already does.
-  const signIn = model?.gateway.keys?.some((key) => process.env[key] !== undefined) === true ? undefined : model?.gateway.signIn;
+  // A coding agent signs in with its own command, unless a key in the environment already does; an empty one does not.
+  const signIn = model?.gateway.keys?.some((key) => (process.env[key] ?? '') !== '') === true ? undefined : model?.gateway.signIn;
   const projectDir = example === undefined || example.project === '.'
     ? options.directory
     : path.join(options.directory ?? '.', example.project);
