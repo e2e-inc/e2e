@@ -85,6 +85,9 @@ describe.each(schemas)('%s schema', (name) => {
         expect.arrayContaining([
           expect.objectContaining({ instancePath: '', keyword: 'required', params: { missingProperty: 'platform' } }),
           expect.objectContaining({ instancePath: '/methods', keyword: 'contains' }),
+          // `screens/list` alone: `screens/activate` and `screens/close` are missing.
+          expect.objectContaining({ instancePath: '/methods', schemaPath: expect.stringMatching(/methods\/allOf\/1\/contains$/) }),
+          expect.objectContaining({ instancePath: '/methods', schemaPath: expect.stringMatching(/methods\/allOf\/2\/contains$/) }),
           expect.objectContaining({ instancePath: '/fileApps', keyword: 'type' }),
           expect.objectContaining({ instancePath: '/fullPageScreenshots', keyword: 'type' }),
           expect.objectContaining({ instancePath: '/actions/1', keyword: 'enum' }),
