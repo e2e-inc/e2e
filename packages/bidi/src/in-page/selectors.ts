@@ -76,6 +76,10 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
   }
   type TextMatcher = (text: ElementText) => boolean;
 
+  /** CSS whitespace: space, tab, and the line breaks, never U+00A0, which CSS reads as part of an identifier as it does any non-ASCII character. */
+  const cssWhitespace = /[ \t\n\r\f]/;
+  const trimCss = (text: string): string => text.replace(/^[ \t\n\r\f]+|[ \t\n\r\f]+$/g, '');
+
   const invalid = (message: string): Error => new Error(`invalid: ${message}`);
   const unsupported = (message: string): Error => new Error(`unsupported: ${message}`);
 
@@ -266,8 +270,8 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
     let funcs: Func[] = [];
     let combinator = '';
     const flush = (): boolean => {
-      if (css.trim() === '' && funcs.length === 0) return false;
-      compounds.push({ css: css.trim(), funcs, combinator });
+      if (trimCss(css) === '' && funcs.length === 0) return false;
+      compounds.push({ css: trimCss(css), funcs, combinator });
       css = '';
       funcs = [];
       combinator = '';
@@ -324,11 +328,11 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
         complexes.push(compounds);
         compounds = [];
         index += 1;
-      } else if (/\s/.test(c) || c === '>' || c === '+' || c === '~') {
+      } else if (cssWhitespace.test(c) || c === '>' || c === '+' || c === '~') {
         let next = index;
         let found = '';
-        while (next < text.length && (/\s/.test(text[next]!) || text[next] === '>' || text[next] === '+' || text[next] === '~')) {
-          if (!/\s/.test(text[next]!)) {
+        while (next < text.length && (cssWhitespace.test(text[next]!) || text[next] === '>' || text[next] === '+' || text[next] === '~')) {
+          if (!cssWhitespace.test(text[next]!)) {
             if (found !== '') throw invalid(`two combinators in a row in ${JSON.stringify(text)}`);
             found = text[next]!;
           }
@@ -337,7 +341,7 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
         const ended = next >= text.length || text[next] === ',';
         if (ended && found !== '') throw invalid(`a combinator with nothing after it in ${JSON.stringify(text)}`);
         if (!ended) {
-          const had = css.trim() !== '' || funcs.length > 0;
+          const had = trimCss(css) !== '' || funcs.length > 0;
           if (!had && compounds.length === 0) combinator = found;
           else {
             if (!flush()) throw invalid(`two combinators in a row in ${JSON.stringify(text)}`);

@@ -97,6 +97,12 @@ test.describe('selector syntax', { platforms: ['web'] }, () => {
     expect(await ids(browser.locator('#\\31 a'))).toEqual(['1a']);
   });
 
+  test('reads U+00A0 as part of an identifier, not as whitespace', async ({ browser }) => {
+    await browser.goto(content('<div id=d><button id="tier&nbsp;one">Tier</button><button id=one>One</button></div>'));
+    expect(await ids(browser.locator('#tier\u00a0one'))).toEqual(['tier\u00a0one']);
+    expect(await ids(browser.locator('#d > #tier\u00a0one'))).toEqual(['tier\u00a0one']);
+  });
+
   test('drops a CSS comment, and keeps one inside a quoted string', async ({ browser }) => {
     await browser.goto(content('<section><div id=d class=box><span id=s1>a /* b */ c</span><span id=s2>a c</span></div></section>'));
     expect(await ids(browser.locator('div/* note */.box'))).toEqual(['d']);

@@ -3,9 +3,9 @@ import { querySelectorAllFunction } from '../../src/in-page/selectors.ts';
 
 // The selector engine runs in a browser; this fake DOM gives it trees of elements whose native CSS is a tag name, `#id`, `.class`, or `*`.
 
-/** Whether one native compound (`tag`, `#id`, `.class`, `*`, or a tag with one id or class) matches; an id may hold CSS escapes. */
+/** Whether one native compound (`tag`, `#id`, `.class`, `*`, or a tag with one id or class) matches; an id may hold CSS escapes and non-ASCII characters. */
 function nativeMatches(el: FakeElement, css: string): boolean {
-  const match = /^([a-z*][a-z0-9-]*)?(?:#((?:[\w-]|\\[0-9a-fA-F]{1,6} ?|\\[^0-9a-fA-F])+))?(?:\.([\w-]+))?$/.exec(css);
+  const match = /^([a-z*][a-z0-9-]*)?(?:#((?:[\w\u0080-\uffff-]|\\[0-9a-fA-F]{1,6} ?|\\[^0-9a-fA-F])+))?(?:\.([\w-]+))?$/.exec(css);
   if (match === null) throw new SyntaxError(`'${css}' is not a valid selector`);
   const [, tag, id, cls] = match;
   if (tag !== undefined && tag !== '*' && el.tagName.toLowerCase() !== tag) return false;
@@ -287,6 +287,14 @@ describe('querySelectorAll in the page', () => {
     expect(query('#\\31 23', document)).toEqual(['123']);
     expect(query('div > #\\31 23', document)).toEqual(['123']);
     expect(query('#\\31 a', document)).toEqual(['1a']);
+  });
+
+  it('reads U+00A0 as part of an identifier, never as a combinator', () => {
+    const document = build([['html', {}, ['div', { id: 'd' }, ['button', { id: 'tier\u00a0one' }], ['button', { id: 'one' }]]]]);
+    expect(query('#tier\u00a0one', document)).toEqual(['tier\u00a0one']);
+    expect(query('div > #tier\u00a0one', document)).toEqual(['tier\u00a0one']);
+    // CSS whitespace still separates compounds: space, tab, and the line breaks.
+    expect(query('div\t>\n#one', document)).toEqual(['one']);
   });
 
   it('drops a CSS comment, keeping one inside a quoted string as text', () => {
