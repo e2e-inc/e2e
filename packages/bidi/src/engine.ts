@@ -79,7 +79,7 @@ export function bidi(options: BidiOptions = {}): BidiEngine {
       type: (text, keyboardOptions, operation) => surface.typeText(text, keyboardOptions, operation),
       press: (key, operation) => surface.pressKey(key, operation),
     },
-    validateApp: (app, info) => validateApp(app, info),
+    validateApp: (app, info) => validateApp(app, info, options),
     session: {
       open: (url, operation) => surface.open(url, operation),
       back: (operation) => surface.back(operation),
@@ -109,12 +109,29 @@ export function bidi(options: BidiOptions = {}): BidiEngine {
 }
 
 /** A bidi target opens its app at `app.url`, over http(s) or from a `file:` URL: it has no installed app and sets no permissions yet. */
-function validateApp(app: EngineAppDeclaration, { targetName }: EngineAppCheckInfo): void {
+function validateApp(app: EngineAppDeclaration, { targetName, fileApp }: EngineAppCheckInfo, options: BidiOptions): void {
   for (const key of NATIVE_APP_KEYS) {
     if (app[key] !== undefined) throw new ConfigurationError('INVALID_CONFIG', `target "${targetName}" declares app.${key}, which describes an installed device app; a bidi() target opens app.url`);
   }
   if (app.url === undefined) throw new ConfigurationError('INVALID_CONFIG', `target "${targetName}" needs app.url: bidi() opens the app at a URL, such as app: { url: 'http://localhost:3000' }`);
+  if (fileApp === true) validateFileApp(targetName, options);
   if (app.permissions !== undefined) throw new ConfigurationError('INVALID_CONFIG', `target "${targetName}" declares app.permissions, which a bidi() target cannot set yet`);
+}
+
+/**
+ * A file app is read by the browser off the disk of the machine it runs on,
+ * and the harness checks every file navigation against its own disk, so the
+ * browser has to be one this engine launches here: a provider's runs
+ * elsewhere, and `connect` attaches to one that may.
+ */
+function validateFileApp(targetName: string, options: BidiOptions): void {
+  const where = `target "${targetName}" opens a file app.url`;
+  if (typeof options.browser === 'object' && options.browser !== null) {
+    throw new ConfigurationError('INVALID_CONFIG', `${where}, which browser provider "${options.browser.name}" cannot read: its browsers run on another machine; serve the app over http(s), or launch the browser locally`);
+  }
+  if (options.connect !== undefined) {
+    throw new ConfigurationError('INVALID_CONFIG', `${where}, and bidi({ connect }) attaches to a browser that may run on another machine, with another disk; serve the app over http(s), or let the engine launch the browser`);
+  }
 }
 
 /** This package's published version, read through require resolution. */

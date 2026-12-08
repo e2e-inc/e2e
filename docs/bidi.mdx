@@ -94,7 +94,9 @@ export default {
 ```
 
 A `file:` URL opens [one file from disk](/reference/config#a-file-as-the-app),
-with no server, on either browser.
+with no server, on either browser. The engine must launch that browser
+itself: a hosted browser or `connect` refuses a `file:` app, since the
+browser could read another machine's disk.
 
 Chromium speaks BiDi through the
 [chromium-bidi](https://github.com/GoogleChromeLabs/chromium-bidi) mapper,
@@ -147,8 +149,9 @@ engine (see [Hosted browsers](/reference/web#hosted-browsers)):
   `reconnectEndpoint` and carries on in the same tabs. A command that was in
   flight fails and isn't sent again.
 
-A provider's `cdpHeaders` go on the DevTools handshake, and its `record`
-records the attempt's video in place of the engine. Providers serve
+A provider's `cdpHeaders` go on the DevTools handshake, its `record`
+records the attempt's video in place of the engine, and its `downloads`
+serves the files `browser.waitForDownload` saves on the browser's machine. Providers serve
 Chromium only, so `executablePath`, `args`, and `webmcp` are config errors
 beside one.
 

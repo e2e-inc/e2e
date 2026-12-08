@@ -10,10 +10,10 @@
  */
 
 import { mkdtempSync, rmSync } from 'node:fs';
-import { copyFile } from 'node:fs/promises';
+import { copyFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { Deadline, EngineError, TestError, withTimeout, type OperationContext } from '@e2e-dev/core/engine';
+import { Deadline, EngineError, TestError, withTimeout, type LeaseDownloads, type OperationContext } from '@e2e-dev/core/engine';
 import { unsupported } from './errors.ts';
 import type { BidiConnection } from './protocol/connection.ts';
 
@@ -59,6 +59,8 @@ interface Pending {
  */
 export class DownloadTracker {
   private dir: string | undefined;
+  /** The folder on a leased browser's machine its downloads go to, when its provider serves them. */
+  private remoteDir: string | undefined;
   private readonly pending = new Map<string, Pending>();
   private readonly watchers = new Set<(download: BrowserDownload) => void>();
   /** Why the browser cannot report downloads, once it refused the events or the behavior. */
@@ -92,7 +94,8 @@ export class DownloadTracker {
           entry.settle({ failure: new EngineError('ENGINE_FAILURE', `download failed: the browser canceled ${JSON.stringify(entry.download.suggestedFilename)}`, { retryable: false }) });
           return;
         }
-        const file = info.filepath ?? (this.dir === undefined ? undefined : path.join(this.dir, entry.download.suggestedFilename));
+        const folder = this.remoteDir ?? this.dir;
+        const file = info.filepath ?? (folder === undefined ? undefined : path.join(folder, entry.download.suggestedFilename));
         if (file === undefined) entry.settle({ failure: new EngineError('ENGINE_FAILURE', 'download failed: the browser named no file it saved', { retryable: false }) });
         else entry.settle({ file });
       }),
@@ -109,10 +112,13 @@ export class DownloadTracker {
    * on the first call of the attempt. A browser that refuses leaves
    * downloads unsupported, and the attempt goes on.
    */
-  async allow(connection: BidiConnection, userContext: string): Promise<void> {
-    this.dir ??= mkdtempSync(path.join(os.tmpdir(), 'e2e-bidi-downloads-'));
+  async allow(connection: BidiConnection, userContext: string, remote?: LeaseDownloads): Promise<void> {
+    // A leased browser saves on its own machine, into the folder its provider reads from; it is never removed here.
+    let destinationFolder: string;
+    if (remote !== undefined) destinationFolder = this.remoteDir = remote.dir;
+    else destinationFolder = this.dir ??= mkdtempSync(path.join(os.tmpdir(), 'e2e-bidi-downloads-'));
     try {
-      await connection.send('browser.setDownloadBehavior', { downloadBehavior: { type: 'allowed', destinationFolder: this.dir }, userContexts: [userContext] });
+      await connection.send('browser.setDownloadBehavior', { downloadBehavior: { type: 'allowed', destinationFolder }, userContexts: [userContext] });
     } catch (cause) {
       this.refusal ??= `the browser cannot save downloads for the attempt (${cause instanceof Error ? cause.message : String(cause)})`;
     }
@@ -153,6 +159,7 @@ export class DownloadTracker {
     this.startedIn.clear();
     const { dir } = this;
     this.dir = undefined;
+    this.remoteDir = undefined;
     if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -164,6 +171,8 @@ export interface DownloadSink {
   artifactPath(folder: string, label: string): { readonly relative: string; readonly absolute: string };
   /** Attaches a saved file as a `download` artifact. */
   attach(relative: string): void;
+  /** A leased browser's downloads, read through its provider: the file is on the browser's machine, not the runner's. */
+  readonly remote?: LeaseDownloads | undefined;
 }
 
 /**
@@ -221,7 +230,8 @@ export async function collectDownloads(
           const saved = await Promise.race([download.finished, aborted]);
           if (closed) throw timedOut();
           const { relative, absolute } = sink.artifactPath('downloads', download.suggestedFilename);
-          await copyFile(saved, absolute);
+          if (sink.remote === undefined) await copyFile(saved, absolute);
+          else await writeFile(absolute, await sink.remote.read(saved, operation.signal, download.suggestedFilename));
           // Late work attaches nothing once the call has failed.
           if (closed) throw timedOut();
           sink.attach(relative);

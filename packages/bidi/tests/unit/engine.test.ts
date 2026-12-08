@@ -8,3 +8,15 @@ describe('bidi()', () => {
     expect(() => engine.validateApp?.({ url: 'file:///srv/site/index.html' }, { targetName: 'web', fileApp: true })).not.toThrow();
   });
 });
+
+describe('bidi() file apps on a browser elsewhere', () => {
+  it('refuses a file app on a browser it attaches to with connect', () => {
+    const engine = bidi({ connect: { cdpEndpoint: () => Promise.resolve('ws://127.0.0.1:9222/devtools/browser/x') } });
+    expect(() => engine.validateApp?.({ url: 'file:///srv/site/index.html' }, { targetName: 'web', fileApp: true })).toThrow(/bidi\(\{ connect \}\)/);
+  });
+
+  it('still opens an http app on a browser it attaches to', () => {
+    const engine = bidi({ connect: { cdpEndpoint: () => Promise.resolve('ws://127.0.0.1:9222/devtools/browser/x') } });
+    expect(() => engine.validateApp?.({ url: 'http://localhost:3000' }, { targetName: 'web' })).not.toThrow();
+  });
+});

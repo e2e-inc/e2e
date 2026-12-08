@@ -104,6 +104,38 @@ describe('DownloadTracker', () => {
     expect(sink.attached).toEqual(['downloads/001-.._a_b.txt', 'downloads/002-report.txt']);
   });
 
+  it("saves a leased browser's downloads in its provider's folder and reads them through the provider", async () => {
+    const browser = fakeBrowser();
+    const tracker = new DownloadTracker(() => true);
+    tracker.follow(browser.connection);
+    const reads: string[] = [];
+    const remote = {
+      provider: 'browser provider "test"',
+      dir: '/remote/downloads',
+      read: (file: string) => {
+        reads.push(file);
+        return Promise.resolve(new TextEncoder().encode('from the provider'));
+      },
+    };
+    await tracker.allow(browser.connection, 'mine', remote);
+    const { params } = browser.sent.find((each) => each.method === 'browser.setDownloadBehavior')!;
+    expect(params).toMatchObject({ downloadBehavior: { type: 'allowed', destinationFolder: '/remote/downloads' } });
+    const sink = { ...sinkFor(tracker, tempDir()), remote };
+    const files = await collectDownloads(
+      sink,
+      async () => {
+        browser.emit('browsingContext.downloadWillBegin', begin('1'));
+        browser.emit('browsingContext.downloadEnd', { ...begin('1'), status: 'complete' });
+      },
+      1,
+      operation(5_000),
+      'browser.waitForDownload',
+    );
+    expect(reads).toEqual([path.join('/remote/downloads', 'report.txt')]);
+    expect(readFileSync(files[0]!.absolutePath, 'utf8')).toBe('from the provider');
+    tracker.clear();
+  });
+
   it('fails with the browser canceling the download', async () => {
     const browser = fakeBrowser();
     const tracker = new DownloadTracker(() => true);

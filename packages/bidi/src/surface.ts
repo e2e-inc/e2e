@@ -507,7 +507,7 @@ export class BidiSurface {
     this.userContext = userContext;
     await installPreloadScripts(connection, userContext);
     await this.network.attach(userContext);
-    await this.downloads.allow(connection, userContext);
+    await this.downloads.allow(connection, userContext, this.remote?.downloads());
     const tab = await this.newTab(generation);
     if (generation !== this.generation) throw superseded();
     this.shown = tab;
