@@ -679,6 +679,11 @@ describe('acp', () => {
     const later = () => context({ attempt: { attempt: first.ctx.attempt as never, end: first.end } }).ctx;
     const scalars = tool(z.union([z.array(z.string()), z.number()]));
     await expect(executor.runStep(withTools(first.ctx, { scalars }))).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('not an object, or a union of objects') });
+    // A schema whose JSON Schema is a reference to a definition of a string.
+    const reference = tool(z.object({}));
+    const jsonSchema = { input: () => ({ $ref: '#/$defs/Sku', $defs: { Sku: { type: 'string' } } }), output: () => ({}) };
+    Object.assign(reference.tool, { inputSchema: { '~standard': { version: 1, vendor: 'test', validate: (value: unknown) => ({ value }), jsonSchema } } });
+    await expect(executor.runStep(withTools(later(), { reference }))).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('not an object, or a union of objects') });
     const lookup = tool(z.discriminatedUnion('kind', [z.object({ kind: z.literal('sku'), sku: z.string() }), z.object({ kind: z.literal('id'), id: z.number() })]));
     await expect(executor.runStep(withTools(later(), { lookup }))).resolves.toMatchObject({ status: 'passed' });
     expect(JSON.stringify(log().find((entry) => entry['call'] === 'lookup'))).toContain('found');
@@ -715,13 +720,19 @@ describe('acp', () => {
       { description: 'Reports', inputSchema: z.object({}), execute: async () => ({ rows: 'x'.repeat(30_000) }), toModelOutput: ({ output }) => ({ type: 'text', value: `${output.rows.length} rows` }) },
       { mutates: false },
     );
-    const { executor, log } = scripted([[{ call: 'report', args: {} }, pass]]);
+    const echo = defineTool(
+      { description: 'Echoes', inputSchema: z.object({}), execute: async () => 'abc', toModelOutput: ({ output }) => ({ type: 'json', value: { echoed: output } }) },
+      { mutates: false },
+    );
+    const { executor, log } = scripted([[{ call: 'report', args: {} }, { call: 'echo', args: {} }, pass]]);
     const step = context();
     cleanups.push(step.end);
-    await expect(executor.runStep(withTools(step.ctx, { report }))).resolves.toMatchObject({ status: 'passed' });
+    await expect(executor.runStep(withTools(step.ctx, { report, echo }))).resolves.toMatchObject({ status: 'passed' });
     const call = JSON.stringify(log().find((entry) => entry['call'] === 'report'));
     expect(call).toContain('30000 rows');
     expect(call.length).toBeLessThan(1000);
+    // A text result goes through it too, as the built-in agent's model reads it.
+    expect(JSON.stringify(log().find((entry) => entry['call'] === 'echo'))).toContain('echoed');
   });
 
   it('refuses a tool named like a property of every object, which an MCP server cannot list', async () => {

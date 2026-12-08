@@ -233,13 +233,12 @@ function plain(output: unknown): ToolResult {
 }
 
 /**
- * What the agent reads of a project tool's result. The runner cuts a text
- * result, and hands a structured one, redacted, to the tool's own
- * `toModelOutput`, which decides what the model reads of it, as the
- * built-in agent's model reads it.
+ * What the agent reads of a project tool's result, as the built-in agent's
+ * model reads it: what the tool's own `toModelOutput` makes of it, when it
+ * has one. The runner has redacted the result, and cut it when it is text.
  */
 async function projectResult(tool: SdkTool, input: unknown, output: unknown): Promise<ToolResult> {
-  if (typeof output === 'string' || tool.toModelOutput === undefined) return plain(output);
+  if (tool.toModelOutput === undefined) return plain(output);
   return modelOutput(await tool.toModelOutput({ toolCallId: 'e2e', input, output }));
 }
 
@@ -319,19 +318,31 @@ function inputJsonSchema(schema: unknown): Record<string, unknown> {
     throw new Error(`its inputSchema, a ${standard.vendor} schema, has no JSON Schema`);
   }
   if (json.type !== undefined && json.type !== 'object') throw new Error(`its inputSchema describes ${JSON.stringify(json.type)}, not an object`);
-  if (!objectShaped(json)) throw new Error('its inputSchema is not an object, or a union of objects');
+  if (!objectShaped(json, json, new Set())) throw new Error('its inputSchema is not an object, or a union of objects');
   return json;
 }
 
-/** Whether a JSON Schema takes only objects: one, or a union or intersection of them, which a root with no type is when it lists anything. */
-function objectShaped(json: unknown): boolean {
+/**
+ * Whether a JSON Schema takes only objects: one, a union or intersection of
+ * them, or a reference to one in the root's `$defs` or `definitions`. A
+ * reference this cannot follow, or one back to a schema it is checking, does
+ * not count.
+ */
+function objectShaped(json: unknown, root: Record<string, unknown>, following: Set<string>): boolean {
   if (typeof json !== 'object' || json === null) return false;
   const node = json as Record<string, unknown>;
-  if (node['type'] === 'object' || '$ref' in node) return true;
+  if (node['type'] === 'object') return true;
   if (node['type'] !== undefined) return false;
+  const ref = node['$ref'];
+  if (typeof ref === 'string') {
+    const local = /^#\/(\$defs|definitions)\/([^/~%]+)$/.exec(ref);
+    if (local === null || following.has(ref)) return false;
+    const defs = root[local[1]!] as Record<string, unknown> | undefined;
+    return objectShaped(defs?.[local[2]!], root, new Set([...following, ref]));
+  }
   if (['properties', 'patternProperties', 'additionalProperties', 'required'].some((key) => key in node)) return true;
   const members = ['anyOf', 'oneOf', 'allOf'].flatMap((key) => (Array.isArray(node[key]) ? (node[key] as unknown[]) : []));
-  return members.length > 0 && members.every(objectShaped);
+  return members.length > 0 && members.every((member) => objectShaped(member, root, following));
 }
 
 /** The JSON Schema keywords whose value is one schema or a list of schemas. */
