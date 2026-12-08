@@ -129,6 +129,9 @@
     "@ai-sdk/openai": "^4.0.0",
     "@ai-sdk/openai-compatible": "^3.0.0",
     "@ai-sdk/otel": "^1.0.0",
+    "@opentelemetry/api": "^1.10.0",
+    "@opentelemetry/otlp-transformer": ">=0.300.0",
+    "@opentelemetry/sdk-trace": "^3.0.0",
     "@ai-sdk/xai": "^5.0.0",
     "ai": "^7.0.0"
   },
@@ -148,6 +151,15 @@
     "@ai-sdk/otel": {
       "optional": true
     },
+    "@opentelemetry/api": {
+      "optional": true
+    },
+    "@opentelemetry/otlp-transformer": {
+      "optional": true
+    },
+    "@opentelemetry/sdk-trace": {
+      "optional": true
+    },
     "@ai-sdk/xai": {
       "optional": true
     },
@@ -161,6 +173,9 @@
     "@ai-sdk/openai": "4.0.130",
     "@ai-sdk/openai-compatible": "3.0.100",
     "@ai-sdk/otel": "1.0.191",
+    "@opentelemetry/api": "1.10.0",
+    "@opentelemetry/otlp-transformer": "0.302.0",
+    "@opentelemetry/sdk-trace": "3.1.2",
     "@ai-sdk/xai": "5.0.57",
     "@e2e-dev/web": "workspace:*",
     "@modelcontextprotocol/client": "2.4.0",

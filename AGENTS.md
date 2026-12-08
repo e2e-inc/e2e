@@ -682,18 +682,21 @@ as OpenTelemetry spans: one line of OTLP JSON (`TracesData`), attributed by
 the GenAI semantic conventions. One trace per test attempt: the attempt is the
 root span and each agent step a span named `<api> "<label>"`. Below a step the
 spans are the AI SDK's own, written by its OpenTelemetry integration
-(`@ai-sdk/otel`, an optional peer that `--ai-trace` needs installed at the
-release matching `ai`): an `invoke_agent <model>` span per generation (an
+(`@ai-sdk/otel` at the release matching `ai`; with `@opentelemetry/api`,
+`@opentelemetry/sdk-trace`, and `@opentelemetry/otlp-transformer` it is an
+optional peer that `--ai-trace` needs installed): an `invoke_agent <model>` span per generation (an
 `act` run, a `waitFor` poll, a judgment repair round), a `step <n>` span per
 round, a `chat <model>` span per model call with the exact prompt, the tool
 definitions and their JSON schemas, the response, usage, and provider
 metadata, and an `execute_tool <tool>` span per tool the SDK ran. Recorder:
-`src/internal/ai-trace.ts` registers that integration with a tracer of ours
-(`ai-trace-tracer.ts`) that keeps the spans instead of exporting them, and
+`src/internal/ai-trace.ts` registers that integration with the OpenTelemetry
+SDK's tracer (`ai-trace-tracer.ts`), keeps the finished spans instead of
+exporting them, writes them with the SDK's OTLP JSON serializer, and
 attributes them through an async-local scope set in `run/execute.ts` and
 `run/steps.ts`; workers drain on `unit-done`. Redaction and media omission
 run over the integration's JSON in `src/internal/ai-trace-content.ts`. Do not
-map SDK events to GenAI attributes by hand: the integration owns that.
+map SDK events to GenAI attributes or encode OTLP by hand: the integration
+and the serializer own that.
 
 Never `cat` or Read the file, it is megabytes of resent context. Start wide
 with `jq`, then drill into one span's attribute:
@@ -701,8 +704,8 @@ with `jq`, then drill into one span's attribute:
 ```bash
 AI_GATEWAY_API_KEY=... pnpm --filter @e2e-dev/testbed test:agent -- --ai-trace --no-cache
 T=apps/testbed/.e2e/ai-trace.json
-# one line per span: id, parent, name, duration
-jq -r '.resourceSpans[].scopeSpans[].spans[] | [.spanId, .parentSpanId // "-", .name, (((.endTimeUnixNano|tonumber) - (.startTimeUnixNano|tonumber)) / 1e6 | round | tostring) + "ms"] | @tsv' $T
+# one line per span in start order: id, parent, name, duration
+jq -r '[.resourceSpans[].scopeSpans[].spans[]] | sort_by(.startTimeUnixNano | tonumber)[] | [.spanId, .parentSpanId // "-", .name, (((.endTimeUnixNano|tonumber) - (.startTimeUnixNano|tonumber)) / 1e6 | round | tostring) + "ms"] | @tsv' $T
 # tokens per model call
 jq -r '.resourceSpans[].scopeSpans[].spans[] | select(.name | startswith("chat ")) | [.spanId, (.attributes | map(select(.key | startswith("gen_ai.usage.")) | "\(.key | ltrimstr("gen_ai.usage."))=\(.value.intValue)") | join(" "))] | @tsv' $T
 # one attribute of one span (SPAN_ID from the first command)

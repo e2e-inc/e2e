@@ -281,12 +281,14 @@ that called the model (a replayed step leaves no span):
 the attempt, a span per agent step, and under it the AI SDK's spans: an
 `invoke_agent <model>` span per generation, a `step <n>` span per round, a
 `chat <model>` span per model call, and an `execute_tool <tool>` span per
-tool. It needs `@ai-sdk/otel` installed next to `ai`. Never read the
+tool. It needs `@ai-sdk/otel`, `@opentelemetry/api`,
+`@opentelemetry/sdk-trace`, and `@opentelemetry/otlp-transformer` installed
+next to `ai`. Never read the
 file directly: it is megabytes of resent context. List the spans, then pull
 one attribute of the span whose id you set as `SPAN_ID`:
 
 ```bash
-jq -r '.resourceSpans[].scopeSpans[].spans[] | [.spanId, .name, (((.endTimeUnixNano|tonumber) - (.startTimeUnixNano|tonumber)) / 1e6 | round | tostring) + "ms"] | @tsv' .e2e/ai-trace.json
+jq -r '[.resourceSpans[].scopeSpans[].spans[]] | sort_by(.startTimeUnixNano | tonumber)[] | [.spanId, .name, (((.endTimeUnixNano|tonumber) - (.startTimeUnixNano|tonumber)) / 1e6 | round | tostring) + "ms"] | @tsv' .e2e/ai-trace.json
 jq -r --arg id "$SPAN_ID" --arg key gen_ai.output.messages '.resourceSpans[].scopeSpans[].spans[] | select(.spanId == $id) | .attributes[] | select(.key == $key) | .value[]' .e2e/ai-trace.json
 ```
 
