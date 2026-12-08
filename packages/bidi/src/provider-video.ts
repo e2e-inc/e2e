@@ -25,9 +25,18 @@ class ProviderVideo {
     if (attempt === undefined || record === undefined) throw new EngineError('INVALID_STATE', 'video starts inside an attempt on a browser its provider records', { retryable: false });
     // A recording an earlier attempt left running is ended first: two never overlap.
     await this.stop(operation).catch(() => undefined);
-    const recording = await raceAbort(() => record(operation.signal), operation.signal, 'video');
+    const stopLate = (late: LeaseRecording): Promise<unknown> => this.end(late, attempt.artifactsDir, AbortSignal.timeout(LATE_STOP_MS)).catch(() => undefined);
+    let starting: Promise<LeaseRecording> | undefined;
+    let recording: LeaseRecording;
+    try {
+      recording = await raceAbort(() => (starting = record(operation.signal)), operation.signal, 'video');
+    } catch (cause) {
+      // The abort won the race: a recording whose start completes afterwards is stopped once it arrives, never left running.
+      void starting?.then(stopLate, () => undefined);
+      throw cause;
+    }
     if (operation.signal.aborted) {
-      await this.end(recording, attempt.artifactsDir, AbortSignal.timeout(LATE_STOP_MS)).catch(() => undefined);
+      await stopLate(recording);
       throw new EngineError('CANCELLED', 'video cancelled', { retryable: false });
     }
     this.started = { recording, artifactsDir: attempt.artifactsDir };

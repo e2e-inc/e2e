@@ -294,6 +294,52 @@ describe('a provider that records its browsers', () => {
     await runner.finish(finishInfo);
   });
 
+  it('stops a recording whose start completes after the step gave up', async () => {
+    let asked!: () => void;
+    const askedToRecord = new Promise<void>((resolve) => {
+      asked = resolve;
+    });
+    let arrive!: () => void;
+    const arrived = new Promise<void>((resolve) => {
+      arrive = resolve;
+    });
+    const stopped: string[] = [];
+    const cloud = provider('attempt', {
+      record: async (lease) => {
+        asked();
+        await arrived;
+        return {
+          startedAt: '2026-12-08T00:00:00.000Z',
+          stop: async () => {
+            stopped.push(lease.id);
+            return { url: `https://recordings.example/${lease.id}`, mediaType: 'video/mp4' };
+          },
+        };
+      },
+    });
+    vi.mocked(attachBrowser).mockResolvedValue(fakeBrowser().browser);
+    const runner = new BidiSurface(resolveOptions({ browser: cloud.impl }));
+    const { env } = (await runner.prepare(prepareInfo())) as { env: Record<string, string> };
+    const worker = new BidiSurface(resolveOptions({ browser: cloud.impl }));
+    const { providerVideo } = await import('../../src/provider-video.ts');
+    const video = providerVideo(worker);
+    await worker.init(initInfo(env));
+    await worker.startAttempt(attempt('a1'));
+    const controller = new AbortController();
+    const operation = { signal: controller.signal, timeoutMs: 5_000, runId: 'run', attemptId: 'a1', origin: 'test' as const };
+    const starting = video.startVideo!(operation);
+    await askedToRecord;
+    controller.abort();
+    await expect(starting).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(stopped).toEqual([]);
+    arrive();
+    await vi.waitFor(() => expect(stopped).toEqual(['lease-1']));
+    await expect(video.stopVideo!({ ...operation, signal })).resolves.toEqual([]);
+    await worker.endAttempt(cleanup);
+    await worker.dispose(cleanup);
+    await runner.finish(finishInfo);
+  });
+
   it('declares no provider video for a provider that does not record, or a connect', async () => {
     const { providerVideo } = await import('../../src/provider-video.ts');
     expect(providerVideo(new BidiSurface(resolveOptions({ browser: provider().impl })))).toEqual({});
