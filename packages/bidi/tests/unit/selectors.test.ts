@@ -248,6 +248,15 @@ describe('querySelectorAll in the page', () => {
     expect(query('div:is(> div)', sections.querySelector('#s1')!)).toEqual(['d1', 'd2']);
   });
 
+  it('walks the combinators inside :is(), :not(), and :where() across open shadow roots', () => {
+    const document = build([['html', {}, ['section', { id: 's' }, ['x-wrap', { id: 'w', shadow: [['button', { id: 'b' }]] }]]]]);
+    // Native CSS stops at the shadow root: the button would have no section above it.
+    expect(query('x-wrap :not(section button)', document)).toEqual([]);
+    expect(query('x-wrap :not(div button)', document)).toEqual(['b']);
+    expect(query('button:is(section *)', document)).toEqual(['b']);
+    expect(query('button:where(section > x-wrap > *)', document)).toEqual(['b']);
+  });
+
   it('reads a part that starts with /, (, or .. as XPath', () => {
     vi.stubGlobal('XPathResult', { ORDERED_NODE_SNAPSHOT_TYPE: 7 });
     const document = build([['html', {}, ['body', {}, ['ul', {}, ['li', { id: 'l1' }], ['li', { id: 'l2' }]]]]]);

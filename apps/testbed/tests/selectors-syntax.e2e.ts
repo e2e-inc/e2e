@@ -169,6 +169,17 @@ test.describe('selector syntax', { platforms: ['web'] }, () => {
     expect(await ids(browser.locator('#open-host >> > .inner'))).toEqual(['o1']);
   });
 
+  test('walks the combinators inside :is(), :not(), and :where() across open shadow roots', async ({ browser }) => {
+    await browser.goto(content(`
+      <section><x-wrap id=host></x-wrap></section>
+      <script>document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<button id=b>Go</button>';</script>
+    `));
+    expect(await ids(browser.locator('x-wrap :not(section button)'))).toEqual([]);
+    expect(await ids(browser.locator('x-wrap :not(div button)'))).toEqual(['b']);
+    expect(await ids(browser.locator('button:is(section *)'))).toEqual(['b']);
+    expect(await ids(browser.locator('button:where(section > x-wrap > *)'))).toEqual(['b']);
+  });
+
   test('refuses a selector it cannot parse', async ({ browser }) => {
     await browser.goto(content(page));
     expect(await codeOf(() => browser.locator('div[').count())).toBe('INVALID_LOCATOR');
