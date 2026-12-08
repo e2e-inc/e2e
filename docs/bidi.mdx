@@ -120,6 +120,9 @@ needs chromedriver, geckodriver, or Playwright.
 | `settle` | ms to wait after an agent action, or `false` | `100` |
 | `webmcp` | launch the browser with [WebMCP](#webmcp) | `false` |
 | `initScripts` | scripts every document runs before its own: source, `{ path }`, or a function | none |
+| `headers` | HTTP headers for requests to the app's origin | none |
+| `basicAuth` | `{ username, password }` for a `401` from the app's origin | none |
+| `credentialOrigins` | more exact origins that get `headers` and `basicAuth` | none |
 
 `args` can't set the profile, the debugging endpoint, or headless mode: the
 engine owns those. Run with `--headed` to see the browser.
@@ -133,6 +136,15 @@ tab and frame of the attempt before the page's own scripts, and survives
 `app.clearState()`. The engine runs it inside a function, so a top-level
 `var` stays local to it: assign to `globalThis` to share a value with the
 page.
+
+### Protected previews
+
+`headers` and `basicAuth` work as on the web engine (see
+[protected previews](/web#protected-previews)), with one difference: the
+headers go only on requests to `app.url`'s origin and the origins in
+`credentialOrigins`. A redirect from there to another origin doesn't carry
+them. Pass the password as `secrets.get(name)` to keep it out of
+reports, logs, and model input.
 
 ## Use a hosted browser
 

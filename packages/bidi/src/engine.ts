@@ -14,6 +14,7 @@ import { createRequire } from 'node:module';
 import {
   ConfigurationError,
   defineEngine,
+  isSecret,
   LOCATOR_ACTION_KINDS,
   POINTER_ACTION_KINDS,
   type EngineAppCheckInfo,
@@ -80,6 +81,8 @@ export function bidi(options: BidiOptions = {}): BidiEngine {
       press: (key, operation) => surface.pressKey(key, operation),
     },
     validateApp: (app, info) => validateApp(app, info, options),
+    // A basic-auth password from `secrets.get()` resolves through the attempt, which redacts it.
+    ...(isSecret(resolved.basicAuth?.password) ? { secrets: [resolved.basicAuth.password] } : {}),
     session: {
       open: (url, operation) => surface.open(url, operation),
       back: (operation) => surface.back(operation),

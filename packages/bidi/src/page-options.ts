@@ -5,12 +5,13 @@
  */
 
 import { ConfigurationError } from '@e2e-dev/core/engine';
+import { resolveCredentialOptions, type CredentialOptions, type ResolvedCredentialOptions } from './http-auth.ts';
 import type { BidiInitScript } from './init-scripts.ts';
 import { validateInitScripts } from './init-scripts.ts';
 import { MEDIA_KEYS, mediaProblem, type BidiMedia } from './media.ts';
 
 /** The page options as `bidi()` takes them. */
-export interface PageOptions {
+export interface PageOptions extends CredentialOptions {
   /**
    * Scripts every document runs before the page's own, in every tab and
    * frame: JavaScript source, a `{ path }` relative to the project root, or a
@@ -40,7 +41,7 @@ export interface PageOptions {
 }
 
 /** The page options once checked: only those given. */
-export interface ResolvedPageOptions {
+export interface ResolvedPageOptions extends ResolvedCredentialOptions {
   readonly initScripts?: readonly BidiInitScript[];
   readonly locale?: string;
   readonly timezoneId?: string;
@@ -59,6 +60,9 @@ export const PAGE_OPTION_KEYS = Object.keys({
   colorScheme: true,
   reducedMotion: true,
   deviceScaleFactor: true,
+  headers: true,
+  basicAuth: true,
+  credentialOrigins: true,
 } satisfies Record<keyof PageOptions, true>);
 
 /** A control character no HTTP field value may carry; a horizontal tab is the one the grammar allows. */
@@ -95,6 +99,7 @@ export function resolvePageOptions(options: PageOptions & { readonly viewport?: 
     ...(options.colorScheme === undefined ? {} : { colorScheme: options.colorScheme }),
     ...(options.reducedMotion === undefined ? {} : { reducedMotion: options.reducedMotion }),
     ...(deviceScaleFactor === undefined ? {} : { deviceScaleFactor }),
+    ...resolveCredentialOptions(options),
   };
 }
 

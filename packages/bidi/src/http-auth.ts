@@ -1,0 +1,250 @@
+/**
+ * Protected-preview access, scoped to exact origins: the app's own and the
+ * extras `credentialOrigins` lists, as `@e2e-dev/web` scopes it
+ * (`packages/web/src/protected-app.ts`). The configured headers ride every
+ * request to one of them, and basic-auth credentials answer only a challenge
+ * one of them issues.
+ *
+ * Both go through WebDriver BiDi network intercepts the engine adds once per
+ * browser, for every user context: `beforeRequestSent` for the headers (a
+ * `network.setExtraHeaders` would send them to every origin) and
+ * `authRequired` for the credentials. A request another intercept blocked
+ * too (a test's route) is left to that intercept's handler, which merges
+ * `configuredHeadersFor` into a request it continues; this module answers
+ * only the requests no other intercept holds. A redirect to another origin
+ * is a request of its own and goes without the headers.
+ */
+
+import { ConfigurationError, isSecret, rejectUnknownKeys, type EngineAttemptContext, type Secret } from '@e2e-dev/core/engine';
+import type { Network } from 'webdriver-bidi-protocol';
+import type { BidiConnection } from './protocol/connection.ts';
+
+/** HTTP basic-auth credentials: a password as a string, or a configured secret. */
+export interface BidiBasicAuth {
+  readonly username: string;
+  readonly password: string | Secret;
+}
+
+/** The credential options as `bidi()` takes them. */
+export interface CredentialOptions {
+  /**
+   * HTTP headers added to every request to the app's origin (`app.url`'s
+   * scheme, host, and port) or one in `credentialOrigins`, and to no other:
+   * a preview-protection bypass token, a tunnel's interstitial skip. Names
+   * are case-insensitive; a header the page sends under the same name is
+   * replaced. A redirect to another origin goes without them.
+   */
+  readonly headers?: Readonly<Record<string, string>> | undefined;
+  /** HTTP basic authentication: the browser answers a `401` from the app's origin, or one in `credentialOrigins`, with these, and no other. */
+  readonly basicAuth?: BidiBasicAuth | undefined;
+  /** More exact origins that receive `headers` and `basicAuth`, such as `https://api.example.com`; requires one of them. */
+  readonly credentialOrigins?: readonly string[] | undefined;
+}
+
+/** The credential options once checked: header names lowercased, only those given. */
+export interface ResolvedCredentialOptions {
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly basicAuth?: BidiBasicAuth;
+  readonly credentialOrigins?: readonly string[];
+}
+
+/** An HTTP header field name: one or more `token` characters (RFC 9110). */
+const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+/** A control character no HTTP field value may carry; a horizontal tab is the one the grammar allows. */
+// oxlint-disable-next-line no-control-regex -- the control characters are the point
+const FIELD_VALUE_CONTROL = /[\u0000-\u0008\u000A-\u001F\u007F]/;
+
+/**
+ * Checks the credential options with `@e2e-dev/web`'s rules: headers the
+ * browser can send, credentials it can present, exact http(s) origins, and no
+ * header that `userAgent` or `locale` would contradict.
+ */
+export function resolveCredentialOptions(options: CredentialOptions & { readonly userAgent?: unknown; readonly locale?: unknown }): ResolvedCredentialOptions {
+  const { headers, basicAuth, credentialOrigins } = options;
+  if (headers !== undefined) {
+    if (!isRecord(headers)) throw new ConfigurationError('INVALID_CONFIG', 'bidi({ headers }) must be an object of header name to value');
+    for (const [name, value] of Object.entries(headers)) {
+      const problem = headerProblem(name, value);
+      if (problem !== undefined) throw new ConfigurationError('INVALID_CONFIG', `bidi({ headers }) ${problem}`);
+    }
+    const names = new Set(Object.keys(headers).map((name) => name.toLowerCase()));
+    if (options.userAgent !== undefined && names.has('user-agent')) throw new ConfigurationError('INVALID_CONFIG', 'bidi({ userAgent }) and a user-agent header in bidi({ headers }) conflict; set userAgent only');
+    if (options.locale !== undefined && names.has('accept-language')) throw new ConfigurationError('INVALID_CONFIG', 'bidi({ locale }) and an accept-language header in bidi({ headers }) conflict; set locale only');
+  }
+  if (basicAuth !== undefined) validateBasicAuth(basicAuth);
+  if (credentialOrigins !== undefined) {
+    if (headers === undefined && basicAuth === undefined) throw new ConfigurationError('INVALID_CONFIG', 'bidi({ credentialOrigins }) requires headers or basicAuth: it lists more origins that receive them');
+    if (!Array.isArray(credentialOrigins)) throw new ConfigurationError('INVALID_CONFIG', 'bidi({ credentialOrigins }) must be an array of origins such as "https://preview.example.com"');
+    for (const [index, origin] of credentialOrigins.entries()) {
+      const problem = originProblem(origin);
+      if (problem !== undefined) throw new ConfigurationError('INVALID_CONFIG', `bidi({ credentialOrigins })[${index}] ${problem}`);
+    }
+  }
+  return {
+    ...(headers === undefined ? {} : { headers: Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value])) }),
+    ...(basicAuth === undefined ? {} : { basicAuth: { username: basicAuth.username, password: basicAuth.password } }),
+    ...(credentialOrigins === undefined ? {} : { credentialOrigins: [...credentialOrigins] }),
+  };
+}
+
+/** Refuses credentials the browser could not present: a missing field, or a `:` in the user name (RFC 7617). */
+function validateBasicAuth(basicAuth: unknown): void {
+  if (!isRecord(basicAuth)) throw new ConfigurationError('INVALID_CONFIG', 'bidi({ basicAuth }) must be an object with username and password');
+  rejectUnknownKeys('bidi({ basicAuth })', basicAuth, ['username', 'password']);
+  const { username, password } = basicAuth;
+  if (typeof username !== 'string' || username === '') throw new ConfigurationError('INVALID_CONFIG', 'bidi({ basicAuth }) requires a non-empty username string');
+  if (username.includes(':')) throw new ConfigurationError('INVALID_CONFIG', 'bidi({ basicAuth }) username must not contain ":"');
+  if (typeof password !== 'string' && !isSecret(password)) throw new ConfigurationError('INVALID_CONFIG', 'bidi({ basicAuth }) requires a password string or secrets.get(name)');
+}
+
+/** Why the browser could not send this header, or undefined when it can. */
+function headerProblem(name: string, value: unknown): string | undefined {
+  if (!HEADER_NAME.test(name)) return `has an invalid header name: "${name}"`;
+  if (typeof value !== 'string') return `header "${name}" must be a string, got ${typeof value}`;
+  if (FIELD_VALUE_CONTROL.test(value)) return `header "${name}" must not contain a control character`;
+  return undefined;
+}
+
+/**
+ * Why `value` is not an origin a credential can be scoped to, or undefined
+ * when it is: an `http:` or `https:` URL with no user info, path, query, or
+ * fragment (a trailing `/` allowed), no `*` in the host, and not port 0.
+ */
+function originProblem(value: unknown): string | undefined {
+  const expected = 'must be an origin such as "https://preview.example.com": an http or https URL with no path, query, or fragment';
+  if (typeof value !== 'string') return `${expected}, got ${typeof value}`;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return `${expected}, got "${value}"`;
+  }
+  if (url.hostname.includes('*')) return `must be an exact origin, got "${value}": a wildcard matches no request, so list each origin`;
+  if (url.port === '0') return `must name the port requests use, got "${value}": port 0 matches no request`;
+  const bare = url.username === '' && url.password === '' && url.pathname === '/' && url.search === '' && url.hash === '' && !value.endsWith('?') && !value.endsWith('#');
+  return (url.protocol === 'http:' || url.protocol === 'https:') && bare ? undefined : `${expected}, got "${value}"`;
+}
+
+/** The origin of `url` as `URL.origin` serializes it, or undefined when it does not parse. */
+function originOf(url: string): string | undefined {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The credential an `Authorization: Basic` header carries for `username` and
+ * `password`, with and without its `=` padding: an echo may drop the padding.
+ */
+function basicCredentials(username: string, password: string): string[] {
+  const encoded = Buffer.from(`${username}:${password}`, 'utf8').toString('base64');
+  const unpadded = encoded.replace(/={1,2}$/, '');
+  return unpadded === encoded ? [encoded] : [encoded, unpadded];
+}
+
+/** The URL pattern of one origin: its scheme and host, and its port unless it is the scheme's default, which the handler checks. */
+function originPattern(origin: string): Network.UrlPatternPattern {
+  const url = new URL(origin);
+  return { type: 'pattern', protocol: url.protocol.slice(0, -1), hostname: url.hostname, ...(url.port === '' ? {} : { port: url.port }) };
+}
+
+/**
+ * The worker's credential intercepts and the attempt's resolved password.
+ * `attach` installs them on each browser the worker launches; `startAttempt`
+ * resolves a secret password through the attempt, which registers it (and
+ * the `Authorization` value made of it) for redaction.
+ */
+export class HttpCredentials {
+  /** Where the credentials go, set at `init` from the app's origin. */
+  private origins: ReadonlySet<string> = new Set();
+  /** The attempt's basic-auth password in plain text; undefined between attempts. */
+  private password: string | undefined;
+  /** Requests whose challenge was answered once: a second challenge means the credentials were refused. */
+  private readonly answered = new Set<string>();
+
+  constructor(private readonly options: ResolvedCredentialOptions) {}
+
+  /** Whether there is anything to send. */
+  get active(): boolean {
+    return this.options.headers !== undefined || this.options.basicAuth !== undefined;
+  }
+
+  /** Scopes the credentials to the app's origin and `credentialOrigins`; a runner that reports no origin is refused. */
+  init(appOrigin: string | undefined): void {
+    if (!this.active) return;
+    if (appOrigin === undefined) throw new ConfigurationError('INVALID_CONFIG', "bidi({ headers, basicAuth }) needs an e2e runner that tells the engine the app's origin; update e2e to the release beside this @e2e-dev/bidi");
+    this.origins = new Set([appOrigin, ...(this.options.credentialOrigins ?? []).map((origin) => new URL(origin).origin)]);
+  }
+
+  /** Resolves the attempt's password, registering it for redaction. */
+  async startAttempt(context: Pick<EngineAttemptContext, 'resolveSecret'>): Promise<void> {
+    this.answered.clear();
+    const basicAuth = this.options.basicAuth;
+    if (basicAuth === undefined) return;
+    const { username, password } = basicAuth;
+    this.password = typeof password === 'string' ? password : await context.resolveSecret(password, { derived: (value) => basicCredentials(username, value) });
+  }
+
+  /** Forgets the attempt's password. */
+  endAttempt(): void {
+    this.password = undefined;
+    this.answered.clear();
+  }
+
+  /** The configured headers a request to `url` carries: all of them on one of the origins, none elsewhere. */
+  configuredHeadersFor(url: string): Readonly<Record<string, string>> | undefined {
+    const origin = originOf(url);
+    return this.options.headers !== undefined && origin !== undefined && this.origins.has(origin) ? this.options.headers : undefined;
+  }
+
+  /** Installs the intercepts on a browser and follows their events; resolves with what stops following them. */
+  async attach(connection: BidiConnection): Promise<() => void> {
+    if (!this.active || this.origins.size === 0) return () => undefined;
+    const urlPatterns = [...this.origins].map(originPattern);
+    const mine = new Set<string>();
+    const events: [string, ...string[]] = this.options.headers === undefined ? ['network.authRequired'] : ['network.beforeRequestSent', 'network.authRequired'];
+    await connection.send('session.subscribe', { events });
+    if (this.options.headers !== undefined) mine.add((await connection.send('network.addIntercept', { phases: ['beforeRequestSent'], urlPatterns })).intercept);
+    if (this.options.basicAuth !== undefined) mine.add((await connection.send('network.addIntercept', { phases: ['authRequired'], urlPatterns })).intercept);
+    // Only a request no other intercept holds is this module's to answer.
+    const ours = (intercepts: readonly string[] | undefined): boolean => intercepts !== undefined && intercepts.length > 0 && intercepts.every((id) => mine.has(id));
+    const stops = [
+      connection.on('network.beforeRequestSent', (event) => {
+        if (!event.isBlocked || !ours(event.intercepts)) return;
+        const added = this.configuredHeadersFor(event.request.url);
+        const headers = added === undefined ? undefined : withHeaders(event.request.headers, added);
+        void connection.send('network.continueRequest', { request: event.request.request, ...(headers === undefined ? {} : { headers }) }).catch(() => undefined);
+      }),
+      connection.on('network.authRequired', (event) => {
+        if (!event.isBlocked || !ours(event.intercepts)) return;
+        void connection.send('network.continueWithAuth', { request: event.request.request, ...this.answer(event.request.request, event.request.url) }).catch(() => undefined);
+      }),
+    ];
+    return () => {
+      for (const stop of stops) stop();
+    };
+  }
+
+  /** How to answer one challenge: the credentials once for an origin in scope, a refusal the second time, and the browser's own way elsewhere. */
+  private answer(request: string, url: string): Network.ContinueWithAuthCredentials | Network.ContinueWithAuthNoCredentials {
+    const origin = originOf(url);
+    const basicAuth = this.options.basicAuth;
+    if (basicAuth === undefined || this.password === undefined || origin === undefined || !this.origins.has(origin)) return { action: 'default' };
+    if (this.answered.has(request)) return { action: 'cancel' };
+    this.answered.add(request);
+    return { action: 'provideCredentials', credentials: { type: 'password', username: basicAuth.username, password: this.password } };
+  }
+}
+
+/** A request's headers with `added` in place of any of the same name. */
+function withHeaders(headers: readonly Network.Header[], added: Readonly<Record<string, string>>): Network.Header[] {
+  const names = new Set(Object.keys(added));
+  return [...headers.filter((header) => !names.has(header.name.toLowerCase())), ...Object.entries(added).map(([name, value]): Network.Header => ({ name, value: { type: 'string', value } }))];
+}
+
+/** True for a plain object. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}

@@ -30,3 +30,4 @@ export type { BidiApp, BidiBrowser, BidiBrowserExpectation, BidiBrowserTab, Bidi
 export type { PageResponse, RouteContinueOverrides, RouteFulfillResponse, RouteMatcher, WebRequest, WebRoute } from './fixtures.ts';
 export type { BidiInitScript } from './init-scripts.ts';
 export type { BidiMedia } from './media.ts';
+export type { BidiBasicAuth } from './http-auth.ts';

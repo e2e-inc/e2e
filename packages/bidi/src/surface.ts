@@ -57,6 +57,7 @@ import { DOWNLOAD_EVENTS, DownloadTracker, downloadStarting } from './downloads.
 import type { LocalValue } from './evaluation.ts';
 import { closedTab, invalidState, notActionable, stale } from './errors.ts';
 import { firefoxPreferences } from './emulation.ts';
+import { HttpCredentials } from './http-auth.ts';
 import { withLibraryCheck } from './install/host-libraries.ts';
 import { doctorBrowser, ensureBrowser, installedExecutable, pinnedVersion } from './install/index.ts';
 import { launchBrowser, type LaunchedBrowser } from './launch/launch.ts';
@@ -169,11 +170,14 @@ export class BidiSurface {
 
   /** What every document of the attempt starts with: init scripts, replayed on each user context it opens. */
   readonly setup: PageSetup;
+  /** The configured headers and basic-auth credentials, scoped to the app's origin and `credentialOrigins`. */
+  readonly credentials: HttpCredentials;
 
   constructor(private readonly options: ResolvedBidiOptions) {
     this.viewport = options.viewport;
     this.remote = options.remote === undefined ? undefined : new RemoteBrowsers(options.remote);
     this.setup = new PageSetup(options, { connection: () => this.connection(), userContext: () => this.userContext });
+    this.credentials = new HttpCredentials(options);
   }
 
   // --- run and worker lifecycle ---
@@ -214,6 +218,7 @@ export class BidiSurface {
     this.appInfo = info.app;
     this.env = info.env;
     await this.setup.load(info.projectRoot);
+    this.credentials.init(info.app.origin);
     if (this.remote !== undefined) {
       await this.initRemote(this.remote, info);
       return;
@@ -292,6 +297,7 @@ export class BidiSurface {
     this.browser = browser;
     try {
       await this.follow(browser);
+      this.stopListening.push(await this.credentials.attach(browser.connection));
     } catch (cause) {
       await browser.close();
       this.browser = undefined;
@@ -466,6 +472,7 @@ export class BidiSurface {
     this.dialogs.reset();
     this.viewport = this.options.viewport;
     this.setup.startAttempt();
+    await this.credentials.startAttempt(context);
     await this.openUserContext(generation);
     if (this.browser !== undefined) context.environment({ browser: `${this.browser.name} ${this.browser.version}` });
   }
@@ -490,6 +497,7 @@ export class BidiSurface {
     this.dialogs.reset();
     await this.network.detach().catch(() => undefined);
     this.downloads.clear();
+    this.credentials.endAttempt();
     if (this.remote?.perAttempt === true) {
       await this.endAttemptBrowser(this.remote, userContext, context);
       return;
