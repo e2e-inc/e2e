@@ -70,9 +70,10 @@ export interface LaunchOptions {
 /**
  * Lets go of a copy the user runs, which the session attached to and leaves running: on macOS, the switch the engine
  * wrote on to read the copy's web pages is written back off (`renderer::let_go`), then the process's refs are dropped.
- * It talks to the app, so it runs on a blocking thread.
+ * False when the switch was still on after `timeout_ms`: the app did not apply the write. It talks to the app, so it
+ * runs on a blocking thread.
  */
-export declare function letGo(pid: number): Promise<void>
+export declare function letGo(pid: number, timeoutMs: number): Promise<boolean>
 
 /** The windows of a process. */
 export declare function listWindows(pid: number): Promise<Envelope<readonly RawWindow[]>>

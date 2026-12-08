@@ -403,6 +403,17 @@ describe('DesktopSurface: attaching to a running copy', () => {
     // Let go, so the switch the engine turned on to read a Chromium app's pages goes back off; never forgotten as a process that quit.
     expect(fake.of('letGo').map((call) => call.args[0])).toEqual([copy]);
     expect(fake.of('forgetProcess')).toEqual([]);
+    // Within the close's budget.
+    expect(fake.of('letGo')[0]?.args[1]).toBeLessThanOrEqual(2_000);
+    expect(logs.filter((line) => line.includes('did not turn'))).toEqual([]);
+  });
+
+  it('says so when the attached copy does not turn its switch back off in time', async () => {
+    const { surface, fake, logs } = await launched({ runningCopies: [runningCopy()] }, attach);
+    fake.letGoOff = false;
+    await surface.endAttempt({ signal, timeoutMs: 2_000 });
+    expect(logs.at(-1)).toBe(`SpikeForm (process ${fake.pid}) did not turn its web content's accessibility tree back off in time; it stays on until the app quits`);
+    expect(alive(fake.pid)).toBe(true);
   });
 
   it('neither looks for nor attaches to a running copy once the open has no budget left', async () => {

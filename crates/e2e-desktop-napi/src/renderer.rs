@@ -45,6 +45,9 @@ const BUILDING: Duration = Duration::from_secs(3);
 /// it is checked again: an app can embed Chromium in a layout that bundle check does not know.
 const RECHECK: Duration = Duration::from_secs(1);
 
+/// How long `let_go` waits before it writes a switch off again, after a write the app did not apply.
+const RETRY: Duration = Duration::from_millis(100);
+
 /// The argument Chromium starts each page's renderer process with.
 const RENDERER: &str = "--type=renderer";
 
@@ -138,7 +141,14 @@ impl App for Live {
 }
 
 /// What is known of each process, each behind a lock of its own.
-type Known = Arc<Mutex<Option<State>>>;
+type Known = Arc<Mutex<Slot>>;
+
+#[derive(Default)]
+struct Slot {
+    state: Option<State>,
+    /// Set by `let_go`: a read that waited on the lock meanwhile switches nothing on again.
+    let_go: bool,
+}
 
 fn states() -> &'static Mutex<HashMap<(i32, u64), Known>> {
     static STATES: OnceLock<Mutex<HashMap<(i32, u64), Known>>> = OnceLock::new();
@@ -155,8 +165,12 @@ pub fn prepare(pid: i32) -> Prepared {
     // turns: the second must not find the switch the first just wrote on and read before it settles. A read of another
     // app waits on none of them.
     let mut known = known.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let (state, prepared) = advance(*known, &Live { pid, element: Element::application(pid) }, &Instant::now);
-    *known = state;
+    // A read a caller gave up on, still running when the session let the app go: the app is the user's again.
+    if known.let_go {
+        return ready();
+    }
+    let (state, prepared) = advance(known.state, &Live { pid, element: Element::application(pid) }, &Instant::now);
+    known.state = state;
     prepared
 }
 
@@ -167,28 +181,44 @@ pub fn forget_process(pid: i32) {
 
 /// Lets go of a process that keeps running: a copy the user runs, which a session attached to. The switch the engine
 /// wrote on is written back off, so the app stops building its pages' trees and its windows move as before; a switch
-/// another assistive client turned on is left on. Then what is known of the process is dropped.
-pub fn let_go(pid: i32) {
-    let Some(started) = process::started(pid) else { return forget_process(pid) };
-    let known = states().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&(pid, started)).cloned();
-    if let Some(known) = known {
-        // Taken after a read of the app still in progress, which could write the switch on again.
-        let known = known.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        switch_off(*known, &Live { pid, element: Element::application(pid) });
-    }
-    forget_process(pid);
+/// another assistive client turned on is left on. What is known of the process is dropped either way. False when the
+/// switch was still on at `deadline`: the app did not apply the write in time.
+pub fn let_go(pid: i32, deadline: Instant) -> bool {
+    let started = process::started(pid);
+    let known = {
+        let mut states = states().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let known = started.and_then(|started| states.remove(&(pid, started)));
+        states.retain(|(known, _), _| *known != pid);
+        known
+    };
+    let Some(known) = known else { return true };
+    // Taken after a read of the app still in progress, which could write the switch on again; one that waits on it
+    // finds `let_go` and writes nothing.
+    let mut known = known.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    known.let_go = true;
+    switch_off(known.state, &Live { pid, element: Element::application(pid) }, deadline, &Instant::now)
 }
 
-/// Writes the switch of an app back off when the engine wrote it on. The answer is not judged: the app is let go
-/// either way, and a browser answers `kAXErrorNotImplemented` to a write it applied.
-fn switch_off(state: Option<State>, app: &impl App) {
-    let Some(State { kind, switched: true, .. }) = state else { return };
-    let attribute = match kind {
-        Kind::Electron => MANUAL,
-        Kind::Browser => ENHANCED,
-        Kind::Native(_) => return,
-    };
-    let _ = app.write(attribute, false);
+/// Writes the switch of an app back off when the engine wrote it on, again every `RETRY` until it is off or `deadline`
+/// passes: an app busy for longer than a request may take answers none. Electron's write is judged by its answer, a
+/// browser's by reading the switch back, as when it was switched on. True when the switch is off, or was not the
+/// engine's.
+fn switch_off(state: Option<State>, app: &impl App, deadline: Instant, clock: &dyn Fn() -> Instant) -> bool {
+    let Some(State { kind, switched: true, .. }) = state else { return true };
+    loop {
+        let off = match kind {
+            Kind::Electron => app.write(MANUAL, false).is_ok(),
+            Kind::Browser => {
+                let _ = app.write(ENHANCED, false);
+                matches!(app.read(ENHANCED), Ok(Some(false) | None))
+            }
+            Kind::Native(_) => return true,
+        };
+        if off || clock() >= deadline {
+            return off;
+        }
+        std::thread::sleep(RETRY);
+    }
 }
 
 fn ready() -> Prepared {
@@ -509,30 +539,51 @@ mod tests {
     #[test]
     fn switches_off_on_letting_go_only_what_the_engine_switched_on() {
         let now = Instant::now();
+        let past = || now;
         // Electron, switched on by the engine, and read again after the debounce.
         let electron = Fake::new(true, &[MANUAL], &[Ok(Some(false))]);
         let (state, _) = advance(None, &electron, &|| now);
         let (state, _) = advance(state, &electron, &|| now + SETTLE);
-        switch_off(state, &electron);
+        assert!(switch_off(state, &electron, now, &past));
         assert_eq!(electron.writes.borrow().as_slice(), [MANUAL.to_owned(), format!("{MANUAL} off")]);
-        // A browser, switched on by the engine, whose write answers kAXErrorNotImplemented: still switched off.
-        let mut browser = Fake::new(true, &[ENHANCED], &[Ok(Some(false)), Ok(Some(true))]);
+        // A browser, switched on by the engine, whose write answers kAXErrorNotImplemented: judged by the read back.
+        let mut browser = Fake::new(true, &[ENHANCED], &[Ok(Some(false)), Ok(Some(true)), Ok(Some(true)), Ok(Some(false))]);
         browser.write = Err(ax::AX_NOT_IMPLEMENTED);
         let (state, _) = advance(None, &browser, &|| now);
         let (state, _) = advance(state, &browser, &|| now + SETTLE);
-        switch_off(state, &browser);
+        assert!(switch_off(state, &browser, now, &past));
         assert_eq!(browser.writes.borrow().as_slice(), [ENHANCED.to_owned(), format!("{ENHANCED} off")]);
         // A switch another assistive client turned on is left on.
         for settable in [MANUAL, ENHANCED] {
             let theirs = Fake::new(true, &[settable], &[Ok(Some(true))]);
             let (state, _) = advance(None, &theirs, &|| now);
-            switch_off(state, &theirs);
+            assert!(switch_off(state, &theirs, now, &past));
             assert!(theirs.writes.borrow().is_empty());
         }
         // A native app is never written to.
         let native = Fake::new(false, &[ENHANCED], &[Ok(Some(false))]);
         let (state, _) = advance(None, &native, &|| now);
-        switch_off(state, &native);
+        assert!(switch_off(state, &native, now, &past));
         assert_eq!(native.asked.get(), 0);
+    }
+
+    #[test]
+    fn writes_a_switch_off_again_until_the_app_applies_it_or_time_runs_out() {
+        let now = Instant::now();
+        let switched = |kind| Some(State { kind, readable_from: Some(now), chromium_bundle: None, switched: true });
+        // A busy browser: the first write is not applied, the second is.
+        let browser = Fake::new(true, &[ENHANCED], &[Ok(Some(true)), Ok(Some(false))]);
+        assert!(switch_off(switched(Kind::Browser), &browser, now + SETTLE, &Instant::now));
+        assert_eq!(browser.writes.borrow().len(), 2);
+        // An Electron app that answers no write: false once the deadline passed.
+        let mut electron = Fake::new(true, &[MANUAL], &[Ok(Some(false))]);
+        electron.write = Err(ax::AX_CANNOT_COMPLETE);
+        let ticks = Cell::new(0);
+        let clock = || {
+            ticks.set(ticks.get() + 1);
+            now + Duration::from_millis(60 * ticks.get())
+        };
+        assert!(!switch_off(switched(Kind::Electron), &electron, now + Duration::from_millis(100), &clock));
+        assert_eq!(electron.writes.borrow().len(), 2);
     }
 }

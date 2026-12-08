@@ -167,8 +167,9 @@ launching a fresh one.
   or environment variable reaches it. In an Electron app or a Chromium
   browser, the engine turns on the accessibility tree of its
   [web content](#web-content), and turns it back off when the session closes.
-  If the session's process is killed before then, the tree stays on until the
-  app quits.
+  A tree that was on before, as another assistive app turned it on, stays
+  on. If the copy doesn't answer in time, or the session's process is killed,
+  the tree stays on until the app quits, and the first case is logged.
 - Closing the session leaves the copy running. `desktop.closeApp()` refuses
   to quit it, and no later run's cleanup ends it.
 - When no copy runs, `app.open()` launches one as without `attach`, and the

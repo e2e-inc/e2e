@@ -139,16 +139,24 @@ pub fn forget_process(pid: i32) {
 
 /// Lets go of a copy the user runs, which the session attached to and leaves running: on macOS, the switch the engine
 /// wrote on to read the copy's web pages is written back off (`renderer::let_go`), then the process's refs are dropped.
-/// It talks to the app, so it runs on a blocking thread.
+/// False when the switch was still on after `timeout_ms`: the app did not apply the write. It talks to the app, so it
+/// runs on a blocking thread.
 #[napi]
-pub async fn let_go(pid: i32) {
+pub async fn let_go(pid: i32, timeout_ms: f64) -> bool {
     init();
-    let _ = spawn_blocking(move || {
-        #[cfg(target_os = "macos")]
-        renderer::let_go(pid);
+    let deadline = deadline(timeout_ms);
+    spawn_blocking(move || {
         refs::forget_process(pid);
+        #[cfg(target_os = "macos")]
+        return renderer::let_go(pid, deadline);
+        #[cfg(windows)]
+        {
+            let _ = deadline;
+            true
+        }
     })
-    .await;
+    .await
+    .unwrap_or(false)
 }
 
 #[napi(object)]

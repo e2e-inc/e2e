@@ -73,6 +73,8 @@ interface AppProcessHost {
   requireDriver(): DesktopDriver;
   /** The process the surface read is gone, or another took its place: nothing it bound names a control that exists. */
   onGone(): void;
+  /** The worker's progress line. */
+  log(line: string): void;
 }
 
 export class AppProcess {
@@ -336,7 +338,12 @@ export class AppProcess {
     if (pid === undefined) return;
     // A copy the user started is theirs: the session lets it go and leaves it running, with any switch the engine turned on to read its web pages turned back off.
     if (this.attached) {
-      await this.host.driver()?.letGo(pid);
+      const driver = this.host.driver();
+      if (driver !== undefined) {
+        const remaining = Math.max(deadline - Date.now(), 0);
+        const off = await settleWithin(driver.letGo(pid, remaining), remaining, signal);
+        if (off !== true) this.host.log(`${this.appName ?? 'the app'} (process ${pid}) did not turn its web content's accessibility tree back off in time; it stays on until the app quits`);
+      }
       this.drop();
       return;
     }

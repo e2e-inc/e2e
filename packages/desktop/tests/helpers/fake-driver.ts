@@ -73,6 +73,8 @@ export class FakeDriver implements DesktopDriver {
   locked: boolean | null = false;
   /** Whether `processesCarrying` cannot list the processes. */
   lookupFails = false;
+  /** What `letGo` answers: false when the app did not turn its switch back off in time. */
+  letGoOff = true;
   /** Whether `processStarted` cannot tell when any process started. */
   startsUnreadable = false;
   /** When each process started, by id; a running process not listed here started at a time its id fixes. */
@@ -142,9 +144,9 @@ export class FakeDriver implements DesktopDriver {
     this.calls.push({ method: 'forgetProcess', args: [pid] });
   }
 
-  letGo(pid: number): Promise<void> {
-    this.calls.push({ method: 'letGo', args: [pid] });
-    return Promise.resolve();
+  letGo(pid: number, timeoutMs: number): Promise<boolean> {
+    this.calls.push({ method: 'letGo', args: [pid, timeoutMs] });
+    return Promise.resolve(this.letGoOff);
   }
 
   launch(options: Parameters<DesktopDriver['launch']>[0]): Promise<Envelope<Launched>> {
