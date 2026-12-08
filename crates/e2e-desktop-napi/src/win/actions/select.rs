@@ -120,11 +120,16 @@ fn select_in_combo(combo: HWND, option: &str, guard: &Guard) -> Outcome<()> {
         }
     };
     let mut chosen = None;
+    let mut wrote = false;
     for index in matches {
         if let Err(failure) = guard.go("select") {
-            restore();
+            // Nothing is put back before this action has written a selection, as the app may have moved it while this waited.
+            if wrote {
+                restore();
+            }
             return Err(failure);
         }
+        wrote = true;
         if ask(combo, CB_SETCURSEL, index, 0) == Some(index as isize) && shown_text(combo).as_deref().map(str::trim) == Some(wanted) {
             chosen = Some(index);
             break;

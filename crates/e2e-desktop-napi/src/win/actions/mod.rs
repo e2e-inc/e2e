@@ -627,6 +627,11 @@ fn check(element: &Element, on: bool, guard: &Guard) -> Outcome<()> {
             }
             if attempt == 0 {
                 guard.go("check")?;
+                // A dialog may have set the box while this waited, and pressing it then would undo that.
+                state = read().unwrap_or(state);
+                if state == wanted {
+                    return Ok(());
+                }
             } else if guard.run.cancelled() || Instant::now() >= guard.deadline {
                 return Err(Failure::unconfirmed(codes::TIMEOUT, "check: the action was cancelled or ran out of time before the box showed its state"));
             }
@@ -799,8 +804,8 @@ fn type_into(entry: &Entry, text: &str, physical: bool, guard: &Guard) -> Outcom
     let element = &entry.element;
     require_enabled(element, "type")?;
     let window = window_list::find(entry.pid, entry.window)?;
+    guard.go("type")?;
     if physical {
-        guard.go("type")?;
         bring_forward(window, guard)?;
     }
     let focused_now = !holds_focus(element);
@@ -866,6 +871,9 @@ pub fn press(pid: i32, window: u32, combo: &str, physical: bool, focused_ref: Op
         ));
     } else {
         guard.go("press")?;
+        if focused.as_ref().is_some_and(|entry| !holds_focus(&entry.element)) {
+            return Err(lost_focus());
+        }
         let target = window_list::focus_window(window_list::owner_thread(hwnd)).filter(|focus| window_list::root(*focus) == hwnd).unwrap_or(hwnd);
         input::post_key(target, &combo)?;
     }
