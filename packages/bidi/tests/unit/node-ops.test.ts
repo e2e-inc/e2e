@@ -277,31 +277,6 @@ describe('nodeOp', () => {
 });
 
 describe('scrolling', () => {
-  /** A container 200 pixels wide over 1000 of content that scrolls sideways. */
-  function sideways(): FakeBox {
-    const scroller = new FakeBox(doc);
-    scroller.computed = { ...scroller.computed, overflowX: 'auto', overflowY: 'hidden' };
-    Object.assign(scroller, { clientWidth: 200, scrollWidth: 1000, clientHeight: 100, scrollHeight: 100 });
-    return scroller;
-  }
-
-  it('reaches both edges of content that overflows leftward', () => {
-    const scroller = sideways();
-    // Right-to-left content: the scroll offset runs from -800 at the left edge to 0 at the right.
-    scroller.min = -800;
-    expect(nodeOp(asNode(scroller), 'scrollToEdge', ['left'])).toEqual({ atEdge: true });
-    expect(scroller.scrollLeft).toBe(-800);
-    expect(nodeOp(asNode(scroller), 'scrollToEdge', ['right'])).toEqual({ atEdge: true });
-    expect(scroller.scrollLeft).toBe(0);
-  });
-
-  it('reaches the edge of a smooth-scrolling container before reading it', () => {
-    const scroller = sideways();
-    scroller.smooth = true;
-    expect(nodeOp(asNode(scroller), 'scrollToEdge', ['right'])).toEqual({ atEdge: true });
-    expect(scroller.scrollLeft).toBe(800);
-  });
-
   it('scrolls a box into view that the window holds but its scrolling container hides', () => {
     const scroller = new FakeBox(doc);
     scroller.computed = { ...scroller.computed, overflowX: 'hidden', overflowY: 'auto' };

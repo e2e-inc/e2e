@@ -7,6 +7,7 @@
  * moved into the tab's viewport through the frames between.
  */
 
+import { randomUUID } from 'node:crypto';
 import {
   EngineError,
   pollCondition,
@@ -153,11 +154,9 @@ export async function swipeTab(tab: Tab, action: ActionOf<'swipe'>, budget: Budg
   await swipe(budget, tab, inside ? { x, y } : whole({ x: metrics.width / 2, y: metrics.height / 2 }), metrics, action);
 }
 
-/** `scrollTo` on the tab itself: the document's scrolling, to an edge. */
+/** `scrollTo` on the tab itself: the page's scrolling, or an app shell's scroller under the viewport's centre, to an edge. */
 export async function scrollTabTo(tab: Tab, edge: ActionOf<'scrollTo'>['edge'], budget: Budget): Promise<void> {
-  if (tab.rootPageId === undefined) throw stale('the page has not been read yet');
-  const home: NodeHome = { tab, context: tab.context, pageId: tab.rootPageId };
-  await budget.send(() => tab.op(home, 'scrollToEdge', edge));
+  await jumpToEdge(tab, tab.context, null, edge, budget.waits, budget);
 }
 
 /** Types into the focused element, one character at a time: no key goes out once the caller stopped waiting. */
@@ -539,13 +538,46 @@ async function swipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
 /** Scrolls the node's container to an edge, then waits for it to stay there, as content that loads on reaching the edge may move it. */
 async function scrollTo(step: Step, action: ActionOf<'scrollTo'>): Promise<void> {
   await waitReady(step, 'checkConnected');
-  await pollCondition({
-    deadline: step.deadline,
-    signal: step.operation.signal,
-    negated: false,
-    evaluate: async () => (await step.budget.send(() => op(step, 'scrollToEdge', action.edge))).atEdge,
-    onTimeout: () => new EngineError('OPERATION_TIMEOUT', `the container did not stay at its ${action.edge} edge`, { retryable: false }),
-  });
+  await jumpToEdge(step.home.tab, step.home.context, step.home.pageId, action.edge, step.deadline, step.budget);
+}
+
+/** Below this much time left no jump starts: a jump is a round trip and a rendered frame, and one cut short would only report the deadline late. */
+const MIN_JUMP_MS = 50;
+
+/**
+ * Jumps a container to `edge` until a jump moves nothing (`in-page/scroll-to.ts`),
+ * as `@e2e-dev/web`'s `scrollTo` does: the node's container, or with no node
+ * the page, else the scroller under the viewport's centre. Content that loads
+ * at the end after a jump's frame gets another jump. The loop runs here, one
+ * page call per jump, so a cancelled step leaves nothing running in the page.
+ */
+async function jumpToEdge(tab: Tab, context: string, pageId: string | null, edge: ActionOf<'scrollTo'>['edge'], deadline: Deadline, budget: Budget): Promise<void> {
+  const key = `scroll-${randomUUID()}`;
+  let jumps = 0;
+  let firstExtent: number | undefined;
+  let grew = false;
+  const outOfTime = (): EngineError => {
+    const done = `${jumps} ${jumps === 1 ? 'jump' : 'jumps'}`;
+    const reason =
+      jumps === 0
+        ? `the time ran out before the first jump toward the ${edge} edge`
+        : grew
+          ? `more content kept loading at the ${edge} edge after ${done}, until the time ran out`
+          : `the time ran out after ${done}, before a jump confirmed the ${edge} edge`;
+    return new EngineError('OPERATION_TIMEOUT', reason, { retryable: false });
+  };
+  for (;;) {
+    budget.operation.signal.throwIfAborted();
+    if (deadline.remaining() < MIN_JUMP_MS) throw outOfTime();
+    const answer = await budget.send(() => pageCall(tab.connection, context, 'scrollJump', pageId, edge, key));
+    if (answer.state === 'settled' || answer.state === 'none') return;
+    // A container that left the page is found again from the node, which fails as stale when the node left too.
+    if (answer.state === 'moved') {
+      jumps += 1;
+      firstExtent ??= answer.from;
+      if (answer.extent > firstExtent) grew = true;
+    }
+  }
 }
 
 // --- pointer gestures at a point, which node and point actions share ---

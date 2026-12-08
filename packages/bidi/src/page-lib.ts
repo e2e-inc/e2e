@@ -13,6 +13,7 @@
 import type { BidiConnection } from './protocol/connection.ts';
 import { activeUnder, nextFrame, nodeOp, type NodeOps } from './in-page/node-ops.ts';
 import { actionPoint, framePoint, scrollNodeIntoView, type PointAnswer, type ScrollMode } from './in-page/actionability.ts';
+import { scrollJump, type Edge, type JumpAnswer } from './in-page/scroll-to.ts';
 import { querySelectorAllFunction } from './in-page/selectors.ts';
 import { roleStatesFunction } from './in-page/role-states.ts';
 import { MODAL_ORDER_INIT_SCRIPT, placeMasks, readSemanticsFunction, REGISTRY_KEY, removeMasks, type MaskState, type RawObservedNode, type SemanticMode } from '@e2e-dev/dom';
@@ -103,6 +104,8 @@ export interface PageLibrary {
   op<K extends keyof NodeOps>(id: string, name: K, args: Parameters<NodeOps[K]>): ReturnType<NodeOps[K]>;
   /** The point a pointer action on the element goes to, once it holds still, scrolled as `scroll` says (`in-page/actionability.ts`). */
   actionPoint(id: string, enabled: boolean, scroll: ScrollMode): PointAnswer;
+  /** One jump of `scrollTo` toward an edge, from the element with `id` or, for null, the page (`in-page/scroll-to.ts`). */
+  scrollJump(id: string | null, edge: Edge, key: string): JumpAnswer;
   /** Scrolls the element into view once it holds still (`in-page/actionability.ts`). */
   scrollNodeIntoView(id: string): 'scrolled' | 'moving' | 'no-box';
   /** Runs one node operation on the focused element, through open and recorded shadow roots; null when nothing holds focus. */
@@ -190,6 +193,7 @@ const LIBRARY = `(() => {
   const actionPoint = ${actionPoint.toString()};
   const scrollNodeIntoView = ${scrollNodeIntoView.toString()};
   const framePoint = ${framePoint.toString()};
+  const scrollJump = ${scrollJump.toString()};
   const closedRoots = globalThis[Symbol.for(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)})];
   const element = (id) => {
     const registry = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})];
@@ -287,6 +291,9 @@ const LIBRARY = `(() => {
     },
     actionPoint(id, enabled, scroll) {
       return actionPoint(element(id), enabled, scroll, nodeOp);
+    },
+    scrollJump(id, edge, key) {
+      return scrollJump(() => (id === null ? document.documentElement : element(id)), edge, id === null, key, closedRoots);
     },
     scrollNodeIntoView(id) {
       return scrollNodeIntoView(element(id), nodeOp);
