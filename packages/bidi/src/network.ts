@@ -8,7 +8,7 @@
  * the attempt offline.
  */
 
-import { Deadline, EngineError, pollCondition, TestError, withTimeout, type AppLogEntry } from '@e2e-dev/core/engine';
+import { Deadline, EngineError, sleep, TestError, withTimeout, type AppLogEntry } from '@e2e-dev/core/engine';
 import { cookieMatchesUrl } from './cookies.ts';
 import { withHeaders } from './http-auth.ts';
 import { unsupported } from './errors.ts';
@@ -121,8 +121,8 @@ interface Hop {
 export class BidiNetwork {
   private sequence = 0;
   private readonly inFlight = new Map<string, InFlight>();
-  /** When a request of each tab last ended, which an idle wait counts its quiet from. */
-  private readonly lastEnded = new WeakMap<Tab, number>();
+  /** The idle waits running, each told when a request starts or ends. */
+  private readonly idleWaits = new Set<(flight: InFlight) => void>();
   private readonly hops = new Map<string, Hop>();
   private readonly requestListeners = new Set<(record: RequestRecord) => void>();
   private readonly responseListeners = new Set<(response: ResponseRecord) => void>();
@@ -338,28 +338,49 @@ export class BidiNetwork {
    * flight for 500ms, Playwright's `networkidle`. A request that ends
    * because its frame went away ends here too; an event stream counts as
    * ended once its headers arrived.
+   *
+   * As in Playwright, the quiet is a 500ms timer started when the last
+   * request ended (or when the wait starts with none open), in the event
+   * that says so, not a clock a poll reads: a test that starts its own 500ms
+   * timer before it lets the last request end sees that timer fire first.
    */
   async waitForIdle(tab: Tab, since: number, deadline: Deadline, signal: AbortSignal, api: string): Promise<void> {
-    let quietSince = Date.now();
-    let open: InFlight[] = [];
-    await pollCondition({
-      deadline,
-      signal,
-      negated: false,
-      evaluate: () => {
-        open = [...this.inFlight.values()].filter((flight) => !flight.ended && flight.record.tab === tab && flight.record.sequence > since);
-        if (open.length > 0) quietSince = Date.now();
-        // A request that ended between two polls ended later than the last poll that saw it open.
-        quietSince = Math.max(quietSince, this.lastEnded.get(tab) ?? 0);
-        return Promise.resolve(Date.now() - quietSince >= IDLE_MS);
-      },
-      onTimeout: () =>
-        new EngineError(
+    const counted = (flight: InFlight): boolean => flight.record.tab === tab && flight.record.sequence > since;
+    const openNow = (): InFlight[] => [...this.inFlight.values()].filter((flight) => !flight.ended && counted(flight));
+    let open = openNow();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let quiet: () => void = () => undefined;
+    const idle = new Promise<void>((resolve) => {
+      quiet = resolve;
+    });
+    const restart = (): void => {
+      clearTimeout(timer);
+      timer = open.length === 0 ? setTimeout(quiet, IDLE_MS) : undefined;
+    };
+    const onFlight = (flight: InFlight): void => {
+      if (!counted(flight)) return;
+      open = openNow();
+      restart();
+    };
+    this.idleWaits.add(onFlight);
+    const stop = new AbortController();
+    try {
+      restart();
+      const outOfTime = sleep(deadline.remaining(), AbortSignal.any([signal, stop.signal])).then(() => {
+        throw new EngineError(
           'OPERATION_TIMEOUT',
           `timed out in ${api} waiting for the network to go idle: ${open.length === 0 ? 'requests kept starting' : `${String(open.length)} request${open.length === 1 ? '' : 's'} still open (${open.map((flight) => flight.record.url).slice(0, 3).join(', ')})`}`,
           { retryable: false },
-        ),
-    });
+        );
+      });
+      // The race's loser settles unwatched: the deadline's sleep rejects once it is stopped.
+      outOfTime.catch(() => undefined);
+      await Promise.race([idle, outOfTime]);
+    } finally {
+      clearTimeout(timer);
+      this.idleWaits.delete(onFlight);
+      stop.abort();
+    }
   }
 
   // --- what a route handler failed with ---
@@ -465,7 +486,11 @@ export class BidiNetwork {
     // The next hop of a redirect ends the previous one: its response has no body to read.
     previous?.finish('the response redirected');
     this.hops.delete(record.id);
-    if (!isEventStream(event.request)) this.inFlight.set(record.id, { record, ended: false });
+    if (!isEventStream(event.request)) {
+      const flight: InFlight = { record, ended: false };
+      this.inFlight.set(record.id, flight);
+      for (const wait of Array.from(this.idleWaits)) wait(flight);
+    }
     // A copy: a listener that removes itself must not skip the next one.
     for (const listener of Array.from(this.requestListeners)) listener(record);
     if (!held) return;
@@ -549,8 +574,8 @@ export class BidiNetwork {
     const flight = this.inFlight.get(id);
     if (flight === undefined) return;
     flight.ended = true;
-    this.lastEnded.set(flight.record.tab, Date.now());
     this.inFlight.delete(id);
+    for (const wait of Array.from(this.idleWaits)) wait(flight);
   }
 
   // --- the app log ---

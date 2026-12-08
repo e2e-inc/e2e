@@ -220,6 +220,21 @@ describe('requests', () => {
     expect(Date.now() - started).toBeGreaterThanOrEqual(700);
   });
 
+  it("goes idle only after a 500ms timer the page started before its last request ended", async () => {
+    const { network, emit, tab } = await setup();
+    const since = network.mark();
+    emit('network.beforeRequestSent', requestEvent('r1', 'http://app.test/data.json'));
+    await settle();
+    const idle = network.waitForIdle(tab, since, new Deadline(5_000), new AbortController().signal, 'browser.goto');
+    let fired = false;
+    setTimeout(() => {
+      fired = true;
+    }, 500);
+    emit('network.responseCompleted', responseEvent('r1', 'http://app.test/data.json'));
+    await idle;
+    expect(fired).toBe(true);
+  });
+
   it('times out an idle wait naming what is still open', async () => {
     const { network, emit, tab } = await setup();
     const since = network.mark();
