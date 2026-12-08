@@ -377,6 +377,47 @@ jobs:
         working-directory: apps/desktop-testbed
         run: pnpm build:app:windows && pnpm test:windows
 
+  # The experimental WebDriver BiDi engine on the testbed tests it covers
+  # (apps/testbed/e2e.bidi.config.ts), once per browser. The browsers are the
+  # engine's own pinned builds, installed with its `e2e-bidi install` command
+  # (from dist: the install ran before the build made the bin), and their
+  # system packages with `--with-deps`.
+  testbed-bidi:
+    name: testbed-bidi (${{ matrix.browser }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@9fd676a19091d4595eefd76e4bd31c97133911f1 # v4.2.0
+      - uses: ./.github/actions/node
+        with:
+          node-version: 26
+          cache: pnpm
+      - uses: ./.github/actions/workspace-install
+        with:
+          agent-device-version: ${{ inputs.agent-device-version }}
+      - run: pnpm run build
+      # The pins live in builds.ts, so a bump downloads the new build once.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/e2e-bidi
+          key: e2e-bidi-${{ matrix.browser }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/bidi/src/install/builds.ts') }}
+      - name: Install ${{ matrix.browser }}
+        run: node packages/bidi/dist/bin.js install ${{ matrix.browser }} --with-deps --only-shell
+      # Report-only until the suite passes on BiDi (ENG-1707: today Playwright
+      # selector chains, role states, and some keys still fail on both
+      # browsers). Then delete this line, so a failure fails the gate; the
+      # install above already does.
+      - name: Testbed on BiDi
+        continue-on-error: true
+        run: pnpm --filter @e2e-dev/testbed test:bidi
+        env:
+          E2E_BIDI_BROWSER: ${{ matrix.browser }}
+
   # The Electron engine on its testbed app. Electron has no headless mode, so
   # the app runs under a virtual display. One job per suite: each takes over
   # a minute, and neither needs the other.
@@ -453,7 +494,7 @@ jobs:
   # passes (the change cannot reach it); a failed or cancelled one fails it.
   gate:
     name: spec gate
-    needs: [check, testbed, test, bun, install, crates, native, native-windows, electron, electron-windows]
+    needs: [check, testbed, testbed-bidi, test, bun, install, crates, native, native-windows, electron, electron-windows]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
