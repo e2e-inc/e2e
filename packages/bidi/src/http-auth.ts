@@ -14,7 +14,9 @@
  * only the requests no other intercept holds. A redirect to another origin
  * is a request of its own and goes without the headers. Only the attempt's
  * own requests get either: a tab of another user context, such as one open
- * in a browser the engine attached to, gets neither.
+ * in a browser the engine attached to, gets neither. On Firefox every
+ * challenge is held, and one the credentials do not answer is refused, so
+ * the page shows the `401` response as Chromium does.
  */
 
 import { ConfigurationError, isSecret, rejectUnknownKeys, type EngineAttemptContext, type Secret } from '@e2e-dev/core/engine';
@@ -187,9 +189,16 @@ export class HttpCredentials {
   /** The intercepts `attach` added on the current browser. */
   private readonly intercepts = new Set<string>();
 
+  /**
+   * @param refusesUnanswered Whether a challenge the credentials do not
+   * answer is refused rather than left to the browser, so the page shows the
+   * `401` response. Firefox opens its own sign-in prompt for one, which
+   * nothing closes, and the navigation never ends; Chromium shows the page.
+   */
   constructor(
     private readonly options: ResolvedCredentialOptions,
     private readonly ownRequest: AttemptRequest,
+    private readonly refusesUnanswered = false,
   ) {}
 
   /** Whether there is anything to send. */
@@ -250,21 +259,28 @@ export class HttpCredentials {
     return this.intercepts.has(id);
   }
 
-  /** Installs the intercepts on a browser and follows their events; resolves with what stops following them. */
+  /**
+   * Installs the intercepts on a browser and follows their events; resolves
+   * with what stops following them. A browser that refuses unanswered
+   * challenges holds every challenge, configured or not.
+   */
   async attach(connection: BidiConnection): Promise<() => void> {
     this.intercepts.clear();
-    if (!this.active || this.origins.size === 0) return () => undefined;
+    const scoped = this.active && this.origins.size > 0;
+    if (!scoped && !this.refusesUnanswered) return () => undefined;
     const urlPatterns = [...this.origins].map(originPattern);
     const mine = this.intercepts;
-    const followsHops = this.options.basicAuth !== undefined;
+    const sendsHeaders = scoped && this.options.headers !== undefined;
+    const followsHops = scoped && this.options.basicAuth !== undefined;
     const events: [string, ...string[]] = [
       'network.authRequired',
-      ...(this.options.headers !== undefined || followsHops ? ['network.beforeRequestSent'] : []),
+      ...(sendsHeaders || followsHops ? ['network.beforeRequestSent'] : []),
       ...(followsHops ? ['network.responseCompleted', 'network.fetchError'] : []),
     ];
     await connection.send('session.subscribe', { events });
-    if (this.options.headers !== undefined) mine.add((await connection.send('network.addIntercept', { phases: ['beforeRequestSent'], urlPatterns })).intercept);
-    if (this.options.basicAuth !== undefined) mine.add((await connection.send('network.addIntercept', { phases: ['authRequired'], urlPatterns })).intercept);
+    if (sendsHeaders) mine.add((await connection.send('network.addIntercept', { phases: ['beforeRequestSent'], urlPatterns })).intercept);
+    if (this.refusesUnanswered) mine.add((await connection.send('network.addIntercept', { phases: ['authRequired'] })).intercept);
+    else if (followsHops) mine.add((await connection.send('network.addIntercept', { phases: ['authRequired'], urlPatterns })).intercept);
     // Only a request no other intercept holds is this module's to answer.
     const ours = (intercepts: readonly string[] | undefined): boolean => intercepts !== undefined && intercepts.length > 0 && intercepts.every((id) => mine.has(id));
     const stops = [
@@ -277,7 +293,7 @@ export class HttpCredentials {
       }),
       connection.on('network.authRequired', (event) => {
         if (!event.isBlocked || !ours(event.intercepts)) return;
-        const answer = this.ownRequest(event) ? this.answer(event.request.request, this.hopOf(event)) : { action: 'default' as const };
+        const answer = this.ownRequest(event) ? this.answer(event.request.request, this.hopOf(event)) : this.unanswered();
         void connection.send('network.continueWithAuth', { request: event.request.request, ...answer }).catch(() => undefined);
       }),
       ...(followsHops
@@ -296,6 +312,11 @@ export class HttpCredentials {
     };
   }
 
+  /** The answer to a challenge the credentials do not answer: a refusal, or the browser's own way. */
+  private unanswered(): Network.ContinueWithAuthNoCredentials {
+    return { action: this.refusesUnanswered ? 'cancel' : 'default' };
+  }
+
   /** The hop a challenge came from: the newest one its request sent, when the browser reported that one already. */
   private hopOf(event: { readonly redirectCount: number; readonly request: { readonly request: string; readonly url: string } }): Hop {
     const sent = this.hops.get(event.request.request);
@@ -305,12 +326,12 @@ export class HttpCredentials {
   /**
    * How to answer one challenge: the credentials once per hop of a redirect
    * chain for an origin in scope, a refusal the second time on the same hop,
-   * and the browser's own way elsewhere.
+   * and `unanswered` elsewhere.
    */
   private answer(request: string, hop: Hop): Network.ContinueWithAuthCredentials | Network.ContinueWithAuthNoCredentials {
     const origin = originOf(hop.url);
     const basicAuth = this.options.basicAuth;
-    if (basicAuth === undefined || this.password === undefined || origin === undefined || !this.origins.has(origin)) return { action: 'default' };
+    if (basicAuth === undefined || this.password === undefined || origin === undefined || !this.origins.has(origin)) return this.unanswered();
     const key = `${request} ${hop.redirectCount}`;
     if (this.answered.has(key)) return { action: 'cancel' };
     this.answered.add(key);

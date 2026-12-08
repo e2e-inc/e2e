@@ -171,4 +171,23 @@ describe.each(['chromium', 'firefox'] as const)('%s', (browser) => {
     expect(await inPage(surface, 'document.body.innerText')).toBe('ok');
     expect(await inPage(surface, 'location.href')).toBe(`${otherOrigin()}/b`);
   });
+
+  it('shows the 401 page of a challenge it has no credentials for', async () => {
+    paths.set('/private', protectedPage());
+    const surface = await started();
+    await surface.open(`${origin}/private`, operation());
+    expect(await inPage(surface, 'document.body.innerText')).toBe('unauthorized');
+  });
+
+  it('shows the 401 page of a redirect out of scope, without sending the credentials there', async () => {
+    paths.set('/r', (_request, response) => {
+      response.writeHead(302, { location: `${otherOrigin()}/private` });
+      response.end();
+    });
+    paths.set('/private', protectedPage());
+    const surface = await started({ basicAuth: { username: 'preview', password: 'pw' } });
+    await surface.open(`${origin}/r`, operation());
+    expect(await inPage(surface, 'document.body.innerText')).toBe('unauthorized');
+    expect(hits.filter((hit) => hit.startsWith('/private '))).not.toContainEqual(expect.stringContaining(PREVIEW_CREDENTIALS));
+  });
 });

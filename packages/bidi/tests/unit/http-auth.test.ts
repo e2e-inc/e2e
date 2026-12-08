@@ -203,4 +203,31 @@ describe('HttpCredentials', () => {
       { request: 'r3', ...provided },
     ]);
   });
+
+  it('on Firefox, holds every challenge and refuses one it does not answer', async () => {
+    const { sent, connection, emit } = fakeConnection();
+    const credentials = new HttpCredentials({}, attemptTab, true);
+    credentials.init('http://127.0.0.1:3000');
+    await credentials.attach(connection);
+    expect(sent.filter(({ method }) => method === 'network.addIntercept').map(({ params }) => params)).toEqual([{ phases: ['authRequired'] }]);
+    sent.length = 0;
+    await emit('network.authRequired', request('r1', 'http://127.0.0.1:3000/private', ['i1']));
+    expect(sent.map(({ params }) => params)).toEqual([{ request: 'r1', action: 'cancel' }]);
+
+    const scoped = fakeConnection();
+    const withAuth = new HttpCredentials({ basicAuth: { username: 'preview', password: 'pw' } }, attemptTab, true);
+    withAuth.init('http://127.0.0.1:3000');
+    await withAuth.attach(scoped.connection);
+    await withAuth.startAttempt({ resolveSecret: async () => 'unused' });
+    expect(scoped.sent.filter(({ method }) => method === 'network.addIntercept').map(({ params }) => params)).toEqual([{ phases: ['authRequired'] }]);
+    scoped.sent.length = 0;
+    await scoped.emit('network.authRequired', request('r2', 'http://127.0.0.1:3000/private', ['i1']));
+    await scoped.emit('network.authRequired', request('r3', 'http://127.0.0.1:4000/private', ['i1']));
+    await scoped.emit('network.authRequired', request('r4', 'http://127.0.0.1:3000/private', ['i1'], [], 'users-tab'));
+    expect(scoped.sent.map(({ params }) => params)).toEqual([
+      { request: 'r2', action: 'provideCredentials', credentials: { type: 'password', username: 'preview', password: 'pw' } },
+      { request: 'r3', action: 'cancel' },
+      { request: 'r4', action: 'cancel' },
+    ]);
+  });
 });

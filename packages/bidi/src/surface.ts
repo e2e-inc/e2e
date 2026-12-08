@@ -197,7 +197,11 @@ export class BidiSurface {
     this.viewport = options.viewport;
     this.remote = options.remote === undefined ? undefined : new RemoteBrowsers(options.remote);
     this.setup = new PageSetup(options, { connection: () => this.connection(), userContext: () => this.userContext });
-    this.credentials = new HttpCredentials(options, (request) => (request.context === null ? this.userContext !== undefined && request.userContext === this.userContext : this.topLevelOf(request.context) !== undefined));
+    this.credentials = new HttpCredentials(
+      options,
+      (request) => (request.context === null ? this.userContext !== undefined && request.userContext === this.userContext : this.topLevelOf(request.context) !== undefined),
+      options.browser === 'firefox',
+    );
     this.clock = new AttemptClock(options.browser, {
       connection: () => this.connection(),
       userContext: () => this.userContext,

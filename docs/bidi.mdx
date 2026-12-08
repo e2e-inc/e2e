@@ -150,7 +150,8 @@ page.
 headers go only on requests to `app.url`'s origin and the origins in
 `credentialOrigins`. A redirect from there to another origin doesn't carry
 them. `basicAuth` answers a challenge from each hop of a redirect that stays
-within those origins. Only the attempt's own tabs, frames, and workers get
+within those origins. A challenge it doesn't answer, from another origin or
+with no `basicAuth` at all, shows the `401` page, on Firefox too. Only the attempt's own tabs, frames, and workers get
 the headers and the password: a tab that was already open in a browser
 `connect` attaches to gets neither. Pass the password as `secrets.get(name)`
 to keep it out of reports, logs, and model input.
