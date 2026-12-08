@@ -202,7 +202,9 @@ engine (see [Hosted browsers](/reference/web#hosted-browsers)):
   refuses new contexts works, and so does a profile the service loads into
   the default one. When the connection drops mid-attempt, the next command
   reattaches through the lease's `reconnectEndpoint` and carries on in the
-  same tabs. A command that was in flight fails and isn't sent again.
+  same tabs. A command that was in flight fails and isn't sent again. A
+  command sent while the engine reattaches waits for the new connection,
+  and is never sent once its operation timed out or was cancelled.
   `app.clearState()` and saved sessions replace the user context, so they
   fail with `UNSUPPORTED_CAPABILITY`, as on the web engine.
 

@@ -5,6 +5,7 @@
 
 import { Deadline, EngineError, raceAbort, withTimeout, type OperationContext } from '@e2e-dev/core/engine';
 import { translate } from './errors.ts';
+import { withSendGate, type SendGate } from './protocol/connection.ts';
 
 /** How long before the operation's end a wait inside it gives up, at most. */
 const WAIT_MARGIN_MS = 250;
@@ -23,12 +24,22 @@ export class Budget {
   private sent = false;
   /** Set when the timeout fired. The timer and the deadline read different clocks, so the timer can fire a millisecond before the deadline says it expired. */
   private ended = false;
+  /** Aborted when the timeout fired. */
+  private readonly over = new AbortController();
+  /** What every command of an input passes: one the transport holds back while its link is down goes out only while the operation runs, and counts as sent only once it did. */
+  private readonly gate: SendGate;
 
   constructor(operation: OperationContext, label: string) {
     this.operation = operation;
     this.label = label;
     this.deadline = new Deadline(operation.timeoutMs);
     this.waits = new Deadline(Math.max(0, operation.timeoutMs - Math.min(WAIT_MARGIN_MS, operation.timeoutMs / 10)));
+    this.gate = {
+      signal: AbortSignal.any([operation.signal, this.over.signal]),
+      sent: () => {
+        this.sent = true;
+      },
+    };
   }
 
   /** Throws once the operation ended: its caller stopped waiting, and nothing more may reach the app. */
@@ -38,13 +49,15 @@ export class Budget {
   }
 
   /**
-   * Sends one input, through the check. From here on a timeout or a vanished
-   * node is `ACTION_MAY_HAVE_COMMITTED`, which the harness never retries.
+   * Sends one input, through the check. Once one of its commands reached the
+   * browser's link, a timeout or a vanished node is
+   * `ACTION_MAY_HAVE_COMMITTED`, which the harness never retries. A command
+   * held back while the link is down is dropped when the operation ends
+   * first, and never counts as sent.
    */
   send<T>(input: () => Promise<T>): Promise<T> {
     this.check();
-    this.sent = true;
-    return input();
+    return withSendGate(this.gate, input);
   }
 
   /** Runs `work` within the budget and the operation's signal, its failures translated into engine errors. */
@@ -58,6 +71,7 @@ export class Budget {
 
   private end(): EngineError {
     this.ended = true;
+    this.over.abort();
     return this.timedOut();
   }
 

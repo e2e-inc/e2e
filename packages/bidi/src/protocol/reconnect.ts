@@ -13,11 +13,13 @@
  * reach the engine in order, before the commands queued meanwhile.
  *
  * Commands in flight when the link dropped are failed, never sent again:
- * whether the browser ran one is unknown. A reconnect that fails closes the
+ * whether the browser ran one is unknown. A command sent while the link is
+ * down waits for the new one, and is dropped, never sent, once its caller
+ * stopped waiting (its gate aborted). A reconnect that fails closes the
  * transport for good.
  */
 
-import type { BidiTransport } from './connection.ts';
+import type { BidiTransport, SendGate } from './connection.ts';
 
 /** One link to the browser with an open BiDi session: the transport, and how to end it with whatever process carries it. */
 export interface BidiLink {
@@ -73,6 +75,14 @@ interface StateEntry {
   currentId?: string;
 }
 
+/** A message the connection sent while the link was down, and how to tell it whether it went out. */
+interface Queued {
+  readonly message: string;
+  readonly gate: SendGate | undefined;
+  readonly sent: () => void;
+  readonly dropped: (cause: Error) => void;
+}
+
 interface Waiter {
   readonly resolve: (result: Record<string, unknown>) => void;
   readonly reject: (cause: Error) => void;
@@ -101,7 +111,7 @@ export class ReconnectingTransport implements BidiTransport {
   private closing = false;
   private closed = false;
   /** Messages the connection sent while the link was down, sent once a new one is up. */
-  private queued: string[] = [];
+  private queued: Queued[] = [];
   private reconnecting: Promise<void> | undefined;
   private dropReason = '';
   private readonly state: StateEntry[] = [];
@@ -128,14 +138,42 @@ export class ReconnectingTransport implements BidiTransport {
     this.adopt(first);
   }
 
-  send(message: string): void {
+  send(message: string, gate?: SendGate): void | Promise<void> {
     if (this.closed) throw new Error('the browser connection is closed');
-    if (this.link === undefined) {
-      this.queued.push(message);
-      this.reconnecting ??= this.reconnect();
-      return;
-    }
+    if (this.link === undefined) return this.hold(message, gate);
     this.link.transport.send(this.track(message));
+  }
+
+  /** Queues a message until a new link is up, and drops it once its gate aborts first. */
+  private hold(message: string, gate: SendGate | undefined): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const gaveUp = (): Error => new Error('not sent: its caller stopped waiting while the browser connection was down');
+      if (gate?.signal.aborted === true) {
+        reject(gaveUp());
+        return;
+      }
+      const abandon = (): void => {
+        const index = this.queued.indexOf(entry);
+        if (index < 0) return;
+        this.queued.splice(index, 1);
+        reject(gaveUp());
+      };
+      const entry: Queued = {
+        message,
+        gate,
+        sent: () => {
+          gate?.signal.removeEventListener('abort', abandon);
+          resolve();
+        },
+        dropped: (cause) => {
+          gate?.signal.removeEventListener('abort', abandon);
+          reject(cause);
+        },
+      };
+      gate?.signal.addEventListener('abort', abandon, { once: true });
+      this.queued.push(entry);
+      this.reconnecting ??= this.reconnect();
+    });
   }
 
   onMessage(handler: (message: string) => void): void {
@@ -150,6 +188,9 @@ export class ReconnectingTransport implements BidiTransport {
     if (this.closing) return;
     this.closing = true;
     this.closed = true;
+    const queued = this.queued;
+    this.queued = [];
+    for (const entry of queued) entry.dropped(new Error('the browser connection is closed'));
     const link = this.link;
     this.link = undefined;
     link?.close();
@@ -222,13 +263,25 @@ export class ReconnectingTransport implements BidiTransport {
       for (const message of replay.held) this.deliverCurrent(message);
       const queued = this.queued;
       this.queued = [];
-      for (const message of queued) opened.transport.send(this.track(message));
+      for (const entry of queued) {
+        // A caller that gave up while the link was down may not have its input reach the page now; the abort listener normally removed it already.
+        if (entry.gate?.signal.aborted === true) {
+          entry.dropped(new Error('not sent: its caller stopped waiting while the browser connection was down'));
+          continue;
+        }
+        opened.transport.send(this.track(entry.message));
+        entry.sent();
+      }
     } catch (cause) {
       link?.close();
       if (this.closing) return;
       this.closed = true;
+      const queued = this.queued;
+      this.queued = [];
       const why = cause instanceof Error ? cause.message : String(cause);
-      this.closeHandler?.(`the browser connection dropped (${reason}) and reconnecting failed: ${signal.aborted ? `no new connection within ${this.options.timeoutMs}ms` : why}`);
+      const message = `the browser connection dropped (${reason}) and reconnecting failed: ${signal.aborted ? `no new connection within ${this.options.timeoutMs}ms` : why}`;
+      for (const entry of queued) entry.dropped(new Error(message));
+      this.closeHandler?.(message);
     } finally {
       this.reconnecting = undefined;
       this.replaying = undefined;

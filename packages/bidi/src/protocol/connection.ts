@@ -5,11 +5,38 @@
  * command is rejected once the transport closes.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Commands, Event as BidiEvent } from 'webdriver-bidi-protocol';
+
+/**
+ * What the caller of a command asks of a transport that may hold the
+ * command back while its link is down: the command goes out only while the
+ * caller still waits, and the caller learns when it did.
+ */
+export interface SendGate {
+  /** Aborts once the caller stopped waiting: a command still held back then is never sent. */
+  readonly signal: AbortSignal;
+  /** Called once the command reached the browser's link. */
+  readonly sent: () => void;
+}
+
+/** The gate the commands sent in the current async context pass, set by `withSendGate`. */
+const gates = new AsyncLocalStorage<SendGate>();
+
+/** Runs `work` with every command it sends, directly or through what it calls, passing `gate`. */
+export function withSendGate<T>(gate: SendGate, work: () => T): T {
+  return gates.run(gate, work);
+}
 
 /** A text transport carrying BiDi messages. */
 export interface BidiTransport {
-  send(message: string): void;
+  /**
+   * Sends one message. A transport that sends it at once returns nothing. One
+   * that holds it back until a link is up returns a promise that resolves
+   * once the message went out, and rejects when it never will: the link
+   * could not be restored, or `gate` aborted first.
+   */
+  send(message: string, gate?: SendGate): void | Promise<void>;
   onMessage(handler: (message: string) => void): void;
   /** Runs `handler` once the transport is gone, with why when the transport knows. */
   onClose(handler: (reason?: string) => void): void;
@@ -83,12 +110,26 @@ export class BidiConnection {
     const id = this.nextId;
     return new Promise<BidiResult<M>>((resolve, reject) => {
       this.pending.set(id, { method, resolve: resolve as (result: unknown) => void, reject });
+      const gate = gates.getStore();
+      let held: void | Promise<void>;
       try {
-        this.transport.send(JSON.stringify({ id, method, params }));
+        held = this.transport.send(JSON.stringify({ id, method, params }), gate);
       } catch (cause) {
         this.pending.delete(id);
         reject(cause instanceof Error ? cause : new Error(String(cause)));
+        return;
       }
+      if (!(held instanceof Promise)) {
+        gate?.sent();
+        return;
+      }
+      held.then(
+        () => gate?.sent(),
+        (cause: unknown) => {
+          if (!this.pending.delete(id)) return;
+          reject(cause instanceof Error ? cause : new Error(String(cause)));
+        },
+      );
     });
   }
 

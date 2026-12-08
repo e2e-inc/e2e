@@ -5,7 +5,9 @@
  * engine holds.
  */
 
+import { EngineError, type OperationContext } from '@e2e-dev/core/engine';
 import { describe, expect, it } from 'vitest';
+import { withBudget } from '../../src/budget.ts';
 import { BidiClosedError, BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
 import { ReconnectingTransport, type BidiLink } from '../../src/protocol/reconnect.ts';
 
@@ -212,5 +214,45 @@ describe('ReconnectingTransport', () => {
     first.drop('closed');
     await expect(connection.send('browsingContext.getTree', {})).rejects.toBeInstanceOf(BidiClosedError);
     expect(reopened).toBe(0);
+  });
+
+  it('drops a command queued while the link is down once its operation timed out, and reports no input sent', async () => {
+    const first = fakeLink('one');
+    const second = fakeLink('two');
+    let release: (link: BidiLink) => void = () => undefined;
+    const { connection } = connect(first, () => new Promise((resolve) => (release = resolve)));
+    first.drop('the mapper exited');
+    const operation = { signal: new AbortController().signal, timeoutMs: 100, runId: 'run', attemptId: 'attempt' } as OperationContext;
+    const failure = await withBudget(operation, 'browser.goto', (budget) =>
+      budget.send(() => connection.send('browsingContext.navigate', { context: 'tab', url: 'https://example.test/', wait: 'complete' })),
+    ).then(
+      () => undefined,
+      (cause: unknown) => cause,
+    );
+    expect(failure).toBeInstanceOf(EngineError);
+    expect((failure as EngineError).code).toBe('OPERATION_TIMEOUT');
+
+    release(second.link);
+    await expect(connection.send('browsingContext.getTree', {})).resolves.toEqual({ on: 'two' });
+    expect(second.methods()).toEqual(['browsingContext.getTree']);
+  });
+
+  it('sends a command queued while the link is down when its operation still runs, and counts it as sent', async () => {
+    const first = fakeLink('one');
+    const second = fakeLink('two', new Set(['browsingContext.navigate']));
+    let release: (link: BidiLink) => void = () => undefined;
+    const { connection } = connect(first, () => new Promise((resolve) => (release = resolve)));
+    first.drop('the mapper exited');
+    const operation = { signal: new AbortController().signal, timeoutMs: 200, runId: 'run', attemptId: 'attempt' } as OperationContext;
+    const navigating = withBudget(operation, 'browser.goto', (budget) =>
+      budget.send(() => connection.send('browsingContext.navigate', { context: 'tab', url: 'https://example.test/', wait: 'complete' })),
+    ).then(
+      () => undefined,
+      (cause: unknown) => cause,
+    );
+    setTimeout(() => release(second.link), 20);
+    const failure = await navigating;
+    expect(second.methods()).toEqual(['browsingContext.navigate']);
+    expect((failure as EngineError).code).toBe('ACTION_MAY_HAVE_COMMITTED');
   });
 });
