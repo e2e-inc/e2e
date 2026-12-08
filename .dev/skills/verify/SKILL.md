@@ -33,8 +33,8 @@ run, and after switching branches.
 | Reporters (list, json, markdown, junit) | the testbed file plus `test:stress`, recorded with `pnpm record:terminal` | The printed and written output, hostile titles included |
 | `@e2e-dev/web` | the testbed file, then the web benchmark's `tests/` | Real Chromium on plain and hard surfaces |
 | `@e2e-dev/bidi` | `pnpm --filter @e2e-dev/testbed test:bidi` (`E2E_BIDI_BROWSER=firefox` for Firefox) | Real Chromium/Firefox over WebDriver BiDi |
-| `@e2e-dev/electron` | `pnpm --filter @e2e-dev/electron-testbed test` (after `pnpm build`; `xvfb-run` on headless Linux) | Real Electron windows, preload bridge, and closed shadow roots |
-| `@e2e-dev/desktop` | `pnpm --filter @e2e-dev/desktop-testbed test:all` (macOS, after `pnpm --filter @e2e-dev/desktop build:native` and `build:app`; `test:windows` on Windows) | Real native AppKit/SwiftUI/WinForms accessibility trees |
+| `@e2e-dev/electron` | `pnpm --filter @e2e-dev/electron-testbed test` (after `pnpm build`; `xvfb-run` on headless Linux) | Real Electron windows, preload bridge, and script-attached closed shadow roots |
+| `@e2e-dev/desktop` | `pnpm --filter @e2e-dev/desktop-testbed test:all` (after `pnpm --filter @e2e-dev/desktop build:native` and `build:app` on macOS; `build:app:windows`, then `test:windows`, on Windows) | Real native AppKit/SwiftUI/WinForms accessibility trees |
 | `@e2e-dev/dom` (reader or projection) | `pnpm test:dom` from the repo root (`apps/dom-conformance`) plus web `crosscheck.test.ts` | Golden observations across web, bidi, and electron |
 | Agent (`src/agent/`), prompts, trace cache | the web benchmark's `tests-agent/` replay, then `--no-cache --ai-trace` | Replay still hits, and the live agent still reaches the goal |
 | `@e2e-dev/mobile` | the mobile benchmark on a simulator or emulator | Real devices; see `apps/mobile-benchmark` |
