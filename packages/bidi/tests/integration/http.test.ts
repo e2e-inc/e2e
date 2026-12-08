@@ -212,4 +212,33 @@ describe.each(['chromium', 'firefox'] as const)('%s', (browser) => {
     expect(fetched).toEqual([expect.not.objectContaining({ 'content-encoding': expect.anything() })]);
     expect(fetched[0]).not.toHaveProperty('content-length');
   });
+
+  it('sends a multipart upload with a binary file to the server as the page sent it, through route.fetch()', async () => {
+    const uploads: Buffer[] = [];
+    paths.set('/upload', (request, response) => {
+      const chunks: Buffer[] = [];
+      request.on('data', (chunk: Buffer) => chunks.push(chunk));
+      request.on('end', () => {
+        uploads.push(Buffer.concat(chunks));
+        response.writeHead(200, { 'content-type': 'text/plain' });
+        response.end('stored');
+      });
+    });
+    const surface = await started();
+    await surface.open(`${origin}/`, operation());
+    // A fixed boundary would need a hand-built body: the browser picks a new one each time, so each body is compared with its own.
+    const upload = `(() => { const form = new FormData(); form.append('file', new Blob([new Uint8Array([0, 255, 16, 128])]), 'bytes.bin'); return fetch('/upload', { method: 'POST', body: form }).then((r) => r.text()); })()`;
+    expect(await inPage(surface, upload)).toBe('stored');
+    const posted: (string | undefined)[] = [];
+    await route(surface, async (each) => {
+      posted.push(each.request.postData);
+      const response = await each.fetch();
+      await each.fulfill({ status: response.status, headers: response.headers, body: await response.body() });
+    });
+    expect(await inPage(surface, upload)).toBe('stored');
+    expect(posted).toEqual([expect.stringMatching(/^-{2,}[\w-]+\r\nContent-Disposition: form-data; name="file"/)]);
+    const [direct, routed] = uploads.map((body) => body.toString('latin1').replace(/-{2,}[\w-]+/g, '--boundary'));
+    expect(routed).toBe(direct);
+    expect(routed).toContain('\u0000ÿ\u0010\u0080');
+  });
 });

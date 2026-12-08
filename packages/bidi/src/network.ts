@@ -610,34 +610,53 @@ export class BidiNetwork {
     return id === this.intercept || this.removed.has(id);
   }
 
-  /** A request's body: what Chromium put on the event, else the collector's copy, else nothing within the read's time. */
+  /**
+   * A request's body: what Chromium put on the event, else the collector's
+   * copy, else nothing within the read's time. Chromium's mapper tags the
+   * collector's copy as text even when DevTools gave base64 (a multipart body
+   * with a file), so on Chromium a text copy is read again from DevTools,
+   * whose answer says which it is.
+   */
   private async requestBody(record: RequestRecord): Promise<RequestBody | undefined> {
     if (record.inlinePostData !== undefined) return { text: record.inlinePostData, bytes: undefined };
     const collector = this.collector;
     if (collector === undefined) return undefined;
+    let collected: { readonly type: 'string' | 'base64'; readonly value: string };
     try {
-      const { bytes } = await withTimeout(
+      ({ bytes: collected } = await withTimeout(
         this.host.connection().send('network.getData', { dataType: 'request', request: record.id, collector }),
         REQUEST_BODY_READ_MS,
         () => new Error('the request body read timed out'),
-      );
-      const read = bytes.type === 'base64' ? Buffer.from(bytes.value, 'base64') : Buffer.from(bytes.value, 'utf8');
-      return { text: read.toString('utf8'), bytes: read };
+      ));
     } catch {
       return undefined;
     }
+    if (collected.type === 'base64') {
+      const read = Buffer.from(collected.value, 'base64');
+      return { text: read.toString('utf8'), bytes: read };
+    }
+    const read = (this.host.browserName() === 'chromium' ? await this.devtoolsBody(record) : undefined) ?? Buffer.from(collected.value, 'utf8');
+    return { text: read.toString('utf8'), bytes: read };
   }
 
   /**
    * A request body's bytes. Chromium's event text decodes bytes that are not
-   * UTF-8 one to a character, and its mapper's `network.getData` hands back
-   * DevTools' base64 as text, so on Chromium the bytes come from DevTools,
-   * whose answer says which it is. That read never answers for a navigation
-   * POST held at an intercept (puppeteer#15607): past the read's time, the
-   * text's bytes are what there is.
+   * UTF-8 one to a character, so on Chromium the bytes come from DevTools.
+   * That read never answers for a navigation POST held at an intercept
+   * (puppeteer#15607): past the read's time, the text's bytes are what there
+   * is.
    */
   private async requestBytes(record: RequestRecord, body: RequestBody | undefined): Promise<Buffer | undefined> {
     if (body === undefined || body.bytes !== undefined) return body?.bytes;
+    return (await this.devtoolsBody(record)) ?? Buffer.from(body.text, 'utf8');
+  }
+
+  /**
+   * A request body's bytes as DevTools gives them, with the flag that says
+   * whether its text is base64; undefined on Firefox, which has no DevTools,
+   * or when the read fails or takes longer than the read's time.
+   */
+  private async devtoolsBody(record: RequestRecord): Promise<Buffer | undefined> {
     try {
       const answer = await withTimeout(
         cdpSend(this.host.connection(), record.context, 'Network.getRequestPostData', { requestId: record.id }, 'a request body read needs the DevTools protocol'),
@@ -645,11 +664,10 @@ export class BidiNetwork {
         () => new Error('the request body read timed out'),
       );
       const { postData, base64Encoded } = (answer ?? {}) as { postData?: unknown; base64Encoded?: unknown };
-      if (typeof postData === 'string') return Buffer.from(postData, base64Encoded === true ? 'base64' : 'utf8');
+      return typeof postData === 'string' ? Buffer.from(postData, base64Encoded === true ? 'base64' : 'utf8') : undefined;
     } catch {
-      // The text's bytes, below.
+      return undefined;
     }
-    return Buffer.from(body.text, 'utf8');
   }
 
   private responseStarted(event: BidiEventParams<'network.responseStarted'>): void {
