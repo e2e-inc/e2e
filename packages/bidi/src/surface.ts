@@ -235,6 +235,7 @@ export class BidiSurface {
         headed: info.headed,
         args: webmcp === undefined ? this.options.args : [...this.options.args, ...webmcp.args],
         firefoxPrefs: { ...firefoxPreferences(this.options), ...webmcp?.firefoxPrefs },
+        ...(this.options.chromiumSandbox === undefined ? {} : { chromiumSandbox: this.options.chromiumSandbox }),
         env: info.env,
         timeoutMs: LAUNCH_TIMEOUT_MS,
         signal,

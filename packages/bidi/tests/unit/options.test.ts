@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { chromiumArgs, defaultChromiumSandbox } from '../../src/launch/flags.ts';
 import { resolveOptions, type BidiOptions } from '../../src/options.ts';
 
 describe('resolveOptions', () => {
@@ -88,6 +89,15 @@ describe('page options', () => {
     [{ deviceScaleFactor: 2, viewport: null }, 'bidi({ deviceScaleFactor }) needs a viewport size; viewport: null leaves the window at its own scale'],
   ])('refuses %j', (options, message) => {
     expect(() => resolveOptions(options as BidiOptions)).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message }));
+  });
+
+  it('takes chromiumSandbox as a boolean, and launches Chromium without the sandbox only when it is off', () => {
+    expect(resolveOptions({ chromiumSandbox: true }).chromiumSandbox).toBe(true);
+    expect(() => resolveOptions({ chromiumSandbox: 'yes' } as unknown as BidiOptions)).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message: 'bidi({ chromiumSandbox }) must be a boolean, got "yes"' }));
+    expect(chromiumArgs('/p', false, [], false)).toContain('--no-sandbox');
+    expect(chromiumArgs('/p', false, [], true)).not.toContain('--no-sandbox');
+    expect(defaultChromiumSandbox('linux')).toBe(false);
+    expect(defaultChromiumSandbox('darwin')).toBe(true);
   });
 
   it('accepts a time zone alias', () => {

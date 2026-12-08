@@ -38,6 +38,11 @@ export interface PageOptions extends CredentialOptions {
    * `viewport: null` refuses it.
    */
   readonly deviceScaleFactor?: number | undefined;
+  /**
+   * Whether a Chromium the engine launches runs with its OS sandbox; default
+   * `true` on macOS and Windows, `false` on Linux. Firefox ignores it.
+   */
+  readonly chromiumSandbox?: boolean | undefined;
 }
 
 /** The page options once checked: only those given. */
@@ -49,6 +54,7 @@ export interface ResolvedPageOptions extends ResolvedCredentialOptions {
   readonly colorScheme?: NonNullable<BidiMedia['colorScheme']>;
   readonly reducedMotion?: NonNullable<BidiMedia['reducedMotion']>;
   readonly deviceScaleFactor?: number;
+  readonly chromiumSandbox?: boolean;
 }
 
 /** The keys `PageOptions` takes, for the unknown-key check. */
@@ -63,6 +69,7 @@ export const PAGE_OPTION_KEYS = Object.keys({
   headers: true,
   basicAuth: true,
   credentialOrigins: true,
+  chromiumSandbox: true,
 } satisfies Record<keyof PageOptions, true>);
 
 /** A control character no HTTP field value may carry; a horizontal tab is the one the grammar allows. */
@@ -91,6 +98,9 @@ export function resolvePageOptions(options: PageOptions & { readonly viewport?: 
     if (typeof deviceScaleFactor !== 'number' || !Number.isFinite(deviceScaleFactor) || deviceScaleFactor <= 0) throw new ConfigurationError('INVALID_CONFIG', 'bidi({ deviceScaleFactor }) must be a number above 0');
     if (options.viewport === null) throw new ConfigurationError('INVALID_CONFIG', 'bidi({ deviceScaleFactor }) needs a viewport size; viewport: null leaves the window at its own scale');
   }
+  if (options.chromiumSandbox !== undefined && typeof options.chromiumSandbox !== 'boolean') {
+    throw new ConfigurationError('INVALID_CONFIG', `bidi({ chromiumSandbox }) must be a boolean, got ${JSON.stringify(options.chromiumSandbox)}`);
+  }
   return {
     ...(initScripts === undefined ? {} : { initScripts: [...initScripts] }),
     ...(locale === undefined ? {} : { locale }),
@@ -100,6 +110,7 @@ export function resolvePageOptions(options: PageOptions & { readonly viewport?: 
     ...(options.reducedMotion === undefined ? {} : { reducedMotion: options.reducedMotion }),
     ...(deviceScaleFactor === undefined ? {} : { deviceScaleFactor }),
     ...resolveCredentialOptions(options),
+    ...(options.chromiumSandbox === undefined ? {} : { chromiumSandbox: options.chromiumSandbox }),
   };
 }
 

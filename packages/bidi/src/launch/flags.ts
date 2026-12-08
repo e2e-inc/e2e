@@ -60,9 +60,12 @@ const CHROMIUM_ARGS = [
   ].join(',')}`,
   '--enable-features=CDPScreenshotNewSurface',
   '--enable-unsafe-swiftshader',
-  // As @e2e-dev/web defaults it: the sandbox stays on, except on Linux, where containers and CI runners often cannot start it.
-  ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
 ];
+
+/** Whether Chromium runs with its OS sandbox when `bidi({ chromiumSandbox })` is not set, as `@e2e-dev/web` defaults it: on, except on Linux, where containers and CI runners often cannot start it. */
+export function defaultChromiumSandbox(platform: NodeJS.Platform = process.platform): boolean {
+  return platform !== 'linux';
+}
 
 /** The Firefox preferences an automated profile takes, beside the Remote Agent's recommended set, which it applies on start. */
 const FIREFOX_PREFS: Readonly<Record<string, string | number | boolean>> = {
@@ -171,10 +174,11 @@ const FIREFOX_PREFS: Readonly<Record<string, string | number | boolean>> = {
   'pdfjs.disabled': true,
 };
 
-/** The arguments Chromium launches with on `profile`: the switches above, and its DevTools endpoint on a free port. */
-export function chromiumArgs(profile: string, headed: boolean, extra: readonly string[]): string[] {
+/** The arguments Chromium launches with on `profile`: the switches above, `--no-sandbox` unless `sandbox`, and its DevTools endpoint on a free port. */
+export function chromiumArgs(profile: string, headed: boolean, extra: readonly string[], sandbox = defaultChromiumSandbox()): string[] {
   return [
     ...CHROMIUM_ARGS,
+    ...(sandbox ? [] : ['--no-sandbox']),
     '--remote-debugging-port=0',
     `--user-data-dir=${profile}`,
     ...(headed ? [] : ['--headless', '--hide-scrollbars', '--mute-audio', '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4']),

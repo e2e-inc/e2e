@@ -109,6 +109,7 @@ needs chromedriver, geckodriver, or Playwright.
 | `connect` | `{ cdpEndpoint, reconnectEndpoint? }`, see [Attach to a running Chromium](#attach-to-a-running-chromium) | none |
 | `executablePath` | `string`, absolute or from the project root | the pinned build |
 | `args` | `string[]`, extra browser arguments | `[]` |
+| `chromiumSandbox` | whether Chromium runs with its OS sandbox | `true`, `false` on Linux |
 | `viewport` | `{ width, height }` in CSS pixels, or `null` for the window's size | `1280` by `720` |
 | `deviceScaleFactor` | device pixels per CSS pixel; needs a `viewport` size | `1` |
 | `locale` | a BCP 47 tag, such as `'de-DE'` | the browser's |
