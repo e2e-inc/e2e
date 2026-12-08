@@ -31,6 +31,8 @@ import {
   type EngineInitInfo,
   type EngineObserveOptions,
   type EnginePrepareInfo,
+  type EnginePrepareResult,
+  type EngineFinishInfo,
   type EngineScreenshotOptions,
   type EngineSnapshot,
   type EngineState,
@@ -56,6 +58,7 @@ import { withLibraryCheck } from './install/host-libraries.ts';
 import { doctorBrowser, ensureBrowser, installedExecutable, pinnedVersion } from './install/index.ts';
 import { launchBrowser, type LaunchedBrowser } from './launch/launch.ts';
 import { installPreloadScripts } from './page-lib.ts';
+import { RemoteBrowsers } from './remote.ts';
 import { BidiError } from './protocol/connection.ts';
 import { BidiNetwork } from './network.ts';
 import { locateInTab, observeTab, type ReadContext } from './read.ts';
@@ -138,21 +141,26 @@ export class BidiSurface {
   private readonly unremoved = new Set<string>();
   /** How `init` launched the browser, so an attempt can launch it again when it went away. */
   private relaunch: ((signal: AbortSignal) => Promise<LaunchedBrowser>) | undefined;
+  /** Where the browsers come from when the engine attaches instead of launching: a provider's leases, or `connect`. */
+  readonly remote: RemoteBrowsers | undefined;
 
   constructor(private readonly options: ResolvedBidiOptions) {
     this.viewport = options.viewport;
+    this.remote = options.remote === undefined ? undefined : new RemoteBrowsers(options.remote);
   }
 
   // --- run and worker lifecycle ---
 
   /** Installs the pinned browser build the run takes (Chromium's headless shell unless it is headed), unless `executablePath` names one. */
-  async prepare(info: EnginePrepareInfo): Promise<void> {
+  async prepare(info: EnginePrepareInfo): Promise<EnginePrepareResult | void> {
+    if (this.remote !== undefined) return this.remote.prepare(info);
     if (this.options.executablePath !== undefined) return;
     await ensureBrowser(this.options.browser, info.headed, { env: info.env, log: info.log, signal: info.signal });
   }
 
   /** For `e2e doctor`: whether a run has a browser to start. */
   doctor(info: EngineDoctorInfo): Promise<readonly EngineDoctorCheck[]> {
+    if (this.remote !== undefined) return Promise.resolve([this.remote.doctorCheck()]);
     if (this.options.executablePath !== undefined) {
       const executable = path.resolve(info.projectRoot, this.options.executablePath);
       if (!isExecutableFile(executable)) {
@@ -163,10 +171,19 @@ export class BidiSurface {
     return doctorBrowser(this.options.browser, info.headed, info.env).then((check) => [check]);
   }
 
-  /** Launches the worker's browser. */
+  /** Releases the browsers `prepare` leased, once the run is over; a launch or a `connect` has nothing to release. */
+  async finish(info: EngineFinishInfo): Promise<void> {
+    await this.remote?.finish(info);
+  }
+
+  /** Launches the worker's browser, or attaches to it; a browser per attempt is attached in `startAttempt` instead. */
   async init(info: EngineInitInfo): Promise<void> {
     this.projectRoot = info.projectRoot;
     this.appInfo = info.app;
+    if (this.remote !== undefined) {
+      await this.initRemote(this.remote, info);
+      return;
+    }
     const executable =
       this.options.executablePath !== undefined
         ? path.resolve(info.projectRoot, this.options.executablePath)
@@ -186,6 +203,41 @@ export class BidiSurface {
     if (this.options.executablePath === undefined && !browser.version.startsWith(pinnedVersion(this.options.browser).split('.')[0]!)) {
       info.log(`${this.options.browser} reports version ${browser.version}`);
     }
+  }
+
+  /** Attaches the worker's shared browser, and attaches again for an attempt that finds it gone; nothing yet when each attempt has its own. */
+  private async initRemote(remote: RemoteBrowsers, info: EngineInitInfo): Promise<void> {
+    remote.init(info);
+    if (remote.perAttempt) return;
+    this.relaunch = (signal) => remote.attachShared(signal);
+    await this.start(() => remote.attachShared(info.signal));
+  }
+
+  /**
+   * Ends an attempt that had a browser of its own: removes its user context,
+   * detaches, and gives the lease back, every step attempted whatever the
+   * earlier ones did.
+   */
+  private async endAttemptBrowser(remote: RemoteBrowsers, userContext: string | undefined, context: EngineCleanupContext): Promise<void> {
+    const browser = this.browser;
+    this.browser = undefined;
+    for (const stop of this.stopListening) stop();
+    this.stopListening = [];
+    this.unremoved.clear();
+    try {
+      if (browser?.running === true && userContext !== undefined) {
+        const removal = browser.connection.send('browser.removeUserContext', { userContext });
+        await withTimeout(removal, Math.max(1, context.timeoutMs), () => new Error('removing the user context timed out')).catch(() => undefined);
+      }
+      await browser?.close();
+    } finally {
+      await remote.endAttempt(context);
+    }
+  }
+
+  /** The attempt running now, for what records it beside the surface (a provider's recording). */
+  attemptContext(): EngineAttemptContext | undefined {
+    return this.attempt;
   }
 
   /** Launches the browser and follows its events. */
@@ -229,7 +281,11 @@ export class BidiSurface {
     this.stopListening = [];
     const browser = this.browser;
     this.browser = undefined;
-    await browser?.close();
+    try {
+      await browser?.close();
+    } finally {
+      await this.remote?.dispose(context);
+    }
   }
 
   /** Subscribes to the events the surface follows and routes them. */
@@ -339,6 +395,10 @@ export class BidiSurface {
   async startAttempt(context: EngineAttemptContext): Promise<void> {
     const generation = (this.generation += 1);
     await this.ensureRunning();
+    if (this.remote?.perAttempt === true) {
+      const remote = this.remote;
+      await this.start(() => remote.attachForAttempt(context));
+    }
     // A relaunch that outlived the launch timeout: the harness has ended this attempt, so nothing of it is installed.
     if (generation !== this.generation || context.signal.aborted) throw superseded();
     this.attempt = context;
@@ -364,6 +424,10 @@ export class BidiSurface {
     this.attempt = undefined;
     this.dialogs.reset();
     await this.network.detach().catch(() => undefined);
+    if (this.remote?.perAttempt === true) {
+      await this.endAttemptBrowser(this.remote, userContext, context);
+      return;
+    }
     if (userContext !== undefined) this.unremoved.add(userContext);
     if (this.unremoved.size === 0 || this.browser?.running !== true) return;
     const removals = Promise.allSettled([...this.unremoved].map((each) => this.removeUserContext(each)));

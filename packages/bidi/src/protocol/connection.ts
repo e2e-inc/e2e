@@ -114,6 +114,17 @@ export class BidiConnection {
     return () => this.closeHandlers.delete(handler);
   }
 
+  /**
+   * Rejects every command in flight with the connection's closed error and
+   * keeps the connection open: a transport that reconnects calls it when the
+   * link under it dropped, since no answer to those commands will come.
+   */
+  rejectPending(reason: string | undefined): void {
+    const error = new BidiClosedError(reason);
+    for (const pending of this.pending.values()) pending.reject(error);
+    this.pending.clear();
+  }
+
   /** Closes the transport; pending commands reject. */
   close(): void {
     if (this.isClosed) return;

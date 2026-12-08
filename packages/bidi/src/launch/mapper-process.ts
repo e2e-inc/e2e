@@ -16,6 +16,25 @@ import { openSocket, textOf } from '../protocol/socket.ts';
 export const MAPPER_READY = '{"e2e":"ready"}';
 
 /**
+ * The environment variable that carries the CDP handshake headers (a hosted
+ * browser's API key) to the mapper as JSON: never its command line, which
+ * any process on the machine can read.
+ */
+export const MAPPER_HEADERS_ENV = 'E2E_BIDI_CDP_HEADERS';
+
+/** The handshake headers the parent handed over, or undefined when there are none it can read. */
+function handshakeHeaders(): Record<string, string> | undefined {
+  const raw = process.env[MAPPER_HEADERS_ENV];
+  if (raw === undefined || raw === '') return undefined;
+  // oxlint-disable-next-line e2e/no-unchecked-json -- the parent's own serialized headers, checked entry by entry below
+  const parsed: unknown = JSON.parse(raw);
+  if (typeof parsed !== 'object' || parsed === null) return undefined;
+  const headers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(parsed)) if (typeof value === 'string') headers[name] = value;
+  return headers;
+}
+
+/**
  * The rejection the mapper leaves unhandled when a tab closes while its
  * auto-attach is in flight; nothing waits on that call, so it is dropped.
  */
@@ -129,7 +148,7 @@ async function serve(cdpUrl: string): Promise<void> {
   const [{ BidiServer }, { MapperCdpConnection }, socket] = await Promise.all([
     import('chromium-bidi/out/Default/gen/src/bidiMapper/BidiMapper.js'),
     import('chromium-bidi/out/Default/gen/src/cdp/CdpConnection.js'),
-    openSocket(cdpUrl, new AbortController().signal),
+    openSocket(cdpUrl, new AbortController().signal, handshakeHeaders()),
   ]);
   socket.on('error', (cause) => {
     process.stderr.write(`chromium-bidi: the CDP connection failed: ${cause.message}\n`);

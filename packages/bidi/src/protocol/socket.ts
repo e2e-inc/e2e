@@ -13,19 +13,23 @@ import type { BidiTransport } from './connection.ts';
 /** The largest message taken from a browser: a full-page screenshot comes whole in one message. */
 const MAX_MESSAGE = 256 * 1024 * 1024;
 
-/** Opens a WebSocket to the browser at `url`, offering no compression. Resolves once it is open. */
-export function openSocket(url: string, signal: AbortSignal): Promise<WebSocket> {
+/**
+ * Opens a WebSocket to the browser at `url`, offering no compression, with
+ * `headers` on the handshake (a hosted browser's API key). Resolves once it
+ * is open.
+ */
+export function openSocket(url: string, signal: AbortSignal, headers?: Readonly<Record<string, string>>): Promise<WebSocket> {
   return new Promise((resolve, reject) => {
     const cancelled = (): Error => (signal.reason instanceof Error ? signal.reason : new Error('the connection was cancelled'));
     if (signal.aborted) {
       reject(cancelled());
       return;
     }
-    const socket = new WebSocket(url, { perMessageDeflate: false, maxPayload: MAX_MESSAGE });
+    const socket = new WebSocket(url, { perMessageDeflate: false, maxPayload: MAX_MESSAGE, ...(headers === undefined ? {} : { headers: { ...headers } }) });
     // Listening before anything can terminate the socket: `ws` emits an error for a handshake cut short, which would otherwise go unhandled.
     socket.once('error', (cause) => {
       signal.removeEventListener('abort', aborted);
-      reject(new Error(`the browser's WebSocket at ${url} failed to open: ${cause.message}`));
+      reject(new Error(`the browser's WebSocket at ${redactUrl(url)} failed to open: ${cause.message}`));
     });
     const aborted = (): void => {
       reject(cancelled());
@@ -40,6 +44,19 @@ export function openSocket(url: string, signal: AbortSignal): Promise<WebSocket>
       resolve(socket);
     });
   });
+}
+
+/**
+ * `url` without what can carry a hosted session's token: its query, its
+ * fragment, and any user info. A local endpoint has none of them.
+ */
+export function redactUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname}${parsed.search === '' ? '' : '?…'}`;
+  } catch {
+    return 'the endpoint';
+  }
 }
 
 /** A message as text; `ws` hands a text message over as its bytes. */

@@ -4,8 +4,9 @@
  * which browser the engine launches and how it reads pages.
  */
 
-import { ConfigurationError, rejectUnknownKeys } from '@e2e-dev/core/engine';
+import { ConfigurationError, rejectUnknownKeys, type BrowserProvider } from '@e2e-dev/core/engine';
 import type { BrowserName } from './install/index.ts';
+import { resolveRemoteSource, type BidiConnectOptions, type RemoteSource } from './remote.ts';
 
 /** A viewport size in CSS pixels. */
 export interface ViewportSize {
@@ -18,8 +19,16 @@ export interface ViewportSize {
  * so values read straight from `process.env` need no conditional spread.
  */
 export interface BidiOptions {
-  /** The browser to launch: `'chromium'` (Chrome for Testing, through the chromium-bidi mapper) or `'firefox'`. Default `'chromium'`. */
-  readonly browser?: BrowserName | undefined;
+  /**
+   * The browser to launch: `'chromium'` (Chrome for Testing, through the
+   * chromium-bidi mapper) or `'firefox'`. Default `'chromium'`. A
+   * `BrowserProvider` leases hosted Chromium browsers instead, the same
+   * providers `web({ browser })` takes: one per worker slot, or one per
+   * attempt, each attached to over CDP and released when its scope ends.
+   */
+  readonly browser?: BrowserName | BrowserProvider | undefined;
+  /** Attach to a Chromium that runs elsewhere over its DevTools endpoint instead of launching one. Excludes a provider in `browser`. */
+  readonly connect?: BidiConnectOptions | undefined;
   /**
    * The browser executable to launch instead of the pinned build the engine
    * downloads: absolute, or relative to the project root.
@@ -46,6 +55,7 @@ const OPTION_KEYS = Object.keys({
   viewport: true,
   testIdAttribute: true,
   settle: true,
+  connect: true,
 } satisfies Record<keyof BidiOptions, true>);
 
 /** The options with defaults applied. */
@@ -56,6 +66,8 @@ export interface ResolvedBidiOptions {
   readonly viewport: ViewportSize;
   readonly testIdAttribute: string;
   readonly settleMs: number;
+  /** Where the browsers come from when the engine does not launch them. */
+  readonly remote?: RemoteSource;
 }
 
 const DEFAULT_VIEWPORT: ViewportSize = { width: 1280, height: 720 };
@@ -90,9 +102,10 @@ function windowsTrim(argument: string): string {
 export function resolveOptions(options: BidiOptions): ResolvedBidiOptions {
   if (typeof options !== 'object' || options === null) throw new ConfigurationError('INVALID_CONFIG', 'bidi() takes an options object');
   rejectUnknownKeys('bidi()', options, OPTION_KEYS);
-  // Only a missing value defaults: a null one (from JSON an agent wrote for e2e mcp) is a config error.
-  const browser = options.browser === undefined ? 'chromium' : options.browser;
-  if (browser !== 'chromium' && browser !== 'firefox') throw new ConfigurationError('INVALID_CONFIG', `bidi({ browser }) is 'chromium' or 'firefox', not ${JSON.stringify(browser)}`);
+  const remote = resolveRemoteSource(options);
+  // Only a missing value defaults: a null one (from JSON an agent wrote for e2e mcp) is a config error. A provider leases Chromium.
+  const browser = options.browser === undefined || remote !== undefined ? 'chromium' : options.browser;
+  if (browser !== 'chromium' && browser !== 'firefox') throw new ConfigurationError('INVALID_CONFIG', `bidi({ browser }) is 'chromium' or 'firefox' (or a browser provider), not ${JSON.stringify(browser)}`);
   if (options.executablePath !== undefined && (typeof options.executablePath !== 'string' || options.executablePath.trim() === '')) {
     throw new ConfigurationError('INVALID_CONFIG', 'bidi({ executablePath }) takes the path of a browser executable');
   }
@@ -113,6 +126,7 @@ export function resolveOptions(options: BidiOptions): ResolvedBidiOptions {
     viewport: { width: viewport.width, height: viewport.height },
     testIdAttribute,
     settleMs: settle === false ? 0 : settle,
+    ...(remote === undefined ? {} : { remote }),
   };
 }
 

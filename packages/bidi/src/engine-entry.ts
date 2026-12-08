@@ -11,5 +11,16 @@ export { bidi as default } from './engine.ts';
 export type { BidiOptions, ViewportSize } from './options.ts';
 export type { BrowserName } from './install/index.ts';
 export type { Dialog, DialogHandler } from './dialogs.ts';
+export type { BidiConnectOptions, CdpEndpointResolver } from './remote.ts';
+export type {
+  BrowserDownloadContext,
+  BrowserLease,
+  BrowserProvider,
+  BrowserProviderDownloads,
+  BrowserProviderScope,
+  BrowserReleaseContext,
+  BrowserRequest,
+  CdpTarget,
+} from '@e2e-dev/core/engine';
 export type { BidiApp, BidiBrowser, BidiBrowserExpectation, BidiBrowserTab, BidiFixtures, Cookie, CookieFields, CookieFilter, FrameScreen } from './fixtures.ts';
 export type { PageResponse, RouteContinueOverrides, RouteFulfillResponse, RouteMatcher, WebRequest, WebRoute } from './fixtures.ts';

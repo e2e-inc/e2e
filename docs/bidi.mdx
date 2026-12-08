@@ -100,7 +100,8 @@ needs chromedriver, geckodriver, or Playwright.
 
 | Option | Type | Default |
 | --- | --- | --- |
-| `browser` | `'chromium' \| 'firefox'` | `'chromium'` |
+| `browser` | `'chromium' \| 'firefox' \| BrowserProvider` | `'chromium'` |
+| `connect` | `{ cdpEndpoint, reconnectEndpoint? }`, see [Attach to a running Chromium](#attach-to-a-running-chromium) | none |
 | `executablePath` | `string`, absolute or from the project root | the pinned build |
 | `args` | `string[]`, extra browser arguments | `[]` |
 | `viewport` | `{ width, height }` in CSS pixels | `1280` by `720` |
@@ -109,6 +110,60 @@ needs chromedriver, geckodriver, or Playwright.
 
 `args` can't set the profile, the debugging endpoint, or headless mode: the
 engine owns those. Run with `--headed` to see the browser.
+
+There's no WebKit: WebKit has no WebDriver BiDi endpoint, so
+`bidi({ browser: 'webkit' })` is a config error. Use
+[`web({ browser: 'webkit' })`](/web) for WebKit.
+
+## Use a hosted browser
+
+Pass a `BrowserProvider` as `browser` to run on hosted Chromium. It's the
+same provider `web({ browser })` takes, so every
+[browser integration](/integrations) works here, and you don't need
+`@e2e-dev/web` installed:
+
+```ts title="e2e.config.ts"
+import { bidi } from '@e2e-dev/bidi';
+import { kernel } from '@e2e-dev/kernel';
+
+export default {
+  targets: [{ name: 'kernel', engine: bidi({ browser: kernel() }), app: { url: 'https://staging.example.com' } }],
+};
+```
+
+The engine attaches to each leased browser over CDP through the
+chromium-bidi mapper. Leases follow the provider's `scope`, as on the web
+engine (see [Hosted browsers](/reference/web#hosted-browsers)):
+
+- `worker` leases one browser per worker before the run, each attempt in a
+  user context of its own, and releases them after it. A worker whose
+  browser drops leases a replacement for its next attempt.
+- `attempt` leases a fresh browser per attempt. When the connection drops
+  mid-attempt, the next command reattaches through the lease's
+  `reconnectEndpoint` and carries on in the same tabs. A command that was in
+  flight fails and isn't sent again.
+
+A provider's `cdpHeaders` go on the DevTools handshake, and its `record`
+records the attempt's video in place of the engine. Providers serve
+Chromium only, so `executablePath` and `args` are config errors beside
+one.
+
+## Attach to a running Chromium
+
+`connect` attaches to a Chromium you started with a DevTools port, here or
+on another machine, instead of launching one. `cdpEndpoint` resolves a
+`ws://`, `wss://`, or `http://` endpoint, alone or as
+`{ endpoint, headers }`:
+
+```ts title="e2e.config.ts"
+bidi({ connect: { cdpEndpoint: async () => process.env.CHROME_CDP_URL! } });
+```
+
+The engine calls `cdpEndpoint` once per worker, and again when an attempt
+finds the browser gone. Add `reconnectEndpoint` to give each attempt a
+fresh browser: `cdpEndpoint` is called at every attempt start, and
+`reconnectEndpoint` names the same browser again after the connection
+drops. Detaching never closes the browser; whoever started it ends it.
 
 ## Write a test
 
@@ -154,8 +209,7 @@ See [Authentication](/authentication).
 - `request.postData` of a navigation POST a route holds on Chromium is
   `undefined`: the browser doesn't send that body to a route
   ([puppeteer#15607](https://github.com/puppeteer/puppeteer/issues/15607))
-- `app.permissions`, emulation (geolocation, locale, color scheme), and
-  hosted browser providers
+- `app.permissions`, and emulation (geolocation, locale, color scheme)
 - An HTML drag starts in the page: the drag events it fires aren't trusted,
   so an app that checks `event.isTrusted` on them ignores the drop
 

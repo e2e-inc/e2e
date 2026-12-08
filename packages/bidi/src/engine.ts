@@ -23,6 +23,7 @@ import {
 import { createBrowserFixture } from './browser.ts';
 import type { BidiFixtures } from './fixtures.ts';
 import { resolveOptions, type BidiOptions } from './options.ts';
+import { providerVideo } from './provider-video.ts';
 import { BidiSurface } from './surface.ts';
 
 /**
@@ -52,6 +53,7 @@ export function bidi(options: BidiOptions = {}): BidiEngine {
     spiVersion: 1,
     platform: 'web',
     prepare: (info) => surface.prepare(info),
+    finish: (info) => surface.finish(info),
     doctor: (info) => surface.doctor(info),
     init: (info) => surface.init(info),
     startAttempt: (context) => surface.startAttempt(context),
@@ -89,6 +91,8 @@ export function bidi(options: BidiOptions = {}): BidiEngine {
     },
     artifacts: {
       screenshot: (label, operation, screenshotOptions) => surface.screenshot(label, operation, screenshotOptions),
+      // A provider that records its browsers records the attempt in place of the engine.
+      ...providerVideo(surface),
     },
     fixtures: {
       browser: (context) => createBrowserFixture(surface, context),

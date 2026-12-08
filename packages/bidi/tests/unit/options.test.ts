@@ -48,7 +48,8 @@ describe('resolveOptions', () => {
   });
 
   it.each([
-    [{ browser: 'webkit' }, /'chromium' or 'firefox'/],
+    [{ browser: 'webkit' }, /WebKit has no WebDriver BiDi endpoint/],
+    [{ browser: 'safari' }, /'chromium' or 'firefox'/],
     [{ executablePath: ' ' }, /executablePath/],
     [{ args: ['--user-data-dir=/tmp/x'] }, /fresh profile/],
     [{ args: ['-profile'] }, /fresh profile/],

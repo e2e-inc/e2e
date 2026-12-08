@@ -1,0 +1,151 @@
+/**
+ * The transport that outlives its link: a dropped link fails what was in
+ * flight, the next command opens a new link, the session's state is sent on
+ * it again, and ids the new link gives back are mapped to the ones the
+ * engine holds.
+ */
+
+import { describe, expect, it } from 'vitest';
+import { BidiClosedError, BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
+import { ReconnectingTransport, type BidiLink } from '../../src/protocol/reconnect.ts';
+
+/** A link to a fake browser that numbers what it adds per link, holds back commands named in `hold`, and can be dropped. */
+function fakeLink(name: string, hold: ReadonlySet<string> = new Set()) {
+  const received: { method: string; params: Record<string, unknown> }[] = [];
+  let receive: (message: string) => void = () => undefined;
+  const closeHandlers: ((reason?: string) => void)[] = [];
+  let closed = false;
+  const transport: BidiTransport = {
+    send: (text) => {
+      const { id, method, params } = JSON.parse(text) as { id: number; method: string; params: Record<string, unknown> };
+      received.push({ method, params });
+      if (hold.has(method)) return;
+      const result =
+        method === 'session.subscribe' ? { subscription: `${name}-sub` } : method === 'script.addPreloadScript' ? { script: `${name}-script-${received.length}` } : { on: name };
+      void Promise.resolve().then(() => receive(JSON.stringify({ type: 'success', id, result })));
+    },
+    onMessage: (handler) => {
+      receive = handler;
+    },
+    onClose: (handler) => {
+      closeHandlers.push(handler);
+    },
+    close: () => {
+      closed = true;
+    },
+  };
+  const link: BidiLink = { transport, close: () => transport.close() };
+  return {
+    link,
+    received,
+    methods: () => received.map((each) => each.method),
+    drop: (reason: string) => {
+      for (const handler of closeHandlers) handler(reason);
+    },
+    emit: (method: string, params: unknown) => receive(JSON.stringify({ type: 'event', method, params })),
+    get closed() {
+      return closed;
+    },
+  };
+}
+
+function connect(first: ReturnType<typeof fakeLink>, reopen: (signal: AbortSignal) => Promise<BidiLink>, timeoutMs = 5_000) {
+  let connection: BidiConnection | undefined;
+  const transport = new ReconnectingTransport(first.link, { reopen, timeoutMs, onDrop: (reason) => connection?.rejectPending(reason) });
+  connection = new BidiConnection(transport);
+  return { connection, transport };
+}
+
+describe('ReconnectingTransport', () => {
+  it('fails what was in flight, reconnects on the next command, and sends the session state again with ids mapped', async () => {
+    const first = fakeLink('one', new Set(['browsingContext.locateNodes']));
+    const second = fakeLink('two');
+    const { connection, transport } = connect(first, async () => second.link);
+    const events: unknown[] = [];
+    connection.on('browsingContext.load', (params) => events.push(params));
+
+    await connection.send('session.subscribe', { events: ['browsingContext.load'] });
+    const { script } = await connection.send('script.addPreloadScript', { functionDeclaration: '() => {}' });
+    expect(script).toBe('one-script-2');
+    await connection.send('browsingContext.setViewport', { context: 'tab', viewport: { width: 1, height: 1 } });
+    await connection.send('browsingContext.setViewport', { context: 'tab', viewport: { width: 800, height: 600 } });
+    const inFlight = connection.send('browsingContext.locateNodes', { context: 'tab', locator: { type: 'css', value: 'a' } });
+
+    first.drop('the mapper exited');
+    await expect(inFlight).rejects.toBeInstanceOf(BidiClosedError);
+    expect(first.closed).toBe(true);
+    expect(connection.closed).toBe(false);
+
+    await expect(connection.send('browsingContext.getTree', {})).resolves.toEqual({ on: 'two' });
+    expect(transport.reconnects).toBe(1);
+    expect(second.methods()).toEqual(['session.subscribe', 'script.addPreloadScript', 'browsingContext.setViewport', 'browsingContext.getTree']);
+    expect(second.received[2]?.params).toEqual({ context: 'tab', viewport: { width: 800, height: 600 } });
+
+    // The engine still holds the first link's id; the new link knows the script by its own.
+    await connection.send('script.removePreloadScript', { script });
+    expect(second.received.at(-1)).toEqual({ method: 'script.removePreloadScript', params: { script: 'two-script-2' } });
+
+    second.emit('browsingContext.load', { context: 'tab' });
+    expect(events).toEqual([{ context: 'tab' }]);
+
+    // A removed script is no longer sent again after a second drop.
+    const third = fakeLink('three');
+    (transport as unknown as { options: { reopen: () => Promise<BidiLink> } }).options.reopen = async () => third.link;
+    second.drop('again');
+    await connection.send('browsingContext.getTree', {});
+    expect(third.methods()).toEqual(['session.subscribe', 'browsingContext.setViewport', 'browsingContext.getTree']);
+  });
+
+  it('queues the commands sent while it reconnects and sends them in order once the state is in place', async () => {
+    const first = fakeLink('one');
+    const second = fakeLink('two');
+    let open: (link: BidiLink) => void = () => undefined;
+    const { connection } = connect(first, () => new Promise((resolve) => (open = resolve)));
+    await connection.send('session.subscribe', { events: ['log.entryAdded'] });
+    first.drop('gone');
+    const a = connection.send('browsingContext.getTree', { maxDepth: 1 });
+    const b = connection.send('browsingContext.getTree', { maxDepth: 2 });
+    await Promise.resolve();
+    open(second.link);
+    await expect(Promise.all([a, b])).resolves.toEqual([{ on: 'two' }, { on: 'two' }]);
+    expect(second.received.map((each) => `${each.method} ${JSON.stringify(each.params)}`)).toEqual([
+      'session.subscribe {"events":["log.entryAdded"]}',
+      'browsingContext.getTree {"maxDepth":1}',
+      'browsingContext.getTree {"maxDepth":2}',
+    ]);
+  });
+
+  it('closes the connection for good, saying why, when the reconnect fails', async () => {
+    const first = fakeLink('one');
+    const { connection } = connect(first, async () => {
+      throw new Error('the browser is gone');
+    });
+    const reasons: (string | undefined)[] = [];
+    connection.onClose((reason) => reasons.push(reason));
+    first.drop('code 1006');
+    await expect(connection.send('browsingContext.getTree', {})).rejects.toThrow(/dropped \(code 1006\) and reconnecting failed: the browser is gone/);
+    expect(connection.closed).toBe(true);
+    expect(reasons).toHaveLength(1);
+  });
+
+  it('gives up a reconnect that takes longer than its timeout', async () => {
+    const first = fakeLink('one');
+    const { connection } = connect(first, () => new Promise(() => undefined), 50);
+    first.drop('gone');
+    await expect(connection.send('browsingContext.getTree', {})).rejects.toThrow(/no new connection within 50ms/);
+  });
+
+  it('closes the current link and never reconnects once the engine closed it', async () => {
+    const first = fakeLink('one');
+    let reopened = 0;
+    const { connection } = connect(first, async () => {
+      reopened += 1;
+      return fakeLink('two').link;
+    });
+    connection.close();
+    expect(first.closed).toBe(true);
+    first.drop('closed');
+    await expect(connection.send('browsingContext.getTree', {})).rejects.toBeInstanceOf(BidiClosedError);
+    expect(reopened).toBe(0);
+  });
+});
