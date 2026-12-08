@@ -598,6 +598,35 @@ describe('requests', () => {
     await expect(network.waitForIdle(tab, network.documentMark(tab, replaced), new Deadline(200), new AbortController().signal, 'browser.goto')).rejects.toThrow('1 request still open (http://app.test/frame)');
   });
 
+  it("credits the quiet the kept document already had after a navigation to a fragment", async () => {
+    const { network, emit, tab } = await setup();
+    emit('network.beforeRequestSent', requestEvent('doc1', 'http://app.test/', { navigation: 'n1' }));
+    emit('network.responseCompleted', responseEvent('doc1', 'http://app.test/'));
+    emit('network.beforeRequestSent', requestEvent('r1', 'http://app.test/data.json'));
+    emit('network.responseCompleted', responseEvent('r1', 'http://app.test/data.json'));
+    await settle();
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    const fragment = network.mark();
+    const started = Date.now();
+    await network.waitForIdle(tab, network.documentMark(tab, fragment), new Deadline(300), new AbortController().signal, 'browser.goto');
+    expect(Date.now() - started).toBeLessThan(100);
+  });
+
+  it("waits out only the rest of the quiet period when the kept document's last request ended lately", async () => {
+    const { network, emit, tab } = await setup();
+    emit('network.beforeRequestSent', requestEvent('doc1', 'http://app.test/', { navigation: 'n1' }));
+    emit('network.responseCompleted', responseEvent('doc1', 'http://app.test/'));
+    emit('network.beforeRequestSent', requestEvent('r1', 'http://app.test/data.json'));
+    await settle();
+    const ended = Date.now();
+    emit('network.responseCompleted', responseEvent('r1', 'http://app.test/data.json'));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const fragment = network.mark();
+    await network.waitForIdle(tab, network.documentMark(tab, fragment), new Deadline(2_000), new AbortController().signal, 'browser.goto');
+    expect(Date.now() - ended).toBeGreaterThanOrEqual(495);
+    expect(Date.now() - ended).toBeLessThan(650);
+  });
+
   it('times out an idle wait naming what is still open', async () => {
     const { network, emit, tab } = await setup();
     const since = network.mark();

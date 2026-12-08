@@ -235,6 +235,15 @@ describe.each(['chromium', 'firefox'] as const)('%s', (browser) => {
     expect(await inPage(surface, 'window.slow')).toBe('late');
   });
 
+  it('returns at once from a networkidle navigation to a fragment of a page that was already idle', async () => {
+    const surface = await started();
+    await surface.open(`${origin}/`, operation());
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    const begun = Date.now();
+    await gotoNetworkIdle(surface, surface.network, surface.shownTab(), `${origin}/#foo`, { signal, timeoutMs: 300, runId: 'run', attemptId: 'a', origin: 'test' });
+    expect(Date.now() - begun).toBeLessThan(300);
+  });
+
   it('sends a multipart upload with a binary file to the server as the page sent it, through route.fetch()', async () => {
     const uploads: Buffer[] = [];
     paths.set('/upload', (request, response) => {

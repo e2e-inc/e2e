@@ -200,6 +200,8 @@ export class BidiNetwork {
   private readonly routeAborts = new WeakMap<Tab, string>();
   /** The sequence of the newest request for each tab's own document (its first hop), for an idle wait that counts that document's requests. */
   private readonly documents = new WeakMap<Tab, number>();
+  /** When the last request of each tab's current document ended, and that request's sequence: the quiet the document already had. */
+  private readonly lastEnded = new WeakMap<Tab, { readonly sequence: number; readonly at: number }>();
 
   constructor(private readonly host: NetworkHost) {}
 
@@ -432,9 +434,12 @@ export class BidiNetwork {
    * ended once its headers arrived.
    *
    * As in Playwright, the quiet is a 500ms timer started when the last
-   * request ended (or when the wait starts with none open), in the event
-   * that says so, not a clock a poll reads: a test that starts its own 500ms
-   * timer before it lets the last request end sees that timer fire first.
+   * request ended, in the event that says so, not a clock a poll reads: a
+   * test that starts its own 500ms timer before it lets the last request end
+   * sees that timer fire first. A wait that starts with none open counts the
+   * quiet since the last counted request ended (a document a fragment
+   * navigation kept may have been idle for a while), else starts the timer
+   * then.
    */
   async waitForIdle(tab: Tab, since: number, deadline: Deadline, signal: AbortSignal, api: string): Promise<void> {
     const counted = (flight: InFlight): boolean => flight.record.tab === tab && flight.record.sequence > since;
@@ -445,9 +450,9 @@ export class BidiNetwork {
     const idle = new Promise<void>((resolve) => {
       quiet = resolve;
     });
-    const restart = (): void => {
+    const restart = (quietFor = 0): void => {
       clearTimeout(timer);
-      timer = open.length === 0 ? setTimeout(quiet, IDLE_MS) : undefined;
+      timer = open.length === 0 ? setTimeout(quiet, Math.max(0, IDLE_MS - quietFor)) : undefined;
     };
     const onFlight = (flight: InFlight): void => {
       if (!counted(flight)) return;
@@ -457,7 +462,8 @@ export class BidiNetwork {
     this.idleWaits.add(onFlight);
     const stop = new AbortController();
     try {
-      restart();
+      const ended = this.lastEnded.get(tab);
+      restart(ended !== undefined && ended.sequence > since ? Date.now() - ended.at : 0);
       const outOfTime = sleep(deadline.remaining(), AbortSignal.any([signal, stop.signal])).then(() => {
         throw new EngineError(
           'OPERATION_TIMEOUT',
@@ -747,6 +753,10 @@ export class BidiNetwork {
     if (flight === undefined) return;
     flight.ended = true;
     this.inFlight.delete(id);
+    const { tab, sequence } = flight.record;
+    const document = this.documents.get(tab);
+    // A request of a document the tab no longer shows ends no quiet period of the current one.
+    if (document === undefined || sequence >= document) this.lastEnded.set(tab, { sequence, at: Date.now() });
     for (const wait of Array.from(this.idleWaits)) wait(flight);
   }
 
