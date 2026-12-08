@@ -303,7 +303,8 @@ async function fetchUpstream(record: RequestRecord, postBody: Buffer | undefined
   } catch (cause) {
     throw new TestError('ACTION_FAILED', `route.fetch: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
   }
-  const read: Record<string, string> = {};
+  // No prototype: a header named `__proto__` is kept as one, not taken as the record's prototype.
+  const read = Object.create(null) as Record<string, string>;
   response.headers.forEach((value, name) => {
     if (name !== 'set-cookie') read[name] = value;
   });

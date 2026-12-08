@@ -6,7 +6,7 @@ import { Deadline, type AppLogEntry } from '@e2e-dev/core/engine';
 import { describe, expect, it } from 'vitest';
 import type { EngineFixtureContext } from '@e2e-dev/core/engine';
 import { HttpCredentials } from '../../src/http-auth.ts';
-import { BidiNetwork, type NetworkHost, type RequestRecord } from '../../src/network.ts';
+import { BidiNetwork, type NetworkHost, type RequestRecord, type ResponseRecord } from '../../src/network.ts';
 import { networkMembers } from '../../src/network-fixture.ts';
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
 import { toRoutePattern } from '../../src/route-pattern.ts';
@@ -514,6 +514,40 @@ describe('requests', () => {
     await settle();
     expect(calls('network.continueRequest').map((call) => call.params['request'])).toEqual(['r1']);
     expect(seen.map((record) => [record.url, record.headers])).toEqual([['http://app.test/page.html', { accept: '*/*' }]]);
+  });
+
+  it('reads headers named after members of Object.prototype as any other, joining repeats', async () => {
+    const { network, emit } = await setup();
+    const requests: RequestRecord[] = [];
+    const responses: ResponseRecord[] = [];
+    network.onRequest((record) => requests.push(record));
+    network.onResponse((response) => responses.push(response));
+    const header = (name: string, value: string) => ({ name, value: { type: 'string', value } });
+    const request = requestEvent('r1', 'http://app.test/', { headers: { constructor: 'a', toString: 'b' } });
+    emit('network.beforeRequestSent', { ...request, request: { ...request.request, headers: [...request.request.headers, header('Constructor', 'c'), header('__proto__', 'p')] } });
+    const response = responseEvent('r1', 'http://app.test/');
+    emit('network.responseStarted', { ...response, response: { ...response.response, headers: [header('Constructor', 'metadata'), header('constructor', 'more'), header('__proto__', 'x'), header('hasOwnProperty', 'y')] } });
+    await settle();
+    expect(Object.entries(requests[0]?.headers ?? {})).toEqual([['constructor', 'a, c'], ['tostring', 'b'], ['__proto__', 'p']]);
+    expect(Object.entries(responses[0]?.headers ?? {})).toEqual([['constructor', 'metadata\nmore'], ['__proto__', 'x'], ['hasownproperty', 'y']]);
+  });
+
+  it('keeps a route.fetch() response header named __proto__ or constructor', async () => {
+    const server = createServer((_request, response) => {
+      response.writeHead(200, ['__proto__', 'x', 'constructor', 'y', 'content-type', 'text/plain']);
+      response.end('ok');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const { network, emit } = await setup();
+      const fetched: [string, string][][] = [];
+      await new RouteTable(network).add(route(network, '**/*', async (each) => { fetched.push(Object.entries((await each.fetch()).headers)); await each.continue(); }));
+      emit('network.beforeRequestSent', requestEvent('r1', `http://127.0.0.1:${String((server.address() as AddressInfo).port)}/`, { blocked: true }));
+      await waitUntil(() => fetched.length === 1);
+      expect(fetched[0]).toEqual(expect.arrayContaining([['__proto__', 'x'], ['constructor', 'y']]));
+    } finally {
+      server.close();
+    }
   });
 
   it('waits for the network to stay quiet 500ms after the last request of the tab ended', async () => {

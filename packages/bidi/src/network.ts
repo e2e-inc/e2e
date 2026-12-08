@@ -851,9 +851,14 @@ function toRecord(event: BidiEventParams<'network.beforeRequestSent'>, tab: Tab,
   };
 }
 
-/** Headers as a record of lower-cased names; several values of one name are joined with `join`, `set-cookie` always with a line break. */
+/**
+ * Headers as a record of lower-cased names; several values of one name are
+ * joined with `join`, `set-cookie` always with a line break. The record has
+ * no prototype, so a header named `constructor` or `__proto__` is a header
+ * like any other.
+ */
 function headerRecord(headers: readonly Header[], join: string): Record<string, string> {
-  const record: Record<string, string> = {};
+  const record = Object.create(null) as Record<string, string>;
   for (const header of headers) {
     const name = header.name.toLowerCase();
     const value = bytesText(header.value);
