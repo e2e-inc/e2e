@@ -306,9 +306,9 @@ open tab that was active most recently, as on `@e2e-dev/web`.
 
 Sessions work too: a setup test's `session.save()` keeps the user context's
 cookies, and the `localStorage` and IndexedDB of every origin the attempt
-loaded, open or not. A restore replaces them. The saved session has the web
-engine's format, so either engine can restore it. See
-[Authentication](/authentication).
+loaded, open or not. A restore replaces them. Each target restores the
+sessions its own setup tests saved; a state saved by another engine, such as
+`web()`, is `SESSION_MISMATCH`. See [Authentication](/authentication).
 
 ### Uploads
 
