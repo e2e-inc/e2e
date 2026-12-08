@@ -109,15 +109,17 @@ export async function actionPoint(node: Node, enabled: boolean, scroll: ScrollMo
   /**
    * The next frame, or 100 ms when none comes first: a browser throttles the
    * frames of an iframe out of view, and a loaded machine delays them.
-   * Answers whether a frame came.
+   * Answers whether a frame came. Under `browser.clock` the window's own
+   * timers are fake and may be paused, so it waits on the natives the clock
+   * keeps; whichever fires second resolves a settled promise, which does
+   * nothing.
    */
   function frameOrTimeout(win: Window): Promise<boolean> {
+    const clock = Reflect.get(win, Symbol.for('e2e.bidi.clock')) as { natives?: Pick<Window, 'requestAnimationFrame' | 'setTimeout'> } | undefined;
+    const timers = clock?.natives ?? win;
     return new Promise((resolve) => {
-      const timer = win.setTimeout(() => resolve(false), 100);
-      win.requestAnimationFrame(() => {
-        win.clearTimeout(timer);
-        resolve(true);
-      });
+      timers.setTimeout(() => resolve(false), 100);
+      timers.requestAnimationFrame(() => resolve(true));
     });
   }
 
@@ -185,15 +187,17 @@ export async function scrollNodeIntoView(node: Node, run: RunOp): Promise<'scrol
   /**
    * The next frame, or 100 ms when none comes first: a browser throttles the
    * frames of an iframe out of view, and a loaded machine delays them.
-   * Answers whether a frame came.
+   * Answers whether a frame came. Under `browser.clock` the window's own
+   * timers are fake and may be paused, so it waits on the natives the clock
+   * keeps; whichever fires second resolves a settled promise, which does
+   * nothing.
    */
   function frameOrTimeout(win: Window): Promise<boolean> {
+    const clock = Reflect.get(win, Symbol.for('e2e.bidi.clock')) as { natives?: Pick<Window, 'requestAnimationFrame' | 'setTimeout'> } | undefined;
+    const timers = clock?.natives ?? win;
     return new Promise((resolve) => {
-      const timer = win.setTimeout(() => resolve(false), 100);
-      win.requestAnimationFrame(() => {
-        win.clearTimeout(timer);
-        resolve(true);
-      });
+      timers.setTimeout(() => resolve(false), 100);
+      timers.requestAnimationFrame(() => resolve(true));
     });
   }
 

@@ -311,6 +311,7 @@ const pages = {
   // Everything on it runs on the page's time: today's date, a countdown on
   // an interval, a session timeout half an hour out, and a progress bar
   // drawn on animation frames. `browser.clock` makes each one deterministic.
+  // A button below the fold renews the session, so a tap scrolls first.
   '/clock': () => ({
     title: 'Clock',
     body: `<h1>Clock</h1>
@@ -319,7 +320,12 @@ const pages = {
        <button id="claim">Claim offer</button>
        <output aria-label="Session">Signed in</output>
        <output aria-label="Progress">0%</output>
+       <div style="height: 150vh"></div>
+       <button id="renew">Renew session</button>
        <script>
+         document.getElementById('renew').addEventListener('click', () => {
+           document.querySelector('output[aria-label="Session"]').textContent = 'Session renewed';
+         });
          document.querySelector('output[aria-label="Today"]').textContent =
            new Date().toLocaleDateString('en-US', { dateStyle: 'long', timeZone: 'UTC' });
          const offer = document.querySelector('output[aria-label="Offer"]');

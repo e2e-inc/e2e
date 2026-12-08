@@ -23,6 +23,19 @@ test.describe('browser.clock', { platforms: ['web'], tags: ['browser'] }, () => 
     await expect(screen.getByLabel('Session')).toHaveText('Session expired');
   });
 
+  test('a paused clock leaves taps and scrolls working', async ({ app, screen, browser }) => {
+    await browser.clock.install({ time: new Date('2024-02-02T08:00:00Z') });
+    await browser.clock.pauseAt(new Date('2024-02-02T09:00:00Z'));
+    await app.open('/clock');
+    // Below the fold: the tap scrolls it into view and waits for its box to hold still over two frames first.
+    await screen.getByRole('button', { name: 'Renew session' }).tap();
+    await expect(screen.getByLabel('Session')).toHaveText('Session renewed');
+    await screen.scrollTo('top');
+    expect(await browser.evaluate('() => window.scrollY')).toBe(0);
+    await screen.scrollTo('bottom');
+    expect(await browser.evaluate('() => window.scrollY')).toBeGreaterThan(0);
+  });
+
   test('a fixed time holds the date while the page\'s timers keep running', async ({ app, screen, browser }) => {
     await browser.clock.setFixedTime('2030-12-31T23:59:59Z');
     await app.open('/clock');

@@ -53,6 +53,9 @@ export function scrollJump(start: () => Element, edge: Edge, fromCenter: boolean
   }
   const scroller = container;
   const view = scroller.ownerDocument.defaultView ?? window;
+  // Under `browser.clock` the window's own timers are fake and may be paused: the clock keeps the native ones.
+  const clock = Reflect.get(view, Symbol.for('e2e.bidi.clock')) as { natives?: Pick<Window, 'requestAnimationFrame' | 'setTimeout'> } | undefined;
+  const timers = clock?.natives ?? view;
   const extentOf = (): number => (vertical ? scroller.scrollHeight : scroller.scrollWidth);
   const offsetOf = (): number => (vertical ? scroller.scrollTop : scroller.scrollLeft);
   const before = offsetOf();
@@ -77,9 +80,9 @@ export function scrollJump(start: () => Element, edge: Edge, fromCenter: boolean
       done = true;
       resolve(read());
     };
-    view.requestAnimationFrame(() => view.setTimeout(finish, 0));
+    timers.requestAnimationFrame(() => timers.setTimeout(finish, 0));
     // A frame out of view (a cross-origin iframe) renders none.
-    view.setTimeout(finish, 100);
+    timers.setTimeout(finish, 100);
   });
 
   /** The element a scroll toward the edge moves, from `from`; null when nothing does. */
