@@ -147,6 +147,19 @@ headers go only on requests to `app.url`'s origin and the origins in
 them. Pass the password as `secrets.get(name)` to keep it out of
 reports, logs, and model input.
 
+### Permissions
+
+`app.permissions` sets each permission for the app's origin in every
+attempt, and again after `app.clearState()`. A state can be `'grant'`,
+`'deny'`, or `'reset'`, which makes the page ask again. WebDriver BiDi sets a
+permission per origin, so a page on another origin doesn't get it.
+`permissions: 'all'` grants every name its browser takes:
+
+| Browser | Names |
+| --- | --- |
+| `chromium` | `accelerometer`, `ambient-light-sensor`, `background-sync`, `camera`, `clipboard-read`, `clipboard-write`, `geolocation`, `gyroscope`, `local-fonts`, `local-network-access`, `magnetometer`, `microphone`, `midi`, `notifications`, `payment-handler`, `screen-wake-lock`, `storage-access` |
+| `firefox` | `camera`, `geolocation`, `microphone`, `midi`, `notifications`, `persistent-storage`, `push`, `screen-wake-lock` |
+
 ## Use a hosted browser
 
 Pass a `BrowserProvider` as `browser` to run on hosted Chromium. It's the
@@ -296,7 +309,7 @@ recording. Set `E2E_FFMPEG_PATH` to use your own.
 - `request.postData` of a navigation POST a route holds on Chromium is
   `undefined`: the browser doesn't send that body to a route
   ([puppeteer#15607](https://github.com/puppeteer/puppeteer/issues/15607))
-- `app.permissions`, and geolocation
+- Geolocation
 - An HTML drag starts in the page: the drag events it fires aren't trusted,
   so an app that checks `event.isTrusted` on them ignores the drop
 - A locator reads at most 50,000 elements of a page. On a larger page it

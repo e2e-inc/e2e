@@ -23,9 +23,10 @@ import {
 } from '@e2e-dev/core/engine';
 import { createBrowserFixture } from './browser.ts';
 import type { BidiFixtures } from './fixtures.ts';
-import { resolveOptions, type BidiOptions } from './options.ts';
+import { resolveOptions, type BidiOptions, type ResolvedBidiOptions } from './options.ts';
 import { providerVideo } from './provider-video.ts';
 import { registerSurface } from './live-surface.ts';
+import { validatePermissions } from './permissions.ts';
 import { BidiSurface } from './surface.ts';
 
 /**
@@ -80,7 +81,9 @@ export function bidi(options: BidiOptions = {}): BidiEngine {
       type: (text, keyboardOptions, operation) => surface.typeText(text, keyboardOptions, operation),
       press: (key, operation) => surface.pressKey(key, operation),
     },
-    validateApp: (app, info) => validateApp(app, info, options),
+    // `app.permissions: 'all'` sets every name the browser takes; see permissions.ts.
+    grantsAllPermissions: true,
+    validateApp: (app, info) => validateApp(app, info, options, resolved),
     // A basic-auth password from `secrets.get()` resolves through the attempt, which redacts it.
     ...(isSecret(resolved.basicAuth?.password) ? { secrets: [resolved.basicAuth.password] } : {}),
     session: {
@@ -111,21 +114,22 @@ export function bidi(options: BidiOptions = {}): BidiEngine {
   return handle;
 }
 
-/** A bidi target opens its app at `app.url`, over http(s) or from a `file:` URL: it has no installed app and sets no permissions yet. */
-function validateApp(app: EngineAppDeclaration, { targetName, fileApp }: EngineAppCheckInfo, options: BidiOptions): void {
+/** A bidi target opens its app at `app.url`, over http(s) or from a `file:` URL: it has no installed app, and its permissions are ones its browser takes. */
+function validateApp(app: EngineAppDeclaration, { targetName, fileApp }: EngineAppCheckInfo, options: BidiOptions, resolved: ResolvedBidiOptions): void {
   for (const key of NATIVE_APP_KEYS) {
     if (app[key] !== undefined) throw new ConfigurationError('INVALID_CONFIG', `target "${targetName}" declares app.${key}, which describes an installed device app; a bidi() target opens app.url`);
   }
   if (app.url === undefined) throw new ConfigurationError('INVALID_CONFIG', `target "${targetName}" needs app.url: bidi() opens the app at a URL, such as app: { url: 'http://localhost:3000' }`);
   if (fileApp === true) validateFileApp(targetName, options);
-  if (app.permissions !== undefined) throw new ConfigurationError('INVALID_CONFIG', `target "${targetName}" declares app.permissions, which a bidi() target cannot set yet`);
+  if (app.permissions !== undefined) validatePermissions(targetName, resolved.browser, app.permissions);
 }
 
 /**
  * A file app is read by the browser off the disk of the machine it runs on,
  * and the harness checks every file navigation against its own disk, so the
  * browser has to be one this engine launches here: a provider's runs
- * elsewhere, and `connect` attaches to one that may.
+ * elsewhere, and `connect` attaches to one that may. A file has no origin
+ * either, and `headers` and `basicAuth` always go to the app's.
  */
 function validateFileApp(targetName: string, options: BidiOptions): void {
   const where = `target "${targetName}" opens a file app.url`;
@@ -134,6 +138,10 @@ function validateFileApp(targetName: string, options: BidiOptions): void {
   }
   if (options.connect !== undefined) {
     throw new ConfigurationError('INVALID_CONFIG', `${where}, and bidi({ connect }) attaches to a browser that may run on another machine, with another disk; serve the app over http(s), or let the engine launch the browser`);
+  }
+  const credential = options.headers !== undefined ? 'headers' : options.basicAuth !== undefined ? 'basicAuth' : undefined;
+  if (credential !== undefined) {
+    throw new ConfigurationError('INVALID_CONFIG', `${where}, and bidi({ ${credential} }) always goes to the app's origin, which a file does not have; remove the option, or serve the app over http(s)`);
   }
 }
 

@@ -2,19 +2,20 @@
  * What every document of an attempt starts with beside the engine's own
  * preload scripts: the init scripts, configured and added, and what the
  * pages emulate (locale, time zone, user agent, media, the device pixel
- * ratio). The surface opens
+ * ratio), and the app's permissions. The surface opens
  * each user context through `install`, the attempt's first and each one
  * `app.clearState()` or a session restore puts in its place, so what a test
  * set up survives a replacement.
  */
 
 import path from 'node:path';
-import type { EngineDoctorCheck, OperationContext, ViewportSize } from '@e2e-dev/core/engine';
+import type { EngineAppInfo, EngineDoctorCheck, OperationContext, ViewportSize } from '@e2e-dev/core/engine';
 import { withBudget } from './budget.ts';
 import { applyEmulation, applyMedia, checkMediaChange } from './emulation.ts';
 import { ConfiguredInitScripts, initScriptPreload } from './init-scripts.ts';
 import type { BidiMedia } from './media.ts';
 import type { ResolvedBidiOptions } from './options.ts';
+import { applyPermissions } from './permissions.ts';
 import type { BidiConnection } from './protocol/connection.ts';
 
 /** What the setup asks of the surface: the browser connection, and the attempt's user context while one is open. */
@@ -29,6 +30,7 @@ export class PageSetup {
   /** The preload scripts the attempt added after the configured ones, in order. */
   private added: string[] = [];
   private projectRoot = process.cwd();
+  private app: EngineAppInfo = {};
   /** The media features the attempt's pages report: the configured ones, then each `emulateMedia`. */
   private media: BidiMedia = {};
 
@@ -39,9 +41,10 @@ export class PageSetup {
     this.configured = new ConfiguredInitScripts(options.initScripts ?? []);
   }
 
-  /** Reads the configured init scripts, once per worker. */
-  async load(projectRoot: string): Promise<void> {
+  /** Reads the configured init scripts, once per worker, and keeps the app the worker drives. */
+  async load(projectRoot: string, app: EngineAppInfo = {}): Promise<void> {
     this.projectRoot = projectRoot;
+    this.app = app;
     await this.configured.load(projectRoot);
   }
 
@@ -65,6 +68,7 @@ export class PageSetup {
       await connection.send('script.addPreloadScript', { functionDeclaration: declaration, userContexts: [userContext] });
     }
     await applyEmulation(connection, userContext, this.options);
+    await applyPermissions(connection, userContext, this.options.browser, this.app);
     if (this.media.colorScheme !== undefined || this.media.reducedMotion !== undefined) await applyMedia(connection, userContext, this.media, this.options.browser);
   }
 

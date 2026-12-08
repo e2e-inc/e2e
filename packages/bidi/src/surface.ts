@@ -217,7 +217,7 @@ export class BidiSurface {
     this.projectRoot = info.projectRoot;
     this.appInfo = info.app;
     this.env = info.env;
-    await this.setup.load(info.projectRoot);
+    await this.setup.load(info.projectRoot, info.app);
     this.credentials.init(info.app.origin);
     if (this.remote !== undefined) {
       await this.initRemote(this.remote, info);
