@@ -66,8 +66,6 @@ jobs:
       - name: Full nightly check
         if: ${{ inputs.agent-device-version != '' }}
         run: pnpm check
-        env:
-          TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
       - name: Lint
         if: ${{ inputs.agent-device-version == '' }}
         run: pnpm lint

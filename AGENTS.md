@@ -594,7 +594,8 @@ pnpm --filter @e2e-dev/testbed run test:headed
 - CI shares builds through Turborepo's remote cache on Vercel: the
   `TURBO_TEAM` variable in each workflow's `env`, the `TURBO_TOKEN` secret
   only on the steps that run turbo, so installs and tests never see it. A new
-  step that runs `pnpm run build` or `pnpm typecheck` gets the token too.
+  step that runs `pnpm run build` or `pnpm typecheck` gets the token too;
+  one that also runs other checks, like `pnpm check`, does not.
   Only a push to main writes to it; every other run only reads.
   `release.yml` and `examples.yml` have no token, so what publishes is always
   built from source.
