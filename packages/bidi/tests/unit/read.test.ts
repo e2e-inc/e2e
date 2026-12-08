@@ -420,6 +420,34 @@ describe('locateInTab', () => {
     expect(await locate(label({ kind: 'string', value: 'Phone', exact: false }))).toEqual([]);
   });
 
+  it('asks the page whether each match of a text filter has the text, as Playwright tests whole text', async () => {
+    const asked: string[] = [];
+    const page = fakePage({
+      top: {
+        nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'group', text: 'helloworld' }), node({ parent: 1, role: 'generic', text: 'hello' }), node({ parent: 0, role: 'group', text: 'hello' })],
+        ids: ['1', '2', '3', '4'],
+        selected: { div: ['2', '4'] },
+        scoped: {
+          'internal:has-text=/^hello$/': (scopes) => {
+            asked.push(...scopes);
+            return { ids: scopes.filter((id) => id === '4'), unlisted: 0 };
+          },
+          'internal:has-not-text="world"i': (scopes) => ({ ids: scopes.filter((id) => id !== '2'), unlisted: 0 }),
+          'internal:has-text=/a\\"b\\>\\>c/': () => ({ ids: [], unlisted: 0 }),
+          'internal:has-text=/a\\x22b>\\x3ec/u': () => ({ ids: ['2'], unlisted: 0 }),
+        },
+      },
+    });
+    const locate = async (expression: LocatorExpression): Promise<string[]> => (await locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), expression, Date.now() + 5_000)).nodes.map((found) => found.ref.id);
+    const divs: LocatorExpression = { kind: 'selector', selector: 'div' };
+    expect(await locate({ kind: 'filter', source: divs, hasText: { kind: 'regexp', source: '^hello$', flags: '' } })).toEqual(['4']);
+    expect(asked).toEqual(['2', '4']);
+    expect(await locate({ kind: 'filter', source: divs, hasNotText: { kind: 'string', value: 'world', exact: false } })).toEqual(['4']);
+    // A quote or a >> in a regular expression never splits the selector the page reads.
+    expect(await locate({ kind: 'filter', source: divs, hasText: { kind: 'regexp', source: 'a"b>>c', flags: '' } })).toEqual([]);
+    expect(await locate({ kind: 'filter', source: divs, hasText: { kind: 'regexp', source: 'a"b>>c', flags: 'u' } })).toEqual(['2']);
+  });
+
   it('reads again when a truncated read found no match', async () => {
     const page = fakePage({ top: { nodes: [node({ parent: -1, role: 'document' })], ids: ['1'], truncated: true, selected: { '#late': [] } } });
     const locate = locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), { kind: 'selector', selector: '#late' }, Date.now() + 5_000);

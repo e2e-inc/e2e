@@ -227,7 +227,10 @@ A mixed checkbox or toggle button matches neither `checked: true` nor
 `checked: false`, and the same for `pressed`. `screen.getByLabel` matches a
 control's labels (its `aria-label`, its `aria-labelledby` targets, and its
 `<label>` elements), not every accessible name, so a button is not found by
-its text.
+its text. `filter({ hasText })` tests each match's whole text, its text and
+its descendants' joined with nothing between, as Playwright does: a regular
+expression anchored with `^` and `$` must match all of it, not one
+descendant's.
 
 Sessions work too: a setup test's `session.save()` keeps the user context's
 cookies, and the `localStorage` and IndexedDB of every origin the attempt

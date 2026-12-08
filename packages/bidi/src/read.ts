@@ -20,6 +20,7 @@ import {
   type EngineSnapshot,
   type LocatorExpression,
   type SemanticNode,
+  type TextPattern,
 } from '@e2e-dev/core/engine';
 import { frameGone, stale, unsupported } from './errors.ts';
 import { assembleTree, SECURE_FIELD_SELECTOR, type FrameChild } from '@e2e-dev/dom';
@@ -295,6 +296,23 @@ function readSelectors(expression: LocatorExpression, into: Set<string>): Set<st
   return into;
 }
 
+/**
+ * The Playwright selector part that keeps an element whose whole text
+ * matches `pattern` (or, for `internal:has-not-text`, does not), as
+ * Playwright writes `filter({ hasText })`: a string is a case-insensitive
+ * substring, or the whole text when exact, of the whitespace-normalized
+ * text; a regular expression is tested against the text as it is. The body
+ * is escaped so a quote or a `>>` in it never splits the selector.
+ */
+function hasTextSelector(engine: 'internal:has-text' | 'internal:has-not-text', pattern: TextPattern): string {
+  if (pattern.kind === 'string') return `${engine}=${JSON.stringify(pattern.value)}${pattern.exact ? 's' : 'i'}`;
+  // Under the u or v flag `\'` is a syntax error, so a quote or the second `>` of `>>` becomes the hex escape both read alike, as web() writes it.
+  const source = /[uv]/.test(pattern.flags)
+    ? pattern.source.replace(/["'`]/g, (quote) => `\\x${quote.charCodeAt(0).toString(16)}`).replace(/>>/g, '>\\x3e')
+    : pattern.source.replace(/(^|[^\\])((?:\\\\)*)(["'`])/g, '$1$2\\$3').replace(/>>/g, '\\>\\>');
+  return `${engine}=/${source}/${pattern.flags}`;
+}
+
 /** Whether `test` holds for the expression or any part inside it, frames and scopes included. */
 function anyPart(expression: LocatorExpression, test: (part: LocatorExpression) => boolean): boolean {
   if (test(expression)) return true;
@@ -317,12 +335,14 @@ const isRoleQuery = (part: LocatorExpression): boolean => part.kind === 'query' 
 
 /**
  * Whether a part resolves outside core's one pass over the tree (`rewrite`
- * in `locateInTab`): a frame, a role or label query, or a scoped selector.
+ * in `locateInTab`): a frame, a role or label query, a scoped selector, or a
+ * filter by text.
  */
 const needsRewrite = (part: LocatorExpression): boolean =>
   part.kind === 'frame' ||
   (part.kind === 'query' && (part.query.kind === 'role' || part.query.kind === 'label')) ||
-  (part.kind === 'selector' && part.scope !== undefined);
+  (part.kind === 'selector' && part.scope !== undefined) ||
+  (part.kind === 'filter' && (part.hasText !== undefined || part.hasNotText !== undefined));
 
 /**
  * The ids of the elements `selector` matches searched from each of
@@ -546,12 +566,22 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
         return markOf(found, document);
       }
       case 'filter': {
-        const source = await rewrite(part.source, scope);
-        if (part.has !== undefined || part.hasNot !== undefined) oneDocument(source, scope);
+        let source = await rewrite(part.source, scope);
+        const byText = part.hasText !== undefined || part.hasNotText !== undefined;
+        if (part.has !== undefined || part.hasNot !== undefined || byText) oneDocument(source, scope);
         // `has` and `hasNot` look inside each match, so in the document the matches are in.
         const inside = documentIn(source) ?? scope;
+        if (byText) {
+          // Playwright tests an element's whole text (its text nodes and its descendants', joined with nothing between), so the page answers: a descendant's own text matching is not the element's.
+          const matches = resolveExpression(source, documentRoots(inside, scopeRoots.get(inside) ?? []), { textQuery: 'text', offTree, selector: answerIn(inside) });
+          let kept: ReadonlySet<string> = new Set(matches.map((node) => node.ref.id));
+          if (part.hasText !== undefined) kept = await queryWithin(tab, inside, hasTextSelector('internal:has-text', part.hasText), [...kept]);
+          if (part.hasNotText !== undefined) kept = await queryWithin(tab, inside, hasTextSelector('internal:has-not-text', part.hasNotText), [...kept]);
+          source = markOf(matches.filter((node) => kept.has(node.ref.id)), inside);
+        }
+        const { hasText: _hasText, hasNotText: _hasNotText, ...rest } = part;
         return {
-          ...part,
+          ...rest,
           source,
           ...(part.has === undefined ? {} : { has: await rewrite(part.has, inside) }),
           ...(part.hasNot === undefined ? {} : { hasNot: await rewrite(part.hasNot, inside) }),
