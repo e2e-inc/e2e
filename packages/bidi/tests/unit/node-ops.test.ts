@@ -179,6 +179,12 @@ beforeEach(() => {
   vi.stubGlobal('document', doc);
   vi.stubGlobal('innerWidth', 800);
   vi.stubGlobal('innerHeight', 600);
+  vi.stubGlobal('scrollX', 0);
+  vi.stubGlobal('scrollY', 0);
+  vi.stubGlobal('scrollTo', (options: { left: number; top: number }) => {
+    vi.stubGlobal('scrollX', options.left);
+    vi.stubGlobal('scrollY', options.top);
+  });
   vi.stubGlobal('getComputedStyle', (element: FakeElement) => (element instanceof FakeBox ? element.computed : { position: 'static', overflowX: 'visible', overflowY: 'visible' }));
 });
 
@@ -291,6 +297,14 @@ describe('scrolling', () => {
     body.rect = { left: 0, top: 0, width: 800, height: 3000 };
     nodeOp(asNode(body), 'scrollIntoViewIfNeeded', []);
     expect(body.scrolledTo).toMatchObject({ block: 'nearest', inline: 'nearest' });
+  });
+
+  it('snaps the window to a whole pixel when the browser stopped it at a fraction, as Firefox does at the end of a page', () => {
+    const row = new FakeBox(doc);
+    row.rect = { left: 0, top: 2000, width: 100, height: 20 };
+    row.scrollIntoView = () => vi.stubGlobal('scrollY', 1248.87);
+    nodeOp(asNode(row), 'scrollIntoViewIfNeeded', []);
+    expect(globalThis.scrollY).toBe(1248);
   });
 
   it('centres a box on the axis it is wholly off', () => {
