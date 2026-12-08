@@ -3,66 +3,14 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setImmediate } from 'node:timers/promises';
-import { AgentError, type ExecutorActions, type ExecutorModelCall, type StepExecutorContext } from 'e2e';
+import { AgentError } from 'e2e';
 import { defineTool, redactSecrets, registerProviderKey } from 'e2e/agent';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { acp } from '../src/index.ts';
 import { stepTools } from '../src/tools.ts';
 import type { AcpOptions } from '../src/types.ts';
-import { AGENT, attemptOf, cleanups, eventually, scripted } from './scripted.ts';
-
-/** A step context with recorded actions and an attempt the test ends. */
-function context(options: { kind?: 'act' | 'assert'; attempt?: ReturnType<typeof attemptOf>; verbs?: (keyof ExecutorActions)[] } = {}) {
-  const attempt = options.attempt ?? attemptOf();
-  const stepController = new AbortController();
-  const signal = stepController.signal;
-  const tap = vi.fn<ExecutorActions['tap']>().mockResolvedValue(undefined);
-  const type = vi.fn<ExecutorActions['type']>().mockResolvedValue(undefined);
-  const hover = vi.fn<ExecutorActions['hover']>().mockResolvedValue(undefined);
-  const usage: ExecutorModelCall[] = [];
-  const transcripts: string[] = [];
-  const ctx = {
-    step: { kind: options.kind ?? 'act', index: 0, instruction: 'add a todo', params: { title: 'Buy milk' }, secrets: [] },
-    attempt: attempt.attempt,
-    signal,
-    target: { name: 'web', platform: 'web', verbs: new Set(options.verbs ?? ['tap', 'type', 'navigate']) },
-    model: undefined,
-    providerOptions: undefined,
-    ledger: '',
-    agentContext: undefined,
-    actions: { tap, type, hover } as unknown as ExecutorActions,
-    observe: vi.fn<StepExecutorContext['observe']>().mockImplementation(async (request) => ({
-      revision: '1',
-      text: '#n1 textbox "Title"\n#n2 button "Add"',
-      truncated: false,
-      viewport: { width: 800, height: 600 },
-      path: '/todos',
-      ...(request?.pixels === true
-        ? { pixels: { data: new Uint8Array([137, 80, 78, 71]), mediaType: 'image/png' as const, width: 800, height: 600, scale: 1, maskedRegionCount: 0 } }
-        : {}),
-    })),
-    attachTranscript: (text: string) => void transcripts.push(text),
-    attachTurns: () => undefined,
-    attachScreenshot: async () => 'screenshot',
-    budgets: {
-      maxActions: 25,
-      maxModelCalls: 25,
-      remainingMs: () => 60_000,
-      actionsUsed: () => 0,
-      recordModelCall: (call?: ExecutorModelCall) => void usage.push(call ?? {}),
-      runTool: <T>(_call: unknown, body: () => Promise<T>) => body(),
-    },
-  } as unknown as StepExecutorContext;
-  return { ctx, tap, type, hover, usage, transcripts, end: attempt.end, abortStep: (reason: unknown) => stepController.abort(reason) };
-}
-
-const pass = { call: 'complete_step', args: { status: 'passed', summary: 'added' } };
-
-/** The step context with the tools its `agent.act` call passed. */
-function withTools(ctx: StepExecutorContext, tools: NonNullable<StepExecutorContext['step']['tools']>, instruction = ctx.step.instruction): StepExecutorContext {
-  return { ...ctx, step: { ...ctx.step, instruction, tools } };
-}
+import { AGENT, attemptOf, cleanups, context, eventually, pass, scripted, withTools } from './scripted.ts';
 
 describe('acp', () => {
   it('rejects a config without a command', () => {
