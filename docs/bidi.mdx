@@ -340,8 +340,9 @@ cookies, and the `localStorage` and IndexedDB of every origin the attempt
 loaded, open or not. A restore replaces them. Each target restores the
 sessions its own setup tests saved; a state saved by another engine, such as
 `web()`, is `SESSION_MISMATCH`. An IndexedDB database named with the empty
-string is saved too, where `@e2e-dev/web` fails the save. See
-[Authentication](/authentication).
+string is saved too, where `@e2e-dev/web` fails the save. A `Blob` or `File`
+stored in IndexedDB is restored as an empty object `{}`, as on
+`@e2e-dev/web`. See [Authentication](/authentication).
 
 ### Uploads
 
