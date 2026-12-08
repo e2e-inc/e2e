@@ -3,22 +3,13 @@ import { DriverFailure } from './driver.ts';
 import { LAUNCH_POLL_MS, sleep } from './launch-ownership.ts';
 import { describeLastRead, handOffClause, type WindowsRead } from './launch-report.ts';
 import type { ProjectedScreen } from './nodes.ts';
+import { lockedScreen } from './windows.ts';
 
 /** How long a launch waits for its process, and then for the app's window to become readable, before it reports why it did not. */
 export const LAUNCH_READY_MS = 10_000;
 
 /** The cause of a read of an app that quit since it launched. */
 export const QUIT = new Error('the app quit');
-
-/**
- * A locked screen hides every window from accessibility. It is no race a
- * read gets past: only the user can unlock it, so it is never retryable, or
- * a read would wait out its whole deadline, which in an `e2e mcp` session is
- * the session's lifetime.
- */
-export function lockedScreenError(app: string): EngineError {
-  return new EngineError('ENGINE_FAILURE', `the screen is locked, so no window of ${app} can be read through accessibility; unlock it and run again`, { retryable: false });
-}
 
 /** What the launch wait asks of the surface that launched the app. */
 export interface LaunchedApp {
@@ -31,7 +22,7 @@ export interface LaunchedApp {
   readonly runningBefore: readonly number[];
   /** One read of the app's windows, with `timeoutMs` shared by its calls. */
   read(timeoutMs: number): Promise<WindowsRead>;
-  /** The screen of a read; throws the retryable `NODE_STALE` of one that found windows and could read none, and `lockedScreenError` on a locked screen. */
+  /** The screen of a read; throws the retryable `NODE_STALE` of one that found windows and could read none, and `lockedScreen` on a locked screen. */
   readable(read: WindowsRead): ProjectedScreen | undefined;
   /** Whether the launched process is gone, which the surface has then forgotten. */
   exited(): Promise<boolean>;
@@ -113,7 +104,7 @@ export async function windowReadable(operation: OperationContext, launched: Laun
   // The open's own budget ran out first: that is a timeout, not a window that cannot be read.
   if (budgetBound) throw new EngineError('OPERATION_TIMEOUT', `${app} ${opened}, but the open ran out of time before its window could be read`, { retryable: false });
   // The surface's read refuses a locked screen, but a read that ran out of time never got that far, so the OS is asked.
-  if (launched.screenLocked() === true) throw lockedScreenError(app);
+  if (launched.screenLocked() === true) throw lockedScreen(app);
   if (!sawWindow && listedNone && !launched.foreground) {
     throw new EngineError(
       'ENGINE_FAILURE',
