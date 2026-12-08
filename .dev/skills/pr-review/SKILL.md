@@ -1,6 +1,6 @@
 ---
 name: pr-review
-description: Review an e2e-inc/e2e pull request and post the review - decide whether the change is wanted, check it for scope creep, read it against the code around it, check what CI cannot, post each finding as a short inline comment on its line, and open the summary with a ship verdict and merge risk. Use for the automated review of open PRs, or when asked to review a PR.
+description: Review an e2e-inc/e2e pull request and post the review - decide whether the change is wanted, check it for scope creep, read it against the code around it, check what CI cannot, post each finding as a short inline comment on its line, then approve or request changes with a ship verdict and a merge-risk label. Use for the automated review of open PRs, or when asked to review a PR.
 metadata:
   internal: true
 ---
@@ -107,13 +107,17 @@ gh api repos/e2e-inc/e2e/pulls/<number>/reviews --input review.json
 ```json
 {
   "commit_id": "<head sha>",
-  "event": "COMMENT",
+  "event": "REQUEST_CHANGES",
   "body": "<summary>",
   "comments": [
     { "path": "packages/core/src/cache/lock.ts", "line": 92, "side": "RIGHT", "start_line": 88, "start_side": "RIGHT", "body": "**Must fix:** ..." }
   ]
 }
 ```
+
+The event is the verdict: `APPROVE` for **Ship it: yes**, `REQUEST_CHANGES`
+for `after fixes` or `no`. A request for changes holds until your next review
+approves, so re-review every new head.
 
 `line` must be inside the diff. A finding elsewhere goes in the summary
 with its `path:line`; one out-of-diff line fails the whole review with
@@ -141,11 +145,13 @@ apply:
 
 Never list CI results or "tests pass".
 
+Set the risk label to match: one of `risk:low`, `risk:medium`, or
+`risk:high`, removing the other two.
+
 **Re-review**: reply `fixed`, `open`, or `withdrawn` in your earlier
 threads and resolve the fixed and withdrawn ones, and re-check earlier
 summary findings. New findings only on lines changed since. On the third review with a must-fix still open, ask
 the maintainer to take the PR over or close it.
 
-Then add `Ready for Human Review` if CI is green, no review thread is
-unresolved, and no must-fix or out-of-scope finding is open; otherwise
-remove it. Never approve, request changes, merge, or push.
+Then add `Ready for Human Review` if the verdict is `yes`, CI is green, and
+no review thread is unresolved; otherwise remove it. Never merge or push.

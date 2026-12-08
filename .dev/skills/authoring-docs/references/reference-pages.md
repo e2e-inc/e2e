@@ -84,6 +84,9 @@ Each group opens with one table, one row per entry. Keep it to the minimum:
   for an API that isn't on npm yet opens with its version line
   ([Unreleased APIs](../SKILL.md#unreleased-apis)), which stays after the release.
 
+- Write from the user's side: what they call, pass, and see. No internal
+  modules, call paths, or how it is built.
+
 ## Keep every fact
 
 - A rewrite or a trim keeps every option, default, error code, limit, and

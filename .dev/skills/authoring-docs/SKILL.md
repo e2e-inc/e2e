@@ -300,7 +300,10 @@ version no release will ship.
 Read the matching file before you write one of these:
 
 - A page under `docs/integrations/`, `docs/ci/`, or `docs/migrate/` needs
-  the vendor's logo on every card: [Vendor logos](references/vendor-logos.md).
+  the vendor's SVG logo, from its own site or press kit, on every card;
+  `pnpm docs:check` names what is missing. A near-black mark needs a
+  `filter: invert(1)` rule in the site's styles, like Expo's and TestMu
+  AI's: say so in the PR. No logo: ask the user, never a placeholder.
 - A page a coding agent can complete end to end gets a copyable prompt:
   [Copy agent prompt](references/copy-agent-prompt.md).
 - A page under `docs/reference/` has its own shape and keeps every fact:

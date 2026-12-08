@@ -249,7 +249,7 @@ the way a user would.
   that never imports the other engine (`@e2e-dev/testmu` and
   `@e2e-dev/testmu/web`).
   Its docs page under `docs/integrations/` ships with the vendor's logo on
-  its overview card (`authoring-docs`, "Vendor logos");
+  its overview card (`authoring-docs`, "Vendor pages");
   `scripts/check-docs-logos.ts` fails `pnpm docs:check` without it.
 - `packages/notte` - the published `@e2e-dev/notte` package: Notte cloud
   browsers for the web engine, `attempt` scope only, with a marker-file

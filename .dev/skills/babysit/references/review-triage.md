@@ -46,8 +46,8 @@ Reply with the one fact or boundary, then resolve. Common shapes:
 - **Pre-existing.** `git blame` or `git log -L` shows the flagged lines
   predate the branch. Even if real and reproducible, do not pull it into
   this PR: open a follow-up issue/ticket, cite it, and resolve. A
-  pre-existing security invariant break gets the follow-up but stays
-  unresolved and goes in the handoff (see Escalate).
+  pre-existing security break never goes in a public issue: report it
+  privately as `SECURITY.md` says, and tell the PR owner.
 - **Wording or edge-case hardening.** A doc/changeset micro-qualification
   that does not fix a factual error, or defensive hardening for an exotic
   edge case (like `__proto__` CSS tag names or synthetic host overrides).
@@ -70,17 +70,7 @@ call authorization, navigation policy, sessions, report escaping), the public
 contract (`dist/*.d.ts`, `tests/types/sdk-types.ts`, `e2e/engine`), wire
 schemas, peer ranges and release config, and CI gating (`filters.yml`,
 required checks). Fix it if this PR broke it; otherwise reply, leave the
-thread unresolved, and name it in the handoff.
-
-## Stop the loop
-
-After **2 fix pushes on a PR**, do not push again for non-blockers (wording tweaks, optional nits,
-speculative hardening, or narrower edge cases on a heuristic or doc block).
-Reply that the remaining non-blocking items are out of scope for this PR,
-resolve the bot threads, leave human design threads and escalated ones
-unresolved, and list anything worth tracking in the handoff. Keep pushing
-only for red CI, conflicts, standing change requests, or genuine
-user-visible, security, contract, race, or data-loss blockers.
+thread unresolved, and ask the PR owner (babysit, "Hand off").
 
 ## Patterns reviewers keep catching here
 

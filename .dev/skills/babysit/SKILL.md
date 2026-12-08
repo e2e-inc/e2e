@@ -10,7 +10,8 @@ metadata:
 The human reviews a PR only after an agent has cleared everything a machine
 can clear. You own that gap. The end state is the `Ready for Human Review`
 label on a head that is green, conflict-free, and has no unhandled review
-thread. You never merge and never approve.
+thread. You never merge and never approve. Stop when the PR is merged or
+closed.
 
 ## Status
 
@@ -19,32 +20,30 @@ Plain `gh`, no script:
 ```bash
 gh pr checks <pr>                       # CI and review bots: pass, fail, pending
 gh pr checks <pr> --watch               # wait until every check finishes
-gh pr view <pr> --json mergeable,isDraft,reviewDecision,labels,headRefOid
+gh pr view <pr> --json state,mergeable,isDraft,reviewDecision,labels,headRefOid
 gh pr view <pr> --comments              # PR comments and review summaries
 gh api graphql --paginate -F n=<pr> -f query='query($n:Int!,$endCursor:String){repository(owner:"e2e-inc",name:"e2e"){pullRequest(number:$n){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{id isResolved path line comments(first:1){nodes{databaseId author{login} body}} last:comments(last:1){nodes{author{login} body}}}}}}}' \
   --jq '.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved | not)'
 ```
 
 The last command lists unresolved threads with the ids to reply and
-resolve. One whose last comment is your attributed reply is one you
-escalated to the human.
+resolve.
 
-Act on threads and comments only after every check, review bots included,
-has finished: a fast bot finishing early must not trigger a push before the
-slow one reports. The mobile jobs can take an hour on a cold cache, so run
-`--watch` in the background (Claude Code: the `Monitor` tool or self-paced
-`/loop`), never in your own sleep loop.
+Right after a push the new head has no checks yet, and `--watch` exits at
+once. Wait until `gh pr checks` lists the review bots on the new head before
+you watch. Act on threads once every review bot has reported, so one push
+answers all of them; fix a CI failure as soon as it shows. Run `--watch` in
+the background (Claude Code: the `Monitor` tool or self-paced `/loop`),
+never in your own sleep loop.
 
 **Ready** means all of:
 
+- `state` is `OPEN`; anything else ends the loop;
 - every check passed or skipped;
 - `mergeable` is `MERGEABLE` (re-read while it is `UNKNOWN`), not a draft,
   `reviewDecision` is not `CHANGES_REQUESTED`, no `needs:maintainer-decision`
   or `needs:compliance` label;
-- every unresolved thread is one you escalated;
-- every human PR comment, other than your own attributed replies, has an
-  attributed reply after it. Bot comments (status reports, docs deploys)
-  only need reading.
+- every review thread is resolved, and every human comment is answered.
 
 A change request stands until its author approves or re-reviews, or a human
 dismisses it. Fix clear in-scope blockers, reply, and re-request the review
@@ -62,10 +61,8 @@ change or out-of-scope work, escalate to the PR owner instead.
       In a stack, rebase each layer onto its parent, bottom-up.
    2. **Threads.** Triage each one with
       [references/review-triage.md](references/review-triage.md). Read the code
-      it points at before deciding. Real: fix it in this PR. Noise: reply
-      with the disproof. Owner's call (a security invariant, public contract,
-      wire schema, or release config this PR did not break, or out of
-      scope): reply, leave it unresolved, and list it in the handoff.
+      it points at before deciding: fix, dismiss with the reason, or
+      escalate to the PR owner.
    3. **Failing checks.** Read the log first
       (`gh run view <run-id> --log-failed`).
       - A failure in code this diff touches is a fix.
@@ -85,14 +82,11 @@ change or out-of-scope work, escalate to the PR owner instead.
       - `check` failing on `fallow`, `docs:check-errors`, or
         `check:peer-ranges` names the exact file; fix the cause, never
         silence the rule.
-   4. **PR comments** (`gh pr view <pr> --comments`): read every new one. Status reports (the
-      `e2e-github` summaries, docs deploys) need nothing. A finding gets
+   4. **PR comments and review summaries** (`gh pr view <pr> --comments`):
+      read every new one. Status reports (the `e2e-github` summaries, docs
+      deploys) need nothing. A finding with no thread of its own gets
       triaged like a thread; one attributed PR comment answers all of them.
-   5. **Review summaries**: they never block. Read every one
-      anyway; a finding
-      in a summary body with no thread of its own gets triaged like a thread,
-      answered in one attributed PR comment.
-   6. **Maintainer decision**: the PR carries
+   5. **Maintainer decision**: the PR carries
       `needs:maintainer-decision`, so a maintainer has not accepted its
       issue or direction. No change to the PR clears it. Keep looping until
       it is the only blocker and no check is pending, then stop and hand
@@ -107,7 +101,7 @@ change or out-of-scope work, escalate to the PR owner instead.
    describe the new behavior only in a thread reply.
 5. Reply on each thread citing the commit, and resolve the ones you fixed
    or disproved. Replies go after the push so they can cite it.
-6. `gh pr checks <pr> --watch`, then repeat from step 1.
+6. Wait for the new head's checks as in Status, then repeat from step 1.
 
 ## Replying
 
@@ -130,33 +124,10 @@ that disproves the claim. Plain hyphens, never em or en dashes.
 
 ## Scope
 
-The same scope boundary applies to **every** reviewer - bots, external
-reviewers, teammates, and teammates' AI review agents. A human username is
-not a license to widen the PR.
-
-Fix real defects inside the PR's intent (wrong user-visible behavior, security
-invariants, contract breaks, or data loss), whatever severity label the
-reviewer put on them. Refuse scope creep from any source: pre-existing bugs
-(file a follow-up), external spec-parity diffs, wording micro-qualifications,
-speculative edge-case hardening, broad refactors, and rewrites of untouched
-code. Never churn code just to quiet a bot or clear a long comment list.
-
-When a review drops a large multi-item list or pulls the PR in a different
-direction:
-
-1. Extract only clear in-scope blockers (wrong user-visible behavior,
-   security, contract break, or data loss introduced by this diff) and fix
-   those.
-2. Do **not** patch pre-existing issues, spec-parity deltas, optional items,
-   or unrequested redesigns into the open PR.
-3. For bot threads, reply with the scope boundary and resolve. For human or
-   teammate threads that ask a direction question or request scope beyond the
-   PR, reply with the blocker vs follow-up split, leave the thread
-   unresolved (escalated), and hand the decision to the PR owner.
-
-After 2 fix pushes since the PR opened, stop pushing for non-blockers (wording tweaks, edge-case hardening, optional nits).
-Only red CI, a conflict, an in-scope change request, or a real user-visible,
-security, contract, race, or data-loss blocker justifies another push.
+The same boundary applies to every reviewer, bots, teammates, and their
+agents alike: fix what this PR broke, decline the rest. The rules are in
+[references/review-triage.md](references/review-triage.md). Never churn code
+just to quiet a bot.
 
 ## Hand off
 
@@ -166,16 +137,13 @@ When it is Ready:
    (`gh pr diff <pr> --name-only`). It must describe the change as it now
    stands, inside the word budget, and its evidence must come from the
    current head (`writing-pr` skill). Fix whatever drifted.
-2. Confirm every unresolved thread is one you deliberately left for the
-   human.
-3. `gh pr edit <pr> --add-label "Ready for Human Review"`, then read the
-   whole status again. If `headRefOid` moved since you first read it, or a
-   check, review, thread, or human
-   comment changed, remove the label and go back to the
-   loop.
-4. If anything needs the human (escalated threads, unverifiable parts,
-   declined scope), post one attributed comment listing exactly that.
-   Otherwise post nothing.
+2. `gh pr edit <pr> --add-label "Ready for Human Review"`.
+3. If anything needs the human (unverifiable parts, declined scope), post
+   one attributed comment listing exactly that. Otherwise post nothing.
+
+An escalated thread keeps the PR from Ready: skip the label, post the
+attributed comment with the question, and stop. Babysit again once the
+owner answers.
 
 Then stop. A later push, a merge conflict, a change request, a move back
 to draft, or the `needs:maintainer-decision` label removes the label
@@ -184,25 +152,8 @@ gone.
 
 ## From a fork
 
-Without triage access `gh pr edit --add-label` fails. The PR's author asks
-for the label with a comment that is exactly `/ready`, and
-`.github/workflows/review-ready.yml` adds it or replies with what is missing.
-Nobody on the team vouches for the PR, so its gates add to Ready:
-
-- Every review thread is resolved, and each one somebody else opened has
-  your reply. An escalated thread blocks until a maintainer resolves it, so
-  say in the reply that it waits on them.
-- No conflict, no draft, no maintainer's standing change request, no
-  `needs:compliance` or `needs:maintainer-decision` label, checks reported
-  and green.
-
-Reach Ready first, then comment `/ready`. A first PR's CI waits for a
-maintainer's approval, and `/ready` is refused until it has run. Never resolve
-a thread to get past the gate.
-
-## Learn
-
-Before you finish, look at what you dismissed and fixed. A pattern that will
-recur goes into [references/review-triage.md](references/review-triage.md).
-The same real finding twice deserves a lint rule, a type, or a
-`sdk-types.ts` assertion, not more prose: propose one in the handoff.
+Without triage access `gh pr edit --add-label` fails. Reach Ready, then
+comment exactly `/ready`; `.github/workflows/review-ready.yml` adds the label
+or replies with what is missing. A thread somebody else opened needs your
+reply before you resolve it. A first PR's CI waits for a maintainer's
+approval, and `/ready` is refused until it has run.

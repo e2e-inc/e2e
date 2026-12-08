@@ -31,8 +31,9 @@ findings.
    already does one way, hand-rolled retry or sleep, relative imports
    without `.ts`, and drive-by edits unrelated to the PR's goal.
 6. Check the tests: would they fail if the change were reverted? A test that
-   passes with every import stubbed proves nothing. An agentic assertion
-   needs a paired deterministic check.
+   passes with every import stubbed proves nothing. Tests check what a
+   user or caller sees, not private helpers or call order. An agentic
+   assertion needs a paired deterministic check.
 7. When the change already has a PR or a drafted body, read it as the claim
    under review: a change a user or caller meets that `## What` does not
    show, a claim the diff does not back, a `## Verified` bullet the diff

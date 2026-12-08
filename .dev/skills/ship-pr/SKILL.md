@@ -57,8 +57,7 @@ Then the repo rules `pnpm check` cannot see (`AGENTS.md`, "Contracts"):
 - A new build input or benchmark dependency goes into `.github/filters.yml`.
 - A new integration, CI service, or migration guide gets the vendor's logo
   on every card that links to it, never a Font Awesome placeholder, and a
-  card on its section's overview
-  ([authoring-docs, Vendor logos](../authoring-docs/references/vendor-logos.md)).
+  card on its section's overview (`pnpm docs:check` checks both).
   A package PR needs this as much as a docs PR.
 
 ## 2. Verify
