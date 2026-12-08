@@ -53,6 +53,8 @@ export function bidi(options: BidiOptions = {}): BidiEngine {
     version: ownVersion(),
     spiVersion: 1,
     platform: 'web',
+    // The engine launches its browser on the runner's machine, so a file app is read from the disk the harness checks navigations against.
+    fileApps: true,
     prepare: (info) => surface.prepare(info),
     finish: (info) => surface.finish(info),
     doctor: (info) => surface.doctor(info),
@@ -103,7 +105,7 @@ export function bidi(options: BidiOptions = {}): BidiEngine {
   return handle;
 }
 
-/** A bidi target opens its app at `app.url`, over http(s): it has no installed app and sets no permissions yet. */
+/** A bidi target opens its app at `app.url`, over http(s) or from a `file:` URL: it has no installed app and sets no permissions yet. */
 function validateApp(app: EngineAppDeclaration, { targetName }: EngineAppCheckInfo): void {
   for (const key of NATIVE_APP_KEYS) {
     if (app[key] !== undefined) throw new ConfigurationError('INVALID_CONFIG', `target "${targetName}" declares app.${key}, which describes an installed device app; a bidi() target opens app.url`);

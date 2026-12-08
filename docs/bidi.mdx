@@ -93,6 +93,9 @@ export default {
 } satisfies E2EConfig;
 ```
 
+A `file:` URL opens [one file from disk](/reference/config#a-file-as-the-app),
+with no server, on either browser.
+
 Chromium speaks BiDi through the
 [chromium-bidi](https://github.com/GoogleChromeLabs/chromium-bidi) mapper,
 which the engine runs in a child process. Firefox speaks it natively. Neither
