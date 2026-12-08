@@ -719,9 +719,11 @@ describe('acp', () => {
     expect(validated).toBe(0);
   });
 
-  it("sends what a tool's own toModelOutput makes of its result", async () => {
+  it("sends what a tool's own toModelOutput makes of its result, masked", async () => {
+    const key = `sk-render-${randomUUID()}`;
+    registerProviderKey('extension.render-key', key);
     const report = defineTool({ description: 'Reports', inputSchema: z.object({}), execute: async () => ({ rows: 'x'.repeat(30_000) }), toModelOutput: ({ output }) => ({ type: 'text', value: `${output.rows.length} rows` }) }, { mutates: false });
-    const echo = defineTool({ description: 'Echoes', inputSchema: z.object({}), execute: async () => 'abc', toModelOutput: ({ output }) => ({ type: 'json', value: { echoed: output } }) }, { mutates: false });
+    const echo = defineTool({ description: 'Echoes', inputSchema: z.object({}), execute: async () => 'abc', toModelOutput: ({ output }) => ({ type: 'json', value: { echoed: output, key } }) }, { mutates: false });
     const { executor, log } = scripted([[{ call: 'report', args: {} }, { call: 'echo', args: {} }, pass]]);
     const step = context();
     cleanups.push(step.end);
@@ -730,7 +732,9 @@ describe('acp', () => {
     expect(call).toContain('30000 rows');
     expect(call.length).toBeLessThan(1000);
     // A text result goes through it too, as the built-in agent's model reads it.
-    expect(JSON.stringify(log().find((entry) => entry['call'] === 'echo'))).toContain('echoed');
+    const echoed = JSON.stringify(log().find((entry) => entry['call'] === 'echo'));
+    expect(echoed).toContain('echoed');
+    expect(echoed).not.toContain(key);
   });
 
   it('refuses a tool named like a property of every object, which an MCP server cannot list', async () => {

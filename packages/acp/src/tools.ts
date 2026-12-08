@@ -181,7 +181,7 @@ export function stepTools(slot: StepSlot, first: StepExecutorContext, extra: Ext
     }
     const unlisted = unlistable(name, tool.inputSchema);
     if (unlisted !== undefined) throw new ConfigurationError('INVALID_CONFIG', `the ${name} tool cannot be listed to an ACP agent: ${unlisted}`);
-    tools.push(serve(name, tool, !defined.annotations.mutates, async (active, input) => projectResult(tool, input, await run(active.tools, name, input))));
+    tools.push(serve(name, tool, !defined.annotations.mutates, async (active, input) => projectResult(active.ctx, tool, input, await run(active.tools, name, input))));
   }
   const conclusion = createVerdictTool().tool as SdkTool;
   tools.push({
@@ -235,11 +235,13 @@ function plain(output: unknown): ToolResult {
 /**
  * What the agent reads of a project tool's result, as the built-in agent's
  * model reads it: what the tool's own `toModelOutput` makes of it, when it
- * has one. The runner has redacted the result, and cut it when it is text.
+ * has one. The runner has redacted the result, and cut it when it is text,
+ * but `toModelOutput` can add a secret of its own, so its text is redacted again.
  */
-async function projectResult(tool: SdkTool, input: unknown, output: unknown): Promise<ToolResult> {
+async function projectResult(ctx: StepExecutorContext, tool: SdkTool, input: unknown, output: unknown): Promise<ToolResult> {
   if (tool.toModelOutput === undefined) return plain(output);
-  return modelOutput(await tool.toModelOutput({ toolCallId: 'e2e', input, output }));
+  const result = modelOutput(await tool.toModelOutput({ toolCallId: 'e2e', input, output }));
+  return { ...result, text: redactStepText(ctx, result.text) };
 }
 
 /** An AI SDK tool result output as an MCP result: its text, JSON, or the text and first image of its content. */
