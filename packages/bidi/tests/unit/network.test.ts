@@ -24,12 +24,14 @@ interface Sent {
 function fakeBrowser(answers: Readonly<Record<string, unknown>> = {}) {
   const sent: Sent[] = [];
   let receive: (message: string) => void = () => undefined;
+  /** Commands whose answer waits for the test to release it. */
+  const deferred = new Map<string, Promise<void>>();
   const transport: BidiTransport = {
     send: (text) => {
       const { id, method, params } = JSON.parse(text) as { id: number; method: string; params: Record<string, unknown> };
       sent.push({ method, params });
       const result = answers[method] ?? (method === 'network.addIntercept' ? { intercept: 'i1' } : method === 'network.addDataCollector' ? { collector: 'c1' } : {});
-      void Promise.resolve().then(() => receive(JSON.stringify({ type: 'success', id, result })));
+      void (deferred.get(method) ?? Promise.resolve()).then(() => receive(JSON.stringify({ type: 'success', id, result })));
     },
     onMessage: (handler) => {
       receive = handler;
@@ -43,6 +45,14 @@ function fakeBrowser(answers: Readonly<Record<string, unknown>> = {}) {
     sent,
     emit: (method: string, params: unknown) => receive(JSON.stringify({ type: 'event', method, params })),
     calls: (method: string) => sent.filter((each) => each.method === method),
+    /** Holds the answers to `method` until the returned function is called. */
+    defer: (method: string): (() => void) => {
+      let release: () => void = () => undefined;
+      deferred.set(method, new Promise((resolve) => {
+        release = resolve;
+      }));
+      return release;
+    },
   };
 }
 
@@ -156,6 +166,27 @@ function route(network: BidiNetwork, pattern: string, decide: (route: WebRoute) 
 }
 
 describe('routes', () => {
+  it('routes a request the new intercept blocked before network.addIntercept answered', async () => {
+    const { network, emit, calls, defer } = await setup('chromium', undefined, { sharedIntercept: (id) => id === 'credentials' });
+    const release = defer('network.addIntercept');
+    const routed: string[] = [];
+    const adding = new RouteTable(network).add(route(network, '**/*', async (each) => {
+      routed.push(each.request.url);
+      await each.fulfill({ status: 200, body: 'routed' });
+    }));
+    await waitUntil(() => calls('network.addIntercept').length === 1);
+    emit('network.beforeRequestSent', requestEvent('r1', 'http://app.test/poll', { blocked: true, intercepts: ['i1', 'credentials'] }));
+    emit('network.beforeRequestSent', requestEvent('r2', 'http://app.test/other', { blocked: true, intercepts: ['another'] }));
+    await settle();
+    expect(routed).toEqual([]);
+    release();
+    await adding;
+    await settle();
+    expect(routed).toEqual(['http://app.test/poll']);
+    expect(calls('network.provideResponse').map((call) => call.params['request'])).toEqual(['r1']);
+    expect(calls('network.continueRequest')).toEqual([]);
+  });
+
   it('runs routes newest first, falls back down the chain, and continues a request no route decided', async () => {
     const { network, emit, calls } = await setup();
     const table = new RouteTable(network);

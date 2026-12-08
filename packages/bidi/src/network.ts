@@ -170,6 +170,13 @@ export class BidiNetwork {
    */
   private readonly removed = new Set<string>();
   private intercepting: Promise<string> | undefined;
+  /**
+   * Blocked requests that came while `intercepting` was pending, naming an
+   * intercept this module does not know: chromium-bidi installs the new
+   * intercept before it answers with its id, so a request can stop at it
+   * first. They are judged once the id is known.
+   */
+  private early: BidiEventParams<'network.beforeRequestSent'>[] = [];
   private collector: string | undefined;
   private collecting: Promise<string | undefined> | undefined;
   private offline = false;
@@ -266,6 +273,9 @@ export class BidiNetwork {
       this.intercept = await this.intercepting;
     } finally {
       this.intercepting = undefined;
+      const early = this.early;
+      this.early = [];
+      for (const event of early) this.requestSent(event);
     }
   }
 
@@ -540,6 +550,10 @@ export class BidiNetwork {
   // --- events ---
 
   private requestSent(event: BidiEventParams<'network.beforeRequestSent'>): void {
+    if (this.intercepting !== undefined && event.isBlocked && event.intercepts?.some((id) => !this.isOwnIntercept(id) && this.host.sharedIntercept?.(id) !== true) === true) {
+      this.early.push(event);
+      return;
+    }
     const tab = event.context === null ? undefined : this.host.tabOf(event.context);
     const held = event.isBlocked && event.intercepts?.some((id) => this.isOwnIntercept(id)) === true;
     const userContext = this.host.userContext();
