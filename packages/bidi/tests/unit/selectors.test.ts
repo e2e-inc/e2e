@@ -3,13 +3,14 @@ import { querySelectorAllFunction } from '../../src/in-page/selectors.ts';
 
 // The selector engine runs in a browser; this fake DOM gives it trees of elements whose native CSS is a tag name, `#id`, `.class`, or `*`.
 
-/** Whether one native compound (`tag`, `#id`, `.class`, `*`, or a tag with one id or class) matches. */
+/** Whether one native compound (`tag`, `#id`, `.class`, `*`, or a tag with one id or class) matches; an id may hold CSS escapes. */
 function nativeMatches(el: FakeElement, css: string): boolean {
-  const match = /^([a-z*][a-z0-9-]*)?(?:#([\w-]+))?(?:\.([\w-]+))?$/.exec(css);
+  const match = /^([a-z*][a-z0-9-]*)?(?:#((?:[\w-]|\\[0-9a-fA-F]{1,6} ?|\\[^0-9a-fA-F])+))?(?:\.([\w-]+))?$/.exec(css);
   if (match === null) throw new SyntaxError(`'${css}' is not a valid selector`);
   const [, tag, id, cls] = match;
   if (tag !== undefined && tag !== '*' && el.tagName.toLowerCase() !== tag) return false;
-  if (id !== undefined && el.id !== id) return false;
+  const unescaped = id?.replace(/\\([0-9a-fA-F]{1,6}) ?|\\(.)/g, (_, hex: string | undefined, char: string | undefined) => (hex === undefined ? char! : String.fromCodePoint(Number.parseInt(hex, 16))));
+  if (unescaped !== undefined && el.id !== unescaped) return false;
   return cls === undefined || el.className.split(' ').includes(cls);
 }
 
@@ -185,6 +186,14 @@ describe('querySelectorAll in the page', () => {
     const document = build([['html', {}, ['p', { id: 'q' }, 'a >> b']]]);
     expect(query('text="a >> b"', document)).toEqual(['q']);
     expect(query('html >> text="a >> b"', document)).toEqual(['q']);
+  });
+
+  it('reads a CSS hex escape with the whitespace that ends it', () => {
+    const document = build([['html', {}, ['div', { id: 'd' }, ['p', { id: '123' }, 'One'], ['p', { id: '1a' }, 'Two']]]]);
+    // `CSS.escape('123')`: the space ends the escape and is no descendant combinator.
+    expect(query('#\\31 23', document)).toEqual(['123']);
+    expect(query('div > #\\31 23', document)).toEqual(['123']);
+    expect(query('#\\31 a', document)).toEqual(['1a']);
   });
 
   it('refuses what it cannot parse with an invalid: message', () => {

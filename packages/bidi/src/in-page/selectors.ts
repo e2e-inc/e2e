@@ -240,8 +240,11 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
     while (index < text.length) {
       const c = text[index]!;
       if (c === '\\') {
-        css += text.substring(index, index + 2);
-        index += 2;
+        // A hex escape takes up to six digits and the one whitespace that ends it (`#\31 23` is the id `123`); any other escape, one character.
+        const hex = /^\\[0-9a-fA-F]{1,6}(?:\r\n|[ \t\n\r\f])?/.exec(text.substring(index));
+        const length = hex === null ? 2 : hex[0].length;
+        css += text.substring(index, index + length);
+        index += length;
       } else if (c === '"' || c === "'") {
         const end = endOfString(text, index);
         css += text.substring(index, end);

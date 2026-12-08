@@ -68,6 +68,14 @@ test.describe('selector syntax', { platforms: ['web'] }, () => {
     expect(await ids(browser.locator('div p:text("bet")'))).toEqual(['p2']);
   });
 
+  test('reads a CSS hex escape, the space that ends it included', async ({ browser }) => {
+    await browser.goto(content('<div id=d><p id=123>One</p><p id=1a>Two</p></div>'));
+    // `CSS.escape('123')`: the space ends the escape and is no descendant combinator.
+    expect(await ids(browser.locator('#\\31 23'))).toEqual(['123']);
+    expect(await ids(browser.locator('#d > #\\31 23'))).toEqual(['123']);
+    expect(await ids(browser.locator('#\\31 a'))).toEqual(['1a']);
+  });
+
   test('reads attribute engines', async ({ browser }) => {
     await browser.goto(content(page));
     expect(await ids(browser.locator('id=p3'))).toEqual(['p3']);
