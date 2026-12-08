@@ -263,7 +263,8 @@ members below.
 CSS, which reaches into open shadow roots but not closed ones, XPath,
 `text=`, `>>` chains, `nth=`, `visible=`, `id=` and `data-testid=`, and the
 `:has-text()`, `:text()`, `:text-is()`, `:text-matches()`, and `:visible`
-pseudo-classes. Layout selectors such as `left-of=`, `:nth-match()`, and
+pseudo-classes, inside `:has()`, `:is()`, `:not()`, and `:where()` too, as in
+`div:has(p:visible)`. Layout selectors such as `left-of=`, `:nth-match()`, and
 `internal:role=` fail with `UNSUPPORTED_CAPABILITY`: use `getByRole` and the
 other `screen` queries instead. With `within`, the selector runs from each
 element the `within` locator matches, as Playwright's chained locators do:

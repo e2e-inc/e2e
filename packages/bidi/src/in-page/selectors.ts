@@ -13,7 +13,8 @@
  * - `css=` (the default): CSS that crosses into open shadow roots, its
  *   combinators included (`host > .inside`), never into closed ones, plus
  *   `:has-text()`, `:text()`, `:text-is()`, `:text-matches()`, `:visible`,
- *   and `:scope`. `css:light=` stays out of shadow roots.
+ *   and `:scope`, inside `:has()`, `:is()`, `:not()`, and `:where()` too.
+ *   `css:light=` stays out of shadow roots.
  * - `xpath=` (the default for a part starting with `//` or `..`), from the
  *   scope: an absolute path searched from an element is made relative to it.
  * - `text=` (the default for a quoted part) and `internal:text=`,
@@ -42,6 +43,8 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
   interface Func {
     readonly name: string;
     readonly args: (string | number)[];
+    /** The selector list of `:has()`, `:is()`, `:not()`, or `:where()` when it holds a custom pseudo-class, which this engine evaluates. */
+    readonly selectors?: Complex[];
   }
   interface Compound {
     readonly css: string;
@@ -70,6 +73,8 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
   const NESTED = ['internal:has', 'internal:has-not', 'internal:and', 'internal:or', 'internal:chain'];
   const UNSUPPORTED_ENGINES = ['left-of', 'right-of', 'above', 'below', 'near', 'internal:role', 'internal:label', 'internal:attr', 'internal:testid', 'internal:control', 'role', 'aria-ref', 'aria-template'];
   const CUSTOM_PSEUDOS = ['has-text', 'text', 'text-is', 'text-matches', 'visible', 'scope'];
+  /** The native pseudo-classes that take a selector list: evaluated here, as Playwright does, when the list uses a custom pseudo-class. */
+  const LIST_PSEUDOS = ['has', 'is', 'not', 'where'];
   const UNSUPPORTED_PSEUDOS = ['light', 'nth-match', 'left-of', 'right-of', 'above', 'below', 'near'];
 
   /** A selector string's parts, split at each `>>` outside quotes, as Playwright's `parseSelectorString` splits them. */
@@ -221,8 +226,10 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
    * Playwright's evaluator walks them: each compound keeps its native CSS,
    * checked with `matches`, apart from the custom pseudo-classes, and the
    * combinators between compounds are walked here, so they cross shadow roots.
+   * A `relative` list (the argument of `:has()`) may start with a combinator,
+   * which its first compound keeps.
    */
-  const parseCss = (text: string): Complex[] => {
+  const parseCss = (text: string, relative = false): Complex[] => {
     const complexes: Complex[] = [];
     let compounds: Compound[] = [];
     let css = '';
@@ -257,7 +264,17 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
         const match = /^(::?)([-a-zA-Z0-9_]+)/.exec(text.substring(index));
         const name = match === null ? '' : match[2]!.toLowerCase();
         if (match !== null && match[1] === ':' && UNSUPPORTED_PSEUDOS.indexOf(name) !== -1) throw unsupported(`the :${name}() pseudo-class is not supported`);
-        if (match !== null && match[1] === ':' && CUSTOM_PSEUDOS.indexOf(name) !== -1) {
+        if (match !== null && match[1] === ':' && LIST_PSEUDOS.indexOf(name) !== -1 && text[index + match[0].length] === '(') {
+          const open = index + match[0].length;
+          const end = closing(text, open);
+          const selectors = parseCss(text.substring(open + 1, end), name === 'has');
+          if (selectors.some((complex) => complex.some((compound) => compound.funcs.length > 0))) {
+            // A `:has()` argument that starts with a combinator is relative to the element, as `:scope` followed by it.
+            const scoped = (complex: Complex): Complex => (complex[0]!.combinator === '' ? complex : [{ css: '', funcs: [{ name: 'scope', args: [] }], combinator: '' }, ...complex]);
+            funcs.push({ name, args: [], selectors: name === 'has' ? selectors.map(scoped) : selectors });
+          } else css += text.substring(index, end + 1);
+          index = end + 1;
+        } else if (match !== null && match[1] === ':' && CUSTOM_PSEUDOS.indexOf(name) !== -1) {
           index += match[0].length;
           let args: (string | number)[] = [];
           if (text[index] === '(') {
@@ -296,7 +313,8 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
         if (!ended) {
           const had = css.trim() !== '' || funcs.length > 0;
           if (!had && compounds.length === 0) {
-            if (found !== '') throw invalid(`a combinator with nothing before it in ${JSON.stringify(text)}`);
+            if (found !== '' && !relative) throw invalid(`a combinator with nothing before it in ${JSON.stringify(text)}`);
+            combinator = found;
           } else {
             if (!flush()) throw invalid(`two combinators in a row in ${JSON.stringify(text)}`);
             combinator = found;
@@ -493,6 +511,13 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
         const wanted = normalizeWhiteSpace(text());
         return matchesText(el, (value) => (wanted === '' && value.immediate.length === 0) || value.immediate.some((piece) => normalizeWhiteSpace(piece) === wanted)) !== 'none';
       }
+      case 'is':
+      case 'where':
+        return (func.selectors ?? []).some((complex) => matchesComplex(el, complex, context));
+      case 'not':
+        return !(func.selectors ?? []).some((complex) => matchesComplex(el, complex, context));
+      case 'has':
+        return (func.selectors ?? []).some((complex) => queryComplex(el, complex, context.pierce).length > 0);
       case 'text-matches': {
         const [source, flags] = func.args;
         if (typeof source !== 'string' || func.args.length > 2 || (flags !== undefined && typeof flags !== 'string')) throw invalid(':text-matches() expects a regular expression body and optional flags');
@@ -546,6 +571,18 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
     return false;
   };
 
+  /** The element an ancestor walk for `:scope` runs to: the scope's parent, or the host of its shadow root; null for a document. */
+  const widen = (scope: Document | Element): Element | null =>
+    scope.nodeType === 1 ? (scope as Element).parentElement ?? ((scope as Element).parentNode as ShadowRoot | null)?.host ?? null : null;
+
+  /** Whether `el` matches one complex selector in the context, as Playwright's evaluator `matches` does: `:scope` in it can match the scope itself. */
+  const matchesComplex = (el: Element, complex: Complex, context: Context): boolean => {
+    const usesScope = complex.some((compound) => compound.funcs.some((func) => func.name === 'scope'));
+    const widened = usesScope ? widen(context.scope) : null;
+    const inner: Context = widened === null ? context : { ...context, scope: widened };
+    return matchesCompound(el, complex[complex.length - 1]!, inner) && matchesBefore(el, complex, complex.length - 2, inner);
+  };
+
   /** Every element under the scope in Playwright's query order, open shadow roots included: the order matches sort by. */
   let order: Map<Element, number> | undefined;
   const sortMatches = (elements: Element[]): Element[] => {
@@ -563,24 +600,24 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
     return unique.toSorted((a, b) => (order!.get(a) ?? Number.MAX_SAFE_INTEGER) - (order!.get(b) ?? Number.MAX_SAFE_INTEGER));
   };
 
+  /** The elements one complex selector matches searched from `scope`. */
+  const queryComplex = (scope: Document | Element, complex: Complex, pierce: boolean): Element[] => {
+    // `:scope` can match the search root itself, so an ancestor walk then runs to the root's parent.
+    const usesScope = complex.some((compound) => compound.funcs.some((func) => func.name === 'scope'));
+    const widened = usesScope ? widen(scope) : null;
+    const context: Context = { scope: widened ?? scope, original: scope, pierce };
+    const last = complex[complex.length - 1]!;
+    let candidates: Element[];
+    if ((last.css === '' || last.css === '*') && last.funcs.some((func) => func.name === 'scope')) {
+      const self = scope.nodeType === 9 ? (scope as Document).documentElement : (scope as Element);
+      candidates = self === null ? [] : [self];
+    } else candidates = queryCss(context, last.css === '' ? '*' : last.css);
+    return candidates.filter((el) => (el !== scope || usesScope) && last.funcs.every((func) => matchesFunc(el, func, context)) && matchesBefore(el, complex, complex.length - 2, context));
+  };
+
   const queryCssPart = (scope: Document | Element, body: string, pierce: boolean): Element[] => {
     const complexes = parseCss(body);
-    const found: Element[] = [];
-    for (const complex of complexes) {
-      // `:scope` can match the search root itself, so an ancestor walk then runs to the root's parent.
-      const usesScope = complex.some((compound) => compound.funcs.some((func) => func.name === 'scope'));
-      const widened = usesScope && scope.nodeType === 1 ? (scope as Element).parentElement ?? ((scope as Element).parentNode as ShadowRoot | null)?.host ?? null : null;
-      const context: Context = { scope: widened ?? scope, original: scope, pierce };
-      const last = complex[complex.length - 1]!;
-      let candidates: Element[];
-      if ((last.css === '' || last.css === '*') && last.funcs.some((func) => func.name === 'scope')) {
-        const self = scope.nodeType === 9 ? (scope as Document).documentElement : (scope as Element);
-        candidates = self === null ? [] : [self];
-      } else candidates = queryCss(context, last.css === '' ? '*' : last.css);
-      for (const el of candidates) {
-        if ((el !== scope || usesScope) && last.funcs.every((func) => matchesFunc(el, func, context)) && matchesBefore(el, complex, complex.length - 2, context)) found.push(el);
-      }
-    }
+    const found = complexes.flatMap((complex) => queryComplex(scope, complex, pierce));
     return complexes.length > 1 ? sortMatches(found) : found;
   };
 

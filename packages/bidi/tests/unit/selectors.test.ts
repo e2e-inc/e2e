@@ -185,6 +185,21 @@ describe('querySelectorAll in the page', () => {
     expect(query('div:has-text("beta")', sections)).toEqual(['d2']);
   });
 
+  it('evaluates :has(), :is(), :not(), and :where() whose argument holds a custom pseudo-class', () => {
+    expect(query('div:has(p:has-text("gamma"))', sections)).toEqual(['d2']);
+    // Shadow roots count: d3 holds p4 in its own, and d4 sits in it.
+    expect(query('div:has(p:visible)', sections)).toEqual(['d1', 'd2', 'd3', 'd4']);
+    // A leading combinator is relative to the element.
+    expect(query('section:has(> div > p:text-is("Alpha"))', sections)).toEqual(['s1']);
+    expect(query('section:has(> p:text-is("Alpha"))', sections)).toEqual([]);
+    expect(query('div:not(:has-text("beta"))', sections)).toEqual(['d1', 'd3', 'd4']);
+    expect(query('p:is(:text("alpha"), :text("delta"))', sections)).toEqual(['p1', 'p4']);
+    expect(query('section p:where(:text("gamma"))', sections)).toEqual(['p3']);
+    expect(query('div:is(:not(:has(p:text("alpha"))))', sections)).toEqual(['d2', 'd3', 'd4']);
+    // Only :has() takes a relative selector.
+    expect(() => query('div:is(> p:visible)', sections)).toThrow(/^invalid: /);
+  });
+
   it('keeps a >> inside quotes as part of the text', () => {
     const document = build([['html', {}, ['p', { id: 'q' }, 'a >> b']]]);
     expect(query('text="a >> b"', document)).toEqual(['q']);

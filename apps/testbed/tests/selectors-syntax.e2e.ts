@@ -70,6 +70,17 @@ test.describe('selector syntax', { platforms: ['web'] }, () => {
     expect(await ids(browser.locator('div p:text("bet")'))).toEqual(['p2']);
   });
 
+  test('takes Playwright pseudo-classes inside :has(), :is(), :not(), and :where()', async ({ browser }) => {
+    await browser.goto(content(page));
+    expect(await ids(browser.locator('div:has(p:visible)'))).toEqual(['d1', 'd2', 'd3']);
+    expect(await ids(browser.locator('div:has(> p:text-is("Gamma"))'))).toEqual(['d2']);
+    expect(await ids(browser.locator('section:has(p:visible:text-is("Delta"))'))).toEqual(['s2']);
+    expect(await ids(browser.locator('#d3 p:not(:visible)'))).toEqual(['p4']);
+    expect(await ids(browser.locator('p:is(:text("alpha"), :text("delta"))'))).toEqual(['p1', 'p5']);
+    expect(await ids(browser.locator('#s1 :where(p:has-text("gamma"))'))).toEqual(['p3']);
+    expect(await ids(browser.locator('div:has(> span)'))).toEqual(['d1']);
+  });
+
   test('reads a CSS hex escape, the space that ends it included', async ({ browser }) => {
     await browser.goto(content('<div id=d><p id=123>One</p><p id=1a>Two</p></div>'));
     // `CSS.escape('123')`: the space ends the escape and is no descendant combinator.
