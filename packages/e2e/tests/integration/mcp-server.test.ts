@@ -579,24 +579,22 @@ describe('e2e mcp', { timeout: 120_000 }, () => {
     expect(closed.text).not.toContain('Cleanup:');
   });
 
-  it('opens sessions headed with --headed, and headless with the retired --headless', async () => {
-    for (const [flag, mode] of [['--headed', 'headed'], ['--headless', 'headless']] as const) {
-      const other = new Client({ name: 'e2e-mcp-flag-test', version: '0.0.0' });
-      await other.connect(
-        new StdioClientTransport({
-          command: process.execPath,
-          args: [CLI, 'mcp', flag, '--config', 'custom.config.ts', '--target', 'kiosk'],
-          cwd: project.dir,
-          env: { ...(process.env as Record<string, string>), APP_URL: app.url, CI: '' },
-          stderr: 'ignore',
-        }),
-      );
-      try {
-        const opened = (await other.callTool({ name: 'open_session', arguments: {} })) as { content: { text?: string }[] };
-        expect(opened.content[0]?.text, flag).toContain(`), ${mode};`);
-      } finally {
-        await other.close();
-      }
+  it('opens sessions headed with --headed', async () => {
+    const other = new Client({ name: 'e2e-mcp-flag-test', version: '0.0.0' });
+    await other.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [CLI, 'mcp', '--headed', '--config', 'custom.config.ts', '--target', 'kiosk'],
+        cwd: project.dir,
+        env: { ...(process.env as Record<string, string>), APP_URL: app.url, CI: '' },
+        stderr: 'ignore',
+      }),
+    );
+    try {
+      const opened = (await other.callTool({ name: 'open_session', arguments: {} })) as { content: { text?: string }[] };
+      expect(opened.content[0]?.text).toContain('), headed;');
+    } finally {
+      await other.close();
     }
   });
 
