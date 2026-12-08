@@ -133,7 +133,7 @@ function runHandler(request: InterceptedRequest, handler: (route: WebRoute) => v
       request: webRequest(record, request.postData),
       fetch: async (...args: unknown[]) => {
         requireNoArguments('route.fetch', args);
-        return await fetchUpstream(record, await request.body(), network.configuredHeadersFor(record.url), deps.actionTimeout());
+        return await fetchUpstream(record, await request.body(), network.fetchHeadersFor(record), deps.actionTimeout());
       },
       fulfill: async (response: RouteFulfillResponse) => {
         const decision = parseFulfill(response, (file) => path.resolve(deps.projectRoot(), file));

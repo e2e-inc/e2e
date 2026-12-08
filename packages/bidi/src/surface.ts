@@ -139,6 +139,7 @@ export class BidiSurface {
     userContext: () => this.userContext,
     browserName: () => this.options.browser,
     configuredHeadersFor: (url) => this.credentials.configuredHeadersFor(url),
+    fetchHeadersFor: (url, sent) => this.credentials.fetchHeadersFor(url, sent),
     sharedIntercept: (id) => this.credentials.holdsIntercept(id),
     appLog: (entry) => {
       try {

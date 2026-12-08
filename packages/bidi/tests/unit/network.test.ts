@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { Deadline, type AppLogEntry } from '@e2e-dev/core/engine';
 import { describe, expect, it } from 'vitest';
 import type { EngineFixtureContext } from '@e2e-dev/core/engine';
+import { HttpCredentials } from '../../src/http-auth.ts';
 import { BidiNetwork, type NetworkHost, type RequestRecord } from '../../src/network.ts';
 import { networkMembers } from '../../src/network-fixture.ts';
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
@@ -49,7 +50,7 @@ function fakeBrowser(answers: Readonly<Record<string, unknown>> = {}) {
 async function setup(
   browserName = 'chromium',
   configuredHeadersFor?: (url: string) => Readonly<Record<string, string>> | undefined,
-  { answers, ...extra }: Pick<NetworkHost, 'sharedIntercept'> & { answers?: Readonly<Record<string, unknown>> } = {},
+  { answers, ...extra }: Pick<NetworkHost, 'sharedIntercept' | 'fetchHeadersFor'> & { answers?: Readonly<Record<string, unknown>> } = {},
 ) {
   const browser = fakeBrowser(answers);
   const tab = new Tab(browser.connection, 'tab1');
@@ -243,7 +244,8 @@ describe('routes', () => {
     const servers = await Promise.all([listen(seen), listen(seen)]);
     try {
       const [app, other] = servers.map((server) => `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`);
-      const { network, emit } = await setup('chromium', (url) => (new URL(url).origin === app ? { 'x-preview-token': 'abc', 'x-page': 'configured' } : undefined));
+      const configured = (url: string) => (new URL(url).origin === app ? { 'x-preview-token': 'abc', 'x-page': 'configured' } : undefined);
+      const { network, emit } = await setup('chromium', configured, { fetchHeadersFor: configured });
       const table = new RouteTable(network);
       await table.add(route(network, '**/*', async (each) => { await each.fetch(); await each.continue(); }));
       emit('network.beforeRequestSent', requestEvent('r1', `${app!}/page`, { blocked: true, headers: { 'X-Page': 'page', Accept: '*/*' } }));
@@ -254,6 +256,28 @@ describe('routes', () => {
       expect(toOther).toMatchObject({ 'x-page': 'page', accept: '*/*' });
     } finally {
       for (const server of servers) server.close();
+    }
+  });
+
+  it('sends route.fetch() with the basic-auth credentials, which a server that challenges needs', async () => {
+    const server = createServer((request, response) => {
+      response.statusCode = request.headers.authorization === `Basic ${Buffer.from('preview:pw').toString('base64')}` ? 200 : 401;
+      response.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const app = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+      const credentials = new HttpCredentials({ basicAuth: { username: 'preview', password: 'pw' } }, () => true);
+      credentials.init(app);
+      await credentials.startAttempt({ resolveSecret: () => Promise.reject(new Error('the password is no secret')) });
+      const { network, emit } = await setup('chromium', undefined, { fetchHeadersFor: (url, sent) => credentials.fetchHeadersFor(url, sent) });
+      const statuses: number[] = [];
+      await new RouteTable(network).add(route(network, '**/*', async (each) => { statuses.push((await each.fetch()).status); await each.continue(); }));
+      emit('network.beforeRequestSent', requestEvent('r1', `${app}/private`, { blocked: true }));
+      await waitUntil(() => statuses.length === 1);
+      expect(statuses).toEqual([200]);
+    } finally {
+      server.close();
     }
   });
 

@@ -55,6 +55,12 @@ export interface NetworkHost {
    */
   configuredHeadersFor?(url: string): Readonly<Record<string, string>> | undefined;
   /**
+   * The headers `route.fetch()` sends to `url` in place of the request's
+   * (`sent`): the configured ones and the basic-auth credentials, which the
+   * runner's fetch cannot get by answering a challenge.
+   */
+  fetchHeadersFor?(url: string, sent: Readonly<Record<string, string>>): Readonly<Record<string, string>> | undefined;
+  /**
    * Whether an intercept leaves a request it holds beside this module's for
    * this module to decide: the credentials', which answer only the requests
    * no other intercept holds.
@@ -345,9 +351,9 @@ export class BidiNetwork {
     return record.hasBody ? (await this.requestBody(record))?.text : undefined;
   }
 
-  /** The configured headers a request to `url` carries, when the app's credentials cover its origin. */
-  configuredHeadersFor(url: string): Readonly<Record<string, string>> | undefined {
-    return this.host.configuredHeadersFor?.(url);
+  /** The headers `route.fetch()` sends for `record` in place of its own: the configured ones and the basic-auth credentials. */
+  fetchHeadersFor(record: RequestRecord): Readonly<Record<string, string>> | undefined {
+    return this.host.fetchHeadersFor?.(record.url, record.headers);
   }
 
   /** Records that a route aborts a request, so a navigation that fails for it says so. */

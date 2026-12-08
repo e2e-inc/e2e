@@ -148,4 +148,23 @@ describe('HttpCredentials', () => {
       { request: 'r3', action: 'default' },
     ]);
   });
+  it("gives route.fetch() the basic-auth credentials for an origin in scope, unless the request carries its own", async () => {
+    const credentials = new HttpCredentials({ headers: { 'x-gate': 'open' }, basicAuth: { username: 'preview', password: { secret: true } as never } }, attemptTab);
+    credentials.init('http://127.0.0.1:3000');
+    expect(credentials.fetchHeadersFor('http://127.0.0.1:3000/private', {})).toEqual({ 'x-gate': 'open' });
+    const derived: string[][] = [];
+    await credentials.startAttempt({
+      resolveSecret: async (_secret, options) => {
+        derived.push([...(await options!.derived!('pw'))]);
+        return 'pw';
+      },
+    });
+    // The header's credential is one the attempt registered for redaction.
+    expect(derived).toEqual([['cHJldmlldzpwdw==', 'cHJldmlldzpwdw']]);
+    expect(credentials.fetchHeadersFor('http://127.0.0.1:3000/private', { accept: '*/*' })).toEqual({ 'x-gate': 'open', authorization: 'Basic cHJldmlldzpwdw==' });
+    expect(credentials.fetchHeadersFor('http://127.0.0.1:3000/private', { authorization: 'Bearer page' })).toEqual({ 'x-gate': 'open' });
+    expect(credentials.fetchHeadersFor('http://127.0.0.1:4000/private', {})).toBeUndefined();
+    credentials.endAttempt();
+    expect(credentials.fetchHeadersFor('http://127.0.0.1:3000/private', {})).toEqual({ 'x-gate': 'open' });
+  });
 });

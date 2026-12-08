@@ -212,6 +212,24 @@ export class HttpCredentials {
     return this.options.headers !== undefined && origin !== undefined && this.origins.has(origin) ? this.options.headers : undefined;
   }
 
+  /**
+   * The headers `route.fetch()` sends to `url` in place of the request's own
+   * (`sent`, lower-cased names): the configured ones, and the basic-auth
+   * credentials up front unless the request or the configured headers carry
+   * an `authorization` already. The runner's fetch answers no challenge, and
+   * Chromium's held request lacks the credentials the browser adds after the
+   * intercept. The value is made of the attempt's password, which
+   * `startAttempt` registered for redaction with it.
+   */
+  fetchHeadersFor(url: string, sent: Readonly<Record<string, string>>): Readonly<Record<string, string>> | undefined {
+    const configured = this.configuredHeadersFor(url);
+    const origin = originOf(url);
+    const basicAuth = this.options.basicAuth;
+    if (basicAuth === undefined || this.password === undefined || origin === undefined || !this.origins.has(origin)) return configured;
+    if (sent['authorization'] !== undefined || configured?.['authorization'] !== undefined) return configured;
+    return { ...configured, authorization: `Basic ${basicCredentials(basicAuth.username, this.password)[0]!}` };
+  }
+
   /** Whether an intercept is one `attach` added on the current browser. */
   holdsIntercept(id: string): boolean {
     return this.intercepts.has(id);
