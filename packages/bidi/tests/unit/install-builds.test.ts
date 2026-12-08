@@ -62,20 +62,24 @@ describe('pinned builds', () => {
     ['darwin', 'x64', 'https://archive.mozilla.org/pub/firefox/releases/161.0.1/mac/en-US/Firefox%20161.0.1.dmg', 'Firefox.app/Contents/MacOS/firefox'],
     ['linux', 'x64', 'https://archive.mozilla.org/pub/firefox/releases/161.0.1/linux-x86_64/en-US/firefox-161.0.1.tar.xz', 'firefox/firefox'],
     ['linux', 'arm64', 'https://archive.mozilla.org/pub/firefox/releases/161.0.1/linux-aarch64/en-US/firefox-161.0.1.tar.xz', 'firefox/firefox'],
+    ['win32', 'x64', 'https://archive.mozilla.org/pub/firefox/releases/161.0.1/win64/en-US/Firefox%20Setup%20161.0.1.exe', 'core/firefox.exe'],
+    ['win32', 'arm64', 'https://archive.mozilla.org/pub/firefox/releases/161.0.1/win64-aarch64/en-US/Firefox%20Setup%20161.0.1.exe', 'core/firefox.exe'],
   ] as const)('maps Firefox on %s-%s', (platform, arch, url, executable) => {
     const build = found('firefox', platform, arch);
     expect(build.url).toBe(url);
+    expect(build.archive).toBe(url.endsWith('.exe') ? 'exe' : url.endsWith('.dmg') ? 'dmg' : 'tar.xz');
     expect(build.executable).toBe(executable);
     expect(build.sha256).toMatch(/^[0-9a-f]{64}$/);
   });
 
-  it('refuses Windows Firefox, which ships as an installer only, and names executablePath', () => {
-    const lookup = buildFor('firefox', 'win32', 'x64');
-    expect(lookup).toEqual({ unsupported: expect.stringMatching(/installer only.*executablePath/) });
+  it('refuses Chromium on Windows arm64, which Chrome for Testing has no build for, and names executablePath and Firefox', () => {
+    for (const name of ['chromium', 'chromium-headless-shell'] as const) {
+      expect(buildFor(name, 'win32', 'arm64')).toEqual({ unsupported: expect.stringMatching(/no Windows arm64 build.*executablePath.*firefox/) });
+    }
   });
 
   it('refuses a host with no pinned build', () => {
-    expect(buildFor('chromium', 'win32', 'arm64')).toEqual({ unsupported: expect.stringContaining('no pinned build for win32-arm64') });
+    expect(buildFor('chromium', 'linux', 'ppc64')).toEqual({ unsupported: expect.stringContaining('no pinned build for linux-ppc64') });
     expect(buildFor('firefox', 'freebsd', 'x64')).toEqual({ unsupported: expect.stringContaining('set executablePath') });
   });
 });
