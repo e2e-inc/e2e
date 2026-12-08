@@ -71,7 +71,7 @@ export const METHODS = {
   'artifacts/startVideo': operation('artifacts.startVideo', ['operation']),
   'artifacts/stopVideo': operation('artifacts.stopVideo', ['operation'], 'video'),
   'session/open': operation('session.open', ['url', 'operation']),
-  'session/openLink': operation('session.openLink', ['url', 'operation']),
+  'session/openLink': operation('session.openLink', ['url', 'operation', 'options']),
   'session/back': operation('session.back', ['operation']),
   'session/resize': operation('session.resize', ['size', 'operation']),
   'session/switchTab': operation('session.switchTab', ['index', 'operation']),
@@ -125,6 +125,8 @@ export interface EngineManifest {
   readonly pointerActions?: readonly PointerActionKind[];
   /** See `Engine.tapModifiers`. */
   readonly tapModifiers?: boolean;
+  /** See `Engine.linkRelaunch`. */
+  readonly linkRelaunch?: boolean;
   /** See `Engine.selectsDevice`. */
   readonly selectsDevice?: boolean;
   /** See `Engine.grantsAllPermissions`. */

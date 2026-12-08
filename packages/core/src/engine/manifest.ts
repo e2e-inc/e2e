@@ -29,6 +29,7 @@ const KNOWN_KEYS = [
   'performAt',
   'pointerActions',
   'tapModifiers',
+  'linkRelaunch',
   'selectsDevice',
   'grantsAllPermissions',
   'launchArgumentValues',
@@ -96,6 +97,7 @@ const FUNCTION_MEMBERS = [
 /** Flags an engine declares as booleans; the handle carries only the ones that are true. */
 const BOOLEAN_MEMBERS = [
   'tapModifiers',
+  'linkRelaunch',
   'selectsDevice',
   'grantsAllPermissions',
   'launchArgumentValues',
@@ -308,6 +310,9 @@ export function defineEngine<
   }
   if (spec.tapModifiers === true && !capabilities.has('actions')) {
     throw invalid(name, 'declares tapModifiers without perform: modifiers ride the tap actions perform receives');
+  }
+  if (spec.linkRelaunch === true && spec.session?.openLink === undefined) {
+    throw invalid(name, 'declares linkRelaunch without session.openLink: openLink receives { relaunch: true }');
   }
   if (spec.selectsDevice === true && spec.prepare === undefined) {
     throw invalid(name, 'declares selectsDevice without prepare: prepare binds the device --device names');

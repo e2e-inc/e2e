@@ -820,9 +820,9 @@ export interface App {
   /**
    * Opens the app: the declared URL, a path relative to it, or any absolute
    * http(s) URL. On a device target, which has no URL, it launches the pinned
-   * app fresh and takes no path.
+   * app fresh, or opens a path as a link when the target declares `app.linkBase`.
    */
-  open(path?: string): Promise<void>;
+  open(path?: string, options?: AppOpenOptions): Promise<void>;
   /**
    * Recreates the execution context while preserving persisted state, then
    * reopens the app at its base URL when the target declares one.
@@ -879,6 +879,17 @@ export interface AppScreenshotOptions {
    * the page to grow to it.
    */
   clip?: ScreenshotClip;
+}
+
+/** Options for `app.open`. */
+export interface AppOpenOptions {
+  /**
+   * On the web, closes the app's pages and opens the URL on a new page,
+   * keeping persisted state like `app.restart()`. On a device with
+   * `app.linkBase`, stops the app if it is running and launches the app from
+   * the link.
+   */
+  readonly relaunch?: boolean;
 }
 
 /** How `app.startRecording` names its file. */
