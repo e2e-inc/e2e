@@ -108,7 +108,7 @@ export class PageSetup {
   }
 
   /** Adds one preload script to the attempt: on its user context now, and on each one that replaces it. */
-  private async addPreload(declaration: string): Promise<void> {
+  async addPreload(declaration: string): Promise<void> {
     const userContext = this.host.userContext();
     this.added.push(declaration);
     if (userContext === undefined) return;

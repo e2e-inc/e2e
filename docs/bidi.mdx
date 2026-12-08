@@ -244,6 +244,7 @@ members below.
 | Tabs and dialogs | `tabs`, `newTab`, `waitForPopup`, `onDialog` |
 | Downloads | `waitForDownload`, `waitForDownloads` |
 | Viewport and media | `setViewport`, `emulateMedia` |
+| Time | `clock` |
 | Matchers | `expect(browser).toHaveURL`, `toHaveTitle`, `toHaveClass` |
 | WebMCP | `webmcp.tools`, `webmcp.callTool` |
 
@@ -279,6 +280,11 @@ page's own scripts ran, so a page that replaces one, such as
 `window.Map = 1`, still lets locators and actions work. `@e2e-dev/web` fails
 there with `EVALUATE_FAILED`.
 
+`browser.clock` works as [on the web engine](/reference/web#clock): it
+controls `Date`, `performance`, timers, and animation frames in every tab and
+frame of the attempt, and survives navigation and `app.clearState()`. Web
+workers keep the real time.
+
 Sessions work too: a setup test's `session.save()` keeps the user context's
 cookies, and the `localStorage` and IndexedDB of every origin the attempt
 loaded, open or not. A restore replaces them. The saved session has the web
@@ -305,7 +311,6 @@ recording. Set `E2E_FFMPEG_PATH` to use your own.
 
 ### Not supported yet
 
-- `browser.clock`
 - `request.postData` of a navigation POST a route holds on Chromium is
   `undefined`: the browser doesn't send that body to a route
   ([puppeteer#15607](https://github.com/puppeteer/puppeteer/issues/15607))

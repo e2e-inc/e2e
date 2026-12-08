@@ -29,6 +29,7 @@ import {
   type LocatorExpression,
   type OperationContext,
 } from '@e2e-dev/core/engine';
+import { clockInstallLabel, clockTicks, clockTicksLabel, clockTime, clockTimeLabel, type ClockCall } from './clock.ts';
 import { cookieMatchesUrl, cookieUrlsLabel, resolveCookieUrl, resolveCookieUrls, validateCookies } from './cookies.ts';
 import type { DialogHandler } from './dialogs.ts';
 import { collectDownloads, downloadName, type DownloadSink } from './downloads.ts';
@@ -68,6 +69,8 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
     surface.failOnDialog();
     return await call();
   };
+  /** Runs one checked clock call as the step's operation. */
+  const runClock = (call: ClockCall): Promise<void> => guarded(() => surface.clock.call(call, context.operation()));
   const handle = (tab: Tab): BidiBrowserTab => {
     const known = handles.get(tab);
     if (known !== undefined) return known;
@@ -347,6 +350,19 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
       const requested = { ...(colorScheme === undefined ? {} : { colorScheme }), ...(reducedMotion === undefined ? {} : { reducedMotion }) };
       await guarded(() => surface.setup.emulateMedia(requested, context.operation()));
     },
+    clock: {
+      async install(options) {
+        rejectUnknownOptions('browser.clock.install', options, ['time']);
+        const time = options?.time;
+        await runClock({ method: 'install', ms: time === undefined ? Date.now() : clockTime('browser.clock.install', time) });
+      },
+      fastForward: async (ticks) => runClock({ method: 'fastForward', ms: clockTicks('browser.clock.fastForward', ticks) }),
+      runFor: async (ticks) => runClock({ method: 'runFor', ms: clockTicks('browser.clock.runFor', ticks) }),
+      pauseAt: async (time) => runClock({ method: 'pauseAt', ms: clockTime('browser.clock.pauseAt', time) }),
+      resume: () => runClock({ method: 'resume' }),
+      setFixedTime: async (time) => runClock({ method: 'setFixedTime', ms: clockTime('browser.clock.setFixedTime', time) }),
+      setSystemTime: async (time) => runClock({ method: 'setSystemTime', ms: clockTime('browser.clock.setSystemTime', time) }),
+    },
     // Async so the harness records the registration as a `browser.onDialog` step.
     async onDialog(handler: DialogHandler) {
       if (handler !== 'accept' && handler !== 'dismiss' && typeof handler !== 'function') {
@@ -432,6 +448,15 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
     clearCookies: action,
     setViewport: action,
     emulateMedia: { ...action, label: (media) => mediaLabel(media) },
+    clock: {
+      install: { ...action, label: clockInstallLabel },
+      fastForward: { ...action, label: clockTicksLabel },
+      runFor: { ...action, label: clockTicksLabel },
+      pauseAt: { ...action, label: clockTimeLabel },
+      resume: action,
+      setFixedTime: { ...action, label: clockTimeLabel },
+      setSystemTime: { ...action, label: clockTimeLabel },
+    },
     onDialog: action,
     waitForPopup: { ...action, timeout: false },
     newTab: action,

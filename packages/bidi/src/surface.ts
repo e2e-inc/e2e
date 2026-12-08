@@ -51,6 +51,7 @@ import { appLogEntry } from './app-log.ts';
 import { performAtPoint, performOnNode, pressKey, scrollTabTo, swipeTab, typeText, type ActionContext } from './actions.ts';
 import { Budget, answerWithin, withBudget } from './budget.ts';
 import { screenshotFile, screenshotName } from './capture.ts';
+import { AttemptClock } from './clock.ts';
 import { sameSiteOf } from './cookies.ts';
 import { DialogRouter, type DialogHandler } from './dialogs.ts';
 import { DOWNLOAD_EVENTS, DownloadTracker, downloadStarting } from './downloads.ts';
@@ -172,12 +173,19 @@ export class BidiSurface {
   readonly setup: PageSetup;
   /** The configured headers and basic-auth credentials, scoped to the app's origin and `credentialOrigins`. */
   readonly credentials: HttpCredentials;
+  /** `browser.clock`: the attempt's page clock. */
+  readonly clock: AttemptClock;
 
   constructor(private readonly options: ResolvedBidiOptions) {
     this.viewport = options.viewport;
     this.remote = options.remote === undefined ? undefined : new RemoteBrowsers(options.remote);
     this.setup = new PageSetup(options, { connection: () => this.connection(), userContext: () => this.userContext });
     this.credentials = new HttpCredentials(options);
+    this.clock = new AttemptClock(options.browser, {
+      connection: () => this.connection(),
+      userContext: () => this.userContext,
+      addPreload: (declaration) => this.setup.addPreload(declaration),
+    });
   }
 
   // --- run and worker lifecycle ---
@@ -473,6 +481,7 @@ export class BidiSurface {
     this.dialogs.reset();
     this.viewport = this.options.viewport;
     this.setup.startAttempt();
+    this.clock.startAttempt();
     await this.credentials.startAttempt(context);
     await this.openUserContext(generation);
     if (this.browser !== undefined) context.environment({ browser: `${this.browser.name} ${this.browser.version}` });

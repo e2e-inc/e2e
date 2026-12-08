@@ -31,3 +31,4 @@ export type { PageResponse, RouteContinueOverrides, RouteFulfillResponse, RouteM
 export type { BidiInitScript } from './init-scripts.ts';
 export type { BidiMedia } from './media.ts';
 export type { BidiBasicAuth } from './http-auth.ts';
+export type { BrowserClock, ClockTicks, ClockTime } from './clock.ts';

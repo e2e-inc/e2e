@@ -45,8 +45,7 @@ const NATIVE_APP_KEYS = ['bundleId', 'appPath', 'launchArguments'] as const;
  * context per attempt, so every test starts with no cookies, storage, or
  * tabs of another. Experimental: the `browser` fixture covers navigation,
  * reads, `evaluate`, the keyboard and mouse, cookies, the viewport, dialogs,
- * tabs, and downloads, and the engine records video; routes and the clock
- * are not implemented yet.
+ * tabs, downloads, routes, and the clock, and the engine records video.
  */
 export function bidi(options: BidiOptions = {}): BidiEngine {
   const resolved = resolveOptions(options);

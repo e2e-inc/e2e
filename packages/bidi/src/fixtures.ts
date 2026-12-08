@@ -7,6 +7,7 @@
 
 import type { App, WebResponse } from '@e2e-dev/core';
 import type { Expectable, JsonValue, Locator, Screen, TextMatch } from '@e2e-dev/core/engine';
+import type { BrowserClock } from './clock.ts';
 import type { DialogHandler } from './dialogs.ts';
 import type { BidiMedia } from './media.ts';
 import type { BrowserName } from './install/index.ts';
@@ -171,6 +172,14 @@ export interface BidiBrowser extends Expectable<BidiBrowserExpectation> {
    * any other value rejects with `UNSUPPORTED_CAPABILITY`.
    */
   emulateMedia(media: BidiMedia): Promise<void>;
+  /**
+   * Controls time in the attempt's pages, as `@e2e-dev/web`'s does: `Date`,
+   * `performance`, timers, `requestAnimationFrame`, and `requestIdleCallback`
+   * in every tab and frame, the ones the app opens included. It survives
+   * navigation, `app.restart()`, and `app.clearState()`, and ends with the
+   * attempt.
+   */
+  readonly clock: BrowserClock;
   /** Registers an attempt-scoped dialog handler and returns an unsubscribe function. */
   onDialog(handler: DialogHandler): Promise<() => Promise<void>>;
   /** Returns the open tabs, in the order they opened. */
