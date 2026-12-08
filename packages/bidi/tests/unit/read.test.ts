@@ -80,6 +80,8 @@ interface FakeDocument {
   readonly href?: string;
   readonly truncated?: boolean;
   readonly selected?: Readonly<Record<string, readonly string[]>>;
+  /** How many elements each selector matched in the whole document (`ReadAnswer.counts`); a selector left out has none. */
+  readonly counts?: Readonly<Record<string, number>>;
   /** The browsing context of each iframe node, by its `frame` index. */
   readonly frames?: readonly string[];
   /** What the page reports for role queries when the read asks (`ReadAnswer.roles`). */
@@ -128,6 +130,7 @@ function fakePage(documents: Readonly<Record<string, FakeDocument>>, urls: Reado
           viewport: { width: 800, height: 600 },
           // Only what the read asked for: a selector the engine left out of the request answers nothing.
           selected: Object.fromEntries(Object.entries(document.selected ?? {}).filter(([selector]) => requested(params.arguments).includes(selector))),
+          counts: Object.fromEntries(Object.entries(document.counts ?? {}).filter(([selector]) => requested(params.arguments).includes(selector))),
           invalid: {},
           ...(JSON.parse(params.arguments?.[1]?.value ?? '[]')[2] === true && document.roles !== undefined ? { roles: document.roles } : {}),
         };
@@ -462,6 +465,43 @@ describe('locateInTab', () => {
     const page = fakePage({ top: { nodes: [node({ parent: -1, role: 'document' })], ids: ['1'], truncated: true, selected: { '#late': [] } } });
     const locate = locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), { kind: 'selector', selector: '#late' }, Date.now() + 5_000);
     await expect(locate).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
+  });
+
+  it('answers no match on a truncated read when the page counted none in the whole document', async () => {
+    const page = fakePage({ top: { nodes: [node({ parent: -1, role: 'document' })], ids: ['1'], truncated: true, selected: { '#late': [], '#list': [] }, counts: { '#late': 0, '#list': 0 } } });
+    const locate = async (expression: LocatorExpression): Promise<number> => (await locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), expression, Date.now() + 5_000)).nodes.length;
+    const late: LocatorExpression = { kind: 'selector', selector: '#late' };
+    expect(await locate(late)).toBe(0);
+    expect(await locate({ kind: 'filter', source: late, hasText: { kind: 'string', value: 'x', exact: false } })).toBe(0);
+    expect(await locate({ ...button, scope: { kind: 'selector', selector: '#list' } })).toBe(0);
+    expect(await locate({ kind: 'union', left: late, right: { kind: 'selector', selector: '#list' } })).toBe(0);
+    // A role query with no scope, or a union with a side the counts cannot speak for, still reads again.
+    await expect(locate(button)).rejects.toMatchObject({ code: 'NODE_STALE' });
+    await expect(locate({ kind: 'union', left: late, right: button })).rejects.toMatchObject({ code: 'NODE_STALE' });
+  });
+
+  it('answers no match on a truncated read that listed every match of the selector it searched from', async () => {
+    const page = fakePage({
+      top: {
+        nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'list' })],
+        ids: ['1', '2'],
+        truncated: true,
+        selected: { '#list': ['2'] },
+        counts: { '#list': 1 },
+        scoped: { '.missing': () => ({ ids: [], unlisted: 0 }) },
+      },
+    });
+    const locate = async (expression: LocatorExpression): Promise<number> => (await locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), expression, Date.now() + 5_000)).nodes.length;
+    const list: LocatorExpression = { kind: 'selector', selector: '#list' };
+    expect(await locate({ kind: 'selector', selector: '.missing', scope: list })).toBe(0);
+    expect(await locate({ kind: 'index', source: list, index: 3 })).toBe(0);
+    // A filter by has looks into a subtree the read may have cut.
+    await expect(locate({ kind: 'filter', source: list, has: { kind: 'selector', selector: '#list' } })).rejects.toMatchObject({ code: 'NODE_STALE' });
+  });
+
+  it('reads again on a truncated read whose selector the page counted matches of', async () => {
+    const page = fakePage({ top: { nodes: [node({ parent: -1, role: 'document' })], ids: ['1'], truncated: true, selected: { '#late': [] }, counts: { '#late': 1 } } });
+    await expect(locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), { kind: 'selector', selector: '#late' }, Date.now() + 5_000)).rejects.toMatchObject({ code: 'NODE_STALE' });
   });
 
   it('answers with the matches a truncated read found', async () => {

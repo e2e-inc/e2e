@@ -162,6 +162,8 @@ export interface ReadAnswer {
   readonly viewport: { readonly width: number; readonly height: number };
   /** The ids of the elements each selector matched, by selector, in document order. */
   readonly selected: Record<string, string[]>;
+  /** How many elements each selector matched in the whole document, read or not: a read cut at its node cap lists only some. */
+  readonly counts: Record<string, number>;
   /** Selectors the page could not parse, with why. */
   readonly invalid: Record<string, string>;
   /** Each listed iframe's browsing context, by `RawObservedNode.frame`; null for a frame with no window. */
@@ -224,7 +226,11 @@ const LIBRARY = `(() => {
       const read = readSemantics(document.documentElement, { ...options, registry: ${JSON.stringify(REGISTRY_KEY)}, keep });
       const listed = new Set(read.ids);
       const selected = Object.create(null);
-      for (const selector in matched) selected[selector] = matched[selector].map((el) => el[REF_KEY]).filter((id) => listed.has(id));
+      const counts = Object.create(null);
+      for (const selector in matched) {
+        selected[selector] = matched[selector].map((el) => el[REF_KEY]).filter((id) => listed.has(id));
+        counts[selector] = matched[selector].length;
+      }
       const meta = {
         nodes: read.nodes,
         ids: read.ids,
@@ -234,6 +240,7 @@ const LIBRARY = `(() => {
         baseURI: document.baseURI,
         viewport: { width: innerWidth, height: innerHeight },
         selected,
+        counts,
         invalid,
       };
       if (roles) {

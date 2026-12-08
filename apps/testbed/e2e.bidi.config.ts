@@ -54,6 +54,7 @@ export default {
     'tests/locator-misc-2.e2e.ts',
     'tests/locator-query.e2e.ts',
     'tests/selectors-syntax.e2e.ts',
+    'tests/locator-large-page.e2e.ts',
     'tests/wait-for-navigation.e2e.ts',
     'tests/parallel.e2e.ts',
     'tests/screenshot.e2e.ts',

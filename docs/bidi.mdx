@@ -273,6 +273,11 @@ recording. Set `E2E_FFMPEG_PATH` to use your own.
 - `app.permissions`, and emulation (geolocation, locale, color scheme)
 - An HTML drag starts in the page: the drag events it fires aren't trusted,
   so an app that checks `event.isTrusted` on them ignores the drop
+- A locator reads at most 50,000 elements of a page. On a larger page it
+  does not find an element past them, and a `screen` query that matches
+  nothing waits out its timeout. A locator built from `browser.locator`
+  still reads as absent when its selector matches nothing, so `toBeHidden()`
+  and `toHaveCount(0)` pass
 
 ### WebMCP
 

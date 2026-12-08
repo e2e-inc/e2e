@@ -391,6 +391,58 @@ function framesAlong(expression: LocatorExpression): readonly string[] {
   }
 }
 
+/**
+ * Whether the read saw every match of `expression` in the top document,
+ * though it was cut at its node cap: every element an unscoped selector
+ * matched is listed (the page counts them all, `ReadAnswer.counts`), a
+ * scoped selector's scope is (the page searched from each of its matches
+ * and fails stale on one it did not list), and a filter has no `has` or
+ * `hasNot` to look into a subtree the read may have cut. A role, text, or
+ * label query reads the tree, so it never is; neither is a part in a frame.
+ */
+function readWhole(expression: LocatorExpression, counts: Readonly<Record<string, number>>, selected: ReadonlyMap<string, ReadonlySet<string>>): boolean {
+  switch (expression.kind) {
+    case 'selector':
+      if (expression.scope !== undefined) return readWhole(expression.scope, counts, selected);
+      return Object.hasOwn(counts, expression.selector) && counts[expression.selector] === (selected.get(expression.selector)?.size ?? 0);
+    case 'filter':
+      return expression.has === undefined && expression.hasNot === undefined && readWhole(expression.source, counts, selected);
+    case 'index':
+      return readWhole(expression.source, counts, selected);
+    case 'union':
+      return readWhole(expression.left, counts, selected) && readWhole(expression.right, counts, selected);
+    case 'query':
+    case 'frame':
+      return false;
+  }
+}
+
+/**
+ * Whether what `expression` searches from is a selector the page counted
+ * no element of in the whole document (`ReadAnswer.counts`): no filter or
+ * query built on it can match anything.
+ */
+function countedNone(expression: LocatorExpression, counts: Readonly<Record<string, number>>): boolean {
+  switch (expression.kind) {
+    case 'selector':
+      return expression.scope === undefined ? Object.hasOwn(counts, expression.selector) && counts[expression.selector] === 0 : countedNone(expression.scope, counts);
+    case 'query':
+      return expression.scope !== undefined && countedNone(expression.scope, counts);
+    case 'filter':
+    case 'index':
+      return countedNone(expression.source, counts);
+    case 'union':
+      return countedNone(expression.left, counts) && countedNone(expression.right, counts);
+    case 'frame':
+      return false;
+  }
+}
+
+/** Whether a resolve that found nothing on a read cut at its node cap shows `expression` is absent: `readWhole` or `countedNone`. */
+function provenAbsent(expression: LocatorExpression, counts: Readonly<Record<string, number>> | undefined, selected: ReadonlyMap<string, ReadonlySet<string>>): boolean {
+  return counts !== undefined && (readWhole(expression, counts, selected) || countedNone(expression, counts));
+}
+
 /** A selector name no page selector can be: it stands for one `frame` part's matches. */
 const FRAME_MARK = '\u0000frame:';
 
@@ -606,8 +658,8 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
   };
   const resolved = anyPart(expression, needsRewrite) ? await rewrite(expression, tab.context) : expression;
   const nodes = resolveExpression(resolved, [read.tree], { textQuery: 'text', offTree, selector: answerIn(documentIn(resolved) ?? tab.context) });
-  // A read cut at its node cap (or a frame that closed under it) can leave the one match out: no match is not proof of absence, so the locator reads again until its deadline.
-  if (read.truncated && nodes.length === 0) throw stale(`the page was read only in part (more than ${MAX_LOCATE_NODES} elements, or a frame that changed under the read), so no match does not show the element is absent`);
+  // A read cut at its node cap (or a frame that closed under it) can leave the one match out: no match is not proof of absence, so the locator reads again until its deadline, unless the page counted no element its selectors match.
+  if (read.truncated && nodes.length === 0 && !provenAbsent(expression, read.answer.counts, read.selected)) throw stale(`the page was read only in part (more than ${MAX_LOCATE_NODES} elements, or a frame that changed under the read), so no match does not show the element is absent`);
   const screen: EngineSnapshot = { location: read.answer.href, root: read.tree, viewport: read.answer.viewport, ...(read.truncated ? { truncated: true } : {}) };
   return { nodes, screen };
 }
