@@ -316,6 +316,18 @@ describe('querySelectorAll in the page', () => {
     }
   });
 
+  it('takes only quoted strings as the arguments of :has-text(), :text(), :text-is(), and :text-matches(), as Playwright does', () => {
+    // Playwright reads an unquoted argument as a selector: a regular expression literal is a token error, a word not a string.
+    for (const selector of ['p:has-text(/gam+a/i)', 'p:text(/gamma/)', 'p:text-is(/Gamma/)', 'p:text-matches(/gam+a/)', 'p:has-text(gamma)', 'p:text-matches("gam+a", i)', 'p:has-text(12)', 'p:has-text()', 'p:has-text("gamma",)', 'p:has-text("a" "b")', 'p:has-text("a", "b")', 'p:visible()', 'p:visible("x")', 'p:scope("x")', '.absent >> p:has-text(gamma)']) {
+      expect(() => query(selector, sections), selector).toThrow(/^invalid: /);
+    }
+    expect(query('p:has-text("gam")', sections)).toEqual(['p3']);
+    expect(query("p:text-is('Gamma')", sections)).toEqual(['p3']);
+    expect(query('p:text-matches("^GAM", "i")', sections)).toEqual(['p3']);
+    // Text that looks like a regular expression, quoted, is text.
+    expect(query('p:has-text("/gam+a/")', sections)).toEqual([]);
+  });
+
   it('refuses what it cannot parse with an invalid: message', () => {
     for (const selector of ['div[', 'p::', 'unknown-engine=x', 'text=/(/', 'div >>', 'div >', ', p', 'nth=one', 'internal:has=div']) {
       expect(() => query(selector, sections), selector).toThrow(/^invalid: /);

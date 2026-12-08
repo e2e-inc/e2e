@@ -102,4 +102,11 @@ describe.each(['chromium', 'firefox'] as const)('locate on %s', (name) => {
     await expect(ids(css('.absent >> internal:has="left-of=div"'))).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     await expect(ids(css('.absent >> div['))).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
   });
+
+  it('refuses a regular expression literal in a text pseudo-class, as Playwright does', async () => {
+    await expect(ids(css('li:has-text(/pla+in/i)'))).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
+    await expect(ids(css('li:text(/plain/)'))).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
+    expect(await ids(css('li:has-text("plain")'))).toEqual(['plain']);
+    expect(await ids(css('li:text-matches("pla+in", "i")'))).toEqual(['plain']);
+  });
 });

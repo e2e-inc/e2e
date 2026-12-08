@@ -299,7 +299,9 @@ part that starts with `/` or `(` is XPath too, as in `/html/body/ul/li`,
 where `@e2e-dev/web` needs `//` or `xpath=`), `text=`, `>>` chains, `nth=`, `visible=`, `id=` and `data-testid=`, and the
 `:has-text()`, `:text()`, `:text-is()`, `:text-matches()`, and `:visible`
 pseudo-classes, inside `:has()`, `:is()`, `:not()`, and `:where()` too, as in
-`div:has(p:visible)`. Layout selectors such as `left-of=`, `:nth-match()`, and
+`div:has(p:visible)`. A text pseudo-class takes quoted strings only, as in
+Playwright: `p:has-text(/hel+o/i)` fails with `INVALID_LOCATOR`, so write
+`p:text-matches("hel+o", "i")`. Layout selectors such as `left-of=`, `:nth-match()`, and
 `internal:role=` fail with `UNSUPPORTED_CAPABILITY`: use `getByRole` and the
 other `screen` queries instead. With `within`, the selector runs from each
 element the `within` locator matches, as Playwright's chained locators do:

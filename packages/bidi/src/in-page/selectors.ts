@@ -53,7 +53,8 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
   }
   interface Func {
     readonly name: string;
-    readonly args: (string | number)[];
+    /** A custom pseudo-class's quoted string arguments, checked against its arity when parsed. */
+    readonly args: string[];
     /** The selector list of `:has()`, `:is()`, `:not()`, or `:where()`, which this engine evaluates. */
     readonly selectors?: Complex[];
   }
@@ -231,17 +232,26 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
     return out;
   };
 
-  /** The arguments of a custom pseudo-class: strings (quoted or bare) and numbers, split at top-level commas. */
-  const pseudoArgs = (text: string): (string | number)[] => {
-    const args: (string | number)[] = [];
+  /** How many arguments each custom pseudo-class takes, at least and at most. */
+  const PSEUDO_ARITY: Record<string, readonly [number, number]> = { 'has-text': [1, 1], text: [1, 1], 'text-is': [1, 1], 'text-matches': [1, 2], visible: [0, 0], scope: [0, 0] };
+
+  /**
+   * The arguments of custom pseudo-class `name`, split at top-level commas.
+   * Each must be a quoted string, as Playwright reads them: an unquoted
+   * argument is a selector there, so `:has-text(hello)` and
+   * `:has-text(/hel+o/)` are refused, never read as text or a regular
+   * expression. An empty argument, as in `:visible()`, is refused too.
+   */
+  const pseudoArgs = (name: string, text: string): string[] => {
+    const args: string[] = [];
     let start = 0;
     let index = 0;
     const push = (): void => {
-      const arg = text.substring(start, index).trim();
-      if (arg === '') return;
-      if (arg[0] === '"' || arg[0] === "'") args.push(unquoteCss(arg));
-      else if (/^-?\d+(\.\d+)?$/.test(arg)) args.push(Number(arg));
-      else args.push(arg);
+      const arg = trimCss(text.substring(start, index));
+      if (arg === '') throw invalid(`:${name}() has an empty argument`);
+      const quote = arg[0];
+      if ((quote !== '"' && quote !== "'") || endOfString(arg, 0) !== arg.length) throw invalid(`:${name}() takes quoted strings, not ${arg}`);
+      args.push(unquoteCss(arg));
     };
     while (index < text.length) {
       const c = text[index];
@@ -331,11 +341,16 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
           index = end + 1;
         } else if (match !== null && match[1] === ':' && CUSTOM_PSEUDOS.indexOf(name) !== -1) {
           index += match[0].length;
-          let args: (string | number)[] = [];
+          let args: string[] = [];
           if (text[index] === '(') {
             const end = closing(text, index);
-            args = pseudoArgs(text.substring(index + 1, end));
+            args = pseudoArgs(name, text.substring(index + 1, end));
             index = end + 1;
+          }
+          const [least, most] = PSEUDO_ARITY[name]!;
+          if (args.length < least || args.length > most) {
+            if (most === 0) throw invalid(`:${name} takes no arguments`);
+            throw invalid(name === 'text-matches' ? ':text-matches() expects a regular expression body and optional flags' : `:${name}() expects a single string`);
           }
           funcs.push({ name, args });
         } else {
@@ -543,16 +558,11 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
 
   /** Whether `el` passes one custom pseudo-class. */
   const matchesFunc = (el: Element, func: Func, context: Context): boolean => {
-    const text = (): string => {
-      if (func.args.length !== 1 || typeof func.args[0] !== 'string') throw invalid(`:${func.name}() expects a single string`);
-      return func.args[0];
-    };
+    const text = (): string => func.args[0]!;
     switch (func.name) {
       case 'visible':
-        if (func.args.length > 0) throw invalid(':visible takes no arguments');
         return isVisible(el);
       case 'scope': {
-        if (func.args.length > 0) throw invalid(':scope takes no arguments');
         const original = context.original;
         return original.nodeType === 9 ? el === (original as Document).documentElement : el === original;
       }
@@ -578,10 +588,9 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
         return (func.selectors ?? []).some((complex) => queryComplex(el, complex, context.pierce).length > 0);
       case 'text-matches': {
         const [source, flags] = func.args;
-        if (typeof source !== 'string' || func.args.length > 2 || (flags !== undefined && typeof flags !== 'string')) throw invalid(':text-matches() expects a regular expression body and optional flags');
         let re: RegExp;
         try {
-          re = new RegExp(source, flags);
+          re = new RegExp(source!, flags);
         } catch (error) {
           throw invalid(`:text-matches() has an invalid regular expression: ${error instanceof Error ? error.message : String(error)}`);
         }
