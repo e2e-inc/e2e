@@ -518,6 +518,19 @@ describe('screens', () => {
     });
   });
 
+  it('navigates no background tab whose setup outlasted the call', async () => {
+    await withAttempt(async ({ engine, browser, members }) => {
+      const popup = await openPopup(engine);
+      await members(popup.id).evaluate('setTimeout(() => { for (const end = Date.now() + 1_500; Date.now() < end;); }, 50)');
+      await browser.setViewport({ width: 640, height: 480 });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      await expect(engine.session!.open!(`${url}/other`, { ...operation(popup.id), timeoutMs: 300 })).rejects.toThrow(/timed out/);
+      await expect.poll(() => members(popup.id).evaluate('window.innerWidth'), { timeout: 10_000 }).toBe(640);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(await members(popup.id).url()).toBe(`${url}/popup`);
+    });
+  });
+
   it('the first screen after a restart is the new first tab', async () => {
     await withAttempt(async ({ engine }) => {
       const popup = await openPopup(engine);
