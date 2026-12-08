@@ -18,7 +18,7 @@ import {
 } from './runner.ts';
 
 /** Options for executing a suite through the public runner API. */
-export type SuiteRunOptions = Pick<ListOptions, 'cwd' | 'config' | 'files' | 'changedSince' | 'sinceLastRun'> & Pick<InternalRunOptions, 'interruptSignal' | 'onEvent'>;
+export type SuiteRunOptions = ListOptions & Pick<InternalRunOptions, 'interruptSignal' | 'onEvent'>;
 
 /** The completed run's report and output paths, without live engine or configuration handles. */
 export interface RunResult {
@@ -33,6 +33,7 @@ export interface RunResult {
 interface CallerOptions {
   readonly cwd?: string | undefined;
   readonly config?: string | E2EConfig | undefined;
+  readonly env?: NodeJS.ProcessEnv | undefined;
   readonly interruptSignal?: AbortSignal | undefined;
   readonly onEvent?: RunEventSink | undefined;
 }
@@ -49,7 +50,7 @@ interface OwnedRunOptions {
 export async function runSuite(options: SuiteRunOptions = {}): Promise<RunResult> {
   const outcome = await ownedRun('runner.run', options, (owned) =>
     execute({
-      ...toSelectionRunOptions({ cwd: options.cwd, config: options.config, files: options.files, changedSince: options.changedSince, sinceLastRun: options.sinceLastRun }),
+      ...toSelectionRunOptions(options),
       ...owned,
     }),
   );
@@ -74,6 +75,7 @@ export async function ownedRun<T extends RunOutcome>(
       version: packageVersion(import.meta.url, '../../package.json', '0.0.0'),
       checkout: runsFromCheckout(import.meta.url),
       cwd: path.resolve(caller.cwd ?? process.cwd()),
+      ...(caller.env === undefined ? {} : { env: caller.env }),
     });
     telemetry.notice();
     // A config passed as a value is never loaded from a file, so no listener sees it.
