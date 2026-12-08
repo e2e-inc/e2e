@@ -243,10 +243,12 @@ the way a user would.
 - `packages/kernel` - the published `@e2e-dev/kernel` package: Kernel hosted
   browsers for the web engine. An official integration with a hosted service
   is one package per service, named after it (`@e2e-dev/<service>`), with the
-  vendor SDK and the engine it plugs into as peers. It implements that
-  engine's provider seam (`BrowserProvider` for web, `DeviceProvider` for
-  mobile) and imports the engine's types only; the engines never know it
-  exists. A service with providers for both engines ships them in that one
+  vendor SDK and the engine it plugs into as peers. A browser integration
+  implements `BrowserProvider`, which lives in `@e2e-dev/core/engine`, and
+  imports its types from `e2e/engine`, with `@e2e-dev/web` an optional
+  peer, since `bidi()` takes the same provider; a mobile one implements the
+  mobile engine's `DeviceProvider` and imports that engine's types only.
+  The engines never know it exists. A service with providers for both engines ships them in that one
   package, each engine an optional peer and each provider on its own entry
   that never imports the other engine (`@e2e-dev/testmu` and
   `@e2e-dev/testmu/web`).
