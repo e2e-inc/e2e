@@ -2,7 +2,7 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StepExecutor, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
 import { createAgent, defineTool } from '@e2e-dev/core/agent';
 import { z } from 'zod';
@@ -12,6 +12,9 @@ import { publishAttempt } from '@e2e-dev/core/lib/expect/attempt';
 import { SoftFailures } from '@e2e-dev/core/lib/expect/soft';
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
+import { EngineSessions } from '@e2e-dev/core/lib/run/engine-sessions';
+import { openWorker } from '@e2e-dev/core/lib/run/standalone';
+import { resolveProjectConfig } from '@e2e-dev/core/lib/config/resolve';
 import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
 import type { ScriptedNode } from '../helpers/scripted-scene.ts';
 
@@ -147,6 +150,51 @@ describe('e2e/core', { timeout: 60_000 }, () => {
     await expect(opened.newSession()).rejects.toMatchObject({ code: 'WORKER_PROTOCOL' });
     expect(fake.stats()).toMatchObject({ attemptsStarted: 1, attemptsEnded: 1, disposes: 1 });
     await expect(opened.close()).rejects.toThrow('closing the host failed: attempt end failed: isolation did not close');
+  });
+
+  it('retires the worker when a launch whose fixtures failed cannot end its attempt', async () => {
+    const fake = createFakeEngine({ onEndAttempt: () => { throw new Error('isolation did not close'); }, platform: 'kiosk' });
+    const resolved = resolveProjectConfig({ targets: [{ name: 'kiosk', engine: fake.engine, app: FAKE_APP }] }, { projectRoot: dir, env: {} });
+    const worker = await openWorker({ config: resolved, target: resolved.targets[0]!, headed: false, env: {}, signal: new AbortController().signal }, {
+      sessions: (options) => new EngineSessions(options),
+      identity: (attemptId) => ({ testId: `core:${attemptId}`, segments: ['core', attemptId] }),
+    });
+    await expect(worker.openAttempt({
+      signal: new AbortController().signal,
+      environment: () => { throw new Error('fixtures broke'); },
+    })).rejects.toThrow('fixtures broke');
+    const reuse = await worker.openAttempt({ signal: new AbortController().signal }).then(() => 'opened', (cause: unknown) => cause);
+    expect(reuse).toMatchObject({ code: 'WORKER_PROTOCOL' });
+    expect(fake.stats()).toMatchObject({ attemptsStarted: 1, attemptsEnded: 1, disposes: 1 });
+    expect((await worker.close()).map((error) => error.message).join('\n')).toContain('isolation did not close');
+  });
+
+  it('has no session deadline even when a session stays open past 24.9 days', async () => {
+    const fake = createFakeEngine();
+    const opened = await host(fake.engine);
+    const session = await opened.newSession();
+    const now = Date.now();
+    const spy = vi.spyOn(Date, 'now').mockReturnValue(now + 2_147_483_648);
+    try {
+      await expect(session.close()).resolves.toBeUndefined();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('refuses a core host on an engine instance an e2e mcp session already owns', async () => {
+    const { openStandaloneAttempt } = await import('../../src/mcp/attempt.ts');
+    const fake = createFakeEngine({ platform: 'kiosk' });
+    const resolved = resolveProjectConfig({ targets: [{ name: 'kiosk', engine: fake.engine, app: FAKE_APP }] }, { projectRoot: dir, env: {} });
+    const mcpAttempt = await openStandaloneAttempt({
+      config: resolved, target: resolved.targets[0]!, headed: false, env: {}, signal: new AbortController().signal, timeoutMs: 60_000,
+    });
+    try {
+      await expect(launch(fake.engine, { app: FAKE_APP, cwd: dir, env: {}, handleSignals: false })).rejects.toMatchObject({ code: 'WORKER_PROTOCOL' });
+      expect(fake.stats()).toMatchObject({ inits: 1 });
+    } finally {
+      await mcpAttempt.close();
+    }
   });
 
   it('runs past screen.pause() right away in a program', async () => {

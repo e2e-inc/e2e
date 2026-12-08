@@ -8,11 +8,10 @@ import type { AttemptGuests } from '../run/guest-steps.ts';
 import type { PassOptions } from '../types.ts';
 import type { TimeoutChange, TimeoutUpdate } from '../internal/test-timeout.ts';
 import type { SoftFailures } from './soft.ts';
-import type { PollScope } from './poll-scope.ts';
 
 export interface PublishedAttempt {
   readonly attemptId: string;
-  /** Host preparation may overlap a hosted attempt, but not a suite attempt. */
+  /** `suite` for `e2e run`, `host` for an `e2e mcp` test attempt; kept on the v1 slot for older copies of `e2e`. */
   readonly owner: 'suite' | 'host';
   /** Setup tests owe their sessions and may not skip themselves. */
   readonly testKind: 'test' | 'setup';
@@ -31,19 +30,17 @@ export interface PublishedAttempt {
   /**
    * Gives the attempt the test timeout `update` makes of the one in force,
    * counted from its start (`test.setTimeout`, `test.slow`), and says what
-   * it did; core words any refusal. Absent in a hosted session, which runs
-   * no e2e test.
+   * it did; core words any refusal. Absent when the running phase cannot
+   * change the timeout.
    */
   readonly setTimeout?: (update: TimeoutUpdate) => TimeoutChange;
   /** Runs `body` as one named step of the attempt (`test.step`); absent where the attempt runs no e2e test. */
   readonly step?: <T>(title: string, body: () => T | Promise<T>) => Promise<T>;
-  /** Hosted callers have no runner-owned body lineage; their polls belong to the session. */
-  readonly polls?: PollScope;
   /**
    * Takes in the other sessions the test drives beside its own, the ones a
    * `launch()` host opens: their steps are recorded with the attempt's own.
-   * A suite's attempt offers it; a hosted one (`openHost`, `e2e mcp`) does
-   * not yet, so a session used there tells nobody.
+   * A suite's attempt offers it; an `e2e mcp` test attempt does not yet, so a
+   * session used there tells nobody.
    */
   readonly guests?: AttemptGuests;
 }

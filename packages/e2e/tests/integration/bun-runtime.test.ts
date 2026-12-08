@@ -258,7 +258,7 @@ process.stdout.write(JSON.stringify(seen));
     writeFiles(dir, {
       'runner.mjs': `const runner = await import(${JSON.stringify(pathToFileURL(path.join(PACKAGE_ROOT, 'dist', 'runner.js')).href)});
 const outcomes = [];
-for (const call of [() => runner.run(), () => runner.list(), () => runner.explore(), () => runner.openHost()]) {
+for (const call of [() => runner.run(), () => runner.list(), () => runner.explore()]) {
   try {
     await call();
     outcomes.push('resolved');
@@ -271,7 +271,7 @@ process.stdout.write(JSON.stringify(outcomes));
     });
     const { code, stdout } = await runBun(['runner.mjs']);
     expect(code).toBe(0);
-    expect(JSON.parse(stdout)).toEqual(Array.from({ length: 4 }, () => 'NODE_UNSUPPORTED: e2e/runner needs Node.js: on Bun, run tests with the e2e CLI'));
+    expect(JSON.parse(stdout)).toEqual(Array.from({ length: 3 }, () => 'NODE_UNSUPPORTED: e2e/runner needs Node.js: on Bun, run tests with the e2e CLI'));
   });
 
   it('serves e2e mcp, one session at a time', async () => {

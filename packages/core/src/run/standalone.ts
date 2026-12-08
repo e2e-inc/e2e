@@ -1,8 +1,8 @@
 /**
- * The worker an `@e2e-dev/core` host, a hosted test runner, or the one-shot MCP
- * path keeps alive between attempts. What differs by kind is a
- * `WorkerPolicy`: `openCoreHost` here, the runner's kinds in
- * `standalone-kinds.ts`.
+ * The worker an `@e2e-dev/core` host, a made context, or an `e2e mcp` session
+ * keeps alive between attempts. What differs by kind is a `WorkerPolicy`:
+ * `openCoreHost` here, `made-contexts.ts` for `context.create()`, and
+ * `mcp/attempt.ts` for `e2e mcp`.
  */
 
 import type { ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
@@ -10,7 +10,6 @@ import { DebugTrace } from '../internal/debug.ts';
 import { classifyError, InfrastructureError, serializeError, type SerializedError } from '../internal/errors.ts';
 import { realmSlot } from '../internal/realm-slot.ts';
 import { uuidv7 } from '../internal/ids.ts';
-import { holdSecretRegistry } from '../secrets.ts';
 import { EngineSessions, type EngineSessionsOptions } from './engine-sessions.ts';
 import type { AppProcesses } from './managed-process.ts';
 import { outputLayout } from './output.ts';
@@ -19,7 +18,7 @@ import { PreparedEngines, recordingNotices, startDeclaredProcesses, validateEngi
 import { processSecrets } from './secrecy.ts';
 import { SessionStore } from './sessions.ts';
 import {
-  launchAttempt, reserveAttempt, type AttemptPolicy, type AttemptReservation, type StandaloneAttempt, type StandaloneSessionOptions,
+  checkStandaloneOptions, launchAttempt, type AttemptPolicy, type StandaloneAttempt, type StandaloneSessionOptions,
 } from './standalone-attempt.ts';
 
 export interface StandaloneHostOptions {
@@ -42,19 +41,14 @@ export interface StandaloneHostOptions {
   readonly holdSecrets?: ((release: () => void) => void) | undefined;
 }
 
-export interface StandaloneHost<Extra = unknown> {
-  readonly runId: string;
+export interface StandaloneHost {
   /** One attempt at a time: the next may open once the previous close settled. */
-  openAttempt(options: StandaloneSessionOptions): Promise<StandaloneAttempt<Extra>>;
+  openAttempt(options: StandaloneSessionOptions): Promise<StandaloneAttempt>;
   close(): Promise<readonly SerializedError[]>;
 }
 
-/** What a kind of worker adds: who owns the engine, the secret registry, and what runs its sessions. */
-export interface WorkerPolicy<Sessions extends EngineSessions = EngineSessions, Extra = undefined> extends AttemptPolicy<Sessions, Extra> {
-  /** Whether the worker claims its engine instance against other hosts until a clean teardown. */
-  readonly claimsEngine: boolean;
-  /** Whether the worker holds the process secret registry, which the test runner's `secrets` read. */
-  readonly holdsRegistry: boolean;
+/** What a kind of worker adds: its environment inheritance, live-session flag, and session runner. */
+export interface WorkerPolicy<Sessions extends EngineSessions = EngineSessions> extends AttemptPolicy {
   /**
    * Whether `env` comes from another host's worker, so it already holds what
    * that host's engine prepared, such as a provider's leased browsers. This
@@ -72,10 +66,10 @@ export interface WorkerPolicy<Sessions extends EngineSessions = EngineSessions, 
  * engine cleanup failed: its isolation is uncertain, so no later attempt may
  * reuse the worker.
  */
-type WorkerState<Extra> =
+type WorkerState =
   | { readonly phase: 'idle' }
-  | { readonly phase: 'opening'; readonly pending: Promise<StandaloneAttempt<Extra>> }
-  | { readonly phase: 'live'; readonly attempt: StandaloneAttempt<Extra> }
+  | { readonly phase: 'opening'; readonly pending: Promise<StandaloneAttempt> }
+  | { readonly phase: 'live'; readonly attempt: StandaloneAttempt }
   | { readonly phase: 'retired' };
 
 const engineOwners = realmSlot<WeakSet<object>>('e2e.standalone.engines.v1');
@@ -94,7 +88,7 @@ function refuseOwnedEngine(engine: object): void {
   if (owners().has(engine)) throw new InfrastructureError('WORKER_PROTOCOL', 'the engine instance already belongs to an e2e host');
 }
 
-/** A hosted worker owns its engine from before prepare until its teardown settles cleanly. */
+/** A standalone worker owns its engine from before prepare until its teardown settles cleanly. */
 function claimEngine(engine: object): () => void {
   owners().add(engine);
   return () => owners().delete(engine);
@@ -109,18 +103,16 @@ function claimEngine(engine: object): () => void {
  */
 export function openCoreHost(options: StandaloneHostOptions & { readonly hostId: string }): Promise<StandaloneHost> {
   return openWorker(options, {
-    claimsEngine: true,
-    holdsRegistry: false,
     sessions: (sessionOptions) => new EngineSessions(sessionOptions),
-    identity: (_worker, attemptId) => ({ testId: `core:${attemptId}`, segments: ['core', `host-${options.hostId}-${attemptId}`] }),
+    identity: (attemptId) => ({ testId: `core:${attemptId}`, segments: ['core', `host-${options.hostId}-${attemptId}`] }),
   });
 }
 
 /** Prepares, starts app processes, and initializes one worker of the policy's kind. */
-export async function openWorker<Sessions extends EngineSessions, Extra>(
+export async function openWorker<Sessions extends EngineSessions>(
   options: StandaloneHostOptions,
-  policy: WorkerPolicy<Sessions, Extra>,
-): Promise<StandaloneHost<Extra>> {
+  policy: WorkerPolicy<Sessions>,
+): Promise<StandaloneHost> {
   const { config, target } = options;
   const hostEnd = new AbortController();
   const signal = AbortSignal.any([options.signal, hostEnd.signal]);
@@ -132,9 +124,7 @@ export async function openWorker<Sessions extends EngineSessions, Extra>(
   const grade = validateEngine(target);
   for (const message of recordingNotices([{ target, pairs: [] }], new Map([[target.name, grade]]))) notice(target.name, message);
   refuseOwnedEngine(target.engine);
-  const releaseEngine = policy.claimsEngine ? claimEngine(target.engine) : () => undefined;
-  // A core host resolves its secrets against its own config alone: nothing reads the process registry.
-  const releaseRegistry = policy.holdsRegistry ? holdSecretRegistry(config) : () => undefined;
+  const releaseEngine = claimEngine(target.engine);
   const engines = new PreparedEngines();
   const layout = outputLayout(config.output);
   const sessionStore = SessionStore.create(runId, layout.sessions);
@@ -159,7 +149,6 @@ export async function openWorker<Sessions extends EngineSessions, Extra>(
       } catch (cause) { failure(cause); }
       try { await processes?.stop(failure); } catch (cause) { failure(cause); }
       try { sessionStore.cleanup(); } catch (cause) { failure(cause); }
-      releaseRegistry();
       // Failed worker teardown cannot prove this same engine is safe to reuse.
       if (errors.length === priorFailures) releaseEngine();
     })();
@@ -202,7 +191,7 @@ export async function openWorker<Sessions extends EngineSessions, Extra>(
     throw cause;
   }
   const worker = { config, target, runId, executor, resultsDir: layout.results, debug, signal };
-  let state: WorkerState<Extra> = { phase: 'idle' };
+  let state: WorkerState = { phase: 'idle' };
   let closing: Promise<readonly SerializedError[]> | undefined;
 
   /** Cancels a launch before awaiting it, then ends the attempt before disposing its worker. */
@@ -221,23 +210,22 @@ export async function openWorker<Sessions extends EngineSessions, Extra>(
     return closing;
   };
 
-  /** Reserves the attempt synchronously, before any engine work can run. */
-  const openAttempt = (sessionOptions: StandaloneSessionOptions): Promise<StandaloneAttempt<Extra>> => {
+  /** Opens one attempt on the idle worker, claiming its slot synchronously so overlapping opens are rejected. */
+  const openAttempt = (sessionOptions: StandaloneSessionOptions): Promise<StandaloneAttempt> => {
     if (closing !== undefined || state.phase === 'retired') return Promise.reject(new InfrastructureError('WORKER_PROTOCOL', 'the e2e host is closed'));
     if (state.phase !== 'idle') return Promise.reject(new InfrastructureError('WORKER_PROTOCOL', 'the e2e host already has an opening, live, or closing session'));
-    let reservation: AttemptReservation;
     try {
-      reservation = reserveAttempt(worker, policy, sessionOptions);
+      checkStandaloneOptions(worker, sessionOptions);
     } catch (cause) { return Promise.reject(cause); }
     let launchRetires = false;
-    const pending = launchAttempt(worker, policy, reservation, async ({ cleanup, launchErrors }) => {
+    const pending = launchAttempt(worker, policy, sessionOptions, async ({ cleanup, launchErrors }) => {
       if (cleanup === 'complete') {
         state = { phase: 'idle' };
         return;
       }
       // Recorded before teardown counts its own failures, which alone decide engine reuse.
       errors.push(...launchErrors ?? []);
-      // A failed launch stays opening until it releases publication, so close() waits for it.
+      // A failed launch stays opening until teardown settles, so close() waits for it.
       if (state.phase === 'opening') launchRetires = true;
       else state = { phase: 'retired' };
       hostEnd.abort();
@@ -248,7 +236,6 @@ export async function openWorker<Sessions extends EngineSessions, Extra>(
         return attempt;
       },
       (cause: unknown) => {
-        reservation.publication?.release();
         state = launchRetires ? { phase: 'retired' } : { phase: 'idle' };
         throw cause;
       },
@@ -256,5 +243,5 @@ export async function openWorker<Sessions extends EngineSessions, Extra>(
     state = { phase: 'opening', pending };
     return pending;
   };
-  return { runId, openAttempt, close };
+  return { openAttempt, close };
 }

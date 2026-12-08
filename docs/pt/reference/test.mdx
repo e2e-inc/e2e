@@ -347,7 +347,7 @@ test('imports a large file', async ({ app }) => {
   mantêm o deles.
 - Hooks `afterEach` e `afterAll` e desmontagens de fixtures rodam com
   `cleanupTimeout`, então não podem mudar o tempo limite.
-- Uma sessão de [`host.openSession`](/reference/runner#host-opensession) não
+- Uma sessão de `host.openSession` não
   roda nenhum teste do e2e, então também não pode. Passe `timeout` para
   `host.openSession`.
 - Não existe `0` para desligar o tempo limite. Passe um valor grande em vez disso.
@@ -460,7 +460,7 @@ test.setup('authenticate', { sessions: ['member'] }, async ({ app, screen, sessi
 
 - `test.setup` precisa ficar no nível superior, não dentro de `describe`.
 - A opção [`sessions`](#sessions) declara os nomes.
-- Um teste consome uma sessão salva com a opção [`session`](#session).
+- Um teste consome uma sessão salva com a opção `session`.
 - O corpo do teste de preparação recebe uma fixture extra, `session`:
 
 ```ts
@@ -747,7 +747,7 @@ e não tem worker para encerrar: um event loop bloqueado trava essa execução.
 | [`only`](#only) | `boolean` | - |
 | [`platforms`](#platforms) | `readonly string[]` | - |
 | [`targets`](#targets) | `readonly string[]` | todos os alvos |
-| [`session`](#session) | `string` | - |
+| `session` | `string` | - |
 | [`agentContext`](#agentcontext) | `string` | - |
 | [`agent`](#agent) | `string \| readonly string[]` | os agentes da execução |
 | [`trace`](#trace) | `RecordingMode` | o da execução |
@@ -1026,7 +1026,7 @@ versões anteriores só a aceitam em `test.setup`.
 
 Em `test` e `describe`: as sessões salvas das quais o teste inicia mais
 contextos, com [`context.create({ name, session })`](/reference/context#create).
-Os testes de preparação delas rodam primeiro, como o de [`session`](#session).
+Os testes de preparação delas rodam primeiro, como o de `session`.
 A lista mais interna prevalece.
 
 ```ts

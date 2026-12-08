@@ -5,12 +5,13 @@ import { onBun } from '../internal/runtime.ts';
 
 interface RunnerOwners {
   suite: object | undefined;
+  /** Kept on the v1 slot so an older copy of `e2e` (`<=0.26.x`) sharing this process reads a valid set. */
   readonly hosts: Set<object>;
 }
 
 const slot = realmSlot<RunnerOwners>('e2e.public-runner.owners.v1');
 
-/** Public runner copies in isolated realms share one set of process owners. */
+/** Public runner copies in isolated realms share one process owner. */
 function owners(): RunnerOwners {
   let state = slot.get(globalThis);
   if (state === undefined) {
@@ -35,19 +36,8 @@ export function reserveSuiteRun(): () => void {
   const state = owners();
   if (state.suite !== undefined) throw new ConfigurationError('RUNNER_BUSY', 'a public run is already in progress; await it before starting another');
   if (state.hosts.size > 0) throw new ConfigurationError('RUNNER_BUSY', 'a hosted runner is still open; close it before starting a suite');
-  if (currentAttempt() !== undefined) throw new ConfigurationError('RUNNER_BUSY', 'an attempt is still running; close it before starting a suite');
+  if (currentAttempt() !== undefined) throw new ConfigurationError('RUNNER_BUSY', 'an attempt is still running; await it before starting a suite');
   const owner = {};
   state.suite = owner;
   return () => { if (state.suite === owner) state.suite = undefined; };
-}
-
-/** Holds a host's process ownership from before config loading through close. */
-export function reserveHostedRun(): () => void {
-  refuseBun();
-  const state = owners();
-  if (state.suite !== undefined) throw new ConfigurationError('RUNNER_BUSY', 'a suite is running; await it before opening a host');
-  if (currentAttempt()?.owner === 'suite') throw new ConfigurationError('RUNNER_BUSY', 'a suite attempt is still running; await it before opening a host');
-  const owner = {};
-  state.hosts.add(owner);
-  return () => { state.hosts.delete(owner); };
 }

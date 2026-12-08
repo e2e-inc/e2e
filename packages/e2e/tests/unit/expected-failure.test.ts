@@ -134,10 +134,9 @@ describe('markRunningTestExpectedToFail', () => {
     expect(reasons).toEqual(['known gap', 'expected to fail']);
   });
 
-  it('refuses a setup test, a serial member, and a hosted teardown', () => {
+  it('refuses a setup test and a serial member', () => {
     expect(() => during({ testKind: 'setup' }, () => markRunningTestExpectedToFail(true, 'x'))).toThrow(/cannot mark a setup test/);
     expect(() => during({}, () => markRunningTestExpectedToFail(true, 'x'))).toThrow(/cannot mark a serial group member/);
-    expect(() => during({ owner: 'host' }, () => markRunningTestExpectedToFail(true, 'x'))).toThrow(/cannot mark a test from an afterEach hook or a fixture teardown/);
     expect(() => during({ testKind: 'setup' }, () => markRunningTestExpectedToFail(true, 'x'))).toThrow(TestError);
   });
 });

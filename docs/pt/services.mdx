@@ -7,7 +7,7 @@ Um serviço inicia uma dependência de que o seu app precisa, como uma API de
 e-mail, um provedor de OAuth ou um banco de dados. Os serviços iniciam antes
 do seu app e são encerrados depois que o seu app é encerrado. Você pode usá-los
 no `e2e run` e no `e2e explore`, e também no
-[`e2e mcp` e no `openHost`](#services-in-e2e-mcp-and-openhost).
+[`e2e mcp` e no `openHost`](#services-in-e2e-mcp).
 
 ## Defina um serviço
 
@@ -255,7 +255,7 @@ enquanto há sessões abertas nela, os serviços em execução não mudam. Suas
 mudanças nos serviços passam a valer depois que a última sessão nesse arquivo
 fecha e uma nova abre.
 
-[`openHost`](/reference/runner#openhost) inicia os serviços quando o host
+`openHost` inicia os serviços quando o host
 abre. `host.close()` encerra os serviços depois que os processos do app
 terminam.
 

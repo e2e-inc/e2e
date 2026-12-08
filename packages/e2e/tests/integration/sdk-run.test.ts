@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { realmSlot } from '@e2e-dev/core/lib/internal/realm-slot';
 import type { RunEvent } from '../../src/index.ts';
 import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
@@ -8,9 +9,7 @@ import { assertValidReport } from '../helpers/report-schema.ts';
 import { createProject, webTarget, workerFakeConfigSource, type FixtureProject } from '../helpers/run-project.ts';
 
 const runnerModule = new URL('../../dist/runner.js', import.meta.url).href;
-const { run, openHost } = (await import(runnerModule)) as typeof import('../../src/runner.ts');
-const sdkModule = new URL('../../dist/index.js', import.meta.url).href;
-const { credentials } = (await import(sdkModule)) as typeof import('../../src/index.ts');
+const { run } = (await import(runnerModule)) as typeof import('../../src/runner.ts');
 
 describe('public run', () => {
   let app: FixtureApp;
@@ -95,25 +94,6 @@ test('home', async ({ app, screen }) => {
     }
   });
 
-  it('runs past screen.pause() right away in a session openHost opens', async () => {
-    const fake = createFakeEngine({ platform: 'test' });
-    const fixture = project({});
-
-    const host = await openHost({
-      cwd: fixture.dir,
-      config: { targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }] },
-    });
-
-    try {
-      const session = await host.openSession({ name: 'pauses' });
-      await session.fixtures.app.open('/');
-      await session.fixtures.screen.pause();
-      await session.close();
-    } finally {
-      await host.close();
-    }
-  });
-
   it('cancels a browser run, executes teardown, and permits the next run', async () => {
     const fixture = project({ 'tests/cancel.e2e.ts': `import { writeFileSync } from 'node:fs';
 import { test, expect } from 'e2e';
@@ -190,63 +170,6 @@ test('waits', async ({ app, screen }) => {
     expect(await overlap).toMatchObject({ code: 'RUNNER_BUSY', message: 'a public run is already in progress; await it before starting another' });
   });
 
-  it('refuses a suite while a hosted session is live without changing its credentials', async () => {
-    const fake = createFakeEngine({ platform: 'test' });
-    const fixture = project({ 'tests/one.e2e.ts': `import { test } from 'e2e'; test('one', async () => {});` });
-    const targets = [{ name: 'fake', engine: fake.engine, app: FAKE_APP }];
-    const host = await openHost({ cwd: fixture.dir, config: { targets, credentials: { admin: { username: 'account-A', password: 'password-A' } } } });
-    try {
-      const session = await host.openSession({ name: 'existing session' });
-      expect(credentials.user('admin').username).toBe('account-A');
-      await expect(run({ cwd: fixture.dir, config: { targets, credentials: { admin: { username: 'account-B', password: 'password-B' } } } })).rejects.toMatchObject({ code: 'RUNNER_BUSY' });
-      expect(credentials.user('admin').username).toBe('account-A');
-      await session.close();
-      await expect(run({ cwd: fixture.dir, config: { targets } })).rejects.toMatchObject({ code: 'RUNNER_BUSY' });
-    } finally {
-      await host.close();
-    }
-    expect((await run({ cwd: fixture.dir, config: { targets } })).exitCode).toBe(0);
-  });
-
-  it('refuses host config loading inside a non-hosted suite attempt', async () => {
-    const internalModule = new URL('../../dist/run/runner.js', import.meta.url).href;
-    const { run: executeSuite } = (await import(internalModule)) as typeof import('../../src/run/runner.ts');
-    const fake = createFakeEngine({ platform: 'test' });
-    const fixture = project({
-      'tests/one.e2e.ts': `import { test, expect } from 'e2e';
-import { defineEngine } from 'e2e/engine';
-import { openHost } from 'e2e/runner';
-test('refuses host', async () => {
-  const engine = defineEngine({ name: 'other', version: '1', spiVersion: 1, platform: 'test' });
-  let code;
-  try {
-    const host = await openHost({ config: { targets: [{ name: 'other', engine }] } });
-    await host.close();
-  } catch (cause) { code = cause.code; }
-  expect(code).toBe('RUNNER_BUSY');
-});`,
-    });
-    const rawConfig = { targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }] };
-    expect((await executeSuite({ cwd: fixture.dir, rawConfig, quiet: true })).exitCode).toBe(0);
-  });
-
-  it('refuses a host opening while a suite owns the process', async () => {
-    const fake = createFakeEngine({ platform: 'test' });
-    const fixture = project({ 'tests/one.e2e.ts': `import { test } from 'e2e'; test('one', async () => {});` });
-    const config = { targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }] };
-    let refusal: Promise<unknown> | undefined;
-    const outcome = await run({
-      cwd: fixture.dir, config,
-      onEvent: (event) => {
-        if (event.type === 'run-started') refusal = openHost({ cwd: fixture.dir, config }).then((host) => host.close(), (cause: unknown) => cause);
-      },
-    });
-    expect(outcome.exitCode).toBe(0);
-    expect(await refusal).toMatchObject({ code: 'RUNNER_BUSY' });
-    const host = await openHost({ cwd: fixture.dir, config });
-    await host.close();
-  });
-
   it('shares its reservation with another module instance', async () => {
     const copyModule = new URL('../../dist/run/public-run.js?other-realm', import.meta.url).href;
     const { runSuite: otherRun } = (await import(copyModule)) as typeof import('../../src/run/public-run.ts');
@@ -262,5 +185,31 @@ test('refuses host', async () => {
     });
     expect(outcome.exitCode).toBe(0);
     expect(await refusal).toMatchObject({ code: 'RUNNER_BUSY' });
+  });
+
+  it('preserves the v1 runner-ownership slot shape across installed copies', async () => {
+    const slot = realmSlot<{ suite: object | undefined; hosts: Set<object> }>('e2e.public-runner.owners.v1');
+    const previous = slot.get(globalThis);
+    const fake = createFakeEngine({ platform: 'test' });
+    const fixture = project({ 'tests/one.e2e.ts': `import { test } from 'e2e'; test('one', async () => {});` });
+    const config = { targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }] };
+    try {
+      // Load order 1: this runner initializes the v1 slot; an older copy reading `hosts.size` still sees a Set.
+      slot.delete(globalThis);
+      expect((await run({ cwd: fixture.dir, config })).exitCode).toBe(0);
+      expect(slot.get(globalThis)?.hosts).toBeInstanceOf(Set);
+      expect(slot.get(globalThis)?.hosts.size).toBe(0);
+
+      // Load order 2: an older copy holds an open host in `hosts`; this runner refuses to overlap it.
+      const legacyHost = {};
+      const legacyState = { suite: undefined, hosts: new Set<object>([legacyHost]) };
+      slot.set(globalThis, legacyState);
+      await expect(run({ cwd: fixture.dir, config })).rejects.toMatchObject({ code: 'RUNNER_BUSY' });
+      legacyState.hosts.delete(legacyHost);
+      expect((await run({ cwd: fixture.dir, config })).exitCode).toBe(0);
+    } finally {
+      if (previous === undefined) slot.delete(globalThis);
+      else slot.set(globalThis, previous);
+    }
   });
 });

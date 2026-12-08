@@ -23,12 +23,11 @@ import { checkAgentTools, resolveAgentTools } from '@e2e-dev/core/lib/config/age
 import { NEVER_ABORTS, abortError, cancelledError } from '@e2e-dev/core/lib/internal/time';
 import { LocatorEngine } from '@e2e-dev/core/lib/locator/engine';
 import { allocateTargetPorts } from '../run/app-ports.ts';
-import { selectTarget } from '../run/select-target.ts';
 import { NO_HELD_TEST, type HeldTestAttachment } from '../run/step-attachment-wire.ts';
 import { SharedProcesses } from '@e2e-dev/core/lib/run/process-pool';
 import { outputLayout } from '@e2e-dev/core/lib/run/output';
 import { processSecrets, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
-import { openStandaloneAttempt, type OneShotAttempt } from '../run/standalone-kinds.ts';
+import { openStandaloneAttempt, type OneShotAttempt } from './attempt.ts';
 import { copyServiceValues, NO_SERVICES, startServices, type RunServices } from '../run/services.ts';
 import type { ResolvedRunConfig } from '../config/resolve-run.ts';
 import type { StandaloneAttempt } from '@e2e-dev/core/lib/run/standalone-attempt';
@@ -443,7 +442,7 @@ export class SessionHost {
     // for the opened target alone, so another target's URL cannot fail the open.
     // An engine session has one target, whatever `--target` names in a config.
     const named = 'file' in source ? (options.target ?? this.options.defaultTarget) : undefined;
-    const { config, target } = await allocateTargetPorts(loaded, selectTarget(loaded, named, 'pass target to open_session, or start e2e mcp --target <name>'));
+    const { config, target } = await allocateTargetPorts(loaded, selectSessionTarget(loaded, named));
     usage.resolved(target.platform, target.engine);
     this.sessions.claimEngine(id, target.name, target.engine);
     // Selected before anything boots: a name that selects no test, or several, costs no engine.
@@ -859,4 +858,20 @@ export class SessionHost {
       call: async (args) => textResult(await this.close('closed by the agent', args.session)),
     });
   }
+}
+
+/** Selects the named target, or the only one the config declares. */
+function selectSessionTarget(config: ResolvedConfig, name: string | undefined): ResolvedTarget {
+  const names = config.targets.map((target) => `"${target.name}"`).join(', ');
+  if (name !== undefined) {
+    const target = config.targets.find((candidate) => candidate.name === name);
+    if (target === undefined) throw new ConfigurationError('UNKNOWN_TARGET', `unknown target "${name}"; the config declares ${names}`);
+    return target;
+  }
+  const [only] = config.targets;
+  if (only === undefined) throw new ConfigurationError('INVALID_CONFIG', 'the config declares no targets');
+  if (config.targets.length > 1) {
+    throw new ConfigurationError('TARGET_REQUIRED', `the config declares several targets (${names}); pass target to open_session, or start e2e mcp --target <name>`);
+  }
+  return only;
 }

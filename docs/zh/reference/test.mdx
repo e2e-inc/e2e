@@ -274,7 +274,7 @@ test('imports a large file', async ({ app }) => {
 - 如果超时短于已经花费的时间，测试会立即超时。
 - 在 `beforeAll` 钩子中，它替换该钩子的超时（配置中的 `timeout`），从钩子开始时计算。测试保留各自的超时。
 - `afterEach` 钩子、`afterAll` 钩子和夹具清理按 `cleanupTimeout` 运行，因此不能更改超时。
-- [`host.openSession`](/reference/runner#host-opensession) 的会话不运行 e2e 测试，因此也不能更改。请把 `timeout` 传给 `host.openSession`。
+- `host.openSession` 的会话不运行 e2e 测试，因此也不能更改。请把 `timeout` 传给 `host.openSession`。
 - 没有表示不限时的 `0`。请改为传入一个较大的值。
 
 | 错误 | 触发条件 |
@@ -364,7 +364,7 @@ test.setup('authenticate', { sessions: ['member'] }, async ({ app, screen, sessi
 
 - `test.setup` 必须位于顶层，不能放在 `describe` 内。
 - [`sessions`](#sessions) 选项声明名称。
-- 测试通过 [`session`](#session) 选项使用已保存的会话。
+- 测试通过 `session` 选项使用已保存的会话。
 - 准备测试主体会获得一个额外测试夹具 `session`：
 
 ```ts
@@ -592,7 +592,7 @@ afterAll(async () => {
 | [`only`](#only) | `boolean` | - |
 | [`platforms`](#platforms) | `readonly string[]` | - |
 | [`targets`](#targets) | `readonly string[]` | 所有测试目标 |
-| [`session`](#session) | `string` | - |
+| `session` | `string` | - |
 | [`agentContext`](#agentcontext) | `string` | - |
 | [`agent`](#agent) | `string \| readonly string[]` | 运行使用的智能体 |
 | [`trace`](#trace) | `RecordingMode` | 运行的设置 |
@@ -810,7 +810,7 @@ describe('reports', { parallel: true }, () => {
 
 在 `test` 和 `describe` 上使用 `sessions` 自 `e2e` 0.27.0 起提供：更早的版本仅在 `test.setup` 上支持该选项。
 
-在 `test` 和 `describe` 上：测试通过 [`context.create({ name, session })`](/reference/context#create) 从中启动更多上下文的已保存会话。对应的准备测试会先运行，与 [`session`](#session) 相同。最内层的列表优先。
+在 `test` 和 `describe` 上：测试通过 [`context.create({ name, session })`](/reference/context#create) 从中启动更多上下文的已保存会话。对应的准备测试会先运行，与 `session` 相同。最内层的列表优先。
 
 ```ts
 test('reviews a draft', { session: 'author', sessions: ['reviewer'] }, async ({ context }) => {

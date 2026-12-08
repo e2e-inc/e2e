@@ -7,7 +7,7 @@ Service adalah dependensi yang dibutuhkan aplikasi Anda, seperti API email,
 provider OAuth, atau database. Saat Anda menjalankan `e2e run` atau
 `e2e explore`, setiap service dimulai sebelum perintah aplikasi dan berhenti
 di akhir eksekusi. Service juga dimulai di
-[`e2e mcp` dan `openHost`](#services-in-e2e-mcp-and-openhost).
+[`e2e mcp` dan `openHost`](#services-in-e2e-mcp).
 
 ## Definisikan service
 
@@ -238,7 +238,7 @@ pada file itu masih terbuka, service yang berjalan tidak berubah. Perubahan
 Anda pada service berlaku setelah sesi terakhir pada file itu ditutup dan
 sesi baru dibuka.
 
-[`openHost`](/reference/runner#openhost) memulai service saat host dibuka.
+`openHost` memulai service saat host dibuka.
 `host.close()` menghentikannya setelah proses aplikasi berhenti.
 
 ## Jalankan emulator API lokal

@@ -350,7 +350,7 @@ test('imports a large file', async ({ app }) => {
   गिना हुआ) की जगह लेता है। टेस्ट अपना खुद का टाइमआउट बनाए रखते हैं।
 - `afterEach` और `afterAll` हुक और फ़िक्स्चर टियरडाउन `cleanupTimeout` पर चलते
   हैं, इसलिए वे इसे नहीं बदल सकते।
-- [`host.openSession`](/reference/runner#host-opensession) से खुला सेशन कोई e2e
+- `host.openSession` से खुला सेशन कोई e2e
   टेस्ट नहीं चलाता, इसलिए वह भी इसे नहीं बदल सकता। `host.openSession` को
   `timeout` पास करें।
 - बिना टाइमआउट के लिए `0` नहीं है। इसकी जगह कोई बड़ी वैल्यू पास करें।
@@ -463,7 +463,7 @@ test.setup('authenticate', { sessions: ['member'] }, async ({ app, screen, sessi
 
 - `test.setup` टॉप-लेवल पर होना चाहिए, `describe` के अंदर नहीं।
 - [`sessions`](#sessions) ऑप्शन नाम डिक्लेयर करता है।
-- कोई टेस्ट [`session`](#session) ऑप्शन से सेव किया हुआ सेशन इस्तेमाल करता है।
+- कोई टेस्ट `session` ऑप्शन से सेव किया हुआ सेशन इस्तेमाल करता है।
 - सेटअप बॉडी को एक अतिरिक्त फ़िक्स्चर `session` मिलता है:
 
 ```ts
@@ -755,7 +755,7 @@ afterAll(async () => {
 | [`fail`](#fail) | `boolean \| string` | - |
 | [`only`](#only) | `boolean` | - |
 | [`platforms`](#platforms) | `readonly string[]` | - |
-| [`session`](#session) | `string` | - |
+| `session` | `string` | - |
 | [`agentContext`](#agentcontext) | `string` | - |
 | [`agent`](#agent) | `string \| readonly string[]` | रन के एजेंट |
 | [`trace`](#trace) | `RecordingMode` | रन का |

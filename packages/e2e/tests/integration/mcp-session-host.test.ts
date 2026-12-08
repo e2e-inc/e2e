@@ -198,11 +198,11 @@ describe('SessionHost', { timeout: 60_000 }, () => {
   });
 
   it('keeps the credential registry of a session opened while the previous one closes', async () => {
-    const fake = createFakeEngine();
-    const first = host(() => fake);
+    const fakes = engines();
+    const first = host(fakes.next);
     await first.open({});
     const closing = first.close('done');
-    const second = host(() => fake);
+    const second = host(fakes.next);
     await second.open({});
     await closing;
     expect(credentials.user('admin').username).toBe('admin');

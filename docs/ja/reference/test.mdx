@@ -274,7 +274,7 @@ test('imports a large file', async ({ app }) => {
 - すでに経過した時間より短いタイムアウトを指定すると、テストはその場でタイムアウトします。
 - `beforeAll` フックの中では、そのフックのタイムアウト（設定の `timeout`）を置き換え、フックの開始から数えます。テストは自身のタイムアウトのままです。
 - `afterEach` フック、`afterAll` フック、フィクスチャの後処理は `cleanupTimeout` で動くため、タイムアウトを変更できません。
-- [`host.openSession`](/reference/runner#host-opensession) のセッションは e2e のテストを実行しないため、変更できません。`host.openSession` に `timeout` を渡してください。
+- `host.openSession` のセッションは e2e のテストを実行しないため、変更できません。`host.openSession` に `timeout` を渡してください。
 - タイムアウトなしを意味する `0` はありません。代わりに大きな値を渡してください。
 
 | エラー | 発生条件 |
@@ -364,7 +364,7 @@ test.setup('authenticate', { sessions: ['member'] }, async ({ app, screen, sessi
 
 - `test.setup` は `describe` 内ではなく、トップレベルに置きます。
 - [`sessions`](#sessions) オプションで名前を宣言します。
-- テストは [`session`](#session) オプションで保存済みセッションを利用します。
+- テストは `session` オプションで保存済みセッションを利用します。
 - セットアップの本体には、追加のフィクスチャ `session` が渡されます。
 
 ```ts
@@ -592,7 +592,7 @@ afterAll(async () => {
 | [`only`](#only) | `boolean` | - |
 | [`platforms`](#platforms) | `readonly string[]` | - |
 | [`targets`](#targets) | `readonly string[]` | すべてのターゲット |
-| [`session`](#session) | `string` | - |
+| `session` | `string` | - |
 | [`agentContext`](#agentcontext) | `string` | - |
 | [`agent`](#agent) | `string \| readonly string[]` | 実行全体のエージェント |
 | [`trace`](#trace) | `RecordingMode` | 実行全体の設定 |
@@ -810,7 +810,7 @@ describe('reports', { parallel: true }, () => {
 
 `test` と `describe` での `sessions` は `e2e` 0.27.0 から利用できます。それ以前のリリースでは `test.setup` 専用です。
 
-`test` と `describe` では、[`context.create({ name, session })`](/reference/context#create) で追加のコンテキストを開始するための保存済みセッションを指定します。[`session`](#session) と同様に、それらのセットアップテストが先に実行されます。最も内側の指定を優先します。
+`test` と `describe` では、[`context.create({ name, session })`](/reference/context#create) で追加のコンテキストを開始するための保存済みセッションを指定します。`session` と同様に、それらのセットアップテストが先に実行されます。最も内側の指定を優先します。
 
 ```ts
 test('reviews a draft', { session: 'author', sessions: ['reviewer'] }, async ({ context }) => {
