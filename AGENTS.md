@@ -601,6 +601,11 @@ pnpm --filter @e2e-dev/testbed run test:headed
   pull request's code can still write with the token it gets.
   `release.yml` and `examples.yml` have no token, so what publishes is always
   built from source.
+- A cache hit restores a task's outputs over what is on disk and deletes
+  nothing, so a file a newer build wrote stays beside the older build's. The
+  `release` and `canary` scripts build with `--force`, which runs every build
+  script and with it the cleanup each starts with; pass it yourself when a
+  stray file in `dist` matters.
 - `pnpm typecheck` runs each package's `typecheck` after the builds it
   depends on. The package `typecheck` covers `tests/**`, which is what makes
   `tests/types/sdk-types.ts` a test.
