@@ -596,7 +596,9 @@ pnpm --filter @e2e-dev/testbed run test:headed
   only on the steps that run turbo, so installs and tests never see it. A new
   step that runs `pnpm run build` or `pnpm typecheck` gets the token too;
   one that also runs other checks, like `pnpm check`, does not.
-  Only a push to main writes to it; every other run only reads.
+  `TURBO_CACHE` makes only a push to main write and every other run read.
+  That is a client setting: Vercel has no read-only token, so a same-repository
+  pull request's code can still write with the token it gets.
   `release.yml` and `examples.yml` have no token, so what publishes is always
   built from source.
 - `pnpm typecheck` runs each package's `typecheck` after the builds it
