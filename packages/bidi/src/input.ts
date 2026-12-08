@@ -123,6 +123,14 @@ const NUMPAD_NAVIGATION: Readonly<Record<string, string>> = {
   NumpadDecimal: '\uE05D',
 };
 
+/** The numpad's operator keys, as the character each types without Shift and with it, as Playwright's US layout names them. */
+const NUMPAD_KEYS: Readonly<Record<string, readonly [string, string]>> = {
+  NumpadMultiply: ['*', '*'],
+  NumpadAdd: ['+', '+'],
+  NumpadSubtract: ['-', '-'],
+  NumpadDivide: ['/', '/'],
+};
+
 /** `NumpadDecimal` with Shift held: the `.` it types. */
 const NUMPAD_DECIMAL = '\uE028';
 
@@ -337,14 +345,21 @@ export class Keyboard {
     return own(MAC_EDITING_COMMANDS, [...modifiers, codeOf(name)].join('+'));
   }
 
-  /** One key event through Chromium's DevTools protocol, with the modifiers held now. */
+  /**
+   * One key event through Chromium's DevTools protocol, with the modifiers
+   * held now. A key named by its code goes as the character it types under
+   * them (`KeyA` is `a`, `A` with Shift held), as Playwright's US layout
+   * sends it: given its code as its key, Chromium reports an empty key.
+   */
   private async devtools(type: 'rawKeyDown' | 'keyUp', name: string, commands?: readonly string[]): Promise<void> {
     const code = codeOf(name);
+    const typed = own(CODE_KEYS, name) ?? own(NUMPAD_KEYS, name);
+    const key = typed === undefined ? name : typed[this.holds('Shift') ? 1 : 0];
     await cdpSend(
       this.connection,
       this.context(),
       'Input.dispatchKeyEvent',
-      { type, key: name, code, windowsVirtualKeyCode: own(VIRTUAL_KEY_CODES, code) ?? 0, modifiers: this.modifierMask(), ...(commands === undefined ? {} : { commands: [...commands] }) },
+      { type, key, code, windowsVirtualKeyCode: own(VIRTUAL_KEY_CODES, code) ?? 0, modifiers: this.modifierMask(), ...(commands === undefined ? {} : { commands: [...commands] }) },
       `the key ${JSON.stringify(name)} has no WebDriver key code; only Chromium presses it, through its DevTools protocol`,
     );
   }

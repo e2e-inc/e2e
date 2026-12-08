@@ -155,6 +155,28 @@ describe('Keyboard keys', () => {
     await firefox.keys.press('ArrowLeft');
     expect(keyValues(firefox.sent)).toEqual(['keyDown \uE00A', 'keyDown \uE012', 'keyUp \uE012']);
   });
+
+  it.runIf(process.platform === 'darwin')('sends a code key of an editing chord as the character it types, with its code', async () => {
+    const { keys, sent } = recordingKeyboard();
+    await keys.down('Control');
+    await keys.down('KeyA');
+    await keys.up('KeyA');
+    await keys.down('Shift');
+    await keys.press('KeyA');
+    await keys.up('Shift');
+    await keys.up('Control');
+    await keys.down('Meta');
+    await keys.press('NumpadSubtract');
+    const events = sent.filter((each) => each.method === 'goog:cdp.sendCommand').map((each) => (each.params.params as { type: string; key: string; code: string }));
+    expect(events.map(({ type, key, code }) => `${type} ${key} ${code}`)).toEqual([
+      'rawKeyDown a KeyA',
+      'keyUp a KeyA',
+      'rawKeyDown A KeyA',
+      'keyUp A KeyA',
+      'rawKeyDown - NumpadSubtract',
+      'keyUp - NumpadSubtract',
+    ]);
+  });
 });
 
 describe('Keyboard', () => {
