@@ -131,6 +131,50 @@ describe.each(['chromium', 'firefox'] as const)('saved storage on %s', (browserN
     expect(await inPage(after, read('named'))).toEqual({ version: 2, value: 'named' });
   });
 
+  it('restores an empty slot of a saved IndexedDB array as undefined, as the web engine does', async () => {
+    const { userContext: saving } = await browser.connection.send('browser.createUserContext', {});
+    const tab = await openTab(saving);
+    await inPage(
+      tab,
+      `() => new Promise((resolve, reject) => {
+        const opening = indexedDB.open('sparse', 1);
+        opening.onupgradeneeded = () => opening.result.createObjectStore('kv');
+        opening.onerror = () => reject(opening.error);
+        opening.onsuccess = () => {
+          const db = opening.result;
+          const transaction = db.transaction('kv', 'readwrite');
+          const store = transaction.objectStore('kv');
+          store.put([, , 'field'], 'plain');
+          store.put([new Date(0), , 'field'], 'dated');
+          transaction.oncomplete = () => { db.close(); resolve(null); };
+          transaction.onerror = () => reject(transaction.error);
+        };
+      })`,
+    );
+    const state = await captureState(browser.connection, saving, { contexts: [tab], origins: [], tabs: seedTabs(saving), browser: browserName });
+
+    const { userContext: restoring } = await browser.connection.send('browser.createUserContext', {});
+    await restoreState(browser.connection, restoring, readState(state), seedTabs(restoring));
+    const after = await openTab(restoring);
+    const slots = await inPage(
+      after,
+      `() => new Promise((resolve, reject) => {
+        const opening = indexedDB.open('sparse');
+        opening.onerror = () => reject(opening.error);
+        opening.onsuccess = () => {
+          const db = opening.result;
+          const store = db.transaction('kv', 'readonly').objectStore('kv');
+          const plain = store.get('plain');
+          const dated = store.get('dated');
+          const describe = (array) => array.map((item) => item === undefined ? 'undefined' : item === null ? 'null' : item instanceof Date ? 'date' : item);
+          dated.onsuccess = () => { db.close(); resolve({ plain: describe(plain.result), dated: describe(dated.result) }); };
+          dated.onerror = () => reject(dated.error);
+        };
+      })`,
+    );
+    expect(slots).toEqual({ plain: ['undefined', 'undefined', 'field'], dated: ['date', 'undefined', 'field'] });
+  });
+
   it("saves and restores a cross-site frame's localStorage", async () => {
     // The page on localhost, the frame on 127.0.0.1: two sites, so a browser that partitions storage keys the frame's by the page's site.
     const framed = origin.replace('127.0.0.1', 'localhost');

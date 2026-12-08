@@ -79,7 +79,7 @@ export async function collectStorage(): Promise<string> {
     visited.set(value, id);
     if (tagOf(value) === '[object Map]') return { m: [...(value as Map<unknown, unknown>)].map(([key, item]) => ({ k: encode(key, visited, counter), v: encode(item, visited, counter) })), id };
     if (tagOf(value) === '[object Set]') return { s: [...(value as Set<unknown>)].map((item) => encode(item, visited, counter)), id };
-    if (Array.isArray(value)) return { a: value.map((item) => encode(item, visited, counter)), id };
+    if (Array.isArray(value)) return { a: Array.from(value as unknown[], (item) => encode(item, visited, counter)), id };
     const fields: { k: string; v: unknown }[] = [];
     for (const name of Object.keys(value)) {
       let item: unknown;
@@ -92,7 +92,11 @@ export async function collectStorage(): Promise<string> {
     }
     return { o: fields, id };
   };
-  /** Whether a value is plain JSON throughout, which is kept as it is; a value that holds itself is not. */
+  /**
+   * Whether a value is plain JSON throughout, which is kept as it is; a value
+   * that holds itself is not, nor an array with an empty slot, which reads as
+   * `undefined` the way Playwright's serializer visits every index.
+   */
   const plain = (value: unknown, path: Set<object>): boolean => {
     if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
     if (typeof value === 'number') return Number.isFinite(value) && !Object.is(value, -0);
@@ -100,7 +104,7 @@ export async function collectStorage(): Promise<string> {
     const isArray = Array.isArray(value);
     if (!isArray && Object.getPrototypeOf(value)?.constructor !== Object) return false;
     path.add(value);
-    const every = (isArray ? value : Object.values(value)).every((item: unknown) => plain(item, path));
+    const every = (isArray ? Array.from(value as unknown[]) : Object.values(value)).every((item: unknown) => plain(item, path));
     path.delete(value);
     return every;
   };
