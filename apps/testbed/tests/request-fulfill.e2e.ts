@@ -117,6 +117,18 @@ test.describe('page request fulfill', { platforms: ['web'], tags: ['playwright']
     expect(size).toEqual([69, 100]);
   });
 
+  // Not in Playwright's suite: the content type of a fulfilled file follows its extension.
+  test('should take the content type of a file path from its extension', async ({ browser }) => {
+    await browser.goto(EMPTY_PAGE);
+    await browser.route('**/captions.vtt', (route) => route.fulfill({ path: 'fixtures/captions.vtt' }));
+    const [response, body] = await Promise.all([
+      browser.waitForResponse('**/captions.vtt'),
+      browser.evaluate("() => fetch('./captions.vtt').then((r) => r.text())"),
+    ]);
+    expect(response.headers['content-type']).toBe('text/vtt');
+    expect(body).toContain('WEBVTT');
+  });
+
   test('should stringify intercepted request response headers', async ({ browser }) => {
     await browser.route('**/*', (route) => route.fulfill({ status: 200, headers: { foo: 'true' }, body: 'Yo, page!' }));
     const [response] = await Promise.all([browser.waitForResponse('**/empty.html'), browser.goto(EMPTY_PAGE)]);
