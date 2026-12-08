@@ -9,6 +9,7 @@
  */
 
 import { Deadline, EngineError, sleep, TestError, withTimeout, type AppLogEntry } from '@e2e-dev/core/engine';
+import { cdpSend } from './cdp.ts';
 import { cookieMatchesUrl } from './cookies.ts';
 import { withHeaders } from './http-auth.ts';
 import { unsupported } from './errors.ts';
@@ -101,6 +102,14 @@ export interface InterceptedRequest {
   readonly record: RequestRecord;
   /** The request body as text, when it has one the browser could read. */
   readonly postData: string | undefined;
+  /** The request body's bytes as the page sent them, read when first asked for; undefined when `postData` is. */
+  body(): Promise<Buffer | undefined>;
+}
+
+/** A request body the browser gave: its text, and its bytes when the browser gave bytes rather than text. */
+interface RequestBody {
+  readonly text: string;
+  readonly bytes: Buffer | undefined;
 }
 
 /** What decides a request held at the intercept: the routes, newest first. */
@@ -527,8 +536,9 @@ export class BidiNetwork {
       return;
     }
     const work = (async () => {
-      const postData = record.hasBody ? await this.requestBody(event.request) : undefined;
-      await dispatch({ record, postData });
+      const body = record.hasBody ? await this.requestBody(record) : undefined;
+      let bytes: Promise<Buffer | undefined> | undefined;
+      await dispatch({ record, postData: body?.text, body: () => (bytes ??= this.requestBytes(record, body)) });
     })();
     this.track(work);
     work.catch((cause: unknown) => {
@@ -543,21 +553,45 @@ export class BidiNetwork {
   }
 
   /** A request's body: what Chromium put on the event, else the collector's copy, else nothing within the read's time. */
-  private async requestBody(request: RequestData): Promise<string | undefined> {
-    const inline = (request as { readonly 'goog:postData'?: unknown })['goog:postData'];
-    if (typeof inline === 'string') return inline;
+  private async requestBody(record: RequestRecord): Promise<RequestBody | undefined> {
+    if (record.inlinePostData !== undefined) return { text: record.inlinePostData, bytes: undefined };
     const collector = this.collector;
     if (collector === undefined) return undefined;
     try {
       const { bytes } = await withTimeout(
-        this.host.connection().send('network.getData', { dataType: 'request', request: request.request, collector }),
+        this.host.connection().send('network.getData', { dataType: 'request', request: record.id, collector }),
         REQUEST_BODY_READ_MS,
         () => new Error('the request body read timed out'),
       );
-      return bytesText(bytes);
+      const read = bytes.type === 'base64' ? Buffer.from(bytes.value, 'base64') : Buffer.from(bytes.value, 'utf8');
+      return { text: read.toString('utf8'), bytes: read };
     } catch {
       return undefined;
     }
+  }
+
+  /**
+   * A request body's bytes. Chromium's event text decodes bytes that are not
+   * UTF-8 one to a character, and its mapper's `network.getData` hands back
+   * DevTools' base64 as text, so on Chromium the bytes come from DevTools,
+   * whose answer says which it is. That read never answers for a navigation
+   * POST held at an intercept (puppeteer#15607): past the read's time, the
+   * text's bytes are what there is.
+   */
+  private async requestBytes(record: RequestRecord, body: RequestBody | undefined): Promise<Buffer | undefined> {
+    if (body === undefined || body.bytes !== undefined) return body?.bytes;
+    try {
+      const answer = await withTimeout(
+        cdpSend(this.host.connection(), record.context, 'Network.getRequestPostData', { requestId: record.id }, 'a request body read needs the DevTools protocol'),
+        REQUEST_BODY_READ_MS,
+        () => new Error('the request body read timed out'),
+      );
+      const { postData, base64Encoded } = (answer ?? {}) as { postData?: unknown; base64Encoded?: unknown };
+      if (typeof postData === 'string') return Buffer.from(postData, base64Encoded === true ? 'base64' : 'utf8');
+    } catch {
+      // The text's bytes, below.
+    }
+    return Buffer.from(body.text, 'utf8');
   }
 
   private responseStarted(event: BidiEventParams<'network.responseStarted'>): void {

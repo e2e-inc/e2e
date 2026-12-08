@@ -155,7 +155,7 @@ function runHandler(request: InterceptedRequest, handler: (route: WebRoute) => v
       request: webRequest(record, request.postData),
       fetch: async (...args: unknown[]) => {
         requireNoArguments('route.fetch', args);
-        return await fetchUpstream(record, request.postData, network.configuredHeadersFor(record.url), deps.actionTimeout());
+        return await fetchUpstream(record, await request.body(), network.configuredHeadersFor(record.url), deps.actionTimeout());
       },
       fulfill: async (response: RouteFulfillResponse) => {
         const decision = parseFulfill(response, (file) => path.resolve(deps.projectRoot(), file));
@@ -299,7 +299,7 @@ function preflightHeaders(record: RequestRecord): Header[] {
  * command that fetches a held request's response without deciding it, so
  * the runner sends it, as Playwright's `route.fetch` does.
  */
-async function fetchUpstream(record: RequestRecord, postData: string | undefined, configured: Readonly<Record<string, string>> | undefined, timeoutMs: number): Promise<WebResponse> {
+async function fetchUpstream(record: RequestRecord, postBody: Buffer | undefined, configured: Readonly<Record<string, string>> | undefined, timeoutMs: number): Promise<WebResponse> {
   const headers = new Headers();
   for (const [name, value] of Object.entries(record.headers)) {
     if (!BROWSER_OWNED.has(name)) headers.set(name, value);
@@ -315,7 +315,7 @@ async function fetchUpstream(record: RequestRecord, postData: string | undefined
       headers,
       redirect: 'manual',
       signal: AbortSignal.timeout(Math.max(1, timeoutMs)),
-      ...(postData === undefined || record.method === 'GET' || record.method === 'HEAD' ? {} : { body: postData }),
+      ...(postBody === undefined || record.method === 'GET' || record.method === 'HEAD' ? {} : { body: new Uint8Array(postBody) }),
     });
     bytes = Buffer.from(await response.arrayBuffer());
   } catch (cause) {

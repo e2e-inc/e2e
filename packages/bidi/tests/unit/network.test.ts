@@ -17,15 +17,15 @@ interface Sent {
   readonly params: Record<string, unknown>;
 }
 
-/** A browser that answers every command with an empty result, and sends the events a test emits. */
-function fakeBrowser() {
+/** A browser that answers a command with its result in `answers`, any other with an empty result, and sends the events a test emits. */
+function fakeBrowser(answers: Readonly<Record<string, unknown>> = {}) {
   const sent: Sent[] = [];
   let receive: (message: string) => void = () => undefined;
   const transport: BidiTransport = {
     send: (text) => {
       const { id, method, params } = JSON.parse(text) as { id: number; method: string; params: Record<string, unknown> };
       sent.push({ method, params });
-      const result = method === 'network.addIntercept' ? { intercept: 'i1' } : method === 'network.addDataCollector' ? { collector: 'c1' } : {};
+      const result = answers[method] ?? (method === 'network.addIntercept' ? { intercept: 'i1' } : method === 'network.addDataCollector' ? { collector: 'c1' } : {});
       void Promise.resolve().then(() => receive(JSON.stringify({ type: 'success', id, result })));
     },
     onMessage: (handler) => {
@@ -44,8 +44,12 @@ function fakeBrowser() {
 }
 
 /** A network over the fake browser, with one tab `tab1` and the app log lines it wrote. */
-async function setup(browserName = 'chromium', configuredHeadersFor?: (url: string) => Readonly<Record<string, string>> | undefined, extra: Pick<NetworkHost, 'sharedIntercept'> = {}) {
-  const browser = fakeBrowser();
+async function setup(
+  browserName = 'chromium',
+  configuredHeadersFor?: (url: string) => Readonly<Record<string, string>> | undefined,
+  { answers, ...extra }: Pick<NetworkHost, 'sharedIntercept'> & { answers?: Readonly<Record<string, unknown>> } = {},
+) {
+  const browser = fakeBrowser(answers);
   const tab = new Tab(browser.connection, 'tab1');
   const log: AppLogEntry[] = [];
   const network = new BidiNetwork({
@@ -62,7 +66,7 @@ async function setup(browserName = 'chromium', configuredHeadersFor?: (url: stri
 }
 
 /** A `network.beforeRequestSent` event's parameters. */
-function requestEvent(id: string, url: string, options: { method?: string; headers?: Record<string, string>; redirectCount?: number; blocked?: boolean; intercepts?: string[]; context?: string; navigation?: string | null; destination?: string; initiatorType?: string | null } = {}) {
+function requestEvent(id: string, url: string, options: { method?: string; headers?: Record<string, string>; redirectCount?: number; blocked?: boolean; intercepts?: string[]; context?: string; inlineBody?: string; bodySize?: number; navigation?: string | null; destination?: string; initiatorType?: string | null } = {}) {
   return {
     context: options.context ?? 'tab1',
     isBlocked: options.blocked ?? false,
@@ -77,7 +81,8 @@ function requestEvent(id: string, url: string, options: { method?: string; heade
       headers: Object.entries(options.headers ?? {}).map(([name, value]) => ({ name, value: { type: 'string', value } })),
       cookies: [],
       headersSize: 0,
-      bodySize: null,
+      bodySize: options.bodySize ?? null,
+      ...(options.inlineBody === undefined ? {} : { 'goog:hasPostData': true, 'goog:postData': options.inlineBody }),
       destination: options.destination ?? '',
       initiatorType: options.initiatorType ?? null,
       timings: {},
@@ -229,6 +234,32 @@ describe('routes', () => {
       expect(toOther).toMatchObject({ 'x-page': 'page', accept: '*/*' });
     } finally {
       for (const server of servers) server.close();
+    }
+  });
+
+  it.each([
+    ['chromium', { inlineBody: '\u0001\u00ff\u0000' }, { 'goog:cdp.sendCommand': { result: { postData: 'Af8A', base64Encoded: true } } }],
+    ['firefox', { bodySize: 3 }, { 'network.getData': { bytes: { type: 'base64', value: 'Af8A' } } }],
+  ] as const)('sends the bytes of a body that is not UTF-8 with route.fetch() on %s', async (browserName, body, answers) => {
+    const seen: Buffer[] = [];
+    const server = createServer((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on('data', (chunk: Buffer) => chunks.push(chunk));
+      request.on('end', () => {
+        seen.push(Buffer.concat(chunks));
+        response.end('ok');
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const { network, emit } = await setup(browserName, undefined, { answers });
+      const table = new RouteTable(network);
+      await table.add(route(network, '**/*', async (each) => { await each.fetch(); await each.continue(); }));
+      emit('network.beforeRequestSent', requestEvent('r1', `http://127.0.0.1:${String((server.address() as AddressInfo).port)}/echo`, { blocked: true, method: 'POST', ...body }));
+      await waitUntil(() => seen.length === 1);
+      expect(seen[0]?.toString('hex')).toBe('01ff00');
+    } finally {
+      server.close();
     }
   });
 
