@@ -354,7 +354,10 @@ open tab that was active most recently, as on `@e2e-dev/web`.
 
 Sessions work too: a setup test's `session.save()` keeps the user context's
 cookies, and the `localStorage` and IndexedDB of every origin the attempt
-loaded, open or not. A restore replaces them. Each target restores the
+loaded, open or not, a cross-site frame's included. Neither browser
+partitions a frame's cookies or storage by the page's site, as on
+`@e2e-dev/web`, so a frame on another site reads the same storage as a tab of
+its own origin. A restore replaces them. Each target restores the
 sessions its own setup tests saved; a state saved by another engine, such as
 `web()`, is `SESSION_MISMATCH`. An IndexedDB database named with the empty
 string is saved too, where `@e2e-dev/web` fails the save. A `Blob` or `File`

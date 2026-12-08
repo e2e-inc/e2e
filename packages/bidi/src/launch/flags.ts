@@ -172,6 +172,15 @@ const FIREFOX_PREFS: Readonly<Record<string, string | number | boolean>> = {
   'browser.sessionhistory.max_total_viewers': 0,
   // A PDF downloads, as it does in Chromium's headless shell, instead of opening in Firefox's viewer.
   'pdfjs.disabled': true,
+  /**
+   * Cookies and storage are not partitioned by the top-level site, as in
+   * Chromium, which launches with `ThirdPartyStoragePartitioning` off. A
+   * saved session reads and writes one storage per origin from a tab of that
+   * origin, so a cross-site frame's storage keyed by the page's site too
+   * (Firefox's default, `5`) would be left out of it. The content-blocking
+   * line above does not set it: a profile with only that line partitions.
+   */
+  'network.cookie.cookieBehavior': 0,
 };
 
 /** The arguments Chromium launches with on `profile`: the switches above, `--no-sandbox` unless `sandbox`, and its DevTools endpoint on a free port. */

@@ -1,36 +1,49 @@
 /**
- * A saved session's storage on a real page, on the engine's pinned Chromium
- * headless shell: what the page-side halves (`src/in-page/storage.ts`) read
- * and write, which a fake page cannot answer for IndexedDB.
+ * A saved session's storage on a real page, on each pinned browser: what the
+ * page-side halves (`src/in-page/storage.ts`) read and write, which a fake
+ * page cannot answer for IndexedDB, and a cross-site frame's storage, which
+ * the browser may partition.
  */
 
-import { createServer, type Server } from 'node:http';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ensureBrowser } from '../../src/install/index.ts';
+import { ensureBrowser, type BrowserName } from '../../src/install/index.ts';
 import { launchBrowser, type LaunchedBrowser } from '../../src/launch/launch.ts';
 import { captureState, readState, restoreState, type SeedTabs } from '../../src/state.ts';
 
 let server: Server;
 let origin: string;
 let browser: LaunchedBrowser;
+/** What the server answers, by path, beside the blank page at every other one. */
+const paths = new Map<string, (request: IncomingMessage, response: ServerResponse) => void>();
 
 beforeAll(async () => {
-  server = createServer((_request, response) => {
+  server = createServer((request, response) => {
+    const handler = paths.get(new URL(request.url ?? '/', 'http://x').pathname);
+    if (handler !== undefined) return handler(request, response);
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     response.end('<!doctype html><title>storage</title>');
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const signal = AbortSignal.timeout(300_000);
-  const executable = await ensureBrowser('chromium', false, { env: process.env, log: (line) => console.log(line), signal });
-  browser = await launchBrowser({ browser: 'chromium', executable, headed: false, args: [], env: process.env, timeoutMs: 60_000, signal });
-}, 300_000);
+});
 
 afterAll(async () => {
-  await browser?.close();
   await new Promise((resolve) => server?.close(resolve));
 });
+
+/** Launches `name` for the tests of one describe block. */
+function launched(name: BrowserName): void {
+  beforeAll(async () => {
+    const signal = AbortSignal.timeout(300_000);
+    const executable = await ensureBrowser(name, false, { env: process.env, log: (line) => console.log(line), signal });
+    browser = await launchBrowser({ browser: name, executable, headed: false, args: [], env: process.env, timeoutMs: 60_000, signal });
+  }, 300_000);
+  afterAll(async () => {
+    await browser?.close();
+  });
+}
 
 /** Seed tabs in one user context. */
 function seedTabs(userContext: string): SeedTabs {
@@ -40,11 +53,19 @@ function seedTabs(userContext: string): SeedTabs {
   };
 }
 
-/** A tab of the user context on the origin's root. */
-async function openTab(userContext: string): Promise<string> {
+/** A tab of the user context on `url`, the origin's root by default. */
+async function openTab(userContext: string, url = `${origin}/`): Promise<string> {
   const { context } = await browser.connection.send('browsingContext.create', { type: 'tab', userContext });
-  await browser.connection.send('browsingContext.navigate', { context, url: `${origin}/`, wait: 'complete' });
+  await browser.connection.send('browsingContext.navigate', { context, url, wait: 'complete' });
   return context;
+}
+
+/** The browsing context of a tab's first frame. */
+async function frameOf(tab: string): Promise<string> {
+  const { contexts } = await browser.connection.send('browsingContext.getTree', { root: tab });
+  const frame = contexts[0]?.children?.[0]?.context;
+  if (frame === undefined) throw new Error('the page has no frame');
+  return frame;
 }
 
 /** Runs an async function in the tab's page and answers its JSON-safe result. */
@@ -70,14 +91,16 @@ function putRecord(name: string, version: number, key: string, value: string): s
   })`;
 }
 
-describe('saved storage', () => {
+describe.each(['chromium', 'firefox'] as const)('saved storage on %s', (browserName) => {
+  launched(browserName);
+
   it('saves and restores an IndexedDB database whose name is empty, beside localStorage', async () => {
     const { userContext: saving } = await browser.connection.send('browser.createUserContext', {});
     const tab = await openTab(saving);
     await inPage(tab, `async () => localStorage.setItem('token', 'abc')`);
     await inPage(tab, putRecord('', 1, 'k', 'unnamed'));
     await inPage(tab, putRecord('named', 2, 'k', 'named'));
-    const state = await captureState(browser.connection, saving, { contexts: [tab], origins: [], tabs: seedTabs(saving), browser: 'chromium' });
+    const state = await captureState(browser.connection, saving, { contexts: [tab], origins: [], tabs: seedTabs(saving), browser: browserName });
     const { origins } = readState(state);
     expect(origins.map((each) => each.localStorage)).toEqual([[{ name: 'token', value: 'abc' }]]);
     expect(((origins[0]?.indexedDB ?? []) as { name: string; version: number }[]).map(({ name, version }) => ({ name, version })).toSorted((a, b) => a.name.localeCompare(b.name))).toEqual([
@@ -105,5 +128,28 @@ describe('saved storage', () => {
     expect(await inPage(after, `async () => localStorage.getItem('token')`)).toBe('abc');
     expect(await inPage(after, read(''))).toEqual({ version: 1, value: 'unnamed' });
     expect(await inPage(after, read('named'))).toEqual({ version: 2, value: 'named' });
+  });
+
+  it("saves and restores a cross-site frame's localStorage", async () => {
+    // The page on localhost, the frame on 127.0.0.1: two sites, so a browser that partitions storage keys the frame's by the page's site.
+    const framed = origin.replace('127.0.0.1', 'localhost');
+    paths.set('/framed', (_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      response.end(`<!doctype html><title>framed</title><iframe src="${origin}/"></iframe>`);
+    });
+    try {
+      const { userContext: saving } = await browser.connection.send('browser.createUserContext', {});
+      const tab = await openTab(saving, `${framed}/framed`);
+      await inPage(await frameOf(tab), `async () => localStorage.setItem('fromFrame', 'yes')`);
+      const state = await captureState(browser.connection, saving, { contexts: [tab], origins: [framed, origin], tabs: seedTabs(saving), browser: browserName });
+      expect(readState(state).origins).toEqual([{ origin, localStorage: [{ name: 'fromFrame', value: 'yes' }], indexedDB: [] }]);
+
+      const { userContext: restoring } = await browser.connection.send('browser.createUserContext', {});
+      await restoreState(browser.connection, restoring, readState(state), seedTabs(restoring));
+      const after = await openTab(restoring, `${framed}/framed`);
+      expect(await inPage(await frameOf(after), `async () => localStorage.getItem('fromFrame')`)).toBe('yes');
+    } finally {
+      paths.delete('/framed');
+    }
   });
 });
