@@ -16,6 +16,7 @@ interface Sent {
  * `emit` sends an event.
  */
 function fakeBrowser(answer: (sent: Sent, emit: (method: string, params: unknown) => void, reply: (id: number, result: unknown) => void) => unknown): { connection: BidiConnection; sent: Sent[] } {
+  // An answer that is a promise is sent once it settles.
   let receive: (message: string) => void = () => undefined;
   const sent: Sent[] = [];
   const reply = (id: number, result: unknown): void => {
@@ -28,7 +29,8 @@ function fakeBrowser(answer: (sent: Sent, emit: (method: string, params: unknown
       const command = JSON.parse(message) as Sent;
       sent.push(command);
       const result = answer(command, emit, reply);
-      if (result !== undefined) reply(command.id, result);
+      if (result instanceof Promise) void result.then((settled) => reply(command.id, settled));
+      else if (result !== undefined) reply(command.id, result);
     },
     onMessage: (handler) => {
       receive = handler;
@@ -45,20 +47,42 @@ function seedTabs(): SeedTabs & { readonly closed: string[] } {
   return { closed, open: async () => 'seed', close: async (context) => void closed.push(context) };
 }
 
-/** Runs a `script.callFunction` declaration the way a page at `origin` would, against `storage`. */
-function runInPage(sent: Sent, origin: string, storage: Map<string, string>): unknown {
+/**
+ * An IndexedDB with no database to begin with, enough for a restore: `open`
+ * upgrades and then opens a database with no stores, and records its name
+ * and version in `opened`.
+ */
+function fakeIndexedDB(opened: string[]) {
+  return {
+    databases: async () => [],
+    open: (name: string, version: number) => {
+      const listeners = new Map<string, () => void>();
+      const request = { result: { objectStoreNames: [], createObjectStore: () => ({ createIndex: () => undefined }), close: () => undefined }, addEventListener: (type: string, listener: () => void) => void listeners.set(type, listener) };
+      setTimeout(() => {
+        opened.push(`${name}@${String(version)}`);
+        listeners.get('upgradeneeded')?.();
+        listeners.get('success')?.();
+      }, 0);
+      return request;
+    },
+  };
+}
+
+/** Runs a `script.callFunction` declaration the way a page at `origin` would, against `storage`, with the databases it opens in `opened`. */
+async function runInPage(sent: Sent, origin: string, storage: Map<string, string>, opened: string[] = []): Promise<unknown> {
   const { functionDeclaration, arguments: args } = sent.params as { functionDeclaration: string; arguments: unknown[] };
   const localStorage = { clear: () => storage.clear(), setItem: (key: string, value: string) => void storage.set(key, value) };
-  const fn = runInNewContext(`(${functionDeclaration})`, { location: { origin }, localStorage }) as (...values: unknown[]) => unknown;
+  const page = { location: { origin }, localStorage, sessionStorage: { clear: () => undefined }, indexedDB: fakeIndexedDB(opened), setTimeout };
+  const fn = runInNewContext(`(${functionDeclaration})`, page) as (...values: unknown[]) => unknown;
   const decode = (value: unknown): unknown => {
     const { type, value: inner } = value as { type: string; value: unknown };
     return type === 'array' ? (inner as unknown[]).map(decode) : inner;
   };
-  const returned = fn(...args.map(decode));
+  const returned = await fn(...args.map(decode));
   return { type: 'success', realm: 'r', result: typeof returned === 'boolean' ? { type: 'boolean', value: returned } : { type: 'undefined' } };
 }
 
-const data = { cookies: [], origins: [{ origin: 'http://localhost:3000', localStorage: [['token', 'secret-token'] as const] }] };
+const data = { cookies: [], origins: [{ origin: 'http://localhost:3000', localStorage: [{ name: 'token', value: 'secret-token' }] }] };
 
 describe('restoreState', () => {
   it("writes the saved storage into the saved origin's page", async () => {
@@ -108,6 +132,16 @@ describe('readState', () => {
 
   it('reads a cookie whose optional fields are left out', () => {
     expect(readState({ format: 'e2e-bidi-storage', version: 1, data: { cookies: [cookie], origins: [] } }).cookies).toEqual([cookie]);
+  });
+
+  it('seeds an origin that holds only IndexedDB', async () => {
+    const storage = new Map<string, string>();
+    const opened: string[] = [];
+    const { connection } = fakeBrowser((command) => (command.method === 'script.callFunction' ? runInPage(command, 'http://localhost:3000', storage, opened) : {}));
+    const tabs = seedTabs();
+    await restoreState(connection, 'user', { cookies: [], origins: [{ origin: 'http://localhost:3000', localStorage: [], indexedDB: [{ name: 'db', version: 3, stores: [] }] }] }, tabs);
+    expect(opened).toEqual(['db@3']);
+    expect(tabs.closed).toEqual(['seed']);
   });
 
   it.each([

@@ -209,8 +209,10 @@ members below.
 | WebMCP | `webmcp.tools`, `webmcp.callTool` |
 
 Sessions work too: a setup test's `session.save()` keeps the user context's
-cookies and each open origin's `localStorage`, and a restore replaces them.
-See [Authentication](/authentication).
+cookies, and the `localStorage` and IndexedDB of every origin the attempt
+loaded, open or not. A restore replaces them. The saved session has the web
+engine's format, so either engine can restore it. See
+[Authentication](/authentication).
 
 ### Uploads
 

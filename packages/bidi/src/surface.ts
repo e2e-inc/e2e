@@ -67,7 +67,7 @@ import { BidiNetwork } from './network.ts';
 import { locateInTab, observeTab, type ReadContext } from './read.ts';
 import { observeShown } from './observation.ts';
 import { tellUserAgent } from './environment.ts';
-import { captureState, readState, restoreState } from './state.ts';
+import { captureState, loadedOrigin, readState, restoreState } from './state.ts';
 import type { ResolvedBidiOptions } from './options.ts';
 import { ROOT_ID, Tab, type NodeHome } from './tab.ts';
 import { ensureFfmpeg } from './ffmpeg.ts';
@@ -140,6 +140,8 @@ export class BidiSurface {
   private artifactCounter = 0;
   /** Whether the attempt's environment line has the page's user agent, told once after its first navigation. */
   private userAgentTold = false;
+  /** Every http(s) origin the attempt's tabs and frames loaded, or a restore put storage in: a saved session keeps the storage of each. */
+  private readonly touchedOrigins = new Set<string>();
   private viewport: ViewportSize;
   private stopListening: (() => void)[] = [];
   /**
@@ -363,9 +365,11 @@ export class BidiSurface {
         });
       }),
       connection.on('browsingContext.navigationStarted', (info) => {
+        this.noteOrigin(info.context, info.url);
         this.tabList.find((tab) => tab.context === info.context)?.navigationStarted(info.navigation);
       }),
       connection.on('browsingContext.load', (info) => {
+        this.noteOrigin(info.context, info.url);
         const tab = this.tabList.find((each) => each.context === info.context);
         if (tab === undefined) {
           // A frame's load, as @e2e-dev/web tells it; a blank or data: document is no place.
@@ -412,6 +416,12 @@ export class BidiSurface {
     }
   }
 
+  /** Records the origin a tab or frame of the attempt loaded, for a saved session to read. */
+  private noteOrigin(context: string, url: string): void {
+    const origin = loadedOrigin(url);
+    if (origin !== undefined && this.topLevelOf(context) !== undefined) this.touchedOrigins.add(origin);
+  }
+
   /** The attempt's tab a browsing context belongs to, its own or a frame's. */
   private topLevelOf(context: string): Tab | undefined {
     return this.tabList.find((tab) => tab.holds(context));
@@ -437,6 +447,7 @@ export class BidiSurface {
     this.artifactCounter = 0;
     this.recordings = 0;
     this.userAgentTold = false;
+    this.touchedOrigins.clear();
     this.dialogs.reset();
     this.viewport = this.options.viewport;
     await this.openUserContext(generation);
@@ -675,10 +686,30 @@ export class BidiSurface {
 
   // --- saved sessions ---
 
-  /** `session.save`: the attempt's cookies and the storage of the origins its tabs show. */
+  /** `session.save`: the attempt's cookies and the storage of every origin its tabs and frames loaded. */
   async captureState(operation: OperationContext): Promise<EngineState> {
     const userContext = this.requireUserContext();
-    return await withBudget(operation, 'state capture', () => captureState(this.connection(), userContext, this.tabList.filter((tab) => !tab.closed).map((tab) => tab.context)));
+    const { generation } = this;
+    return await withBudget(operation, 'state capture', () =>
+      captureState(this.connection(), userContext, {
+        contexts: this.tabList.filter((tab) => !tab.closed).map((tab) => tab.context),
+        origins: [...this.touchedOrigins],
+        browser: this.options.browser,
+        tabs: {
+          // A capture that outlived its budget opens no seed tab in a later attempt's context.
+          open: async () => {
+            if (generation !== this.generation) throw superseded();
+            return await this.createContext(true);
+          },
+          close: async (context) => {
+            await this.connection()
+              .send('browsingContext.close', { context, promptUnload: false })
+              .catch(() => undefined);
+            this.ownContexts.delete(context);
+          },
+        },
+      }),
+    );
   }
 
   /** A restored session: a fresh user context with the snapshot's cookies and storage, replacing everything of the attempt's. */
@@ -688,6 +719,7 @@ export class BidiSurface {
       await this.replaceUserContext();
       const generation = this.generation;
       const userContext = this.requireUserContext();
+      for (const { origin } of data.origins) this.touchedOrigins.add(origin);
       await restoreState(this.connection(), userContext, data, {
         // A restore that outlived its budget opens no seed tab in a later attempt's context.
         open: async () => {
