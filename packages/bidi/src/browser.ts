@@ -258,7 +258,13 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
         return { matches: matches(current), observed: `URL ${current}` };
       }, options?.timeout);
     },
-    locator: (selector) => context.locator({ kind: 'selector', selector: requireSelector('browser.locator', selector) }),
+    locator: (selector, options) => {
+      const valid = requireSelector('browser.locator', selector);
+      rejectUnknownOptions('browser.locator', options, ['within'], 'INVALID_LOCATOR');
+      const within = options?.within;
+      if (within === undefined) return context.locator({ kind: 'selector', selector: valid });
+      return context.locator({ kind: 'selector', selector: valid, scope: context.expressionOf('browser.locator({ within })', within) });
+    },
     frameLocator: (selector) => frameScreen(context, [requireSelector('browser.frameLocator', selector)]),
     async evaluate<T extends JsonValue>(fn: string | ((arg?: never) => T | Promise<T>), arg?: JsonValue): Promise<T> {
       if (typeof fn !== 'string' && typeof fn !== 'function') throw new TestError('INVALID_ARGUMENT', 'browser.evaluate takes a function or a string expression');
@@ -435,7 +441,13 @@ function requireSelector(method: string, selector: unknown): string {
 function frameScreen(context: EngineFixtureContext, frames: readonly string[]): FrameScreen {
   const scope = (expression: LocatorExpression): LocatorExpression => frames.reduceRight<LocatorExpression>((source, selector) => ({ kind: 'frame', selector, source }), expression);
   return Object.assign(context.screen(scope), {
-    locator: (selector: string) => context.locator(scope({ kind: 'selector', selector: requireSelector('locator', selector) })),
+    // TypeScript allows no second argument, but JavaScript and `run_code` can pass one: refuse it rather than drop a `within`.
+    locator: (selector: string, options?: unknown) => {
+      if (options !== undefined) {
+        throw new TestError('INVALID_LOCATOR', 'locator() on a frameLocator takes no options; to run a selector inside a locator in the frame, use browser.locator(selector, { within })');
+      }
+      return context.locator(scope({ kind: 'selector', selector: requireSelector('locator', selector) }));
+    },
     frameLocator: (selector: string) => frameScreen(context, [...frames, requireSelector('frameLocator', selector)]),
   });
 }

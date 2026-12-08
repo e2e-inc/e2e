@@ -128,8 +128,12 @@ export interface BidiBrowser extends Expectable<BidiBrowserExpectation> {
   title(): Promise<string>;
   /** Waits for the current URL to match: a string is a URL glob, resolved against the base URL. */
   waitForURL(url: string | RegExp, options?: { timeout?: number }): Promise<void>;
-  /** Creates a CSS or XPath locator. */
-  locator(selector: string): Locator;
+  /**
+   * Creates a CSS, XPath, or Playwright-syntax locator. With `within`, the
+   * selector runs from each element that locator matches, like Playwright's
+   * `within.locator(selector)`, and inside its frame.
+   */
+  locator(selector: string, options?: { within?: Locator }): Locator;
   /** Creates a screen query scope inside one iframe. */
   frameLocator(selector: string): FrameScreen;
   /** Evaluates trusted test code in the page: a function, or a string expression whose value is returned, called first if it is a function. */
