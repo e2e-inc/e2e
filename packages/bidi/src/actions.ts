@@ -27,6 +27,8 @@ import { isGone, lostFocus, notActionable, stale, unsupported } from './errors.t
 import { parseChord, type MouseButton } from './input.ts';
 import type { NodeOps, Readiness } from './in-page/node-ops.ts';
 import { BidiError } from './protocol/connection.ts';
+import { SCROLL_MODES } from './in-page/actionability.ts';
+import { pageCall } from './page-lib.ts';
 import type { NodeHome, Tab } from './tab.ts';
 import { checkSelectionFits, payloadsArgument, selectionPaths, selectUploads, SET_PAYLOADS, TAKES_DIRECTORY } from './uploads.ts';
 
@@ -62,13 +64,6 @@ interface Step extends WaitTarget {
 }
 
 type ActionOf<K extends LocatorAction['kind']> = Extract<LocatorAction, { readonly kind: K }>;
-
-interface Box {
-  readonly x: number;
-  readonly y: number;
-  readonly width: number;
-  readonly height: number;
-}
 
 /** The checks `waitReady` runs: the `NodeOps` that answer `Readiness`. */
 type ReadinessCheck = { [K in keyof NodeOps]: ReturnType<NodeOps[K]> extends Readiness ? K : never }[keyof NodeOps];
@@ -219,40 +214,35 @@ async function waitReady<K extends ReadinessCheck>(target: WaitTarget, check: K,
 
 /**
  * Waits until the node can take a pointer action, then returns the point to
- * send it to, in the tab's viewport: in the document, laid out with a box,
- * enabled when `enabled` asks, scrolled into view, and the topmost thing at
- * its centre (or a label for it).
+ * send it to, in the tab's viewport: in the document, enabled when `enabled`
+ * asks, visible, holding still for a frame, scrolled into view, and the
+ * topmost thing at its centre (or a label for it). One page call per try
+ * (`in-page/actionability.ts`), plus one per frame between the node's
+ * document and the tab's. A try that scrolled and still found the node
+ * covered or out of view scrolls another way the next time, as Playwright's
+ * retries do: a sticky header that covers the centre leaves the bottom edge.
  */
 async function actionablePoint(target: WaitTarget, enabled: boolean): Promise<ViewportPoint> {
   let reason = 'it never became actionable';
   let point: ViewportPoint | undefined;
-  let covered = false;
+  let tries = 0;
+  const { home } = target;
   const probe = async (): Promise<ViewportPoint | string> => {
-    const state = await op(target, 'checkEnabled', enabled);
-    if (!state.ok) return state.reason;
-    // A reply that came after the wait gave up sends no scroll: the operation has ended, and nothing more may reach the app.
+    // A wait that gave up sends no scroll: the operation has ended, and nothing more may reach the app.
     if (target.deadline.expired() || target.operation.signal.aborted) return reason;
-    // After a read where something covered the element, it is scrolled to the centre, clear of sticky chrome at an edge.
-    await op(target, covered ? 'scrollIntoView' : 'scrollIntoViewIfNeeded');
-    const own = await op(target, 'box');
-    const label = own === null ? await op(target, 'labelPoint') : null;
-    const box: Box | undefined = own ?? (label === null ? undefined : { x: label.x - 0.5, y: label.y - 0.5, width: 1, height: 1 });
-    if (box === undefined) return 'it has no box on screen (hidden, or empty)';
-    const metrics = await target.home.tab.call('metrics');
-    // The box is in its own document's viewport, which the read of that document measures; a frame's is the frame's.
-    const shown = target.home.context === target.home.tab.context ? clip(box, metrics.width, metrics.height) : box;
-    if (shown === undefined) return 'it is outside the viewport';
-    const centre = whole({ x: shown.x + shown.width / 2, y: shown.y + shown.height / 2 });
-    const hit = await op(target, 'hitTest', centre.x, centre.y);
-    covered = !hit.ok;
-    if (!hit.ok) return hit.reason;
-    const offset = await target.home.tab.offsetOf(target.home.context, centre);
+    const answer = await pageCall(home.tab.connection, home.context, 'actionPoint', home.pageId, enabled, SCROLL_MODES[tries % SCROLL_MODES.length] ?? 'if-needed');
+    if (!answer.ok) {
+      if (answer.scrolled === true) tries += 1;
+      return answer.reason;
+    }
+    if (home.context === home.tab.context) return { x: answer.x, y: answer.y };
+    const offset = await home.tab.offsetOf(home.context, answer);
     if (offset === undefined) throw stale('the frame the element is in went away');
     if (!offset.hit) {
-      covered = true;
+      tries += 1;
       return 'the frame it is in is hidden, or something covers the frame there';
     }
-    return whole({ x: centre.x + offset.x, y: centre.y + offset.y });
+    return { x: answer.x + offset.x, y: answer.y + offset.y };
   };
   await pollCondition({
     deadline: target.deadline,
@@ -278,15 +268,6 @@ function whole(point: ViewportPoint): ViewportPoint {
   return { x: Math.round(point.x), y: Math.round(point.y) };
 }
 
-/** The part of a box inside a viewport of the given size, or undefined when none of it is. */
-function clip(box: Box, width: number, height: number): Box | undefined {
-  const left = Math.max(0, box.x);
-  const top = Math.max(0, box.y);
-  const right = Math.min(width, box.x + box.width);
-  const bottom = Math.min(height, box.y + box.height);
-  return right > left && bottom > top ? { x: left, y: top, width: right - left, height: bottom - top } : undefined;
-}
-
 // --- node actions ---
 
 async function tap(step: Step, action: ActionOf<'tap' | 'doubleTap' | 'secondaryTap' | 'multiTap'>): Promise<void> {
@@ -304,18 +285,25 @@ async function focus(step: Step): Promise<void> {
 }
 
 /**
- * Scrolls the element into view once it lays out a box, as Playwright does:
- * one of no size counts, and it is scrolled once. Waiting for a box with an
- * area instead scrolled again whenever the first scroll made the page grow,
- * such as a lazy loader that fills the element when it comes into view.
+ * Scrolls the element into view once it lays out a box that holds still for a
+ * frame, as Playwright does: one of no size counts, and it is scrolled once.
+ * Waiting for a box with an area instead scrolled again whenever the first
+ * scroll made the page grow, such as a lazy loader that fills the element
+ * when it comes into view.
  */
 async function scrollIntoView(step: Step): Promise<void> {
+  let reason = 'it lays out no box (display: none, or not in the page)';
   await pollCondition({
     deadline: step.deadline,
     signal: step.operation.signal,
     negated: false,
-    evaluate: async () => await op(step, 'scrollIntoViewIfNeeded'),
-    onTimeout: () => notActionable('the element cannot be scrolled into view: it lays out no box (display: none, or not in the page)'),
+    evaluate: async () => {
+      const outcome = await pageCall(step.home.tab.connection, step.home.context, 'scrollNodeIntoView', step.home.pageId);
+      if (outcome === 'scrolled') return true;
+      reason = outcome === 'moving' ? 'it is not stable: it is still moving' : 'it lays out no box (display: none, or not in the page)';
+      return false;
+    },
+    onTimeout: () => notActionable(`the element cannot be scrolled into view: ${reason}`),
   });
 }
 

@@ -1,0 +1,87 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { actionPoint, framePoint } from '../../src/in-page/actionability.ts';
+
+// The page functions run in a browser; these tests give them the few DOM members each case reaches.
+
+/** A box as `getBoundingClientRect` answers it. */
+function rect(x: number, y: number, width: number, height: number): DOMRect {
+  return { x, y, width, height, left: x, top: y, right: x + width, bottom: y + height } as DOMRect;
+}
+
+/** The computed style of an iframe of `width` by `height` with a 4-pixel border, under `transform`. */
+function frameStyle(width: number, height: number, transform: string): Partial<CSSStyleDeclaration> {
+  return { borderLeftWidth: '4px', borderTopWidth: '4px', borderRightWidth: '4px', borderBottomWidth: '4px', paddingLeft: '0px', paddingTop: '0px', paddingRight: '0px', paddingBottom: '0px', boxSizing: 'content-box', width: `${width}px`, height: `${height}px`, transform, rotate: 'none', scale: 'none' };
+}
+
+/** Stands in for the DOM's `ShadowRoot`, which no node here is. */
+class FakeShadowRoot {
+  readonly host = null;
+}
+
+/** Stands in for the DOM's `Element`, so `instanceof Element` holds for the fake node. */
+class FakeElement {
+  readonly tagName = 'DIV';
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('framePoint', () => {
+  it('adds the content box offset of an untransformed frame', () => {
+    const frame = { getBoundingClientRect: () => rect(33, 24, 408, 408), assignedSlot: null, parentElement: null, getRootNode: () => ({}) };
+    vi.stubGlobal('getComputedStyle', () => frameStyle(400, 400, 'none'));
+    vi.stubGlobal('ShadowRoot', FakeShadowRoot);
+    expect(framePoint(frame as unknown as Element, 10, 20)).toEqual({ x: 33 + 4 + 10, y: 24 + 4 + 20 });
+  });
+
+  it('maps a point through a scaled frame', () => {
+    // A 100 by 100 content box with a 4-pixel border, scaled by 2 about its centre: its bounding box starts 54 pixels up and left.
+    const frame = { getBoundingClientRect: () => rect(-54, -54, 216, 216), assignedSlot: null, parentElement: null, getRootNode: () => ({}) };
+    vi.stubGlobal('getComputedStyle', () => frameStyle(100, 100, 'matrix(2, 0, 0, 2, 0, 0)'));
+    vi.stubGlobal('ShadowRoot', FakeShadowRoot);
+    vi.stubGlobal(
+      'DOMMatrix',
+      class {
+        a = 2;
+        b = 0;
+        c = 0;
+        d = 2;
+      },
+    );
+    expect(framePoint(frame as unknown as Element, 10, 10)).toEqual({ x: -54 + 2 * 14, y: -54 + 2 * 14 });
+  });
+});
+
+describe('actionPoint', () => {
+  /** An element with one box, in a document whose viewport is `width` by `height`. */
+  function element(box: DOMRect, width = 800, height = 600): Element {
+    const doc = { compatMode: 'CSS1Compat', documentElement: { clientWidth: width, clientHeight: height }, body: null, visibilityState: 'hidden', defaultView: null, createRange: () => ({}) };
+    vi.stubGlobal('Element', FakeElement);
+    const node = Object.assign(new FakeElement(), {
+      isConnected: true,
+      ownerDocument: doc,
+      getClientRects: () => [box],
+      querySelectorAll: () => [],
+      scrollIntoView: () => undefined,
+      parentElement: null,
+    });
+    return node as unknown as Element;
+  }
+  const ready = <K extends string>(answers: Record<K, unknown>) => ((_node: unknown, name: K) => answers[name] ?? null) as Parameters<typeof actionPoint>[3];
+
+  it('answers a whole pixel inside a box whose centre falls on a half pixel', async () => {
+    const answer = await actionPoint(element(rect(8, 8, 1, 1)), true, 'if-needed', ready({ checkEnabled: { ok: true }, hitTest: { ok: true }, scrollIntoViewIfNeeded: true }));
+    expect(answer).toEqual({ ok: true, x: 8, y: 8 });
+  });
+
+  it('clips the box to the viewport the document measures', async () => {
+    const answer = await actionPoint(element(rect(700, 500, 200, 200), 800, 600), true, 'if-needed', ready({ checkEnabled: { ok: true }, hitTest: { ok: true }, scrollIntoViewIfNeeded: true }));
+    expect(answer).toEqual({ ok: true, x: 750, y: 550 });
+  });
+
+  it('marks a covered node as scrolled, so the next try scrolls another way', async () => {
+    const answer = await actionPoint(element(rect(0, 0, 10, 10)), true, 'end', (_node, name) => (name === 'hitTest' ? { ok: false, reason: 'covered' } : name === 'checkEnabled' ? { ok: true } : null) as never);
+    expect(answer).toEqual({ ok: false, reason: 'covered', scrolled: true });
+  });
+});

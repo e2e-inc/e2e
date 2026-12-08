@@ -248,8 +248,9 @@ export class Mouse {
     return { x: this.x, y: this.y };
   }
 
+  /** Moves the pointer to a point of the viewport, a fraction of a pixel included, as a node's centre can be. */
   async move(x: number, y: number, durationMs = 0): Promise<void> {
-    const to = { x: Math.round(x), y: Math.round(y) };
+    const to = { x, y };
     // A move with a button down carries the pressure a pressed mouse reports, as browsers give one: 0.5.
     await this.pointer([{ type: 'pointerMove', ...to, origin: 'viewport', ...(durationMs > 0 ? { duration: Math.round(durationMs) } : {}), ...(this.pressed.size > 0 ? { pressure: PRESSED } : {}) }]);
     this.x = to.x;
@@ -271,7 +272,7 @@ export class Mouse {
   /** Moves to the point and clicks `count` times in a row, in one call, so the browser counts them as one multi-click. */
   async click(x: number, y: number, button: MouseButton = 'left', count = 1): Promise<void> {
     const code = BUTTONS[button];
-    const to = { x: Math.round(x), y: Math.round(y) };
+    const to = { x, y };
     const steps: PointerStep[] = [{ type: 'pointerMove', ...to, origin: 'viewport' }];
     for (let index = 0; index < count; index += 1) steps.push({ type: 'pointerDown', button: code, pressure: PRESSED }, { type: 'pointerUp', button: code });
     await this.pointer(steps);
@@ -283,7 +284,7 @@ export class Mouse {
   async wheel(deltaX: number, deltaY: number): Promise<void> {
     await this.connection.send('input.performActions', {
       context: this.context(),
-      actions: [{ type: 'wheel', id: 'e2e-wheel', actions: [{ type: 'scroll', x: this.x, y: this.y, deltaX: Math.round(deltaX), deltaY: Math.round(deltaY), origin: 'viewport' }] }],
+      actions: [{ type: 'wheel', id: 'e2e-wheel', actions: [{ type: 'scroll', x: Math.round(this.x), y: Math.round(this.y), deltaX: Math.round(deltaX), deltaY: Math.round(deltaY), origin: 'viewport' }] }],
     });
   }
 

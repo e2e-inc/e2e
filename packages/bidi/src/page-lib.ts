@@ -12,6 +12,7 @@
 
 import type { BidiConnection } from './protocol/connection.ts';
 import { activeUnder, nextFrame, nodeOp, type NodeOps } from './in-page/node-ops.ts';
+import { actionPoint, framePoint, scrollNodeIntoView, type PointAnswer, type ScrollMode } from './in-page/actionability.ts';
 import { querySelectorAllFunction } from './in-page/selectors.ts';
 import { roleStatesFunction } from './in-page/role-states.ts';
 import { MODAL_ORDER_INIT_SCRIPT, placeMasks, readSemanticsFunction, REGISTRY_KEY, removeMasks, type MaskState, type RawObservedNode, type SemanticMode } from '@e2e-dev/dom';
@@ -100,14 +101,20 @@ export interface PageLibrary {
   queryWithin(selector: string, scopes: readonly string[]): ScopedMatches;
   /** Runs one node operation on the element a read stamped with `id`. */
   op<K extends keyof NodeOps>(id: string, name: K, args: Parameters<NodeOps[K]>): ReturnType<NodeOps[K]>;
+  /** The point a pointer action on the element goes to, once it holds still, scrolled as `scroll` says (`in-page/actionability.ts`). */
+  actionPoint(id: string, enabled: boolean, scroll: ScrollMode): PointAnswer;
+  /** Scrolls the element into view once it holds still (`in-page/actionability.ts`). */
+  scrollNodeIntoView(id: string): 'scrolled' | 'moving' | 'no-box';
   /** Runs one node operation on the focused element, through open and recorded shadow roots; null when nothing holds focus. */
   focused<K extends keyof NodeOps>(name: K, args: Parameters<NodeOps[K]>): ReturnType<NodeOps[K]> | null;
   /** The window of the iframe that holds this document's focus, which answers as that frame's browsing context; null when focus is in this document. */
   focusedFrame(): Window | null;
   /**
    * Where the frame's content starts in this document's viewport, and, for a
-   * point of the frame's own viewport, whether the frame is what a click at
-   * that point reaches here: shown, and not covered.
+   * point of the frame's own viewport, the offset that takes that point here
+   * through the transforms of the frame and the elements above it, and
+   * whether the frame is what a click at that point reaches: shown, and not
+   * covered.
    */
   frameBox(selector: string, x?: number, y?: number): { readonly x: number; readonly y: number; readonly hit: boolean } | null;
   placeMasks(selector: string): MaskState;
@@ -180,6 +187,9 @@ const LIBRARY = `(() => {
   const placeMasks = ${placeMasks.toString()};
   const removeMasks = ${removeMasks.toString()};
   const nextFrame = ${nextFrame.toString()};
+  const actionPoint = ${actionPoint.toString()};
+  const scrollNodeIntoView = ${scrollNodeIntoView.toString()};
+  const framePoint = ${framePoint.toString()};
   const closedRoots = globalThis[Symbol.for(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)})];
   const element = (id) => {
     const registry = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})];
@@ -275,6 +285,12 @@ const LIBRARY = `(() => {
     op(id, name, args) {
       return nodeOp(element(id), name, args);
     },
+    actionPoint(id, enabled, scroll) {
+      return actionPoint(element(id), enabled, scroll, nodeOp);
+    },
+    scrollNodeIntoView(id) {
+      return scrollNodeIntoView(element(id), nodeOp);
+    },
     focused(name, args) {
       const active = activeUnder(document, closedRoots);
       return active === null ? null : nodeOp(active, name, args);
@@ -286,10 +302,10 @@ const LIBRARY = `(() => {
     frameBox(selector, x, y) {
       const frame = frameAt(selector);
       if (frame === null) return null;
-      const box = frame.getBoundingClientRect();
-      const style = getComputedStyle(frame);
-      const left = box.left + frame.clientLeft + (parseFloat(style.paddingLeft) || 0);
-      const top = box.top + frame.clientTop + (parseFloat(style.paddingTop) || 0);
+      // Through the transforms of the frame and the elements above it, the offset that point needs here.
+      const mapped = framePoint(frame, typeof x === 'number' ? x : 0, typeof y === 'number' ? y : 0);
+      const left = mapped.x - (typeof x === 'number' ? x : 0);
+      const top = mapped.y - (typeof y === 'number' ? y : 0);
       if (typeof x !== 'number' || typeof y !== 'number') return { x: left, y: top, hit: true };
       if (!frame.checkVisibility({ visibilityProperty: true })) return { x: left, y: top, hit: false };
       let at = document.elementFromPoint(left + x, top + y);

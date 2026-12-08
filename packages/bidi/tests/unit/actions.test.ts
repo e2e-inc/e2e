@@ -94,10 +94,7 @@ function replacedCheckbox(): (name: string) => PageAnswer {
     }
     const answers: Record<string, unknown> = {
       isNativeRadio: false,
-      checkEnabled: { ok: true },
-      box: { x: 10, y: 10, width: 20, height: 20 },
-      metrics: { width: 800, height: 600 },
-      hitTest: { ok: true },
+      actionPoint: { ok: true, x: 20, y: 20 },
     };
     return { value: answers[name] ?? null };
   };
@@ -117,6 +114,39 @@ describe('check', () => {
     const { tab } = scriptedTab(replacedCheckbox(), () => ({ type: 'boolean', value: true }));
     const context = { projectRoot: '.', home: () => home(tab) };
     await expect(performOnNode(context, home(tab), { kind: 'check' }, budgetFor('check'))).resolves.toBeUndefined();
+  });
+});
+
+describe('the actionable point', () => {
+  const home = (tab: Tab) => ({ tab, context: 'top', pageId: 'n1' });
+
+  it('asks the page once per try and scrolls another way after a try that found the node covered', async () => {
+    const scrolls: unknown[] = [];
+    const { tab, inputs } = scriptedTab(
+      (name, args) => {
+        if (name !== 'actionPoint') return { value: null };
+        scrolls.push(args[2]);
+        return { value: scrolls.length < 3 ? { ok: false, reason: 'another element (div) would receive the click', scrolled: true } : { ok: true, x: 8, y: 8 } };
+      },
+      () => ({ type: 'null' }),
+    );
+    await performOnNode({ projectRoot: '.', home: () => home(tab) }, home(tab), { kind: 'tap' }, budgetFor('tap'));
+    expect(scrolls).toEqual(['if-needed', 'end', 'center']);
+    expect(inputs).toHaveLength(1);
+  });
+
+  it('keeps the scroll while the node moves, and sends no input until it holds still', async () => {
+    const scrolls: unknown[] = [];
+    const { tab } = scriptedTab(
+      (name, args) => {
+        if (name !== 'actionPoint') return { value: null };
+        scrolls.push(args[2]);
+        return { value: scrolls.length < 3 ? { ok: false, reason: 'it is not stable: it is still moving' } : { ok: true, x: 8, y: 8 } };
+      },
+      () => ({ type: 'null' }),
+    );
+    await performOnNode({ projectRoot: '.', home: () => home(tab) }, home(tab), { kind: 'tap' }, budgetFor('tap'));
+    expect(scrolls).toEqual(['if-needed', 'if-needed', 'if-needed']);
   });
 });
 
