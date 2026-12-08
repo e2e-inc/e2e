@@ -170,8 +170,8 @@ permission per origin, so a page on another origin doesn't get it.
 ## Use a hosted browser
 
 Pass a `BrowserProvider` as `browser` to run on hosted Chromium. It's the
-same provider `web({ browser })` takes, so every
-[browser integration](/integrations) works here, and you don't need
+same provider `web({ browser })` takes, so the Chromium
+[browser integrations](/integrations) work here, and you don't need
 `@e2e-dev/web` installed:
 
 ```ts title="e2e.config.ts"
@@ -197,9 +197,14 @@ engine (see [Hosted browsers](/reference/web#hosted-browsers)):
 
 A provider's `cdpHeaders` go on the DevTools handshake, its `record`
 records the attempt's video in place of the engine, and its `downloads`
-serves the files `browser.waitForDownload` saves on the browser's machine. Providers serve
-Chromium only, so `executablePath`, `args`, and `webmcp` are config errors
-beside one.
+serves the files `browser.waitForDownload` saves on the browser's machine. A provider
+must serve Chromium, so `executablePath`, `args`, and `webmcp` are config
+errors beside one.
+
+[Lightpanda](/integrations/lightpanda) and [Moli](/integrations/moli) speak
+CDP but are not Chromium, and the chromium-bidi mapper doesn't drive them:
+on Lightpanda an attempt never starts, and on Moli a page loads but input
+such as a tap doesn't reach it. Use them with `web()`.
 
 ## Attach to a running Chromium
 
