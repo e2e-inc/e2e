@@ -391,6 +391,22 @@ describe('locateInTab', () => {
     expect(asked).toEqual([['4']]);
   });
 
+  it('keeps the order the page found a scoped selector\'s matches in', async () => {
+    const page = fakePage({
+      top: {
+        nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'group', name: 'outer' }), node({ parent: 1, role: 'group', name: 'inner' }), node({ parent: 1, role: 'paragraph', name: 'tail' })],
+        ids: ['1', '2', '3', '4'],
+        selected: { div: ['2', '3'] },
+        // Playwright's order: what the first scope reaches, then what the next adds, which is not document order.
+        scoped: { ':scope > *': () => ({ ids: ['4', '3'], unlisted: 0 }) },
+      },
+    });
+    const scoped: LocatorExpression = { kind: 'selector', selector: ':scope > *', scope: { kind: 'selector', selector: 'div' } };
+    const locate = async (expression: LocatorExpression): Promise<(string | undefined)[]> => (await locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), expression, Date.now() + 5_000)).nodes.map((found) => found.name);
+    expect(await locate(scoped)).toEqual(['tail', 'inner']);
+    expect(await locate({ kind: 'index', index: 0, source: scoped })).toEqual(['tail']);
+  });
+
   it('reads again when a scoped selector matches what the read never listed', async () => {
     const page = fakePage({
       top: {

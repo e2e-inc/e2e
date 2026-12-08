@@ -301,22 +301,18 @@ const LIBRARY = `(() => {
     },
     queryWithin(selector, scopes) {
       const ids = [];
-      const seen = new Set();
       let unlisted = 0;
-      for (const id of scopes) {
-        const scope = element(id);
-        let found;
-        try {
-          found = querySelectorAll(selector, scope);
-        } catch (error) {
-          return { ids: [], unlisted: 0, invalid: error instanceof Error ? error.message : String(error) };
-        }
-        for (const el of found) {
-          if (seen.has(el)) continue;
-          seen.add(el);
-          if (el[REF_KEY] === undefined) unlisted += 1;
-          else ids.push(el[REF_KEY]);
-        }
+      const from = scopes.map(element);
+      let found;
+      try {
+        // One query over every scope, as Playwright's chain runs: a position in the selector counts the matches of all of them.
+        found = querySelectorAll(selector, document, from);
+      } catch (error) {
+        return { ids: [], unlisted: 0, invalid: error instanceof Error ? error.message : String(error) };
+      }
+      for (const el of found) {
+        if (el[REF_KEY] === undefined) unlisted += 1;
+        else ids.push(el[REF_KEY]);
       }
       return { ids, unlisted };
     },

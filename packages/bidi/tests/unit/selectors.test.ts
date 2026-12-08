@@ -141,9 +141,9 @@ function build(spec: Spec[]): FakeDocument {
   return document;
 }
 
-/** The ids of what `selector` matches from `root`. */
-function query(selector: string, root: FakeNode): string[] {
-  return (querySelectorAllFunction(selector, root as unknown as Document) as unknown as FakeElement[]).map((el) => el.id);
+/** The ids of what `selector` matches from `root`, or from each of `scopes`. */
+function query(selector: string, root: FakeNode, scopes?: FakeElement[]): string[] {
+  return (querySelectorAllFunction(selector, root as unknown as Document, scopes as unknown as Element[] | undefined) as unknown as FakeElement[]).map((el) => el.id);
 }
 
 const sections = build([
@@ -187,6 +187,30 @@ describe('querySelectorAll in the page', () => {
     expect(query('#d1 >> + div', sections)).toEqual(['d2']);
     expect(query('#d1 >> ~ div > p', sections)).toEqual(['p2', 'p3']);
     expect(query('> p', sections.querySelector('#d2')!)).toEqual(['p2', 'p3']);
+  });
+
+  it('runs each part over the combined matches of every scope, in their order', () => {
+    const document = build([
+      [
+        'html',
+        {},
+        [
+          'body',
+          {},
+          ['div', { id: 'r1', class: 'row' }, ['p', { id: 'outer', class: 'price' }], ['div', { id: 'r2', class: 'row' }, ['p', { id: 'inner', class: 'price' }]], ['p', { id: 'tail', class: 'price' }]],
+          ['div', { id: 'r3', class: 'row' }, ['p', { id: 'last', class: 'price' }]],
+        ],
+      ],
+    ]);
+    const rows = document.querySelectorAll('.row');
+    // A position counts the matches of all scopes, not of each one.
+    expect(query('.price >> nth=0', document, rows)).toEqual(['outer']);
+    expect(query('.price >> nth=-1', document, rows)).toEqual(['last']);
+    // What the first scope reaches, then what the next one adds: not document order under nested scopes.
+    expect(query(':scope > .price', document, rows)).toEqual(['outer', 'tail', 'inner', 'last']);
+    expect(query('.price', document, rows)).toEqual(['outer', 'inner', 'tail', 'last']);
+    // A leading nth= picks among the scopes themselves.
+    expect(query('nth=1 >> .price', document, rows)).toEqual(['inner']);
   });
 
   it('searches from the scope, never matching the scope itself', () => {

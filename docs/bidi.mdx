@@ -269,8 +269,8 @@ pseudo-classes, inside `:has()`, `:is()`, `:not()`, and `:where()` too, as in
 `internal:role=` fail with `UNSUPPORTED_CAPABILITY`: use `getByRole` and the
 other `screen` queries instead. With `within`, the selector runs from each
 element the `within` locator matches, as Playwright's chained locators do:
-XPath starts at that element, and every element a CSS selector names must
-be inside it.
+XPath starts at that element, every element a CSS selector names must be
+inside it, and `nth=` counts the matches of all of them together.
 
 `screen.getByRole` finds what it finds on `@e2e-dev/web`: an element with no
 size, such as an empty `<div role="button">` or an option of a closed

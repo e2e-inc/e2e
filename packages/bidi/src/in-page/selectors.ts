@@ -28,12 +28,18 @@
  *   `data-test=`, and the nested `internal:has=`, `internal:has-not=`,
  *   `internal:and=`, `internal:or=`, and `internal:chain=`.
  *
+ * With `scopes`, the first part searches from each of them in turn, as a
+ * Playwright chain `within >> selector` does from the matches of `within`:
+ * every part then runs over the combined, ordered matches of the part
+ * before, so `nth=` picks among all of them. `root` stays the search root of
+ * `internal:and=` and `internal:or=`, as in Playwright.
+ *
  * A selector it cannot read throws an error whose message starts with
  * `invalid:`; one in Playwright's language it does not implement (a layout
  * part such as `left-of=`, `internal:role=`, `:nth-match()`), one that
  * starts with `unsupported:`.
  */
-export const querySelectorAllFunction = (selector: string, root: Document | Element): Element[] => {
+export const querySelectorAllFunction = (selector: string, root: Document | Element, scopes?: readonly Element[]): Element[] => {
   interface Part {
     readonly name: string;
     readonly body: string;
@@ -697,9 +703,9 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
     }
   };
 
-  /** A parsed selector searched from `start`, part by part. */
-  const query = (parsed: Parsed, start: Document | Element): Element[] => {
-    let roots: Element[] | null = null;
+  /** A parsed selector searched from `start`, or from each of `from` when given, part by part. */
+  const query = (parsed: Parsed, start: Document | Element, from: Element[] | null = null): Element[] => {
+    let roots: Element[] | null = from;
     for (const part of parsed.parts) {
       if (part.name === 'nth') {
         const body = part.body.trim();
@@ -728,5 +734,5 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
     return roots ?? [];
   };
 
-  return query(parseSelector(selector), root);
+  return query(parseSelector(selector), root, scopes === undefined ? null : [...scopes]);
 };

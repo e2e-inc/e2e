@@ -118,6 +118,21 @@ test.describe('selector syntax', { platforms: ['web'] }, () => {
     expect(await ids(browser.locator('div >> p', { within: browser.locator('#s1') }))).toEqual(['p1', 'p2', 'p3']);
   });
 
+  test('positions a within selector among the matches of every within match', async ({ browser }) => {
+    await browser.goto(
+      content(`
+        <div class=row><p id=outer class=price>1</p><div class=row><p id=inner class=price>2</p></div><p id=tail class=price>3</p></div>
+        <div class=row><p id=last class=price>4</p></div>
+      `),
+    );
+    const rows = browser.locator('.row');
+    expect(await ids(browser.locator('.price >> nth=0', { within: rows }))).toEqual(['outer']);
+    expect(await ids(browser.locator('.price', { within: rows }).nth(1))).toEqual(['inner']);
+    // What the first row reaches, then what the next one adds: under nested rows, not document order.
+    expect(await ids(browser.locator(':scope > .price', { within: rows }))).toEqual(['outer', 'tail', 'inner', 'last']);
+    expect(await ids(browser.locator(':scope > .price', { within: rows }).nth(1))).toEqual(['tail']);
+  });
+
   test('runs a scoped selector inside the frame of its within locator', async ({ browser }) => {
     const inner = content('<section><p id=inside>Inside</p></section><p id=beside>Beside</p>');
     await browser.goto(content(`<section><p id=outside>Outside</p></section><iframe id=f src="${inner}"></iframe>`));
