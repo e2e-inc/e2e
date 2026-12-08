@@ -61,7 +61,7 @@ import { HttpCredentials } from './http-auth.ts';
 import { withLibraryCheck } from './install/host-libraries.ts';
 import { doctorBrowser, ensureBrowser, installedExecutable, pinnedVersion } from './install/index.ts';
 import { launchBrowser, type LaunchedBrowser } from './launch/launch.ts';
-import { installPreloadScripts } from './page-lib.ts';
+import { installPreloadScripts, suppressNativeContextMenu } from './page-lib.ts';
 import { RemoteBrowsers } from './remote.ts';
 import { webmcpLaunch } from './webmcp.ts';
 import { PageSetup } from './page-setup.ts';
@@ -565,6 +565,7 @@ export class BidiSurface {
     // From here the context is the surface's: whoever takes over removes it.
     this.userContext = userContext;
     await installPreloadScripts(connection, userContext);
+    if (this.options.browser === 'firefox') await suppressNativeContextMenu(connection, userContext);
     await this.setup.install(connection, userContext);
     await this.network.attach(userContext);
     await this.downloads.allow(connection, userContext, this.remote?.downloads());

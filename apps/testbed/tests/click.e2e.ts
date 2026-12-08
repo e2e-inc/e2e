@@ -688,6 +688,19 @@ test.describe('page click', { platforms: ['web'], tags: ['playwright'] }, () => 
     await expect(screen.getByRole('button')).toHaveText('Clicked!');
   });
 
+  // Not in Playwright: a right click the page lets through opens the browser's own menu at the pointer on Firefox, whose mouse input goes where a real mouse's does; a tap below it must still reach the page.
+  test('should click where a right click would have opened the context menu', async ({ browser, screen }) => {
+    await browser.setViewport({ width: 500, height: 500 });
+    await browser.goto(content(`
+      <style>body { margin: 0; } button { position: absolute; width: 60px; height: 30px; }</style>
+      <button style="left: 10px; top: 10px">Menu</button>
+      <button style="left: 40px; top: 60px" onclick="window.__clicked = true">Below</button>
+    `));
+    await screen.getByRole('button', 'Menu').secondaryTap();
+    await screen.getByRole('button', 'Below').tap();
+    expect(await browser.evaluate('window.__clicked')).toBe(true);
+  });
+
   test('should click into shadow root with slotted div', async ({ browser, screen }) => {
     await browser.goto(content(`
       <my-button>
