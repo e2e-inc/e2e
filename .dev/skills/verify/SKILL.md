@@ -34,7 +34,7 @@ run, and after switching branches.
 | `@e2e-dev/web` | the testbed file, then the web benchmark's `tests/` | Real Chromium on plain and hard surfaces |
 | `@e2e-dev/electron` | `pnpm --filter @e2e-dev/electron-testbed test` (after `pnpm build`; `xvfb-run` on headless Linux) | Real Electron windows, preload bridge, and script-attached closed shadow roots |
 | `@e2e-dev/desktop` | `pnpm --filter @e2e-dev/desktop-testbed test:all` (after `pnpm --filter @e2e-dev/desktop build:native` and `build:app` on macOS; `build:app:windows`, then `test:windows`, on Windows) | Real native AppKit/SwiftUI/WinForms accessibility trees |
-| `@e2e-dev/dom` (reader or projection) | `pnpm test:dom` from the repo root (`apps/dom-conformance`) plus web `crosscheck.test.ts` | Golden observations across web and electron |
+| `@e2e-dev/dom` (reader or projection) | `pnpm test:dom` from the repo root (`apps/dom-conformance`) plus web `crosscheck.test.ts` | Golden observations across the browser engines and Electron |
 | Agent (`src/agent/`), prompts, trace cache | the web benchmark's `tests-agent/` replay, then `--no-cache --ai-trace` | Replay still hits, and the live agent still reaches the goal |
 | `@e2e-dev/mobile` | the mobile benchmark on a simulator or emulator | Real devices; see `apps/mobile-benchmark` |
 | `e2e mcp` | the `e2e` MCP server on the testbed | The tools as a coding agent sees them |
@@ -54,7 +54,7 @@ cd apps/web-benchmark && node node_modules/e2e/dist/cli/bin.js run --config e2e.
 pnpm test:testbed && pnpm test:web-benchmark          # the whole gate, as CI runs it
 pnpm --filter @e2e-dev/electron-testbed test          # Electron testbed (E2E_ELECTRON_HEADED=1 to show windows; xvfb-run on headless Linux)
 pnpm --filter @e2e-dev/desktop-testbed test:all       # macOS AppKit + SwiftUI testbeds (desktop build:native, then build:app; build:app:windows before test:windows)
-pnpm --filter @e2e-dev/dom-conformance test          # golden observations across web and electron; xvfb-run on headless Linux
+pnpm --filter @e2e-dev/dom-conformance test          # golden observations across the browser engines and Electron; xvfb-run on headless Linux
 pnpm --filter @e2e-dev/web exec vitest run tests/integration/crosscheck.test.ts  # the DOM row's web crosscheck
 pnpm --filter @e2e-dev/testbed test:scroll            # scroll_to by text, scripted; its own CI step
 ```
