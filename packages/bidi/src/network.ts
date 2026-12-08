@@ -491,7 +491,10 @@ export class BidiNetwork {
   private requestSent(event: BidiEventParams<'network.beforeRequestSent'>): void {
     const tab = event.context === null ? undefined : this.host.tabOf(event.context);
     const held = event.isBlocked && event.intercepts?.some((id) => this.isOwnIntercept(id)) === true;
-    if (held) this.held.set(event.request.request, { url: event.request.url, headers: event.request.headers });
+    const userContext = this.host.userContext();
+    // The configured headers go only on the attempt's requests: its tabs' and frames', and its workers', which name no context.
+    const own = tab !== undefined || (event.context === null && userContext !== undefined && event.userContext === userContext);
+    if (held && own) this.held.set(event.request.request, { url: event.request.url, headers: event.request.headers });
     if (tab === undefined || event.context === null || isBrowserFavicon(event.request)) {
       // A request of no tab of the attempt (another user context's), or the browser's own: no route, wait, or idle count sees it.
       // One an intercept of another holds too (a saved session's seed tab, which the engine answers itself) is that one's to decide.

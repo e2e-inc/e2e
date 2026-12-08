@@ -25,11 +25,15 @@ function fakeConnection() {
   return { sent, connection, emit, handlers };
 }
 
-const request = (id: string, url: string, intercepts: string[], headers: { name: string; value: { type: 'string'; value: string } }[] = []) => ({
+const request = (id: string, url: string, intercepts: string[], headers: { name: string; value: { type: 'string'; value: string } }[] = [], context = 'tab') => ({
+  context,
   isBlocked: true,
   intercepts,
   request: { request: id, url, headers },
 });
+
+/** The attempt's requests in these tests: those of the context `tab`. */
+const attemptTab = (event: { readonly context: string | null }): boolean => event.context === 'tab';
 
 describe('credential options', () => {
   it('lowercases header names and keeps only what was given', () => {
@@ -53,14 +57,14 @@ describe('credential options', () => {
   });
 
   it('needs a runner that reports the app origin', () => {
-    expect(() => new HttpCredentials({ headers: { a: 'b' } }).init(undefined)).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
-    expect(() => new HttpCredentials({}).init(undefined)).not.toThrow();
+    expect(() => new HttpCredentials({ headers: { a: 'b' } }, attemptTab).init(undefined)).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
+    expect(() => new HttpCredentials({}, attemptTab).init(undefined)).not.toThrow();
   });
 });
 
 describe('HttpCredentials', () => {
   it('scopes the headers to the app origin and credentialOrigins', () => {
-    const credentials = new HttpCredentials({ headers: { 'x-gate': 'open' }, credentialOrigins: ['https://api.example.com/'] });
+    const credentials = new HttpCredentials({ headers: { 'x-gate': 'open' }, credentialOrigins: ['https://api.example.com/'] }, attemptTab);
     credentials.init('http://127.0.0.1:3000');
     expect(credentials.configuredHeadersFor('http://127.0.0.1:3000/a')).toEqual({ 'x-gate': 'open' });
     expect(credentials.configuredHeadersFor('https://api.example.com:443/x')).toEqual({ 'x-gate': 'open' });
@@ -70,7 +74,7 @@ describe('HttpCredentials', () => {
 
   it('installs nothing without headers or basicAuth', async () => {
     const { sent, connection } = fakeConnection();
-    const credentials = new HttpCredentials({});
+    const credentials = new HttpCredentials({}, attemptTab);
     credentials.init('http://127.0.0.1:3000');
     await credentials.attach(connection);
     expect(sent).toEqual([]);
@@ -78,7 +82,7 @@ describe('HttpCredentials', () => {
 
   it('adds the headers to a request only its own intercept holds, replacing one of the same name', async () => {
     const { sent, connection, emit } = fakeConnection();
-    const credentials = new HttpCredentials(resolveCredentialOptions({ headers: { 'X-Gate': 'open' }, credentialOrigins: ['https://api.example.com'] }));
+    const credentials = new HttpCredentials(resolveCredentialOptions({ headers: { 'X-Gate': 'open' }, credentialOrigins: ['https://api.example.com'] }), attemptTab);
     credentials.init('http://127.0.0.1:3000');
     await credentials.attach(connection);
     expect(sent.filter(({ method }) => method === 'network.addIntercept').map(({ params }) => params)).toEqual([
@@ -105,10 +109,22 @@ describe('HttpCredentials', () => {
     ]);
   });
 
+  it("sends neither headers nor credentials for a request of a tab that is not the attempt's", async () => {
+    const { sent, connection, emit } = fakeConnection();
+    const credentials = new HttpCredentials({ headers: { 'x-gate': 'open' }, basicAuth: { username: 'preview', password: 'pw' } }, attemptTab);
+    credentials.init('http://127.0.0.1:3000');
+    await credentials.attach(connection);
+    await credentials.startAttempt({ resolveSecret: async () => 'unused' });
+    sent.length = 0;
+    await emit('network.beforeRequestSent', request('r1', 'http://127.0.0.1:3000/', ['i1'], [], 'users-tab'));
+    await emit('network.authRequired', request('r2', 'http://127.0.0.1:3000/private', ['i2'], [], 'users-tab'));
+    expect(sent.map(({ params }) => params)).toEqual([{ request: 'r1' }, { request: 'r2', action: 'default' }]);
+  });
+
   it('answers a challenge from a credential origin once, with the attempt\'s resolved password, and refuses the second', async () => {
     const { sent, connection, emit } = fakeConnection();
     const password = { secret: true } as never;
-    const credentials = new HttpCredentials({ basicAuth: { username: 'preview', password } });
+    const credentials = new HttpCredentials({ basicAuth: { username: 'preview', password } }, attemptTab);
     credentials.init('http://127.0.0.1:3000');
     await credentials.attach(connection);
     const derived: string[][] = [];

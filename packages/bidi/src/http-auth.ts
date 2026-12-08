@@ -12,12 +12,20 @@
  * too (a test's route) is left to that intercept's handler, which merges
  * `configuredHeadersFor` into a request it continues; this module answers
  * only the requests no other intercept holds. A redirect to another origin
- * is a request of its own and goes without the headers.
+ * is a request of its own and goes without the headers. Only the attempt's
+ * own requests get either: a tab of another user context, such as one open
+ * in a browser the engine attached to, gets neither.
  */
 
 import { ConfigurationError, isSecret, rejectUnknownKeys, type EngineAttemptContext, type Secret } from '@e2e-dev/core/engine';
 import type { Network } from 'webdriver-bidi-protocol';
 import type { BidiConnection } from './protocol/connection.ts';
+
+/**
+ * Whether a request is the attempt's: sent by one of its tabs or their
+ * frames, or by none (a worker's) in its user context.
+ */
+export type AttemptRequest = (request: { readonly context: string | null; readonly userContext?: string | null | undefined }) => boolean;
 
 /** HTTP basic-auth credentials: a password as a string, or a configured secret. */
 export interface BidiBasicAuth {
@@ -166,7 +174,10 @@ export class HttpCredentials {
   /** The intercepts `attach` added on the current browser. */
   private readonly intercepts = new Set<string>();
 
-  constructor(private readonly options: ResolvedCredentialOptions) {}
+  constructor(
+    private readonly options: ResolvedCredentialOptions,
+    private readonly ownRequest: AttemptRequest,
+  ) {}
 
   /** Whether there is anything to send. */
   get active(): boolean {
@@ -221,13 +232,14 @@ export class HttpCredentials {
     const stops = [
       connection.on('network.beforeRequestSent', (event) => {
         if (!event.isBlocked || !ours(event.intercepts)) return;
-        const added = this.configuredHeadersFor(event.request.url);
+        const added = this.ownRequest(event) ? this.configuredHeadersFor(event.request.url) : undefined;
         const headers = added === undefined ? undefined : withHeaders(event.request.headers, added);
         void connection.send('network.continueRequest', { request: event.request.request, ...(headers === undefined ? {} : { headers }) }).catch(() => undefined);
       }),
       connection.on('network.authRequired', (event) => {
         if (!event.isBlocked || !ours(event.intercepts)) return;
-        void connection.send('network.continueWithAuth', { request: event.request.request, ...this.answer(event.request.request, event.request.url) }).catch(() => undefined);
+        const answer = this.ownRequest(event) ? this.answer(event.request.request, event.request.url) : { action: 'default' as const };
+        void connection.send('network.continueWithAuth', { request: event.request.request, ...answer }).catch(() => undefined);
       }),
     ];
     return () => {

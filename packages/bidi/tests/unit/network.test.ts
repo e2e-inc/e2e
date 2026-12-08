@@ -184,6 +184,14 @@ describe('routes', () => {
     expect(cdn?.params).toEqual({ request: 'r2' });
   });
 
+  it("continues a request of a tab that is not the attempt's with its own headers", async () => {
+    const { network, emit, calls } = await setup('chromium', () => ({ 'x-preview-token': 'abc' }), { sharedIntercept: (id) => id === 'credentials' });
+    await new RouteTable(network).add(route(network, '**/*', (each) => each.continue()));
+    emit('network.beforeRequestSent', requestEvent('r1', 'http://app.test/', { blocked: true, context: 'users-tab', intercepts: ['i1', 'credentials'], headers: { Accept: '*/*' } }));
+    await settle();
+    expect(calls('network.continueRequest').map((call) => call.params)).toEqual([{ request: 'r1' }]);
+  });
+
   it('stops the intercept once the last route is gone', async () => {
     const { network, calls } = await setup();
     const table = new RouteTable(network);
