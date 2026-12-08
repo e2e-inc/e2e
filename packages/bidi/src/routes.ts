@@ -309,6 +309,11 @@ async function fetchUpstream(record: RequestRecord, postBody: Buffer | undefined
   });
   const cookies = response.headers.getSetCookie();
   if (cookies.length > 0) read['set-cookie'] = cookies.join('\n');
+  if (decodedByFetch(record.method, response.status, read['content-encoding'], bytes)) {
+    // The headers describe the body as it came, which a fulfill would hand the browser to decode again.
+    delete read['content-encoding'];
+    delete read['content-length'];
+  }
   const body = (): Promise<Buffer> => Promise.resolve(Buffer.from(bytes));
   const text = async (): Promise<string> => new TextDecoder().decode(await body());
   return {
@@ -320,6 +325,24 @@ async function fetchUpstream(record: RequestRecord, postBody: Buffer | undefined
     json: async <T = unknown>() => JSON.parse(await text()) as T,
     text,
   };
+}
+
+/** The content codings Node's `fetch` decodes whatever the runtime, as undici reads them. */
+const FETCH_DECODES = new Set(['gzip', 'x-gzip', 'deflate', 'br']);
+/** A zstd frame's first bytes: a zstd body that still starts with them was not decoded, which a runtime without zstd leaves it. */
+const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
+/** Statuses whose response has no body, which `fetch` never decodes. */
+const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
+
+/**
+ * Whether `fetch` decoded the body it read: a response with a body to a
+ * request other than `HEAD`, whose every content coding it knows (undici
+ * decodes none when one is unknown, such as `identity`).
+ */
+function decodedByFetch(method: string, status: number, contentEncoding: string | undefined, bytes: Buffer): boolean {
+  if (contentEncoding === undefined || method === 'HEAD' || NULL_BODY_STATUSES.has(status)) return false;
+  const codings = contentEncoding.toLowerCase().split(',').map((coding) => coding.trim());
+  return codings.every((coding) => FETCH_DECODES.has(coding) || (coding === 'zstd' && !bytes.subarray(0, ZSTD_MAGIC.length).equals(ZSTD_MAGIC)));
 }
 
 /** A protocol header with a text value. */

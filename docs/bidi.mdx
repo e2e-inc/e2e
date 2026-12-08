@@ -289,6 +289,10 @@ While the attempt has a route, the browser's HTTP cache is off, as on
 `@e2e-dev/web`, so a cached response doesn't skip the route. Once the last
 route is gone, the cache answers again.
 
+`route.fetch()` returns a compressed response's body decoded, without its
+`content-encoding` and `content-length` headers, so `route.fulfill()` can
+send its status, headers, and body back as they are.
+
 `browser.locator` reads Playwright's selector syntax, as on `@e2e-dev/web`:
 CSS, which reaches into open shadow roots but not closed ones, XPath (a
 part that starts with `/` or `(` is XPath too, as in `/html/body/ul/li`,

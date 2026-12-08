@@ -8,6 +8,7 @@
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { gzipSync } from 'node:zlib';
 import type { EngineAttemptContext, OperationContext } from '@e2e-dev/core/engine';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { resolveOptions, type BidiOptions } from '../../src/options.ts';
@@ -189,5 +190,26 @@ describe.each(['chromium', 'firefox'] as const)('%s', (browser) => {
     await surface.open(`${origin}/r`, operation());
     expect(await inPage(surface, 'document.body.innerText')).toBe('unauthorized');
     expect(hits.filter((hit) => hit.startsWith('/private '))).not.toContainEqual(expect.stringContaining(PREVIEW_CREDENTIALS));
+  });
+
+  it('fulfills a route with the response route.fetch() read from a server that compresses it', async () => {
+    paths.set('/zipped', (_request, response) => {
+      const body = gzipSync('<!doctype html><p>unzipped</p>');
+      // The server compresses whatever the request accepts, as some do.
+      response.writeHead(200, { 'content-type': 'text/html', 'content-encoding': 'gzip', 'content-length': String(body.length) });
+      response.end(body);
+    });
+    const surface = await started();
+    const fetched: Record<string, string>[] = [];
+    await route(surface, async (each) => {
+      if (!each.request.url.endsWith('/zipped')) return await each.continue();
+      const response = await each.fetch();
+      fetched.push({ ...response.headers });
+      await each.fulfill({ status: response.status, headers: response.headers, body: await response.body() });
+    });
+    await surface.open(`${origin}/zipped`, operation());
+    expect(await inPage(surface, 'document.body.innerText')).toBe('unzipped');
+    expect(fetched).toEqual([expect.not.objectContaining({ 'content-encoding': expect.anything() })]);
+    expect(fetched[0]).not.toHaveProperty('content-length');
   });
 });
