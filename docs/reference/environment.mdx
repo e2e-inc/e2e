@@ -179,6 +179,7 @@ What is sent and how to read it is on the [Telemetry](/telemetry) page.
 | --- | --- | --- | --- |
 | `PLAYWRIGHT_BROWSERS_PATH` | `PLAYWRIGHT_BROWSERS_PATH=~/.cache/ms-playwright` | value | Playwright's browser cache, honored by the engine's `prepare` hook |
 | `PLAYWRIGHT_SKIP_BROWSER_GC` | `PLAYWRIGHT_SKIP_BROWSER_GC=0` | value | Defaults to `1` for the engine's browser install, which keeps other browsers in the cache. `0` lets the install remove them |
+| `E2E_BIDI_BROWSERS_PATH` | `E2E_BIDI_BROWSERS_PATH=~/.cache/e2e-bidi` | value | Where `@e2e-dev/bidi` caches its pinned Chrome for Testing and Firefox builds, absolute or relative to the working directory. Default: a per-user cache directory. See [BiDi](/bidi) |
 | `KERNEL_API_KEY` | `KERNEL_API_KEY=<key>` | value | The API key `kernel()` from `@e2e-dev/kernel` creates browsers with. Unset, the browser lease fails. See [Kernel](/integrations/kernel) |
 | `NOTTE_API_KEY` | `NOTTE_API_KEY=<key>` | value | The API key `notte()` from `@e2e-dev/notte` starts sessions with. Unset, the browser lease fails. See [Notte](/integrations/notte) |
 | `NOTTE_API_URL` | `NOTTE_API_URL=<url>` | value | The Notte API URL `notte()` calls. Default `https://api.notte.cc` |
@@ -199,6 +200,7 @@ What is sent and how to read it is on the [Telemetry](/telemetry) page.
 | `E2B_API_URL` | `E2B_API_URL=<url>` | value | The E2B API URL the providers call. Default `https://api.<E2B_DOMAIN>` |
 | `E2B_SANDBOX_URL` | `E2B_SANDBOX_URL=<url>` | value | The URL the providers send sandbox commands and uploads to. Default: the E2B SDK builds it from `E2B_DOMAIN`. If the shell that starts e2e sets it, the run's environment must set the same value, or the lease fails with `INVALID_CONFIG` |
 | `E2E_WEB_BROWSERS_<TARGET>_<digest>` | - | value | Set by `@e2e-dev/web` for its workers. Don't set it by hand |
+| `E2E_BIDI_BROWSERS_<TARGET>_<digest>` | - | value | Set by `@e2e-dev/bidi` for its workers. Don't set it by hand |
 | `E2E_AGENT_DEVICE_POOL_<TARGET>_<digest>` | - | value | Set by `@e2e-dev/mobile` for its workers. Don't set it by hand |
 
 #### `EXPO_TOKEN`
