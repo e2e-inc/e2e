@@ -283,6 +283,10 @@ members below.
 | Matchers | `expect(browser).toHaveURL`, `toHaveTitle`, `toHaveClass` |
 | WebMCP | `webmcp.tools`, `webmcp.callTool` |
 
+While the attempt has a route, the browser's HTTP cache is off, as on
+`@e2e-dev/web`, so a cached response doesn't skip the route. Once the last
+route is gone, the cache answers again.
+
 `browser.locator` reads Playwright's selector syntax, as on `@e2e-dev/web`:
 CSS, which reaches into open shadow roots but not closed ones, XPath (a
 part that starts with `/` or `(` is XPath too, as in `/html/body/ul/li`,

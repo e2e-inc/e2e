@@ -142,6 +142,7 @@ export class BidiSurface {
     configuredHeadersFor: (url) => this.credentials.configuredHeadersFor(url),
     fetchHeadersFor: (url, sent) => this.credentials.fetchHeadersFor(url, sent),
     sharedIntercept: (id) => this.credentials.holdsIntercept(id),
+    bypassCache: (bypass) => (bypass ? this.cache.hold('routes') : this.cache.release('routes')),
     appLog: (entry) => {
       try {
         this.attempt?.appLog(entry);

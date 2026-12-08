@@ -11,6 +11,9 @@ import type { AddressInfo } from 'node:net';
 import type { EngineAttemptContext, OperationContext } from '@e2e-dev/core/engine';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { resolveOptions, type BidiOptions } from '../../src/options.ts';
+import { toRoutePattern } from '../../src/route-pattern.ts';
+import { RouteTable, storedRoute } from '../../src/routes.ts';
+import type { WebRoute } from '../../src/fixtures.ts';
 import { BidiSurface } from '../../src/surface.ts';
 
 type Handler = (request: IncomingMessage, response: ServerResponse) => void;
@@ -77,6 +80,21 @@ async function inPage(surface: BidiSurface, expression: string): Promise<unknown
   return JSON.parse(answer.result.value) as unknown;
 }
 
+/** Adds a route for every URL that runs `handler`, as `browser.route('**', handler)` does. */
+async function route(surface: BidiSurface, handler: (route: WebRoute) => Promise<void>): Promise<RouteTable> {
+  const table = new RouteTable(surface.network);
+  await table.add(
+    storedRoute(toRoutePattern('browser.route', '**/*'), () => true, handler, {
+      network: surface.network,
+      browserName: () => surface.identity().name,
+      projectRoot: () => process.cwd(),
+      resolveUrl: (url) => new URL(url, origin).href,
+      actionTimeout: () => 15_000,
+    }),
+  );
+  return table;
+}
+
 describe.each(['chromium', 'firefox'] as const)('%s', (browser) => {
   const surfaces: BidiSurface[] = [];
 
@@ -105,5 +123,22 @@ describe.each(['chromium', 'firefox'] as const)('%s', (browser) => {
     expect(await inPage(surface, `fetch('/cached').then((r) => r.text())`)).toBe('count 2');
     expect(hits.filter((hit) => hit.startsWith('/cached '))).toEqual(['/cached open -', '/cached open -']);
     expect(await inPage(surface, `navigator.serviceWorker.register('/sw.js').then((registration) => registration === undefined ? 'blocked' : 'registered')`)).toBe('blocked');
+  });
+
+  it('runs the routes on every request, not a response the cache kept, and uses the cache again once they are gone', async () => {
+    paths.set('/cached', cacheable());
+    const surface = await started();
+    await surface.open(`${origin}/`, operation());
+    const routed: string[] = [];
+    const table = await route(surface, async (each) => {
+      routed.push(new URL(each.request.url).pathname);
+      await each.continue();
+    });
+    expect(await inPage(surface, `fetch('/cached').then((r) => r.text())`)).toBe('count 1');
+    expect(await inPage(surface, `fetch('/cached').then((r) => r.text())`)).toBe('count 2');
+    expect(routed).toEqual(['/cached', '/cached']);
+    await table.remove(() => true);
+    expect(await inPage(surface, `fetch('/cached').then((r) => r.text())`)).toBe('count 2');
+    expect(hits.filter((hit) => hit.startsWith('/cached '))).toHaveLength(2);
   });
 });

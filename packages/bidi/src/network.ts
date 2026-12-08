@@ -66,6 +66,11 @@ export interface NetworkHost {
    * no other intercept holds.
    */
   sharedIntercept?(id: string): boolean;
+  /**
+   * Bypasses the browser's HTTP cache while the attempt routes requests, or
+   * gives that up: a response from the cache would skip the routes.
+   */
+  bypassCache?(bypass: boolean): Promise<void>;
 }
 
 /** One request a page of the attempt sent, as the browser reported it before it went out. */
@@ -256,15 +261,17 @@ export class BidiNetwork {
     }
     if (intercept !== undefined) await connection.send('network.removeIntercept', { intercept }).catch(() => undefined);
     if (collector !== undefined) await connection.send('network.removeDataCollector', { collector }).catch(() => undefined);
+    await this.host.bypassCache?.(false).catch(() => undefined);
   }
 
   // --- what the fixture asks ---
 
-  /** Starts holding every request at the intercept for `dispatch`, until `stopIntercepting`. */
+  /** Starts holding every request at the intercept for `dispatch`, until `stopIntercepting`, with the browser's cache bypassed. */
   async startIntercepting(dispatch: InterceptDispatcher): Promise<void> {
     this.dispatcher = dispatch;
     await this.ensureCollector();
     if (this.intercept !== undefined) return;
+    await this.host.bypassCache?.(true);
     this.intercepting ??= this.host
       .connection()
       .send('network.addIntercept', { phases: ['beforeRequestSent'] })
@@ -287,6 +294,7 @@ export class BidiNetwork {
     if (intercept === undefined) return;
     this.removed.add(intercept);
     await this.host.connection().send('network.removeIntercept', { intercept });
+    await this.host.bypassCache?.(false);
   }
 
   /** Calls `listener` with every request a page of the attempt sends, until the returned function is called. */
