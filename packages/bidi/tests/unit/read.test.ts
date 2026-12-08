@@ -86,6 +86,8 @@ interface FakeDocument {
   readonly frames?: readonly string[];
   /** What the page reports for role queries when the read asks (`ReadAnswer.roles`). */
   readonly roles?: { readonly hidden: string[]; readonly mixedChecked: string[]; readonly mixedPressed: string[] };
+  /** The labels in Playwright's precedence the page reports when the read asks (`ReadAnswer.labels`). */
+  readonly labels?: Readonly<Record<string, readonly string[]>>;
   /** What a scoped selector matches from the elements whose ids it is given: `queryWithin`'s answer. */
   readonly scoped?: Readonly<Record<string, (scopes: readonly string[]) => { ids: string[]; unlisted: number; invalid?: string }>>;
   /** A protocol error the read of this document answers instead of its nodes. */
@@ -133,6 +135,7 @@ function fakePage(documents: Readonly<Record<string, FakeDocument>>, urls: Reado
           counts: Object.fromEntries(Object.entries(document.counts ?? {}).filter(([selector]) => requested(params.arguments).includes(selector))),
           invalid: {},
           ...(JSON.parse(params.arguments?.[1]?.value ?? '[]')[2] === true && document.roles !== undefined ? { roles: document.roles } : {}),
+          ...(JSON.parse(params.arguments?.[1]?.value ?? '[]')[3] === true && document.labels !== undefined ? { labels: document.labels } : {}),
         };
         const windows = (document.frames ?? []).map((context) => ({ type: 'window', value: { context } }));
         answer = { type: 'success', id, result: { type: 'success', realm: 'r', result: { type: 'array', value: [{ type: 'string', value: JSON.stringify(meta) }, ...windows] } } };
@@ -477,8 +480,12 @@ describe('locateInTab', () => {
           node({ parent: 0, role: 'textbox', name: 'Email', labels: ['Email', 'Work address'] }),
           // Named by its text, which labels nothing.
           node({ parent: 0, role: 'button', name: 'Email' }),
+          // An aria-label, an aria-labelledby target, and a <label>, in the reader's order.
+          node({ parent: 0, role: 'textbox', name: 'New Label', labels: ['Old Label', 'New Label', 'Native Label'] }),
         ],
-        ids: ['1', '2', '3'],
+        ids: ['1', '2', '3', '4'],
+        // Playwright's precedence: the aria-labelledby target over the aria-label, the aria-label over a <label>.
+        labels: { '2': ['Work address'], '4': ['New Label'] },
       },
     });
     const label = (value: TextPattern): LocatorExpression => ({ kind: 'query', query: { kind: 'label', value } });
@@ -486,6 +493,13 @@ describe('locateInTab', () => {
     expect(await locate(label({ kind: 'string', value: 'Email', exact: true }))).toEqual(['textbox']);
     expect(await locate(label({ kind: 'regexp', source: '^work', flags: 'i' }))).toEqual(['textbox']);
     expect(await locate(label({ kind: 'string', value: 'Phone', exact: false }))).toEqual([]);
+    // An exact string matches any label; a pattern only those Playwright's precedence picks.
+    const named = async (expression: LocatorExpression): Promise<(string | undefined)[]> => (await locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), expression, Date.now() + 5_000)).nodes.map((found) => found.ref.id);
+    expect(await named(label({ kind: 'string', value: 'Old Label', exact: true }))).toEqual(['4']);
+    expect(await named(label({ kind: 'string', value: 'Native Label', exact: true }))).toEqual(['4']);
+    expect(await named(label({ kind: 'regexp', source: 'New', flags: '' }))).toEqual(['4']);
+    expect(await named(label({ kind: 'regexp', source: 'Old', flags: '' }))).toEqual([]);
+    expect(await named(label({ kind: 'string', value: 'native', exact: false }))).toEqual([]);
   });
 
   it('asks the page whether each match of a text filter has the text, as Playwright tests whole text', async () => {

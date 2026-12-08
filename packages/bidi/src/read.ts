@@ -70,6 +70,8 @@ interface Captured {
   readonly roles: RoleStates;
   /** Each node's labels as the reader names them (an `aria-label`, an `aria-labelledby` target, a `<label>`), for a label query. */
   readonly labels: Map<string, readonly string[]>;
+  /** With `Walk.labels`, each labelled node's labels in Playwright's label precedence (`ReadAnswer.labels`), for a label query for a pattern. */
+  readonly patternLabels: Map<string, readonly string[]>;
 }
 
 /** The ids of the nodes Playwright's role selector reads as hidden, and as `mixed` checked or pressed. */
@@ -88,6 +90,8 @@ interface Walk {
   readonly selectors: readonly string[];
   /** Whether the page also reports what role queries read (`RoleStates`): only a locate with a role query asks. */
   readonly roles?: boolean;
+  /** Whether the page also reports `Captured.patternLabels`: only a locate with a label query for a regular expression or a substring asks. */
+  readonly labels?: boolean;
   readonly deadline: number;
 }
 
@@ -123,7 +127,7 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
         ? { kind: 'tree', maxNodes: budget, idSeed: walk.context.reserveIds(budget), nameLimit: OBSERVED_NAME_LIMIT, textLimit: OBSERVED_TEXT_LIMIT }
         : { kind: 'all', maxNodes: budget, idSeed: walk.context.reserveIds(budget) },
   };
-  const answer = await by(pageRead(walk.tab.connection, browsingContext, options, walk.selectors, walk.roles === true), deadline, framePath.length === 0 ? 'the page did not answer the read in time' : 'a frame did not answer the read in time');
+  const answer = await by(pageRead(walk.tab.connection, browsingContext, options, walk.selectors, walk.roles === true, walk.labels === true), deadline, framePath.length === 0 ? 'the page did not answer the read in time' : 'a frame did not answer the read in time');
   const invalid = Object.entries(answer.invalid)[0];
   if (invalid !== undefined) throw selectorError(invalid[0], invalid[1]);
   const { nodes } = answer;
@@ -143,6 +147,7 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
     if (named !== null && named !== undefined && named.length > 0) labels.set(ids[index]!, named);
   }
   const local = (id: string): string => (framePath.length === 0 && id === walk.tab.rootPageId ? ROOT_ID : id);
+  const patternLabels = new Map<string, readonly string[]>(Object.entries(answer.labels ?? {}).map(([id, named]) => [local(id), named]));
   const roles: RoleStates = {
     hidden: new Set((answer.roles?.hidden ?? []).map(local)),
     mixedChecked: new Set((answer.roles?.mixedChecked ?? []).map(local)),
@@ -198,13 +203,14 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
     for (const id of raw.ariaHidden === true ? read.documentOf.keys() : read.ariaHidden) ariaHidden.add(id);
     for (const key of ['hidden', 'mixedChecked', 'mixedPressed'] as const) for (const id of read.roles[key]) roles[key].add(id);
     for (const [id, named] of read.labels) labels.set(id, named);
+    for (const [id, named] of read.patternLabels) patternLabels.set(id, named);
     for (const [selector, matched] of read.selected) {
       const into = selected.get(selector) ?? new Set();
       for (const id of matched) into.add(id);
       selected.set(selector, into);
     }
   }
-  return { tree: assembleTree(nodes, ids, framePath, children), nodeCount, truncated, answer, selected, ariaHidden, documentOf, frameContexts, roles, labels };
+  return { tree: assembleTree(nodes, ids, framePath, children), nodeCount, truncated, answer, selected, ariaHidden, documentOf, frameContexts, roles, labels, patternLabels };
 }
 
 /**
@@ -337,6 +343,9 @@ function anyPart(expression: LocatorExpression, test: (part: LocatorExpression) 
 /** Whether a role query is anywhere in the expression: only then does the page report `RoleStates`. */
 const isRoleQuery = (part: LocatorExpression): boolean => part.kind === 'query' && part.query.kind === 'role';
 
+/** Whether a part is a label query for a regular expression or a substring: only then does the page report `Captured.patternLabels`. */
+const isLabelPatternQuery = (part: LocatorExpression): boolean => part.kind === 'query' && part.query.kind === 'label' && !(part.query.value.kind === 'string' && part.query.value.exact);
+
 /**
  * Whether a part resolves outside core's one pass over the tree (`rewrite`
  * in `locateInTab`): a frame, a role or label query, a scoped selector, or a
@@ -461,7 +470,8 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
   if (framed) framesAlong(expression);
   const selectors = [...readSelectors(expression, new Set())];
   const roles = anyPart(expression, isRoleQuery);
-  const read = await capture({ tab, context, mode: 'all', enterFrames: framed, selectors, roles, deadline }, tab.context, [], LOCATE_ID_BLOCK);
+  const labels = anyPart(expression, isLabelPatternQuery);
+  const read = await capture({ tab, context, mode: 'all', enterFrames: framed, selectors, roles, labels, deadline }, tab.context, [], LOCATE_ID_BLOCK);
   const byId = new Map<string, SemanticNode>();
   const index = (node: SemanticNode): void => {
     byId.set(node.ref.id, node);
@@ -603,9 +613,11 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
         const options = { textQuery: 'text', offTree, selector: answerIn(document) } as const;
         if (query.query.kind === 'label') {
           // A label query reads a control's labels, as Playwright's getByLabel does, not its accessible name: a button is not labelled by its text.
+          // An exact string matches any of them, as web()'s e2e-label engine does; a pattern only those Playwright's label precedence picks.
           const pattern = query.query.value;
+          const sources = pattern.kind === 'string' && pattern.exact ? read.labels : read.patternLabels;
           const labelled = (node: SemanticNode): SemanticNode => {
-            const label = read.labels.get(node.ref.id)?.find((each) => matchesText(each, pattern));
+            const label = sources.get(node.ref.id)?.find((each) => matchesText(each, pattern));
             const { name: _name, ...rest } = node;
             return { ...rest, ...(label === undefined ? {} : { name: label }), ...(node.children === undefined ? {} : { children: node.children.map(labelled) }) };
           };
