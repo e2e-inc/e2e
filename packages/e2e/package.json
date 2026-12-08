@@ -128,7 +128,7 @@
     "@ai-sdk/google": "^4.0.0",
     "@ai-sdk/openai": "^4.0.0",
     "@ai-sdk/openai-compatible": "^3.0.0",
-    "@ai-sdk/otel": "^1.0.0",
+    "@ai-sdk/otel": "^1.0.150",
     "@opentelemetry/api": "^1.10.0",
     "@opentelemetry/otlp-transformer": ">=0.300.0",
     "@opentelemetry/sdk-trace": "^3.0.0",
