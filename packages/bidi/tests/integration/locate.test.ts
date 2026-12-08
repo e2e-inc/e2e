@@ -143,6 +143,12 @@ describe.each(['chromium', 'firefox'] as const)('locate on %s', (name) => {
     expect(await ids(css('li:text-matches("pla+in", "i")'))).toEqual(['plain']);
   });
 
+  it('finds the current element of a chain for a :scope inside :is(), as Playwright does', async () => {
+    expect(await ids(css('#plain >> :is(:scope)'))).toEqual(['plain']);
+    expect(await ids(css('#plain >> :where(:scope, b)'))).toEqual(['plain']);
+    expect(await ids(css('#inner-section >> :is(:scope) > b'))).toEqual([]);
+  });
+
   it('decodes a CSS hex escape in a text pseudo-class argument, as Playwright does', async () => {
     expect(await ids(css('li:has-text("\\70 lain")'))).toEqual(['plain']);
     expect(await ids(css('li:text-is("\\000070lain")'))).toEqual(['plain']);

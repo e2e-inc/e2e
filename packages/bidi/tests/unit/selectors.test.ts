@@ -266,6 +266,25 @@ describe('querySelectorAll in the page', () => {
     expect(query('span >> internal:or="li" >> nth=3', document)).toEqual(['after']);
   });
 
+  it('finds the current element for a :scope inside :is() or :where(), as Playwright does', () => {
+    const document = build([['html', {}, ['section', { id: 'outer' }, ['div', { id: 'wrapper', class: 'w' }, ['p', { id: 'a' }, 'a'], ['div', { id: 'inner' }, ['p', { id: 'b' }, 'b']]], ['p', { id: 'sib' }, 'sib']]]]);
+    // Each answer is Playwright's on the same page.
+    expect(query('#wrapper >> :is(:scope)', document)).toEqual(['wrapper']);
+    expect(query('#wrapper >> :where(:scope)', document)).toEqual(['wrapper']);
+    expect(query('#wrapper >> :is(:is(:scope))', document)).toEqual(['wrapper']);
+    expect(query('#wrapper >> :is(:scope, p)', document)).toEqual(['wrapper', 'a', 'b']);
+    expect(query('#wrapper >> :is(:scope ~ p)', document)).toEqual(['sib']);
+    expect(query('#wrapper >> :is(:scope > p)', document)).toEqual(['a']);
+    expect(query('#wrapper >> :scope > p', document)).toEqual(['a']);
+    // Only a compound of pseudo-classes alone finds the scope: native CSS, or a compound before a combinator, searches under it.
+    expect(query('#wrapper >> div:is(:scope)', document)).toEqual([]);
+    expect(query('#wrapper >> :is(:scope) > p', document)).toEqual([]);
+    expect(query('#wrapper >> :is(:scope) p', document)).toEqual([]);
+    expect(query('#wrapper >> :is(.w)', document)).toEqual([]);
+    expect(query('#wrapper >> :not(:scope)', document)).toEqual(['a', 'inner', 'b']);
+    expect(query('#wrapper >> :has(:scope)', document)).toEqual(['a', 'inner', 'b']);
+  });
+
   it('reads a part that starts with /, (, or .. as XPath', () => {
     vi.stubGlobal('XPathResult', { ORDERED_NODE_SNAPSHOT_TYPE: 7 });
     const document = build([['html', {}, ['body', {}, ['ul', {}, ['li', { id: 'l1' }], ['li', { id: 'l2' }]]]]]);

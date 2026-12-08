@@ -684,8 +684,7 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
 
   /** Whether `el` matches one complex selector in the context, as Playwright's evaluator `matches` does: `:scope` in it can match the scope itself. */
   const matchesComplex = (el: Element, complex: Complex, context: Context): boolean => {
-    const usesScope = complex.some((compound) => compound.funcs.some((func) => func.name === 'scope'));
-    const widened = usesScope ? widen(context.scope) : null;
+    const widened = hasScopeClause(complex) ? widen(context.scope) : null;
     const inner: Context = widened === null ? context : { ...context, scope: widened };
     return matchesCompound(el, complex[complex.length - 1]!, inner) && matchesBefore(el, complex, complex.length - 2, inner);
   };
@@ -710,20 +709,48 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
     return unique.toSorted((a, b) => (order!.get(a) ?? Number.MAX_SAFE_INTEGER) - (order!.get(b) ?? Number.MAX_SAFE_INTEGER));
   };
 
-  /** The elements one complex selector matches searched from `scope`. */
-  const queryComplex = (scope: Document | Element, complex: Complex, pierce: boolean): Element[] => {
-    // `:scope` can match the search root itself, so an ancestor walk then runs to the root's parent.
-    const usesScope = complex.some((compound) => compound.funcs.some((func) => func.name === 'scope'));
-    const widened = usesScope ? widen(scope) : null;
-    const context: Context = { scope: widened ?? scope, original: scope, pierce };
-    const last = complex[complex.length - 1]!;
-    let candidates: Element[];
-    if ((last.css === '' || last.css === '*') && last.funcs.some((func) => func.name === 'scope')) {
-      const self = scope.nodeType === 9 ? (scope as Document).documentElement : (scope as Element);
-      candidates = self === null ? [] : [self];
-    } else candidates = queryCss(context, last.css === '' ? '*' : last.css);
-    return candidates.filter((el) => (el !== scope || usesScope) && last.funcs.every((func) => matchesFunc(el, func, context)) && matchesBefore(el, complex, complex.length - 2, context));
+  /** Whether a compound of the complex selector holds `:scope` itself, not inside another pseudo-class: Playwright's `_hasScopeClause`. */
+  const hasScopeClause = (complex: Complex): boolean => complex.some((compound) => compound.funcs.some((func) => func.name === 'scope'));
+
+  /**
+   * The elements one compound matches in the context, as Playwright's
+   * `_querySimple` finds them: with native CSS, the elements it matches
+   * under the scope; with only pseudo-classes, what the first one that
+   * queries finds, `:scope` its element and `:is()` or `:where()` what each
+   * of its selectors finds from the same scope, so `:is(:scope)` is the
+   * scope itself, as on `@e2e-dev/web`. Every other pseudo-class filters.
+   */
+  const candidatesOf = (context: Context, compound: Compound): Element[] => {
+    const { css, funcs } = compound;
+    const first = css === '' || css === '*' ? funcs.findIndex((func) => func.name === 'scope' || func.name === 'is' || func.name === 'where') : -1;
+    let found: Element[];
+    if (first === -1) found = queryCss(context, css === '' ? '*' : css);
+    else if (funcs[first]!.name === 'scope') {
+      const original = context.original;
+      const self = original.nodeType === 9 ? (original as Document).documentElement : (original as Element);
+      found = self === null ? [] : [self];
+    } else {
+      const selectors = funcs[first]!.selectors ?? [];
+      found = selectors.flatMap((complex) => queryIn(context, complex));
+      if (selectors.length > 1) found = sortMatches(found);
+    }
+    return found.filter((el) => funcs.every((func, index) => index === first || matchesFunc(el, func, context)));
   };
+
+  /**
+   * The elements one complex selector matches searched in the context, as
+   * Playwright's evaluator `query` does: when a compound holds `:scope`, the
+   * search widens to the scope's parent so `:scope` can match the scope
+   * itself, and `:scope` still names the element the search started from.
+   */
+  const queryIn = (outer: Context, complex: Complex): Element[] => {
+    const widened = hasScopeClause(complex) ? widen(outer.scope) : null;
+    const context: Context = widened === null ? outer : { ...outer, scope: widened };
+    return candidatesOf(context, complex[complex.length - 1]!).filter((el) => matchesBefore(el, complex, complex.length - 2, context));
+  };
+
+  /** The elements one complex selector matches searched from `scope`. */
+  const queryComplex = (scope: Document | Element, complex: Complex, pierce: boolean): Element[] => queryIn({ scope, original: scope, pierce }, complex);
 
   const queryCssPart = (scope: Document | Element, complexes: Complex[], pierce: boolean): Element[] => {
     const found = complexes.flatMap((complex) => queryComplex(scope, complex, pierce));
