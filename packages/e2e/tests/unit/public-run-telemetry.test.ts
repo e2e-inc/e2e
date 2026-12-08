@@ -1,7 +1,7 @@
 /**
  * The public `run()` honors `telemetry: false` in a config passed as a value,
  * which no file listener sees, also when the config fails to resolve and the
- * outcome carries no resolved config, and an opt-out in the `env` it is given.
+ * outcome carries no resolved config.
  */
 
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -46,13 +46,6 @@ describe('public run telemetry', () => {
   it('sends nothing for a config value with telemetry: false that fails to resolve', async () => {
     expect((await runSuite({ cwd: dir, config: { telemetry: false, timeout: 0, targets: [] } })).exitCode).not.toBe(0);
     // The run after it sends, so once its event is out, the first run's send would have been too.
-    await runSuite({ cwd: dir, config: { timeout: 0, targets: [] } });
-    await vi.waitFor(() => expect(events()).toHaveLength(1));
-    expect(events()).toEqual([EVENT_RUN_COMPLETED]);
-  });
-
-  it('honors a telemetry opt-out in the env the caller passes', async () => {
-    await runSuite({ cwd: dir, config: { timeout: 0, targets: [] }, env: { ...process.env, DO_NOT_TRACK: '1' } });
     await runSuite({ cwd: dir, config: { timeout: 0, targets: [] } });
     await vi.waitFor(() => expect(events()).toHaveLength(1));
     expect(events()).toEqual([EVENT_RUN_COMPLETED]);

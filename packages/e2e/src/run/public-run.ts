@@ -33,7 +33,6 @@ export interface RunResult {
 interface CallerOptions {
   readonly cwd?: string | undefined;
   readonly config?: string | E2EConfig | undefined;
-  readonly env?: NodeJS.ProcessEnv | undefined;
   readonly interruptSignal?: AbortSignal | undefined;
   readonly onEvent?: RunEventSink | undefined;
 }
@@ -75,7 +74,6 @@ export async function ownedRun<T extends RunOutcome>(
       version: packageVersion(import.meta.url, '../../package.json', '0.0.0'),
       checkout: runsFromCheckout(import.meta.url),
       cwd: path.resolve(caller.cwd ?? process.cwd()),
-      ...(caller.env === undefined ? {} : { env: caller.env }),
     });
     telemetry.notice();
     // A config passed as a value is never loaded from a file, so no listener sees it.
