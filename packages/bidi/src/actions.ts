@@ -25,6 +25,7 @@ import {
 import { REGISTRY_KEY } from '@e2e-dev/dom';
 import type { Budget } from './budget.ts';
 import { isGone, lostFocus, notActionable, stale, unsupported } from './errors.ts';
+import { DragIntercept, type TrustedDrag } from './html-drag.ts';
 import { parseChord, unknownKey, type MouseButton } from './input.ts';
 import type { NodeOps, Readiness } from './in-page/node-ops.ts';
 import { BidiError } from './protocol/connection.ts';
@@ -609,15 +610,18 @@ async function longPress(budget: Budget, tab: Tab, at: ViewportPoint, durationMs
  * Presses at `from` and drags to the point `target` answers once the pointer
  * is down, through a move in between so drag handlers see motion before the
  * drop. With `html`, a drag that starts on a `draggable` element is an HTML
- * drag instead: the page fires its drag events, since the protocol's pointer
- * input starts no HTML drag in Chromium, nor in Firefox for a paced swipe.
- * Those events are not trusted, so an app that checks `isTrusted` on them
- * ignores the drop.
+ * drag instead. On Chromium the browser intercepts the drag the page starts
+ * and the engine sends the rest of it as drag input (`html-drag.ts`), so the
+ * page gets trusted drag events. Firefox has no way to send drag input, and
+ * its pointer input starts no HTML drag for a paced swipe: there the page
+ * fires the drag events, which are not trusted, so an app that checks
+ * `isTrusted` on them ignores the drop.
  */
 async function drag(budget: Budget, tab: Tab, from: ViewportPoint, target: () => Promise<ViewportPoint>, durationMs?: number, html = false): Promise<void> {
   const { mouse } = tab;
   await budget.send(() => mouse.move(from.x, from.y));
-  if (html) {
+  const intercept = html ? await budget.send(() => DragIntercept.start(tab.connection, tab.context)) : undefined;
+  if (html && intercept === undefined) {
     const to = await target();
     const dragged = await budget.send(() => tab.call('htmlDrag', from.x, from.y, to.x, to.y));
     if (dragged === 'dropped' || dragged === 'refused') {
@@ -627,18 +631,46 @@ async function drag(budget: Budget, tab: Tab, from: ViewportPoint, target: () =>
     // An app that cancels `dragstart` follows the pointer itself (a sortable list), so the drag is the pointer's. The pointer's own
     // drag fires `dragstart` once more, which the app cancels again.
   }
-  await budget.send(() => mouse.down());
+  // A drag the browser may intercept takes the press through the same DevTools session (`html-drag.ts`).
+  const button = intercept ?? { press: () => mouse.down(), moveTo: (x: number, y: number) => mouse.move(x, y), release: () => mouse.up() };
+  let dragging: TrustedDrag | undefined;
+  // Whether the drag is the pointer's for good: no intercept, or the page cancelled the drag it started.
+  let pointerOnly = intercept === undefined;
+  let dropped = false;
   try {
+    await budget.send(() => button.press(from.x, from.y));
     // Measured again: an app may rearrange on the press (a list lifting the item).
     const to = await target();
     const steps = durationMs === undefined ? 2 : Math.max(2, Math.round(durationMs / FRAME_MS));
     for (let index = 1; index <= steps; index += 1) {
-      await budget.send(() => mouse.move(from.x + ((to.x - from.x) * index) / steps, from.y + ((to.y - from.y) * index) / steps));
+      const x = from.x + ((to.x - from.x) * index) / steps;
+      const y = from.y + ((to.y - from.y) * index) / steps;
+      const drop = dragging;
+      if (drop !== undefined) await budget.send(() => drop.over(x, y));
+      else {
+        await budget.send(() => button.moveTo(x, y));
+        // The browser starts a drag on the first move past a few pixels: the page's drag, or none and the pointer goes on.
+        if (!pointerOnly && intercept !== undefined) {
+          const started = await budget.send(() => intercept.started(x, y));
+          if (started === 'pointer') pointerOnly = true;
+          else dragging = started;
+        }
+      }
       if (durationMs !== undefined) await sleep(durationMs / steps, budget.operation.signal);
     }
-    await budget.send(() => mouse.move(to.x, to.y));
+    const drop = dragging;
+    if (drop === undefined) await budget.send(() => button.moveTo(to.x, to.y));
+    else {
+      await budget.send(() => drop.drop(to.x, to.y));
+      dropped = true;
+    }
   } finally {
-    await mouse.up();
+    try {
+      if (dragging !== undefined && !dropped) await dragging.cancel().catch(() => undefined);
+      if (dragging === undefined) await button.release();
+    } finally {
+      await intercept?.stop();
+    }
   }
 }
 

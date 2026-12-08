@@ -31,8 +31,13 @@ type PageAnswer = { readonly value: unknown } | { readonly exception: string };
  * name and arguments (a node op as `op` with the op's name first), and every
  * other script with `script`. Input goes through and is recorded in `inputs`.
  */
-function scriptedTab(answer: (name: string, args: unknown[]) => PageAnswer, script: () => unknown): { tab: Tab; inputs: unknown[] } {
+function scriptedTab(
+  answer: (name: string, args: unknown[]) => PageAnswer,
+  script: () => unknown,
+  devtools?: (method: string, params: Record<string, unknown>, emit: (method: string, params: unknown) => void) => unknown,
+): { tab: Tab; inputs: unknown[] } {
   let receive: (message: string) => void = () => undefined;
+  const emit = (method: string, params: unknown): void => queueMicrotask(() => receive(JSON.stringify({ type: 'event', method, params })));
   const inputs: unknown[] = [];
   const reply = (id: number, result: unknown): void => queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result })));
   const transport: BidiTransport = {
@@ -40,7 +45,13 @@ function scriptedTab(answer: (name: string, args: unknown[]) => PageAnswer, scri
       const { id, method, params } = JSON.parse(message) as { id: number; method: string; params: { functionDeclaration?: string; arguments?: { value: string }[] } };
       if (method === 'input.performActions') {
         inputs.push(params);
+        devtools?.(method, params, emit);
         return reply(id, {});
+      }
+      // A browser without DevTools passthrough (Firefox) unless the test gives one.
+      if (method.startsWith('goog:')) {
+        if (devtools === undefined) return queueMicrotask(() => receive(JSON.stringify({ type: 'error', id, error: 'unknown command', message: '' })));
+        return reply(id, devtools(method, params, emit) ?? {});
       }
       // A library call sends its name and its arguments as JSON; a node op's are the page id, the op, and the op's.
       const [name, json] = params.arguments ?? [];
@@ -180,6 +191,40 @@ describe('dragTo', () => {
     const { tab, inputs } = scriptedTab((name) => ({ value: name === 'htmlDrag' ? answer : null }), () => ({ type: 'null' }));
     await performAtPoint(tab, { x: 10, y: 10 }, { kind: 'dragTo', target: { x: 50, y: 50 } }, budgetFor('dragTo'));
     expect(buttons(inputs)).toEqual([]);
+  });
+
+  /** A Chromium page whose DevTools session records each command; `outcome` is whether the page let the drag start. */
+  const chromiumTab = (outcome: 'started' | 'cancelled') => {
+    const commands: string[] = [];
+    const { tab, inputs } = scriptedTab(
+      () => ({ value: null }),
+      () => ({ type: 'string', value: outcome }),
+      (method, params, emit) => {
+        if (method === 'goog:cdp.getSession') return { session: 's1' };
+        if (method !== 'goog:cdp.sendCommand') return undefined;
+        const command = params as { method: string; params: { type?: string; x?: number; enabled?: boolean } };
+        const { type, x, enabled } = command.params;
+        commands.push(type === undefined ? `${command.method} ${String(enabled)}` : `${type} ${String(x)}`);
+        // The browser starts the drag on the first move with the button down.
+        if (outcome === 'started' && type === 'mouseMoved' && !commands.includes('dragEnter 30')) emit('goog:cdp.Input.dragIntercepted', { event: 'Input.dragIntercepted', params: { data: { items: [] } }, session: 's1' });
+        return { result: {} };
+      },
+    );
+    return { tab, inputs, commands };
+  };
+
+  it('sends the rest of a drag the page started on Chromium as drag input, through one DevTools session', async () => {
+    const { tab, inputs, commands } = chromiumTab('started');
+    await performAtPoint(tab, { x: 10, y: 10 }, { kind: 'dragTo', target: { x: 50, y: 50 } }, budgetFor('dragTo'));
+    // A drop ends the press: no release follows it, which the page would read as a mouseup.
+    expect(commands).toEqual(['Input.setInterceptDrags true', 'mousePressed 10', 'mouseMoved 30', 'dragEnter 30', 'dragOver 30', 'dragOver 50', 'drop 50', 'Input.setInterceptDrags false']);
+    expect(pointer(inputs)).toEqual(['move 10,10']);
+  });
+
+  it('drags with the pointer on Chromium when the page cancelled the drag', async () => {
+    const { tab, commands } = chromiumTab('cancelled');
+    await performAtPoint(tab, { x: 10, y: 10 }, { kind: 'dragTo', target: { x: 50, y: 50 } }, budgetFor('dragTo'));
+    expect(commands).toEqual(['Input.setInterceptDrags true', 'mousePressed 10', 'mouseMoved 30', 'mouseMoved 50', 'mouseMoved 50', 'mouseReleased 50', 'Input.setInterceptDrags false']);
   });
 });
 

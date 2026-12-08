@@ -2,7 +2,8 @@
  * Chromium's DevTools protocol through the chromium-bidi mapper's
  * passthrough (`goog:cdp.getSession`, `goog:cdp.sendCommand`), for the few
  * things WebDriver BiDi has no command for: a key with no WebDriver key code,
- * a key that runs a macOS editing command, and a trusted HTML drag. Firefox
+ * and a key that runs a macOS editing command (`html-drag.ts` holds one
+ * session for a whole drag and does not come through here). Firefox
  * has no passthrough: a call there answers `unknown command`, which is
  * `UNSUPPORTED_CAPABILITY` with the caller's reason.
  */

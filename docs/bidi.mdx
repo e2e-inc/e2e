@@ -322,8 +322,6 @@ recording. Set `E2E_FFMPEG_PATH` to use your own.
   `undefined`: the browser doesn't send that body to a route
   ([puppeteer#15607](https://github.com/puppeteer/puppeteer/issues/15607))
 - Geolocation
-- An HTML drag starts in the page: the drag events it fires aren't trusted,
-  so an app that checks `event.isTrusted` on them ignores the drop
 - A locator reads at most 50,000 elements of a page. On a larger page it
   does not find an element past them, and a `screen` query that matches
   nothing waits out its timeout. A locator built from `browser.locator`
@@ -374,6 +372,10 @@ Chromium can see a different result there:
 - On macOS, a chord that runs a text editing command in a person's browser
   (`Shift+Control+Alt+KeyB` selects the word before the caret) reaches the
   page as keys only.
+- An HTML drag (`dragTo`, or a swipe from a `draggable` element) fires its
+  drag events in the page. They aren't trusted, so an app that checks
+  `event.isTrusted` on them ignores the drop. On Chromium the browser fires
+  them, trusted.
 
 ## Reach the live browser
 

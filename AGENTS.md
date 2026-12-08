@@ -225,8 +225,9 @@ the way a user would.
   (`src/in-page/`) is adapted from the web engine's and sent as source text,
   so `src/page-lib.ts`'s `LIBRARY` string is JavaScript no type checker
   sees (`tests/unit/page-lib.test.ts` parses it). An HTML drag from a
-  `draggable` element is fired in the page, untrusted, since the mapper
-  intercepts no drag. The testbed runs a subset of its suite on it with
+  `draggable` element is trusted on Chromium, intercepted and sent through
+  the DevTools passthrough (`src/html-drag.ts`), and fired in the page,
+  untrusted, on Firefox. The testbed runs a subset of its suite on it with
   `pnpm --filter @e2e-dev/testbed test:bidi` (`E2E_BIDI_BROWSER=firefox` for
   Firefox); no CI job runs it yet.
 - `packages/core/src/engine/protocol/` - the engine protocol: the engine
