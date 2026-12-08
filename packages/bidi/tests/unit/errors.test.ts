@@ -1,6 +1,7 @@
 import { EngineError } from '@e2e-dev/core/engine';
 import { describe, expect, it } from 'vitest';
-import { translate } from '../../src/errors.ts';
+import { frameGone, translate } from '../../src/errors.ts';
+import { NO_ROOT_ELEMENT } from '../../src/page-lib.ts';
 import { BidiError } from '../../src/protocol/connection.ts';
 
 describe('translate', () => {
@@ -10,6 +11,12 @@ describe('translate', () => {
     expect(error).toBeInstanceOf(EngineError);
     expect((error as EngineError).code).toBe('NODE_STALE');
     expect((error as EngineError).retryable).toBe(true);
+  });
+
+  it("reads a read of a frame between two documents as a stale node, in Firefox's wrapping too", () => {
+    const wrapped = new BidiError('script.callFunction', 'unknown error', `Error: Missing stack, unable to build exceptionDetails for exception: Error: ${NO_ROOT_ELEMENT}`);
+    expect((translate(wrapped, 'locate', false) as EngineError).code).toBe('NODE_STALE');
+    expect(frameGone(new Error(NO_ROOT_ELEMENT))).toBe(true);
   });
 
   it('says input may have reached the app when the document went while it was sent', () => {

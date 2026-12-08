@@ -39,6 +39,14 @@ const CLOSED_SHADOW_PRELOAD = `() => {
   };
 }`;
 
+/**
+ * What a read or a measure throws in a document with no root element: a
+ * frame between two documents (Firefox runs a call there while a navigation
+ * replaces it). `errors.ts` reads it as a document that is gone, so a locate
+ * reads again and an observation leaves the frame out.
+ */
+export const NO_ROOT_ELEMENT = 'the document has no root element: it is between two documents';
+
 /** Where the preload script keeps the page's built-ins as they were before its own scripts ran. */
 const PRISTINE_KEY = 'e2e.pristine';
 
@@ -223,8 +231,10 @@ const LIBRARY = `(() => {
     return found;
   };
   const REF_KEY = Symbol.for('e2e.observation.ref');
+  const NO_ROOT = ${JSON.stringify(NO_ROOT_ELEMENT)};
   return {
     read(options, selectors, roles) {
+      if (document.documentElement === null) throw new Error(NO_ROOT);
       // No prototype: __proto__ is a selector too, and an entry like any other.
       const matched = Object.create(null);
       const invalid = Object.create(null);
@@ -330,6 +340,7 @@ const LIBRARY = `(() => {
     removeMasks,
     metrics() {
       const root = document.scrollingElement ?? document.documentElement;
+      if (root === null) throw new Error(NO_ROOT);
       return { width: innerWidth, height: innerHeight, scrollX, scrollY, pageWidth: Math.max(root.scrollWidth, innerWidth), pageHeight: Math.max(root.scrollHeight, innerHeight), devicePixelRatio };
     },
     nextFrame,
