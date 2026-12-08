@@ -100,10 +100,13 @@ export const TAKES_DIRECTORY = '(element) => element instanceof HTMLInputElement
  * A page function that builds `files` (name, media type, base64 bytes) as
  * `File`s, sets them on the file input passed first, and fires `input`
  * (composed, so it crosses a shadow root) and `change`, as a user's choice
- * does. Answers why it refused, or nothing once the files are set.
+ * does. Answers why it refused, or nothing once the files are set. A
+ * `webkitdirectory` input takes a directory, so it refuses files, with the
+ * words of the web engine's (Playwright's) refusal.
  */
 export const SET_PAYLOADS = `(input, files) => {
   if (!(input instanceof HTMLInputElement) || input.type !== 'file') return 'the element is not a file input';
+  if (files.length > 0 && input.webkitdirectory) return '[webkitdirectory] input requires passing a path to a directory';
   if (files.length > 1 && !input.multiple) return 'the file input takes one file, not ' + files.length + ': it has no multiple attribute';
   const transfer = new DataTransfer();
   for (const file of files) {

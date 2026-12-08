@@ -348,7 +348,8 @@ string is saved too, where `@e2e-dev/web` fails the save. See
 `locator.setInputFiles` takes file paths, in-memory files
 (`{ name, mimeType, buffer }`), or one directory for an
 `<input webkitdirectory>`, on the input itself or on a control that opens a
-file chooser.
+file chooser. An `<input webkitdirectory>` takes only a directory: files,
+from disk or in memory, are `INVALID_ARGUMENT`, as on `@e2e-dev/web`.
 
 A hosted browser or `connect` gets the files' bytes, since the browser may
 not see the runner's disk: each file keeps its name and takes the media type
