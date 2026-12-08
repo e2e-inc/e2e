@@ -344,6 +344,30 @@ describe('waits', () => {
     expect(await (await final).text()).toBe('final');
     await expect((await redirect).text()).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('unavailable for redirect responses') });
   });
+
+  it('lets go of a fulfilled body and its hop once the request ends, while a response a wait returned still reads it', async () => {
+    const { network, emit, tab, calls } = await setup('firefox');
+    const kept = network as unknown as { provided: Map<string, Buffer>; hops: Map<string, unknown> };
+    const { members } = networkMembers({ network, shownTab: () => tab, browserName: () => 'firefox', projectRoot: () => process.cwd(), failOnDialog: () => undefined }, fixtureContext());
+    await members.route('**/big*', (each) => each.fulfill({ body: 'x'.repeat(1024) }));
+    await members.route('**/moved', (each) => each.fulfill({ status: 302, headers: { location: '/big-final' } }));
+    const waited = members.waitForResponse('**/big1');
+    for (const id of ['1', '2', '3']) emit('network.beforeRequestSent', requestEvent(`r${id}`, `http://app.test/big${id}`, { blocked: true }));
+    // Firefox reports no response for a redirect a route fulfilled: the next hop ends it.
+    emit('network.beforeRequestSent', requestEvent('r4', 'http://app.test/moved', { blocked: true }));
+    await waitUntil(() => calls('network.provideResponse').length === 4);
+    expect(kept.provided.size).toBe(4);
+    for (const id of ['1', '2']) {
+      emit('network.responseStarted', responseEvent(`r${id}`, `http://app.test/big${id}`));
+      emit('network.responseCompleted', responseEvent(`r${id}`, `http://app.test/big${id}`, 200, 'OK', { bodySize: 1024 }));
+    }
+    emit('network.fetchError', { ...requestEvent('r3', 'http://app.test/big3'), errorText: 'NS_BINDING_ABORTED' });
+    emit('network.beforeRequestSent', requestEvent('r4', 'http://app.test/big-final', { blocked: true, redirectCount: 1 }));
+    await settle();
+    expect(kept.provided.size).toBe(0);
+    expect(kept.hops.size).toBe(0);
+    expect(await (await waited).text()).toBe('x'.repeat(1024));
+  });
 });
 
 describe('requests', () => {

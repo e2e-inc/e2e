@@ -132,10 +132,16 @@ interface InFlight {
 /** How one hop of a request ended: the response it completed with, or why it failed. */
 type HopEnd = { readonly response: ResponseData } | { readonly failure: string };
 
-/** One hop's response, kept until its body is read or the request ends. */
+/**
+ * One hop's response from its headers until it ends. The network lets go
+ * of it then; a response record handed out keeps it, and with it the body a
+ * route fulfilled the hop with, for its own `body()`.
+ */
 interface Hop {
   readonly done: Promise<HopEnd>;
   finish(end: HopEnd): void;
+  /** The body a route fulfilled the hop with, which the browser may not keep. */
+  readonly provided: Buffer | undefined;
 }
 
 export class BidiNetwork {
@@ -143,11 +149,11 @@ export class BidiNetwork {
   private readonly inFlight = new Map<string, InFlight>();
   /** The idle waits running, each told when a request starts or ends. */
   private readonly idleWaits = new Set<(flight: InFlight) => void>();
-  /** The hops whose response started, by `hopKey`: a redirect keeps the request id, so the id alone names the last hop only. */
+  /** The hops whose response started and has not ended, by `hopKey`: a redirect keeps the request id, so the id alone names the last hop only. */
   private readonly hops = new Map<string, Hop>();
   private readonly requestListeners = new Set<(record: RequestRecord) => void>();
   private readonly responseListeners = new Set<(response: ResponseRecord) => void>();
-  /** Bodies a route fulfilled a request with, which the browser may not keep: by `hopKey`. */
+  /** Bodies a route fulfilled a request with until its response starts or the hop ends: by `hopKey`. */
   private readonly provided = new Map<string, Buffer>();
   private intercept: string | undefined;
   /**
@@ -617,14 +623,16 @@ export class BidiNetwork {
     });
     const key = hopKey(record.id, record.redirectCount);
     this.hops.get(key)?.finish({ response: event.response });
-    this.hops.set(key, { done, finish });
+    const hop: Hop = { done, finish, provided: this.provided.get(key) };
+    this.provided.delete(key);
+    this.hops.set(key, hop);
     const response: ResponseRecord = {
       request: record,
       url: withoutFragment(event.response.url),
       status: event.response.status,
       statusText: event.response.statusText,
       headers: headerRecord(event.response.headers, '\n'),
-      body: () => this.responseBody(record.id, key, done),
+      body: () => this.responseBody(record.id, hop),
     };
     for (const listener of Array.from(this.responseListeners)) listener(response);
   }
@@ -634,11 +642,10 @@ export class BidiNetwork {
    * provided, else the collector's copy. A redirect has none: the collector
    * keeps one body per request id, the last hop's.
    */
-  private async responseBody(id: string, key: string, done: Promise<HopEnd>): Promise<Buffer> {
-    const end = await done;
+  private async responseBody(id: string, hop: Hop): Promise<Buffer> {
+    const end = await hop.done;
     if ('response' in end && isRedirect(end.response)) throw new Error(REDIRECT_BODY);
-    const provided = this.provided.get(key);
-    if (provided !== undefined) return Buffer.from(provided);
+    if (hop.provided !== undefined) return Buffer.from(hop.provided);
     if ('failure' in end) throw new Error(end.failure);
     const collector = this.collector;
     if (collector === undefined) throw new Error('the browser keeps no response bodies (network.addDataCollector failed)');
@@ -646,9 +653,13 @@ export class BidiNetwork {
     return bytes.type === 'base64' ? Buffer.from(bytes.value, 'base64') : Buffer.from(bytes.value, 'utf8');
   }
 
+  /** Ends one hop of a request: it leaves the idle count, and the network lets go of its hop and the body a route fulfilled it with. */
   private ended(id: string, redirectCount: number, end: HopEnd): void {
     this.forget(id);
-    this.hops.get(hopKey(id, redirectCount))?.finish(end);
+    const key = hopKey(id, redirectCount);
+    this.hops.get(key)?.finish(end);
+    this.hops.delete(key);
+    this.provided.delete(key);
   }
 
   private forget(id: string): void {
