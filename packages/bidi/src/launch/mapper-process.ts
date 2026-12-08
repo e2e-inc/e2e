@@ -1,6 +1,6 @@
 /**
  * The `chromium-bidi` mapper in a process of its own: connects to the CDP
- * WebSocket URL named on its command line and speaks BiDi over stdio, one
+ * WebSocket URL named in its environment and speaks BiDi over stdio, one
  * JSON message per line. The engine spawns it, as chromedriver hosts the
  * same mapper, so a fault inside the mapper (an unhandled CDP rejection when
  * a tab closes mid-attach) stays in this process instead of failing the
@@ -21,6 +21,13 @@ export const MAPPER_READY = '{"e2e":"ready"}';
  * any process on the machine can read.
  */
 export const MAPPER_HEADERS_ENV = 'E2E_BIDI_CDP_HEADERS';
+
+/**
+ * The environment variable that carries the CDP WebSocket URL to the mapper.
+ * A hosted browser's URL can hold its access key, so it never goes on the
+ * command line either.
+ */
+export const MAPPER_URL_ENV = 'E2E_BIDI_CDP_URL';
 
 /** The handshake headers the parent handed over, or undefined when there are none it can read. */
 function handshakeHeaders(): Record<string, string> | undefined {
@@ -195,8 +202,8 @@ async function serve(cdpUrl: string): Promise<void> {
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const cdpUrl = process.argv[2];
-  if (cdpUrl === undefined) {
+  const cdpUrl = process.env[MAPPER_URL_ENV];
+  if (cdpUrl === undefined || cdpUrl === '') {
     process.stderr.write('chromium-bidi: no CDP URL given\n');
     process.exit(2);
   }
