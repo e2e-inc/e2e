@@ -5,7 +5,7 @@
  * signatures, so a test written for one reads the same on the other.
  */
 
-import type { App, WebResponse } from '@e2e-dev/core';
+import type { ActionOptions, App, WebResponse } from '@e2e-dev/core';
 import type { Expectable, JsonValue, Locator, Screen, TextMatch } from '@e2e-dev/core/engine';
 import type { BrowserClock } from './clock.ts';
 import type { DialogHandler } from './dialogs.ts';
@@ -119,11 +119,11 @@ export interface BidiBrowser extends Expectable<BidiBrowserExpectation> {
    */
   goto(url: string, options?: { waitUntil?: 'load' | 'domcontentloaded' | 'networkidle'; timeout?: number }): Promise<void>;
   /** Reloads the current document. */
-  reload(options?: { timeout?: number }): Promise<void>;
+  reload(options?: ActionOptions): Promise<void>;
   /** Navigates browser history back once. */
-  back(options?: { timeout?: number }): Promise<void>;
+  back(options?: ActionOptions): Promise<void>;
   /** Navigates browser history forward once. */
-  forward(options?: { timeout?: number }): Promise<void>;
+  forward(options?: ActionOptions): Promise<void>;
   /** Returns the current URL. */
   url(): Promise<string>;
   /** Returns the current title. */
