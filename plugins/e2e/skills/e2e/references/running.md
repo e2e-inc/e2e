@@ -125,7 +125,8 @@ and `describe.only` fail with `ONLY_IN_CI`, and the replay cache is
 - `npx e2e init --yes --ci github-actions` (or `--ci gitlab`) writes a
   workflow with a job per platform the targets run on.
 - Install browsers as their own step
-  (`pnpm exec e2e-web install chromium --with-deps`).
+  (`pnpm exec e2e-web install chromium --with-deps`; on `@e2e-dev/bidi`,
+  `pnpm exec e2e-bidi install chromium --with-deps --only-shell`).
 - Start the app through the target's `app.command`; the runner tears it down
   on every exit path.
 - Pass the model key the config reads (`AI_GATEWAY_API_KEY` for `gateway()`)
