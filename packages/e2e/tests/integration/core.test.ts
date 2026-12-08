@@ -211,9 +211,14 @@ test('needs db', async () => {});
     const mcpAttempt = await openStandaloneAttempt({
       config: resolved, target: resolved.targets[0]!, headed: false, env: {}, signal: new AbortController().signal, timeoutMs: 60_000, test: selected,
     });
-    const outcome = await mcpAttempt.test!.run();
-    expect(outcome.status).toBe('failed');
-    expect(await mcpAttempt.close()).toEqual([]);
+    let closeErrors: readonly unknown[];
+    try {
+      const outcome = await mcpAttempt.test!.run();
+      expect(outcome.status).toBe('failed');
+    } finally {
+      closeErrors = await mcpAttempt.close();
+    }
+    expect(closeErrors).toEqual([]);
 
     const reopened = await host(fake.engine, { app: FAKE_APP });
     expect(reopened.platform).toBe('kiosk');
