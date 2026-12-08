@@ -50,7 +50,7 @@ import {
 import { appLogEntry } from './app-log.ts';
 import { performAtPoint, performOnNode, pressKey, scrollTabTo, swipeTab, typeText, type ActionContext } from './actions.ts';
 import { Budget, answerWithin, withBudget } from './budget.ts';
-import { screenshotFile, screenshotName, withPixels } from './capture.ts';
+import { screenshotFile, screenshotName } from './capture.ts';
 import { sameSiteOf } from './cookies.ts';
 import { DialogRouter, type DialogHandler } from './dialogs.ts';
 import { DOWNLOAD_EVENTS, DownloadTracker, downloadStarting } from './downloads.ts';
@@ -65,6 +65,7 @@ import { webmcpLaunch } from './webmcp.ts';
 import { BidiError } from './protocol/connection.ts';
 import { BidiNetwork } from './network.ts';
 import { locateInTab, observeTab, type ReadContext } from './read.ts';
+import { observeShown } from './observation.ts';
 import { captureState, readState, restoreState } from './state.ts';
 import type { ResolvedBidiOptions } from './options.ts';
 import { ROOT_ID, Tab, type NodeHome } from './tab.ts';
@@ -719,8 +720,7 @@ export class BidiSurface {
     return await withBudget(operation, 'observe', async (budget) => {
       const tab = this.shown;
       if (tab === undefined || tab.closed) return { root: { ref: { id: ROOT_ID, revision: '' }, role: 'document' }, viewport: this.viewport };
-      const snapshot = await observeTab(tab, this.readContext(), Date.now() + budget.deadline.remaining(), this.tabsFact(tab));
-      return options?.pixels === true ? await withPixels(tab, snapshot, options.fullPage === true) : snapshot;
+      return await observeShown(tab, { context: this.readContext(), deadline: Date.now() + budget.deadline.remaining(), tabs: this.tabsFact(tab), viewport: this.viewport, location: () => this.urlOf(tab) }, options);
     });
   }
 
