@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { launchBrowser, type LaunchedBrowser } from '../../src/launch/launch.ts';
 import { resolveOptions } from '../../src/options.ts';
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
+import { toRoutePattern } from '../../src/route-pattern.ts';
+import { RouteTable, storedRoute } from '../../src/routes.ts';
 import { BidiSurface } from '../../src/surface.ts';
 
 vi.mock('../../src/launch/launch.ts', async (importOriginal) => ({ ...(await importOriginal<typeof import('../../src/launch/launch.ts')>()), launchBrowser: vi.fn() }));
@@ -277,6 +279,35 @@ describe('BidiSurface budgets', () => {
     stalled.resolve({ result: {} });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(fake.calls('browsingContext.setViewport')).toHaveLength(before + 1);
+  });
+});
+
+describe('BidiSurface app.open', () => {
+  it('fails with the error of a route handler that threw on the document request, and the next step passes', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    fake.answers.set('network.addIntercept', () => ({ result: { intercept: 'intercept' } }));
+    const table = new RouteTable(surface.network);
+    const handler = () => Promise.reject(new Error('the handler failed'));
+    await table.add(
+      storedRoute(toRoutePattern('browser.route', '**/*'), () => true, handler, {
+        network: surface.network,
+        browserName: () => 'chromium',
+        projectRoot: () => process.cwd(),
+        resolveUrl: (url) => url,
+        actionTimeout: () => 1_000,
+      }),
+    );
+    const tab = surface.shownTab().context;
+    fake.answers.set('browsingContext.navigate', async () => {
+      const request = { request: 'r1', url: 'http://localhost/', method: 'GET', headers: [], cookies: [], headersSize: 0, bodySize: null, destination: 'document', initiatorType: null, timings: {} };
+      fake.emit('network.beforeRequestSent', { context: tab, isBlocked: true, intercepts: ['intercept'], navigation: 'n1', redirectCount: 0, timestamp: 0, request });
+      await vi.waitFor(() => expect(fake.calls('network.failRequest')).toHaveLength(1));
+      return { error: 'unknown error' };
+    });
+    await expect(surface.open('http://localhost/', operation())).rejects.toThrow('the handler failed');
+    fake.answers.delete('browsingContext.navigate');
+    await expect(surface.open('http://localhost/', operation())).resolves.toBeUndefined();
   });
 });
 

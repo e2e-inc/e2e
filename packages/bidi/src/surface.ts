@@ -597,26 +597,32 @@ export class BidiSurface {
 
   // --- the app ---
 
-  /** `app.open(url)`: the shown tab navigates there and the step ends once it loaded. */
+  /**
+   * `app.open(url)`: the shown tab navigates there and the step ends once it
+   * loaded. A navigation a route made fail fails as `browser.goto`'s does:
+   * with the error of the handler that threw, or as an action failure.
+   */
   async open(url: string, operation: OperationContext): Promise<void> {
     this.failOnDialog();
     const tab = this.requireTab();
     const since = Date.now();
-    await withBudget(operation, 'navigation', (budget) =>
-      tab.exclusive(() =>
-        tab.navigating(async () => {
-          try {
-            await budget.send(() => this.connection().send('browsingContext.navigate', { context: tab.context, url, wait: 'complete' }));
-            // Firefox answers a navigation that turned into a download as one that loaded.
-            if (await this.downloads.turnedIntoDownload(tab.context, since, undefined, 0)) throw downloadStarting(url, undefined);
-          } catch (cause) {
-            if (cause instanceof EngineError && cause.message.endsWith('Download is starting')) throw cause;
-            if (await this.downloads.turnedIntoDownload(tab.context, since, cause)) throw downloadStarting(url, cause);
-            throw unreachable(cause);
-          }
-          tab.keyboard.reset();
-          tab.mouse.reset();
-        }),
+    await this.network.navigating(tab, () =>
+      withBudget(operation, 'navigation', (budget) =>
+        tab.exclusive(() =>
+          tab.navigating(async () => {
+            try {
+              await budget.send(() => this.connection().send('browsingContext.navigate', { context: tab.context, url, wait: 'complete' }));
+              // Firefox answers a navigation that turned into a download as one that loaded.
+              if (await this.downloads.turnedIntoDownload(tab.context, since, undefined, 0)) throw downloadStarting(url, undefined);
+            } catch (cause) {
+              if (cause instanceof EngineError && cause.message.endsWith('Download is starting')) throw cause;
+              if (await this.downloads.turnedIntoDownload(tab.context, since, cause)) throw downloadStarting(url, cause);
+              throw unreachable(cause);
+            }
+            tab.keyboard.reset();
+            tab.mouse.reset();
+          }),
+        ),
       ),
     );
     this.navigated(tab);
