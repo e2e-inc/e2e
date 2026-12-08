@@ -1,5 +1,5 @@
 import type { LocatorExpression } from '@e2e-dev/core/engine';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { RawObservedNode } from '@e2e-dev/dom';
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
 import { locateInTab, observeTab, type ReadContext } from '../../src/read.ts';
@@ -84,6 +84,8 @@ interface FakeDocument {
   readonly frames?: readonly string[];
   /** A protocol error the read of this document answers instead of its nodes. */
   readonly fails?: { readonly error: string; readonly message: string };
+  /** The read of this document never answers, as a stalled page's does not. */
+  readonly hangs?: boolean;
 }
 
 /** The selectors a `read` call asked for: its second argument is the JSON of `[options, selectors]`. */
@@ -101,6 +103,7 @@ function fakePage(documents: Readonly<Record<string, FakeDocument>>, urls: Reado
       let answer: unknown;
       if (method === 'script.callFunction') {
         const document = documents[params.target!.context]!;
+        if (document.hangs === true) return;
         if (document.fails !== undefined) {
           queueMicrotask(() => receive(JSON.stringify({ type: 'error', id, ...document.fails })));
           return;
@@ -186,6 +189,36 @@ describe('observeTab and frames', () => {
   it('fails the read when a nested frame answers that the session is gone', async () => {
     const page = nestedFramePage({ error: 'unknown error', message: 'Session with given id not found' });
     await expect(observeTab(new Tab(new BidiConnection(page), 'top'), readContext(), Date.now() + 5_000)).rejects.toThrow(/Session with given id not found/);
+  });
+
+  it('gives a stalled frame three seconds and marks the tree truncated, keeping the rest', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const page = fakePage(
+        {
+          top: { nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'iframe', ...IFRAME }), node({ parent: 0, role: 'button', name: 'Next' })], ids: ['1', '2', '3'], frames: ['frame-1'] },
+          'frame-1': { nodes: [], ids: [], hangs: true },
+        },
+        { 'frame-1': 'http://localhost/ad' },
+      );
+      const read = observeTab(new Tab(new BidiConnection(page), 'top'), readContext(), Date.now() + 30_000);
+      await vi.advanceTimersByTimeAsync(2_900);
+      let settled = false;
+      void read.then(() => (settled = true));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(200);
+      const snapshot = await read;
+      expect(snapshot.truncated).toBe(true);
+      expect(snapshot.root.children?.map((child) => child.role)).toEqual(['iframe', 'button']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fails with OPERATION_TIMEOUT when the tab\'s own document does not answer by the deadline', async () => {
+    const page = fakePage({ top: { nodes: [], ids: [], hangs: true } });
+    await expect(observeTab(new Tab(new BidiConnection(page), 'top'), readContext(), Date.now() + 50)).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
   });
 
   it('keeps siblings in document order', async () => {

@@ -11,6 +11,7 @@
 import {
   EngineError,
   expressionSelectors,
+  withTimeout,
   OBSERVED_NAME_LIMIT,
   OBSERVED_TEXT_LIMIT,
   resolveExpression,
@@ -29,6 +30,10 @@ import { BidiClosedError, BidiError } from './protocol/connection.ts';
 const MAX_OBSERVED_NODES = 3_000;
 /** The most elements one locate reads, across its documents. */
 const MAX_LOCATE_NODES = 50_000;
+/** How long the tab's own document may take to read, still capped by the read's deadline, as the web engine caps it. */
+const DOCUMENT_READ_MS = 15_000;
+/** How long one frame's document may take to read: a stalled frame (an ad, a tracker) costs a read a moment, not its whole budget. */
+const FRAME_READ_MS = 3_000;
 
 /** What a read needs beside the tab. */
 export interface ReadContext {
@@ -66,8 +71,30 @@ interface Walk {
   readonly deadline: number;
 }
 
+/** Reads of one document that did not answer by their deadline: a frame's leaves the tree incomplete, the tab's fails the read. */
+const readTimeouts = new WeakSet<Error>();
+
+/** A read that did not answer by its deadline, marked so a frame's can be told from any other timeout. */
+function readTimeout(message: string): EngineError {
+  const error = new EngineError('OPERATION_TIMEOUT', message, { retryable: false });
+  readTimeouts.add(error);
+  return error;
+}
+
+/** Whether `cause` is a read that did not answer by its deadline. */
+function isReadTimeout(cause: unknown): boolean {
+  return cause instanceof Error && readTimeouts.has(cause);
+}
+
+/** `pending`, or a read timeout once `deadline` (epoch ms) passed. */
+function by<T>(pending: Promise<T>, deadline: number, message: string): Promise<T> {
+  return withTimeout(pending, Math.max(1, deadline - Date.now()), () => readTimeout(message));
+}
+
 /** Reads the tab's document and the frames the walk enters. */
 async function capture(walk: Walk, browsingContext: string, framePath: readonly string[], budget: number): Promise<Captured> {
+  // Each document gets its own cap within what is left of the read, so the documents of one read never sum past it.
+  const deadline = Math.min(walk.deadline, Date.now() + (framePath.length === 0 ? DOCUMENT_READ_MS : FRAME_READ_MS));
   const options: ReadOptions = {
     testIdAttribute: walk.context.testIdAttribute,
     secureFieldSelector: SECURE_FIELD_SELECTOR,
@@ -76,7 +103,7 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
         ? { kind: 'tree', maxNodes: budget, idSeed: walk.context.reserveIds(budget), nameLimit: OBSERVED_NAME_LIMIT, textLimit: OBSERVED_TEXT_LIMIT }
         : { kind: 'all', maxNodes: budget, idSeed: walk.context.reserveIds(budget) },
   };
-  const answer = await pageRead(walk.tab.connection, browsingContext, options, walk.selectors);
+  const answer = await by(pageRead(walk.tab.connection, browsingContext, options, walk.selectors), deadline, framePath.length === 0 ? 'the page did not answer the read in time' : 'a frame did not answer the read in time');
   const invalid = Object.entries(answer.invalid)[0];
   if (invalid !== undefined) throw new EngineError('INVALID_STATE', `the selector ${JSON.stringify(invalid[0])} is not one the page can read: ${invalid[1]}`, { retryable: false });
   const { nodes } = answer;
@@ -104,8 +131,8 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
     if (!walk.enterFrames) continue;
     if (walk.mode === 'tree') {
       // Only a frame that is gone leaves the tree incomplete; a dead connection or another protocol failure fails the read.
-      const url = await frameUrl(walk.tab, child).catch((cause: unknown) => {
-        if (cause instanceof BidiError && cause.error === 'no such frame') return undefined;
+      const url = await by(frameUrl(walk.tab, child), deadline, 'the browser did not say where a frame is in time').catch((cause: unknown) => {
+        if ((cause instanceof BidiError && cause.error === 'no such frame') || isReadTimeout(cause)) return undefined;
         throw cause;
       });
       if (url === undefined) {
@@ -115,16 +142,16 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
       }
       if (!isOnSiteFrame(url, walk.context.site)) continue;
     }
-    if (framePath.length >= MAX_FRAME_DEPTH || budget - nodeCount <= 0 || Date.now() >= walk.deadline) {
+    if (framePath.length >= MAX_FRAME_DEPTH || budget - nodeCount <= 0 || Date.now() >= deadline) {
       truncated = true;
       continue;
     }
     let read: Captured;
     try {
-      read = await capture(walk, child, [...framePath, raw.frameSelector], budget - nodeCount);
+      read = await capture({ ...walk, deadline }, child, [...framePath, raw.frameSelector], budget - nodeCount);
     } catch (cause) {
-      // Only a frame that navigated or closed under the read leaves the tree incomplete, not wrong; a lost connection or any other failure fails the read at any depth.
-      if (cause instanceof BidiClosedError || !frameGone(cause)) throw cause;
+      // Only a frame that navigated, closed, or stalled under the read leaves the tree incomplete, not wrong; a lost connection or any other failure fails the read at any depth.
+      if (!(isReadTimeout(cause)) && (cause instanceof BidiClosedError || !frameGone(cause))) throw cause;
       truncated = true;
       continue;
     }
