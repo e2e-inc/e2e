@@ -45,6 +45,8 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
     readonly name: string;
     readonly body: string;
     readonly nested?: Parsed;
+    /** A `css=` part's selector list, parsed once with the selector. */
+    readonly css?: Complex[];
   }
   interface Parsed {
     readonly parts: Part[];
@@ -84,11 +86,29 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
   const unsupported = (message: string): Error => new Error(`unsupported: ${message}`);
 
   const NESTED = ['internal:has', 'internal:has-not', 'internal:and', 'internal:or', 'internal:chain'];
+  /** The engines that read a `:light` suffix: they stay out of shadow roots with it. */
+  const LIGHT_ENGINES = ['css', 'text', 'id', 'data-testid', 'data-test-id', 'data-test'];
+  /** Every engine this function reads; any other in Playwright's language is in `UNSUPPORTED_ENGINES`, and the rest is unknown. */
+  const ENGINES = [...LIGHT_ENGINES, ...NESTED, 'xpath', 'internal:text', 'internal:has-text', 'internal:has-not-text', 'visible', 'internal:describe', 'nth'];
   const UNSUPPORTED_ENGINES = ['left-of', 'right-of', 'above', 'below', 'near', 'internal:role', 'internal:label', 'internal:attr', 'internal:testid', 'internal:control', 'role', 'aria-ref', 'aria-template'];
   const CUSTOM_PSEUDOS = ['has-text', 'text', 'text-is', 'text-matches', 'visible', 'scope'];
   /** The native pseudo-classes that take a selector list: always evaluated here, as Playwright does, so their combinators cross open shadow roots too. */
   const LIST_PSEUDOS = ['has', 'is', 'not', 'where'];
   const UNSUPPORTED_PSEUDOS = ['light', 'nth-match', 'left-of', 'right-of', 'above', 'below', 'near'];
+
+  /**
+   * One part's engine checked before anything is searched, as Playwright's
+   * `parseSelector` checks every engine of the chain and of its nested
+   * selectors and parses each CSS part: a part after one that matches
+   * nothing is still refused. Returns a `css=` part's parsed selector list.
+   */
+  const checkPart = (name: string, body: string): Complex[] | undefined => {
+    const light = name.endsWith(':light');
+    const engine = light ? name.substring(0, name.length - ':light'.length) : name;
+    if (UNSUPPORTED_ENGINES.indexOf(engine) !== -1) throw unsupported(`the "${engine}" selector engine is not supported`);
+    if (light ? LIGHT_ENGINES.indexOf(engine) === -1 : ENGINES.indexOf(engine) === -1) throw invalid(`unknown selector engine "${name}"`);
+    return engine === 'css' ? parseCss(body) : undefined;
+  };
 
   /** A selector string's parts, split at each `>>` outside quotes, as Playwright's `parseSelectorString` splits them. */
   const parseSelector = (source: string): Parsed => {
@@ -131,7 +151,10 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
         }
         if (!Array.isArray(inner) || inner.length !== 1 || typeof inner[0] !== 'string') throw invalid(`malformed selector: ${name}=${body}`);
         parts.push({ name, body, nested: parseSelector(inner[0]) });
-      } else parts.push({ name, body });
+      } else {
+        const css = checkPart(name, body);
+        parts.push(css === undefined ? { name, body } : { name, body, css });
+      }
     };
     if (source.indexOf('>>') === -1) {
       index = source.length;
@@ -653,8 +676,7 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
     return candidates.filter((el) => (el !== scope || usesScope) && last.funcs.every((func) => matchesFunc(el, func, context)) && matchesBefore(el, complex, complex.length - 2, context));
   };
 
-  const queryCssPart = (scope: Document | Element, body: string, pierce: boolean): Element[] => {
-    const complexes = parseCss(body);
+  const queryCssPart = (scope: Document | Element, complexes: Complex[], pierce: boolean): Element[] => {
     const found = complexes.flatMap((complex) => queryComplex(scope, complex, pierce));
     return complexes.length > 1 ? sortMatches(found) : found;
   };
@@ -698,7 +720,7 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
     const engine = light ? name.substring(0, name.length - ':light'.length) : name;
     switch (engine) {
       case 'css':
-        return queryCssPart(at, part.body, !light);
+        return queryCssPart(at, part.css!, !light);
       case 'xpath':
         return queryXPath(at, part.body);
       case 'text':
@@ -728,7 +750,7 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
       case 'internal:describe':
         return at.nodeType === 1 ? [at as Element] : [];
       default:
-        if (UNSUPPORTED_ENGINES.indexOf(engine) !== -1) throw unsupported(`the "${engine}" selector engine is not supported`);
+        // `checkPart` refused every other engine before the search began.
         throw invalid(`unknown selector engine "${name}"`);
     }
   };

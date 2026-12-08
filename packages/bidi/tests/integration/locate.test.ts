@@ -96,4 +96,10 @@ describe.each(['chromium', 'firefox'] as const)('locate on %s', (name) => {
     // A locator through a frame the filtered one is not in looks for an element of another document.
     await expect(ids({ kind: 'filter', source: css('li'), has: frame('#f', css('b')) })).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
   });
+
+  it('refuses an engine it does not implement after a part that matches nothing', async () => {
+    await expect(ids(css('.absent >> left-of=div'))).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    await expect(ids(css('.absent >> internal:has="left-of=div"'))).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    await expect(ids(css('.absent >> div['))).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
+  });
 });

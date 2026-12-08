@@ -327,4 +327,13 @@ describe('querySelectorAll in the page', () => {
       expect(() => query(selector, sections), selector).toThrow(/^unsupported: /);
     }
   });
+
+  it('checks every part and nested selector before it searches, so a part after one that matches nothing is still refused', () => {
+    for (const selector of ['.absent >> left-of=div', '.absent >> internal:has="left-of=div"', 'p >> nth=5 >> internal:role=button', '.absent >> p:nth-match(div, 2)', '.absent >> left-of:light=div']) {
+      expect(() => query(selector, sections), selector).toThrow(/^unsupported: /);
+    }
+    for (const selector of ['.absent >> div[', '.absent >> unknown-engine=x', '.absent >> internal:chain="p >> div["', '.absent >> xpath:light=//p', '.absent >> internal:has:light="p"']) {
+      expect(() => query(selector, sections), selector).toThrow(/^invalid: /);
+    }
+  });
 });
