@@ -24,6 +24,7 @@ import { createBrowserFixture } from './browser.ts';
 import type { BidiFixtures } from './fixtures.ts';
 import { resolveOptions, type BidiOptions } from './options.ts';
 import { providerVideo } from './provider-video.ts';
+import { registerSurface } from './live-surface.ts';
 import { BidiSurface } from './surface.ts';
 
 /**
@@ -47,7 +48,7 @@ const NATIVE_APP_KEYS = ['bundleId', 'appPath', 'launchArguments'] as const;
 export function bidi(options: BidiOptions = {}): BidiEngine {
   const resolved = resolveOptions(options);
   const surface = new BidiSurface(resolved);
-  return defineEngine<BidiFixtures, 'web', 'attempt'>({
+  const handle = defineEngine<BidiFixtures, 'web', 'attempt'>({
     name: 'bidi',
     version: ownVersion(),
     spiVersion: 1,
@@ -98,6 +99,8 @@ export function bidi(options: BidiOptions = {}): BidiEngine {
       browser: (context) => createBrowserFixture(surface, context),
     },
   });
+  registerSurface(handle, surface);
+  return handle;
 }
 
 /** A bidi target opens its app at `app.url`, over http(s): it has no installed app and sets no permissions yet. */

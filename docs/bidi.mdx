@@ -244,6 +244,30 @@ Chromium can see a different result there:
   fails with `NS_ERROR_ABORT`, not `net::ERR_FAILED`, and a refused
   `fetch()` rejects with `NetworkError when attempting to fetch resource.`
 
+## Reach the live browser
+
+`surfaceOf(engine)` returns the live browser behind a `bidi()` handle, for
+agent-side code that sends its own WebDriver BiDi commands, as the web
+engine's [`surfaceOf`](/reference/web#surfaceof) returns its Playwright page.
+
+<Warning>
+  **`surfaceOf` is unstable.** It exposes the protocol the engine drives,
+  which can change in any release. Commands you send aren't steps, and the
+  harness doesn't record them.
+</Warning>
+
+```ts
+import { bidi, surfaceOf } from '@e2e-dev/bidi';
+
+const engine = bidi();
+// Inside an attempt:
+const live = surfaceOf(engine)!;
+await live.send('browsingContext.reload', { context: live.context(), wait: 'complete' });
+```
+
+`context()` is the active tab's browsing context, `userContext()` the
+attempt's user context, and `on(event, handler)` listens to events.
+
 ## Next
 
 <CardGroup cols={2}>

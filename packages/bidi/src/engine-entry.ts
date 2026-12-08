@@ -5,6 +5,9 @@
  */
 
 export { bidi } from './engine.ts';
+export { surfaceOf } from './live-surface.ts';
+export type { BidiLiveSurface } from './live-surface.ts';
+export type { BidiEventName, BidiEventParams, BidiMethod, BidiParams, BidiResult } from './protocol/connection.ts';
 export type { BidiEngine } from './engine.ts';
 /** The engine factory again, as the default export: what `e2e mcp` calls when `open_session` names this package as its `engine`. */
 export { bidi as default } from './engine.ts';

@@ -238,9 +238,14 @@ export class BidiSurface {
     }
   }
 
-  /** The BiDi connection to the running browser, for what speaks the protocol beside the surface (`browser.webmcp`). */
+  /** The BiDi connection to the running browser, for what speaks the protocol beside the surface (`browser.webmcp`, `surfaceOf`). */
   liveConnection(): LaunchedBrowser['connection'] {
     return this.connection();
+  }
+
+  /** The attempt's user context, for `surfaceOf`; throws outside an attempt. */
+  attemptUserContext(): string {
+    return this.requireUserContext();
   }
 
   /** The attempt running now, for what records it beside the surface (a provider's recording). */
