@@ -255,6 +255,7 @@ export class BidiNetwork {
     const collector = this.collector;
     this.intercept = undefined;
     this.intercepting = undefined;
+    this.early = [];
     this.collector = undefined;
     this.collecting = undefined;
     let connection: BidiConnection;
@@ -272,22 +273,30 @@ export class BidiNetwork {
 
   /** Starts holding every request at the intercept for `dispatch`, until `stopIntercepting`, with the browser's cache bypassed. */
   async startIntercepting(dispatch: InterceptDispatcher): Promise<void> {
+    const attempt = this.attempts;
     this.dispatcher = dispatch;
     await this.ensureCollector();
-    if (this.intercept !== undefined) return;
+    if (this.intercept !== undefined || attempt !== this.attempts) return;
     await this.host.bypassCache?.(true);
-    this.intercepting ??= this.host
+    const intercepting = (this.intercepting ??= this.host
       .connection()
       .send('network.addIntercept', { phases: ['beforeRequestSent'] })
-      .then(({ intercept }) => intercept);
+      .then(({ intercept }) => intercept));
+    let intercept: string;
     try {
-      this.intercept = await this.intercepting;
+      intercept = await intercepting;
+      if (attempt === this.attempts) this.intercept = intercept;
     } finally {
-      this.intercepting = undefined;
-      const early = this.early;
-      this.early = [];
-      for (const event of early) this.requestSent(event);
+      // An attempt that ended meanwhile reset the pending intercept and its early requests: the next attempt's, if any, are not this call's.
+      if (attempt === this.attempts) {
+        this.intercepting = undefined;
+        const early = this.early;
+        this.early = [];
+        for (const event of early) this.requestSent(event);
+      }
     }
+    // The attempt ended before the browser answered: its end removed no intercept, so this one goes now, or the next attempt's first route would take it and keep the cache.
+    if (attempt !== this.attempts) await this.removeStale((connection) => connection.send('network.removeIntercept', { intercept }));
   }
 
   /** Lets requests go out again without a stop at the intercept. */
@@ -323,8 +332,20 @@ export class BidiNetwork {
     if (this.collector !== undefined) return;
     const userContext = this.host.userContext();
     if (userContext === undefined) return;
-    this.collecting ??= this.addCollector();
-    this.collector = await this.collecting;
+    const attempt = this.attempts;
+    const collector = await (this.collecting ??= this.addCollector());
+    if (attempt === this.attempts) this.collector = collector;
+    // The attempt ended before the browser answered, so its end removed no collector: this one goes now, or it would keep bodies for the rest of the browser's life.
+    else if (collector !== undefined) await this.removeStale((connection) => connection.send('network.removeDataCollector', { collector }));
+  }
+
+  /** Removes an intercept or data collector added for an attempt that ended before the browser answered; a browser that is gone took it along. */
+  private async removeStale(remove: (connection: BidiConnection) => Promise<unknown>): Promise<void> {
+    try {
+      await remove(this.host.connection());
+    } catch {
+      // The browser is gone or already dropped it with the user context.
+    }
   }
 
   private async addCollector(): Promise<string | undefined> {

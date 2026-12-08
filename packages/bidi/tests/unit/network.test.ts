@@ -60,7 +60,7 @@ function fakeBrowser(answers: Readonly<Record<string, unknown>> = {}) {
 async function setup(
   browserName = 'chromium',
   configuredHeadersFor?: (url: string) => Readonly<Record<string, string>> | undefined,
-  { answers, ...extra }: Pick<NetworkHost, 'sharedIntercept' | 'fetchHeadersFor'> & { answers?: Readonly<Record<string, unknown>> } = {},
+  { answers, ...extra }: Pick<NetworkHost, 'sharedIntercept' | 'fetchHeadersFor' | 'bypassCache'> & { answers?: Readonly<Record<string, unknown>> } = {},
 ) {
   const browser = fakeBrowser(answers);
   const tab = new Tab(browser.connection, 'tab1');
@@ -234,6 +234,36 @@ describe('routes', () => {
     expect(calls('network.failRequest').map((call) => call.params['request'])).toEqual(['r1']);
     expect(() => network.failOnLatched()).toThrow('route handler returned without calling fulfill, continue, fallback, or abort');
     expect(() => network.failOnLatched()).not.toThrow();
+  });
+
+  it('removes an intercept the browser added after its attempt ended, so the next attempt adds its own and bypasses the cache again', async () => {
+    const bypassed: boolean[] = [];
+    const { network, calls, defer } = await setup('chromium', undefined, { bypassCache: (bypass) => { bypassed.push(bypass); return Promise.resolve(); } });
+    const release = defer('network.addIntercept');
+    const adding = new RouteTable(network).add(route(network, '**/*', (each) => each.continue()));
+    await waitUntil(() => calls('network.addIntercept').length === 1);
+    await network.detach();
+    release();
+    await adding;
+    await settle();
+    expect(calls('network.removeIntercept').map((call) => call.params['intercept'])).toEqual(['i1']);
+    expect(bypassed).toEqual([true, false]);
+    await new RouteTable(network).add(route(network, '**/*', (each) => each.continue()));
+    expect(calls('network.addIntercept')).toHaveLength(2);
+    expect(bypassed).toEqual([true, false, true]);
+  });
+
+  it('removes a data collector the browser added after its attempt ended, and the next attempt adds its own', async () => {
+    const { network, calls, defer } = await setup();
+    const release = defer('network.addDataCollector');
+    const collecting = network.ensureCollector();
+    await waitUntil(() => calls('network.addDataCollector').length === 1);
+    await network.detach();
+    release();
+    await collecting;
+    expect(calls('network.removeDataCollector').map((call) => call.params['collector'])).toEqual(['c1']);
+    await network.ensureCollector();
+    expect(calls('network.addDataCollector')).toHaveLength(2);
   });
 
   it("drops a handler's failure once its attempt ended, so it fails no step of the next", async () => {
