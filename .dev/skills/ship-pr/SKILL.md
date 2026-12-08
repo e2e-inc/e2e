@@ -34,6 +34,9 @@ pnpm check                                     # builds dist once + lint, dead c
 pnpm --filter <touched-pkg> run test:unit      # no test:unit: `test` if it only runs vitest, else vitest run <file>; *.e2e.ts via the e2e CLI (verify)
 ```
 
+A change under `packages/core` also runs `packages/e2e`'s tests, which cover
+core's behavior.
+
 Do **not** run full-repo `pnpm test`, `pnpm test:testbed`, `pnpm test:web-benchmark`,
 or `pnpm bench:ab` locally by default: each root test script triggers another
 full `pnpm run build`, and CI's parallel shards own the full matrix. Run a

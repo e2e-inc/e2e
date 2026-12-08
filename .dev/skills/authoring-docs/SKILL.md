@@ -299,8 +299,9 @@ version no release will ship.
 
 Read the matching file before you write one of these:
 
-- A page under `docs/integrations/`, `docs/ci/`, or `docs/migrate/` needs
-  the vendor's SVG logo, from its own site or press kit, on every card;
+- A page under `docs/integrations/`, `docs/ci/`, or `docs/migrate/`, other
+  than an `index.mdx`, needs the vendor's SVG logo, from its own site or
+  press kit, on every card that links to it;
   `pnpm docs:check` names what is missing. A near-black mark needs a
   `filter: invert(1)` rule in the site's styles, like Expo's and TestMu
   AI's: say so in the PR. No logo: ask the user, never a placeholder.

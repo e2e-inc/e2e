@@ -47,7 +47,7 @@ Reply with the one fact or boundary, then resolve. Common shapes:
   predate the branch. Even if real and reproducible, do not pull it into
   this PR: open a follow-up issue/ticket, cite it, and resolve. A
   pre-existing security break never goes in a public issue: report it
-  privately as `SECURITY.md` says, and tell the PR owner.
+  privately as `SECURITY.md` says, and escalate the thread (see Escalate).
 - **Wording or edge-case hardening.** A doc/changeset micro-qualification
   that does not fix a factual error, or defensive hardening for an exotic
   edge case (like `__proto__` CSS tag names or synthetic host overrides).

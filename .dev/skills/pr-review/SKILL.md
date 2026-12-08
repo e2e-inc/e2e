@@ -97,7 +97,8 @@ run reads a deleted lock. Return after the timeout branch.
 
 ## 6. Post it
 
-One review per head commit. Every finding is an inline comment on its line;
+One review per head commit, and one more when the author answers a finding
+without a push: approve if the answer holds. Every finding is an inline comment on its line;
 the summary is the review body.
 
 ```bash
@@ -153,5 +154,5 @@ threads and resolve the fixed and withdrawn ones, and re-check earlier
 summary findings. New findings only on lines changed since. On the third review with a must-fix still open, ask
 the maintainer to take the PR over or close it.
 
-Then add `Ready for Human Review` if the verdict is `yes`, CI is green, and
-no review thread is unresolved; otherwise remove it. Never merge or push.
+Then add `Ready for Human Review` if the verdict is `yes` and the PR meets
+the `babysit` skill's Ready gate; otherwise remove it. Never merge or push.

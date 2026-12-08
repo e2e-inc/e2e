@@ -30,7 +30,8 @@ The last command lists unresolved threads with the ids to reply and
 resolve.
 
 Right after a push the new head has no checks yet, and `--watch` exits at
-once. Wait until `gh pr checks` lists the review bots on the new head before
+once. Review bots skip drafts, so a draft ends the loop: hand off. Otherwise
+wait until `gh pr checks` lists the review bots on the new head before
 you watch. Act on threads once every review bot has reported, so one push
 answers all of them; fix a CI failure as soon as it shows. Run `--watch` in
 the background (Claude Code: the `Monitor` tool or self-paced `/loop`),
@@ -137,7 +138,9 @@ When it is Ready:
    (`gh pr diff <pr> --name-only`). It must describe the change as it now
    stands, inside the word budget, and its evidence must come from the
    current head (`writing-pr` skill). Fix whatever drifted.
-2. `gh pr edit <pr> --add-label "Ready for Human Review"`.
+2. `gh pr edit <pr> --add-label "Ready for Human Review"`, then check that
+   `headRefOid` is still the head you checked. If it moved, remove the label
+   and go back to the loop.
 3. If anything needs the human (unverifiable parts, declined scope), post
    one attributed comment listing exactly that. Otherwise post nothing.
 
