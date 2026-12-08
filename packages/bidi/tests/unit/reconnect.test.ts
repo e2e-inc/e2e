@@ -21,7 +21,15 @@ function fakeLink(name: string, hold: ReadonlySet<string> = new Set()) {
       received.push({ method, params });
       if (hold.has(method)) return;
       const result =
-        method === 'session.subscribe' ? { subscription: `${name}-sub` } : method === 'script.addPreloadScript' ? { script: `${name}-script-${received.length}` } : { on: name };
+        method === 'session.subscribe'
+          ? { subscription: `${name}-sub` }
+          : method === 'script.addPreloadScript'
+            ? { script: `${name}-script-${received.length}` }
+            : method === 'network.addIntercept'
+              ? { intercept: `${name}-intercept` }
+              : method === 'network.addDataCollector'
+                ? { collector: `${name}-collector` }
+                : { on: name };
       void Promise.resolve().then(() => receive(JSON.stringify({ type: 'success', id, result })));
     },
     onMessage: (handler) => {
@@ -94,6 +102,33 @@ describe('ReconnectingTransport', () => {
     second.drop('again');
     await connection.send('browsingContext.getTree', {});
     expect(third.methods()).toEqual(['session.subscribe', 'browsingContext.setViewport', 'browsingContext.getTree']);
+  });
+
+  it('names intercepts in events, and collectors in commands, by the ids the engine holds after a reconnect', async () => {
+    const first = fakeLink('one');
+    const second = fakeLink('two');
+    const { connection } = connect(first, async () => second.link);
+    const held: unknown[] = [];
+    connection.on('network.beforeRequestSent', (event) => held.push(event.intercepts));
+    await connection.send('session.subscribe', { events: ['network.beforeRequestSent'] });
+    const { intercept } = await connection.send('network.addIntercept', { phases: ['beforeRequestSent'] });
+    const { collector } = await connection.send('network.addDataCollector', { dataTypes: ['request'], maxEncodedDataSize: 1 });
+    expect([intercept, collector]).toEqual(['one-intercept', 'one-collector']);
+
+    first.drop('the mapper exited');
+    await connection.send('browsingContext.getTree', {});
+    // A request the new link blocks names the intercept the engine added, so its handler takes it.
+    second.emit('network.beforeRequestSent', { context: 'tab', isBlocked: true, intercepts: ['two-intercept', 'other'], request: { request: 'r1' } });
+    expect(held).toEqual([[intercept, 'other']]);
+
+    await connection.send('network.getData', { dataType: 'request', request: 'r1', collector });
+    expect(second.received.at(-1)).toEqual({ method: 'network.getData', params: { dataType: 'request', request: 'r1', collector: 'two-collector' } });
+
+    // An event the browser sent before the removal still names the engine's id.
+    await connection.send('network.removeIntercept', { intercept });
+    expect(second.received.at(-1)).toEqual({ method: 'network.removeIntercept', params: { intercept: 'two-intercept' } });
+    second.emit('network.beforeRequestSent', { context: 'tab', isBlocked: true, intercepts: ['two-intercept'], request: { request: 'r2' } });
+    expect(held.at(-1)).toEqual([intercept]);
   });
 
   it('queues the commands sent while it reconnects and sends them in order once the state is in place', async () => {

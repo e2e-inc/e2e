@@ -37,6 +37,12 @@ const REMOVERS: Readonly<Record<string, string>> = {
   'network.removeDataCollector': 'collector',
 };
 
+/** Commands that name what an adder added without removing it, by the parameter holding its id. */
+const REFERRERS: Readonly<Record<string, string>> = {
+  'network.getData': 'collector',
+  'network.disownData': 'collector',
+};
+
 /** Commands that set session state for some contexts, where the last one sent for the same contexts is the one that holds. */
 function isSetter(method: string): boolean {
   return (
@@ -72,6 +78,8 @@ interface Waiter {
 const HEAD = /^\{"id":(\d+),"method":"([^"]+)"/;
 /** A response's id, read from the start of its text. */
 const RESPONSE_ID = /"id":(\d+)/;
+/** Where an event lists the intercepts that hold its request. */
+const INTERCEPTS = '"intercepts":';
 
 export interface ReconnectingTransportOptions {
   /** Opens a new link to the same browser, with a session on it. */
@@ -96,6 +104,13 @@ export class ReconnectingTransport implements BidiTransport {
   /** Adders sent on the current link whose result has not come yet, by the connection's id. */
   private readonly pendingAdds = new Map<number, StateEntry>();
   private readonly ownWaiters = new Map<number, Waiter>();
+  /**
+   * The ids the current link gave the adders sent again on it, to the ids
+   * the engine holds for them; empty until a reconnect gives one another id.
+   * An adder removed since keeps its line: an event the browser sent before
+   * the removal still names it.
+   */
+  private renamed = new Map<string, string>();
   private nextOwnId = OWN_ID_BASE;
   /** How many links were opened after the first; for tests and messages. */
   reconnects = 0;
@@ -192,6 +207,7 @@ export class ReconnectingTransport implements BidiTransport {
         }
       }
       if (lost !== undefined) throw new Error(lost);
+      this.renamed = new Map(this.state.flatMap((entry) => (entry.knownId !== undefined && entry.currentId !== undefined && entry.currentId !== entry.knownId ? [[entry.currentId, entry.knownId] as const] : [])));
       this.link = undefined;
       this.adopt(opened);
       const queued = this.queued;
@@ -260,9 +276,10 @@ export class ReconnectingTransport implements BidiTransport {
   }
 
   /**
-   * Records the session state a message changes, and rewrites a removal to
-   * name the id on the current link. Any other message passes untouched,
-   * unparsed: a large one (a file's bytes) is never read twice.
+   * Records the session state a message changes, and rewrites a removal, or
+   * a command naming a collector, to name the id on the current link. Any
+   * other message passes untouched, unparsed: a large one (a file's bytes)
+   * is never read twice.
    */
   private track(message: string): string {
     const head = HEAD.exec(message);
@@ -270,7 +287,8 @@ export class ReconnectingTransport implements BidiTransport {
     const method = head[2]!;
     const adder = ADDERS[method];
     const remover = REMOVERS[method];
-    if (adder === undefined && remover === undefined && !isSetter(method)) return message;
+    const referrer = this.renamed.size > 0 ? REFERRERS[method] : undefined;
+    if (adder === undefined && remover === undefined && referrer === undefined && !isSetter(method)) return message;
     let parsed: { id: number; method: string; params: Record<string, unknown> };
     try {
       // oxlint-disable-next-line e2e/no-unchecked-json -- the connection's own serialized command
@@ -279,6 +297,10 @@ export class ReconnectingTransport implements BidiTransport {
       return message;
     }
     const params = parsed.params ?? {};
+    if (referrer !== undefined) {
+      const entry = this.state.find((each) => each.knownId === params[referrer]);
+      return entry?.currentId === undefined || entry.currentId === entry.knownId ? message : JSON.stringify({ ...parsed, params: { ...params, [referrer]: entry.currentId } });
+    }
     if (adder !== undefined) {
       const entry: StateEntry = { method, params, idField: adder };
       this.state.push(entry);
@@ -344,7 +366,21 @@ export class ReconnectingTransport implements BidiTransport {
       }
     }
     // A message of a link that is no longer current (it raced its own drop) is not the session's.
-    if (this.link === link) this.deliver(message);
+    if (this.link === link) this.deliver(this.renamed.size > 0 && message.includes(INTERCEPTS) ? this.knownIntercepts(message) : message);
+  }
+
+  /** An event with the intercepts that hold its request named by the ids the engine holds, not the current link's. */
+  private knownIntercepts(message: string): string {
+    let parsed: { type?: unknown; params?: { intercepts?: unknown } } | undefined;
+    try {
+      // oxlint-disable-next-line e2e/no-unchecked-json -- a BiDi message; only an event's `intercepts` list is read
+      parsed = JSON.parse(message) as typeof parsed;
+    } catch {
+      return message;
+    }
+    const intercepts = parsed?.params?.intercepts;
+    if (parsed?.type !== 'event' || !Array.isArray(intercepts) || !intercepts.some((id) => typeof id === 'string' && this.renamed.has(id))) return message;
+    return JSON.stringify({ ...parsed, params: { ...parsed.params, intercepts: intercepts.map((id) => (typeof id === 'string' ? (this.renamed.get(id) ?? id) : id)) } });
   }
 
   private forget(entry: StateEntry): void {
