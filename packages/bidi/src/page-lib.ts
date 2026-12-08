@@ -40,10 +40,11 @@ const CLOSED_SHADOW_PRELOAD = `() => {
 }`;
 
 /**
- * What a read or a measure throws in a document with no root element: a
- * frame between two documents (Firefox runs a call there while a navigation
- * replaces it). `errors.ts` reads it as a document that is gone, so a locate
- * reads again and an observation leaves the frame out.
+ * What a read, a measure, or a mask placement throws in a document with no
+ * root element: a frame between two documents (Firefox runs a call there
+ * while a navigation replaces it). `errors.ts` reads it as a document that
+ * is gone, so a locate reads again, an observation leaves the frame out, and
+ * a screenshot is taken again.
  */
 export const NO_ROOT_ELEMENT = 'the document has no root element: it is between two documents';
 
@@ -336,7 +337,11 @@ const LIBRARY = `(() => {
       }
       return { x: left, y: top, hit: at === frame };
     },
-    placeMasks,
+    placeMasks(selector) {
+      // A document still loading has nowhere to hang the masks: the capture is taken again of the one that replaces it.
+      if (document.documentElement === null) throw new Error(NO_ROOT);
+      return placeMasks(selector);
+    },
     removeMasks,
     metrics() {
       const root = document.scrollingElement ?? document.documentElement;
@@ -404,9 +409,12 @@ export const LIBRARY_CALL = `async function (name, json) {
   }
 }`;
 
-/** A page call that threw: its message is the page's exception text. */
-class PageCallError extends Error {
-  constructor(message: string) {
+/** A page call that threw: its message is the page's exception text, and `realm` the document's global it threw in. */
+export class PageCallError extends Error {
+  constructor(
+    message: string,
+    readonly realm?: string,
+  ) {
     super(message);
     this.name = 'PageCallError';
   }
@@ -424,10 +432,24 @@ export async function pageCall<K extends Exclude<keyof PageLibrary, 'read' | 'fo
   name: K,
   ...args: Parameters<PageLibrary[K]>
 ): Promise<ReturnType<PageLibrary[K]>> {
-  const result = await callFunction(connection, context, name, args);
-  if (result.type !== 'string' || typeof result.value !== 'string') return null as ReturnType<PageLibrary[K]>;
+  return (await pageCallInRealm(connection, context, name, ...args)).value;
+}
+
+/**
+ * `pageCall`, with the realm that answered: the global of the document the
+ * call ran in, which a navigation replaces, so two calls answered in two
+ * realms ran in two documents.
+ */
+export async function pageCallInRealm<K extends Exclude<keyof PageLibrary, 'read' | 'focusedFrame'>>(
+  connection: BidiConnection,
+  context: string,
+  name: K,
+  ...args: Parameters<PageLibrary[K]>
+): Promise<{ readonly value: ReturnType<PageLibrary[K]>; readonly realm: string }> {
+  const { result, realm } = await callFunctionInRealm(connection, context, name, args);
+  if (result.type !== 'string' || typeof result.value !== 'string') return { value: null as ReturnType<PageLibrary[K]>, realm };
   // oxlint-disable-next-line e2e/no-unchecked-json -- the library's own JSON answer
-  return JSON.parse(result.value) as ReturnType<PageLibrary[K]>;
+  return { value: JSON.parse(result.value) as ReturnType<PageLibrary[K]>, realm };
 }
 
 /** The browsing context of the iframe that holds a document's focus; null when focus is in the document itself. */
@@ -453,6 +475,10 @@ export async function pageRead(connection: BidiConnection, context: string, opti
 }
 
 async function callFunction(connection: BidiConnection, context: string, name: string, args: readonly unknown[]): Promise<RemoteValue> {
+  return (await callFunctionInRealm(connection, context, name, args)).result;
+}
+
+async function callFunctionInRealm(connection: BidiConnection, context: string, name: string, args: readonly unknown[]): Promise<{ readonly result: RemoteValue; readonly realm: string }> {
   const answer = await connection.send('script.callFunction', {
     functionDeclaration: LIBRARY_CALL,
     target: { context },
@@ -464,6 +490,6 @@ async function callFunction(connection: BidiConnection, context: string, name: s
     resultOwnership: 'none',
     serializationOptions: { maxObjectDepth: 1, maxDomDepth: 0 },
   });
-  if (answer.type === 'exception') throw new PageCallError(answer.exceptionDetails.text);
-  return answer.result as RemoteValue;
+  if (answer.type === 'exception') throw new PageCallError(answer.exceptionDetails.text, answer.realm);
+  return { result: answer.result as RemoteValue, realm: answer.realm };
 }

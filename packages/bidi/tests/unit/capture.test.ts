@@ -143,13 +143,21 @@ describe('a capture a navigation spoiled', () => {
   });
 
   /**
-   * A tab whose first `spoiled` captures lose their masks to a navigation
-   * that starts during the screenshot, or, with `throws`, whose metrics call
-   * a navigation overtook; later captures hold.
+   * How a navigation spoils a capture: it starts during the screenshot
+   * (`event`); it overtakes the metrics call (`throws`); it started before
+   * the capture and replaced the document under it with no event to show
+   * (`realm`: the masks are taken away in another realm than the one they
+   * were placed in); or it discarded the document as the masks were placed
+   * (`discarded`, Firefox's answer for a document a navigation tore down).
    */
-  function navigatingTab(spoiled: number, throws = false): { tab: Tab; shots: () => number } {
+  type Spoiler = 'event' | 'throws' | 'realm' | 'discarded';
+
+  /** A tab whose first `spoiled` captures a navigation spoils as `how` says; later captures hold. */
+  function navigatingTab(spoiled: number, how: Spoiler = 'event'): { tab: Tab; shots: () => number } {
+    const throws = how === 'throws';
     let receive: (message: string) => void = () => undefined;
     let shots = 0;
+    let places = 0;
     const send = (payload: unknown): void => queueMicrotask(() => receive(JSON.stringify(payload)));
     const transport: BidiTransport = {
       send: (message) => {
@@ -158,7 +166,7 @@ describe('a capture a navigation spoiled', () => {
         if (command.method === 'browsingContext.getTree') return answer({ contexts: [{ context: 'top', children: [] }] });
         if (command.method === 'browsingContext.captureScreenshot') {
           shots += 1;
-          if (shots <= spoiled) send({ type: 'event', method: 'browsingContext.navigationStarted', params: { context: 'top', navigation: `n${shots}`, timestamp: 0, url: 'http://localhost/next' } });
+          if (shots <= spoiled && how === 'event') send({ type: 'event', method: 'browsingContext.navigationStarted', params: { context: 'top', navigation: `n${shots}`, timestamp: 0, url: 'http://localhost/next' } });
           return answer({ data: PNG.toString('base64') });
         }
         const name = command.params.arguments?.[0]?.value;
@@ -170,8 +178,16 @@ describe('a capture a navigation spoiled', () => {
           }
           return answer({ type: 'success', realm: 'r', result: { type: 'string', value: JSON.stringify({ width: 1, height: 1, scrollX: 0, scrollY: 0, pageWidth: 1, pageHeight: 1, devicePixelRatio: 1 }) } });
         }
-        const lost = name === 'removeMasks' && shots <= spoiled && !throws;
-        answer({ type: 'success', realm: 'r', result: { type: 'string', value: JSON.stringify(lost ? { ...CLEAN, placed: false } : CLEAN) } });
+        if (name === 'placeMasks') {
+          places += 1;
+          if (how === 'discarded' && places <= spoiled) {
+            return send({ type: 'error', id: command.id, error: 'no such frame', message: "DiscardedBrowsingContextError: Actor 'MessageHandlerFrame' destroyed before query 'MessageHandlerFrameParent:sendCommand' was resolved" });
+          }
+        }
+        const lost = name === 'removeMasks' && shots <= spoiled && (how === 'event' || how === 'realm');
+        // The document that replaced the masked one answers in a realm of its own.
+        const realm = how === 'realm' && lost ? `r${shots}` : 'r';
+        answer({ type: 'success', realm, result: { type: 'string', value: JSON.stringify(lost ? { ...CLEAN, placed: false } : CLEAN) } });
       },
       onMessage: (handler) => {
         receive = handler;
@@ -194,8 +210,25 @@ describe('a capture a navigation spoiled', () => {
   });
 
   it('takes the capture again when a navigation overtook one of its calls', async () => {
-    const { tab } = navigatingTab(2, true);
+    const { tab } = navigatingTab(2, 'throws');
     await expect(shoot(tab, Date.now() + 2_000)).resolves.toBe('screenshots/shot.png');
+  });
+
+  it('takes the capture again when the masks were taken away in another document, with no navigation event under it', async () => {
+    const { tab, shots } = navigatingTab(2, 'realm');
+    await expect(shoot(tab, Date.now() + 2_000)).resolves.toBe('screenshots/shot.png');
+    expect(shots()).toBe(3);
+  });
+
+  it('takes the capture again when a navigation discarded the document its masks were placed in', async () => {
+    const { tab } = navigatingTab(2, 'discarded');
+    await expect(shoot(tab, Date.now() + 2_000)).resolves.toBe('screenshots/shot.png');
+  });
+
+  it('withholds a capture whose masks were lost in the same document, with no navigation under it', async () => {
+    const tab = fakeTab({ top: { place: CLEAN, remove: { ...CLEAN, placed: false } } }, { before: [], after: [] });
+    dir = mkdtempSync(path.join(tmpdir(), 'e2e-bidi-capture-'));
+    await expect(screenshotFile(tab, dir, 'shot.png', undefined, Date.now() + 2_000)).rejects.toMatchObject({ code: 'POLICY_DENIED', message: /did not last/ });
   });
 
   it('times out when the page replaced its document during every capture', async () => {

@@ -12,7 +12,7 @@ import { ConfigurationError, EngineError, readPngSize, sleep, TestError, type En
 import { frameGone } from './errors.ts';
 import type { MaskState } from '@e2e-dev/dom';
 import { SECURE_FIELD_SELECTOR } from '@e2e-dev/dom';
-import { pageCall, type PageMetrics } from './page-lib.ts';
+import { pageCall, pageCallInRealm, PageCallError, type PageMetrics } from './page-lib.ts';
 import type { Tab } from './tab.ts';
 
 /** A capture's pixels and, on a whole page, how many CSS pixels wide they are and how far the page is scrolled. */
@@ -22,8 +22,14 @@ interface Shot {
   readonly scroll?: { readonly x: number; readonly y: number };
 }
 
-/** A capture with its masks painted over, or why it is withheld; `masked` says how many regions the masks cover either way. */
-type MaskedCapture = { readonly masked: number } & (Shot | { readonly withheld: string });
+/**
+ * A capture with its masks painted over, or why it is withheld; `masked`
+ * says how many regions the masks cover either way. `replaced` says a
+ * withheld capture's document was replaced under it: a call answered in
+ * another realm than the one before it, or failed because its document was
+ * discarded.
+ */
+type MaskedCapture = { readonly masked: number } & (Shot | { readonly withheld: string; readonly replaced: boolean });
 
 /** How long a capture whose masks did not hold waits for the navigation event that explains it, which can arrive after the capture's own answers. */
 const NAVIGATION_EVENT_GRACE_MS = 100;
@@ -90,8 +96,9 @@ async function capture(tab: Tab, region: EngineScreenshotOptions | undefined, un
     try {
       const taken = await maskedCapture(tab, region);
       if (!('withheld' in taken) || until === undefined) return taken;
-      await watch.whenReplaced(Math.min(NAVIGATION_EVENT_GRACE_MS, until - Date.now()));
-      if (!watch.replaced()) return taken;
+      // A navigation that started before the watch did is seen only in the realms; one that starts under the capture may be seen only in its event.
+      if (!taken.replaced) await watch.whenReplaced(Math.min(NAVIGATION_EVENT_GRACE_MS, until - Date.now()));
+      if (!taken.replaced && !watch.replaced()) return taken;
       if (Date.now() >= until) return { replacedUntil: until };
     } catch (cause) {
       // A call a navigation overtook (the page's metrics, the screenshot) throws instead of withholding.
@@ -110,50 +117,72 @@ function maskedCapture(tab: Tab, region: EngineScreenshotOptions | undefined): P
   return turn;
 }
 
+/**
+ * One mask call in a document, with the realm that answered it, or, when it
+ * failed, the realm it threw in (undefined when no document answered) and
+ * whether its document was discarded under it.
+ */
+async function maskCall(tab: Tab, context: string, name: 'placeMasks' | 'removeMasks'): Promise<{ readonly state?: MaskState; readonly realm?: string; readonly discarded: boolean }> {
+  try {
+    const { value, realm } = await pageCallInRealm(tab.connection, context, name, SECURE_FIELD_SELECTOR);
+    return { state: value, realm, discarded: false };
+  } catch (cause) {
+    return { ...(cause instanceof PageCallError && cause.realm !== undefined ? { realm: cause.realm } : {}), discarded: frameGone(cause) };
+  }
+}
+
 async function captureUnderMasks(tab: Tab, region: EngineScreenshotOptions | undefined): Promise<MaskedCapture> {
   const documents = await documentsOf(tab);
   const placed: MaskState[] = [];
   // Frames that took no masks: harmless only when they are gone by the time the pixels are taken.
   const unmasked = new Set<string>();
+  // Whether a document was replaced under the capture: a mask call failed on a discarded document, or the masks were taken away in another realm than the one they were placed in.
+  let replaced = false;
+  const placedIn: (string | undefined)[] = [];
   let shot: Shot;
   let frames: string[] | undefined;
   const after: (MaskState | undefined)[] = [];
   try {
     for (const context of documents) {
-      placed.push(
-        await pageCall(tab.connection, context, 'placeMasks', SECURE_FIELD_SELECTOR).catch(() => {
-          unmasked.add(context);
-          return { count: 0, boxes: '', placed: context !== tab.context };
-        }),
-      );
+      const call = await maskCall(tab, context, 'placeMasks');
+      replaced ||= call.discarded;
+      placedIn.push(call.realm);
+      if (call.state === undefined) unmasked.add(context);
+      placed.push(call.state ?? { count: 0, boxes: '', placed: context !== tab.context });
     }
     shot = region === undefined ? await captureViewport(tab) : await capturePage(tab, region);
     frames = await documentsOf(tab).catch(() => undefined);
   } finally {
-    for (const context of documents) after.push(await pageCall(tab.connection, context, 'removeMasks', SECURE_FIELD_SELECTOR).catch(() => undefined));
+    for (const [index, context] of documents.entries()) {
+      const call = await maskCall(tab, context, 'removeMasks');
+      const before = placedIn[index];
+      replaced ||= call.discarded || (call.realm !== undefined && before !== undefined && call.realm !== before);
+      after.push(call.state);
+    }
   }
   const masked = placed.reduce((sum, state) => sum + state.count, 0);
-  if (placed.some((state) => !state.placed)) return { masked, withheld: 'a mask did not cover the password field it was placed over, so the screenshot is withheld' };
-  if (frames === undefined) return { masked, withheld: "the tab's frames could not be read after the screenshot, so it is withheld" };
-  if (frames.some((context) => unmasked.has(context))) return { masked, withheld: 'a frame that could not be masked was still on the page, so the screenshot is withheld' };
+  const withheld = (reason: string): MaskedCapture => ({ masked, withheld: reason, replaced });
+  if (placed.some((state) => !state.placed)) return withheld('a mask did not cover the password field it was placed over, so the screenshot is withheld');
+  if (frames === undefined) return withheld("the tab's frames could not be read after the screenshot, so it is withheld");
+  if (frames.some((context) => unmasked.has(context))) return withheld('a frame that could not be masked was still on the page, so the screenshot is withheld');
   for (const context of frames.filter((frame) => !documents.includes(frame))) {
     // A frame that appeared during the capture had no masks: its pixels are safe only when it has no password field.
     const fields = await pageCall(tab.connection, context, 'removeMasks', SECURE_FIELD_SELECTOR).catch(() => undefined);
-    if (fields === undefined || fields.count > 0) return { masked, withheld: 'a frame appeared while the screenshot was taken, with no mask on it, so the screenshot is withheld' };
+    if (fields === undefined || fields.count > 0) return withheld('a frame appeared while the screenshot was taken, with no mask on it, so the screenshot is withheld');
   }
   for (let index = 0; index < documents.length; index += 1) {
     const before = placed[index]!;
     const now = after[index];
     if (now === undefined) {
-      if (before.count > 0) return { masked, withheld: 'a document with a masked password field could not be read after the screenshot, so it is withheld' };
+      if (before.count > 0) return withheld('a document with a masked password field could not be read after the screenshot, so it is withheld');
       // A document still on the page that cannot be read may be another one, loaded under the capture with no masks.
-      if (frames.includes(documents[index]!)) return { masked, withheld: 'a document on the page could not be read after the screenshot, so it is withheld' };
+      if (frames.includes(documents[index]!)) return withheld('a document on the page could not be read after the screenshot, so it is withheld');
       continue;
     }
     // Lost masks mean another document was loaded under the capture, whether or not the first one had a password field.
-    if (!now.placed) return { masked, withheld: 'the masks did not last through the screenshot (the page loaded another document, or removed them), so the screenshot is withheld' };
-    if (now.count > before.count) return { masked, withheld: 'a password field appeared while the screenshot was taken, after its masks were placed, so the screenshot is withheld' };
-    if (now.boxes !== before.boxes) return { masked, withheld: 'a password field moved while the screenshot was taken, out from under its mask, so the screenshot is withheld' };
+    if (!now.placed) return withheld('the masks did not last through the screenshot (the page loaded another document, or removed them), so the screenshot is withheld');
+    if (now.count > before.count) return withheld('a password field appeared while the screenshot was taken, after its masks were placed, so the screenshot is withheld');
+    if (now.boxes !== before.boxes) return withheld('a password field moved while the screenshot was taken, out from under its mask, so the screenshot is withheld');
   }
   return { masked, ...shot };
 }
