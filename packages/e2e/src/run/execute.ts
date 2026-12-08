@@ -585,7 +585,21 @@ export class TargetExecutor implements SerialHost {
       async () => {
         try {
           // The test sees the attempt published for it even where the suite was started by code `outsideAttempt` runs.
-          return await inLoadOf(realm.registration, () => insideAttempt(() => this.executeAttempt(pair, registered, realm, attemptIndex, context)));
+          const attempt = await inLoadOf(realm.registration, () => insideAttempt(() => this.executeAttempt(pair, registered, realm, attemptIndex, context)));
+          // Settled here so the AI trace reads the same verdict the report does.
+          const missing = context.kind === 'setup' && attempt.status === 'passed' ? context.staging.missing() : [];
+          if (missing.length > 0) {
+            attempt.status = 'failed';
+            attempt.error = serializeError(
+              new E2EError(
+                'test',
+                'SESSION_CONTRACT',
+                `setup must save each declared session exactly once; missing: [${missing.join(', ')}]`,
+              ),
+              { phase: 'body' },
+            );
+          }
+          return attempt;
         } finally {
           this.options.events?.onAttemptEnd?.();
         }
