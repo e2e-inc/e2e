@@ -24,7 +24,7 @@ import {
 import { REGISTRY_KEY } from '@e2e-dev/dom';
 import type { Budget } from './budget.ts';
 import { isGone, lostFocus, notActionable, stale, unsupported } from './errors.ts';
-import { parseChord, type MouseButton } from './input.ts';
+import { parseChord, unknownKey, type MouseButton } from './input.ts';
 import type { NodeOps, Readiness } from './in-page/node-ops.ts';
 import { BidiError } from './protocol/connection.ts';
 import { SCROLL_MODES } from './in-page/actionability.ts';
@@ -645,6 +645,6 @@ async function withModifiers(budget: Budget, tab: Tab, modifiers: readonly strin
 /** A key as the keyboard presses it: the key and the modifiers held with it. */
 function keyChord(key: string): { readonly key: string; readonly modifiers: readonly string[] } {
   const parsed = parseChord(key);
-  if (parsed === undefined) throw unsupported(`Unknown key: ${JSON.stringify(key)}`);
+  if (parsed === undefined) throw unsupported(unknownKey(key));
   return parsed;
 }

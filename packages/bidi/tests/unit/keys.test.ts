@@ -59,8 +59,94 @@ describe('parseChord', () => {
 
   it('refuses a control or private-use character, which the protocol would read as a raw key code', () => {
     for (const key of ['\uE008', '\uE006', '\u0007', '\u200B']) expect(hasKey(key)).toBe(false);
-    for (const key of ['a', 'é', '+', '\n', '\r']) expect(hasKey(key)).toBe(true);
+    for (const key of ['a', '+', '\n', '\r']) expect(hasKey(key)).toBe(true);
     expect(parseChord('Shift+\uE008')).toBeUndefined();
+  });
+
+  it('refuses a character a US keyboard does not type, as the web engine does', () => {
+    for (const key of ['é', 'ё', '😊']) expect(hasKey(key)).toBe(false);
+  });
+
+  it('knows the keys only Chromium presses', () => {
+    for (const key of ['CapsLock', 'F13', 'F24', 'ContextMenu', 'AudioVolumeMute', 'MediaPlayPause']) expect(hasKey(key)).toBe(true);
+  });
+});
+
+/**
+ * A keyboard over a connection that answers every command with success, or,
+ * with `devtools: false`, answers the DevTools passthrough as Firefox does.
+ * Each command sent is recorded in `sent`.
+ */
+function recordingKeyboard(devtools = true): { keys: Keyboard; sent: { method: string; params: Record<string, unknown> }[] } {
+  let receive: (message: string) => void = () => undefined;
+  const sent: { method: string; params: Record<string, unknown> }[] = [];
+  const transport: BidiTransport = {
+    send: (message) => {
+      const { id, method, params } = JSON.parse(message) as { id: number; method: string; params: Record<string, unknown> };
+      sent.push({ method, params });
+      const answer = !devtools && method.startsWith('goog:cdp.') ? { type: 'error', id, error: 'unknown command', message: method } : { type: 'success', id, result: method === 'goog:cdp.getSession' ? { session: 's1' } : {} };
+      queueMicrotask(() => receive(JSON.stringify(answer)));
+    },
+    onMessage: (handler) => {
+      receive = handler;
+    },
+    onClose: () => undefined,
+    close: () => undefined,
+  };
+  return { keys: new Keyboard(new BidiConnection(transport), () => 'context'), sent };
+}
+
+/** The key values the WebDriver key actions sent, in order. */
+const keyValues = (sent: ReturnType<typeof recordingKeyboard>['sent']): string[] =>
+  sent.filter((each) => each.method === 'input.performActions').flatMap((each) => (each.params.actions as { actions: { type: string; value: string }[] }[]).flatMap((source) => source.actions.map((action) => `${action.type} ${action.value}`)));
+
+describe('Keyboard keys', () => {
+  it('presses a numpad key as its navigation key, and as its digit under Shift', async () => {
+    const { keys, sent } = recordingKeyboard();
+    await keys.press('NumpadDecimal');
+    await keys.press('Numpad1');
+    await keys.down('Shift');
+    await keys.press('Numpad1');
+    await keys.press('NumpadDecimal');
+    expect(keyValues(sent)).toEqual(['keyDown \uE05D', 'keyUp \uE05D', 'keyDown \uE056', 'keyUp \uE056', 'keyDown \uE008', 'keyDown \uE01B', 'keyUp \uE01B', 'keyDown \uE028', 'keyUp \uE028']);
+  });
+
+  it('releases a numpad key as it went down, whatever Shift did since', async () => {
+    const { keys, sent } = recordingKeyboard();
+    await keys.down('Numpad1');
+    await keys.down('Shift');
+    await keys.up('Numpad1');
+    expect(keyValues(sent)).toEqual(['keyDown \uE056', 'keyDown \uE008', 'keyUp \uE056']);
+  });
+
+  it('presses a key with no WebDriver key code through the DevTools protocol', async () => {
+    const { keys, sent } = recordingKeyboard();
+    await keys.press('AudioVolumeMute');
+    const events = sent.filter((each) => each.method === 'goog:cdp.sendCommand').map((each) => each.params);
+    expect(events).toEqual([
+      { method: 'Input.dispatchKeyEvent', params: { type: 'rawKeyDown', key: 'AudioVolumeMute', code: 'AudioVolumeMute', windowsVirtualKeyCode: 173, modifiers: 0 }, session: 's1' },
+      { method: 'Input.dispatchKeyEvent', params: { type: 'keyUp', key: 'AudioVolumeMute', code: 'AudioVolumeMute', windowsVirtualKeyCode: 173, modifiers: 0 }, session: 's1' },
+    ]);
+  });
+
+  it('fails a key with no WebDriver key code where the browser has no DevTools protocol', async () => {
+    const { keys } = recordingKeyboard(false);
+    await expect(keys.press('CapsLock')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringMatching(/only Chromium/) });
+  });
+
+  it.runIf(process.platform === 'darwin')('runs the macOS editing command of a chord, and sends it as keys where there is no DevTools protocol', async () => {
+    const chromium = recordingKeyboard();
+    await chromium.keys.down('Shift');
+    await chromium.keys.down('Control');
+    await chromium.keys.down('Alt');
+    await chromium.keys.press('B');
+    const command = chromium.sent.find((each) => each.method === 'goog:cdp.sendCommand');
+    expect(command?.params).toMatchObject({ params: { type: 'rawKeyDown', code: 'KeyB', modifiers: 11, commands: ['moveWordBackwardAndModifySelection'] } });
+
+    const firefox = recordingKeyboard(false);
+    await firefox.keys.down('Alt');
+    await firefox.keys.press('ArrowLeft');
+    expect(keyValues(firefox.sent)).toEqual(['keyDown \uE00A', 'keyDown \uE012', 'keyUp \uE012']);
   });
 });
 

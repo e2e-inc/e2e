@@ -35,7 +35,7 @@ import type { DialogHandler } from './dialogs.ts';
 import { collectDownloads, downloadName, type DownloadSink } from './downloads.ts';
 import { decodeEvaluation, evaluationDeclaration, localValue, pageFunctionSource } from './evaluation.ts';
 import type { BidiBrowser, BidiBrowserExpectation, BidiBrowserTab, Cookie, CookieFilter, FrameScreen } from './fixtures.ts';
-import { hasKey } from './input.ts';
+import { hasKey, unknownKey } from './input.ts';
 import { initScriptLabel, testInitScriptSource } from './init-scripts.ts';
 import { MEDIA_KEYS, mediaLabel, mediaProblem } from './media.ts';
 import { unsupported } from './errors.ts';
@@ -209,7 +209,7 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
   };
   const keyName = (value: unknown, method: string): string => {
     const name = plainText(value, method);
-    if (!hasKey(name)) throw unsupported(`the keyboard has no key ${JSON.stringify(name)}: name a key such as "Shift" or "Enter", or a character of a US keyboard`);
+    if (!hasKey(name)) throw unsupported(unknownKey(name));
     return name;
   };
   const numbers = (call: string, ...values: readonly unknown[]): void => {

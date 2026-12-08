@@ -354,11 +354,18 @@ Chromium can see a different result there:
 - An Alt+click on a link follows it, where Chromium downloads its target.
 - `setInputFiles` with a directory fails with `UNSUPPORTED_CAPABILITY`:
   Firefox's BiDi file upload takes files only.
-
 - Firefox's BiDi can't emulate `prefers-reduced-motion`, so the engine
   launches Firefox with `reducedMotion` as a preference for the whole run.
   `browser.emulateMedia({ reducedMotion })` rejects with
   `UNSUPPORTED_CAPABILITY` unless it repeats that value.
+- With Shift held, a numpad key presses its navigation key (`Shift+Numpad1`
+  is End), as the WebDriver spec reads it, not its digit.
+- `CapsLock`, `F13` to `F24`, `ContextMenu`, and the media keys fail with
+  `UNSUPPORTED_CAPABILITY`: WebDriver has no key code for them, and Chromium
+  presses them through its DevTools protocol, which Firefox lacks.
+- On macOS, a chord that runs a text editing command in a person's browser
+  (`Shift+Control+Alt+KeyB` selects the word before the caret) reaches the
+  page as keys only.
 
 ## Reach the live browser
 
