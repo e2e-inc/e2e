@@ -197,6 +197,28 @@ describe('e2e/core', { timeout: 60_000 }, () => {
     }
   });
 
+  it('releases the engine after a clean close even when a beforeAll hook failed in an e2e mcp test', async () => {
+    const { openStandaloneAttempt } = await import('../../src/mcp/attempt.ts');
+    const { selectStandaloneTest } = await import('../../src/run/standalone-test.ts');
+    const { resolveConfig } = await import('../../src/config/resolve-run.ts');
+    writeFileSync(path.join(dir, 'hooks.e2e.ts'), `import { beforeAll, test } from 'e2e';
+beforeAll(() => { throw new Error('db down'); });
+test('needs db', async () => {});
+`);
+    const fake = createFakeEngine({ platform: 'kiosk' });
+    const resolved = resolveConfig({ targets: [{ name: 'kiosk', engine: fake.engine, app: FAKE_APP }], tests: ['hooks.e2e.ts'] }, { projectRoot: dir, env: {} });
+    const selected = await selectStandaloneTest(resolved, resolved.targets[0]!, 'hooks.e2e.ts', 'before-all-test');
+    const mcpAttempt = await openStandaloneAttempt({
+      config: resolved, target: resolved.targets[0]!, headed: false, env: {}, signal: new AbortController().signal, timeoutMs: 60_000, test: selected,
+    });
+    const outcome = await mcpAttempt.test!.run();
+    expect(outcome.status).toBe('failed');
+    expect(await mcpAttempt.close()).toEqual([]);
+
+    const reopened = await host(fake.engine, { app: FAKE_APP });
+    expect(reopened.platform).toBe('kiosk');
+  });
+
   it('runs past screen.pause() right away in a program', async () => {
     const fake = createFakeEngine({ scene: shop });
     const opened = await host(fake.engine, { app: FAKE_APP });

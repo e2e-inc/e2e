@@ -138,19 +138,28 @@ export async function openWorker<Sessions extends EngineSessions>(
   /** Releases every owner once, whichever of host close or a retiring attempt gets there first. */
   const teardown = (): Promise<void> => {
     tearingDown ??= (async () => {
-      // Attempt failures are the caller's to report; only teardown's own decide engine reuse.
-      const priorFailures = errors.length;
+      // Only teardown's own failures decide engine reuse; run errors collected
+      // before dispose (such as a failed beforeAll hook) still surface from
+      // close(), but do not mean teardown left the engine dirty.
+      let teardownFailed = false;
+      const teardownFailure = (cause: unknown): void => {
+        teardownFailed = true;
+        failure(cause);
+      };
+      const priorRunErrors = executor?.collectedRunErrors().length ?? 0;
       try {
         await executor?.dispose();
-        errors.push(...(executor?.collectedRunErrors().map((error) => error.error) ?? []));
-      } catch (cause) { failure(cause); }
+      } catch (cause) { teardownFailure(cause); }
+      const runErrors = executor?.collectedRunErrors() ?? [];
+      if (runErrors.length > priorRunErrors) teardownFailed = true;
+      errors.push(...runErrors.map((error) => error.error));
       try {
-        await engines.finish({ runId, hostId: options.hostId, env: options.env, timeoutMs: config.cleanupTimeout, notice, onFailure: failure });
-      } catch (cause) { failure(cause); }
-      try { await processes?.stop(failure); } catch (cause) { failure(cause); }
-      try { sessionStore.cleanup(); } catch (cause) { failure(cause); }
+        await engines.finish({ runId, hostId: options.hostId, env: options.env, timeoutMs: config.cleanupTimeout, notice, onFailure: teardownFailure });
+      } catch (cause) { teardownFailure(cause); }
+      try { await processes?.stop(teardownFailure); } catch (cause) { teardownFailure(cause); }
+      try { sessionStore.cleanup(); } catch (cause) { teardownFailure(cause); }
       // Failed worker teardown cannot prove this same engine is safe to reuse.
-      if (errors.length === priorFailures) releaseEngine();
+      if (!teardownFailed) releaseEngine();
     })();
     return tearingDown;
   };
