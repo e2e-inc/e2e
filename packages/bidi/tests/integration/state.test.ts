@@ -1,0 +1,109 @@
+/**
+ * A saved session's storage on a real page, on the engine's pinned Chromium
+ * headless shell: what the page-side halves (`src/in-page/storage.ts`) read
+ * and write, which a fake page cannot answer for IndexedDB.
+ */
+
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { ensureBrowser } from '../../src/install/index.ts';
+import { launchBrowser, type LaunchedBrowser } from '../../src/launch/launch.ts';
+import { captureState, readState, restoreState, type SeedTabs } from '../../src/state.ts';
+
+let server: Server;
+let origin: string;
+let browser: LaunchedBrowser;
+
+beforeAll(async () => {
+  server = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end('<!doctype html><title>storage</title>');
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const signal = AbortSignal.timeout(300_000);
+  const executable = await ensureBrowser('chromium', false, { env: process.env, log: (line) => console.log(line), signal });
+  browser = await launchBrowser({ browser: 'chromium', executable, headed: false, args: [], env: process.env, timeoutMs: 60_000, signal });
+}, 300_000);
+
+afterAll(async () => {
+  await browser?.close();
+  await new Promise((resolve) => server?.close(resolve));
+});
+
+/** Seed tabs in one user context. */
+function seedTabs(userContext: string): SeedTabs {
+  return {
+    open: async () => (await browser.connection.send('browsingContext.create', { type: 'tab', userContext })).context,
+    close: async (context) => void (await browser.connection.send('browsingContext.close', { context })),
+  };
+}
+
+/** A tab of the user context on the origin's root. */
+async function openTab(userContext: string): Promise<string> {
+  const { context } = await browser.connection.send('browsingContext.create', { type: 'tab', userContext });
+  await browser.connection.send('browsingContext.navigate', { context, url: `${origin}/`, wait: 'complete' });
+  return context;
+}
+
+/** Runs an async function in the tab's page and answers its JSON-safe result. */
+async function inPage(context: string, functionDeclaration: string): Promise<unknown> {
+  const answer = await browser.connection.send('script.callFunction', { functionDeclaration: `async () => JSON.stringify((await (${functionDeclaration})()) ?? null)`, target: { context }, awaitPromise: true, resultOwnership: 'none' });
+  if (answer.type !== 'success' || answer.result.type !== 'string') throw new Error(`the page call failed: ${JSON.stringify(answer)}`);
+  return JSON.parse(answer.result.value) as unknown;
+}
+
+/** Page code that opens the database `name` at `version` with one store, `kv`, holding `value` under `key`, then closes it. */
+function putRecord(name: string, version: number, key: string, value: string): string {
+  return `() => new Promise((resolve, reject) => {
+    const opening = indexedDB.open(${JSON.stringify(name)}, ${version});
+    opening.onupgradeneeded = () => opening.result.createObjectStore('kv');
+    opening.onerror = () => reject(opening.error);
+    opening.onsuccess = () => {
+      const db = opening.result;
+      const transaction = db.transaction('kv', 'readwrite');
+      transaction.objectStore('kv').put(${JSON.stringify(value)}, ${JSON.stringify(key)});
+      transaction.oncomplete = () => { db.close(); resolve(null); };
+      transaction.onerror = () => reject(transaction.error);
+    };
+  })`;
+}
+
+describe('saved storage', () => {
+  it('saves and restores an IndexedDB database whose name is empty, beside localStorage', async () => {
+    const { userContext: saving } = await browser.connection.send('browser.createUserContext', {});
+    const tab = await openTab(saving);
+    await inPage(tab, `async () => localStorage.setItem('token', 'abc')`);
+    await inPage(tab, putRecord('', 1, 'k', 'unnamed'));
+    await inPage(tab, putRecord('named', 2, 'k', 'named'));
+    const state = await captureState(browser.connection, saving, { contexts: [tab], origins: [], tabs: seedTabs(saving), browser: 'chromium' });
+    const { origins } = readState(state);
+    expect(origins.map((each) => each.localStorage)).toEqual([[{ name: 'token', value: 'abc' }]]);
+    expect(((origins[0]?.indexedDB ?? []) as { name: string; version: number }[]).map(({ name, version }) => ({ name, version })).toSorted((a, b) => a.name.localeCompare(b.name))).toEqual([
+      { name: '', version: 1 },
+      { name: 'named', version: 2 },
+    ]);
+
+    const { userContext: restoring } = await browser.connection.send('browser.createUserContext', {});
+    // An empty-named database already there at a later version: the restore deletes it, or opening the saved version 1 fails.
+    const before = await openTab(restoring);
+    await inPage(before, putRecord('', 5, 'k', 'stale'));
+    await browser.connection.send('browsingContext.close', { context: before });
+    await restoreState(browser.connection, restoring, readState(state), seedTabs(restoring));
+    const after = await openTab(restoring);
+    const read = (name: string): string => `() => new Promise((resolve, reject) => {
+      const opening = indexedDB.open(${JSON.stringify(name)});
+      opening.onerror = () => reject(opening.error);
+      opening.onsuccess = () => {
+        const db = opening.result;
+        const request = db.transaction('kv', 'readonly').objectStore('kv').get('k');
+        request.onsuccess = () => { db.close(); resolve({ version: db.version, value: request.result }); };
+        request.onerror = () => reject(request.error);
+      };
+    })`;
+    expect(await inPage(after, `async () => localStorage.getItem('token')`)).toBe('abc');
+    expect(await inPage(after, read(''))).toEqual({ version: 1, value: 'unnamed' });
+    expect(await inPage(after, read('named'))).toEqual({ version: 2, value: 'named' });
+  });
+});

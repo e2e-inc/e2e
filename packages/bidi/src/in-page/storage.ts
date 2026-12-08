@@ -115,7 +115,8 @@ export async function collectStorage(): Promise<string> {
   if (databases === undefined) throw new Error('IndexedDB cannot list its databases in this browser');
   const indexedDBState = await Promise.all(
     databases.map(async (info) => {
-      if (info.name === undefined || info.name === '' || info.version === undefined) throw new Error('an IndexedDB database has no name or version');
+      // `indexedDB.open('')` is a database like any other: only a missing name or version is an error.
+      if (info.name === undefined || info.version === undefined) throw new Error('an IndexedDB database has no name or version');
       const db = await ask(indexedDB.open(info.name));
       try {
         if (db.objectStoreNames.length === 0) return { name: info.name, version: info.version, stores: [] };
@@ -259,7 +260,7 @@ export async function restoreStorage(origin: string, json: string): Promise<bool
       request.addEventListener('error', () => reject(request.error ?? new Error('the IndexedDB request failed')));
     });
   for (const existing of typeof indexedDB.databases === 'function' ? await indexedDB.databases() : []) {
-    if (existing.name !== undefined && existing.name !== '') indexedDB.deleteDatabase(existing.name);
+    if (existing.name !== undefined) indexedDB.deleteDatabase(existing.name);
   }
   await Promise.all(
     (state.indexedDB ?? []).map(async (info) => {
