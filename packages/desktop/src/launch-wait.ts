@@ -67,12 +67,14 @@ export async function windowReadable(operation: OperationContext, launched: Laun
     if (operation.signal.aborted) throw new EngineError('CANCELLED', `opening ${app} was cancelled`, { retryable: false });
     let screen: ProjectedScreen | undefined;
     let current: WindowsRead | undefined;
+    // Whether this read finished and the app showed no window to read.
+    let noWindow = false;
     try {
       // Each read may run until the wait's deadline plus the slowest finished read, capped by the operation's deadline, so a slow last read still finishes.
       current = await reads.read((timeoutMs) => launched.read(timeoutMs));
       last = current;
       screen = launched.readable(current);
-      if (screen === undefined && launched.attached) return;
+      noWindow = screen === undefined;
     } catch (cause) {
       const answered = cause instanceof EngineError && cause.cause instanceof DriverFailure ? cause.cause : undefined;
       if (current === undefined && answered !== undefined) last = answered;
@@ -99,6 +101,8 @@ export async function windowReadable(operation: OperationContext, launched: Laun
       const quit = launched.attached ? `${app} quit while the session attached to it` : `${app} quit right after it launched, before it showed a window${handOffClause(': ', launched.runningBefore)}`;
       throw new EngineError('ENGINE_FAILURE', quit, { retryable: false });
     }
+    // Only once the copy still runs: one that quit during the read lists no window too, and is no empty screen.
+    if (launched.attached && noWindow) return;
     await sleep(Math.min(LAUNCH_POLL_MS, deadline.remaining()), operation.signal);
   }
   // The open's own budget ran out first: that is a timeout, not a window that cannot be read.

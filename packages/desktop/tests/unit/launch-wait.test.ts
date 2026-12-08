@@ -273,4 +273,10 @@ describe('windowReadable', () => {
     const { app } = fakeApp([{ durationMs: 50, answer: unreadable() }], { attached: true, exited: true });
     expect(await waitFor(app)).toMatchObject({ code: 'ENGINE_FAILURE', message: 'SpikeForm quit while the session attached to it' });
   });
+
+  it('fails an attached copy that quit while its windows were listed, rather than open on its empty list', async () => {
+    const { app, starts } = fakeApp([{ durationMs: 50, answer: listedNone() }], { attached: true, exited: true });
+    expect(await waitFor(app)).toMatchObject({ code: 'ENGINE_FAILURE', message: 'SpikeForm quit while the session attached to it' });
+    expect(starts).toHaveLength(1);
+  });
 });

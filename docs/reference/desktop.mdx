@@ -181,7 +181,7 @@ launching a fresh one.
 | Throws | When |
 | --- | --- |
 | `INVALID_STATE` | `app.open()`: several copies run and none is in front, or a copy runs and the target declares `launchArguments`, which a running copy cannot be given. |
-| `ENGINE_FAILURE` | `app.open()`: the screen is locked, the copy quit while the session waited for its window, or its window cannot be read through accessibility within 10 s. |
+| `ENGINE_FAILURE` | `app.open()`: the screen is locked, the copy quit while the session waited for its window, or the copy had 10 s to show a window accessibility can read and did not. |
 | `UNSUPPORTED_CAPABILITY` | `desktop.closeApp()` on a copy the session attached to. |
 
 The model reads what the attached copy shows, such as your messages and
