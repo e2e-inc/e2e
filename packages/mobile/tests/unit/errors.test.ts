@@ -93,6 +93,45 @@ describe('error translation', () => {
     expect(translateError(refused, 'observe')).toMatchObject({ code: 'ENGINE_FAILURE' });
   });
 
+  // agent-device 0.21.47 hit-tests an iOS press first; a test it cannot confirm sends nothing and asks for a fresh snapshot.
+  it.each(['no', 'unknown', undefined] as const)('retries an unconfirmed touch receiver only when no input was dispatched (%s)', (dispatched) => {
+    const cause = new AppError('COMMAND_FAILED', 'Could not confirm which element receives the touch at @e12', {
+      reason: 'target_receiver_unconfirmed',
+      ...(dispatched === undefined ? {} : { dispatched }),
+    });
+    expect(staleOr(cause, 'perform tap')).toMatchObject({
+      code: dispatched === 'no' ? 'NODE_STALE' : 'ENGINE_FAILURE',
+      retryable: dispatched === 'no',
+      cause,
+    });
+  });
+
+  // agent-device 0.21.47 taps an iOS simulator through a touchscreen contact with no XCTest fallback.
+  it('reports a simulator tap whose outcome is unknown as ACTION_MAY_HAVE_COMMITTED', () => {
+    const cause = new AppError('SYNTHESIZED_GESTURE_OUTCOME_UNKNOWN', 'touchscreen contact failed after touch-down', {
+      dispatched: 'unknown',
+      reason: 'synthesized_gesture_outcome_unknown',
+      hint: 'Check the screen with snapshot before you retry; the tap may already have run.',
+    });
+    expect(staleOr(cause, 'perform tap')).toMatchObject({
+      code: 'ACTION_MAY_HAVE_COMMITTED',
+      retryable: false,
+      cause,
+      message: expect.stringContaining('the tap may already have run'),
+    });
+  });
+
+  it('reports a simulator tap that could not send its touch contact as an engine fault, not a missing capability', () => {
+    const cause = new AppError('UNSUPPORTED_OPERATION', 'simulator tap could not send a touchscreen HID contact: digitizer unavailable', {
+      hint: 'Restart the simulator. If the failure persists, rebuild the runner.',
+    });
+    expect(staleOr(cause, 'perform tap')).toMatchObject({
+      code: 'ENGINE_FAILURE',
+      retryable: false,
+      message: expect.stringContaining('Restart the simulator'),
+    });
+  });
+
   it.each(['no', 'unknown', undefined] as const)('retries a moving target only when no input was dispatched (%s)', (dispatched) => {
     const cause = new AppError('COMMAND_FAILED', 'Target position was not confirmed', {
       reason: 'target_still_moving',
