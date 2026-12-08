@@ -1675,22 +1675,30 @@ The declarations are under [`SecretConfig`](#secretconfig). See
 
 #### `secrets.get()`
 
-Returns the opaque `Secret` for a configured entry.
+Returns an opaque `Secret` reference by name for an entry in `config.secrets`.
 
 ```ts
 await screen.getByLabel('API key').fill(secrets.get('apiKey'));
 ```
 
-- It has no plaintext accessor and is accepted only by `locator.fill` and
-  `agent.act` params.
-- The runner fills the field, masks the value in every observation, and
-  redacts it from logs, traces, and the report.
-- An unconfigured name throws `SECRET_UNAVAILABLE`.
+- It has no plaintext accessor and is accepted only by `locator.fill`,
+  `agent.act` params, and engine options that declare secrets.
+- The runner resolves the reference against the active run's `config.secrets`
+  when used, masks the value in every observation, and redacts it from logs,
+  traces, and the report. Because `secrets.get(name)` builds a pure reference
+  without checking an active registry, importing `e2e.config.ts` or a shared
+  helper module during test collection never fails on secrets declared for
+  another config.
+- An unconfigured name (including a credential's password, which is
+  `credentials.user(name).password`) throws `SECRET_UNAVAILABLE` when used in a
+  test step.
+- Turned into a string or JSON (a template literal, `String()`, `+`,
+  `JSON.stringify`), the reference throws `INVALID_CONFIG`.
 
 #### Secrets in engine options
 
-While `e2e.config.ts` evaluates, before any run exists, `secrets.get(name)`
-returns a reference by name that an engine option can hold.
+`secrets.get(name)` can be passed directly to an engine option that accepts a
+secret handle.
 
 ```ts
 engine: web({ basicAuth: { username, password: secrets.get('previewPassword') } }),
