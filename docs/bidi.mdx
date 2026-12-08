@@ -234,6 +234,12 @@ descendant's. `filter({ has })` and `filter({ hasNot })` fail with
 `INVALID_LOCATOR` when the inner locator goes through a frame the filtered
 locator is not in.
 
+The engine's page code reads the JavaScript built-ins (`Map`, `JSON`, `Event`,
+and the DOM classes it tests elements against) as they were before the
+page's own scripts ran, so a page that replaces one, such as
+`window.Map = 1`, still lets locators and actions work. `@e2e-dev/web` fails
+there with `EVALUATE_FAILED`.
+
 Sessions work too: a setup test's `session.save()` keeps the user context's
 cookies, and the `localStorage` and IndexedDB of every origin the attempt
 loaded, open or not. A restore replaces them. The saved session has the web

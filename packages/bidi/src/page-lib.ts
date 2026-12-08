@@ -37,6 +37,34 @@ const CLOSED_SHADOW_PRELOAD = `() => {
   };
 }`;
 
+/** Where the preload script keeps the page's built-ins as they were before its own scripts ran. */
+const PRISTINE_KEY = 'e2e.pristine';
+
+/**
+ * The globals the library names, which a page can replace (`window.Map = 1`,
+ * `window.Event = null`): the library reads each from the preload script's
+ * copy, so a page that replaces one does not break a locate or an action.
+ */
+const PRISTINE_GLOBALS = [
+  'Array', 'Object', 'JSON', 'Math', 'Number', 'String', 'Symbol', 'Reflect', 'RegExp', 'Error', 'Promise',
+  'Map', 'Set', 'WeakMap', 'WeakSet', 'WeakRef', 'URL', 'Event', 'DragEvent', 'DataTransfer', 'CSSStyleSheet',
+  'Node', 'Document', 'DocumentFragment', 'ShadowRoot', 'Element', 'HTMLElement', 'HTMLAnchorElement', 'HTMLButtonElement',
+  'HTMLImageElement', 'HTMLInputElement', 'HTMLOptionElement', 'HTMLSelectElement', 'HTMLSlotElement', 'HTMLTextAreaElement',
+  'SVGElement', 'SVGAElement', 'SVGTitleElement', 'MathMLElement',
+] as const;
+
+/**
+ * The preload script that copies `PRISTINE_GLOBALS` before the page's own
+ * scripts run, onto a property the page cannot enumerate.
+ */
+const PRISTINE_PRELOAD = `() => {
+  const key = Symbol.for(${JSON.stringify(PRISTINE_KEY)});
+  if (Object.prototype.hasOwnProperty.call(globalThis, key)) return;
+  const pristine = Object.create(null);
+  for (const name of ${JSON.stringify(PRISTINE_GLOBALS)}) pristine[name] = globalThis[name];
+  Object.defineProperty(globalThis, key, { value: Object.freeze(pristine), enumerable: false, configurable: false, writable: false });
+}`;
+
 /**
  * The web engine's record of the order modal dialogs were shown in, which the
  * reader reads to tell the top one when focus is in none of them. BiDi takes
@@ -51,6 +79,7 @@ const MODAL_ORDER_PRELOAD = `() => { ${MODAL_ORDER_INIT_SCRIPT} }`;
  * that reads a page as the engine does, so a script added here reaches both.
  */
 export async function installPreloadScripts(connection: BidiConnection, userContext: string): Promise<void> {
+  await connection.send('script.addPreloadScript', { functionDeclaration: PRISTINE_PRELOAD, userContexts: [userContext] });
   await connection.send('script.addPreloadScript', { functionDeclaration: CLOSED_SHADOW_PRELOAD, userContexts: [userContext] });
   await connection.send('script.addPreloadScript', { functionDeclaration: MODAL_ORDER_PRELOAD, userContexts: [userContext] });
 }
@@ -318,11 +347,20 @@ const LIBRARY = `(() => {
   };
 })()`;
 
-/** The function every call sends: it builds the library and runs one entry. */
+/**
+ * The function every call sends: it builds the library and runs one entry.
+ * Each global the library names is bound to the preload script's copy, or
+ * the page's own where no preload ran, before the library's text, so the
+ * library sees those bindings and not the page's.
+ */
 export const LIBRARY_CALL = `async function (name, json) {
-  const lib = ${LIBRARY};
-  const value = await lib[name](...JSON.parse(json));
-  return name === 'read' || name === 'focusedFrame' ? value : JSON.stringify(value === undefined ? null : value);
+  const pristine = globalThis[Symbol.for(${JSON.stringify(PRISTINE_KEY)})] ?? globalThis;
+  {
+    const { ${PRISTINE_GLOBALS.join(', ')} } = pristine;
+    const lib = ${LIBRARY};
+    const value = await lib[name](...JSON.parse(json));
+    return name === 'read' || name === 'focusedFrame' ? value : JSON.stringify(value === undefined ? null : value);
+  }
 }`;
 
 /** A page call that threw: its message is the page's exception text. */
