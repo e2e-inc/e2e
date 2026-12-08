@@ -12,6 +12,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { InfrastructureError, raceAbort, withTimeout } from '@e2e-dev/core/engine';
+import { explainLaunchFailure } from '../install/host-libraries.ts';
 import type { BrowserName } from '../install/index.ts';
 import { BidiConnection, type BidiTransport } from '../protocol/connection.ts';
 import { openSocket, socketTransport } from '../protocol/socket.ts';
@@ -292,7 +293,7 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
     kill();
     removeProfile();
     if (cause instanceof Error && cause.name === 'BidiError') throw launchFailed(`${options.browser} refused the BiDi session: ${cause.message}`, cause);
-    throw cause;
+    throw await explainLaunchFailure(cause, options.browser, options.executable, options.env, { signal: options.signal });
   }
 }
 

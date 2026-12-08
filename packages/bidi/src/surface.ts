@@ -51,7 +51,8 @@ import { sameSiteOf } from './cookies.ts';
 import { DialogRouter, type DialogHandler } from './dialogs.ts';
 import type { LocalValue } from './evaluation.ts';
 import { closedTab, invalidState, notActionable, stale } from './errors.ts';
-import { describeBrowser, ensureBrowser, installedExecutable, pinnedVersion } from './install/index.ts';
+import { withLibraryCheck } from './install/host-libraries.ts';
+import { doctorBrowser, ensureBrowser, installedExecutable, pinnedVersion } from './install/index.ts';
 import { launchBrowser, type LaunchedBrowser } from './launch/launch.ts';
 import { installPreloadScripts } from './page-lib.ts';
 import { BidiError } from './protocol/connection.ts';
@@ -141,10 +142,9 @@ export class BidiSurface {
       if (!isExecutableFile(executable)) {
         return Promise.resolve([{ id: 'browser', status: 'fail', message: `bidi({ executablePath }) names ${executable}, which is not an executable file` }]);
       }
-      return Promise.resolve([{ id: 'browser', status: 'pass', message: `${this.options.browser} at ${executable}` }]);
+      return withLibraryCheck({ id: 'browser', status: 'pass', message: `${this.options.browser} at ${executable}` }, this.options.browser, executable, info.env).then((check) => [check]);
     }
-    const found = describeBrowser(this.options.browser, info.headed, info.env);
-    return Promise.resolve([{ id: 'browser', status: found.status, message: found.message }]);
+    return doctorBrowser(this.options.browser, info.headed, info.env).then((check) => [check]);
   }
 
   /** Launches the worker's browser. */
