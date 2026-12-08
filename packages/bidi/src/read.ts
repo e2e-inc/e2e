@@ -30,8 +30,13 @@ import { BidiClosedError, BidiError } from './protocol/connection.ts';
 
 /** The most nodes one observation lists, across its documents, as the web engine caps it. */
 const MAX_OBSERVED_NODES = 3_000;
-/** The most elements one locate reads, across its documents. */
-const MAX_LOCATE_NODES = 50_000;
+/**
+ * The ids one locate reserves, across its documents. A locate reads every
+ * element, so no match proves absence: this is the id block a read numbers
+ * new elements from, not a cap a page reaches, since the read's deadline
+ * ends long before a document this large is read.
+ */
+const LOCATE_ID_BLOCK = 2 ** 24;
 /** How long the tab's own document may take to read, still capped by the read's deadline, as the web engine caps it. */
 const DOCUMENT_READ_MS = 15_000;
 /** How long one frame's document may take to read: a stalled frame (an ad, a tracker) costs a read a moment, not its whole budget. */
@@ -393,11 +398,11 @@ function framesAlong(expression: LocatorExpression): readonly string[] {
 
 /**
  * Whether the read saw every match of `expression` in the top document,
- * though it was cut at its node cap: every element an unscoped selector
+ * though it left part of the page out: every element an unscoped selector
  * matched is listed (the page counts them all, `ReadAnswer.counts`), a
  * scoped selector's scope is (the page searched from each of its matches
  * and fails stale on one it did not list), and a filter has no `has` or
- * `hasNot` to look into a subtree the read may have cut. A role, text, or
+ * `hasNot` to look into a subtree the read may have left out. A role, text, or
  * label query reads the tree, so it never is; neither is a part in a frame.
  */
 function readWhole(expression: LocatorExpression, counts: Readonly<Record<string, number>>, selected: ReadonlyMap<string, ReadonlySet<string>>): boolean {
@@ -458,7 +463,7 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
   if (framed) framesAlong(expression);
   const selectors = [...readSelectors(expression, new Set())];
   const roles = anyPart(expression, isRoleQuery);
-  const read = await capture({ tab, context, mode: 'all', enterFrames: framed, selectors, roles, deadline }, tab.context, [], MAX_LOCATE_NODES);
+  const read = await capture({ tab, context, mode: 'all', enterFrames: framed, selectors, roles, deadline }, tab.context, [], LOCATE_ID_BLOCK);
   const order = new Map<string, number>();
   const byId = new Map<string, SemanticNode>();
   const index = (node: SemanticNode): void => {
@@ -658,8 +663,8 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
   };
   const resolved = anyPart(expression, needsRewrite) ? await rewrite(expression, tab.context) : expression;
   const nodes = resolveExpression(resolved, [read.tree], { textQuery: 'text', offTree, selector: answerIn(documentIn(resolved) ?? tab.context) });
-  // A read cut at its node cap (or a frame that closed under it) can leave the one match out: no match is not proof of absence, so the locator reads again until its deadline, unless the page counted no element its selectors match.
-  if (read.truncated && nodes.length === 0 && !provenAbsent(expression, read.answer.counts, read.selected)) throw stale(`the page was read only in part (more than ${MAX_LOCATE_NODES} elements, or a frame that changed under the read), so no match does not show the element is absent`);
+  // A read that left a frame out (one that closed under it, stalled, or sits too deep) can leave the one match out: no match is not proof of absence, so the locator reads again until its deadline, unless the page counted no element its selectors match.
+  if (read.truncated && nodes.length === 0 && !provenAbsent(expression, read.answer.counts, read.selected)) throw stale('the page was read only in part (a frame that changed under the read, did not answer, or is nested too deep), so no match does not show the element is absent');
   const screen: EngineSnapshot = { location: read.answer.href, root: read.tree, viewport: read.answer.viewport, ...(read.truncated ? { truncated: true } : {}) };
   return { nodes, screen };
 }

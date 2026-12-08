@@ -1,8 +1,9 @@
 /**
- * Locators on a page with more elements than an engine's locate reads at
- * once (`@e2e-dev/bidi` reads at most 50,000): an element that is not there
- * reads as absent, so `toBeHidden()` and `count() === 0` pass rather than
- * waiting out their timeout.
+ * Locators on a page with more elements than an observation lists (the
+ * engines cap one at a few thousand nodes): a locate reads every element,
+ * so one deep in the page is found, and an element that is not there reads
+ * as absent, so `toBeHidden()` and `count() === 0` pass rather than waiting
+ * out their timeout.
  */
 
 import { test } from '@e2e-dev/web';
@@ -25,5 +26,20 @@ test.describe('locators on a large page', () => {
     await expect(browser.locator('#missing')).toHaveCount(0, { timeout: 3_000 });
     expect(await browser.locator('#missing').count()).toBe(0);
     await expect(browser.locator('.missing', { within: browser.locator('#list') })).toHaveCount(0, { timeout: 3_000 });
+  });
+
+  test('an element past the first 50,000 is found', async ({ browser, screen }) => {
+    await browser.goto(LARGE);
+    await expect(browser.locator('li')).toHaveCount(60_000, { timeout: 5_000 });
+    await expect(browser.locator('li').nth(55_000)).toHaveText('item 55000', { timeout: 5_000 });
+    await expect(screen.getByText('item 59999', { exact: true })).toBeVisible({ timeout: 5_000 });
+    await expect(screen.getByRole('listitem').last()).toHaveText('item 59999', { timeout: 5_000 });
+  });
+
+  test('a screen query with no match reads absent at once', async ({ browser, screen }) => {
+    await browser.goto(LARGE);
+    await expect(screen.getByText('no such item')).toBeHidden({ timeout: 3_000 });
+    expect(await screen.getByText('no such item').count()).toBe(0);
+    await expect(screen.getByRole('button')).toHaveCount(0, { timeout: 3_000 });
   });
 });

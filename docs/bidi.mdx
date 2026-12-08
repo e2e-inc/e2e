@@ -278,6 +278,11 @@ descendant's. `filter({ has })` and `filter({ hasNot })` fail with
 `INVALID_LOCATOR` when the inner locator goes through a frame the filtered
 locator is not in.
 
+A locator reads every element of the page each time it looks, so it finds
+an element however deep in a large page it is, and a `screen` query that
+matches nothing reads as absent at once. On a very large page each look takes
+longer: about a second for 60,000 elements.
+
 The engine's page code reads the JavaScript built-ins (`Map`, `JSON`, `Event`,
 and the DOM classes it tests elements against) as they were before the
 page's own scripts ran, so a page that replaces one, such as
@@ -322,11 +327,6 @@ recording. Set `E2E_FFMPEG_PATH` to use your own.
   `undefined`: the browser doesn't send that body to a route
   ([puppeteer#15607](https://github.com/puppeteer/puppeteer/issues/15607))
 - Geolocation
-- A locator reads at most 50,000 elements of a page. On a larger page it
-  does not find an element past them, and a `screen` query that matches
-  nothing waits out its timeout. A locator built from `browser.locator`
-  still reads as absent when its selector matches nothing, so `toBeHidden()`
-  and `toHaveCount(0)` pass
 
 ### WebMCP
 
