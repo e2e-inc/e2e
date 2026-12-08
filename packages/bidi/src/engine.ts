@@ -43,7 +43,8 @@ const NATIVE_APP_KEYS = ['bundleId', 'appPath', 'launchArguments'] as const;
  * context per attempt, so every test starts with no cookies, storage, or
  * tabs of another. Experimental: the `browser` fixture covers navigation,
  * reads, `evaluate`, the keyboard and mouse, cookies, the viewport, dialogs,
- * and tabs; routes, the clock, downloads, and video are not implemented yet.
+ * tabs, and downloads, and the engine records video; routes and the clock
+ * are not implemented yet.
  */
 export function bidi(options: BidiOptions = {}): BidiEngine {
   const resolved = resolveOptions(options);
@@ -94,6 +95,8 @@ export function bidi(options: BidiOptions = {}): BidiEngine {
     },
     artifacts: {
       screenshot: (label, operation, screenshotOptions) => surface.screenshot(label, operation, screenshotOptions),
+      startVideo: (operation) => surface.startVideo(operation),
+      stopVideo: (operation) => surface.stopVideo(operation),
       // A provider that records its browsers records the attempt in place of the engine.
       ...providerVideo(surface),
     },

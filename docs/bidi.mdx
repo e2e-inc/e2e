@@ -216,9 +216,20 @@ See [Authentication](/authentication).
 `<input webkitdirectory>`, on the input itself or on a control that opens a
 file chooser.
 
+### Video
+
+Run with `--video on`, or set `video` in the config, to record every test.
+The video follows the tab `screen` reads and is saved as one `.webm` with the
+test's results. To record part of a test, call `app.startRecording()` and
+`app.stopRecording()`. Chromium sends a frame each time the page paints;
+Firefox's tab is captured about ten times a second.
+
+Encoding needs ffmpeg: the engine finds one, or downloads it on the first
+recording. Set `E2E_FFMPEG_PATH` to use your own.
+
 ### Not supported yet
 
-- `browser.clock` and video
+- `browser.clock`
 - `request.postData` of a navigation POST a route holds on Chromium is
   `undefined`: the browser doesn't send that body to a route
   ([puppeteer#15607](https://github.com/puppeteer/puppeteer/issues/15607))

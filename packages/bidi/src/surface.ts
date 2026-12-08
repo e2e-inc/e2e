@@ -45,6 +45,7 @@ import {
   type ViewportIntersection,
   type ViewportPoint,
   type ViewportSize,
+  type VideoSegment,
 } from '@e2e-dev/core/engine';
 import { appLogEntry } from './app-log.ts';
 import { performAtPoint, performOnNode, pressKey, scrollTabTo, swipeTab, typeText, type ActionContext } from './actions.ts';
@@ -67,6 +68,8 @@ import { locateInTab, observeTab, type ReadContext } from './read.ts';
 import { captureState, readState, restoreState } from './state.ts';
 import type { ResolvedBidiOptions } from './options.ts';
 import { ROOT_ID, Tab, type NodeHome } from './tab.ts';
+import { ensureFfmpeg } from './ffmpeg.ts';
+import { Recorder } from './video.ts';
 
 /** How long launching the browser and opening its session may take. */
 const LAUNCH_TIMEOUT_MS = 60_000;
@@ -147,6 +150,11 @@ export class BidiSurface {
   private relaunch: ((signal: AbortSignal) => Promise<LaunchedBrowser>) | undefined;
   /** Where the browsers come from when the engine attaches instead of launching: a provider's leases, or `connect`. */
   readonly remote: RemoteBrowsers | undefined;
+  /** The run's environment, where video recording finds its ffmpeg. */
+  private env: Readonly<Record<string, string | undefined>> = process.env;
+  /** The attempt's recording while one runs, and how many the attempt started, for their file names. */
+  private recorder: Recorder | undefined;
+  private recordings = 0;
 
   constructor(private readonly options: ResolvedBidiOptions) {
     this.viewport = options.viewport;
@@ -184,6 +192,7 @@ export class BidiSurface {
   async init(info: EngineInitInfo): Promise<void> {
     this.projectRoot = info.projectRoot;
     this.appInfo = info.app;
+    this.env = info.env;
     if (this.remote !== undefined) {
       await this.initRemote(this.remote, info);
       return;
@@ -422,6 +431,7 @@ export class BidiSurface {
     if (generation !== this.generation || context.signal.aborted) throw superseded();
     this.attempt = context;
     this.artifactCounter = 0;
+    this.recordings = 0;
     this.dialogs.reset();
     this.viewport = this.options.viewport;
     await this.openUserContext(generation);
@@ -431,6 +441,10 @@ export class BidiSurface {
   /** Removes the attempt's user context with its tabs, and asks again for every one an earlier removal left. */
   async endAttempt(context: EngineCleanupContext): Promise<void> {
     this.generation += 1;
+    // A recording the attempt never collected: its file goes, within the teardown's budget.
+    const recorder = this.recorder;
+    this.recorder = undefined;
+    if (recorder !== undefined) await answerWithin(recorder.abandon(), Math.max(1, context.timeoutMs));
     const userContext = this.userContext;
     this.userContext = undefined;
     for (const tab of this.tabList) {
@@ -1087,6 +1101,31 @@ export class BidiSurface {
     const absolute = path.join(attempt.artifactsDir, relative);
     mkdirSync(path.dirname(absolute), { recursive: true });
     return { relative, absolute };
+  }
+
+  // --- video ---
+
+  /** Starts recording the shown tab, and whichever tab is shown after it, into the attempt's artifacts. */
+  async startVideo(operation: OperationContext): Promise<void> {
+    const attempt = this.attempt;
+    if (attempt === undefined) throw invalidState('a video is recorded inside a test');
+    if (this.recorder !== undefined) throw invalidState('a video is already recording');
+    const ffmpeg = await ensureFfmpeg(this.env, operation.signal);
+    const connection = this.connection();
+    // A teardown while ffmpeg was found: the attempt it was for has ended.
+    if (this.attempt !== attempt || this.recorder !== undefined) throw invalidState('the attempt ended while its video started');
+    this.recordings += 1;
+    const relative = `video/video${this.recordings === 1 ? '' : `-${String(this.recordings)}`}.webm`;
+    const recorder = new Recorder(ffmpeg, { connection, shown: () => this.shown, screencast: this.options.browser === 'chromium' }, attempt.artifactsDir, relative, this.viewport);
+    this.recorder = recorder;
+    recorder.start();
+  }
+
+  /** Stops the recording and returns its file: one segment, or none when no tab was shown. */
+  async stopVideo(_operation: OperationContext): Promise<readonly VideoSegment[]> {
+    const recorder = this.recorder;
+    this.recorder = undefined;
+    return recorder === undefined ? [] : await recorder.stop();
   }
 
   // --- pixels ---
