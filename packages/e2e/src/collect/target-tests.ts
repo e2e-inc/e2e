@@ -6,7 +6,7 @@
 import { testPattern } from '@e2e-dev/core/lib/internal/regexp';
 import type { ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
 import { resultId } from '@e2e-dev/core/lib/internal/ids';
-import { compileGlob, compileGlobList, literalPrefix, matchesGlob } from '@e2e-dev/core/lib/internal/globs';
+import { compileGlobList, literalPrefix, matchesGlob } from '@e2e-dev/core/lib/internal/globs';
 import { excludingEntry, nearMissPrefixes, targetGlobLists, targetsOfFiles, type Collection, type CollectedTest } from './collect.ts';
 
 /** What of a test's resolved options says whether it can run on a target. */
@@ -179,16 +179,20 @@ export function nameFiles(files: readonly string[]): string {
  * The globs to suggest for one `tests` list when every near miss ends in
  * `suffix`: the list with its `.e2e.ts` endings swapped for `suffix` when that
  * selects each near miss this list's scan found, else `<dir>/**\/*<suffix>`
- * for each directory the scan read, which selects them all.
+ * for each directory the scan read, which selects them all. Either list keeps
+ * the `!` entries as written, so it takes in no file they leave out.
  */
 export function javascriptGlobs(tests: readonly string[], nearMisses: readonly string[], suffix: string): string[] {
-  const scanned = nearMissPrefixes(tests).map((prefix) => `${prefix === '' ? '' : `${prefix}/`}**/*${suffix}`);
-  const own = nearMisses.filter((file) => scanned.some((glob) => matchesGlob(compileGlob(glob), file)));
+  const selecting = (globs: readonly string[]): ((file: string) => boolean) => {
+    const { include, exclude } = compileGlobList(globs);
+    return (file) => include.some((glob) => matchesGlob(glob, file)) && !exclude.some((glob) => matchesGlob(glob, file));
+  };
+  const scanned = [...nearMissPrefixes(tests).map((prefix) => `${prefix === '' ? '' : `${prefix}/`}**/*${suffix}`), ...tests.filter((glob) => glob.startsWith('!'))];
+  // `nearMisses` holds every list's; a file this list's `!` entries leave out is another list's.
+  const own = nearMisses.filter(selecting(scanned));
   const swapped = tests.map((glob) => (glob.startsWith('!') ? glob : glob.endsWith('.e2e.ts') ? `${glob.slice(0, -'.e2e.ts'.length)}${suffix}` : undefined));
   if (!swapped.every((glob) => glob !== undefined)) return scanned;
-  const { include, exclude } = compileGlobList(swapped);
-  const selects = (file: string): boolean => include.some((glob) => matchesGlob(glob, file)) && !exclude.some((glob) => matchesGlob(glob, file));
-  return own.every(selects) ? swapped : scanned;
+  return own.every(selecting(swapped)) ? swapped : scanned;
 }
 
 /**

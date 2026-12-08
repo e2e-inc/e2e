@@ -642,6 +642,18 @@ test.describe('flow', { serial: true }, () => {
     expect(hint('api/login.e2e.ts', 'api/login.e2e.js')).toContain('set tests on target "api" to a glob such as "api/login.e2e.js"');
   });
 
+  it("keeps a list's ! entries in the JavaScript globs it suggests", () => {
+    const hint = (files: readonly string[], targets: readonly string[]): string =>
+      cli(project({ ...Object.fromEntries(files.map((file) => [file, "export {};\n"])), 'e2e.config.ts': configSource(targets) }).dir, ['list']).stderr;
+    const api = fakeTarget('api', ", tests: ['api/login.e2e.ts', '!api/legacy/**']");
+    // The directory the scan read is suggested with the entry, so following the hint runs no file the entry leaves out.
+    expect(hint(['api/other.e2e.js', 'api/legacy/old.e2e.js'], [api])).toContain('set tests on target "api" to globs such as "api/**/*.e2e.js", "!api/legacy/**"');
+    // A file only another target's scan found, which the entry leaves out, does not widen this list's globs.
+    expect(hint(['api/login.e2e.js', 'api/legacy/old.e2e.js'], [api, fakeTarget('legacy', ", tests: 'api/legacy/**/*.e2e.ts'")])).toContain(
+      '"api/login.e2e.js", "!api/legacy/**" (target "api"); "api/legacy/**/*.e2e.js" (target "legacy")',
+    );
+  });
+
   it('names an example test file the target globs match when no file is found', () => {
     const hint = (tests: string): string => cli(project({ 'e2e.config.ts': configSource([fakeTarget('api', `, tests: '${tests}'`)]) }).dir, ['list']).stderr;
     expect(hint('api/**/*.e2e.ts')).toContain('create a test file such as api/example.e2e.ts, or set tests on target "api"');
