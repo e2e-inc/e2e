@@ -29,6 +29,8 @@ const MAX_COLLECTED_BYTES = 50 * 1024 * 1024;
  * gives up and the request goes on without its body.
  */
 const REQUEST_BODY_READ_MS = 2_000;
+/** Why a redirect's body cannot be read, in Playwright's words: the browser keeps only the last hop's. */
+const REDIRECT_BODY = 'Response body is unavailable for redirect responses';
 
 type RequestData = BidiEventParams<'network.beforeRequestSent'>['request'];
 type ResponseData = BidiEventParams<'network.responseStarted'>['response'];
@@ -127,10 +129,13 @@ interface InFlight {
   ended: boolean;
 }
 
+/** How one hop of a request ended: the response it completed with, or why it failed. */
+type HopEnd = { readonly response: ResponseData } | { readonly failure: string };
+
 /** One hop's response, kept until its body is read or the request ends. */
 interface Hop {
-  readonly done: Promise<string | undefined>;
-  finish(failure: string | undefined): void;
+  readonly done: Promise<HopEnd>;
+  finish(end: HopEnd): void;
 }
 
 export class BidiNetwork {
@@ -138,10 +143,11 @@ export class BidiNetwork {
   private readonly inFlight = new Map<string, InFlight>();
   /** The idle waits running, each told when a request starts or ends. */
   private readonly idleWaits = new Set<(flight: InFlight) => void>();
+  /** The hops whose response started, by `hopKey`: a redirect keeps the request id, so the id alone names the last hop only. */
   private readonly hops = new Map<string, Hop>();
   private readonly requestListeners = new Set<(record: RequestRecord) => void>();
   private readonly responseListeners = new Set<(response: ResponseRecord) => void>();
-  /** Bodies a route fulfilled a request with, which the browser may not keep: by request id. */
+  /** Bodies a route fulfilled a request with, which the browser may not keep: by `hopKey`. */
   private readonly provided = new Map<string, Buffer>();
   private intercept: string | undefined;
   /**
@@ -177,12 +183,12 @@ export class BidiNetwork {
       connection.on('network.responseStarted', (event) => this.responseStarted(event)),
       connection.on('network.responseCompleted', (event) => {
         if (event.response.status < 300 || event.response.status >= 400) this.headerChanges.delete(event.request.request);
-        this.ended(event.request.request, event.redirectCount, undefined);
+        this.ended(event.request.request, event.redirectCount, { response: event.response });
         if (this.attemptContext(event.context)) this.reportResponse(event.request, event.response);
       }),
       connection.on('network.fetchError', (event) => {
         this.headerChanges.delete(event.request.request);
-        this.ended(event.request.request, event.redirectCount, event.errorText);
+        this.ended(event.request.request, event.redirectCount, { failure: event.errorText });
         if (this.attemptContext(event.context)) this.reportFailure(event.request, event.errorText);
       }),
       connection.on('browsingContext.contextDestroyed', (event) => {
@@ -206,7 +212,7 @@ export class BidiNetwork {
     this.requestListeners.clear();
     this.responseListeners.clear();
     this.inFlight.clear();
-    for (const hop of this.hops.values()) hop.finish('the attempt ended');
+    for (const hop of this.hops.values()) hop.finish({ failure: 'the attempt ended' });
     this.hops.clear();
     this.provided.clear();
     this.headerChanges.clear();
@@ -478,12 +484,12 @@ export class BidiNetwork {
   }
 
   /** Answers a held request without the network. */
-  async provideResponse(id: string, response: { status: number; reasonPhrase: string; headers: Header[]; body: Buffer }): Promise<void> {
-    this.held.delete(id);
-    this.provided.set(id, response.body);
+  async provideResponse(record: RequestRecord, response: { status: number; reasonPhrase: string; headers: Header[]; body: Buffer }): Promise<void> {
+    this.held.delete(record.id);
+    this.provided.set(hopKey(record.id, record.redirectCount), response.body);
     await this.decide(() =>
       this.host.connection().send('network.provideResponse', {
-        request: id,
+        request: record.id,
         statusCode: response.status,
         reasonPhrase: response.reasonPhrase,
         headers: response.headers,
@@ -524,10 +530,8 @@ export class BidiNetwork {
       return;
     }
     const record = toRecord(event, tab, event.context, (this.sequence += 1));
-    const previous = this.hops.get(record.id);
-    // The next hop of a redirect ends the previous one: its response has no body to read.
-    previous?.finish('the response redirected');
-    this.hops.delete(record.id);
+    // The next hop of a redirect ends the previous one, which Firefox reports no response for when a route fulfilled it.
+    if (record.redirectCount > 0) this.ended(record.id, record.redirectCount - 1, { failure: REDIRECT_BODY });
     if (!isEventStream(event.request)) {
       const flight: InFlight = { record, ended: false };
       this.inFlight.set(record.id, flight);
@@ -607,39 +611,44 @@ export class BidiNetwork {
     if (tab === undefined || event.context === null || isBrowserFavicon(event.request)) return;
     const record = toRecord(event, tab, event.context, this.sequence);
     if (isEventStream(event.request, event.response)) this.forget(record.id);
-    let finish!: (failure: string | undefined) => void;
-    const done = new Promise<string | undefined>((resolve) => {
+    let finish!: (end: HopEnd) => void;
+    const done = new Promise<HopEnd>((resolve) => {
       finish = resolve;
     });
-    this.hops.get(record.id)?.finish(undefined);
-    this.hops.set(record.id, { done, finish });
+    const key = hopKey(record.id, record.redirectCount);
+    this.hops.get(key)?.finish({ response: event.response });
+    this.hops.set(key, { done, finish });
     const response: ResponseRecord = {
       request: record,
       url: withoutFragment(event.response.url),
       status: event.response.status,
       statusText: event.response.statusText,
       headers: headerRecord(event.response.headers, '\n'),
-      body: () => this.responseBody(record.id, done),
+      body: () => this.responseBody(record.id, key, done),
     };
     for (const listener of Array.from(this.responseListeners)) listener(response);
   }
 
-  /** The body of a response once it finished: the bytes a route provided, else the collector's copy. */
-  private async responseBody(id: string, done: Promise<string | undefined>): Promise<Buffer> {
-    const failure = await done;
-    const provided = this.provided.get(id);
+  /**
+   * The body of a hop's response once it finished: the bytes a route
+   * provided, else the collector's copy. A redirect has none: the collector
+   * keeps one body per request id, the last hop's.
+   */
+  private async responseBody(id: string, key: string, done: Promise<HopEnd>): Promise<Buffer> {
+    const end = await done;
+    if ('response' in end && isRedirect(end.response)) throw new Error(REDIRECT_BODY);
+    const provided = this.provided.get(key);
     if (provided !== undefined) return Buffer.from(provided);
-    if (failure !== undefined) throw new Error(failure);
+    if ('failure' in end) throw new Error(end.failure);
     const collector = this.collector;
     if (collector === undefined) throw new Error('the browser keeps no response bodies (network.addDataCollector failed)');
     const { bytes } = await this.host.connection().send('network.getData', { dataType: 'response', request: id, collector });
     return bytes.type === 'base64' ? Buffer.from(bytes.value, 'base64') : Buffer.from(bytes.value, 'utf8');
   }
 
-  private ended(id: string, _redirectCount: number, failure: string | undefined): void {
+  private ended(id: string, redirectCount: number, end: HopEnd): void {
     this.forget(id);
-    const hop = this.hops.get(id);
-    hop?.finish(failure);
+    this.hops.get(hopKey(id, redirectCount))?.finish(end);
   }
 
   private forget(id: string): void {
@@ -694,6 +703,16 @@ function headerChange(original: readonly Header[], sent: readonly Header[]): Hea
 function changed(headers: readonly Header[], change: HeaderChange): Header[] {
   const replaced = new Set(change.set.map((header) => header.name.toLowerCase()));
   return [...headers.filter((header) => !replaced.has(header.name.toLowerCase()) && !change.dropped.has(header.name.toLowerCase())), ...change.set];
+}
+
+/** The key of one hop of a request: BiDi keeps the request id across redirects and counts the hops. */
+function hopKey(id: string, redirectCount: number): string {
+  return `${id}#${String(redirectCount)}`;
+}
+
+/** Whether a response is a redirect the browser follows: a 3xx status naming where to. */
+function isRedirect(response: ResponseData): boolean {
+  return response.status >= 300 && response.status < 400 && response.headers.some((header) => header.name.toLowerCase() === 'location');
 }
 
 /** A URL without its fragment, which no request sends: the URL the request is for. */

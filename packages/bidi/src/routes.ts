@@ -83,7 +83,7 @@ export class RouteTable {
     if (preflightFor !== undefined) {
       // The request the preflight asks for is routed: the browser must let it through, as Playwright lets it.
       if (this.routes.some((route) => route.matches(record.url) && routeMethodMatches(route.pattern, preflightFor))) {
-        await this.network.provideResponse(record.id, { status: 204, reasonPhrase: 'No Content', headers: preflightHeaders(record), body: Buffer.alloc(0) });
+        await this.network.provideResponse(record, { status: 204, reasonPhrase: 'No Content', headers: preflightHeaders(record), body: Buffer.alloc(0) });
       } else {
         await this.network.continueRequest(record.id);
       }
@@ -138,7 +138,7 @@ function runHandler(request: InterceptedRequest, handler: (route: WebRoute) => v
       fulfill: async (response: RouteFulfillResponse) => {
         const decision = parseFulfill(response, (file) => path.resolve(deps.projectRoot(), file));
         const fulfilled = fulfillResponse(decision, record);
-        await decideWith('fulfill', 'handled', () => network.provideResponse(record.id, fulfilled));
+        await decideWith('fulfill', 'handled', () => network.provideResponse(record, fulfilled));
       },
       continue: async (overrides?: RouteContinueOverrides) => {
         const decision = parseContinue(overrides, record.url, deps.resolveUrl);

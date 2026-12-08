@@ -92,12 +92,29 @@ function requestEvent(id: string, url: string, options: { method?: string; heade
   };
 }
 
-/** A response event's parameters for request `id`. */
-function responseEvent(id: string, url: string, status = 200, statusText = 'OK') {
+/** A response event's parameters for request `id`, at hop `redirectCount`. */
+function responseEvent(id: string, url: string, status = 200, statusText = 'OK', options: { redirectCount?: number; headers?: Record<string, string>; bodySize?: number } = {}) {
   return {
-    ...requestEvent(id, url),
-    response: { url, protocol: 'http/1.1', status, statusText, fromCache: false, headers: [], mimeType: 'text/html', bytesReceived: 0, headersSize: 0, bodySize: 0, content: { size: 0 } },
+    ...requestEvent(id, url, { redirectCount: options.redirectCount ?? 0 }),
+    response: {
+      url,
+      protocol: 'http/1.1',
+      status,
+      statusText,
+      fromCache: false,
+      headers: Object.entries(options.headers ?? {}).map(([name, value]) => ({ name, value: { type: 'string', value } })),
+      mimeType: 'text/html',
+      bytesReceived: 0,
+      headersSize: 0,
+      bodySize: options.bodySize ?? 0,
+      content: { size: options.bodySize ?? 0 },
+    },
   };
+}
+
+/** The fixture context of a wait: the app on http://app.test/ and an operation of `timeoutMs`. */
+function fixtureContext(timeoutMs = 5_000): EngineFixtureContext {
+  return { app: { resolveUrl: (url: string) => new URL(url, 'http://app.test/').href }, operation: () => ({ timeoutMs, signal: new AbortController().signal }) } as unknown as EngineFixtureContext;
 }
 
 /** An HTTP server on a free loopback port that records each request's headers and answers 200. */
@@ -299,8 +316,7 @@ describe('routes', () => {
 describe('waits', () => {
   it("reads a request body Firefox gives only through the collector for waitForRequest and waitForResponse's request", async () => {
     const { network, emit, tab, calls } = await setup('firefox', undefined, { answers: { 'network.getData': { bytes: { type: 'string', value: 'hello=world' } } } });
-    const context = { app: { resolveUrl: (url: string) => new URL(url, 'http://app.test/').href }, operation: () => ({ timeoutMs: 5_000, signal: new AbortController().signal }) } as unknown as EngineFixtureContext;
-    const { members } = networkMembers({ network, shownTab: () => tab, browserName: () => 'firefox', projectRoot: () => process.cwd(), failOnDialog: () => undefined }, context);
+    const { members } = networkMembers({ network, shownTab: () => tab, browserName: () => 'firefox', projectRoot: () => process.cwd(), failOnDialog: () => undefined }, fixtureContext());
     const request = members.waitForRequest('**/submit');
     const response = members.waitForResponse('**/submit');
     await settle();
@@ -309,6 +325,24 @@ describe('waits', () => {
     emit('network.responseStarted', { ...responseEvent('r1', 'http://app.test/submit'), request: requestEvent('r1', 'http://app.test/submit', { method: 'POST', bodySize: 11 }).request });
     expect((await request).postData).toBe('hello=world');
     expect((await response).request.postData).toBe('hello=world');
+  });
+
+  it("reads each redirect hop's own body: the final response's bytes, never a fulfilled redirect's, and none for a redirect", async () => {
+    const { network, emit, tab, calls } = await setup('chromium', undefined, { answers: { 'network.getData': { bytes: { type: 'string', value: 'final' } } } });
+    const { members } = networkMembers({ network, shownTab: () => tab, browserName: () => 'chromium', projectRoot: () => process.cwd(), failOnDialog: () => undefined }, fixtureContext());
+    await members.route('**/next', (each) => each.fulfill({ status: 302, headers: { location: '/final' }, body: 'redirect bytes' }));
+    const redirect = members.waitForResponse('**/next');
+    const final = members.waitForResponse('**/final');
+    await settle();
+    emit('network.beforeRequestSent', requestEvent('r1', 'http://app.test/next', { blocked: true }));
+    await waitUntil(() => calls('network.provideResponse').length === 1);
+    emit('network.responseStarted', responseEvent('r1', 'http://app.test/next', 302, 'Found', { headers: { location: '/final' } }));
+    emit('network.responseCompleted', responseEvent('r1', 'http://app.test/next', 302, 'Found', { headers: { location: '/final' } }));
+    emit('network.beforeRequestSent', requestEvent('r1', 'http://app.test/final', { blocked: true, redirectCount: 1 }));
+    emit('network.responseStarted', responseEvent('r1', 'http://app.test/final', 200, 'OK', { redirectCount: 1 }));
+    emit('network.responseCompleted', responseEvent('r1', 'http://app.test/final', 200, 'OK', { redirectCount: 1, bodySize: 5 }));
+    expect(await (await final).text()).toBe('final');
+    await expect((await redirect).text()).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('unavailable for redirect responses') });
   });
 });
 
