@@ -112,6 +112,9 @@ describe('bidi({ browser: provider }) and bidi({ connect }) config', () => {
   it('refuses two browser sources, Firefox over CDP, and launch settings beside a remote browser', () => {
     expect(() => bidi({ browser: cloud, connect: { cdpEndpoint: () => 'ws://x' } })).toThrow(/two browser sources/);
     expect(() => bidi({ browser: 'firefox', connect: { cdpEndpoint: () => 'ws://x' } })).toThrow(/only Chromium speaks/);
+    expect(() => bidi({ browser: 'chrome' as never, connect: { cdpEndpoint: () => 'ws://x' } })).toThrow(/is 'chromium' or 'firefox'.*not "chrome"/);
+    expect(() => bidi({ browser: null as never, connect: { cdpEndpoint: () => 'ws://x' } })).toThrow(/is 'chromium' or 'firefox'.*not null/);
+    expect(resolveOptions({ browser: 'chromium', connect: { cdpEndpoint: () => 'ws://x' } }).browser).toBe('chromium');
     expect(() => bidi({ browser: cloud, executablePath: '/bin/chrome' })).toThrow(/executablePath \}\) is a launch setting/);
     expect(() => bidi({ connect: { cdpEndpoint: () => 'ws://x' }, args: ['--mute-audio'] })).toThrow(/args \}\) is a launch setting/);
     expect(() => bidi({ browser: cloud, webmcp: true })).toThrow(/--enable-features=WebMCP/);

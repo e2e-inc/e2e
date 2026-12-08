@@ -139,9 +139,10 @@ export function resolveOptions(options: BidiOptions): ResolvedBidiOptions {
   rejectUnknownKeys('bidi()', options, OPTION_KEYS);
   if (options.webmcp !== undefined && typeof options.webmcp !== 'boolean') throw new ConfigurationError('INVALID_CONFIG', `bidi({ webmcp }) must be true or false, got ${JSON.stringify(options.webmcp)}`);
   const remote = resolveRemoteSource(options);
-  // Only a missing value defaults: a null one (from JSON an agent wrote for e2e mcp) is a config error. A provider leases Chromium.
-  const browser = options.browser === undefined || remote !== undefined ? 'chromium' : options.browser;
-  if (browser !== 'chromium' && browser !== 'firefox') throw new ConfigurationError('INVALID_CONFIG', `bidi({ browser }) is 'chromium' or 'firefox' (or a browser provider), not ${JSON.stringify(browser)}`);
+  // Only a missing value defaults: a null one (from JSON an agent wrote for e2e mcp) is a config error. A provider leases Chromium, as does connect.
+  const named = options.browser === undefined || (remote !== undefined && 'provider' in remote) ? 'chromium' : options.browser;
+  if (named !== 'chromium' && named !== 'firefox') throw new ConfigurationError('INVALID_CONFIG', `bidi({ browser }) is 'chromium' or 'firefox' (or a browser provider), not ${JSON.stringify(named)}`);
+  const browser = remote === undefined ? named : 'chromium';
   if (options.executablePath !== undefined && (typeof options.executablePath !== 'string' || options.executablePath.trim() === '')) {
     throw new ConfigurationError('INVALID_CONFIG', 'bidi({ executablePath }) takes the path of a browser executable');
   }
