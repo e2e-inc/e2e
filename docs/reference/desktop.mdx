@@ -727,6 +727,10 @@ which holds more than the accessibility tree.
   the launch to the copy you have open: quit that copy first. A Chromium
   browser runs a second copy when you give it its own profile, with
   `launchArguments: ['--user-data-dir=<directory>']`.
+- An Electron app or a Chromium browser reads its launch arguments as
+  command-line switches, not as user defaults: give them as a list of
+  switches. An object entry becomes `-name value`, which such an app can read
+  as switches of its own.
 
 ### Roles and names
 
