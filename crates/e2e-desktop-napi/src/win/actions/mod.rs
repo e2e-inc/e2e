@@ -632,6 +632,7 @@ fn check(element: &Element, on: bool, guard: &Guard) -> Outcome<()> {
                 if state == wanted {
                     return Ok(());
                 }
+                guard.live("check")?;
             } else if guard.run.cancelled() || Instant::now() >= guard.deadline {
                 return Err(Failure::unconfirmed(codes::TIMEOUT, "check: the action was cancelled or ran out of time before the box showed its state"));
             }
@@ -874,6 +875,7 @@ pub fn press(pid: i32, window: u32, combo: &str, physical: bool, focused_ref: Op
         if focused.as_ref().is_some_and(|entry| !holds_focus(&entry.element)) {
             return Err(lost_focus());
         }
+        guard.live("press")?;
         let target = window_list::focus_window(window_list::owner_thread(hwnd)).filter(|focus| window_list::root(*focus) == hwnd).unwrap_or(hwnd);
         input::post_key(target, &combo)?;
     }
