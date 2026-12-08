@@ -755,7 +755,7 @@ export class SessionHost {
       description: [
         'Open a live session on one target of an e2e project. The reply has the session ID and its tools.',
         "The target's config decides the engine, the app URL or pinned app, and any app command.",
-        'In a project without an e2e config file, pass engine and app: {engine: "@e2e-dev/web", app: {url: "http://localhost:3000"}}.',
+        'In a project without an e2e config file, pass engine and app: {engine: "@e2e-dev/web", app: {url: "http://localhost:3000"}}, or "@e2e-dev/bidi" for WebDriver BiDi.',
         'Pass test to run one test first; the session opens on the screen where it passed or failed, and a failure and its line lead the reply.',
         'To use a held test, pass only attach: {attach: "k3f9"}.',
       ].join(' '),
@@ -793,7 +793,7 @@ export class SessionHost {
           ])
           .optional()
           .describe(
-            'Only where the project has no config file: the engine to open on. A package name calls its default export with no options: "@e2e-dev/web". An object passes options, and an option of this same shape is called first and replaced by its result, which is how an engine gets a device or browser provider: {package: "@e2e-dev/mobile", options: {platform: "ios", device: {package: "@e2e-dev/limrun", export: "limrun", options: {region: "eu"}}}}. Excludes target, config, and test',
+            'Only where the project has no config file: the engine to open on. A package name calls its default export with no options: "@e2e-dev/web" or "@e2e-dev/bidi". An object passes options, and an option of this same shape is called first and replaced by its result, which is how an engine gets a device or browser provider: {package: "@e2e-dev/mobile", options: {platform: "ios", device: {package: "@e2e-dev/limrun", export: "limrun", options: {region: "eu"}}}}. Excludes target, config, and test',
           ),
         app: z
           .looseObject({
@@ -803,7 +803,7 @@ export class SessionHost {
           })
           .optional()
           .describe(
-            "With engine: the app under test, with any key of a config target's app, such as launchArguments, permissions, or command. @e2e-dev/web needs url; @e2e-dev/mobile and @e2e-dev/desktop need bundleId or appPath",
+            "With engine: the app under test, with any key of a config target's app, such as launchArguments, permissions, or command. @e2e-dev/web and @e2e-dev/bidi need url; @e2e-dev/mobile and @e2e-dev/desktop need bundleId or appPath",
           ),
       }).strict(),
       readOnly: false,
