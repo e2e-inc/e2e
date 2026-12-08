@@ -680,15 +680,20 @@ thread handled, and labeled `Ready for Human Review`. "It compiles" and
 `e2e run --ai-trace` records every model call of a run to `.e2e/ai-trace.json`
 as OpenTelemetry spans: one line of OTLP JSON (`TracesData`), attributed by
 the GenAI semantic conventions. One trace per test attempt: the attempt is the
-root span, each agent step an `invoke_agent` span named `<api> "<label>"`,
-each model round trip (an `act` turn, a `waitFor` poll, a judgment repair
-round) a `chat <model>` span with the exact prompt, the tool definitions and
-their JSON schemas, the response, usage, model latency, and provider metadata,
-and each tool the SDK ran an `execute_tool <tool>` span. Recorder:
-`src/internal/ai-trace.ts` (an AI SDK `registerTelemetry` integration,
-attributed through an async-local scope set in `run/execute.ts` and
-`run/steps.ts`; workers drain on `unit-done`); the SDK-message to GenAI-message
-mapping is in `src/internal/ai-trace-content.ts`.
+root span and each agent step a span named `<api> "<label>"`. Below a step the
+spans are the AI SDK's own, written by its OpenTelemetry integration
+(`@ai-sdk/otel`, an optional peer that `--ai-trace` needs installed at the
+release matching `ai`): an `invoke_agent <model>` span per generation (an
+`act` run, a `waitFor` poll, a judgment repair round), a `step <n>` span per
+round, a `chat <model>` span per model call with the exact prompt, the tool
+definitions and their JSON schemas, the response, usage, and provider
+metadata, and an `execute_tool <tool>` span per tool the SDK ran. Recorder:
+`src/internal/ai-trace.ts` registers that integration with a tracer of ours
+(`ai-trace-tracer.ts`) that keeps the spans instead of exporting them, and
+attributes them through an async-local scope set in `run/execute.ts` and
+`run/steps.ts`; workers drain on `unit-done`. Redaction and media omission
+run over the integration's JSON in `src/internal/ai-trace-content.ts`. Do not
+map SDK events to GenAI attributes by hand: the integration owns that.
 
 Never `cat` or Read the file, it is megabytes of resent context. Start wide
 with `jq`, then drill into one span's attribute:
@@ -717,7 +722,7 @@ the fixture project (`tests/integration/agent-ai-trace.test.ts` shows how).
 - Steps replayed from the replay cache make no model call and leave no span; use
   `--no-cache` when you want the whole flow traced.
 - Cost has no GenAI attribute; the AI Gateway's `marketCost` is in each
-  `chat` span's `e2e.response.provider_metadata`, and the `--debug` step
+  `chat` span's `ai.response.providerMetadata`, and the `--debug` step
   table prints dollars.
 - Live view while a suite runs: `npx unbox-ai devtools` in the project
   directory, then `E2E_DEVTOOLS=1 ... test:agent -- --workers 1` (the testbed

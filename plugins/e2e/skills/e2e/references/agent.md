@@ -278,8 +278,10 @@ npx e2e run tests/checkout.e2e.ts --ai-trace   # writes .e2e/ai-trace.json
 
 The trace is OpenTelemetry spans in OTLP JSON, one trace per test attempt
 that called the model (a replayed step leaves no span):
-the attempt, an `invoke_agent` span per agent step, a `chat <model>` span
-per model call, and an `execute_tool <tool>` span per tool. Never read the
+the attempt, a span per agent step, and under it the AI SDK's spans: an
+`invoke_agent <model>` span per generation, a `step <n>` span per round, a
+`chat <model>` span per model call, and an `execute_tool <tool>` span per
+tool. It needs `@ai-sdk/otel` installed next to `ai`. Never read the
 file directly: it is megabytes of resent context. List the spans, then pull
 one attribute of the span whose id you set as `SPAN_ID`:
 

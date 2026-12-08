@@ -128,6 +128,7 @@
     "@ai-sdk/google": "^4.0.0",
     "@ai-sdk/openai": "^4.0.0",
     "@ai-sdk/openai-compatible": "^3.0.0",
+    "@ai-sdk/otel": "^1.0.0",
     "@ai-sdk/xai": "^5.0.0",
     "ai": "^7.0.0"
   },
@@ -144,6 +145,9 @@
     "@ai-sdk/openai-compatible": {
       "optional": true
     },
+    "@ai-sdk/otel": {
+      "optional": true
+    },
     "@ai-sdk/xai": {
       "optional": true
     },
@@ -156,6 +160,7 @@
     "@ai-sdk/google": "4.0.133",
     "@ai-sdk/openai": "4.0.130",
     "@ai-sdk/openai-compatible": "3.0.100",
+    "@ai-sdk/otel": "1.0.191",
     "@ai-sdk/xai": "5.0.57",
     "@e2e-dev/web": "workspace:*",
     "@modelcontextprotocol/client": "2.4.0",
