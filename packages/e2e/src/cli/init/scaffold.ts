@@ -112,13 +112,15 @@ function targetsConfig(engines: NonEmpty<EnginePreset>, app: ScaffoldApp | undef
 /**
  * The example tests. One engine writes `tests/example.e2e.ts`; several write
  * one file per engine, each test scoped to its engine's platform so the other
- * engines' targets skip it.
+ * engines' targets skip it. Engines that share a platform (web and bidi) scope
+ * by target name instead, since a platform would reach both targets.
  */
 function exampleTests(engines: NonEmpty<EnginePreset>, ai: boolean): ScaffoldTest[] {
   const [engine, ...others] = engines;
   if (others.length === 0) return [{ name: 'example', content: engine.example('') + (ai ? engine.aiExample('') : '') }];
   return engines.map((preset) => {
-    const options = `{ platforms: ['${preset.platform}'] }, `;
+    const shared = engines.some((other) => other !== preset && other.platform === preset.platform);
+    const options = shared ? `{ targets: ['${preset.targetName ?? preset.platform}'] }, ` : `{ platforms: ['${preset.platform}'] }, `;
     return { name: preset.file, content: preset.example(options) + (ai ? preset.aiExample(options) : '') };
   });
 }

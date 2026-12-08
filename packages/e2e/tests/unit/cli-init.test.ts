@@ -358,6 +358,12 @@ describe('e2e init', () => {
       name: 'bidi',
       engine: bidi(),`);
     expect(read('tests/bidi.e2e.ts')).toContain("import { test } from '@e2e-dev/bidi';");
+    // Both targets drive the web platform, so each example names its own target.
+    expect(read('tests/web.e2e.ts')).toContain("test('app opens', { targets: ['web'] }, async ({ app, browser }) => {");
+    expect(read('tests/web.e2e.ts')).toContain("// test('the agent drives a flow', { targets: ['web'] }, async ({ app, agent }) => {");
+    expect(read('tests/bidi.e2e.ts')).toContain("test('app opens', { targets: ['bidi'] }, async ({ app, browser }) => {");
+    expect(read('tests/web.e2e.ts')).not.toContain('platforms');
+    expect(read('tests/bidi.e2e.ts')).not.toContain('platforms');
     expect(read('tests/web.e2e.ts')).toContain("import { test } from '@e2e-dev/web';");
   });
 
