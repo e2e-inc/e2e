@@ -95,7 +95,7 @@ export interface BidiBrowserTab {
   isClosed(): boolean;
   /** Makes this the active tab. Rejects with `ACTION_FAILED` when it has closed. */
   activate(): Promise<void>;
-  /** Closes the tab. When it was the active tab, the tab before it becomes active. */
+  /** Closes the tab. When it was the active tab, the tab that opened it becomes active, else the open tab that was active most recently. */
   close(): Promise<void>;
 }
 

@@ -76,6 +76,7 @@ import type { ResolvedBidiOptions } from './options.ts';
 import { ROOT_ID, Tab, type NodeHome } from './tab.ts';
 import { ensureFfmpeg } from './ffmpeg.ts';
 import { Recorder } from './video.ts';
+import { TabHistory } from './tab-history.ts';
 
 /** How long launching the browser and opening its session may take. */
 const LAUNCH_TIMEOUT_MS = 60_000;
@@ -116,13 +117,15 @@ export class BidiSurface {
   private userContext: string | undefined;
   private tabList: Tab[] = [];
   private shown: Tab | undefined;
+  /** Openers and showing order, for the tab shown once the shown one closes. */
+  private readonly history = new TabHistory<Tab>();
   /**
    * How many tabs the engine is creating itself. The created event can come
    * before `browsingContext.create` answers, so while one is pending the
    * events wait in `heldCreations` and are judged once it answered.
    */
   private creating = 0;
-  private heldCreations: { readonly context: string; readonly url: string; readonly userContext: string | undefined }[] = [];
+  private heldCreations: { readonly context: string; readonly url: string; readonly userContext: string | undefined; readonly originalOpener?: string | null }[] = [];
   /** Tabs the engine opened for itself (a restore's storage seeding): never the attempt's. */
   private readonly ownContexts = new Set<string>();
   private readonly dialogs = new DialogRouter();
@@ -366,7 +369,7 @@ export class BidiSurface {
           this.topLevelOf(info.parent)?.addFrame(info.context);
           return;
         }
-        const created = { context: info.context, url: info.url, userContext: info.userContext };
+        const created = { context: info.context, url: info.url, userContext: info.userContext, originalOpener: info.originalOpener };
         if (this.creating > 0) this.heldCreations.push(created);
         else this.adoptPopup(created);
       }),
@@ -382,7 +385,8 @@ export class BidiSurface {
         if (tab === undefined) return;
         tab.closed = true;
         tab.forget();
-        if (this.shown === tab) this.shown = this.tabList[Math.max(0, index - 1)] ?? this.tabList[0];
+        if (this.shown === tab) this.shown = this.history.returnTo(tab, this.tabList);
+        this.history.shown(this.shown);
       }),
       connection.on('browsingContext.userPromptOpened', (info) => {
         if (this.topLevelOf(info.context) === undefined) return;
@@ -419,11 +423,12 @@ export class BidiSurface {
   }
 
   /** A top-level context nothing of the engine's created: a tab the app opened (window.open, a link with a target), the attempt's, shown only when asked. */
-  private adoptPopup(info: { readonly context: string; readonly url: string; readonly userContext: string | undefined }): void {
+  private adoptPopup(info: { readonly context: string; readonly url: string; readonly userContext: string | undefined; readonly originalOpener?: string | null }): void {
     if (info.userContext !== this.userContext || this.ownContexts.has(info.context)) return;
     if (this.tabList.some((tab) => tab.context === info.context)) return;
     const tab = new Tab(this.connection(), info.context);
     this.tabList.push(tab);
+    this.history.opened(tab, info.originalOpener === null || info.originalOpener === undefined ? undefined : this.topLevelOf(info.originalOpener));
     void this.sizeTab(tab).catch(() => undefined);
     this.attempt?.navigation(`the app opened a new tab${info.url === '' || info.url === 'about:blank' ? '' : ` at ${info.url}`}`);
   }
@@ -563,6 +568,7 @@ export class BidiSurface {
     const tab = await this.newTab(generation);
     if (generation !== this.generation) throw superseded();
     this.shown = tab;
+    this.history.shown(tab);
   }
 
   /** Opens a blank tab in the attempt's user context, while `generation` holds it. */
@@ -673,6 +679,7 @@ export class BidiSurface {
         throw cause;
       }
       this.shown = tab;
+      this.history.shown(tab);
       for (const each of old) await budget.send(() => this.closeContext(each));
     });
   }
@@ -951,19 +958,20 @@ export class BidiSurface {
       await this.connection().send('browsingContext.activate', { context: tab.context }).catch(() => undefined);
       if (tab.closed) throw new TestError('ACTION_FAILED', `tab ${String(index + 1)} closed while it was being shown`);
       this.shown = tab;
+      this.history.shown(tab);
     });
     await this.traceShown();
   }
 
-  /** Closes the tab at `index`; the one before it is shown next. */
+  /** Closes the tab at `index`; its opener is shown next, else the tab shown most recently. */
   async closeTab(index: number, operation: OperationContext): Promise<void> {
     const tab = this.tabList[index];
     if (tab === undefined) throw noTab(index, this.tabList.length);
     if (this.tabList.length === 1) throw new TestError('ACTION_FAILED', 'the last open tab cannot be closed');
     await withBudget(operation, 'close tab', async () => {
-      const position = this.tabList.indexOf(tab);
       await this.closeContext(tab);
-      if (this.shown === tab) this.shown = this.tabList[Math.max(0, position - 1)];
+      if (this.shown === tab) this.shown = this.history.returnTo(tab, this.tabList);
+      this.history.shown(this.shown);
     });
     await this.traceShown();
   }
@@ -993,17 +1001,18 @@ export class BidiSurface {
       // As in `restart`: a teardown after the tab's last check leaves nothing to show.
       if (generation !== this.generation) throw superseded();
       this.shown = tab;
+      this.history.shown(tab);
       return tab;
     });
   }
 
-  /** Closes one tab, any one: the shown one next is the one before it. */
+  /** Closes one tab, any one: the shown one next is its opener, else the tab shown most recently. */
   async closeOne(tab: Tab, operation: OperationContext): Promise<void> {
     if (tab.closed) return;
-    const position = this.tabList.indexOf(tab);
     await withBudget(operation, 'close tab', async () => {
       await this.closeContext(tab);
-      if (this.shown === tab) this.shown = this.tabList[Math.max(0, position - 1)] ?? this.tabList[0];
+      if (this.shown === tab) this.shown = this.history.returnTo(tab, this.tabList);
+      this.history.shown(this.shown);
     });
   }
 
@@ -1025,6 +1034,7 @@ export class BidiSurface {
     });
     if (opened === undefined) throw invalidState('the tab was lost');
     this.shown = opened;
+    this.history.shown(opened);
     return opened;
   }
 

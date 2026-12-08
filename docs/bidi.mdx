@@ -285,6 +285,9 @@ controls `Date`, `performance`, timers, and animation frames in every tab and
 frame of the attempt, and survives navigation and `app.clearState()`. Web
 workers keep the real time.
 
+When the active tab closes, the tab that opened it becomes active, else the
+open tab that was active most recently, as on `@e2e-dev/web`.
+
 Sessions work too: a setup test's `session.save()` keeps the user context's
 cookies, and the `localStorage` and IndexedDB of every origin the attempt
 loaded, open or not. A restore replaces them. The saved session has the web
