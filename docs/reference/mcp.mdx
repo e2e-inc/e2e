@@ -749,7 +749,9 @@ result if it's still connected.
 
 [`run_code`](#run_code) gets the engine's fixture over the held test's app,
 as a normal session's code does, so a desktop window's `activate()` there
-changes the window the test reads after it resumes.
+changes the window the test reads after it resumes. Its `request` is the
+built-in one, even when the held test overrides `request` with
+`test.extend()`: the code's calls are the session's, not the test's.
 
 The report and trace record the test's own steps. App logs and screen
 updates from an attached call can appear in the trace if they arrive after
