@@ -462,10 +462,8 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
   const selectors = [...readSelectors(expression, new Set())];
   const roles = anyPart(expression, isRoleQuery);
   const read = await capture({ tab, context, mode: 'all', enterFrames: framed, selectors, roles, deadline }, tab.context, [], LOCATE_ID_BLOCK);
-  const order = new Map<string, number>();
   const byId = new Map<string, SemanticNode>();
   const index = (node: SemanticNode): void => {
-    order.set(node.ref.id, order.size);
     byId.set(node.ref.id, node);
     for (const child of node.children ?? []) index(child);
   };
@@ -473,25 +471,24 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
   const offTree = (node: SemanticNode): boolean => read.ariaHidden.has(node.ref.id);
   const answers = new Map<string, ReadonlySet<string>>();
   for (const [selector, ids] of read.selected) answers.set(selector, ids);
-  const position = (node: SemanticNode): number => order.get(node.ref.id) ?? Number.MAX_SAFE_INTEGER;
   /**
-   * A selector's matches among `candidates`. A selector the test wrote
-   * answers in document order within one document, `scope`, as a page query
-   * does: never in a frame's document inside it. A mark carries the matches
-   * already resolved, in their own order: a selector run from a `within`
-   * locator's matches comes in Playwright's order, which is not always
-   * document order.
+   * A selector's matches among `candidates`, in the order the page found
+   * them, which is Playwright's and not always document order: a chain
+   * (`.row >> > .price` under nested rows) or a selector run from a
+   * `within` locator's matches lists what the first match reaches, then
+   * what the next one adds, so `nth` picks what it picks on
+   * `@e2e-dev/web`. A selector the test wrote answers within one document,
+   * `scope`, as a page query does: never in a frame's document inside it. A
+   * mark carries the matches already resolved, in their own document.
    */
   const answerIn =
     (scope: string) =>
     (selector: string, candidates: readonly SemanticNode[]): readonly SemanticNode[] => {
       const ids = answers.get(selector);
       if (ids === undefined) return [];
-      if (selector.startsWith(FRAME_MARK)) {
-        const pool = new Map(candidates.map((node) => [node.ref.id, node]));
-        return [...ids].flatMap((id) => pool.get(id) ?? []);
-      }
-      return candidates.filter((node) => ids.has(node.ref.id) && read.documentOf.get(node.ref.id) === scope).toSorted((a, b) => position(a) - position(b));
+      const pool = new Map(candidates.map((node) => [node.ref.id, node]));
+      const marked = selector.startsWith(FRAME_MARK);
+      return [...ids].flatMap((id) => (marked || read.documentOf.get(id) === scope ? (pool.get(id) ?? []) : []));
     };
   let frames = 0;
   const pruned = new Map<string, readonly SemanticNode[]>();

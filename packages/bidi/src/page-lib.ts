@@ -202,7 +202,7 @@ export interface ReadAnswer {
   readonly title: string;
   readonly baseURI: string;
   readonly viewport: { readonly width: number; readonly height: number };
-  /** The ids of the elements each selector matched, by selector, in document order. */
+  /** The ids of the elements each selector matched, by selector, in the order the selector found them: Playwright's, not always document order. */
   readonly selected: Record<string, string[]>;
   /** How many elements each selector matched in the whole document, read or not: a read cut at its node cap lists only some. */
   readonly counts: Record<string, number>;

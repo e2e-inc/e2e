@@ -407,6 +407,28 @@ describe('locateInTab', () => {
     expect(await locate({ kind: 'index', index: 0, source: scoped })).toEqual(['tail']);
   });
 
+  it('keeps the order the page found a selector\'s matches in, for a position too', async () => {
+    const page = fakePage({
+      top: {
+        nodes: [
+          node({ parent: -1, role: 'document' }),
+          node({ parent: 0, role: 'group', name: 'row' }),
+          node({ parent: 1, role: 'paragraph', name: 'outer' }),
+          node({ parent: 1, role: 'group', name: 'nested row' }),
+          node({ parent: 3, role: 'paragraph', name: 'inner' }),
+          node({ parent: 1, role: 'paragraph', name: 'tail' }),
+        ],
+        ids: ['1', '2', '3', '4', '5', '6'],
+        // `.row >> > .price` under nested rows: what the first row reaches, then what the nested one adds.
+        selected: { '.row >> > .price': ['3', '6', '5'] },
+      },
+    });
+    const chain: LocatorExpression = { kind: 'selector', selector: '.row >> > .price' };
+    const locate = async (expression: LocatorExpression): Promise<(string | undefined)[]> => (await locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), expression, Date.now() + 5_000)).nodes.map((found) => found.name);
+    expect(await locate(chain)).toEqual(['outer', 'tail', 'inner']);
+    expect(await locate({ kind: 'index', index: 1, source: chain })).toEqual(['tail']);
+  });
+
   it('reads again when a scoped selector matches what the read never listed', async () => {
     const page = fakePage({
       top: {

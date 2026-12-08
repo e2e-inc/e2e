@@ -138,6 +138,10 @@ test.describe('selector syntax', { platforms: ['web'] }, () => {
     // What the first row reaches, then what the next one adds: under nested rows, not document order.
     expect(await ids(browser.locator(':scope > .price', { within: rows }))).toEqual(['outer', 'tail', 'inner', 'last']);
     expect(await ids(browser.locator(':scope > .price', { within: rows }).nth(1))).toEqual(['tail']);
+    // A chain answers in the same order, for nth() and all() as for nth=.
+    expect(await ids(browser.locator('.row >> > .price'))).toEqual(['outer', 'tail', 'inner', 'last']);
+    expect(await ids(browser.locator('.row >> > .price').nth(1))).toEqual(['tail']);
+    expect(await ids(browser.locator('.row >> > .price >> nth=1'))).toEqual(['tail']);
   });
 
   test('runs a scoped selector inside the frame of its within locator', async ({ browser }) => {
