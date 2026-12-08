@@ -127,6 +127,21 @@ export async function suppressNativeContextMenu(connection: BidiConnection, user
   await connection.send('script.addPreloadScript', { functionDeclaration: NO_NATIVE_CONTEXT_MENU_PRELOAD, userContexts: [userContext] });
 }
 
+/**
+ * Keeps a page from registering a service worker, as Playwright's
+ * `serviceWorkers: 'block'` does for `@e2e-dev/web`: `register` resolves
+ * with nothing and warns. A worker answers its page's requests from its own
+ * cache, without the configured headers.
+ */
+const NO_SERVICE_WORKER_PRELOAD = `() => {
+  if (globalThis.ServiceWorkerContainer) ServiceWorkerContainer.prototype.register = async () => { console.warn('Service Worker registration blocked by e2e: the target sets headers'); };
+}`;
+
+/** Blocks service worker registration in the pages of `userContext` (`NO_SERVICE_WORKER_PRELOAD`). */
+export async function blockServiceWorkers(connection: BidiConnection, userContext: string): Promise<void> {
+  await connection.send('script.addPreloadScript', { functionDeclaration: NO_SERVICE_WORKER_PRELOAD, userContexts: [userContext] });
+}
+
 /** The library's entries, by name, with the arguments each takes and what it answers. */
 export interface PageLibrary {
   /**

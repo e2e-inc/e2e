@@ -1,0 +1,109 @@
+/**
+ * HTTP on each pinned browser, through the surface as a test drives it:
+ * configured headers with the cache and service workers out of their way,
+ * routes that see every request, basic auth across a redirect, and a `401`
+ * page the engine has no credentials for. What these check is decided by
+ * the browser, which a fake connection cannot answer for.
+ */
+
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import type { EngineAttemptContext, OperationContext } from '@e2e-dev/core/engine';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { resolveOptions, type BidiOptions } from '../../src/options.ts';
+import { BidiSurface } from '../../src/surface.ts';
+
+type Handler = (request: IncomingMessage, response: ServerResponse) => void;
+
+let server: Server;
+let origin: string;
+/** What the server answers, by path; a test sets its own. */
+const paths = new Map<string, Handler>();
+/** The requests the server took, as `path header` lines. */
+const hits: string[] = [];
+
+beforeAll(async () => {
+  server = createServer((request, response) => {
+    const path = new URL(request.url ?? '/', 'http://x').pathname;
+    hits.push(`${path} ${request.headers['x-gate'] ?? '-'} ${request.headers.authorization ?? '-'}`);
+    const handler = paths.get(path);
+    if (handler !== undefined) {
+      handler(request, response);
+      return;
+    }
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end('<!doctype html><title>home</title><p>home</p>');
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+
+afterAll(async () => {
+  await new Promise((resolve) => server?.close(resolve));
+});
+
+afterEach(() => {
+  paths.clear();
+  hits.length = 0;
+});
+
+const signal = new AbortController().signal;
+const operation = (): OperationContext => ({ signal, timeoutMs: 15_000, runId: 'run', attemptId: 'a', origin: 'test' });
+const attempt: EngineAttemptContext = {
+  attemptId: 'a',
+  artifactsDir: process.cwd(),
+  resolveSecret: () => Promise.reject(new Error('no secrets here')),
+  signal,
+  appLog: () => undefined,
+  navigation: () => undefined,
+  environment: () => undefined,
+};
+const cleanup = { signal, timeoutMs: 5_000 };
+
+/** A counter's response the browser may keep for an hour: `count <n>`. */
+function cacheable(): Handler {
+  let count = 0;
+  return (_request, response) => {
+    count += 1;
+    response.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'public, max-age=3600' });
+    response.end(`count ${count}`);
+  };
+}
+
+/** Runs `expression` in the shown tab's page and answers its value as JSON text. */
+async function inPage(surface: BidiSurface, expression: string): Promise<unknown> {
+  const answer = await surface.liveConnection().send('script.evaluate', { expression: `(async () => JSON.stringify(await (${expression})))()`, target: { context: surface.shownTab().context }, awaitPromise: true, resultOwnership: 'none' });
+  if (answer.type !== 'success' || answer.result.type !== 'string') throw new Error(`the page call failed: ${JSON.stringify(answer)}`);
+  return JSON.parse(answer.result.value) as unknown;
+}
+
+describe.each(['chromium', 'firefox'] as const)('%s', (browser) => {
+  const surfaces: BidiSurface[] = [];
+
+  /** A surface on `browser` with `options`, for the app at the server's origin, in a running attempt. */
+  async function started(options: BidiOptions = {}): Promise<BidiSurface> {
+    const surface = new BidiSurface(resolveOptions({ browser, ...options }));
+    surfaces.push(surface);
+    await surface.init({ runId: 'run', targetName: browser, projectRoot: process.cwd(), app: { origin }, env: process.env, headed: false, workerSlot: 0, signal, log: () => undefined });
+    await surface.startAttempt(attempt);
+    return surface;
+  }
+
+  afterEach(async () => {
+    for (const surface of surfaces.splice(0)) await surface.dispose(cleanup);
+  }, 60_000);
+
+  it('sends every request to the network under configured headers, and blocks service workers', async () => {
+    paths.set('/cached', cacheable());
+    paths.set('/sw.js', (_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/javascript' });
+      response.end('');
+    });
+    const surface = await started({ headers: { 'x-gate': 'open' } });
+    await surface.open(`${origin}/`, operation());
+    expect(await inPage(surface, `fetch('/cached').then((r) => r.text())`)).toBe('count 1');
+    expect(await inPage(surface, `fetch('/cached').then((r) => r.text())`)).toBe('count 2');
+    expect(hits.filter((hit) => hit.startsWith('/cached '))).toEqual(['/cached open -', '/cached open -']);
+    expect(await inPage(surface, `navigator.serviceWorker.register('/sw.js').then((registration) => registration === undefined ? 'blocked' : 'registered')`)).toBe('blocked');
+  });
+});

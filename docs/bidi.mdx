@@ -154,6 +154,11 @@ the password: a tab that was already open in a browser `connect` attaches
 to gets neither. Pass the password as `secrets.get(name)` to keep it out of
 reports, logs, and model input.
 
+With `headers` set, the browser's HTTP cache is off and pages can't register
+a service worker, as on the web engine, so neither answers a request without
+the headers. The cache setting covers the whole browser, so on a browser
+`connect` attaches to, the user's own tabs lose the cache too.
+
 ### Permissions
 
 `app.permissions` sets each permission for the app's origin in every

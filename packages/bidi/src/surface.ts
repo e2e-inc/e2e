@@ -61,7 +61,8 @@ import { HttpCredentials } from './http-auth.ts';
 import { withLibraryCheck } from './install/host-libraries.ts';
 import { doctorBrowser, ensureBrowser, installedExecutable, pinnedVersion } from './install/index.ts';
 import { launchBrowser, type LaunchedBrowser } from './launch/launch.ts';
-import { installPreloadScripts, suppressNativeContextMenu } from './page-lib.ts';
+import { blockServiceWorkers, installPreloadScripts, suppressNativeContextMenu } from './page-lib.ts';
+import { CacheBypass } from './cache-behavior.ts';
 import { RemoteBrowsers } from './remote.ts';
 import { webmcpLaunch } from './webmcp.ts';
 import { PageSetup } from './page-setup.ts';
@@ -188,6 +189,8 @@ export class BidiSurface {
   readonly credentials: HttpCredentials;
   /** `browser.clock`: the attempt's page clock. */
   readonly clock: AttemptClock;
+  /** The browser's HTTP cache: bypassed under configured `headers`, and while the attempt has routes. */
+  private readonly cache = new CacheBypass(() => this.connection());
 
   constructor(private readonly options: ResolvedBidiOptions) {
     this.viewport = options.viewport;
@@ -199,6 +202,7 @@ export class BidiSurface {
       userContext: () => this.userContext,
       addPreload: (declaration) => this.setup.addPreload(declaration),
     });
+    if (options.headers !== undefined) this.cache.require('headers');
   }
 
   // --- run and worker lifecycle ---
@@ -337,6 +341,8 @@ export class BidiSurface {
     try {
       await this.follow(browser);
       this.stopListening.push(await this.credentials.attach(browser.connection));
+      this.cache.browserStarted();
+      await this.cache.sync();
     } catch (cause) {
       await browser.close();
       this.browser = undefined;
@@ -596,6 +602,7 @@ export class BidiSurface {
     this.userContext = userContext;
     await installPreloadScripts(connection, userContext);
     if (this.options.browser === 'firefox') await suppressNativeContextMenu(connection, userContext);
+    if (this.options.headers !== undefined) await blockServiceWorkers(connection, userContext);
     await this.setup.install(connection, userContext);
     await this.network.attach(userContext);
     await this.downloads.allow(connection, userContext, this.remote?.downloads());
