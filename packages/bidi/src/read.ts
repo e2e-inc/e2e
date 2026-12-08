@@ -465,13 +465,41 @@ function countedNone(expression: LocatorExpression, counts: Readonly<Record<stri
 }
 
 /**
- * A filter's `has` or `hasNot` locator as it reads inside each match. One
- * that goes through a frame is `INVALID_LOCATOR`, as Playwright refuses it:
- * it would look for an element of another document inside each match.
+ * `expression` without its first `count` frame parts, along the path
+ * `framesAlong` reads.
  */
-function innerLocator(inner: LocatorExpression): LocatorExpression {
-  if (framesAlong(inner).length > 0) throw new TestError('INVALID_LOCATOR', 'the locator given to filter({ has }) or filter({ hasNot }) goes through a frame the filtered locator is not in; build it from the same frame');
-  return inner;
+function withoutFrames(expression: LocatorExpression, count: number): LocatorExpression {
+  if (count === 0) return expression;
+  switch (expression.kind) {
+    case 'frame':
+      return withoutFrames(expression.source, count - 1);
+    case 'query':
+    case 'selector':
+      return expression.scope === undefined ? expression : { ...expression, scope: withoutFrames(expression.scope, count) };
+    case 'filter':
+    case 'index':
+      return { ...expression, source: withoutFrames(expression.source, count) };
+    case 'union':
+      return { ...expression, left: withoutFrames(expression.left, count), right: withoutFrames(expression.right, count) };
+  }
+}
+
+/**
+ * A filter's `has` or `hasNot` locator as it reads inside each match of
+ * `source`. One built through the frames `source` goes through, as
+ * `frameLocator('#f').locator('b')` for a filter of
+ * `frameLocator('#f').locator('li')`, starts inside them, where the matches
+ * already are, as Playwright reads it. One that still goes through a frame
+ * is `INVALID_LOCATOR`, as Playwright refuses it: it would look for an
+ * element of another document inside each match.
+ */
+function innerLocator(inner: LocatorExpression, source: LocatorExpression): LocatorExpression {
+  const outer = framesAlong(source);
+  const frames = framesAlong(inner);
+  const shared = outer.length <= frames.length && outer.every((selector, index) => frames[index] === selector) ? outer.length : 0;
+  const stripped = withoutFrames(inner, shared);
+  if (framesAlong(stripped).length > 0) throw new TestError('INVALID_LOCATOR', 'the locator given to filter({ has }) or filter({ hasNot }) goes through a frame the filtered locator is not in; build it from the same frame');
+  return stripped;
 }
 
 /** Whether a resolve that found nothing on a read cut at its node cap shows `expression` is absent: `readWhole` or `countedNone`. */
@@ -700,8 +728,8 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
         if (part.has !== undefined || part.hasNot !== undefined || byText) oneDocument(source, scope);
         // `has` and `hasNot` look inside each match, so in the document the matches are in.
         const inside = documentIn(source) ?? scope;
-        const has = part.has === undefined ? undefined : innerLocator(part.has);
-        const hasNot = part.hasNot === undefined ? undefined : innerLocator(part.hasNot);
+        const has = part.has === undefined ? undefined : innerLocator(part.has, part.source);
+        const hasNot = part.hasNot === undefined ? undefined : innerLocator(part.hasNot, part.source);
         const matchesOf = (searched: LocatorExpression): readonly SemanticNode[] => resolveExpression(searched, rootsOf(inside, root), { textQuery: 'text', offTree, selector: answerIn(inside) });
         if (byText) {
           // Playwright tests an element's whole text (its text nodes and its descendants', joined with nothing between), so the page answers: a descendant's own text matching is not the element's.
@@ -712,7 +740,7 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
           source = markOf(matches.filter((node) => kept.has(node.ref.id)), inside);
         }
         const { hasText: _hasText, hasNotText: _hasNotText, has: _has, hasNot: _hasNot, ...rest } = part;
-        if (hasFromEachMatch(part)) {
+        if ((has !== undefined && anyPart(has, searchesFromRoot)) || (hasNot !== undefined && anyPart(hasNot, searchesFromRoot))) {
           // A selector or a scope in the inner locator is searched from each match, so the inner locator is resolved once per match, under it.
           const holds = async (inner: LocatorExpression, match: SemanticNode): Promise<boolean> => {
             const found = await rewrite(inner, inside, match);

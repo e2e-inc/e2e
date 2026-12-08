@@ -52,6 +52,7 @@ function readContext(): ReadContext {
 }
 
 const css = (selector: string, scope?: LocatorExpression): LocatorExpression => ({ kind: 'selector', selector, ...(scope === undefined ? {} : { scope }) });
+const frame = (selector: string, source: LocatorExpression): LocatorExpression => ({ kind: 'frame', selector, source });
 
 describe.each(['chromium', 'firefox'] as const)('locate on %s', (name) => {
   let browser: LaunchedBrowser;
@@ -86,5 +87,13 @@ describe.each(['chromium', 'firefox'] as const)('locate on %s', (name) => {
     expect(await ids({ kind: 'filter', source: items, has: css('xpath=//section') })).toEqual(['inner-section']);
     expect(await ids({ kind: 'filter', source: items, has: css('b') })).toEqual(['outer-section', 'inner-section']);
     expect(await ids({ kind: 'filter', source: items, hasNot: css('section b') })).toEqual(['outer-section', 'plain']);
+  });
+
+  it('reads a filter({ has }) locator built through the same frame as the filtered one inside that frame', async () => {
+    const items = frame('#f', css('li'));
+    expect(await ids({ kind: 'filter', source: items, has: frame('#f', css('b')) })).toEqual(['bold']);
+    expect(await ids({ kind: 'filter', source: items, hasNot: frame('#f', css('b')) })).toEqual(['quiet']);
+    // A locator through a frame the filtered one is not in looks for an element of another document.
+    await expect(ids({ kind: 'filter', source: css('li'), has: frame('#f', css('b')) })).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
   });
 });
