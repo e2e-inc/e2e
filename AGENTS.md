@@ -21,9 +21,11 @@ There is no separate spec. The code is the contract, pinned in three places:
   wire change edits the schema, both fixtures, and the producer in one review.
 - Security invariants are the list under Gotchas below, enforced by tests in
   `tests/integration/agent-policy.test.ts` and the secret-ledger unit tests.
-- Behavior changes update the matching `docs/**/*.mdx` page in the same
-  change, including "not implemented yet" callouts, and `skills/e2e/` when the
-  changed surface is described there. The site builds from `main`, so a page
+- Behavior changes update the docs in the same change, including "not
+  implemented yet" callouts, and `skills/e2e/` when the changed surface is
+  described there. Edge cases and fix details go in the `docs/reference/`
+  entry; a guide changes only where it is now wrong or a feature is new
+  (`authoring-docs`, "Where a fact goes"). The site builds from `main`, so a page
   marks an API that isn't on npm yet with the version that will ship it,
   "Available from `e2e` 0.27.0." (`authoring-docs`, "Unreleased APIs");
   `scripts/check-docs-versions.ts` (in `pnpm docs:check`) fails on a version
@@ -182,21 +184,25 @@ the way a user would.
 - `packages/electron` - the published `@e2e-dev/electron` package: the
   Electron engine, contributing the `electron` fixture, and the reference
   for an engine built outside this repository (ENG-892): it imports
-  `@e2e-dev/core/engine` and nothing else at run time: it starts the binary
+  `@e2e-dev/core/engine` and the shared reader (`@e2e-dev/dom`), nothing
+  else, at run time: it starts the binary
   and speaks the DevTools protocol itself (`src/cdp/`, typed by
   `devtools-protocol`), never another engine or an automation library. What it needs from core becomes public
   contract (`expressionSelectors` came from it). `app.open()` launches the project's `electron`
   package on `app.appPath` (or `executablePath`) with a private
   `--user-data-dir` per attempt; `prepare` downloads the Electron binary,
-  since Electron 45 has no install script. Reads join
-  `Accessibility.getFullAXTree` and one `DOMSnapshot` on backend node ids
-  (`src/tree.ts`, pure, tested on a captured read); actions run in an
+  since Electron 45 has no install script. Reads run the
+  shared reader (`@e2e-dev/dom`) in the page's own world, with the scripts
+  it depends on registered before a new window's first document runs its
+  own, though not for a window that was open before the engine attached
+  (`src/locate.ts`, `holdNewWindows` in `src/devtools.ts`), and frames are not entered; a
+  node id resolves to a backend node id on demand; actions run in an
   isolated world and send trusted input; the page-side code is typed
   functions in `src/in-page/`, sent as source text (`toString()`) and tested
   in Chromium (`tests/integration/`). Windows are the tabs. Screenshots
   mask password fields and nested documents, and are withheld when the DOM
   snapshot finds one inside a closed shadow root, which no mask reaches
-  (`unmaskableCount`, independent of the accessibility tree). The app gets
+  (`unmaskableCount`, independent of the read). The app gets
   only a few variables of the run's environment (`INHERITED_ENV` in
   `src/app-process.ts`) and `electron({ env })`. A window that shows a local
   file outside the app's directory is not observed, traced, or captured
@@ -243,7 +249,7 @@ the way a user would.
   that never imports the other engine (`@e2e-dev/testmu` and
   `@e2e-dev/testmu/web`).
   Its docs page under `docs/integrations/` ships with the vendor's logo on
-  its overview card (`authoring-docs`, "Vendor logos");
+  its overview card (`authoring-docs`, "Vendor pages");
   `scripts/check-docs-logos.ts` fails `pnpm docs:check` without it.
 - `packages/notte` - the published `@e2e-dev/notte` package: Notte cloud
   browsers for the web engine, `attempt` scope only, with a marker-file
@@ -427,10 +433,10 @@ the way a user would.
   job in `spec.yml` runs it under xvfb, beside the package's integration tests
   (`pnpm test:electron-testbed` by hand).
 - `apps/dom-conformance` (`@e2e-dev/dom-conformance`, private) - the golden
-  observations: the fixture pages read through `@e2e-dev/web`'s and
-  `@e2e-dev/bidi`'s readers and compared (see "Golden observations" below).
-  It imports both engines' `src/` by path, which only a private workspace
-  may do: neither engine depends on the other.
+  observations: the fixture pages read through `@e2e-dev/web`'s,
+  `@e2e-dev/bidi`'s, and `@e2e-dev/electron`'s readers and compared (see
+  "Golden observations" below). It imports the engines' `src/` by path,
+  which only a private workspace may do: no engine depends on another.
 - `examples/` — standalone user-facing projects, one per technology
   (`with-vite`, `with-next`, `with-astro`, `with-angular`, `with-expo`, `with-swiftui`,
   `with-compose`, `with-kotlin-multiplatform`, `with-flutter`, `with-maui`), each the same
@@ -459,10 +465,10 @@ the way a user would.
   `npm`, `pnpm`, and `bun` blocks, which the site syncs site-wide, enforced
   by `scripts/check-docs-package-managers.ts`).
   `docs/ja/`, `docs/zh/`, `docs/cs/`, `docs/es/`, `docs/pt/`, `docs/hi/`,
-  `docs/fr/`, `docs/pl/`, `docs/id/`, and `docs/uk/` hold the Japanese,
+  `docs/fr/`, `docs/pl/`, `docs/id/`, `docs/uk/`, and `docs/ko/` hold the Japanese,
   Simplified Chinese, Czech, Spanish, Brazilian Portuguese, Hindi, French,
-  Polish, Indonesian, and Ukrainian translations, one page per English page at
-  the same path, with the tab and group labels in
+  Polish, Indonesian, Ukrainian, and Korean translations, one page per English
+  page at the same path, with the tab and group labels in
   `docs/<language>/navigation.json`. Translations are best
   effort: keep the English pages current in every change, and leave the
   translations to lag behind, since no contributor is expected to update a
@@ -501,11 +507,19 @@ the way a user would.
   API mapping, so a mapping change edits the guide, not the skill. Installed
   with `npx skills add e2e-inc/e2e --skill migrate-to-e2e`; not shipped
   in the package and not read by `e2e guide`.
+- `skills/desktop-computer-use/`: a consumer skill that has a coding agent
+  use a desktop app on the user's computer (open it, click, type, read a
+  result) over `e2e mcp` with no project: `open_session {engine:
+  "@e2e-dev/desktop", app}`. `SKILL.md` and its description name no OS;
+  `references/<os>.md` holds one file per OS the desktop engine supports
+  (how to name an app, setup, limits), so a new OS adds one file and one
+  table row. Installed with `npx skills add e2e-inc/e2e --skill
+  desktop-computer-use`; not shipped in the package and not read by
+  `e2e guide`.
 - `.dev/skills/` — the skills we use to work on this repo (`authoring-docs`,
   `babysit`, `merge-risk`, `pr-review`, `pr-walkthrough`, `ship-pr`, `verify`,
-  `writing-pr`). `pr-review` is written for the `e2e-oss-bot` too: its agent
-  writes `review.json`, and `scripts/bot/post.ts` checks and posts it. No
-  workflow runs the bot yet.
+  `writing-pr`). `pr-review` is what the `e2e-oss-bot` account follows on its
+  scheduled runs: to change how the bot reviews, change that file.
   `npx skills add e2e-inc/e2e` offers only `skills/*`: its default scan never looks in `.dev/`, and it skips
   `.claude/skills/<name>`, the relative symlink to each that agents load
   them through, because it does not follow symlinked directories. Its
@@ -561,7 +575,8 @@ pnpm test:web-benchmark   # builds, then runs the real CLI against the benchmark
 Focused work:
 
 ```bash
-pnpm --filter @e2e-dev/core run build && pnpm --filter e2e run build
+pnpm exec turbo run build --filter=e2e                # e2e and what it builds against, cached
+pnpm exec turbo run test --filter=@e2e-dev/web        # builds what the tests need, then runs them
 pnpm --filter e2e run test:unit                       # unit only; needs @e2e-dev/core built
 pnpm --filter e2e exec vitest run tests/unit/scheduler.test.ts
 pnpm --filter e2e exec vitest run -t 'name fragment'
@@ -569,14 +584,41 @@ pnpm --filter @e2e-dev/web run test
 pnpm --filter @e2e-dev/testbed run test:headed
 ```
 
-- Package `test` scripts do **not** build. Root `build` and `test` order the
-  packages explicitly rather than relying on topological sort, because `e2e`
-  devDepends on the web engine for its browser-backed integration tests
-  while the engine optionally peer-depends on `e2e` — pnpm reports that cycle
-  on every install. `@e2e-dev/core` builds first: `e2e` and every engine compile
-  against its `dist`.
-- `pnpm typecheck` runs `build` first, then per-package `typecheck`. The
-  package `typecheck` covers `tests/**`, which is what makes
+- Package `test` scripts do **not** build; `turbo run test` does. Root
+  `build` and `typecheck` run through [Turborepo](https://turborepo.com)
+  (`turbo.json`), which orders the packages by their manifests and caches
+  each task's output in `.turbo/` (gitignored). `e2e` devDepends on the web
+  engine for its browser-backed integration tests while the engine
+  devDepends on `e2e`, a cycle turbo warns about on every run.
+  `packages/e2e/turbo.json` breaks it for `build`: `e2e` builds after
+  `@e2e-dev/core` only, since its `src/` imports no engine, and every engine
+  then builds after `e2e`. The same file lists what `e2e`'s build copies
+  from the repository root (README, `skills/e2e`, the English docs pages, the
+  sibling manifests behind `sibling-versions.json`), so a change there misses
+  the cache. A build step that reads a new file outside its package adds it
+  to the task's `inputs`, or turbo restores a stale `dist`. The same goes
+  for a `typecheck` that imports another package's sources by path:
+  `apps/dom-conformance` does, so its `turbo.json` turns its cache off.
+- `test` tasks are never cached (`cache: false`): they read Chromium,
+  devices, and model keys that no hash covers. `envMode` is `loose`, so every
+  task sees the whole environment.
+- CI shares builds through Turborepo's remote cache on Vercel: the
+  `TURBO_TEAM` variable in each workflow's `env`, the `TURBO_TOKEN` secret
+  only on the steps that run turbo, so installs and tests never see it. A new
+  step that runs `pnpm run build` or `pnpm typecheck` gets the token too;
+  one that also runs other checks, like `pnpm check`, does not.
+  `TURBO_CACHE` makes only a push to main write and every other run read.
+  That is a client setting: Vercel has no read-only token, so a same-repository
+  pull request's code can still write with the token it gets.
+  `release.yml` and `examples.yml` have no token, so what publishes is always
+  built from source.
+- A cache hit restores a task's outputs over what is on disk and deletes
+  nothing, so a file a newer build wrote stays beside the older build's. The
+  `release` and `canary` scripts build with `--force`, which runs every build
+  script and with it the cleanup each starts with; pass it yourself when a
+  stray file in `dist` matters.
+- `pnpm typecheck` runs each package's `typecheck` after the builds it
+  depends on. The package `typecheck` covers `tests/**`, which is what makes
   `tests/types/sdk-types.ts` a test.
 - Integration tests need Chromium: `pnpm --filter @e2e-dev/web exec
   playwright-core install chromium`. The web engine's `prepare` hook
@@ -610,9 +652,9 @@ thread handled, and labeled `Ready for Human Review`. "It compiles" and
 - `## Verified` states whether the change was run locally, what was seen in
   up to three bullets, and what was not run. The evidence: a main-vs-branch
   table for fixes, the `pnpm bench:ab` output in a fold for a perf claim or
-  a runner, agent, or engine change, a `pnpm record:terminal` recording
-  when terminal output or UI changes, and the run's video for on-screen
-  behavior.
+  a change to the runner, the agent loop, or an engine, a `pnpm record:terminal`
+  recording when terminal output or UI changes, and the run's video for
+  on-screen behavior.
 - Open every PR through the `ship-pr` skill (`.dev/skills/ship-pr`):
   checks, verification, fresh-context self-review, the PR, then the
   `babysit` skill (`.dev/skills/babysit`) until the label is on. Asking
@@ -722,9 +764,10 @@ the fixture project (`tests/integration/agent-ai-trace.test.ts` shows how).
 `apps/dom-conformance` reads the cross-check fixture pages, and three frame
 pages of its own (`src/fixtures.ts`), through each DOM engine's intake
 (`src/intakes.ts`: web on Playwright, bidi on the same Chromium build, bidi
-on Firefox) and keeps what the in-page reader answered, before any host
+on Firefox, electron in a window of its pinned Electron) and keeps what the in-page reader answered, before any host
 projection, beside the tree the projection built. `pnpm test:dom` runs it,
-and so does the `web` leg of `spec.yml`.
+and so does the `web` leg of `spec.yml`, under `xvfb-run` for the Electron
+window.
 
 - `goldens/<page>.json` is web's read of a page. Any change fails.
 - `expected/<intake>.txt` lists how another intake reads the pages
@@ -809,7 +852,7 @@ output, shell, and size. `.gif` renders inside a markdown table, `.mp4` and
 with `origin/main` (a worktree under the system temp directory, installed and
 built once per commit) and the working tree, in pairs in a seeded random
 order, and prints a markdown table for the PR body. Use it for any perf claim
-and before and after a change to the runner, the agent loop, or an engine:
+or a change to the runner, the agent loop, or an engine:
 
 ```bash
 pnpm bench:ab -- tests-agent/control-inventory.e2e.ts --config e2e.agent.config.ts
@@ -915,8 +958,9 @@ trees, on both platforms, without a device.
   suites gate a pull request at deterministic speed and cost; a lenient run
   (iOS, the `live` passes below) calls the model for a step with no
   recording. On a pull request they run for this
-  repository's branches only, since a fork's has no key; the merge queue runs
-  them, with the key, for every queued pull request the change reaches.
+  repository's branches only, since a fork's has no key; with the key, the
+  merge queue runs the web one and a push to main the mobile one for every
+  change they reach.
   Re-record with the package's `test:agent` and commit the changed entries in
   the same pull request as the scenario change.
   The web benchmark's agent job runs with `--strict-cache`, so a recording a
@@ -1082,8 +1126,12 @@ trees, on both platforms, without a device.
   iOS simulator and an Android emulator (KVM on x64 Linux); `docs.yml`
   checks the docs. All four run on pull requests and in the merge queue
   (`merge_group`), which is the merge gate: auto-merge enqueues, and the
-  queue merges only when every check is green on the queued tree. Each
-  of the four ends in a `<workflow> gate` job, the only checks the `Main`
+  queue merges only when every check is green on the queued tree. The
+  queue catches what breaks when a pull request's base has moved, so it
+  runs a fast subset: `spec` keeps `check`, the testbed, and `pnpm test` on
+  Node 26 only, and runs a failed `test` leg once more before it fails;
+  `mobile` runs no suite. A push to main runs every `spec` job, and the
+  mobile suites when the push reaches them. Each of the four ends in a `<workflow> gate` job, the only checks the `Main`
   ruleset requires (`spec gate`, `benchmark gate`, `mobile gate`, `docs
   gate`); it fails when any job it needs failed or was cancelled and passes
   over a skipped one, so a new job gates merges once it is in its gate's
@@ -1094,9 +1142,9 @@ trees, on both platforms, without a device.
   merge would wait forever. A suite that cannot run (the agentic ones on a
   fork's or Dependabot's pull request, which get no model key) is skipped at
   the job level, never at the step level, so it boots no device for nothing.
-  A push to main runs `spec` and the web benchmark; `mobile` only rebuilds
-  the Expo app on a cache miss, since main's caches are the ones every pull
-  request restores. A new build input or benchmark dependency goes into
+  A push to main runs `spec`, the web benchmark, and the mobile suites, which
+  also save the Expo app on a cache miss, since main's caches are the ones
+  every pull request restores. A new build input or benchmark dependency goes into
   `filters.yml` in the same change. Every workflow
   pins actions by SHA; keep new actions SHA-pinned. Jobs run on
   GitHub's standard hosted runners, which are free for a public repository.

@@ -34,6 +34,8 @@ export interface EngineSessionsOptions {
   readonly hostId?: string | undefined;
   readonly sessionStore: SessionStore;
   readonly headed: boolean;
+  /** Whether the worker serves a live `e2e mcp` session; see `EngineInitInfo.liveSession`. */
+  readonly liveSession?: boolean | undefined;
   /** This worker's slot among the target's workers; see `EngineInitInfo.workerSlot`. */
   readonly workerSlot: number;
   /** This worker's environment; see `EngineInitInfo.env`. */
@@ -43,6 +45,13 @@ export interface EngineSessionsOptions {
   readonly events?: { onNotice?(message: string): void };
   /** Values of services started by the worker's entry point for the `services` fixture. Empty when omitted. */
   readonly services?: Readonly<Record<string, unknown>> | undefined;
+  /**
+   * Takes what stops sharing an ended attempt's secrets, in place of running
+   * it at the attempt's end: a test that closed a session it opened can go on
+   * reading screens that show what the session knew, so its owner runs it
+   * when the test ends.
+   */
+  readonly holdSecrets?: ((release: () => void) => void) | undefined;
 }
 
 /**
@@ -145,6 +154,7 @@ export class EngineSessions {
             app: engineAppInfo(this.target.app),
             env: this.options.env,
             headed: this.options.headed,
+            ...(this.options.liveSession === true ? { liveSession: true } : {}),
             workerSlot: this.options.workerSlot,
             signal,
             log: (line) => this.options.events?.onNotice?.(`${this.target.name} worker ${String(this.options.workerSlot)}: ${line}`),
@@ -336,7 +346,11 @@ export class EngineSessions {
       'CLEANUP_TIMEOUT',
       NEVER_ABORTS,
       (signal) => session.close(this.op(attemptId, this.config.cleanupTimeout, signal)),
-    ).finally(() => releaseSessionLedger(session));
+    ).finally(() => {
+      const release = (): void => releaseSessionLedger(session);
+      if (this.options.holdSecrets === undefined) release();
+      else this.options.holdSecrets(release);
+    });
   }
 
   /**
