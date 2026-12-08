@@ -221,7 +221,47 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
     throw invalid(`unclosed ${open} in ${JSON.stringify(text)}`);
   };
 
-  /** A CSS string token's value: its quotes removed and each escaped character kept. */
+  /**
+   * A CSS string token's value, as Playwright's CSS tokenizer decodes the
+   * argument of a pseudo-class (CSS Syntax, "consume a string token"): a hex
+   * escape is one to six hex digits and the one whitespace that ends it
+   * (`"\\68 ello"` is `hello`), a code point past U+10FFFF is U+FFFD, an
+   * escaped line break is removed, and any other escaped character is kept.
+   */
+  const cssString = (text: string): string => {
+    const inner = text.substring(1, text.length - 1);
+    let out = '';
+    let index = 0;
+    while (index < inner.length) {
+      const c = inner[index]!;
+      index += 1;
+      if (c !== '\\') {
+        out += c;
+        continue;
+      }
+      const next = inner[index];
+      if (next === undefined) continue;
+      if (next === '\n' || next === '\r' || next === '\f') {
+        index += next === '\r' && inner[index + 1] === '\n' ? 2 : 1;
+        continue;
+      }
+      const hex = /^[0-9a-fA-F]{1,6}/.exec(inner.substring(index, index + 6));
+      if (hex === null) {
+        out += next;
+        index += 1;
+        continue;
+      }
+      index += hex[0].length;
+      const value = parseInt(hex[0], 16);
+      out += String.fromCodePoint(value > 0x10ffff ? 0xfffd : value);
+      const after = inner[index];
+      if (after === '\r' && inner[index + 1] === '\n') index += 2;
+      else if (after === ' ' || after === '\t' || after === '\n' || after === '\r' || after === '\f') index += 1;
+    }
+    return out;
+  };
+
+  /** A quoted `text=` body's value, as Playwright's `cssUnquote` reads it: its quotes removed and each escaped character kept, a hex escape too. */
   const unquoteCss = (text: string): string => {
     const inner = text.substring(1, text.length - 1);
     let out = '';
@@ -251,7 +291,7 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
       if (arg === '') throw invalid(`:${name}() has an empty argument`);
       const quote = arg[0];
       if ((quote !== '"' && quote !== "'") || endOfString(arg, 0) !== arg.length) throw invalid(`:${name}() takes quoted strings, not ${arg}`);
-      args.push(unquoteCss(arg));
+      args.push(cssString(arg));
     };
     while (index < text.length) {
       const c = text[index];

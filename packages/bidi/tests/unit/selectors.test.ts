@@ -289,6 +289,20 @@ describe('querySelectorAll in the page', () => {
     expect(query('#\\31 a', document)).toEqual(['1a']);
   });
 
+  it('decodes the escapes of a text pseudo-class argument as a CSS string, as Playwright does', () => {
+    const document = build([['html', {}, ['div', { id: 'd' }, ['p', { id: 'h' }, 'hello'], ['p', { id: 'x' }, '68 ello']]]]);
+    // A hex escape takes up to six digits and one whitespace after them.
+    expect(query('p:has-text("\\68 ello")', document)).toEqual(['h']);
+    expect(query('p:text-is("\\000068ello")', document)).toEqual(['h']);
+    expect(query('p:text("\\68\\65llo")', document)).toEqual(['h']);
+    expect(query('p:text-matches("^\\68\tel+o$")', document)).toEqual(['h']);
+    // An escaped line break is removed; any other escaped character is itself.
+    expect(query('p:text-is("hel\\\nlo")', document)).toEqual(['h']);
+    expect(query('p:text-is("he\\l\\lo")', document)).toEqual(['h']);
+    // A text= body keeps each escaped character as Playwright's cssUnquote does, a hex digit too.
+    expect(query('text="\\68 ello"', document)).toEqual(['x']);
+  });
+
   it('reads U+00A0 as part of an identifier, never as a combinator', () => {
     const document = build([['html', {}, ['div', { id: 'd' }, ['button', { id: 'tier\u00a0one' }], ['button', { id: 'one' }]]]]);
     expect(query('#tier\u00a0one', document)).toEqual(['tier\u00a0one']);
