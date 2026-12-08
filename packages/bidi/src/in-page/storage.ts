@@ -6,7 +6,8 @@
  * serialized form (`keyEncoded`, `valueEncoded`): dates, typed arrays,
  * maps, sets, and the rest. Sent as source text (`toString()`), so each
  * function is self-contained and names nothing outside its body but the
- * page's globals.
+ * page's globals; `state.ts` binds the built-ins among them that the preload
+ * script copies (`JSON`, `Map`, ...) to that copy.
  */
 
 /**

@@ -10,6 +10,7 @@ import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ensureBrowser, type BrowserName } from '../../src/install/index.ts';
 import { launchBrowser, type LaunchedBrowser } from '../../src/launch/launch.ts';
+import { installPreloadScripts } from '../../src/page-lib.ts';
 import { captureState, readState, restoreState, type SeedTabs } from '../../src/state.ts';
 
 let server: Server;
@@ -151,5 +152,26 @@ describe.each(['chromium', 'firefox'] as const)('saved storage on %s', (browserN
     } finally {
       paths.delete('/framed');
     }
+  });
+
+  it('saves and restores the storage of a page that replaced JSON', async () => {
+    /** A user context whose pages run the engine's preload scripts, then replace `JSON` before their own scripts would. */
+    const replacing = async (): Promise<string> => {
+      const { userContext } = await browser.connection.send('browser.createUserContext', {});
+      await installPreloadScripts(browser.connection, userContext);
+      await browser.connection.send('script.addPreloadScript', { functionDeclaration: '() => { window.JSON = undefined; }', userContexts: [userContext] });
+      return userContext;
+    };
+    const saving = await replacing();
+    const tab = await openTab(saving);
+    await browser.connection.send('script.evaluate', { expression: `localStorage.setItem('mode', 'light')`, target: { context: tab }, awaitPromise: false });
+    const state = await captureState(browser.connection, saving, { contexts: [tab], origins: [], tabs: seedTabs(saving), browser: browserName });
+    expect(readState(state).origins).toEqual([{ origin, localStorage: [{ name: 'mode', value: 'light' }], indexedDB: [] }]);
+
+    const restoring = await replacing();
+    await restoreState(browser.connection, restoring, readState(state), seedTabs(restoring));
+    const after = await openTab(restoring);
+    const read = await browser.connection.send('script.evaluate', { expression: `typeof JSON + ' ' + localStorage.getItem('mode')`, target: { context: after }, awaitPromise: false });
+    expect(read).toMatchObject({ type: 'success', result: { type: 'string', value: 'undefined light' } });
   });
 });

@@ -341,8 +341,9 @@ longer: about a second for 60,000 elements.
 The engine's page code reads the JavaScript built-ins (`Map`, `JSON`, `Event`,
 and the DOM classes it tests elements against) as they were before the
 page's own scripts ran, so a page that replaces one, such as
-`window.Map = 1`, still lets locators and actions work. `@e2e-dev/web` fails
-there with `EVALUATE_FAILED`.
+`window.Map = 1` or `window.JSON = undefined`, still lets locators, actions,
+and `session.save()` work. `@e2e-dev/web` fails there with
+`EVALUATE_FAILED`.
 
 `browser.clock` works as [on the web engine](/reference/web#clock): it
 controls `Date`, `performance`, timers, and animation frames in every tab and

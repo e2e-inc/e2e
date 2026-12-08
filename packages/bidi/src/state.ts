@@ -16,6 +16,7 @@ import type { Network, Storage } from 'webdriver-bidi-protocol';
 import { sameSiteOf } from './cookies.ts';
 import { collectStorage, restoreStorage } from './in-page/storage.ts';
 import type { BrowserName } from './install/index.ts';
+import { PRISTINE } from './page-lib.ts';
 import { BidiError, type BidiConnection } from './protocol/connection.ts';
 
 /** The web engine's format, which this engine writes. */
@@ -25,8 +26,22 @@ const STATE_VERSION = 1;
 const LEGACY_FORMAT = 'e2e-bidi-storage';
 const LEGACY_VERSION = 1;
 
-const COLLECT = collectStorage.toString();
-const RESTORE = restoreStorage.toString();
+/**
+ * The built-ins the storage halves name that the preload script keeps a
+ * copy of. Each half runs with these bound to that copy, so a page that
+ * replaces one (`window.JSON = undefined`) still saves and restores.
+ */
+const STORAGE_GLOBALS = ['JSON', 'Object', 'Array', 'Number', 'String', 'Error', 'Promise', 'Map', 'Set', 'URL', 'RegExp', 'Uint8Array', 'atob'] as const;
+const PRISTINE_BINDINGS = `const { ${STORAGE_GLOBALS.join(', ')} } = ${PRISTINE};`;
+
+const COLLECT = `async function () {
+  ${PRISTINE_BINDINGS}
+  return await (${collectStorage.toString()})();
+}`;
+const RESTORE = `async function (origin, json) {
+  ${PRISTINE_BINDINGS}
+  return await (${restoreStorage.toString()})(origin, json);
+}`;
 
 /** A cookie as the saved session keeps it, in the web engine's shape. */
 interface SavedCookie {
