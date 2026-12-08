@@ -14,7 +14,7 @@
 
 import { test, type Browser } from '@e2e-dev/web';
 import { expect } from 'e2e';
-import { content, CROSS, PREFIX } from './helpers.ts';
+import { content, CROSS, onBidiFirefox, PREFIX } from './helpers.ts';
 
 const EMPTY_PAGE = `${PREFIX}/empty.html`;
 
@@ -77,6 +77,7 @@ test.describe('page request continue', { platforms: ['web'], tags: ['playwright'
   });
 
   test('should override request url', async ({ browser }) => {
+    test.skip(onBidiFirefox, 'Firefox refuses route.continue({ url }) (Bugzilla 2014825)');
     await browser.route('**/foo', (route) => route.continue({ url: `${PREFIX}/global-var.html` }));
     const [response] = await Promise.all([browser.waitForResponse(/\/(foo|global-var\.html)$/), browser.goto(`${PREFIX}/foo`)]);
     expect(response.url).toBe(`${PREFIX}/global-var.html`);
@@ -121,6 +122,7 @@ test.describe('page request continue', { platforms: ['web'], tags: ['playwright'
   });
 
   test('should override method along with url', async ({ browser }) => {
+    test.skip(onBidiFirefox, 'Firefox refuses route.continue({ url }) (Bugzilla 2014825)');
     await browser.route('**/foo', (route) => route.continue({ url: `${PREFIX}/cors-echo`, method: 'POST' }));
     await browser.goto(`${PREFIX}/foo`);
     expect((await served(browser)).method).toBe('POST');

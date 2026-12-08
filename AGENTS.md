@@ -227,9 +227,12 @@ the way a user would.
   sees (`tests/unit/page-lib.test.ts` parses it). An HTML drag from a
   `draggable` element is trusted on Chromium, intercepted and sent through
   the DevTools passthrough (`src/html-drag.ts`), and fired in the page,
-  untrusted, on Firefox. The testbed runs a subset of its suite on it with
+  untrusted, on Firefox. The testbed runs its whole suite on it with
   `pnpm --filter @e2e-dev/testbed test:bidi` (`E2E_BIDI_BROWSER=firefox` for
-  Firefox); no CI job runs it yet.
+  Firefox), and `spec.yml`'s `testbed-bidi` job gates on both browsers. A
+  test that meets a Firefox limit `docs/bidi.mdx` lists is marked
+  `test.fail(onBidiFirefox, reason)`, or `test.skip` when it fails with
+  `UNSUPPORTED_CAPABILITY` (`apps/testbed/tests/helpers.ts`).
 - `packages/core/src/engine/protocol/` - the engine protocol: the engine
   contract as LSP-style JSON-RPC (`connectEngine` client, `serveEngine`
   server, spawn/socket/loopback transports), so an engine can run in

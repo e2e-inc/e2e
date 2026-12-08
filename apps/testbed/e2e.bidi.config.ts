@@ -14,8 +14,10 @@ import base from './e2e.config.ts';
  * subset of `web()`'s with the same names, so the files run unchanged.
  */
 const browser = process.env.E2E_BIDI_BROWSER === 'firefox' ? 'firefox' : 'chromium';
-// Lets a test whose `fail` mark records a limit of `@e2e-dev/web` that bidi() does not share drop the mark here; the workers inherit it.
+// Lets a test whose `fail` mark records a limit of `@e2e-dev/web` that bidi() does not share drop the mark here, and one that meets a
+// Firefox limit of bidi() mark itself (`onBidiFirefox` in tests/helpers.ts); the workers inherit both.
 process.env.E2E_TESTBED_ENGINE = 'bidi';
+process.env.E2E_TESTBED_BROWSER = browser;
 
 export default {
   projectId: base.projectId,

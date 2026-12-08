@@ -409,12 +409,9 @@ jobs:
           key: e2e-bidi-${{ matrix.browser }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/bidi/src/install/builds.ts') }}
       - name: Install ${{ matrix.browser }}
         run: node packages/bidi/dist/bin.js install ${{ matrix.browser }} --with-deps --only-shell
-      # Report-only until the suite passes on BiDi (ENG-1707: today Playwright
-      # selector chains, role states, and some keys still fail on both
-      # browsers). Then delete this line, so a failure fails the gate; the
-      # install above already does.
+      # The Firefox limits docs/bidi.mdx lists are expected failures there
+      # (`onBidiFirefox` in apps/testbed/tests/helpers.ts).
       - name: Testbed on BiDi
-        continue-on-error: true
         run: pnpm --filter @e2e-dev/testbed test:bidi
         env:
           E2E_BIDI_BROWSER: ${{ matrix.browser }}

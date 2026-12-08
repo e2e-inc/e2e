@@ -33,7 +33,7 @@
 
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
-import { content, CROSS } from './helpers.ts';
+import { content, CROSS, onBidiFirefox } from './helpers.ts';
 
 /** Two animation frames and a task, Playwright's `rafraf`, so a pending tap has had its chance. */
 const giveItAChanceToClick = '() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 0))))';
@@ -654,6 +654,7 @@ test.describe('page click', { platforms: ['web'], tags: ['playwright'] }, () => 
   });
 
   test('should click if opened select covers the button', async ({ browser }) => {
+    test.fail(onBidiFirefox, 'on Firefox the tap after a tap that opened a <select> closes its list and reaches nothing else');
     await browser.goto(content(`
       <div>
         <select>

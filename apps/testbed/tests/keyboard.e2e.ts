@@ -16,7 +16,7 @@
 
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
-import { content, CROSS } from './helpers.ts';
+import { content, CROSS, onBidiFirefox } from './helpers.ts';
 
 /** Records the last keydown in `window.lastEvent`, Playwright's `captureLastKeydown`. */
 const captureLastKeydown = `() => {
@@ -70,6 +70,7 @@ test.describe('page keyboard', { platforms: ['web'], tags: ['playwright'] }, () 
   });
 
   test('should not type text with Alt modifier', async ({ browser }) => {
+    test.fail(onBidiFirefox, 'a key pressed while Alt is held still types its character on Firefox');
     await browser.goto(content('<input><textarea></textarea><div contenteditable></div>'));
     for (const locator of [browser.locator('input'), browser.locator('textarea'), browser.locator('div')]) {
       await locator.focus();
@@ -112,6 +113,7 @@ test.describe('page keyboard', { platforms: ['web'], tags: ['playwright'] }, () 
   });
 
   test('should report shiftKey', async ({ browser }) => {
+    test.fail(onBidiFirefox, 'a key pressed while Alt is held still types its character on Firefox, so a keypress follows the keydown');
     await browser.goto('/input/keyboard.html');
     const keyboard = browser.keyboard;
     const codeForKey = { 'Shift': 16, 'Alt': 18, 'Control': 17 };
@@ -324,6 +326,7 @@ test.describe('page keyboard', { platforms: ['web'], tags: ['playwright'] }, () 
   });
 
   test('should type numpad digits with Shift', async ({ browser }) => {
+    test.fail(onBidiFirefox, 'with Shift held, Firefox presses a numpad key\'s navigation key, as the WebDriver spec reads it, not its digit');
     await browser.goto(content('<textarea></textarea>'));
     const textarea = browser.locator('textarea');
     await textarea.focus();
@@ -352,6 +355,7 @@ test.describe('page keyboard', { platforms: ['web'], tags: ['playwright'] }, () 
   });
 
   test('should press audio and media control keys', async ({ browser }) => {
+    test.skip(onBidiFirefox, 'WebDriver has no key code for the media keys, which only Chromium presses, through its DevTools protocol');
     await browser.goto(content('<input autofocus>'));
     await browser.locator('input').focus();
     await browser.evaluate(captureLastKeydown);
@@ -438,6 +442,7 @@ test.describe('page keyboard', { platforms: ['web'], tags: ['playwright'] }, () 
   });
 
   test('should support MacOS shortcuts', async ({ browser }) => {
+    test.fail(onBidiFirefox, 'on macOS, Firefox takes a text editing chord as keys only, not as its editing command');
     test.skip(!isMac);
     await browser.goto('/input/textarea.html');
     await browser.locator('textarea').pressSequentially('some text');

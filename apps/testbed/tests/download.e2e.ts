@@ -33,7 +33,7 @@ import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 import fs from 'node:fs';
 import path from 'node:path';
-import { asset, content, PREFIX } from './helpers.ts';
+import { asset, content, onBidiFirefox, PREFIX } from './helpers.ts';
 
 /** `/respond` answering with `headers` and `body`. */
 function respond(headers: Record<string, string>, body = 'Hello world'): string {
@@ -116,6 +116,7 @@ test.describe('download event', { platforms: ['web'], tags: ['playwright'] }, ()
   });
 
   test('should report alt-click downloads', async ({ browser }) => {
+    test.fail(onBidiFirefox, 'an Alt+click on a link follows it on Firefox, where Chromium downloads its target');
     await browser.goto('/empty.html');
     await browser.goto(content(`<a href="${PREFIX}${respond({ 'content-type': 'application/octet-stream' })}">download</a>`));
     const download = await browser.waitForDownload(() => browser.locator('a').tap({ modifiers: ['Alt'] }));

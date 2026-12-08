@@ -10,7 +10,7 @@ import { expect } from 'e2e';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { asset, content, failure, PREFIX } from './helpers.ts';
+import { asset, content, failure, onBidiFirefox, PREFIX } from './helpers.ts';
 
 const EMPTY_PAGE = `${PREFIX}/empty.html`;
 
@@ -156,6 +156,7 @@ test.describe('page set input files', { platforms: ['web'], tags: ['playwright']
   });
 
   test('should upload a folder', async ({ browser }) => {
+    test.skip(onBidiFirefox, 'Firefox\'s WebDriver BiDi file upload takes files only, not a directory');
     await browser.goto('/input/folderupload.html');
     const dir = path.join(outputDir(), 'file-upload-test');
     fs.mkdirSync(dir, { recursive: true });

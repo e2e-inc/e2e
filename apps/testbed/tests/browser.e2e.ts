@@ -1,6 +1,6 @@
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
-import { content } from './helpers.ts';
+import { content, onBidiFirefox } from './helpers.ts';
 
 test.describe('browser fixture', { platforms: ['web'], tags: ['browser'] }, () => {
   test.beforeEach(async ({ app }) => {
@@ -132,6 +132,7 @@ test('offline fails the page\'s requests and navigations until the test goes bac
 });
 
 test('emulated media reaches the page\'s own @media rules, from the first paint on', { platforms: ['web'], tags: ['browser'] }, async ({ app, screen, browser }) => {
+  test.skip(onBidiFirefox, 'Firefox\'s WebDriver BiDi cannot emulate prefers-reduced-motion, so emulateMedia({ reducedMotion }) is refused');
   await browser.emulateMedia({ colorScheme: 'dark' });
   await app.open('/browser');
   await expect(screen.getByLabel('Media')).toHaveText('dark, full motion');

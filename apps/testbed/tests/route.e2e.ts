@@ -26,7 +26,7 @@
 
 import { test, type WebRoute } from '@e2e-dev/web';
 import { expect } from 'e2e';
-import { content, CROSS, PREFIX } from './helpers.ts';
+import { content, CROSS, onBidiFirefox, PREFIX } from './helpers.ts';
 
 const EMPTY_PAGE = `${PREFIX}/empty.html`;
 
@@ -260,6 +260,7 @@ test.describe('page route', { platforms: ['web'], tags: ['playwright'] }, () => 
   });
 
   test('should fail navigation when aborting main resource', async ({ browser }) => {
+    test.fail(onBidiFirefox, 'Firefox reports an aborted navigation as NS_ERROR_ABORT, not net::ERR_FAILED');
     await browser.route('**/*', (route) => route.abort());
     const error = await browser.goto(EMPTY_PAGE).catch((caught: Error) => caught);
     expect(error).toBeTruthy();
@@ -406,6 +407,7 @@ test.describe('page route', { platforms: ['web'], tags: ['playwright'] }, () => 
   });
 
   test('should support cors with GET', async ({ browser }) => {
+    test.fail(onBidiFirefox, 'Firefox rejects a refused fetch() with "NetworkError when attempting to fetch resource.", not "Failed to fetch"');
     await browser.goto(EMPTY_PAGE);
     await browser.route('**/cars*', async (route) => {
       const headers = { 'access-control-allow-origin': route.request.url.endsWith('allow') ? '*' : 'none' };
@@ -452,6 +454,7 @@ test.describe('page route', { platforms: ['web'], tags: ['playwright'] }, () => 
   });
 
   test('should respect cors overrides', async ({ browser }) => {
+    test.fail(onBidiFirefox, 'Firefox rejects a refused fetch() with "NetworkError when attempting to fetch resource.", not "Failed to fetch"');
     await browser.goto(EMPTY_PAGE);
     await browser.route('**/something', (route) => route.fulfill({
       contentType: 'text/plain',
