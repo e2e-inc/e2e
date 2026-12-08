@@ -180,6 +180,20 @@ describe('renderGithubWorkflow', () => {
     expect((gitlabJob(renderGitlabPipeline({ ...base, manager: 'bun', lockfile: 'bun.lockb' }))['cache'] as Node)['key']).toEqual({ files: ['bun.lockb'] });
   });
 
+  it("installs and caches the BiDi engine's browsers in place of Playwright's, or both", () => {
+    const bidi = githubJob(renderGithubWorkflow({ ...base, browserEngines: ['bidi'] }));
+    expect(bidi.step('Install browsers')['run']).toBe('npx e2e-bidi install chromium --with-deps --only-shell');
+    expect(bidi.uses('actions/cache')!['with']).toEqual({ path: '~/.cache/e2e-bidi', key: "e2e-bidi-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}" });
+    const both = githubJob(renderGithubWorkflow({ ...base, manager: 'pnpm', browserEngines: ['bidi', 'web'] }));
+    expect(both.step('Install browsers')['run']).toBe('pnpm exec e2e-web install chromium --with-deps\npnpm exec e2e-bidi install chromium --with-deps --only-shell\n');
+    expect(both.uses('actions/cache')!['with']).toEqual({
+      path: '~/.cache/ms-playwright\n~/.cache/e2e-bidi\n',
+      key: "browsers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}",
+    });
+    // No engine named is the template's own.
+    expect(renderGithubWorkflow({ ...base, browserEngines: [] })).toBe(renderGithubWorkflow(base));
+  });
+
   it('keeps a folder name with a space as one value', () => {
     expect(githubJob(renderGithubWorkflow({ ...base, projectDir: 'my app', installDir: 'my app' })).job['defaults']).toEqual({ run: { 'working-directory': 'my app' } });
   });
@@ -288,6 +302,18 @@ describe('renderGitlabPipeline', () => {
     expect((job['script'] as string[]).slice(0, 2)).toEqual(['npm install --global bun', 'bun install --frozen-lockfile']);
     expect((job['script'] as string[]).at(-1)).toBe('bunx e2e run --target web --reporter list,junit');
     expect((job['cache'] as Node)['paths']).toEqual(['.cache/ms-playwright/']);
+  });
+
+  it("installs the BiDi engine's browsers and caches them inside the project", () => {
+    const text = renderGitlabPipeline({ ...base, browserEngines: ['bidi'] });
+    const job = (parse(text) as Record<string, Node>)['e2e-web']!;
+    expect(job['variables']).toEqual({ E2E_BIDI_BROWSERS_PATH: '$CI_PROJECT_DIR/.cache/e2e-bidi' });
+    expect(text).toContain('    # GitLab caches only paths inside the project.\n    E2E_BIDI_BROWSERS_PATH:');
+    expect((job['cache'] as Node)['paths']).toEqual(['.cache/e2e-bidi/', '.npm/']);
+    expect(job['script']).toEqual(['npm ci --cache .npm --prefer-offline', 'npx e2e-bidi install chromium --with-deps --only-shell', 'npx e2e run --reporter list,junit']);
+    const both = (parse(renderGitlabPipeline({ ...base, browserEngines: ['web', 'bidi'] })) as Record<string, Node>)['e2e-web']!;
+    expect(both['variables']).toEqual({ PLAYWRIGHT_BROWSERS_PATH: '$CI_PROJECT_DIR/.cache/ms-playwright', E2E_BIDI_BROWSERS_PATH: '$CI_PROJECT_DIR/.cache/e2e-bidi' });
+    expect((both['cache'] as Node)['paths']).toEqual(['.cache/ms-playwright/', '.cache/e2e-bidi/', '.npm/']);
   });
 
   it('renames every job, and what the phone jobs extend, beside a pipeline that has one of the names', () => {

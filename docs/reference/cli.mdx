@@ -110,7 +110,7 @@ bunx e2e init --yes --gateway openrouter --skills .agents/skills --mcp .mcp.json
 | `[directory]` | Where to scaffold; created when missing. Default: the working directory. |
 | `-y`, `--yes` | Skips the prompts. Each answer not given as a flag takes its default: Web engine, Vercel AI Gateway, skill and MCP config in both locations, no CI pipeline, no install. |
 | `--example [name]` | Starts from an example app: `with-vite`, `with-next`, `with-astro`, `with-angular`, `with-expo`, `with-swiftui`, `with-compose`, `with-kotlin-multiplatform`, `with-flutter`, `with-maui`, or `with-electron`. The `with-` prefix is optional. Without a name, lists them to pick from. See [Starting from an example](#starting-from-an-example). |
-| `--engine <ids>` | The engines for a new config: `web`, `mobile`, `electron`, or `desktop`. Comma-separated or repeated; `web,mobile` writes a target for each. Default: asked. |
+| `--engine <ids>` | The engines for a new config: `web`, `bidi`, `mobile`, `electron`, or `desktop`. Comma-separated or repeated; `web,mobile` writes a target for each. `bidi` is available from `e2e` 0.27.0. Default: asked. |
 | `--gateway <id>` | Who runs agent steps in a new config: `vercel`, `openrouter`, `openai-compatible`, `claude-code`, `codex`, `chatgpt`, `copilot`, `opencode-console`, `grok`, or `none`. `claude-code` and `codex` write a [coding agent](/subscriptions#use-your-coding-agent) as the `executor`, and are available from `e2e` 0.27.0. Default: asked. |
 | `--model <id>` | The model id for the gateway, such as `anthropic/claude-sonnet-5`. Ignored for `claude-code` and `codex`. Default: picked from a searchable list of the models `vercel` or `openrouter` serves; otherwise the gateway's default, also with `--yes`. Available from `e2e` 0.27.0. |
 | `--endpoint <url>` | Base URL for `--gateway openai-compatible`, and implies it. HTTPS, or HTTP on a loopback host. Default: asked; `http://127.0.0.1:11434/v1` with `--yes`. |
@@ -139,7 +139,8 @@ bunx e2e init --yes --gateway openrouter --skills .agents/skills --mcp .mcp.json
 For a new project, the wizard asks for:
 
 - **The engines.** Select at least one. **Web** (the
-  default) adds `@e2e-dev/web`. **Mobile** adds
+  default) adds `@e2e-dev/web`. **WebDriver BiDi** adds the experimental
+  [`@e2e-dev/bidi`](/bidi) and a target named `bidi`. **Mobile** adds
   `@e2e-dev/mobile`, defaults to iOS on macOS and Android elsewhere, and opens
   Settings. **Electron** adds `@e2e-dev/electron` and a target whose
   `app.appPath` is the project directory. **Desktop** adds
@@ -263,6 +264,10 @@ bunx e2e init --yes --ci gitlab
 | Job | GitHub Actions | GitLab CI/CD |
 | --- | --- | --- |
 | Web | `ubuntu-latest`, with Chromium | The `node` image on GitLab's runners, with Chromium |
+
+The web job installs Chromium with `e2e-web install` for `@e2e-dev/web`, and
+with [`e2e-bidi install`](/bidi#set-up) for `@e2e-dev/bidi`, each cached
+between runs.
 | iOS | `macos-26`: builds the app, boots the image's iPhone 17 Pro on a pinned iOS runtime, installs the app | A self-managed Mac: creates a simulator of its own on a pinned runtime |
 | Android | `ubuntu-latest` with KVM: builds a release APK, runs it on an API 36 emulator | A self-managed Linux runner with KVM: boots an AVD named `e2e` |
 
@@ -274,7 +279,7 @@ bunx e2e init --yes --ci gitlab
 - `init` reads the targets from the new config it writes, or loads an
   existing one the way `e2e run` does, after you confirm the changes and
   after the install. When an existing config still doesn't load, `init` says
-  why and falls back to `package.json`: with only the web engine, one web job
+  why and falls back to `package.json`: with only browser engines, one web job
   runs every target; with the mobile, the Electron, or the desktop engine,
   there's no pipeline.
 - The web job runs every target that isn't iOS, Android, Electron, or macOS,
