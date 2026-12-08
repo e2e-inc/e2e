@@ -407,7 +407,11 @@ recording. Set `E2E_FFMPEG_PATH` to use your own.
 
 - `request.postData` of a navigation POST a route holds on Chromium is
   `undefined`: the browser doesn't send that body to a route
-  ([puppeteer#15607](https://github.com/puppeteer/puppeteer/issues/15607))
+  ([puppeteer#15607](https://github.com/puppeteer/puppeteer/issues/15607)),
+  for example a form that uploads a file. `route.fetch()` on such a request
+  fails with `ACTION_FAILED` and sends nothing to the server, since it can't
+  send the body the page sent. Call `route.continue()` or `route.fulfill()`
+  instead.
 - Geolocation
 
 ### WebMCP

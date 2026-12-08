@@ -137,7 +137,10 @@ function runHandler(request: InterceptedRequest, handler: (route: WebRoute) => v
       request: webRequest(record, request.postData),
       fetch: async (...args: unknown[]) => {
         requireNoArguments('route.fetch', args);
-        return await fetchUpstream(record, await request.body(), network.fetchHeadersFor(record), deps.actionTimeout());
+        const body = await request.body();
+        // Sent without its body, the request would be another one: the server would take an empty POST as the page's.
+        if (body === undefined && record.hasBody) throw unreadableBody();
+        return await fetchUpstream(record, body, network.fetchHeadersFor(record), deps.actionTimeout());
       },
       fulfill: async (response: RouteFulfillResponse) => {
         const decision = parseFulfill(response, (file) => path.resolve(deps.projectRoot(), file));
@@ -272,6 +275,14 @@ function preflightHeaders(record: RequestRecord): Header[] {
     textHeader('access-control-allow-credentials', 'true'),
     ...(asked === undefined ? [] : [textHeader('access-control-allow-headers', asked)]),
   ];
+}
+
+/** `route.fetch()` on a request whose body the browser did not hand over: Chromium keeps back a held navigation's (puppeteer#15607). */
+function unreadableBody(): TestError {
+  return new TestError(
+    'ACTION_FAILED',
+    'route.fetch: the browser did not hand over this request body (Chromium keeps back the body of a form navigation, such as one that uploads a file), so the request was not sent; call route.continue() or route.fulfill() instead',
+  );
 }
 
 /**

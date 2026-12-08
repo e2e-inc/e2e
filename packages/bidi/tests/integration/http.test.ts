@@ -263,4 +263,51 @@ describe.each(['chromium', 'firefox'] as const)('%s', (browser) => {
     expect(routed).toBe(direct);
     expect(routed).toContain('\u0000ÿ\u0010\u0080');
   });
+
+  it('sends a multipart form navigation with a file to the server as the page sent it, through route.fetch(), or fails before sending', async () => {
+    const uploads: Buffer[] = [];
+    paths.set('/form', (_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/html' });
+      response.end('<!doctype html><form method="post" action="/upload" enctype="multipart/form-data"><input type="file" name="file"><input name="order" value="42"></form>');
+    });
+    paths.set('/upload', (request, response) => {
+      const chunks: Buffer[] = [];
+      request.on('data', (chunk: Buffer) => chunks.push(chunk));
+      request.on('end', () => {
+        uploads.push(Buffer.concat(chunks));
+        response.writeHead(200, { 'content-type': 'text/html' });
+        response.end('<!doctype html><title>stored</title><p>stored</p>');
+      });
+    });
+    const submit = `(() => { const form = document.querySelector('form'); const files = new DataTransfer(); files.items.add(new File([new Uint8Array([0, 255, 16, 128])], 'bytes.bin')); form.elements.file.files = files.files; form.submit(); return true; })()`;
+    const surface = await started();
+    const fetched: (string | undefined)[] = [];
+    await route(surface, async (each) => {
+      if (each.request.method !== 'POST') {
+        await each.continue();
+        return;
+      }
+      try {
+        const response = await each.fetch();
+        fetched.push('fetched');
+        await each.fulfill({ status: response.status, headers: response.headers, body: await response.body() });
+      } catch (cause) {
+        fetched.push(cause instanceof Error ? cause.message : String(cause));
+        await each.abort();
+      }
+    });
+    await surface.open(`${origin}/form`, operation());
+    await inPage(surface, submit);
+    await expect.poll(() => fetched.length, { timeout: 10_000 }).toBe(1);
+    if (fetched[0] === 'fetched') {
+      expect(uploads).toHaveLength(1);
+      const sent = uploads[0]!.toString('latin1');
+      expect(sent).toContain('name="order"\r\n\r\n42\r\n');
+      expect(sent).toContain('filename="bytes.bin"');
+      expect(sent).toContain('\u0000ÿ\u0010\u0080');
+    } else {
+      expect(fetched[0]).toMatch(/route\.fetch: .*request body/);
+      expect(uploads).toEqual([]);
+    }
+  });
 });
