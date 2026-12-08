@@ -35,7 +35,7 @@ import type { DialogHandler } from './dialogs.ts';
 import { collectDownloads, downloadName, type DownloadSink } from './downloads.ts';
 import { decodeEvaluation, evaluationDeclaration, localValue, pageFunctionSource } from './evaluation.ts';
 import type { BidiBrowser, BidiBrowserExpectation, BidiBrowserTab, Cookie, CookieFilter, FrameScreen } from './fixtures.ts';
-import { hasKey, unknownKey } from './input.ts';
+import { hasKey, parseChord, unknownKey } from './input.ts';
 import { initScriptLabel, testInitScriptSource } from './init-scripts.ts';
 import { MEDIA_KEYS, mediaLabel, mediaProblem } from './media.ts';
 import { unsupported } from './errors.ts';
@@ -211,6 +211,11 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
     const name = plainText(value, method);
     if (!hasKey(name)) throw unsupported(unknownKey(name));
     return name;
+  };
+  // As on web, `browser.keyboard` presses only keys of a US keyboard; a node's `press` takes any character.
+  const usChord = (chord: string): string => {
+    if (parseChord(chord) === undefined) throw unsupported(unknownKey(chord));
+    return chord;
   };
   const numbers = (call: string, ...values: readonly unknown[]): void => {
     if (values.some((value) => typeof value !== 'number' || !Number.isFinite(value))) throw new TestError('INVALID_ARGUMENT', `browser.mouse.${call} takes two numbers`);
@@ -394,7 +399,7 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
       return await guarded(() => collectDownloads(downloadSink(), trigger, count, context.operation(stepTimeout(options.timeout, 'browser.waitForDownloads')), 'browser.waitForDownloads'));
     },
     keyboard: {
-      press: (key) => surface.pressKey(plainText(key, 'press'), context.operation()),
+      press: (key) => surface.pressKey(usChord(plainText(key, 'press')), context.operation()),
       async down(key) {
         const name = keyName(key, 'down');
         await surface.input('keyboard.down', (tab, budget) => budget.send(() => tab.keyboard.down(name)), context.operation());

@@ -708,7 +708,7 @@ async function withModifiers(budget: Budget, tab: Tab, modifiers: readonly strin
 
 /** A key as the keyboard presses it: the key and the modifiers held with it. */
 function keyChord(key: string): { readonly key: string; readonly modifiers: readonly string[] } {
-  const parsed = parseChord(key);
+  const parsed = parseChord(key, true);
   if (parsed === undefined) throw unsupported(unknownKey(key));
   return parsed;
 }

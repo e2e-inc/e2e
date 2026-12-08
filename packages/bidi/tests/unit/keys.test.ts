@@ -65,6 +65,13 @@ describe('parseChord', () => {
 
   it('refuses a character a US keyboard does not type, as the web engine does', () => {
     for (const key of ['é', 'ё', '😊']) expect(hasKey(key)).toBe(false);
+    expect(parseChord('ё')).toBeUndefined();
+  });
+
+  it("takes any character for a node's press, but never a raw key code", () => {
+    expect(parseChord('ё', true)).toEqual({ key: 'ё', modifiers: [] });
+    expect(parseChord('Shift+😊', true)).toEqual({ key: '😊', modifiers: ['Shift'] });
+    for (const key of ['\uE008', '\u0007', '\uD800']) expect(parseChord(key, true)).toBeUndefined();
   });
 
   it('knows the keys only Chromium presses', () => {

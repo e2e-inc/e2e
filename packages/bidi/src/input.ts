@@ -175,14 +175,19 @@ function own<T>(table: Readonly<Record<string, T>>, name: string): T | undefined
   return Object.hasOwn(table, name) ? table[name] : undefined;
 }
 
+/** A control, private-use (WebDriver's key codes), or lone surrogate code point: never a character to press. */
+const RAW_CODE_POINT = /[\p{Cc}\p{Co}\p{Cs}]/u;
+
 /**
  * Parses a chord such as `Shift+Tab`, `ControlOrMeta+KeyA`, or `+`: the
  * modifiers held, outermost first, and the key pressed under them. A key
  * named by its code is pressed as the character it types with those
  * modifiers (`Shift+Digit3` types `#`). Undefined for a chord with an
- * unknown modifier or key.
+ * unknown modifier or key. With `anyCharacter`, a character a US keyboard
+ * has no key for (`ё`, an emoji) is a key too, as a node's `press` and the
+ * agent's take it on `@e2e-dev/web`; `browser.keyboard` refuses it there.
  */
-export function parseChord(chord: string): { readonly key: string; readonly modifiers: readonly string[] } | undefined {
+export function parseChord(chord: string, anyCharacter = false): { readonly key: string; readonly modifiers: readonly string[] } | undefined {
   if (chord === '') return undefined;
   // The `+` key itself, alone (`+`) or after modifiers (`Shift++`).
   const parts = chord === '+' ? ['+'] : chord.endsWith('++') ? [...chord.slice(0, -2).split('+'), '+'] : chord.split('+');
@@ -193,7 +198,7 @@ export function parseChord(chord: string): { readonly key: string; readonly modi
     if (!MODIFIERS.has(part) || modifiers.includes(part)) return undefined;
     modifiers.push(part);
   }
-  if (!hasKey(last)) return undefined;
+  if (!hasKey(last) && !(anyCharacter && parseKey(last)?.key.kind === 'char' && !RAW_CODE_POINT.test(last))) return undefined;
   const code = own(CODE_KEYS, last);
   const key = code === undefined ? last : modifiers.includes('Shift') ? code[1] : code[0];
   return { key, modifiers };
