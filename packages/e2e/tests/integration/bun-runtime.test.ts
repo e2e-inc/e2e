@@ -238,9 +238,9 @@ for (const title of ['one', 'two', 'three']) {
 const { loadConfigModule } = await import(${JSON.stringify(pathToFileURL(path.join(PACKAGE_ROOT, 'dist', 'config', 'load.js')).href)});
 const name = async (graph) => (await loadConfigModule(${JSON.stringify(path.join(dir, 'e2e.config.ts'))}, { graph })).targets[0].name;
 ${helpers('a')}
-const seen = [await name(false), await name(true)];
+const seen = [await name(undefined), await name('g1')];
 ${helpers('b')}
-seen.push(await name(false), await name(true), await name('watch-1'));
+seen.push(await name(undefined), await name('g2'), await name('watch-1'));
 ${helpers('c')}
 seen.push(await name('watch-1'), await name('watch-2'));
 process.stdout.write(JSON.stringify(seen));
