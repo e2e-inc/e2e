@@ -401,6 +401,23 @@ describe('waits', () => {
     expect((await response).request.postData).toBe('hello=world');
   });
 
+  it('sees a request and a response the browser sends while the body collector is being added, and reads the body once it is in place', async () => {
+    const { network, emit, tab, calls, defer } = await setup('firefox', undefined, { answers: { 'network.getData': { bytes: { type: 'string', value: 'hello=world' } } } });
+    const release = defer('network.addDataCollector');
+    const { members } = networkMembers({ network, shownTab: () => tab, browserName: () => 'firefox', projectRoot: () => process.cwd(), failOnDialog: () => undefined }, fixtureContext(1_000));
+    const request = members.waitForRequest('**/submit');
+    const response = members.waitForResponse('**/submit');
+    await settle();
+    expect(calls('network.addDataCollector')).toHaveLength(1);
+    emit('network.beforeRequestSent', requestEvent('r1', 'http://app.test/submit', { method: 'POST', bodySize: 11 }));
+    emit('network.responseStarted', { ...responseEvent('r1', 'http://app.test/submit'), request: requestEvent('r1', 'http://app.test/submit', { method: 'POST', bodySize: 11 }).request });
+    await settle();
+    expect(calls('network.getData')).toHaveLength(0);
+    release();
+    expect((await request).postData).toBe('hello=world');
+    expect((await response).url).toBe('http://app.test/submit');
+  });
+
   it("reads each redirect hop's own body: the final response's bytes, never a fulfilled redirect's, and none for a redirect", async () => {
     const { network, emit, tab, calls } = await setup('chromium', undefined, { answers: { 'network.getData': { bytes: { type: 'string', value: 'final' } } } });
     const { members } = networkMembers({ network, shownTab: () => tab, browserName: () => 'chromium', projectRoot: () => process.cwd(), failOnDialog: () => undefined }, fixtureContext());

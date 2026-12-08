@@ -59,7 +59,9 @@ export function networkMembers(deps: NetworkFixtureDeps, context: EngineFixtureC
    * URL and method. The pattern compiles before the wait, so an invalid glob
    * fails before anything waits. A view can take a read of the browser (a
    * request body), so candidates are judged one at a time, in the order the
-   * browser sent them. `waitSignal` aborts when the wait ends.
+   * browser sent them. `waitSignal` aborts when the wait ends. The wait
+   * listens before it adds the body collector, and reads a candidate's view
+   * only once the collector is in place.
    */
   const wait = <Candidate, View>(
     api: 'browser.waitForResponse' | 'browser.waitForRequest',
@@ -76,62 +78,61 @@ export function networkMembers(deps: NetworkFixtureDeps, context: EngineFixtureC
     const operation = context.operation(stepTimeout(options?.timeout, api));
     const tab = deps.shownTab();
     const ended = new AbortController();
-    return (async () => {
-      await network.ensureCollector();
-      return await new Promise<View>((resolve, reject) => {
-        let done = false;
-        const finish = (outcome: () => void): void => {
-          if (done) return;
-          done = true;
-          off();
-          clearTimeout(timer);
-          operation.signal.removeEventListener('abort', cancelled);
-          outcome();
-          ended.abort();
-        };
-        const cancelled = (): void => finish(() => reject(new EngineError('CANCELLED', `${api} was cancelled`, { retryable: false })));
-        const timer = Number.isFinite(operation.timeoutMs)
-          ? setTimeout(() => finish(() => reject(new EngineError('OPERATION_TIMEOUT', `${api} timed out after ${String(operation.timeoutMs)}ms waiting for ${patternLabel(pattern)}`, { retryable: false }))), Math.max(1, operation.timeoutMs))
-          : undefined;
-        operation.signal.addEventListener('abort', cancelled, { once: true });
-        let judged = Promise.resolve();
-        const off = subscribe((candidate) => {
-          const request = requestOf(candidate);
-          if (done || request.tab !== tab) return;
-          if (urlMatches !== undefined && !(urlMatches(request.url) && routeMethodMatches(wanted as NormalizedRoutePattern, request.method))) return;
-          const viewed = see(candidate, ended.signal);
-          judged = judged.then(async () => judge(await viewed));
-        });
-        const judge = (seen: Seen<View>): void => {
-          if (done) return;
-          if (urlMatches !== undefined) {
-            finish(() => {
-              seen.settle();
-              resolve(seen.view);
-            });
-            return;
-          }
-          let verdict: unknown;
-          try {
-            verdict = (wanted as (view: View) => unknown)(seen.view);
-          } catch (cause) {
-            finish(() => reject(cause));
-            return;
-          }
-          void Promise.resolve(verdict).then(
-            (matched) => {
-              if (matched) {
-                finish(() => {
-                  seen.settle();
-                  resolve(seen.view);
-                });
-              }
-            },
-            (cause: unknown) => finish(() => reject(cause)),
-          );
-        };
+    return new Promise<View>((resolve, reject) => {
+      let done = false;
+      const finish = (outcome: () => void): void => {
+        if (done) return;
+        done = true;
+        off();
+        clearTimeout(timer);
+        operation.signal.removeEventListener('abort', cancelled);
+        outcome();
+        ended.abort();
+      };
+      const cancelled = (): void => finish(() => reject(new EngineError('CANCELLED', `${api} was cancelled`, { retryable: false })));
+      const timer = Number.isFinite(operation.timeoutMs)
+        ? setTimeout(() => finish(() => reject(new EngineError('OPERATION_TIMEOUT', `${api} timed out after ${String(operation.timeoutMs)}ms waiting for ${patternLabel(pattern)}`, { retryable: false }))), Math.max(1, operation.timeoutMs))
+        : undefined;
+      operation.signal.addEventListener('abort', cancelled, { once: true });
+      let judged = Promise.resolve();
+      const off = subscribe((candidate) => {
+        const request = requestOf(candidate);
+        if (done || request.tab !== tab) return;
+        if (urlMatches !== undefined && !(urlMatches(request.url) && routeMethodMatches(wanted as NormalizedRoutePattern, request.method))) return;
+        const viewed = ready.then(() => see(candidate, ended.signal));
+        judged = judged.then(async () => judge(await viewed)).catch((cause: unknown) => finish(() => reject(cause)));
       });
-    })();
+      // Added after the listener, so a candidate the browser sends while the collector is being added is still seen; its body is read once the collector is in place.
+      const ready = network.ensureCollector();
+      const judge = (seen: Seen<View>): void => {
+        if (done) return;
+        if (urlMatches !== undefined) {
+          finish(() => {
+            seen.settle();
+            resolve(seen.view);
+          });
+          return;
+        }
+        let verdict: unknown;
+        try {
+          verdict = (wanted as (view: View) => unknown)(seen.view);
+        } catch (cause) {
+          finish(() => reject(cause));
+          return;
+        }
+        void Promise.resolve(verdict).then(
+          (matched) => {
+            if (matched) {
+              finish(() => {
+                seen.settle();
+                resolve(seen.view);
+              });
+            }
+          },
+          (cause: unknown) => finish(() => reject(cause)),
+        );
+      };
+    });
   };
 
   const members: NetworkMembers = {
