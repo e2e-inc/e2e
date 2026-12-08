@@ -229,10 +229,11 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
    * Playwright's evaluator walks them: each compound keeps its native CSS,
    * checked with `matches`, apart from the custom pseudo-classes, and the
    * combinators between compounds are walked here, so they cross shadow roots.
-   * A `relative` list (the argument of `:has()`) may start with a combinator,
-   * which its first compound keeps.
+   * A complex selector that starts with a combinator is relative to the
+   * scope, as Playwright's parser reads it: `> p` is `:scope > p`, in a part
+   * (`host >> > p`) and in `:has(> p)` alike.
    */
-  const parseCss = (text: string, relative = false): Complex[] => {
+  const parseCss = (text: string): Complex[] => {
     const complexes: Complex[] = [];
     let compounds: Compound[] = [];
     let css = '';
@@ -270,13 +271,10 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
         if (match !== null && match[1] === ':' && LIST_PSEUDOS.indexOf(name) !== -1 && text[index + match[0].length] === '(') {
           const open = index + match[0].length;
           const end = closing(text, open);
-          const selectors = parseCss(text.substring(open + 1, end), name === 'has');
+          const selectors = parseCss(text.substring(open + 1, end));
           // `:has()` always: native CSS never looks into the open shadow roots under the element, which Playwright's `:has()` does.
-          if (name === 'has' || selectors.some((complex) => complex.some((compound) => compound.funcs.length > 0))) {
-            // A `:has()` argument that starts with a combinator is relative to the element, as `:scope` followed by it.
-            const scoped = (complex: Complex): Complex => (complex[0]!.combinator === '' ? complex : [{ css: '', funcs: [{ name: 'scope', args: [] }], combinator: '' }, ...complex]);
-            funcs.push({ name, args: [], selectors: name === 'has' ? selectors.map(scoped) : selectors });
-          } else css += text.substring(index, end + 1);
+          if (name === 'has' || selectors.some((complex) => complex.some((compound) => compound.funcs.length > 0))) funcs.push({ name, args: [], selectors });
+          else css += text.substring(index, end + 1);
           index = end + 1;
         } else if (match !== null && match[1] === ':' && CUSTOM_PSEUDOS.indexOf(name) !== -1) {
           index += match[0].length;
@@ -316,10 +314,8 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
         if (ended && found !== '') throw invalid(`a combinator with nothing after it in ${JSON.stringify(text)}`);
         if (!ended) {
           const had = css.trim() !== '' || funcs.length > 0;
-          if (!had && compounds.length === 0) {
-            if (found !== '' && !relative) throw invalid(`a combinator with nothing before it in ${JSON.stringify(text)}`);
-            combinator = found;
-          } else {
+          if (!had && compounds.length === 0) combinator = found;
+          else {
             if (!flush()) throw invalid(`two combinators in a row in ${JSON.stringify(text)}`);
             combinator = found;
           }
@@ -333,6 +329,8 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
     if (!flush() && (compounds.length > 0 || complexes.length > 0)) throw invalid(`a selector ends with a combinator or comma: ${JSON.stringify(text)}`);
     if (compounds.length === 0) throw invalid(`an empty CSS selector`);
     complexes.push(compounds);
+    // A leading combinator relates the first compound to the scope.
+    for (const complex of complexes) if (complex[0]!.combinator !== '') complex.unshift({ css: '', funcs: [{ name: 'scope', args: [] }], combinator: '' });
     // A compound's native part must parse on its own; checked once here, so a selector that matches nothing is still refused.
     const probe = (root.ownerDocument ?? (root as Document)).createDocumentFragment();
     for (const complex of complexes) {

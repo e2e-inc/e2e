@@ -181,6 +181,14 @@ describe('querySelectorAll in the page', () => {
     expect(query('css:light=.inner', sections)).toEqual([]);
   });
 
+  it('reads a part that starts with a combinator from the matches of the part before', () => {
+    expect(query('section >> > div', sections)).toEqual(['d1', 'd2', 'd3']);
+    expect(query('#d3 >> > .inner', sections)).toEqual(['p4']);
+    expect(query('#d1 >> + div', sections)).toEqual(['d2']);
+    expect(query('#d1 >> ~ div > p', sections)).toEqual(['p2', 'p3']);
+    expect(query('> p', sections.querySelector('#d2')!)).toEqual(['p2', 'p3']);
+  });
+
   it('searches from the scope, never matching the scope itself', () => {
     const d2 = sections.querySelector('#d2')!;
     expect(query('p', d2)).toEqual(['p2', 'p3']);
@@ -212,8 +220,8 @@ describe('querySelectorAll in the page', () => {
     expect(query('p:is(:text("alpha"), :text("delta"))', sections)).toEqual(['p1', 'p4']);
     expect(query('section p:where(:text("gamma"))', sections)).toEqual(['p3']);
     expect(query('div:is(:not(:has(p:text("alpha"))))', sections)).toEqual(['d2', 'd3', 'd4']);
-    // Only :has() takes a relative selector.
-    expect(() => query('div:is(> p:visible)', sections)).toThrow(/^invalid: /);
+    // A leading combinator in :is() is relative to the scope, as in Playwright.
+    expect(query('div:is(> div)', sections.querySelector('#s1')!)).toEqual(['d1', 'd2']);
   });
 
   it('reads a part that starts with /, (, or .. as XPath', () => {

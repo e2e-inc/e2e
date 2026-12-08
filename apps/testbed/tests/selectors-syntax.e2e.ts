@@ -48,6 +48,14 @@ test.describe('selector syntax', { platforms: ['web'] }, () => {
     expect(await ids(browser.locator('#s2 >> p'))).toEqual(['p4', 'p5']);
   });
 
+  test('reads a part that starts with a combinator from the matches of the one before', async ({ browser }) => {
+    await browser.goto(content(page));
+    expect(await ids(browser.locator('#s1 >> > div'))).toEqual(['d1', 'd2']);
+    expect(await ids(browser.locator('#d1 >> + div'))).toEqual(['d2']);
+    expect(await ids(browser.locator('#d1 >> ~ div > p'))).toEqual(['p2', 'p3']);
+    expect(await ids(browser.locator('> p', { within: browser.locator('#d2') }))).toEqual(['p2', 'p3']);
+  });
+
   test('matches text with text= and a quoted part', async ({ browser }) => {
     await browser.goto(content(page));
     expect(await ids(browser.locator('text=alpha'))).toEqual(['p1']);
@@ -136,6 +144,7 @@ test.describe('selector syntax', { platforms: ['web'] }, () => {
     expect(await ids(browser.locator('text=nested'))).toEqual(['o2']);
     expect(await ids(browser.locator('div:has(.inner)'))).toEqual(['open-host', null]);
     expect(await ids(browser.locator('#open-host:has(> span)'))).toEqual(['open-host']);
+    expect(await ids(browser.locator('#open-host >> > .inner'))).toEqual(['o1']);
   });
 
   test('refuses a selector it cannot parse', async ({ browser }) => {
