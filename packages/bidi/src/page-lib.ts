@@ -12,7 +12,7 @@
 
 import type { BidiConnection } from './protocol/connection.ts';
 import { activeUnder, nextFrame, nodeOp, type NodeOps } from './in-page/node-ops.ts';
-import { placeMasks, readSemanticsFunction, REGISTRY_KEY, removeMasks, type MaskState, type RawObservedNode, type SemanticMode } from '@e2e-dev/dom';
+import { MODAL_ORDER_INIT_SCRIPT, placeMasks, readSemanticsFunction, REGISTRY_KEY, removeMasks, type MaskState, type RawObservedNode, type SemanticMode } from '@e2e-dev/dom';
 
 /** Where the preload script records closed shadow roots; the reader and the masks repeat the literal. */
 const CLOSED_SHADOW_ROOTS_KEY = 'e2e.closedShadowRoots';
@@ -36,12 +36,21 @@ const CLOSED_SHADOW_PRELOAD = `() => {
 }`;
 
 /**
+ * The web engine's record of the order modal dialogs were shown in, which the
+ * reader reads to tell the top one when focus is in none of them. BiDi takes
+ * a function declaration, so the shared script (an expression statement) runs
+ * inside one.
+ */
+const MODAL_ORDER_PRELOAD = `() => { ${MODAL_ORDER_INIT_SCRIPT} }`;
+
+/**
  * Registers the scripts every page of `userContext` runs before its own. The
  * engine opens each attempt's user context through this, and so does anything
  * that reads a page as the engine does, so a script added here reaches both.
  */
 export async function installPreloadScripts(connection: BidiConnection, userContext: string): Promise<void> {
   await connection.send('script.addPreloadScript', { functionDeclaration: CLOSED_SHADOW_PRELOAD, userContexts: [userContext] });
+  await connection.send('script.addPreloadScript', { functionDeclaration: MODAL_ORDER_PRELOAD, userContexts: [userContext] });
 }
 
 /** The library's entries, by name, with the arguments each takes and what it answers. */
