@@ -11,7 +11,6 @@
 
 import { resolveVision } from '../config/agent.ts';
 import { isFileApp } from '../config/app.ts';
-import { requireSecret } from '../secrets.ts';
 import { TestError, withHint } from '../internal/errors.ts';
 import { rejectUnknownOptions } from '../internal/options.ts';
 import { describeIssue, requireStandardSchema } from '../internal/standard-schema.ts';
@@ -153,8 +152,7 @@ export function createAgentFixture(runtime: AgentContext): Agent {
     params: AgentParams | undefined,
     api: string,
   ): Readonly<Record<string, JsonValue>> | undefined => {
-    const { projected, secrets, templates } = validateParams(params, api);
-    for (const secret of secrets.values()) requireSecret(secret, runtime.config);
+    const { projected, templates } = validateParams(params, api, runtime.config);
     return projected === undefined ? undefined : redactParams(projected, templates, runtime.redact, api).params;
   };
 

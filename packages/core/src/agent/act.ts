@@ -25,7 +25,6 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveTools, resolveVision } from '../config/agent.ts';
 import { writeScreenshot } from '../run/artifacts.ts';
-import { requireSecret } from '../secrets.ts';
 import { ConfigurationError, TestError } from '../internal/errors.ts';
 import { withAbort, withTimeout } from '../internal/time.ts';
 import type { ActionHook, ActOptions, AgentTool, AssertOptions, BeforeActionHook, ActResult, AgentErrorCode, JsonValue, ModelInstance, Secret, VisionMode } from '../types.ts';
@@ -91,8 +90,7 @@ export async function runActStep(
 ): Promise<ActResult> {
   const normalized = validateInstruction(instruction, 'agent.act');
   validateActOptions(options, extraArguments);
-  const { projected, secrets, templates } = validateParams(options?.params, 'agent.act');
-  for (const secret of secrets.values()) requireSecret(secret, runtime.config);
+  const { projected, secrets, templates } = validateParams(options?.params, 'agent.act', runtime.config);
   const tools = resolveTools(options?.tools, 'agent.act options', (message) => new TestError('INVALID_ARGUMENT', message));
   const agent = runtime.select(options?.agent);
   const offered = Object.keys(tools).length > 0;
@@ -136,8 +134,7 @@ export async function runAssertStep(
 ): Promise<void> {
   const normalized = validateInstruction(assertion, 'agent.assert');
   // Assertions may scroll, but their secrets are never fillable.
-  const { projected, secrets, templates } = validateParams(options?.params, 'agent.assert');
-  for (const secret of secrets.values()) requireSecret(secret, runtime.config);
+  const { projected, templates } = validateParams(options?.params, 'agent.assert', runtime.config);
   const agent = runtime.select(options?.agent);
   const vision = resolveVision(options?.vision);
   if (options?.vision !== undefined && agent.executor.vision !== true) {
