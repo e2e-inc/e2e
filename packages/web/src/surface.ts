@@ -393,7 +393,7 @@ export class PlaywrightSurface {
   constructor(options: WebOptions) {
     this.browserName = typeof options.browser === 'string' ? options.browser : 'chromium';
     this.chromiumSandbox = options.chromiumSandbox ?? defaultChromiumSandbox();
-    this.leases = typeof options.browser === 'object' && options.browser !== null ? new LeasedBrowsers(options.browser) : undefined;
+    this.leases = typeof options.browser === 'object' && options.browser !== null ? new LeasedBrowsers(options.browser, 'web') : undefined;
     this.connect = options.connect;
     this.launch = options.webmcp === true ? webmcpLaunch(this.browserName) : {};
     this.viewport = options.viewport === undefined ? DEFAULT_VIEWPORT : options.viewport;

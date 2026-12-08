@@ -842,7 +842,7 @@ describe('recording', () => {
       },
     };
     const { env } = await prepared(cancelling, 1);
-    const leases = new LeasedBrowsers(cancelling);
+    const leases = new LeasedBrowsers(cancelling, 'web');
     leases.init(initInfo(0, env));
     const controller = new AbortController();
     controller.abort();

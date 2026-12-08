@@ -44,6 +44,20 @@ export { expressionSelectors, resolveExpression, shownText, type ResolveExpressi
 export type { TextMatch } from '../types.ts';
 export { raceAbort } from './timing.ts';
 export { isProviderRecording, stopProviderRecording } from './recording.ts';
+export { asBrowserProvider, LeasedBrowsers, releaseEach } from './browser-provider.ts';
+export type {
+  BrowserDownloadContext,
+  BrowserLease,
+  BrowserProvider,
+  BrowserProviderDownloads,
+  BrowserProviderScope,
+  BrowserReleaseContext,
+  BrowserRequest,
+  CdpTarget,
+  LeaseDownloads,
+  LeaseRecording,
+  SweepOutcome,
+} from './browser-provider.ts';
 export type {
   ProviderRecordContext,
   ProviderRecording,
