@@ -132,6 +132,7 @@ export class BidiSurface {
     tabOf: (context) => this.topLevelOf(context),
     userContext: () => this.userContext,
     browserName: () => this.options.browser,
+    configuredHeadersFor: (url) => this.credentials.configuredHeadersFor(url),
     appLog: (entry) => {
       try {
         this.attempt?.appLog(entry);

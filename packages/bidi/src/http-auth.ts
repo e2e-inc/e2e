@@ -239,7 +239,7 @@ export class HttpCredentials {
 }
 
 /** A request's headers with `added` in place of any of the same name. */
-function withHeaders(headers: readonly Network.Header[], added: Readonly<Record<string, string>>): Network.Header[] {
+export function withHeaders(headers: readonly Network.Header[], added: Readonly<Record<string, string>>): Network.Header[] {
   const names = new Set(Object.keys(added));
   return [...headers.filter((header) => !names.has(header.name.toLowerCase())), ...Object.entries(added).map(([name, value]): Network.Header => ({ name, value: { type: 'string', value } }))];
 }

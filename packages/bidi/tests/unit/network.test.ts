@@ -42,7 +42,7 @@ function fakeBrowser() {
 }
 
 /** A network over the fake browser, with one tab `tab1` and the app log lines it wrote. */
-async function setup(browserName = 'chromium') {
+async function setup(browserName = 'chromium', configuredHeadersFor?: (url: string) => Readonly<Record<string, string>> | undefined) {
   const browser = fakeBrowser();
   const tab = new Tab(browser.connection, 'tab1');
   const log: AppLogEntry[] = [];
@@ -52,6 +52,7 @@ async function setup(browserName = 'chromium') {
     userContext: () => 'uc1',
     browserName: () => browserName,
     appLog: (entry) => log.push(entry),
+    ...(configuredHeadersFor === undefined ? {} : { configuredHeadersFor }),
   });
   await network.follow(browser.connection);
   return { ...browser, tab, network, log };
@@ -168,6 +169,18 @@ describe('routes', () => {
     const sent = calls('network.continueRequest').map((call) => Object.fromEntries((call.params['headers'] as { name: string; value: { value: string } }[]).map((header) => [header.name, header.value.value])));
     expect(sent[0]).toEqual({ accept: '*/*', custom: 'value' });
     expect(sent[1]).toEqual({ accept: '*/*', cookie: 'kept=1', custom: 'value' });
+  });
+
+  it("adds the app's configured headers to a request a route holds, and only on the app's origin", async () => {
+    const { network, emit, calls } = await setup('chromium', (url) => (new URL(url).origin === 'http://app.test' ? { 'x-preview-token': 'abc' } : undefined));
+    const table = new RouteTable(network);
+    await table.add(route(network, '**/*', async (each) => { await each.continue(); }));
+    emit('network.beforeRequestSent', requestEvent('r1', 'http://app.test/page.html', { blocked: true, headers: { Accept: '*/*' } }));
+    emit('network.beforeRequestSent', requestEvent('r2', 'http://cdn.test/app.js', { blocked: true, headers: { Accept: '*/*' } }));
+    await settle();
+    const [app, cdn] = calls('network.continueRequest');
+    expect(app?.params).toEqual({ request: 'r1', headers: [{ name: 'Accept', value: { type: 'string', value: '*/*' } }, { name: 'x-preview-token', value: { type: 'string', value: 'abc' } }] });
+    expect(cdn?.params).toEqual({ request: 'r2' });
   });
 
   it('stops the intercept once the last route is gone', async () => {

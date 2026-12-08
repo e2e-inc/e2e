@@ -10,6 +10,7 @@
 
 import { Deadline, EngineError, pollCondition, TestError, withTimeout, type AppLogEntry } from '@e2e-dev/core/engine';
 import { cookieMatchesUrl } from './cookies.ts';
+import { withHeaders } from './http-auth.ts';
 import { unsupported } from './errors.ts';
 import { BidiError, type BidiConnection, type BidiEventParams } from './protocol/connection.ts';
 import type { Tab } from './tab.ts';
@@ -44,6 +45,12 @@ export interface NetworkHost {
   browserName(): string;
   /** Takes one app log entry; never throws. */
   appLog(entry: AppLogEntry): void;
+  /**
+   * The configured `headers` a request to `url` carries, when the app's
+   * credentials cover its origin: a request a route holds is continued with
+   * them, since the credential intercept leaves a request another one holds.
+   */
+  configuredHeadersFor?(url: string): Readonly<Record<string, string>> | undefined;
 }
 
 /** One request a page of the attempt sent, as the browser reported it before it went out. */
@@ -133,6 +140,8 @@ export class BidiNetwork {
   private readonly running = new Set<Promise<unknown>>();
   /** What a route's continue changed of a request's headers, by request id, for each redirect hop to change the same way. */
   private readonly headerChanges = new Map<string, HeaderChange>();
+  /** The URL and headers of each request held now, by id, for the configured headers a continue adds. */
+  private readonly held = new Map<string, { readonly url: string; readonly headers: readonly Header[] }>();
   /** URLs of navigation requests a route aborted, by tab, for the step whose navigation failed for it. */
   private readonly routeAborts = new WeakMap<Tab, string>();
 
@@ -179,6 +188,7 @@ export class BidiNetwork {
     this.hops.clear();
     this.provided.clear();
     this.headerChanges.clear();
+    this.held.clear();
     this.failures.length = 0;
     this.running.clear();
     const intercept = this.intercept;
@@ -392,12 +402,17 @@ export class BidiNetwork {
    */
   async continueRequest(id: string, overrides: { url?: string; method?: string; headers?: Header[]; body?: string } = {}, original?: readonly Header[]): Promise<void> {
     if (overrides.headers !== undefined && original !== undefined) this.headerChanges.set(id, headerChange(original, overrides.headers));
+    const held = this.held.get(id);
+    this.held.delete(id);
+    // Added after the change is remembered: a redirect hop to another origin must not carry them.
+    const added = held === undefined ? undefined : this.host.configuredHeadersFor?.(overrides.url ?? held.url);
+    const headers = added === undefined || held === undefined ? overrides.headers : withHeaders(overrides.headers ?? held.headers, added);
     await this.decide(() =>
       this.host.connection().send('network.continueRequest', {
         request: id,
         ...(overrides.url === undefined ? {} : { url: overrides.url }),
         ...(overrides.method === undefined ? {} : { method: overrides.method }),
-        ...(overrides.headers === undefined ? {} : { headers: overrides.headers }),
+        ...(headers === undefined ? {} : { headers }),
         ...(overrides.body === undefined ? {} : { body: { type: 'string', value: overrides.body } }),
       }),
     );
@@ -405,6 +420,7 @@ export class BidiNetwork {
 
   /** Answers a held request without the network. */
   async provideResponse(id: string, response: { status: number; reasonPhrase: string; headers: Header[]; body: Buffer }): Promise<void> {
+    this.held.delete(id);
     this.provided.set(id, response.body);
     await this.decide(() =>
       this.host.connection().send('network.provideResponse', {
@@ -419,6 +435,7 @@ export class BidiNetwork {
 
   /** Fails a held request, as a network error. */
   async failRequest(id: string): Promise<void> {
+    this.held.delete(id);
     await this.decide(() => this.host.connection().send('network.failRequest', { request: id }));
   }
 
@@ -437,6 +454,7 @@ export class BidiNetwork {
   private requestSent(event: BidiEventParams<'network.beforeRequestSent'>): void {
     const tab = event.context === null ? undefined : this.host.tabOf(event.context);
     const held = event.isBlocked && this.intercept !== undefined && event.intercepts?.includes(this.intercept) === true;
+    if (held) this.held.set(event.request.request, { url: event.request.url, headers: event.request.headers });
     if (tab === undefined || event.context === null || isBrowserFavicon(event.request)) {
       // A request of no tab of the attempt (another user context's), or the browser's own: no route, wait, or idle count sees it.
       if (held) void this.continueRequest(event.request.request).catch(() => undefined);
