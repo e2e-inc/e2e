@@ -347,15 +347,29 @@ const isRoleQuery = (part: LocatorExpression): boolean => part.kind === 'query' 
 const isLabelPatternQuery = (part: LocatorExpression): boolean => part.kind === 'query' && part.query.kind === 'label' && !(part.query.value.kind === 'string' && part.query.value.exact);
 
 /**
+ * Whether a part's matches depend on where the search starts: a selector,
+ * whose CSS ancestor walk stops at the element it searches from and whose
+ * XPath starts there, a scoped query, whose scope is searched for from there
+ * too, and a frame. Inside `filter({ has })` such a part is searched from
+ * each match, as Playwright searches it, not from the document.
+ */
+const searchesFromRoot = (part: LocatorExpression): boolean => part.kind === 'selector' || part.kind === 'frame' || (part.kind === 'query' && part.scope !== undefined);
+
+/** Whether a filter's `has` or `hasNot` locator holds a part `searchesFromRoot`, so it is searched from each match the filter tests. */
+const hasFromEachMatch = (part: Extract<LocatorExpression, { kind: 'filter' }>): boolean =>
+  (part.has !== undefined && anyPart(part.has, searchesFromRoot)) || (part.hasNot !== undefined && anyPart(part.hasNot, searchesFromRoot));
+
+/**
  * Whether a part resolves outside core's one pass over the tree (`rewrite`
- * in `locateInTab`): a frame, a role or label query, a scoped selector, or a
- * filter by text.
+ * in `locateInTab`): a frame, a role or label query, a scoped selector, a
+ * filter by text, or a filter whose `has` or `hasNot` is searched from each
+ * match.
  */
 const needsRewrite = (part: LocatorExpression): boolean =>
   part.kind === 'frame' ||
   (part.kind === 'query' && (part.query.kind === 'role' || part.query.kind === 'label')) ||
   (part.kind === 'selector' && part.scope !== undefined) ||
-  (part.kind === 'filter' && (part.hasText !== undefined || part.hasNotText !== undefined));
+  (part.kind === 'filter' && (part.hasText !== undefined || part.hasNotText !== undefined || hasFromEachMatch(part)));
 
 /**
  * The ids of the elements `selector` matches searched from each of
@@ -450,6 +464,16 @@ function countedNone(expression: LocatorExpression, counts: Readonly<Record<stri
   }
 }
 
+/**
+ * A filter's `has` or `hasNot` locator as it reads inside each match. One
+ * that goes through a frame is `INVALID_LOCATOR`, as Playwright refuses it:
+ * it would look for an element of another document inside each match.
+ */
+function innerLocator(inner: LocatorExpression): LocatorExpression {
+  if (framesAlong(inner).length > 0) throw new TestError('INVALID_LOCATOR', 'the locator given to filter({ has }) or filter({ hasNot }) goes through a frame the filtered locator is not in; build it from the same frame');
+  return inner;
+}
+
 /** Whether a resolve that found nothing on a read cut at its node cap shows `expression` is absent: `readWhole` or `countedNone`. */
 function provenAbsent(expression: LocatorExpression, counts: Readonly<Record<string, number>> | undefined, selected: ReadonlyMap<string, ReadonlySet<string>>): boolean {
   return counts !== undefined && (readWhole(expression, counts, selected) || countedNone(expression, counts));
@@ -502,17 +526,47 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
     };
   let frames = 0;
   const pruned = new Map<string, readonly SemanticNode[]>();
+  /** `node` with every frame's document inside it cut away, as a query of the document `scope` sees it. */
+  const pruneTo =
+    (scope: string) =>
+    (node: SemanticNode): SemanticNode => {
+      const children = node.children?.filter((child) => read.documentOf.get(child.ref.id) === scope).map(pruneTo(scope));
+      return children === undefined ? node : { ...node, children };
+    };
   /** The nodes of one document only: its tree with every frame's document inside it cut away, as a query of that document sees it. */
   const documentRoots = (scope: string, roots: readonly SemanticNode[]): readonly SemanticNode[] => {
     const known = pruned.get(scope);
     if (known !== undefined) return known;
-    const prune = (node: SemanticNode): SemanticNode => {
-      const children = node.children?.filter((child) => read.documentOf.get(child.ref.id) === scope).map(prune);
-      return children === undefined ? node : { ...node, children };
-    };
-    const made = roots.map(prune);
+    const made = roots.map(pruneTo(scope));
     pruned.set(scope, made);
     return made;
+  };
+  /**
+   * What a part in the document `scope` searches: that document's nodes, or
+   * with `root`, a match of a filter whose `has` this part is in, the nodes
+   * under it, as Playwright searches a `has` locator from each match. A
+   * frame's document inside `root` is searched whole: its iframe was found
+   * under `root`.
+   */
+  const rootsOf = (scope: string, root: SemanticNode | undefined): readonly SemanticNode[] =>
+    root !== undefined && read.documentOf.get(root.ref.id) === scope
+      ? (root.children ?? []).filter((child) => read.documentOf.get(child.ref.id) === scope).map(pruneTo(scope))
+      : documentRoots(scope, scopeRoots.get(scope) ?? []);
+  const subtrees = new WeakMap<SemanticNode, ReadonlySet<string>>();
+  /** The ids of the nodes under `root`, not `root` itself. */
+  const under = (root: SemanticNode): ReadonlySet<string> => {
+    const known = subtrees.get(root);
+    if (known !== undefined) return known;
+    const ids = new Set<string>();
+    const walk = (node: SemanticNode): void => {
+      for (const child of node.children ?? []) {
+        ids.add(child.ref.id);
+        walk(child);
+      }
+    };
+    walk(byId.get(root.ref.id) ?? root);
+    subtrees.set(root, ids);
+    return ids;
   };
   /** The document each mark's matches are in. */
   const markDocuments = new Map<string, string>();
@@ -570,8 +624,8 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
    * select are found. The ids are the tree's, so a mark made from the view
    * answers in the tree.
    */
-  const roleView = (document: string, roots: readonly SemanticNode[]): readonly SemanticNode[] => {
-    const known = roleViews.get(document);
+  const roleView = (document: string, roots: readonly SemanticNode[], whole: boolean): readonly SemanticNode[] => {
+    const known = whole ? roleViews.get(document) : undefined;
     if (known !== undefined) return known;
     const view = (node: SemanticNode): SemanticNode => ({
       ...node,
@@ -579,18 +633,24 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
       ...(node.children === undefined ? {} : { children: node.children.map(view) }),
     });
     const made = roots.map(view);
-    roleViews.set(document, made);
+    if (whole) roleViews.set(document, made);
     return made;
   };
   /**
    * Rewrites each `frame` part into a marked selector whose matches are its
    * source's, resolved in the iframe's document, and each scoped selector
-   * into one whose matches the page found from its scope's matches.
+   * into one whose matches the page found from its scope's matches. With
+   * `root`, the part is inside a filter's `has` or `hasNot` and searches from
+   * that match, as Playwright does: a selector is searched from it, so its
+   * CSS ancestor walk stops there and its XPath starts there, and a query or
+   * frame finds only what is under it.
    */
-  const rewrite = async (part: LocatorExpression, scope: string): Promise<LocatorExpression> => {
+  const rewrite = async (part: LocatorExpression, scope: string, root?: SemanticNode): Promise<LocatorExpression> => {
+    /** `root` when it is a node of the document `scope`, so a part there searches from it. */
+    const from = root !== undefined && read.documentOf.get(root.ref.id) === scope ? root : undefined;
     switch (part.kind) {
       case 'frame': {
-        const iframes = [...(answers.get(part.selector) ?? [])].filter((id) => read.documentOf.get(id) === scope && byId.get(id)?.role !== 'document');
+        const iframes = [...(answers.get(part.selector) ?? [])].filter((id) => read.documentOf.get(id) === scope && byId.get(id)?.role !== 'document' && (from === undefined || under(from).has(id)));
         if (iframes.length === 0) throw new EngineError('FRAME_NOT_FOUND', `no frame matches ${JSON.stringify(part.selector)}`, { retryable: true });
         if (iframes.length > 1) throw new EngineError('FRAME_AMBIGUOUS', `${iframes.length} frames match ${JSON.stringify(part.selector)}`, { retryable: false });
         const iframe = byId.get(iframes[0]!);
@@ -605,11 +665,11 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
       }
       case 'query': {
         // A role, text, or label query reads one document, as a selector does: never into a frame inside it. Scoped to a frame's matches, it reads that frame's.
-        const within = part.scope === undefined ? undefined : await rewrite(part.scope, scope);
+        const within = part.scope === undefined ? undefined : await rewrite(part.scope, scope, root);
         if (within !== undefined) oneDocument(within, scope);
         const document = (within === undefined ? undefined : documentIn(within)) ?? scope;
         const query = within === undefined ? part : { ...part, scope: within };
-        const roots = documentRoots(document, scopeRoots.get(document) ?? []);
+        const roots = rootsOf(document, root);
         const options = { textQuery: 'text', offTree, selector: answerIn(document) } as const;
         if (query.query.kind === 'label') {
           // A label query reads a control's labels, as Playwright's getByLabel does, not its accessible name: a button is not labelled by its text.
@@ -626,7 +686,7 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
         if (query.query.kind !== 'role') return markOf(resolveExpression(query, roots, options), document);
         // A role query reads hidden as Playwright's role selector does, and a mixed state as neither checked nor unchecked.
         const wanted = query.query;
-        const found = resolveExpression(query, roleView(document, roots), options).filter((node) => {
+        const found = resolveExpression(query, roleView(document, roots, root === undefined || read.documentOf.get(root.ref.id) !== document), options).filter((node) => {
           const id = node.ref.id;
           if (wanted.visible === true && byId.get(id)?.states?.hidden === true) return false;
           if (wanted.states?.checked !== undefined && read.roles.mixedChecked.has(id)) return false;
@@ -635,39 +695,49 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
         return markOf(found, document);
       }
       case 'filter': {
-        let source = await rewrite(part.source, scope);
+        let source = await rewrite(part.source, scope, root);
         const byText = part.hasText !== undefined || part.hasNotText !== undefined;
         if (part.has !== undefined || part.hasNot !== undefined || byText) oneDocument(source, scope);
         // `has` and `hasNot` look inside each match, so in the document the matches are in.
         const inside = documentIn(source) ?? scope;
+        const has = part.has === undefined ? undefined : innerLocator(part.has);
+        const hasNot = part.hasNot === undefined ? undefined : innerLocator(part.hasNot);
+        const matchesOf = (searched: LocatorExpression): readonly SemanticNode[] => resolveExpression(searched, rootsOf(inside, root), { textQuery: 'text', offTree, selector: answerIn(inside) });
         if (byText) {
           // Playwright tests an element's whole text (its text nodes and its descendants', joined with nothing between), so the page answers: a descendant's own text matching is not the element's.
-          const matches = resolveExpression(source, documentRoots(inside, scopeRoots.get(inside) ?? []), { textQuery: 'text', offTree, selector: answerIn(inside) });
+          const matches = matchesOf(source);
           let kept: ReadonlySet<string> = new Set(matches.map((node) => node.ref.id));
           if (part.hasText !== undefined) kept = await queryWithin(tab, inside, hasTextSelector('internal:has-text', part.hasText), [...kept]);
           if (part.hasNotText !== undefined) kept = await queryWithin(tab, inside, hasTextSelector('internal:has-not-text', part.hasNotText), [...kept]);
           source = markOf(matches.filter((node) => kept.has(node.ref.id)), inside);
         }
-        const { hasText: _hasText, hasNotText: _hasNotText, ...rest } = part;
-        const has = part.has === undefined ? undefined : await rewrite(part.has, inside);
-        const hasNot = part.hasNot === undefined ? undefined : await rewrite(part.hasNot, inside);
-        for (const inner of [has, hasNot]) {
-          // Playwright refuses an inner locator built through a frame the outer one is not in: it would look for an element of another document inside each match.
-          if (inner !== undefined && (documentIn(inner) ?? inside) !== inside) throw new TestError('INVALID_LOCATOR', 'the locator given to filter({ has }) or filter({ hasNot }) goes through a frame the filtered locator is not in; build it from the same frame');
+        const { hasText: _hasText, hasNotText: _hasNotText, has: _has, hasNot: _hasNot, ...rest } = part;
+        if (hasFromEachMatch(part)) {
+          // A selector or a scope in the inner locator is searched from each match, so the inner locator is resolved once per match, under it.
+          const holds = async (inner: LocatorExpression, match: SemanticNode): Promise<boolean> => {
+            const found = await rewrite(inner, inside, match);
+            return resolveExpression(found, rootsOf(inside, match), { textQuery: 'text', offTree, selector: answerIn(documentIn(found) ?? inside) }).length > 0;
+          };
+          const matches = matchesOf(source);
+          const verdicts = await Promise.all(matches.map(async (match) => (has === undefined || (await holds(has, match))) && !(hasNot !== undefined && (await holds(hasNot, match)))));
+          return markOf(matches.filter((_, position) => verdicts[position]), inside);
         }
-        return { ...rest, source, ...(has === undefined ? {} : { has }), ...(hasNot === undefined ? {} : { hasNot }) };
+        const hasPart = has === undefined ? undefined : await rewrite(has, inside, root);
+        const hasNotPart = hasNot === undefined ? undefined : await rewrite(hasNot, inside, root);
+        return { ...rest, source, ...(hasPart === undefined ? {} : { has: hasPart }), ...(hasNotPart === undefined ? {} : { hasNot: hasNotPart }) };
       }
       case 'index':
-        return { ...part, source: await rewrite(part.source, scope) };
+        return { ...part, source: await rewrite(part.source, scope, root) };
       case 'union':
-        return { ...part, left: await rewrite(part.left, scope), right: await rewrite(part.right, scope) };
+        return { ...part, left: await rewrite(part.left, scope, root), right: await rewrite(part.right, scope, root) };
       case 'selector': {
-        if (part.scope === undefined) return part;
+        // Inside a `has`, a selector is searched from the match it tests, as Playwright's `has` searches it.
+        if (part.scope === undefined) return from !== undefined ? markOf([...(await queryWithin(tab, scope, part.selector, [from.ref.id]))].flatMap((id) => byId.get(id) ?? []), scope) : part;
         // The page searches from each of the scope's matches, as Playwright's `scope >> selector` does: a CSS ancestor walk stops at the scope, and XPath starts there.
-        const within = await rewrite(part.scope, scope);
+        const within = await rewrite(part.scope, scope, root);
         oneDocument(within, scope);
         const document = documentIn(within) ?? scope;
-        const scopes = resolveExpression(within, documentRoots(document, scopeRoots.get(document) ?? []), { textQuery: 'text', offTree, selector: answerIn(document) });
+        const scopes = resolveExpression(within, rootsOf(document, root), { textQuery: 'text', offTree, selector: answerIn(document) });
         const found = await queryWithin(tab, document, part.selector, scopes.map((node) => node.ref.id));
         return markOf(scopes.length === 0 ? [] : [...found].flatMap((id) => byId.get(id) ?? []), document);
       }

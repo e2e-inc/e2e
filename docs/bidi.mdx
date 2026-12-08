@@ -306,9 +306,12 @@ elements, so `getByLabel(/Old/)` does not find a field whose `aria-label`
 is `Old Label` when `aria-labelledby` labels it too. `filter({ hasText })` tests each match's whole text, its text and
 its descendants' joined with nothing between, as Playwright does: a regular
 expression anchored with `^` and `$` must match all of it, not one
-descendant's. `filter({ has })` and `filter({ hasNot })` fail with
-`INVALID_LOCATOR` when the inner locator goes through a frame the filtered
-locator is not in.
+descendant's. `filter({ has })` and `filter({ hasNot })` search the inner
+locator from each match, as Playwright does, so every part of it must be
+inside the match: `filter({ has: browser.locator('section b') })` keeps an
+item with a `<section>` inside it, not an item inside a `<section>`. They fail
+with `INVALID_LOCATOR` when the inner locator goes through a frame the
+filtered locator is not in.
 
 A locator reads every element of the page each time it looks, so it finds
 an element however deep in a large page it is, and a `screen` query that
