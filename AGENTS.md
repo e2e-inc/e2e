@@ -776,6 +776,12 @@ CROSSCHECK_BENCHMARK_URL=http://127.0.0.1:4280 pnpm --filter @e2e-dev/web exec v
 - Pages load with Playwright's clock paused (`openCheckPage`), so a timer
   cannot replace a node between the engine's read and the oracles'. Content a
   timer reveals is never read: build fixture pages synchronously.
+- `packages/bidi/tests/integration/crosscheck.test.ts` reads the same
+  fixture pages through the BiDi engine on its pinned Chromium against
+  Chrome's tree alone, over chromium-bidi's `goog:cdp` passthrough, with its
+  own `tests/crosscheck/expected.txt` and the same `E2E_CROSSCHECK_UPDATE=1`.
+  It has no Playwright oracle, and stops each page's timers instead of
+  pausing a clock. `pnpm --filter @e2e-dev/bidi test` runs it.
 - `tests/integration/conformance.test.ts` holds the reader to a third
   oracle: the role and accessible-name expectations of the axe-core test
   suite (`tests/conformance/axe-core/`, vendored byte for byte through
