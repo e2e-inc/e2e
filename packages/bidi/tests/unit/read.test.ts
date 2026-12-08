@@ -117,8 +117,8 @@ function fakePage(documents: Readonly<Record<string, FakeDocument>>, urls: Reado
           return;
         }
         if (params.arguments?.[0]?.value === 'queryWithin') {
-          const [selector, scopes] = JSON.parse(params.arguments[1]!.value) as [string, string[]];
-          const found = document.scoped?.[selector]?.(scopes) ?? { ids: [], unlisted: 0 };
+          const [queries] = JSON.parse(params.arguments[1]!.value) as [[string, string[]][]];
+          const found = queries.map(([selector, scopes]) => document.scoped?.[selector]?.(scopes) ?? { ids: [], unlisted: 0 });
           queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result: { type: 'success', realm: 'r', result: { type: 'string', value: JSON.stringify(found) } } })));
           return;
         }
@@ -444,6 +444,47 @@ describe('locateInTab', () => {
     const locate = (selector: string): Promise<unknown> => locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), { kind: 'selector', selector, scope: { kind: 'selector', selector: 'div' } }, Date.now() + 5_000);
     await expect(locate('p')).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
     await expect(locate('p[')).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
+  });
+
+  it('searches a filter\'s has locator from every match in one page call per document', async () => {
+    const rows = 750;
+    const nodes = [node({ parent: -1, role: 'document' })];
+    const ids = ['1'];
+    const items: string[] = [];
+    const bolds = new Map<string, string>();
+    for (let row = 0; row < rows; row += 1) {
+      nodes.push(node({ parent: 0, role: 'listitem', name: `row ${row}` }));
+      ids.push(String(ids.length + 1));
+      const item = ids.at(-1)!;
+      items.push(item);
+      if (row % 2 === 0) {
+        nodes.push(node({ parent: nodes.length - 1, role: 'generic', name: `bold ${row}` }));
+        ids.push(String(ids.length + 1));
+        bolds.set(item, ids.at(-1)!);
+      }
+    }
+    const page = fakePage({
+      top: {
+        nodes,
+        ids,
+        selected: { li: items, b: [...bolds.values()] },
+        scoped: { b: (scopes) => ({ ids: scopes.flatMap((scope) => bolds.get(scope) ?? []), unlisted: 0 }) },
+      },
+    });
+    const calls: string[] = [];
+    const counted: BidiTransport = {
+      ...page,
+      send: (message) => {
+        const { params } = JSON.parse(message) as { params: { arguments?: { value: string }[] } };
+        const name = params.arguments?.[0]?.value;
+        if (name !== undefined) calls.push(name);
+        page.send(message);
+      },
+    };
+    const filtered: LocatorExpression = { kind: 'filter', source: { kind: 'selector', selector: 'li' }, has: { kind: 'selector', selector: 'b' } };
+    const { nodes: found } = await locateInTab(new Tab(new BidiConnection(counted), 'top'), readContext(), filtered, Date.now() + 5_000);
+    expect(found.map((each) => each.ref.id).toSorted((a, b) => Number(a) - Number(b))).toEqual([...bolds.keys()]);
+    expect(calls).toEqual(['read', 'queryWithin']);
   });
 
   it('reads hidden and mixed states for a role query as Playwright does', async () => {

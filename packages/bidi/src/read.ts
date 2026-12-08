@@ -371,26 +371,63 @@ const needsRewrite = (part: LocatorExpression): boolean =>
   (part.kind === 'selector' && part.scope !== undefined) ||
   (part.kind === 'filter' && (part.hasText !== undefined || part.hasNotText !== undefined || hasFromEachMatch(part)));
 
+/** Searches `selector` from each of `scopes`, the ids of elements a read stamped, in one document: the ids of its matches. */
+type ScopedSearch = (browsingContext: string, selector: string, scopes: readonly string[]) => Promise<ReadonlySet<string>>;
+
 /**
- * The ids of the elements `selector` matches searched from each of
- * `scopes`, in one document. A match the last read never listed means the
- * page changed between the two calls, and a scope that left the document
- * too: both are stale, and the locate reads again.
+ * Scoped selector queries for one locate: the ids of the elements a
+ * selector matches searched from each of its scopes, in one document. The
+ * queries asked of a document in one turn of the event loop go to the page
+ * in one call, so a `filter({ has })` that searches its inner locator from
+ * each of a thousand matches sends the page library once, not a thousand
+ * times. A match the last read never listed means the page changed between
+ * the two calls, and a scope that left the document too: both are stale,
+ * and the locate reads again.
  */
-async function queryWithin(tab: Tab, browsingContext: string, selector: string, scopes: readonly string[]): Promise<ReadonlySet<string>> {
-  if (scopes.length === 0) return new Set();
-  const top = browsingContext === tab.context;
-  const pageIds = scopes.map((id) => (top && id === ROOT_ID ? tab.rootPageId ?? id : id));
-  let answer: ScopedMatches;
-  try {
-    answer = await pageCall(tab.connection, browsingContext, 'queryWithin', selector, pageIds);
-  } catch (cause) {
-    if (cause instanceof BidiClosedError || !(cause instanceof Error) || !/detached/i.test(cause.message)) throw cause;
-    throw stale('an element the selector searches from left the page', cause);
+function scopedSearch(tab: Tab): ScopedSearch {
+  interface Pending {
+    readonly selector: string;
+    readonly scopes: readonly string[];
+    readonly resolve: (ids: ReadonlySet<string>) => void;
+    readonly reject: (cause: unknown) => void;
   }
-  if (answer.invalid !== undefined) throw selectorError(selector, answer.invalid);
-  if (answer.unlisted > 0) throw stale('the page changed between the read and the scoped selector query');
-  return new Set(answer.ids.map((id) => (top && id === tab.rootPageId ? ROOT_ID : id)));
+  const waiting = new Map<string, Pending[]>();
+  const send = async (browsingContext: string, batch: readonly Pending[]): Promise<void> => {
+    const top = browsingContext === tab.context;
+    const toPage = (id: string): string => (top && id === ROOT_ID ? tab.rootPageId ?? id : id);
+    let answers: readonly ScopedMatches[];
+    try {
+      answers = await pageCall(tab.connection, browsingContext, 'queryWithin', batch.map(({ selector, scopes }) => [selector, scopes.map(toPage)] as const));
+    } catch (cause) {
+      const error = cause instanceof BidiClosedError || !(cause instanceof Error) || !/detached/i.test(cause.message) ? cause : stale('an element the selector searches from left the page', cause);
+      for (const each of batch) each.reject(error);
+      return;
+    }
+    batch.forEach((each, position) => {
+      const answer = answers?.[position];
+      if (answer === undefined) each.reject(stale('the page answered the scoped selector queries in part'));
+      else if (answer.invalid !== undefined) each.reject(selectorError(each.selector, answer.invalid));
+      else if (answer.unlisted > 0) each.reject(stale('the page changed between the read and the scoped selector query'));
+      else each.resolve(new Set(answer.ids.map((id) => (top && id === tab.rootPageId ? ROOT_ID : id))));
+    });
+  };
+  return (browsingContext, selector, scopes) => {
+    if (scopes.length === 0) return Promise.resolve(new Set());
+    return new Promise((resolve, reject) => {
+      let batch = waiting.get(browsingContext);
+      if (batch === undefined) {
+        const made: Pending[] = [];
+        batch = made;
+        waiting.set(browsingContext, made);
+        // Every query the locate's pending work asks before it next waits on the browser joins this one call.
+        setImmediate(() => {
+          waiting.delete(browsingContext);
+          void send(browsingContext, made);
+        });
+      }
+      batch.push({ selector, scopes, resolve, reject });
+    });
+  };
 }
 
 /**
@@ -530,6 +567,7 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
     for (const child of node.children ?? []) index(child);
   };
   index(read.tree);
+  const queryWithin = scopedSearch(tab);
   const offTree = (node: SemanticNode): boolean => read.ariaHidden.has(node.ref.id);
   const answers = new Map<string, ReadonlySet<string>>();
   for (const [selector, ids] of read.selected) answers.set(selector, ids);
@@ -735,13 +773,13 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
           // Playwright tests an element's whole text (its text nodes and its descendants', joined with nothing between), so the page answers: a descendant's own text matching is not the element's.
           const matches = matchesOf(source);
           let kept: ReadonlySet<string> = new Set(matches.map((node) => node.ref.id));
-          if (part.hasText !== undefined) kept = await queryWithin(tab, inside, hasTextSelector('internal:has-text', part.hasText), [...kept]);
-          if (part.hasNotText !== undefined) kept = await queryWithin(tab, inside, hasTextSelector('internal:has-not-text', part.hasNotText), [...kept]);
+          if (part.hasText !== undefined) kept = await queryWithin(inside, hasTextSelector('internal:has-text', part.hasText), [...kept]);
+          if (part.hasNotText !== undefined) kept = await queryWithin(inside, hasTextSelector('internal:has-not-text', part.hasNotText), [...kept]);
           source = markOf(matches.filter((node) => kept.has(node.ref.id)), inside);
         }
         const { hasText: _hasText, hasNotText: _hasNotText, has: _has, hasNot: _hasNot, ...rest } = part;
         if ((has !== undefined && anyPart(has, searchesFromRoot)) || (hasNot !== undefined && anyPart(hasNot, searchesFromRoot))) {
-          // A selector or a scope in the inner locator is searched from each match, so the inner locator is resolved once per match, under it.
+          // A selector or a scope in the inner locator is searched from each match, so the inner locator is resolved once per match, under it; the page queries of all the matches go to each document in one call (`scopedSearch`).
           const holds = async (inner: LocatorExpression, match: SemanticNode): Promise<boolean> => {
             const found = await rewrite(inner, inside, match);
             return resolveExpression(found, rootsOf(inside, match), { textQuery: 'text', offTree, selector: answerIn(documentIn(found) ?? inside) }).length > 0;
@@ -760,13 +798,13 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
         return { ...part, left: await rewrite(part.left, scope, root), right: await rewrite(part.right, scope, root) };
       case 'selector': {
         // Inside a `has`, a selector is searched from the match it tests, as Playwright's `has` searches it.
-        if (part.scope === undefined) return from !== undefined ? markOf([...(await queryWithin(tab, scope, part.selector, [from.ref.id]))].flatMap((id) => byId.get(id) ?? []), scope) : part;
+        if (part.scope === undefined) return from !== undefined ? markOf([...(await queryWithin(scope, part.selector, [from.ref.id]))].flatMap((id) => byId.get(id) ?? []), scope) : part;
         // The page searches from each of the scope's matches, as Playwright's `scope >> selector` does: a CSS ancestor walk stops at the scope, and XPath starts there.
         const within = await rewrite(part.scope, scope, root);
         oneDocument(within, scope);
         const document = documentIn(within) ?? scope;
         const scopes = resolveExpression(within, rootsOf(document, root), { textQuery: 'text', offTree, selector: answerIn(document) });
-        const found = await queryWithin(tab, document, part.selector, scopes.map((node) => node.ref.id));
+        const found = await queryWithin(document, part.selector, scopes.map((node) => node.ref.id));
         return markOf(scopes.length === 0 ? [] : [...found].flatMap((id) => byId.get(id) ?? []), document);
       }
     }

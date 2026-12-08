@@ -152,11 +152,13 @@ export interface PageLibrary {
    */
   read(options: ReadOptions, selectors: readonly string[], roles: boolean, labels: boolean): ReadAnswer;
   /**
-   * The elements `selector` matches searched from each element a read
-   * stamped with an id in `scopes`, as Playwright searches `scope >>
-   * selector`: their ids, and how many matches no read stamped.
+   * For each query, the elements its selector matches searched from each
+   * element a read stamped with an id in its scopes, as Playwright searches
+   * `scope >> selector`: their ids, and how many matches no read stamped.
+   * One call answers every query a locate asks of the document at once, so
+   * a `filter({ has })` over many matches sends the library once.
    */
-  queryWithin(selector: string, scopes: readonly string[]): ScopedMatches;
+  queryWithin(queries: readonly ScopedQuery[]): readonly ScopedMatches[];
   /** Runs one node operation on the element a read stamped with `id`. */
   op<K extends keyof NodeOps>(id: string, name: K, args: Parameters<NodeOps[K]>): ReturnType<NodeOps[K]>;
   /** The point a pointer action on the element goes to, once it holds still, scrolled as `scroll` says (`in-page/actionability.ts`). */
@@ -204,6 +206,9 @@ export interface PageMetrics {
   readonly pageHeight: number;
   readonly devicePixelRatio: number;
 }
+
+/** One scoped selector query: the selector, and the ids of the elements it is searched from. */
+export type ScopedQuery = readonly [selector: string, scopes: readonly string[]];
 
 /** What a scoped selector matched: the ids a read stamped, the matches it never stamped, or why the page could not read the selector. */
 export interface ScopedMatches {
@@ -332,22 +337,24 @@ const LIBRARY = `(() => {
       }
       return [JSON.stringify(meta), ...read.frames];
     },
-    queryWithin(selector, scopes) {
-      const ids = [];
-      let unlisted = 0;
-      const from = scopes.map(element);
-      let found;
-      try {
-        // One query over every scope, as Playwright's chain runs: a position in the selector counts the matches of all of them.
-        found = querySelectorAll(selector, document, from);
-      } catch (error) {
-        return { ids: [], unlisted: 0, invalid: error instanceof Error ? error.message : String(error) };
-      }
-      for (const el of found) {
-        if (el[REF_KEY] === undefined) unlisted += 1;
-        else ids.push(el[REF_KEY]);
-      }
-      return { ids, unlisted };
+    queryWithin(queries) {
+      return queries.map(([selector, scopes]) => {
+        const ids = [];
+        let unlisted = 0;
+        const from = scopes.map(element);
+        let found;
+        try {
+          // One query over every scope, as Playwright's chain runs: a position in the selector counts the matches of all of them.
+          found = querySelectorAll(selector, document, from);
+        } catch (error) {
+          return { ids: [], unlisted: 0, invalid: error instanceof Error ? error.message : String(error) };
+        }
+        for (const el of found) {
+          if (el[REF_KEY] === undefined) unlisted += 1;
+          else ids.push(el[REF_KEY]);
+        }
+        return { ids, unlisted };
+      });
     },
     op(id, name, args) {
       return nodeOp(element(id), name, args);

@@ -21,13 +21,16 @@ const PAGE = `<!doctype html><title>locate</title>
 <ul><li id="inner-section"><section><b>in a section inside the item</b></section></li><li id="plain">plain</li></ul>
 <iframe id="f" srcdoc="<ul><li id=bold><b>bold</b></li><li id=quiet>quiet</li></ul>"></iframe>`;
 
+/** A long list, every other item with a bold word, for a `filter({ has })` over many matches. */
+const ROWS = `<!doctype html><title>rows</title><ul>${Array.from({ length: 750 }, (_, row) => (row % 2 === 0 ? `<li id="r${row}"><b>${row}</b></li>` : `<li id="r${row}">${row}</li>`)).join('')}</ul>`;
+
 let server: Server;
 let origin: string;
 
 beforeAll(async () => {
-  server = createServer((_request, response) => {
+  server = createServer((request, response) => {
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-    response.end(PAGE);
+    response.end(request.url === '/rows' ? ROWS : PAGE);
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -57,12 +60,13 @@ const frame = (selector: string, source: LocatorExpression): LocatorExpression =
 describe.each(['chromium', 'firefox'] as const)('locate on %s', (name) => {
   let browser: LaunchedBrowser;
   let tab: Tab;
+  let userContext: string;
 
   beforeAll(async () => {
     const signal = AbortSignal.timeout(300_000);
     const executable = await ensureBrowser(name, false, { env: process.env, log: (line) => console.log(line), signal });
     browser = await launchBrowser({ browser: name, executable, headed: false, args: [], env: process.env, timeoutMs: 60_000, signal });
-    const { userContext } = await browser.connection.send('browser.createUserContext', {});
+    ({ userContext } = await browser.connection.send('browser.createUserContext', {}));
     await installPreloadScripts(browser.connection, userContext);
     const { context } = await browser.connection.send('browsingContext.create', { type: 'tab', userContext });
     await browser.connection.send('browsingContext.navigate', { context, url: `${origin}/`, wait: 'complete' });
@@ -87,6 +91,35 @@ describe.each(['chromium', 'firefox'] as const)('locate on %s', (name) => {
     expect(await ids({ kind: 'filter', source: items, has: css('xpath=//section') })).toEqual(['inner-section']);
     expect(await ids({ kind: 'filter', source: items, has: css('b') })).toEqual(['outer-section', 'inner-section']);
     expect(await ids({ kind: 'filter', source: items, hasNot: css('section b') })).toEqual(['outer-section', 'plain']);
+  });
+
+  it('searches a filter({ has }) locator from 750 matches with one page call', async () => {
+    const { context } = await browser.connection.send('browsingContext.create', { type: 'tab', userContext });
+    try {
+      await browser.connection.send('browsingContext.navigate', { context, url: `${origin}/rows`, wait: 'complete' });
+      const connection = browser.connection;
+      let scoped = 0;
+      const counted = new Proxy(connection, {
+        get(target, property) {
+          if (property === 'send') {
+            return (method: string, params: { arguments?: { value?: unknown }[] }) => {
+              if (method === 'script.callFunction' && params.arguments?.[0]?.value === 'queryWithin') scoped += 1;
+              return (target.send as (method: string, params: unknown) => Promise<unknown>)(method, params);
+            };
+          }
+          const value: unknown = Reflect.get(target, property, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      const started = Date.now();
+      const { nodes } = await locateInTab(new Tab(counted, context), readContext(), { kind: 'filter', source: css('li'), has: css('b') }, Date.now() + 10_000);
+      expect(nodes).toHaveLength(375);
+      expect(nodes[1]?.attributes?.['id']).toBe('r2');
+      expect(scoped).toBe(1);
+      expect(Date.now() - started).toBeLessThan(1_000);
+    } finally {
+      await browser.connection.send('browsingContext.close', { context });
+    }
   });
 
   it('reads a filter({ has }) locator built through the same frame as the filtered one inside that frame', async () => {
