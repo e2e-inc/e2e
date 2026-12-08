@@ -167,6 +167,8 @@ export class DownloadTracker {
 /** What `collectDownloads` needs of the attempt. */
 export interface DownloadSink {
   readonly tracker: DownloadTracker;
+  /** Whether a browsing context is the tab active when the wait started, or one of its frames: only its downloads are waited for. */
+  inShownTab(context: string): boolean;
   /** A fresh artifact path under `folder`, named after `label`. */
   artifactPath(folder: string, label: string): { readonly relative: string; readonly absolute: string };
   /** Attaches a saved file as a `download` artifact. */
@@ -178,8 +180,9 @@ export interface DownloadSink {
 }
 
 /**
- * Runs `trigger` once and saves the first `count` downloads it starts, in
- * start order, each attached as a `download` artifact. One budget bounds the
+ * Runs `trigger` once and saves the first `count` downloads it starts in the
+ * active tab or its frames, in start order, each attached as a `download`
+ * artifact, as the web engine waits on the active page's downloads. One budget bounds the
  * trigger, the start and end of every download, and the copies; the
  * trigger's own errors keep their classification.
  */
@@ -210,7 +213,7 @@ export async function collectDownloads(
           : `${count === 1 ? 'the download' : `${count} downloads`} did not finish within ${waitMs}ms`,
     );
   const stop = sink.tracker.watch((download) => {
-    if (closed || started.length === count) return;
+    if (closed || started.length === count || !sink.inShownTab(download.context)) return;
     started.push(download);
     if (started.length === count) allStarted();
   });

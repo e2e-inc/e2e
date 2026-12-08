@@ -97,14 +97,18 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
     }
   };
 
-  /** Where `waitForDownload` saves and attaches the files it waited for. */
-  const downloadSink = (): DownloadSink => ({
-    tracker: surface.downloads,
-    artifactPath: (folder, label) => surface.artifactPath(folder, (counter) => downloadName(counter, label)),
-    attach: (relative) => context.attachArtifact('download', relative),
-    remote: surface.remote?.downloads(),
-    attachedBrowser: surface.remote !== undefined,
-  });
+  /** Where one `waitForDownload` takes its downloads from, the tab active when it starts, and saves and attaches the files. */
+  const downloadSink = (): DownloadSink => {
+    const tab = surface.shownTab();
+    return {
+      tracker: surface.downloads,
+      inShownTab: (browsingContext) => tab.holds(browsingContext),
+      artifactPath: (folder, label) => surface.artifactPath(folder, (counter) => downloadName(counter, label)),
+      attach: (relative) => context.attachArtifact('download', relative),
+      remote: surface.remote?.downloads(),
+      attachedBrowser: surface.remote !== undefined,
+    };
+  };
 
   /** Relative URLs and URL matching need the configured base; resolving the empty reference yields it, or lets the harness raise `APP_URL_REQUIRED`. */
   const baseHref = (): string => context.app.resolveUrl('');

@@ -48,6 +48,7 @@ function sinkFor(tracker: DownloadTracker, dir: string): DownloadSink & { attach
     tracker,
     attached,
     attachedBrowser: false,
+    inShownTab: (context) => context === 'tab' || context === 'frame',
     artifactPath: (folder, label) => {
       counter += 1;
       const relative = `${folder}/${downloadName(counter, label)}`;
@@ -103,6 +104,28 @@ describe('DownloadTracker', () => {
     ]);
     expect(files.map((file) => readFileSync(file.absolutePath, 'utf8'))).toEqual(['first', 'second']);
     expect(sink.attached).toEqual(['downloads/001-.._a_b.txt', 'downloads/002-report.txt']);
+  });
+
+  it('takes only the downloads of the tab active when the wait started, and of its frames', async () => {
+    const browser = fakeBrowser();
+    const tracker = new DownloadTracker(() => true);
+    tracker.follow(browser.connection);
+    const saved = tempDir();
+    writeFileSync(path.join(saved, 'background'), 'wrong tab');
+    writeFileSync(path.join(saved, 'shown'), 'right tab');
+    const files = await collectDownloads(
+      sinkFor(tracker, tempDir()),
+      async () => {
+        browser.emit('browsingContext.downloadWillBegin', begin('1', { context: 'background-tab', suggestedFilename: 'background.txt' }));
+        browser.emit('browsingContext.downloadEnd', { ...begin('1', { context: 'background-tab' }), status: 'complete', filepath: path.join(saved, 'background') });
+        browser.emit('browsingContext.downloadWillBegin', begin('2', { context: 'frame', suggestedFilename: 'shown.txt' }));
+        browser.emit('browsingContext.downloadEnd', { ...begin('2', { context: 'frame' }), status: 'complete', filepath: path.join(saved, 'shown') });
+      },
+      1,
+      operation(5_000),
+      'browser.waitForDownload',
+    );
+    expect(files.map((file) => [file.suggestedFilename, readFileSync(file.absolutePath, 'utf8')])).toEqual([['shown.txt', 'right tab']]);
   });
 
   it("saves a leased browser's downloads in its provider's folder and reads them through the provider", async () => {
