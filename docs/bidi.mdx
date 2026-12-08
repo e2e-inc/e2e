@@ -341,7 +341,8 @@ const result = await browser.webmcp.callTool('add', { a: 2, b: 3 });
 Firefox handles input the way it does for a person, so a test written on
 Chromium can see a different result there:
 
-- `<input type="month">` and `type="week"` are plain text fields.
+- `<input type="month">` and `type="week"` are plain text fields; `fill`
+  still sets their value with `input` and `change` events, as on Chromium.
 - After a tap opens a `<select>`, the next tap closes its list and reaches
   nothing else.
 - A key pressed while Alt is held still types its character.

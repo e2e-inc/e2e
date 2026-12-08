@@ -185,9 +185,11 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     if (target instanceof HTMLElement && target.isContentEditable) while (host.parentElement?.isContentEditable === true) host = host.parentElement;
     return host;
   };
+  /** The page's own `Event` class, reached through `UIEvent` (a subclass) so a page that redefined `window.Event` gets real events. */
+  const EventClass = (typeof UIEvent === 'function' ? (Object.getPrototypeOf(UIEvent) as typeof Event) : undefined) ?? Event;
   const fire = (target: Element): void => {
-    target.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-    target.dispatchEvent(new Event('change', { bubbles: true }));
+    target.dispatchEvent(new EventClass('input', { bubbles: true, composed: true }));
+    target.dispatchEvent(new EventClass('change', { bubbles: true }));
   };
 
   const ops: NodeOps = {
@@ -279,7 +281,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     setValue(value) {
       const element = live();
       if (!(element instanceof HTMLInputElement)) return null;
-      const type = typeOf(element);
+      // A type the browser does not implement (Firefox's month and week) reads as text; it still takes its value set, as on the web.
+      const declared = (element.getAttribute('type') ?? '').toLowerCase();
+      const type = SET_VALUE_TYPES.has(declared) ? declared : typeOf(element);
       const refused: Readiness = { ok: false, reason: `the ${type} input does not take ${JSON.stringify(value)}` };
       if (type === 'number' && value.trim() !== '' && Number.isNaN(Number(value))) return { ok: false, reason: `Cannot type text into input[type=number]: the number input does not take ${JSON.stringify(value)}` };
       if (!SET_VALUE_TYPES.has(type)) return null;

@@ -49,7 +49,7 @@ class FakeElement {
   getRootNode(): FakeDocument {
     return this.ownerDocument;
   }
-  dispatchEvent(): boolean {
+  dispatchEvent(_event?: Event): boolean {
     return true;
   }
 }
@@ -228,6 +228,38 @@ describe('nodeOp', () => {
     };
     expect(() => nodeOp(asNode(input), 'setValue', ['2024-01-02'])).toThrow(/detached/);
     expect(input.value).toBe('');
+  });
+
+  it('sets the value of a month input the browser reads as text, with its input and change events', () => {
+    const input = new FakeInput(doc);
+    input.attributes.set('type', 'month');
+    const fired: string[] = [];
+    input.dispatchEvent = (event?: Event) => {
+      fired.push(`${event?.type}:${event?.composed}`);
+      return true;
+    };
+    expect(nodeOp(asNode(input), 'setValue', ['2013-05'])).toEqual({ ok: true });
+    expect(input.value).toBe('2013-05');
+    expect(fired).toEqual(['input:true', 'change:false']);
+  });
+
+  it('fires real events where the page redefined Event', () => {
+    const input = new FakeInput(doc);
+    input.type = 'date';
+    const original = Event;
+    const fired: unknown[] = [];
+    input.dispatchEvent = (event?: Event) => {
+      fired.push(event instanceof original);
+      return true;
+    };
+    vi.stubGlobal('UIEvent', class extends original {});
+    vi.stubGlobal('Event', null);
+    try {
+      expect(nodeOp(asNode(input), 'setValue', ['2024-01-02'])).toEqual({ ok: true });
+    } finally {
+      vi.stubGlobal('Event', original);
+    }
+    expect(fired).toEqual([true, true]);
   });
 
   it('focuses the editing host for an element inside it, and selects the element there', () => {
