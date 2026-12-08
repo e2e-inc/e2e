@@ -43,6 +43,8 @@ test.describe('selector syntax', { platforms: ['web'] }, () => {
     expect(await ids(browser.locator('section >> div >> p'))).toEqual(['p1', 'p2', 'p3', 'p4', 'p5']);
     expect(await ids(browser.locator('css=section >> css=div >> nth=1 >> p'))).toEqual(['p2', 'p3']);
     expect(await ids(browser.locator('p >> nth=-1'))).toEqual(['p5']);
+    expect(await ids(browser.locator('p >> nth=-2'))).toEqual(['p4']);
+    expect(await ids(browser.locator('p >> nth=-6'))).toEqual([]);
     expect(await ids(browser.locator('#s2 >> p'))).toEqual(['p4', 'p5']);
   });
 

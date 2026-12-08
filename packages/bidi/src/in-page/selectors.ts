@@ -666,8 +666,9 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
         const body = part.body.trim();
         if (!/^-?\d+$/.test(body)) throw invalid(`nth= takes an integer, not ${JSON.stringify(part.body)}`);
         const list: Element[] = roots ?? [];
+        // As Playwright's `_queryNth`: a negative index counts from the end, -1 the last.
         const nth: number = Number(body) === -1 ? list.length - 1 : Number(body);
-        roots = nth < 0 ? [] : list.slice(nth, nth + 1);
+        roots = list.slice(nth, nth + 1);
       } else if (part.name === 'internal:and' || part.name === 'internal:or') {
         const other = query(part.nested!, start);
         const current: Element[] = roots ?? [];

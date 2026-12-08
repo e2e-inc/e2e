@@ -155,6 +155,9 @@ describe('querySelectorAll in the page', () => {
     expect(query('section >> div >> p', sections)).toEqual(['p1', 'p2', 'p3', 'p4', 'p5']);
     expect(query('div >> nth=1 >> p', sections)).toEqual(['p2', 'p3']);
     expect(query('p >> nth=-1', sections)).toEqual(['p5']);
+    expect(query('p >> nth=-2', sections)).toEqual(['p4']);
+    expect(query('p >> nth=-5', sections)).toEqual(['p1']);
+    expect(query('p >> nth=-6', sections)).toEqual([]);
   });
 
   it('walks CSS combinators across open shadow roots', () => {
