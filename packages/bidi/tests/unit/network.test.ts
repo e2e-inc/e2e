@@ -276,13 +276,15 @@ describe('requests', () => {
     );
   });
 
-  it('logs failed requests and error responses, not cancellations or a missing favicon', async () => {
+  it("logs failed requests and error responses of the attempt's tabs, not cancellations or a missing favicon", async () => {
     const { emit, log } = await setup();
     emit('network.fetchError', { ...requestEvent('r1', 'http://app.test/api'), errorText: 'net::ERR_CONNECTION_REFUSED' });
     emit('network.fetchError', { ...requestEvent('r2', 'http://app.test/old'), errorText: 'net::ERR_ABORTED' });
     emit('network.responseCompleted', responseEvent('r3', 'http://app.test/missing', 404, 'Not Found'));
     emit('network.responseCompleted', responseEvent('r4', 'http://app.test/favicon.ico', 404, 'Not Found'));
     emit('network.responseCompleted', responseEvent('r5', 'http://app.test/boom', 500, 'Internal Server Error'));
+    emit('network.responseCompleted', { ...responseEvent('r6', 'http://app.test/elsewhere', 404, 'Not Found'), context: 'users-tab' });
+    emit('network.fetchError', { ...requestEvent('r7', 'http://app.test/api', { context: 'users-tab' }), errorText: 'net::ERR_CONNECTION_REFUSED' });
     await settle();
     expect(log).toEqual([
       { source: 'network', level: 'error', text: 'GET http://app.test/api net::ERR_CONNECTION_REFUSED' },

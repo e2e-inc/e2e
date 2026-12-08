@@ -169,12 +169,12 @@ export class BidiNetwork {
       connection.on('network.responseCompleted', (event) => {
         if (event.response.status < 300 || event.response.status >= 400) this.headerChanges.delete(event.request.request);
         this.ended(event.request.request, event.redirectCount, undefined);
-        this.reportResponse(event.request, event.response);
+        if (this.attemptContext(event.context)) this.reportResponse(event.request, event.response);
       }),
       connection.on('network.fetchError', (event) => {
         this.headerChanges.delete(event.request.request);
         this.ended(event.request.request, event.redirectCount, event.errorText);
-        this.reportFailure(event.request, event.errorText);
+        if (this.attemptContext(event.context)) this.reportFailure(event.request, event.errorText);
       }),
       connection.on('browsingContext.contextDestroyed', (event) => {
         // A frame or tab that went away takes its requests with it, whether or not the browser says they failed.
@@ -604,6 +604,11 @@ export class BidiNetwork {
   }
 
   // --- the app log ---
+
+  /** Whether a request's context is one of the attempt's tabs or their frames: only those requests reach the app log. */
+  private attemptContext(context: string | null): boolean {
+    return context !== null && this.host.tabOf(context) !== undefined;
+  }
 
   private reportFailure(request: RequestData, errorText: string): void {
     if (this.host.userContext() === undefined || isCancelled(errorText)) return;
