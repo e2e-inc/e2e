@@ -208,14 +208,14 @@ export function credentialIn(registry: SecretRegistry, name: string): Credential
   });
 }
 
-export const credentials: Credentials = {
+export const credentials: Credentials = Object.freeze({
   user(name: string): Credential {
     return credentialIn(requireRegistry('credentials.user()', 'AUTH_CREDENTIAL_UNAVAILABLE'), name);
   },
-};
+});
 
-export const secrets: Secrets = {
+export const secrets: Secrets = Object.freeze({
   get(name: string): Secret {
     return secretReference(name);
   },
-};
+});

@@ -1684,9 +1684,11 @@ await screen.getByLabel('API key').fill(secrets.get('apiKey'));
 - It has no plaintext accessor and is accepted only by `locator.fill`,
   `agent.act`, `agent.assert`, and `agent.waitFor` params, and engine options
   that declare secrets.
-- The runner resolves the reference against the active run's `config.secrets`
-  when used, masks the value in every observation, and redacts it from logs,
-  traces, and the report.
+- `locator.fill`, `agent.act`, and engine options resolve the reference against
+  the active run's `config.secrets`, masking the value in every observation and
+  redacting it from logs, traces, and the report. `agent.assert` and
+  `agent.waitFor` params only verify that the name is configured; their secrets
+  are never filled.
 - An unconfigured name (including a credential's password, which is
   `credentials.user(name).password`) throws `SECRET_UNAVAILABLE` when used in a
   test step.
