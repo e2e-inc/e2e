@@ -208,15 +208,6 @@ export function credentialIn(registry: SecretRegistry, name: string): Credential
   });
 }
 
-/** The handle of the `config.secrets` entry `name` in `registry`. */
-export function secretIn(registry: SecretRegistry, name: string): Secret {
-  const resolved = registry.secrets.get(name);
-  if (resolved === undefined) {
-    throw new ConfigurationError('SECRET_UNAVAILABLE', missingSecretMessage(name, registry.credentials));
-  }
-  return secretHandle(resolved);
-}
-
 export const credentials: Credentials = {
   user(name: string): Credential {
     return credentialIn(requireRegistry('credentials.user()', 'AUTH_CREDENTIAL_UNAVAILABLE'), name);

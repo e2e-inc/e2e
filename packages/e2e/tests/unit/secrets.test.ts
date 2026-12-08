@@ -6,7 +6,6 @@ import {
   isSecretReference,
   lookupSecret,
   requireSecret,
-  secretIn,
   secrets,
   setSecretRegistry,
   type SecretRegistry,
@@ -113,13 +112,12 @@ describe('secrets.get', () => {
   });
 });
 
-describe('requireSecret / secretIn', () => {
+describe('requireSecret', () => {
   it('resolves a configured secret reference and throws SECRET_UNAVAILABLE for a missing one', () => {
     const store = registry([], [apiKey]);
     expect(requireSecret(secrets.get('api-key'), store)).toBe(apiKey);
     expect(() => requireSecret(secrets.get('missing'), store)).toThrow(expect.objectContaining({ code: 'SECRET_UNAVAILABLE' }));
     expect(() => requireSecret(secrets.get('missing'), store)).toThrow(/E2E_SECRET_MISSING/);
-    expect(() => secretIn(store, 'missing')).toThrow(/E2E_SECRET_MISSING/);
   });
 
   it('never resolves a credential password from a secrets.get() reference: that is credentials.user(name).password', () => {
@@ -128,10 +126,6 @@ describe('requireSecret / secretIn', () => {
     expect(lookupSecret(secrets.get('admin.password'), store)).toBeUndefined();
     for (const name of ['admin', 'admin.password']) {
       expect(() => requireSecret(secrets.get(name), store)).toThrow(expect.objectContaining({
-        code: 'SECRET_UNAVAILABLE',
-        message: expect.stringContaining('credential "admin"\'s password is credentials.user("admin").password'),
-      }));
-      expect(() => secretIn(store, name)).toThrow(expect.objectContaining({
         code: 'SECRET_UNAVAILABLE',
         message: expect.stringContaining('credential "admin"\'s password is credentials.user("admin").password'),
       }));

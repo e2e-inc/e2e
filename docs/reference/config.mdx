@@ -1682,13 +1682,11 @@ await screen.getByLabel('API key').fill(secrets.get('apiKey'));
 ```
 
 - It has no plaintext accessor and is accepted only by `locator.fill`,
-  `agent.act` params, and engine options that declare secrets.
+  `agent.act`, `agent.assert`, and `agent.waitFor` params, and engine options
+  that declare secrets.
 - The runner resolves the reference against the active run's `config.secrets`
   when used, masks the value in every observation, and redacts it from logs,
-  traces, and the report. Because `secrets.get(name)` builds a pure reference
-  without checking an active registry, importing `e2e.config.ts` or a shared
-  helper module during test collection never fails on secrets declared for
-  another config.
+  traces, and the report.
 - An unconfigured name (including a credential's password, which is
   `credentials.user(name).password`) throws `SECRET_UNAVAILABLE` when used in a
   test step.
@@ -1711,11 +1709,10 @@ engine: web({ basicAuth: { username, password: secrets.get('previewPassword') } 
   again every time. The value then joins the attempt's redaction. It goes to
   the engine, not onto the page, so it brings none of a fill's screenshot
   restrictions.
-- The reference is not the value. Turned into a string (a template literal,
-  `String()`, `+`, `JSON.stringify`), it throws `INVALID_CONFIG`. So does a
-  reference in an `args` entry or `env` value of `app.command`, which takes
-  strings and placeholders only. Read a value a string needs, such as an
-  app's API key, from `process.env` yourself.
+- An `args` entry or `env` value of `app.command` takes strings and
+  placeholders only, so passing a `secrets.get()` reference there throws
+  `INVALID_CONFIG`. Read a value a string needs, such as an app's API key,
+  from `process.env` yourself.
 
 ### cache
 

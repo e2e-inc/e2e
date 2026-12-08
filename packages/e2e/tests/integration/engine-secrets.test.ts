@@ -307,31 +307,52 @@ test('fills the active config secret after importing e2e.config.ts', async ({ ap
     });
     const { outcome, project } = await runProject(
       {
-        'tests/missing-secrets.e2e.ts': `import { test, secrets } from 'e2e';
+        'tests/missing-secrets.e2e.ts': `import { test, expect, secrets } from 'e2e';
 
-test('fill missing secret', async ({ app, screen }) => {
+test('secrets.get() returns a reference without throwing inside a test until used', async ({ app, screen }) => {
   await app.open();
-  await screen.getByLabel('Token').fill(secrets.get('missing'));
-});
-
-test('fill credential password via secrets.get', async ({ app, screen }) => {
-  await app.open();
-  await screen.getByLabel('Password').fill(secrets.get('admin.password'));
+  const missing = secrets.get('missing');
+  const credPass = secrets.get('admin.password');
+  expect(missing.name).toBe('missing');
+  expect(credPass.name).toBe('admin.password');
+  await expect(screen.getByLabel('Token').fill(missing)).rejects.toMatchObject({
+    code: 'SECRET_UNAVAILABLE',
+    message: expect.stringContaining('E2E_SECRET_MISSING'),
+  });
+  await expect(screen.getByLabel('Password').fill(credPass)).rejects.toMatchObject({
+    code: 'SECRET_UNAVAILABLE',
+    message: expect.stringContaining('credential "admin"\\'s password is credentials.user("admin").password'),
+  });
 });
 
 test('agent.act with missing secret', async ({ app, agent }) => {
   await app.open();
-  await agent.act('fill the token', { params: { token: secrets.get('missing') } });
+  const missing = secrets.get('missing');
+  await agent.act('fill the token', { params: { token: missing } });
 });
 
 test('agent.act with credential password via secrets.get', async ({ app, agent }) => {
   await app.open();
-  await agent.act('sign in', { params: { password: secrets.get('admin.password') } });
+  const credPass = secrets.get('admin.password');
+  await agent.act('sign in', { params: { password: credPass } });
 });
 
 test('agent.assert with missing secret', async ({ app, agent }) => {
   await app.open();
-  await agent.assert('shows the token', { params: { token: secrets.get('missing') } });
+  const missing = secrets.get('missing');
+  await agent.assert('shows the token', { params: { token: missing } });
+});
+
+test('agent.assert explore with missing secret', async ({ app, agent }) => {
+  await app.open();
+  const missing = secrets.get('missing');
+  await agent.assert('shows the token', { explore: true, params: { token: missing } });
+});
+
+test('agent.waitFor with missing secret', async ({ app, agent }) => {
+  await app.open();
+  const missing = secrets.get('missing');
+  await agent.waitFor('token is shown', { params: { token: missing } });
 });
 `,
       },
@@ -348,14 +369,8 @@ test('agent.assert with missing secret', async ({ app, agent }) => {
     );
     try {
       expect(modelCalls).toEqual([]);
-      expect(resultByTitle(outcome, 'fill missing secret').attempts[0]!.error).toMatchObject({
-        code: 'SECRET_UNAVAILABLE',
-        message: expect.stringContaining('E2E_SECRET_MISSING'),
-      });
-      expect(resultByTitle(outcome, 'fill credential password via secrets.get').attempts[0]!.error).toMatchObject({
-        code: 'SECRET_UNAVAILABLE',
-        message: expect.stringContaining('credential "admin"\'s password is credentials.user("admin").password'),
-      });
+      const useTime = resultByTitle(outcome, 'secrets.get() returns a reference without throwing inside a test until used');
+      expect(useTime.status, JSON.stringify(useTime.attempts[0]?.error)).toBe('passed');
       expect(resultByTitle(outcome, 'agent.act with missing secret').attempts[0]!.error).toMatchObject({
         code: 'SECRET_UNAVAILABLE',
         message: expect.stringContaining('E2E_SECRET_MISSING'),
@@ -365,6 +380,14 @@ test('agent.assert with missing secret', async ({ app, agent }) => {
         message: expect.stringContaining('credential "admin"\'s password is credentials.user("admin").password'),
       });
       expect(resultByTitle(outcome, 'agent.assert with missing secret').attempts[0]!.error).toMatchObject({
+        code: 'SECRET_UNAVAILABLE',
+        message: expect.stringContaining('E2E_SECRET_MISSING'),
+      });
+      expect(resultByTitle(outcome, 'agent.assert explore with missing secret').attempts[0]!.error).toMatchObject({
+        code: 'SECRET_UNAVAILABLE',
+        message: expect.stringContaining('E2E_SECRET_MISSING'),
+      });
+      expect(resultByTitle(outcome, 'agent.waitFor with missing secret').attempts[0]!.error).toMatchObject({
         code: 'SECRET_UNAVAILABLE',
         message: expect.stringContaining('E2E_SECRET_MISSING'),
       });
