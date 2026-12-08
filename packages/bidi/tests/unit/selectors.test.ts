@@ -271,6 +271,15 @@ describe('querySelectorAll in the page', () => {
     expect(query('#\\31 a', document)).toEqual(['1a']);
   });
 
+  it('drops a CSS comment, keeping one inside a quoted string as text', () => {
+    const document = build([['html', {}, ['div', { id: 'd', class: 'box' }, ['p', { id: 'p' }, 'a /* b */ c'], ['p', { id: 'q' }, 'a c']]]]);
+    expect(query('div/* note */.box', document)).toEqual(['d']);
+    expect(query('div /* comment */ > p', document)).toEqual(['p', 'q']);
+    expect(query('div/* a */ /* b */p/**/', document)).toEqual(['p', 'q']);
+    expect(query('p:text-is("a /* b */ c")', document)).toEqual(['p']);
+    expect(() => query('p:has(/* nothing */)', document)).toThrow(/^invalid: /);
+  });
+
   it('refuses what it cannot parse with an invalid: message', () => {
     for (const selector of ['div[', 'p::', 'unknown-engine=x', 'text=/(/', 'div >>', 'div >', ', p', 'nth=one', 'internal:has=div']) {
       expect(() => query(selector, sections), selector).toThrow(/^invalid: /);

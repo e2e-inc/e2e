@@ -97,6 +97,13 @@ test.describe('selector syntax', { platforms: ['web'] }, () => {
     expect(await ids(browser.locator('#\\31 a'))).toEqual(['1a']);
   });
 
+  test('drops a CSS comment, and keeps one inside a quoted string', async ({ browser }) => {
+    await browser.goto(content('<section><div id=d class=box><span id=s1>a /* b */ c</span><span id=s2>a c</span></div></section>'));
+    expect(await ids(browser.locator('div/* note */.box'))).toEqual(['d']);
+    expect(await ids(browser.locator('section /* comment */ > div > span'))).toEqual(['s1', 's2']);
+    expect(await ids(browser.locator('span:text-is("a /* b */ c")'))).toEqual(['s1']);
+  });
+
   test('reads attribute engines', async ({ browser }) => {
     await browser.goto(content(page));
     expect(await ids(browser.locator('id=p3'))).toEqual(['p3']);

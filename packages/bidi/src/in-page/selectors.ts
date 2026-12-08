@@ -239,7 +239,26 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
    * scope, as Playwright's parser reads it: `> p` is `:scope > p`, in a part
    * (`host >> > p`) and in `:has(> p)` alike.
    */
-  const parseCss = (text: string): Complex[] => {
+  const parseCss = (source: string): Complex[] => {
+    // A comment is no token, as in Playwright's CSS tokenizer: dropped before anything reads the text, so its whitespace is no combinator. One inside a quoted string is text.
+    let text = '';
+    for (let at = 0; at < source.length; ) {
+      const c = source[at]!;
+      if (c === '\\') {
+        text += source.substring(at, at + 2);
+        at += 2;
+      } else if (c === '"' || c === "'") {
+        const end = endOfString(source, at);
+        text += source.substring(at, end);
+        at = end;
+      } else if (c === '/' && source[at + 1] === '*') {
+        const end = source.indexOf('*/', at + 2);
+        at = end === -1 ? source.length : end + 2;
+      } else {
+        text += c;
+        at += 1;
+      }
+    }
     const complexes: Complex[] = [];
     let compounds: Compound[] = [];
     let css = '';
