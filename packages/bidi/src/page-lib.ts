@@ -58,6 +58,12 @@ export async function installPreloadScripts(connection: BidiConnection, userCont
 export interface PageLibrary {
   /** Reads the document; with `selectors`, also the ids of the elements each one matches. */
   read(options: ReadOptions, selectors: readonly string[]): ReadAnswer;
+  /**
+   * The elements `selector` matches searched from each element a read
+   * stamped with an id in `scopes`, as Playwright searches `scope >>
+   * selector`: their ids, and how many matches no read stamped.
+   */
+  queryWithin(selector: string, scopes: readonly string[]): ScopedMatches;
   /** Runs one node operation on the element a read stamped with `id`. */
   op<K extends keyof NodeOps>(id: string, name: K, args: Parameters<NodeOps[K]>): ReturnType<NodeOps[K]>;
   /** Runs one node operation on the focused element, through open and recorded shadow roots; null when nothing holds focus. */
@@ -96,6 +102,13 @@ export interface PageMetrics {
   readonly pageWidth: number;
   readonly pageHeight: number;
   readonly devicePixelRatio: number;
+}
+
+/** What a scoped selector matched: the ids a read stamped, the matches it never stamped, or why the page could not read the selector. */
+export interface ScopedMatches {
+  readonly ids: string[];
+  readonly unlisted: number;
+  readonly invalid?: string;
 }
 
 export interface ReadOptions {
@@ -187,6 +200,27 @@ const LIBRARY = `(() => {
         invalid,
       };
       return [JSON.stringify(meta), ...read.frames];
+    },
+    queryWithin(selector, scopes) {
+      const ids = [];
+      const seen = new Set();
+      let unlisted = 0;
+      for (const id of scopes) {
+        const scope = element(id);
+        let found;
+        try {
+          found = querySelectorAll(selector, scope);
+        } catch (error) {
+          return { ids: [], unlisted: 0, invalid: error instanceof Error ? error.message : String(error) };
+        }
+        for (const el of found) {
+          if (seen.has(el)) continue;
+          seen.add(el);
+          if (el[REF_KEY] === undefined) unlisted += 1;
+          else ids.push(el[REF_KEY]);
+        }
+      }
+      return { ids, unlisted };
     },
     op(id, name, args) {
       return nodeOp(element(id), name, args);

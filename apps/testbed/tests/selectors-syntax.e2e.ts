@@ -82,6 +82,13 @@ test.describe('selector syntax', { platforms: ['web'] }, () => {
     expect(await ids(browser.locator('#p2 >> xpath=following-sibling::p'))).toEqual(['p3']);
   });
 
+  test('scopes CSS to the within locator, :scope included', async ({ browser }) => {
+    await browser.goto(content(page));
+    expect(await ids(browser.locator('section p', { within: browser.locator('#d2') }))).toEqual([]);
+    expect(await ids(browser.locator(':scope > p', { within: browser.locator('#d2') }))).toEqual(['p2', 'p3']);
+    expect(await ids(browser.locator('div >> p', { within: browser.locator('#s1') }))).toEqual(['p1', 'p2', 'p3']);
+  });
+
   test('crosses open shadow roots but not closed ones', async ({ browser }) => {
     await browser.goto(content(`
       <div id=open-host></div>

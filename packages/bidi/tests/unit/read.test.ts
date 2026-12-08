@@ -82,6 +82,8 @@ interface FakeDocument {
   readonly selected?: Readonly<Record<string, readonly string[]>>;
   /** The browsing context of each iframe node, by its `frame` index. */
   readonly frames?: readonly string[];
+  /** What a scoped selector matches from the elements whose ids it is given: `queryWithin`'s answer. */
+  readonly scoped?: Readonly<Record<string, (scopes: readonly string[]) => { ids: string[]; unlisted: number; invalid?: string }>>;
   /** A protocol error the read of this document answers instead of its nodes. */
   readonly fails?: { readonly error: string; readonly message: string };
   /** The read of this document never answers, as a stalled page's does not. */
@@ -106,6 +108,12 @@ function fakePage(documents: Readonly<Record<string, FakeDocument>>, urls: Reado
         if (document.hangs === true) return;
         if (document.fails !== undefined) {
           queueMicrotask(() => receive(JSON.stringify({ type: 'error', id, ...document.fails })));
+          return;
+        }
+        if (params.arguments?.[0]?.value === 'queryWithin') {
+          const [selector, scopes] = JSON.parse(params.arguments[1]!.value) as [string, string[]];
+          const found = document.scoped?.[selector]?.(scopes) ?? { ids: [], unlisted: 0 };
+          queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result: { type: 'success', realm: 'r', result: { type: 'string', value: JSON.stringify(found) } } })));
           return;
         }
         const meta = {
@@ -325,6 +333,43 @@ describe('locateInTab', () => {
     expect(await locate(button)).toEqual([]);
     expect(await locate({ kind: 'frame', selector: '#f', source: button })).toEqual([]);
     expect(await locate({ kind: 'frame', selector: '#f', source: { kind: 'selector', selector: 'button' } })).toEqual(['Inner']);
+  });
+
+  it('searches a scoped selector from the matches of its scope, in the page', async () => {
+    const asked: string[][] = [];
+    const page = fakePage({
+      top: {
+        nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'group', name: 'A' }), node({ parent: 1, role: 'paragraph', name: 'a' }), node({ parent: 0, role: 'group', name: 'B' }), node({ parent: 3, role: 'paragraph', name: 'b' })],
+        ids: ['1', '2', '3', '4', '5'],
+        selected: { div: ['2', '4'] },
+        scoped: {
+          'xpath=./p': (scopes) => {
+            asked.push([...scopes]);
+            return { ids: scopes.map((scope) => String(Number(scope) + 1)), unlisted: 0 };
+          },
+        },
+      },
+    });
+    const tab = new Tab(new BidiConnection(page), 'top');
+    const scoped: LocatorExpression = { kind: 'selector', selector: 'xpath=./p', scope: { kind: 'index', index: 'last', source: { kind: 'selector', selector: 'div' } } };
+    const { nodes } = await locateInTab(tab, readContext(), scoped, Date.now() + 5_000);
+    expect(nodes.map((found) => found.name)).toEqual(['b']);
+    // The read queries the scope's selector, never the scoped one from the document.
+    expect(asked).toEqual([['4']]);
+  });
+
+  it('reads again when a scoped selector matches what the read never listed', async () => {
+    const page = fakePage({
+      top: {
+        nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'group' })],
+        ids: ['1', '2'],
+        selected: { div: ['2'] },
+        scoped: { p: () => ({ ids: [], unlisted: 1 }), 'p[': () => ({ ids: [], unlisted: 0, invalid: 'invalid: "p[" is not a valid selector' }) },
+      },
+    });
+    const locate = (selector: string): Promise<unknown> => locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), { kind: 'selector', selector, scope: { kind: 'selector', selector: 'div' } }, Date.now() + 5_000);
+    await expect(locate('p')).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
+    await expect(locate('p[')).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
   });
 
   it('reads again when a truncated read found no match', async () => {

@@ -214,7 +214,10 @@ CSS, which reaches into open shadow roots but not closed ones, XPath,
 `:has-text()`, `:text()`, `:text-is()`, `:text-matches()`, and `:visible`
 pseudo-classes. Layout selectors such as `left-of=`, `:nth-match()`, and
 `internal:role=` fail with `UNSUPPORTED_CAPABILITY`: use `getByRole` and the
-other `screen` queries instead.
+other `screen` queries instead. With `within`, the selector runs from each
+element the `within` locator matches, as Playwright's chained locators do:
+XPath starts at that element, and every element a CSS selector names must
+be inside it.
 
 Sessions work too: a setup test's `session.save()` keeps the user context's
 cookies, and the `localStorage` and IndexedDB of every origin the attempt

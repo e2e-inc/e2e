@@ -10,7 +10,6 @@
 
 import {
   EngineError,
-  expressionSelectors,
   withTimeout,
   OBSERVED_NAME_LIMIT,
   OBSERVED_TEXT_LIMIT,
@@ -23,7 +22,7 @@ import {
 } from '@e2e-dev/core/engine';
 import { frameGone, stale, unsupported } from './errors.ts';
 import { assembleTree, SECURE_FIELD_SELECTOR, type FrameChild } from '@e2e-dev/dom';
-import { pageRead, type ReadAnswer, type ReadOptions } from './page-lib.ts';
+import { pageCall, pageRead, type ReadAnswer, type ReadOptions, type ScopedMatches } from './page-lib.ts';
 import { MAX_FRAME_DEPTH, ROOT_ID, type Tab } from './tab.ts';
 import { BidiClosedError, BidiError } from './protocol/connection.ts';
 
@@ -235,36 +234,78 @@ function hasFrame(expression: LocatorExpression): boolean {
 }
 
 /**
- * Every selector the expression names, a `frame` part's own and those of the
- * parts inside it, which core's `expressionSelectors` does not enter: a
- * locate queries them all in one read of each document.
+ * The selectors one read of each document queries from the document: a
+ * `frame` part's own and every unscoped selector, inside frames and scopes
+ * too. A scoped selector is searched from its scope's matches once they are
+ * known (`queryWithin`), so the read leaves it out.
  */
-function frameSelectors(expression: LocatorExpression, into: Set<string>): Set<string> {
+function readSelectors(expression: LocatorExpression, into: Set<string>): Set<string> {
   switch (expression.kind) {
     case 'frame':
       into.add(expression.selector);
-      frameSelectors(expression.source, into);
+      readSelectors(expression.source, into);
       break;
     case 'query':
-      if (expression.scope !== undefined) frameSelectors(expression.scope, into);
+      if (expression.scope !== undefined) readSelectors(expression.scope, into);
       break;
     case 'filter':
-      frameSelectors(expression.source, into);
-      if (expression.has !== undefined) frameSelectors(expression.has, into);
-      if (expression.hasNot !== undefined) frameSelectors(expression.hasNot, into);
+      readSelectors(expression.source, into);
+      if (expression.has !== undefined) readSelectors(expression.has, into);
+      if (expression.hasNot !== undefined) readSelectors(expression.hasNot, into);
       break;
     case 'index':
-      frameSelectors(expression.source, into);
+      readSelectors(expression.source, into);
       break;
     case 'union':
-      frameSelectors(expression.left, into);
-      frameSelectors(expression.right, into);
+      readSelectors(expression.left, into);
+      readSelectors(expression.right, into);
       break;
     case 'selector':
-      into.add(expression.selector);
+      if (expression.scope === undefined) into.add(expression.selector);
+      else readSelectors(expression.scope, into);
       break;
   }
   return into;
+}
+
+/** Whether a selector anywhere in the expression has a scope. */
+function hasScopedSelector(expression: LocatorExpression): boolean {
+  switch (expression.kind) {
+    case 'frame':
+      return hasScopedSelector(expression.source);
+    case 'query':
+      return expression.scope !== undefined && hasScopedSelector(expression.scope);
+    case 'filter':
+      return hasScopedSelector(expression.source) || (expression.has !== undefined && hasScopedSelector(expression.has)) || (expression.hasNot !== undefined && hasScopedSelector(expression.hasNot));
+    case 'index':
+      return hasScopedSelector(expression.source);
+    case 'union':
+      return hasScopedSelector(expression.left) || hasScopedSelector(expression.right);
+    case 'selector':
+      return expression.scope !== undefined;
+  }
+}
+
+/**
+ * The ids of the elements `selector` matches searched from each of
+ * `scopes`, in one document. A match the last read never listed means the
+ * page changed between the two calls, and a scope that left the document
+ * too: both are stale, and the locate reads again.
+ */
+async function queryWithin(tab: Tab, browsingContext: string, selector: string, scopes: readonly string[]): Promise<ReadonlySet<string>> {
+  if (scopes.length === 0) return new Set();
+  const top = browsingContext === tab.context;
+  const pageIds = scopes.map((id) => (top && id === ROOT_ID ? tab.rootPageId ?? id : id));
+  let answer: ScopedMatches;
+  try {
+    answer = await pageCall(tab.connection, browsingContext, 'queryWithin', selector, pageIds);
+  } catch (cause) {
+    if (cause instanceof BidiClosedError || !(cause instanceof Error) || !/detached/i.test(cause.message)) throw cause;
+    throw stale('an element the selector searches from left the page', cause);
+  }
+  if (answer.invalid !== undefined) throw selectorError(selector, answer.invalid);
+  if (answer.unlisted > 0) throw stale('the page changed between the read and the scoped selector query');
+  return new Set(answer.ids.map((id) => (top && id === tab.rootPageId ? ROOT_ID : id)));
 }
 
 /**
@@ -305,7 +346,7 @@ const FRAME_MARK = '\u0000frame:';
 export async function locateInTab(tab: Tab, context: ReadContext, expression: LocatorExpression, deadline: number): Promise<{ readonly nodes: readonly SemanticNode[]; readonly screen: EngineSnapshot }> {
   const framed = hasFrame(expression);
   if (framed) framesAlong(expression);
-  const selectors = [...new Set([...expressionSelectors(expression), ...(framed ? frameSelectors(expression, new Set()) : [])])];
+  const selectors = [...readSelectors(expression, new Set())];
   const read = await capture({ tab, context, mode: 'all', enterFrames: framed, selectors, deadline }, tab.context, [], MAX_LOCATE_NODES);
   const order = new Map<string, number>();
   const byId = new Map<string, SemanticNode>();
@@ -395,8 +436,12 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
     if (spansDocuments(part, scope)) throw unsupported('a locator chained from or() of locators in different frames cannot be resolved: build it in each frame');
   };
   const scopeRoots = new Map<string, readonly SemanticNode[]>([[tab.context, [read.tree]]]);
-  /** Rewrites each `frame` part into a marked selector whose matches are its source's, resolved in the iframe's document. */
-  const rewrite = (part: LocatorExpression, scope: string): LocatorExpression => {
+  /**
+   * Rewrites each `frame` part into a marked selector whose matches are its
+   * source's, resolved in the iframe's document, and each scoped selector
+   * into one whose matches the page found from its scope's matches.
+   */
+  const rewrite = async (part: LocatorExpression, scope: string): Promise<LocatorExpression> => {
     switch (part.kind) {
       case 'frame': {
         const iframes = [...(answers.get(part.selector) ?? [])].filter((id) => read.documentOf.get(id) === scope && byId.get(id)?.role !== 'document');
@@ -407,40 +452,48 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
         const documents = (iframe?.children ?? []).filter((child) => read.documentOf.get(child.ref.id) === inner && inner !== undefined);
         if (inner === undefined || documents.length === 0) throw new EngineError('FRAME_NOT_FOUND', `the frame ${JSON.stringify(part.selector)} has no document to read yet`, { retryable: true });
         scopeRoots.set(inner, documents);
-        const source = rewrite(part.source, inner);
+        const source = await rewrite(part.source, inner);
         const within = documentIn(source) ?? inner;
         // Its selectors and queries already answer within this document; a mark of a frame inside it points into that frame's nodes.
         return markOf(resolveExpression(source, documents, { textQuery: 'text', offTree, selector: answerIn(within) }), within);
       }
       case 'query': {
         // A role, text, or label query reads one document, as a selector does: never into a frame inside it. Scoped to a frame's matches, it reads that frame's.
-        const within = part.scope === undefined ? undefined : rewrite(part.scope, scope);
+        const within = part.scope === undefined ? undefined : await rewrite(part.scope, scope);
         if (within !== undefined) oneDocument(within, scope);
         const document = (within === undefined ? undefined : documentIn(within)) ?? scope;
         const query = within === undefined ? part : { ...part, scope: within };
         return markOf(resolveExpression(query, documentRoots(document, scopeRoots.get(document) ?? []), { textQuery: 'text', offTree, selector: answerIn(document) }), document);
       }
       case 'filter': {
-        const source = rewrite(part.source, scope);
+        const source = await rewrite(part.source, scope);
         if (part.has !== undefined || part.hasNot !== undefined) oneDocument(source, scope);
         // `has` and `hasNot` look inside each match, so in the document the matches are in.
         const inside = documentIn(source) ?? scope;
         return {
           ...part,
           source,
-          ...(part.has === undefined ? {} : { has: rewrite(part.has, inside) }),
-          ...(part.hasNot === undefined ? {} : { hasNot: rewrite(part.hasNot, inside) }),
+          ...(part.has === undefined ? {} : { has: await rewrite(part.has, inside) }),
+          ...(part.hasNot === undefined ? {} : { hasNot: await rewrite(part.hasNot, inside) }),
         };
       }
       case 'index':
-        return { ...part, source: rewrite(part.source, scope) };
+        return { ...part, source: await rewrite(part.source, scope) };
       case 'union':
-        return { ...part, left: rewrite(part.left, scope), right: rewrite(part.right, scope) };
-      case 'selector':
-        return part;
+        return { ...part, left: await rewrite(part.left, scope), right: await rewrite(part.right, scope) };
+      case 'selector': {
+        if (part.scope === undefined) return part;
+        // The page searches from each of the scope's matches, as Playwright's `scope >> selector` does: a CSS ancestor walk stops at the scope, and XPath starts there.
+        const within = await rewrite(part.scope, scope);
+        oneDocument(within, scope);
+        const document = documentIn(within) ?? scope;
+        const scopes = resolveExpression(within, documentRoots(document, scopeRoots.get(document) ?? []), { textQuery: 'text', offTree, selector: answerIn(document) });
+        const found = await queryWithin(tab, document, part.selector, scopes.map((node) => node.ref.id));
+        return markOf(scopes.length === 0 ? [] : [...found].flatMap((id) => byId.get(id) ?? []), document);
+      }
     }
   };
-  const resolved = framed ? rewrite(expression, tab.context) : expression;
+  const resolved = framed || hasScopedSelector(expression) ? await rewrite(expression, tab.context) : expression;
   const nodes = resolveExpression(resolved, [read.tree], { textQuery: 'text', offTree, selector: answerIn(documentIn(resolved) ?? tab.context) });
   // A read cut at its node cap (or a frame that closed under it) can leave the one match out: no match is not proof of absence, so the locator reads again until its deadline.
   if (read.truncated && nodes.length === 0) throw stale(`the page was read only in part (more than ${MAX_LOCATE_NODES} elements, or a frame that changed under the read), so no match does not show the element is absent`);
