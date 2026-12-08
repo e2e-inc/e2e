@@ -41,6 +41,31 @@ Firefox 161) the first time a run needs it, checks the download's SHA-256,
 and caches it per user, or in `E2E_BIDI_BROWSERS_PATH` when you set it. Run
 `npx e2e doctor` to see whether it's installed.
 
+To install it as its own step, in CI or a container image, run the
+package's command:
+
+<CodeGroup>
+```bash npm
+npx @e2e-dev/bidi install chromium --with-deps
+```
+
+```bash pnpm
+pnpm exec e2e-bidi install chromium --with-deps
+```
+
+```bash bun
+bunx @e2e-dev/bidi install chromium --with-deps
+```
+</CodeGroup>
+
+- Name `chromium`, `firefox`, or both. With none named it installs
+  `chromium`: Chrome for Testing and its headless shell, or the headless
+  shell alone with `--only-shell`.
+- `--with-deps` also installs the system libraries the browsers need on
+  Linux, with `apt-get`. When they're missing, `e2e doctor` fails its
+  `browser` check and a launch fails, and both messages name the libraries
+  and this command.
+
 Unless you set `executablePath`, a headless Chromium run uses Chrome for
 Testing's `chrome-headless-shell`, as `@e2e-dev/web` does, and `--headed`
 uses full Chrome. An `executablePath` is launched as given. Full Chrome runs
