@@ -242,9 +242,11 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
    * combinators between compounds are walked here, so they cross shadow roots.
    * A complex selector that starts with a combinator is relative to the
    * scope, as Playwright's parser reads it: `> p` is `:scope > p`, in a part
-   * (`host >> > p`) and in `:has(> p)` alike.
+   * (`host >> > p`) and in `:has(> p)` alike. A `forgiving` list, the
+   * argument of `:is()` and `:where()`, drops a selector whose native CSS the
+   * browser refuses, as CSS does, where any other list is refused whole.
    */
-  const parseCss = (source: string): Complex[] => {
+  const parseCss = (source: string, forgiving = false): Complex[] => {
     // A comment is no token, as in Playwright's CSS tokenizer: dropped before anything reads the text, so its whitespace is no combinator. One inside a quoted string is text.
     let text = '';
     for (let at = 0; at < source.length; ) {
@@ -302,7 +304,7 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
           const open = index + match[0].length;
           const end = closing(text, open);
           // Always here, as Playwright's evaluator does: native CSS neither looks into the open shadow roots under the element (`:has()`) nor walks an ancestor combinator past a shadow root (`:is()`, `:not()`, `:where()`).
-          funcs.push({ name, args: [], selectors: parseCss(text.substring(open + 1, end)) });
+          funcs.push({ name, args: [], selectors: parseCss(text.substring(open + 1, end), name === 'is' || name === 'where') });
           index = end + 1;
         } else if (match !== null && match[1] === ':' && CUSTOM_PSEUDOS.indexOf(name) !== -1) {
           index += match[0].length;
@@ -361,15 +363,18 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
     for (const complex of complexes) if (complex[0]!.combinator !== '') complex.unshift({ css: '', funcs: [{ name: 'scope', args: [] }], combinator: '' });
     // A compound's native part must parse on its own; checked once here, so a selector that matches nothing is still refused.
     const probe = (root.ownerDocument ?? (root as Document)).createDocumentFragment();
-    for (const complex of complexes) {
+    const valid = (complex: Complex): boolean => {
       for (const compound of complex) {
         try {
           if (compound.css !== '') probe.querySelector(compound.css);
         } catch {
-          throw invalid(`${JSON.stringify(text)} is not a valid selector`);
+          return false;
         }
       }
-    }
+      return true;
+    };
+    if (forgiving) return complexes.filter(valid);
+    for (const complex of complexes) if (!valid(complex)) throw invalid(`${JSON.stringify(text)} is not a valid selector`);
     return complexes;
   };
 

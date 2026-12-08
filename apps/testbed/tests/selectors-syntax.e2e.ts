@@ -89,6 +89,13 @@ test.describe('selector syntax', { platforms: ['web'] }, () => {
     expect(await ids(browser.locator('div:has(> span)'))).toEqual(['d1']);
   });
 
+  test('drops a selector the browser refuses from :is() and :where()', async ({ browser }) => {
+    await browser.goto(content('<div id=d><button id=ok class=ok>OK</button><p id=p>Text</p></div>'));
+    // `:-moz-focusring` is Firefox's alone: Chromium refuses it, and the list keeps `.ok`.
+    expect(await ids(browser.locator('button:is(.ok, :-moz-focusring)'))).toEqual(['ok']);
+    expect(await ids(browser.locator('button:where(.ok, :-moz-focusring)'))).toEqual(['ok']);
+  });
+
   test('reads a CSS hex escape, the space that ends it included', async ({ browser }) => {
     await browser.goto(content('<div id=d><p id=123>One</p><p id=1a>Two</p></div>'));
     // `CSS.escape('123')`: the space ends the escape and is no descendant combinator.

@@ -306,6 +306,16 @@ describe('querySelectorAll in the page', () => {
     expect(() => query('p:has(/* nothing */)', document)).toThrow(/^invalid: /);
   });
 
+  it('drops a selector the browser refuses from :is() and :where(), refusing it anywhere else', () => {
+    const document = build([['html', {}, ['div', { id: 'd' }, ['button', { id: 'ok', class: 'ok' }], ['button', { id: 'other' }]]]]);
+    expect(query('button:is(.ok, :-moz-focusring)', document)).toEqual(['ok']);
+    expect(query('button:where(:-moz-focusring, .ok)', document)).toEqual(['ok']);
+    expect(query('button:is(:-moz-focusring)', document)).toEqual([]);
+    for (const selector of ['button:not(.ok, :-moz-focusring)', 'div:has(.ok, :-moz-focusring)', 'button, :-moz-focusring', 'div:has(button:is(.ok, :-moz-focusring), :-moz-focusring)']) {
+      expect(() => query(selector, document), selector).toThrow(/^invalid: /);
+    }
+  });
+
   it('refuses what it cannot parse with an invalid: message', () => {
     for (const selector of ['div[', 'p::', 'unknown-engine=x', 'text=/(/', 'div >>', 'div >', ', p', 'nth=one', 'internal:has=div']) {
       expect(() => query(selector, sections), selector).toThrow(/^invalid: /);
