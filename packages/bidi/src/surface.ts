@@ -65,7 +65,7 @@ import { installPreloadScripts, suppressNativeContextMenu } from './page-lib.ts'
 import { RemoteBrowsers } from './remote.ts';
 import { webmcpLaunch } from './webmcp.ts';
 import { PageSetup } from './page-setup.ts';
-import { BidiError } from './protocol/connection.ts';
+import { BidiError, type BidiEventName, type BidiEventParams } from './protocol/connection.ts';
 import { BidiNetwork } from './network.ts';
 import { locateInTab, observeTab, type ReadContext } from './read.ts';
 import { observeShown } from './observation.ts';
@@ -162,6 +162,8 @@ export class BidiSurface {
   /** The size every tab of the attempt shows; null fills the window. */
   private viewport: ViewportSize | null;
   private stopListening: (() => void)[] = [];
+  /** What stops the listeners `surfaceOf` added during the attempt: they end with it. */
+  private attemptListeners = new Set<() => void>();
   /**
    * Bumped whenever the attempt's user context changes hands: an attempt's
    * start and end, and every replacement. Work that outlived its budget sees
@@ -296,6 +298,26 @@ export class BidiSurface {
   /** The BiDi connection to the running browser, for what speaks the protocol beside the surface (`browser.webmcp`, `surfaceOf`). */
   liveConnection(): LaunchedBrowser['connection'] {
     return this.connection();
+  }
+
+  /** The BiDi connection for `surfaceOf`'s commands: throws `INVALID_STATE` outside an attempt, so a surface a test kept cannot reach the browser after its attempt ended. */
+  attemptConnection(): LaunchedBrowser['connection'] {
+    if (this.attempt === undefined) throw invalidState('the live browser is used inside a test: no attempt is running');
+    return this.connection();
+  }
+
+  /**
+   * Calls `handler` for each `event` until the returned function is called or
+   * the attempt ends, for `surfaceOf`; throws `INVALID_STATE` outside an attempt.
+   */
+  followForAttempt<E extends BidiEventName>(event: E, handler: (params: BidiEventParams<E>) => void): () => void {
+    const off = this.attemptConnection().on(event, handler);
+    const stop = (): void => {
+      this.attemptListeners.delete(stop);
+      off();
+    };
+    this.attemptListeners.add(stop);
+    return stop;
   }
 
   /** The attempt's user context, for `surfaceOf`; throws outside an attempt. */
@@ -515,6 +537,7 @@ export class BidiSurface {
     this.shown = undefined;
     this.ownContexts.clear();
     this.attempt = undefined;
+    for (const stop of this.attemptListeners) stop();
     this.dialogs.reset();
     await this.network.detach().catch(() => undefined);
     this.downloads.clear();

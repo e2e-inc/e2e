@@ -85,4 +85,26 @@ describe('surfaceOf', () => {
     expect(() => live.userContext()).toThrow();
     await surface.dispose(cleanup);
   });
+
+  it('refuses commands and listeners once the attempt ended, and stops the listeners the attempt added', async () => {
+    const fake = fakeBrowser();
+    vi.mocked(attachBrowser).mockResolvedValue(fake.browser);
+    const surface = new BidiSurface(resolveOptions({ connect: { cdpEndpoint: () => 'ws://127.0.0.1:9' } }));
+    const handle = {} as EngineHandle;
+    registerSurface(handle, surface);
+    const live = surfaceOf(handle)!;
+    await surface.init(initInfo);
+    await surface.startAttempt(attempt);
+    const seen: unknown[] = [];
+    live.on('script.message', (params) => seen.push(params));
+
+    await surface.endAttempt(cleanup);
+    fake.emit('script.message', { channel: 'after' });
+    expect(seen).toEqual([]);
+    const sentBefore = fake.sent.length;
+    expect(() => live.send('browsingContext.getTree', {})).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
+    expect(() => live.on('script.message', () => undefined)).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
+    expect(fake.sent.slice(sentBefore)).not.toContain('browsingContext.getTree');
+    await surface.dispose(cleanup);
+  });
 });

@@ -20,12 +20,13 @@ export interface BidiLiveSurface {
   readonly context: () => string;
   /** The user context id the attempt's tabs, cookies, and storage live in. */
   readonly userContext: () => string;
-  /** Sends one WebDriver BiDi command over the engine's session and resolves with its result. */
+  /** Sends one WebDriver BiDi command over the engine's session and resolves with its result; throws `INVALID_STATE` outside an attempt. */
   readonly send: <M extends BidiMethod>(method: M, params: BidiParams<M>) => Promise<BidiResult<M>>;
   /**
    * Calls `handler` for each `event` the session receives, until the
-   * returned function is called. The engine subscribes to the events it
-   * follows itself; subscribe to any other with `send('session.subscribe', …)`.
+   * returned function is called or the attempt ends; throws `INVALID_STATE`
+   * outside an attempt. The engine subscribes to the events it follows
+   * itself; subscribe to any other with `send('session.subscribe', …)`.
    */
   readonly on: <E extends BidiEventName>(event: E, handler: (params: BidiEventParams<E>) => void) => () => void;
 }
@@ -44,7 +45,7 @@ export function surfaceOf(engine: EngineHandle): BidiLiveSurface | undefined {
   return {
     context: () => surface.shownTab().context,
     userContext: () => surface.attemptUserContext(),
-    send: (method, params) => surface.liveConnection().send(method, params),
-    on: (event, handler) => surface.liveConnection().on(event, handler),
+    send: (method, params) => surface.attemptConnection().send(method, params),
+    on: (event, handler) => surface.followForAttempt(event, handler),
   };
 }

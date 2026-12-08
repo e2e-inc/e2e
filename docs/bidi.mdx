@@ -455,7 +455,10 @@ await live.send('browsingContext.reload', { context: live.context(), wait: 'comp
 ```
 
 `context()` is the active tab's browsing context, `userContext()` the
-attempt's user context, and `on(event, handler)` listens to events.
+attempt's user context, and `on(event, handler)` listens to events until
+you call the function it returns or the attempt ends. Each one works only
+while an attempt runs: once it ends, `send` and `on` throw `INVALID_STATE`
+too, so a surface you kept can't reach the next test's browser.
 
 ## Next
 
