@@ -143,7 +143,7 @@ export default {
   with `() => process.env.ADMIN_PASSWORD ?? ''`. Other sensitive values go
   under `secrets`.
 - Defaults worth knowing: `timeout` 120 s per attempt, `actionTimeout` 30 s,
-  `assertionTimeout` 5 s, `retries` 0 (1 in CI), `workers` half the cores (1
+  `expect.timeout` 5 s, `retries` 0 (1 in CI), `workers` half the cores (1
   in CI). Files in parallel share the app's server data: give each test
   records of its own (topic `writing-tests`, "Each test owns its starting
   state"), or set `workers: 1` when the app keeps one shared state (one cart,
