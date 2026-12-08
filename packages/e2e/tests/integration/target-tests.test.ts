@@ -194,6 +194,22 @@ describe('a target with its own tests', () => {
     );
   });
 
+  it('names the session a second context starts from when its setup file is the one the target leaves out', async () => {
+    const errorsOf = async (files: Readonly<Record<string, string>>, targets: readonly string[]): Promise<string> =>
+      (await runIt(project({ ...files, 'e2e.config.ts': configSource(targets) }))).report.run.errors.map((error) => error.message).join('\n');
+    const consumer = test('api users', "{ session: 'member', sessions: ['reviewer'] }");
+    const reviewer = SETUP.replaceAll('member', 'reviewer').replace('sign in', 'reviewer signs in');
+    expect(
+      await errorsOf(
+        { 'tests/setup/auth.e2e.ts': SETUP, 'tests/setup/reviewer.e2e.ts': reviewer, 'tests/api/users.e2e.ts': consumer },
+        [fakeTarget('api', ", tests: ['tests/api/**/*.e2e.ts', 'tests/setup/auth.e2e.ts']"), fakeTarget('ui', ", tests: 'tests/setup/*.e2e.ts'")],
+      ),
+    ).toContain('consumes session "reviewer" on target "api", but its setup test "reviewer signs in" is in tests/setup/reviewer.e2e.ts, which the target\'s tests globs do not match');
+    expect(
+      await errorsOf({ 'tests/setup/auth.e2e.ts': SETUP, 'tests/api/users.e2e.ts': consumer }, [fakeTarget('api', ", tests: ['tests/api/**/*.e2e.ts', 'tests/setup/auth.e2e.ts']")]),
+    ).toContain('consumes session "reviewer" but no setup test produces it; setup tests declare "member"; target "api" runs its own tests globs');
+  });
+
   it('runs the setup when the target matches its file', async () => {
     const created = project({
       'tests/setup/auth.e2e.ts': SETUP,
