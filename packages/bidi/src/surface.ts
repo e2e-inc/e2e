@@ -686,15 +686,7 @@ export class BidiSurface {
       withBudget(operation, 'navigation', (budget) =>
         tab.exclusive(() =>
           tab.navigating(async () => {
-            try {
-              await budget.send(() => this.connection().send('browsingContext.navigate', { context: tab.context, url, wait: 'complete' }));
-              // Firefox answers a navigation that turned into a download as one that loaded.
-              if (await this.downloads.turnedIntoDownload(tab.context, since, undefined, 0)) throw downloadStarting(url, undefined);
-            } catch (cause) {
-              if (cause instanceof EngineError && cause.message.endsWith('Download is starting')) throw cause;
-              if (await this.downloads.turnedIntoDownload(tab.context, since, cause)) throw downloadStarting(url, cause);
-              throw unreachable(cause);
-            }
+            await this.navigateTab(tab, url, 'complete', budget, since);
             tab.keyboard.reset();
             tab.mouse.reset();
           }),
@@ -1154,21 +1146,43 @@ export class BidiSurface {
     await withBudget(operation, 'browser.goto', (budget) =>
       tab.exclusive(() =>
         tab.navigating(async () => {
-          try {
-            await budget.send(() => this.connection().send('browsingContext.navigate', { context: tab.context, url, wait }));
-            // Firefox answers a navigation that turned into a download as one that loaded.
-            if (await this.downloads.turnedIntoDownload(tab.context, since, undefined, 0)) throw downloadStarting(url, undefined);
-          } catch (cause) {
-            if (cause instanceof EngineError && cause.message.endsWith('Download is starting')) throw cause;
-            if (await this.downloads.turnedIntoDownload(tab.context, since, cause)) throw downloadStarting(url, cause);
-            throw unreachable(cause);
-          }
+          await this.navigateTab(tab, url, wait, budget, since);
           tab.keyboard.reset();
           tab.mouse.reset();
         }),
       ),
     );
     this.navigated(tab);
+  }
+
+  /**
+   * Navigates `tab` to `url` until `wait`, for `app.open` and `browser.goto`.
+   * A navigation that turned into a download fails as Playwright's does
+   * ("Download is starting"): Chromium aborts it, and Firefox answers it as
+   * one that loaded without committing a document. A download the loaded
+   * document starts while it loads is not the navigation's: the page loads,
+   * and the download is reported as any other.
+   */
+  private async navigateTab(tab: Tab, url: string, wait: 'complete' | 'interactive', budget: Budget, since: number): Promise<void> {
+    const connection = this.connection();
+    const committed = new Set<string>();
+    const note = (info: { readonly context: string; readonly navigation: string | null }): void => {
+      if (info.context === tab.context && info.navigation !== null) committed.add(info.navigation);
+    };
+    const stop = [connection.on('browsingContext.domContentLoaded', note), connection.on('browsingContext.load', note), connection.on('browsingContext.fragmentNavigated', note)];
+    try {
+      let navigation: string | null;
+      try {
+        ({ navigation } = await budget.send(() => connection.send('browsingContext.navigate', { context: tab.context, url, wait })));
+      } catch (cause) {
+        if (await this.downloads.turnedIntoDownload(tab.context, since, cause)) throw downloadStarting(url, cause);
+        throw unreachable(cause);
+      }
+      if (navigation !== null && committed.has(navigation)) return;
+      if (await this.downloads.turnedIntoDownload(tab.context, since, undefined, 0, navigation ?? undefined)) throw downloadStarting(url, undefined);
+    } finally {
+      for (const each of stop) each();
+    }
   }
 
   /** The title of the tab's document. */

@@ -67,8 +67,8 @@ export class DownloadTracker {
   private eventsRefusal: string | undefined;
   /** Why the attempt's user context cannot save downloads, once the browser refused the behavior: it holds for the attempt only. */
   private attemptRefusal: string | undefined;
-  /** The contexts a download started in recently, with when: a navigation there that failed turned into the download. */
-  private readonly startedIn = new Map<string, number>();
+  /** The downloads that started in each context, with when and the navigation the browser names for each: a navigation there may have turned into one. */
+  private readonly startedIn = new Map<string, { readonly at: number; readonly navigation: string | null }[]>();
 
   constructor(private readonly belongs: (origin: Origin) => boolean) {}
 
@@ -77,7 +77,9 @@ export class DownloadTracker {
     return [
       connection.on('browsingContext.downloadWillBegin', (info) => {
         if (!this.belongs(info)) return;
-        this.startedIn.set(info.context, Date.now());
+        const starts = this.startedIn.get(info.context) ?? [];
+        starts.push({ at: Date.now(), navigation: info.navigation });
+        this.startedIn.set(info.context, starts);
         let settle!: Pending['settle'];
         const finished = new Promise<string>((resolve, reject) => {
           settle = (outcome) => ('file' in outcome ? resolve(outcome.file) : reject(outcome.failure));
@@ -140,10 +142,12 @@ export class DownloadTracker {
    * Whether the failed navigation `cause` in `context`, started at `since`
    * (ms since the epoch), turned into a download. The browser can answer the
    * navigation before it reports the download, so an aborted one waits up to
-   * `waitMs` for a download to start there.
+   * `waitMs` for a download to start there. With `navigation`, only a
+   * download the browser names that navigation for (or none) counts.
    */
-  async turnedIntoDownload(context: string, since: number, cause: unknown, waitMs = DOWNLOAD_START_WAIT_MS): Promise<boolean> {
-    const started = (): boolean => (this.startedIn.get(context) ?? -1) >= since;
+  async turnedIntoDownload(context: string, since: number, cause: unknown, waitMs = DOWNLOAD_START_WAIT_MS, navigation?: string): Promise<boolean> {
+    const started = (): boolean =>
+      this.startedIn.get(context)?.some((start) => start.at >= since && (navigation === undefined || start.navigation === null || start.navigation === navigation)) === true;
     if (started()) return true;
     if (!(cause instanceof Error) || !ABORTED.test(cause.message)) return false;
     const until = Date.now() + waitMs;
