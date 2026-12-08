@@ -58,7 +58,7 @@ describe.each(['chromium', 'firefox'] as const)('in-memory files on %s', (name) 
   /** Loads the page afresh, then runs `script` in it. */
   async function load(script = ''): Promise<void> {
     await browser.connection.send('browsingContext.navigate', { context, url: `${origin}/`, wait: 'complete' });
-    if (script !== '') await evaluate(script);
+    if (script !== '') await evaluate(`(${script}, null)`);
   }
 
   /** The value of `expression` in the page, as JSON. */
@@ -83,6 +83,14 @@ describe.each(['chromium', 'firefox'] as const)('in-memory files on %s', (name) 
     expect(await setPayloads('files')).toBeUndefined();
     expect(await evaluate(`[...document.getElementById('files').files].map((file) => file.name + ' ' + file.type + ' ' + file.size)`)).toEqual(['note.txt text/plain 5']);
     expect(await evaluate('window.events')).toEqual(['files:input', 'files:change']);
+  });
+
+  it('sets in-memory files on a page that replaced the built-ins the setter uses', async () => {
+    await load(`['Event', 'DataTransfer', 'File', 'Uint8Array', 'atob', 'HTMLInputElement'].forEach((name) => { window[name] = 1; })`);
+    expect(await setPayloads('files')).toBeUndefined();
+    expect(await evaluate(`[...document.getElementById('files').files].map((file) => file.name + ' ' + file.type + ' ' + file.size)`)).toEqual(['note.txt text/plain 5']);
+    expect(await evaluate('window.events')).toEqual(['files:input', 'files:change']);
+    expect(await setPayloads('folder')).toBe('[webkitdirectory] input requires passing a path to a directory');
   });
 
   it('refuses in-memory files to a webkitdirectory input, which takes a directory', async () => {

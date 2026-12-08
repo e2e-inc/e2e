@@ -53,13 +53,21 @@ export const NO_ROOT_ELEMENT = 'the document has no root element: it is between 
 const PRISTINE_KEY = 'e2e.pristine';
 
 /**
+ * A page expression for the preload script's copy of the built-ins
+ * (`PRISTINE_GLOBALS`), or the page's own where no preload ran: page code
+ * sent outside the library destructures what it uses from it, so a page
+ * that replaces a built-in does not break that code either.
+ */
+export const PRISTINE = `(globalThis[Symbol.for(${JSON.stringify(PRISTINE_KEY)})] ?? globalThis)`;
+
+/**
  * The globals the library names, which a page can replace (`window.Map = 1`,
  * `window.Event = null`): the library reads each from the preload script's
  * copy, so a page that replaces one does not break a locate or an action.
  */
 const PRISTINE_GLOBALS = [
   'Array', 'Object', 'JSON', 'Math', 'Number', 'String', 'Symbol', 'Reflect', 'RegExp', 'Error', 'Promise',
-  'Map', 'Set', 'WeakMap', 'WeakSet', 'WeakRef', 'URL', 'Event', 'DragEvent', 'DataTransfer', 'CSSStyleSheet',
+  'Map', 'Set', 'WeakMap', 'WeakSet', 'WeakRef', 'URL', 'Event', 'DragEvent', 'DataTransfer', 'File', 'Uint8Array', 'atob', 'CSSStyleSheet',
   'Node', 'Document', 'DocumentFragment', 'ShadowRoot', 'Element', 'HTMLElement', 'HTMLAnchorElement', 'HTMLButtonElement',
   'HTMLImageElement', 'HTMLInputElement', 'HTMLOptionElement', 'HTMLSelectElement', 'HTMLSlotElement', 'HTMLTextAreaElement',
   'SVGElement', 'SVGAElement', 'SVGTitleElement', 'MathMLElement',
@@ -429,7 +437,7 @@ const LIBRARY = `(() => {
  * library sees those bindings and not the page's.
  */
 export const LIBRARY_CALL = `async function (name, json) {
-  const pristine = globalThis[Symbol.for(${JSON.stringify(PRISTINE_KEY)})] ?? globalThis;
+  const pristine = ${PRISTINE};
   {
     const { ${PRISTINE_GLOBALS.join(', ')} } = pristine;
     const lib = ${LIBRARY};

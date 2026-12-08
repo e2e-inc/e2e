@@ -13,6 +13,7 @@ import path from 'node:path';
 import { TestError } from '@e2e-dev/core/engine';
 import { unsupported } from './errors.ts';
 import { mediaTypeOf } from './media-types.ts';
+import { PRISTINE } from './page-lib.ts';
 
 /** What a list of upload paths names: regular files, or exactly one directory. */
 export type UploadSelection = { readonly kind: 'files'; readonly files: readonly string[] } | { readonly kind: 'directory'; readonly directory: string };
@@ -94,7 +95,10 @@ export function readUploads(selection: UploadSelection): UploadPayload[] {
 }
 
 /** A page function: whether the element (the call's argument) is a file input that takes a directory. */
-export const TAKES_DIRECTORY = '(element) => element instanceof HTMLInputElement && element.webkitdirectory === true';
+export const TAKES_DIRECTORY = `(element) => {
+  const { HTMLInputElement } = ${PRISTINE};
+  return element instanceof HTMLInputElement && element.webkitdirectory === true;
+}`;
 
 /**
  * A page function that builds `files` (name, media type, base64 bytes) as
@@ -105,6 +109,7 @@ export const TAKES_DIRECTORY = '(element) => element instanceof HTMLInputElement
  * words of the web engine's (Playwright's) refusal.
  */
 export const SET_PAYLOADS = `(input, files) => {
+  const { DataTransfer, Event, File, HTMLInputElement, Uint8Array, atob } = ${PRISTINE};
   if (!(input instanceof HTMLInputElement) || input.type !== 'file') return 'the element is not a file input';
   if (files.length > 0 && input.webkitdirectory) return '[webkitdirectory] input requires passing a path to a directory';
   if (files.length > 1 && !input.multiple) return 'the file input takes one file, not ' + files.length + ': it has no multiple attribute';
@@ -113,7 +118,7 @@ export const SET_PAYLOADS = `(input, files) => {
     const text = atob(file.data);
     const bytes = new Uint8Array(text.length);
     for (let i = 0; i < text.length; i += 1) bytes[i] = text.charCodeAt(i);
-    transfer.items.add(new File([bytes], file.name, { type: file.mimeType, lastModified: Date.now() }));
+    transfer.items.add(new File([bytes], file.name, { type: file.mimeType }));
   }
   input.files = transfer.files;
   input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
