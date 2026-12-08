@@ -205,6 +205,24 @@ describe('routes', () => {
     expect(() => network.failOnLatched()).not.toThrow();
   });
 
+  it("drops a handler's failure once its attempt ended, so it fails no step of the next", async () => {
+    const { network, emit } = await setup();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await new RouteTable(network).add(route(network, '**/*', async () => {
+      await gate;
+      throw new Error('late handler failure');
+    }));
+    emit('network.beforeRequestSent', requestEvent('r1', 'http://app.test/', { blocked: true }));
+    await settle();
+    await network.detach();
+    release();
+    await settle();
+    expect(() => network.failOnLatched()).not.toThrow();
+  });
+
   it('changes every redirect hop the way a continue changed the request, and the cookie a route set is never sent', async () => {
     const { network, emit, calls } = await setup();
     const table = new RouteTable(network);

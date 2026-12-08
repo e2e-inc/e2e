@@ -176,6 +176,8 @@ export class BidiNetwork {
   private dispatcher: InterceptDispatcher | undefined;
   /** Failures of route handlers no step awaited, the first of which fails the next step. */
   private readonly failures: Error[] = [];
+  /** Bumped at each attempt's end, so a failure reported for an attempt that ended is dropped. */
+  private attempts = 0;
   /** Route handlers still running, which the attempt's end waits for. */
   private readonly running = new Set<Promise<unknown>>();
   /** What a route's continue changed of a request's headers, by request id, for each redirect hop to change the same way. */
@@ -231,6 +233,7 @@ export class BidiNetwork {
     this.held.clear();
     this.removed.clear();
     this.failures.length = 0;
+    this.attempts += 1;
     this.running.clear();
     const intercept = this.intercept;
     const collector = this.collector;
@@ -448,9 +451,17 @@ export class BidiNetwork {
     void settled.then(() => this.running.delete(settled));
   }
 
-  /** Keeps a failure no step awaited, for the next step to fail with. */
-  latch(failure: Error): void {
-    this.failures.push(failure);
+  /**
+   * Where the current attempt's work reports a failure no step awaited, for
+   * the attempt's next step to fail with. A failure reported once the
+   * attempt ended is dropped: a handler that outlived the cleanup budget
+   * must not fail the next attempt.
+   */
+  latchForAttempt(): (failure: Error) => void {
+    const attempt = this.attempts;
+    return (failure) => {
+      if (attempt === this.attempts) this.failures.push(failure);
+    };
   }
 
   /** Throws the first failure a route handler latched, once. */
@@ -559,6 +570,7 @@ export class BidiNetwork {
       void this.continueRequest(record.id, change === undefined ? {} : { headers: changed(record.rawHeaders, change) }).catch(() => undefined);
       return;
     }
+    const latch = this.latchForAttempt();
     const work = (async () => {
       const body = record.hasBody ? await this.requestBody(record) : undefined;
       let bytes: Promise<Buffer | undefined> | undefined;
@@ -566,7 +578,7 @@ export class BidiNetwork {
     })();
     this.track(work);
     work.catch((cause: unknown) => {
-      this.latch(cause instanceof Error ? cause : new Error(String(cause)));
+      latch(cause instanceof Error ? cause : new Error(String(cause)));
       void this.failRequest(record.id).catch(() => undefined);
     });
   }

@@ -98,13 +98,17 @@ export class RouteTable {
   }
 }
 
-/** Builds the stored route that runs `handler`. */
+/** Builds the stored route that runs `handler`, whose failures fail a step of the attempt that registers it and of no later one. */
 export function storedRoute(pattern: NormalizedRoutePattern, matches: (url: string) => boolean, handler: (route: WebRoute) => void | Promise<void>, deps: RouteDeps): StoredRoute {
-  return { pattern, matches, run: (request) => runHandler(request, handler, deps) };
+  const latch = deps.network.latchForAttempt();
+  return { pattern, matches, run: (request) => runHandler(request, handler, deps, latch) };
 }
 
-/** Runs the test's handler on one held request and resolves with its outcome once it decided. */
-function runHandler(request: InterceptedRequest, handler: (route: WebRoute) => void | Promise<void>, deps: RouteDeps): Promise<Outcome> {
+/**
+ * Runs the test's handler on one held request and resolves with its outcome
+ * once it decided. A failure goes to `latch`, the registering attempt's.
+ */
+function runHandler(request: InterceptedRequest, handler: (route: WebRoute) => void | Promise<void>, deps: RouteDeps, latch: (failure: Error) => void): Promise<Outcome> {
   const { network } = deps;
   const { record } = request;
   return new Promise<Outcome>((resolveOutcome) => {
@@ -171,7 +175,7 @@ function runHandler(request: InterceptedRequest, handler: (route: WebRoute) => v
         await handler(route);
         if (!decided) throw new TestError('ACTION_FAILED', 'route handler returned without calling fulfill, continue, fallback, or abort');
       } catch (cause) {
-        network.latch(cause instanceof Error ? cause : new TestError('ACTION_FAILED', `route handler failed: ${String(cause)}`));
+        latch(cause instanceof Error ? cause : new TestError('ACTION_FAILED', `route handler failed: ${String(cause)}`));
         if (!decided) {
           decided = true;
           resolveOutcome('handled');
