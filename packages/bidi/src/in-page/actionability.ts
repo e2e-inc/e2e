@@ -53,9 +53,14 @@ export async function actionPoint(node: Node, enabled: boolean, scroll: ScrollMo
   const before = first();
   // A hidden window draws no frames: its layout holds still, and nothing is waited for.
   if (before !== undefined && doc.visibilityState !== 'hidden' && view !== null) {
-    await frameOrTimeout(view);
+    // Measured again in two frames, as Playwright measures: a loaded browser can draw a frame that leaves a moving box where it was.
+    // An equal box proves nothing about an element an animation is about to move, or moved without a frame in between.
+    const framed = await frameOrTimeout(view);
+    const between = first();
+    const framedAgain = await frameOrTimeout(view);
     const after = first();
-    if (after === undefined || after.x !== before.x || after.y !== before.y || after.width !== before.width || after.height !== before.height) return { ok: false, reason: 'it is not stable: it is still moving' };
+    const same = (one: DOMRect | undefined, other: DOMRect | undefined): boolean => one !== undefined && other !== undefined && one.x === other.x && one.y === other.y && one.width === other.width && one.height === other.height;
+    if (animated(owner, framed && framedAgain) || !same(before, between) || !same(between, after)) return { ok: false, reason: 'it is not stable: it is still moving' };
   }
   if (before !== undefined) {
     const target = scrollTarget(owner);
@@ -101,15 +106,34 @@ export async function actionPoint(node: Node, enabled: boolean, scroll: ScrollMo
     return centre;
   }
 
-  /** The next frame, or 100 ms when none comes first: a browser throttles the frames of an iframe out of view. */
-  function frameOrTimeout(win: Window): Promise<void> {
+  /**
+   * The next frame, or 100 ms when none comes first: a browser throttles the
+   * frames of an iframe out of view, and a loaded machine delays them.
+   * Answers whether a frame came.
+   */
+  function frameOrTimeout(win: Window): Promise<boolean> {
     return new Promise((resolve) => {
-      const timer = win.setTimeout(resolve, 100);
+      const timer = win.setTimeout(() => resolve(false), 100);
       win.requestAnimationFrame(() => {
         win.clearTimeout(timer);
-        resolve();
+        resolve(true);
       });
     });
+  }
+
+  /**
+   * Whether an animation of the element or of an element above it (across
+   * shadow roots) may move it while its box reads the same: one that has not
+   * started yet (a transition holds its start value until the next frame),
+   * or, when no frame came between the two measures, one that runs.
+   */
+  function animated(element: Element, framed: boolean): boolean {
+    for (let at: Element | null = element; at !== null; ) {
+      if (at.getAnimations?.().some((animation) => animation.pending || (!framed && animation.playState === 'running')) === true) return true;
+      const scope = at.getRootNode();
+      at = at.parentElement ?? (scope instanceof ShadowRoot ? scope.host : null);
+    }
+    return false;
   }
 
   /**
@@ -146,23 +170,46 @@ export async function scrollNodeIntoView(node: Node, run: RunOp): Promise<'scrol
   const measure = (): DOMRect => (target as Element).getBoundingClientRect();
   const before = measure();
   if (owner.ownerDocument.visibilityState !== 'hidden' && view !== null) {
-    await frameOrTimeout(view);
+    // As in `actionPoint`: measured again in two frames, and an equal box proves nothing about an element an animation is about to move.
+    const framed = await frameOrTimeout(view);
+    const between = measure();
+    const framedAgain = await frameOrTimeout(view);
     const after = measure();
-    if (after.x !== before.x || after.y !== before.y || after.width !== before.width || after.height !== before.height) return 'moving';
+    const same = (one: DOMRect, other: DOMRect): boolean => one.x === other.x && one.y === other.y && one.width === other.width && one.height === other.height;
+    if (animated(target, framed && framedAgain) || !same(before, between) || !same(between, after)) return 'moving';
   }
   if (target === owner) return run(node, 'scrollIntoViewIfNeeded', []) ? 'scrolled' : 'no-box';
   target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
   return 'scrolled';
 
-  /** The next frame, or 100 ms when none comes first: a browser throttles the frames of an iframe out of view. */
-  function frameOrTimeout(win: Window): Promise<void> {
+  /**
+   * The next frame, or 100 ms when none comes first: a browser throttles the
+   * frames of an iframe out of view, and a loaded machine delays them.
+   * Answers whether a frame came.
+   */
+  function frameOrTimeout(win: Window): Promise<boolean> {
     return new Promise((resolve) => {
-      const timer = win.setTimeout(resolve, 100);
+      const timer = win.setTimeout(() => resolve(false), 100);
       win.requestAnimationFrame(() => {
         win.clearTimeout(timer);
-        resolve();
+        resolve(true);
       });
     });
+  }
+
+  /**
+   * Whether an animation of the element or of an element above it (across
+   * shadow roots) may move it while its box reads the same: one that has not
+   * started yet (a transition holds its start value until the next frame),
+   * or, when no frame came between the two measures, one that runs.
+   */
+  function animated(element: Element, framed: boolean): boolean {
+    for (let at: Element | null = element; at !== null; ) {
+      if (at.getAnimations?.().some((animation) => animation.pending || (!framed && animation.playState === 'running')) === true) return true;
+      const scope = at.getRootNode();
+      at = at.parentElement ?? (scope instanceof ShadowRoot ? scope.host : null);
+    }
+    return false;
   }
 }
 

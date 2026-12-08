@@ -84,4 +84,33 @@ describe('actionPoint', () => {
     const answer = await actionPoint(element(rect(0, 0, 10, 10)), true, 'end', (_node, name) => (name === 'hitTest' ? { ok: false, reason: 'covered' } : name === 'checkEnabled' ? { ok: true } : null) as never);
     expect(answer).toEqual({ ok: false, reason: 'covered', scrolled: true });
   });
+
+  /** An element in a shown window, with a frame or none within the wait (a loaded machine draws none); its one animation runs or is pending as asked. */
+  function animatedNode(running: boolean, framed = false, pending = false): Element {
+    const view = framed
+      ? { setTimeout: () => 1, clearTimeout: () => undefined, requestAnimationFrame: (callback: () => void) => { callback(); return 1; } }
+      : { setTimeout: (resolve: () => void) => { resolve(); return 1; }, clearTimeout: () => undefined, requestAnimationFrame: () => 1 };
+    const node = element(rect(0, 0, 10, 10)) as unknown as { ownerDocument: Record<string, unknown> };
+    Object.assign(node, { getAnimations: () => (running || pending ? [{ playState: 'running', pending }] : []), getRootNode: () => ({}) });
+    Object.assign(node.ownerDocument, { visibilityState: 'visible', defaultView: view });
+    vi.stubGlobal('ShadowRoot', FakeShadowRoot);
+    return node as unknown as Element;
+  }
+  const settled = ready({ checkEnabled: { ok: true }, hitTest: { ok: true }, scrollIntoViewIfNeeded: true });
+
+  it('takes an animated node for moving when no frame came between the two measures', async () => {
+    expect(await actionPoint(animatedNode(true), true, 'if-needed', settled)).toEqual({ ok: false, reason: 'it is not stable: it is still moving' });
+  });
+
+  it('takes a node whose animation has not started for moving, as a transition holds its start value until the next frame', async () => {
+    expect(await actionPoint(animatedNode(false, true, true), true, 'if-needed', settled)).toEqual({ ok: false, reason: 'it is not stable: it is still moving' });
+  });
+
+  it('takes a running animation that left the box where it was across a frame for stable', async () => {
+    expect(await actionPoint(animatedNode(true, true), true, 'if-needed', settled)).toEqual({ ok: true, x: 5, y: 5 });
+  });
+
+  it('takes a node no animation moves for stable without a frame', async () => {
+    expect(await actionPoint(animatedNode(false), true, 'if-needed', settled)).toEqual({ ok: true, x: 5, y: 5 });
+  });
 });
