@@ -19,6 +19,7 @@ import { InfrastructureError } from '../../internal/errors.ts';
 import { obj } from '../../internal/objects.ts';
 import { packageVersion } from '../../internal/package-version.ts';
 import { joinInside } from '../../internal/paths.ts';
+import { realmSlot } from '../../internal/realm-slot.ts';
 import { abortError, cancelledError, NEVER_ABORTS, withAbort, withinCleanupBudget } from '../../internal/time.ts';
 import { secretHandle } from '../../secrets.ts';
 import { EngineError } from '../contract.ts';
@@ -147,7 +148,7 @@ interface Link {
  */
 export function connectEngine(options: ConnectEngineOptions): EngineHandle {
   const handle = defineEngine(new EngineClient(checkManifest(options.manifest), options).engine());
-  clients.add(handle);
+  clients().add(handle);
   return handle;
 }
 
@@ -156,15 +157,32 @@ declare const engineClientBrand: unique symbol;
 /** An engine handle the harness drives over the protocol: one `connectEngine` made. The harness holds no other kind. */
 export type EngineClientHandle = EngineHandle & { readonly [engineClientBrand]: true };
 
-/** Handles `connectEngine` made, which already speak the protocol. */
-const clients = new WeakSet<EngineHandle>();
+const clientSlot = realmSlot<WeakSet<EngineHandle>>('e2e.protocol.clients.v1');
+const loopbackSlot = realmSlot<WeakMap<EngineHandle, EngineClientHandle>>('e2e.protocol.loopbacks.v1');
 
-function isEngineClient(engine: EngineHandle): engine is EngineClientHandle {
-  return clients.has(engine);
+/** Handles `connectEngine` made, shared across copies of `@e2e-dev/core` in one process. */
+function clients(): WeakSet<EngineHandle> {
+  let set = clientSlot.get(globalThis);
+  if (set === undefined) {
+    set = new WeakSet<EngineHandle>();
+    clientSlot.set(globalThis, set);
+  }
+  return set;
 }
 
-/** The client each in-process engine is served through, so every config load gets the same one. */
-const loopbacks = new WeakMap<EngineHandle, EngineClientHandle>();
+function isEngineClient(engine: EngineHandle): engine is EngineClientHandle {
+  return clients().has(engine);
+}
+
+/** The client each in-process engine is served through, shared across copies so engine ownership holds process-wide. */
+function loopbacks(): WeakMap<EngineHandle, EngineClientHandle> {
+  let map = loopbackSlot.get(globalThis);
+  if (map === undefined) {
+    map = new WeakMap<EngineHandle, EngineClientHandle>();
+    loopbackSlot.set(globalThis, map);
+  }
+  return map;
+}
 
 /**
  * The engine as the harness drives it: over the protocol. A `connectEngine`
@@ -177,7 +195,8 @@ const loopbacks = new WeakMap<EngineHandle, EngineClientHandle>();
  */
 export function protocolEngine(engine: EngineHandle): EngineClientHandle {
   if (isEngineClient(engine)) return engine;
-  let client = loopbacks.get(engine);
+  const map = loopbacks();
+  let client = map.get(engine);
   if (client === undefined) {
     const connected = connectEngine(
       obj({
@@ -192,7 +211,7 @@ export function protocolEngine(engine: EngineHandle): EngineClientHandle {
     );
     if (!isEngineClient(connected)) throw new Error('connectEngine returned a handle it did not make');
     client = connected;
-    loopbacks.set(engine, client);
+    map.set(engine, client);
   }
   return client;
 }
