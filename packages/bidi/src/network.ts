@@ -316,6 +316,11 @@ export class BidiNetwork {
     return sent.length === 0 ? undefined : sent.map((cookie) => `${cookie.name}=${bytesText(cookie.value)}`).join('; ');
   }
 
+  /** The configured headers a request to `url` carries, when the app's credentials cover its origin. */
+  configuredHeadersFor(url: string): Readonly<Record<string, string>> | undefined {
+    return this.host.configuredHeadersFor?.(url);
+  }
+
   /** Records that a route aborts a request, so a navigation that fails for it says so. */
   noteRouteAbort(record: RequestRecord): void {
     if (record.navigation && record.context === record.tab.context) this.routeAborts.set(record.tab, record.url);

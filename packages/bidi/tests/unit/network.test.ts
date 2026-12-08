@@ -1,5 +1,7 @@
 /** The attempt's network over a scripted browser: routes, redirect hops, waits, idle, and the app log's network lines. */
 
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { Deadline, type AppLogEntry } from '@e2e-dev/core/engine';
 import { describe, expect, it } from 'vitest';
 import { BidiNetwork, type NetworkHost, type RequestRecord } from '../../src/network.ts';
@@ -89,6 +91,25 @@ function responseEvent(id: string, url: string, status = 200, statusText = 'OK')
     ...requestEvent(id, url),
     response: { url, protocol: 'http/1.1', status, statusText, fromCache: false, headers: [], mimeType: 'text/html', bytesReceived: 0, headersSize: 0, bodySize: 0, content: { size: 0 } },
   };
+}
+
+/** An HTTP server on a free loopback port that records each request's headers and answers 200. */
+async function listen(seen: Record<string, string | string[] | undefined>[]): Promise<Server> {
+  const server = createServer((request, response) => {
+    seen.push(request.headers);
+    response.end('ok');
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return server;
+}
+
+/** Waits, up to 5s, until `done` holds. */
+async function waitUntil(done: () => boolean): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  while (!done()) {
+    if (Date.now() > deadline) throw new Error('timed out');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
 }
 
 /** Lets the fake browser's replies and the handlers they wake run. */
@@ -190,6 +211,25 @@ describe('routes', () => {
     emit('network.beforeRequestSent', requestEvent('r1', 'http://app.test/', { blocked: true, context: 'users-tab', intercepts: ['i1', 'credentials'], headers: { Accept: '*/*' } }));
     await settle();
     expect(calls('network.continueRequest').map((call) => call.params)).toEqual([{ request: 'r1' }]);
+  });
+
+  it("sends route.fetch() with the configured headers to an origin that gets them, and without them elsewhere", async () => {
+    const seen: Record<string, string | string[] | undefined>[] = [];
+    const servers = await Promise.all([listen(seen), listen(seen)]);
+    try {
+      const [app, other] = servers.map((server) => `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`);
+      const { network, emit } = await setup('chromium', (url) => (new URL(url).origin === app ? { 'x-preview-token': 'abc', 'x-page': 'configured' } : undefined));
+      const table = new RouteTable(network);
+      await table.add(route(network, '**/*', async (each) => { await each.fetch(); await each.continue(); }));
+      emit('network.beforeRequestSent', requestEvent('r1', `${app!}/page`, { blocked: true, headers: { 'X-Page': 'page', Accept: '*/*' } }));
+      emit('network.beforeRequestSent', requestEvent('r2', `${other!}/page`, { blocked: true, headers: { 'X-Page': 'page', Accept: '*/*' } }));
+      await waitUntil(() => seen.length === 2);
+      const [toApp, toOther] = [seen.find((each) => each['x-preview-token'] !== undefined), seen.find((each) => each['x-preview-token'] === undefined)];
+      expect(toApp).toMatchObject({ 'x-preview-token': 'abc', 'x-page': 'configured', accept: '*/*' });
+      expect(toOther).toMatchObject({ 'x-page': 'page', accept: '*/*' });
+    } finally {
+      for (const server of servers) server.close();
+    }
   });
 
   it('stops the intercept once the last route is gone', async () => {

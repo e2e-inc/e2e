@@ -155,7 +155,7 @@ function runHandler(request: InterceptedRequest, handler: (route: WebRoute) => v
       request: webRequest(record, request.postData),
       fetch: async (...args: unknown[]) => {
         requireNoArguments('route.fetch', args);
-        return await fetchUpstream(record, request.postData, deps.actionTimeout());
+        return await fetchUpstream(record, request.postData, network.configuredHeadersFor(record.url), deps.actionTimeout());
       },
       fulfill: async (response: RouteFulfillResponse) => {
         const decision = parseFulfill(response, (file) => path.resolve(deps.projectRoot(), file));
@@ -294,15 +294,17 @@ function preflightHeaders(record: RequestRecord): Header[] {
 
 /**
  * `route.fetch()`: the request sent from the runner, as the page would send
- * it, without following a redirect, and the response read whole. The
- * browser has no command that fetches a held request's response without
- * deciding it, so the runner sends it, as Playwright's `route.fetch` does.
+ * it with the `configured` headers in place of any of the same name, without
+ * following a redirect, and the response read whole. The browser has no
+ * command that fetches a held request's response without deciding it, so
+ * the runner sends it, as Playwright's `route.fetch` does.
  */
-async function fetchUpstream(record: RequestRecord, postData: string | undefined, timeoutMs: number): Promise<WebResponse> {
+async function fetchUpstream(record: RequestRecord, postData: string | undefined, configured: Readonly<Record<string, string>> | undefined, timeoutMs: number): Promise<WebResponse> {
   const headers = new Headers();
   for (const [name, value] of Object.entries(record.headers)) {
     if (!BROWSER_OWNED.has(name)) headers.set(name, value);
   }
+  for (const [name, value] of Object.entries(configured ?? {})) headers.set(name, value);
   // The body is handed back to the page as read: a compressed one would keep a content-encoding it no longer has.
   headers.set('accept-encoding', 'identity');
   let response: Response;
