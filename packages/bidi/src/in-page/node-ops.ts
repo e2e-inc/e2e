@@ -429,7 +429,10 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const inside = rect.top >= 0 && rect.left >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth;
       // A box the window holds whole can still sit past the visible part of a scrolling ancestor.
       const clipped = rect.width > 0 && rect.height > 0 && ops.viewportIntersection().ratio < 1;
-      if (!inside || clipped) element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      // As Chromium's own "if needed" scroll, which the web engine gets: an axis the box is wholly off is centred, one it is partly on moves only to its nearest edge, so a box larger than the window that already shows stays where it is.
+      const offY = rect.bottom <= 0 || rect.top >= innerHeight;
+      const offX = rect.right <= 0 || rect.left >= innerWidth;
+      if (!inside || clipped) element.scrollIntoView({ block: offY ? 'center' : 'nearest', inline: offX ? 'center' : 'nearest', behavior: 'instant' });
       return true;
     },
     selectAll() {

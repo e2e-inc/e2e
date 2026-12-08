@@ -114,6 +114,8 @@ class FakeBox extends FakeHTMLElement {
   /** Whether a plain assignment starts an animation, as `scroll-behavior: smooth` makes it, rather than moving now. */
   smooth = false;
   scrolledIntoView = false;
+  /** The alignment the last `scrollIntoView` asked for. */
+  scrolledTo: unknown;
   /** Whether the element lays out a box, as `display: none` makes it not. */
   rendered = true;
   private left = 0;
@@ -145,8 +147,9 @@ class FakeBox extends FakeHTMLElement {
     if (options.left !== undefined) this.left = this.clamp(options.left, this.scrollWidth - this.clientWidth);
     if (options.top !== undefined) this.top = this.clamp(options.top, this.scrollHeight - this.clientHeight);
   }
-  scrollIntoView(): void {
+  scrollIntoView(options?: unknown): void {
     this.scrolledIntoView = true;
+    this.scrolledTo = options;
   }
   private clamp(value: number, max: number): number {
     return Math.min(this.min + max, Math.max(this.min, value));
@@ -281,6 +284,20 @@ describe('scrolling', () => {
     row.rect = { left: 0, top: 50, width: 100, height: 20 };
     nodeOp(asNode(row), 'scrollIntoViewIfNeeded', []);
     expect(row.scrolledIntoView).toBe(false);
+  });
+
+  it('moves a box larger than the window that already shows only to its nearest edge, as Chromium does', () => {
+    const body = new FakeBox(doc);
+    body.rect = { left: 0, top: 0, width: 800, height: 3000 };
+    nodeOp(asNode(body), 'scrollIntoViewIfNeeded', []);
+    expect(body.scrolledTo).toMatchObject({ block: 'nearest', inline: 'nearest' });
+  });
+
+  it('centres a box on the axis it is wholly off', () => {
+    const row = new FakeBox(doc);
+    row.rect = { left: 0, top: 2000, width: 100, height: 20 };
+    nodeOp(asNode(row), 'scrollIntoViewIfNeeded', []);
+    expect(row.scrolledTo).toMatchObject({ block: 'center', inline: 'nearest' });
   });
 
   it('scrolls an element of no size into view, which counts as laid out', () => {
