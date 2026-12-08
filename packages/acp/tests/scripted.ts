@@ -62,6 +62,7 @@ export function context(options: { kind?: 'act' | 'assert'; attempt?: ReturnType
   const tap = vi.fn<ExecutorActions['tap']>().mockResolvedValue(undefined);
   const type = vi.fn<ExecutorActions['type']>().mockResolvedValue(undefined);
   const hover = vi.fn<ExecutorActions['hover']>().mockResolvedValue(undefined);
+  const navigate = vi.fn<ExecutorActions['navigate']>().mockResolvedValue(undefined);
   const usage: ExecutorModelCall[] = [];
   const transcripts: string[] = [];
   const ctx = {
@@ -73,7 +74,7 @@ export function context(options: { kind?: 'act' | 'assert'; attempt?: ReturnType
     providerOptions: undefined,
     ledger: '',
     agentContext: undefined,
-    actions: { tap, type, hover } as unknown as ExecutorActions,
+    actions: { tap, type, hover, navigate } as unknown as ExecutorActions,
     observe: vi.fn<StepExecutorContext['observe']>().mockImplementation(async (request) => ({
       revision: '1',
       text: '#n1 textbox "Title"\n#n2 button "Add"',
@@ -96,7 +97,7 @@ export function context(options: { kind?: 'act' | 'assert'; attempt?: ReturnType
       runTool: <T>(_call: unknown, body: () => Promise<T>) => body(),
     },
   } as unknown as StepExecutorContext;
-  return { ctx, tap, type, hover, usage, transcripts, end: attempt.end, abortStep: (reason: unknown) => stepController.abort(reason) };
+  return { ctx, tap, type, hover, navigate, usage, transcripts, end: attempt.end, abortStep: (reason: unknown) => stepController.abort(reason) };
 }
 
 export const pass = { call: 'complete_step', args: { status: 'passed', summary: 'added' } };
