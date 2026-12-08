@@ -312,6 +312,11 @@ engine's format, so either engine can restore it. See
 `<input webkitdirectory>`, on the input itself or on a control that opens a
 file chooser.
 
+A hosted browser or `connect` gets the files' bytes, since the browser may
+not see the runner's disk: each file keeps its name and takes the media type
+of its extension. Those files may total 50 MB; more is `INVALID_ARGUMENT`. A
+directory there is `UNSUPPORTED_CAPABILITY`.
+
 ### Video
 
 Run with `--video on`, or set `video` in the config, to record every test.

@@ -32,7 +32,7 @@ import { BidiError } from './protocol/connection.ts';
 import { SCROLL_MODES } from './in-page/actionability.ts';
 import { pageCall } from './page-lib.ts';
 import type { NodeHome, Tab } from './tab.ts';
-import { checkSelectionFits, payloadsArgument, selectionPaths, selectUploads, SET_PAYLOADS, TAKES_DIRECTORY } from './uploads.ts';
+import { checkSelectionFits, payloadsArgument, readUploads, selectionPaths, selectUploads, SET_PAYLOADS, TAKES_DIRECTORY } from './uploads.ts';
 
 /** How long a long press holds by default. */
 const LONG_PRESS_MS = 800;
@@ -48,6 +48,8 @@ const WHEEL_SHARE: Readonly<Record<Momentum, number>> = { none: 0.5, slow: 0.75,
 /** What every action reads beside its tab. */
 export interface ActionContext {
   readonly projectRoot: string;
+  /** Whether the browser was attached rather than launched (a provider's, or `connect`), so it may not read the runner's disk. */
+  readonly remoteBrowser: boolean;
   /** Where another node of the attempt lives, for a drag's target. */
   home(ref: { readonly id: string }): NodeHome;
 }
@@ -397,13 +399,16 @@ async function selectOption(step: Step, action: ActionOf<'selectOption'>): Promi
  * Files for a file input, through the protocol's `input.setFiles`: regular
  * files, or one directory for a `webkitdirectory` input. For a control that
  * opens a file chooser (a button over a hidden input), the control is tapped
- * and the files go to the input the chooser was opened for.
+ * and the files go to the input the chooser was opened for. An attached
+ * browser may run on another machine, where the runner's paths name
+ * nothing, so it gets the files' bytes instead, as in-memory files.
  */
 async function setInputFiles(step: Step, action: ActionOf<'setInputFiles'>): Promise<void> {
   const selection = selectUploads(step.context.projectRoot, action.paths);
   const paths = selectionPaths(selection);
   const deliver = async (context: string, element: { sharedId: string }): Promise<void> => {
     checkSelectionFits(selection, await takesDirectory(step, context, element));
+    if (step.context.remoteBrowser) return await setPayloads(step, context, element, payloadsArgument(readUploads(selection)));
     await step.budget.send(() => step.home.tab.connection.send('input.setFiles', { context, element, files: paths })).catch((cause: unknown) => {
       // Firefox's `input.setFiles` adds each path as a file and refuses a directory.
       if (selection.kind === 'directory' && cause instanceof BidiError && cause.error === 'unsupported operation') {
@@ -431,19 +436,7 @@ async function setInputFiles(step: Step, action: ActionOf<'setInputFiles'>): Pro
  */
 async function setInputFilePayloads(step: Step, action: ActionOf<'setInputFilePayloads'>): Promise<void> {
   const files = payloadsArgument(action.files);
-  const deliver = async (context: string, element: { sharedId: string }): Promise<void> => {
-    const answer = await step.budget.send(() =>
-      step.home.tab.connection.send('script.callFunction', {
-        functionDeclaration: SET_PAYLOADS,
-        target: { context },
-        arguments: [element, files],
-        awaitPromise: false,
-        resultOwnership: 'none',
-      }),
-    );
-    if (answer.type === 'exception') throw new EngineError('ENGINE_FAILURE', `setInputFiles: the page did not take the files: ${answer.exceptionDetails.text}`, { retryable: false });
-    if (answer.result.type === 'string') throw new TestError('INVALID_ARGUMENT', `setInputFiles: ${answer.result.value}`);
-  };
+  const deliver = (context: string, element: { sharedId: string }): Promise<void> => setPayloads(step, context, element, files);
   if (!(await op(step, 'isFileInput'))) return await chooseFiles(step, deliver);
   await waitReady(step, 'checkFileInput');
   const takes = await op(step, 'takesFiles', action.files.length);
@@ -453,6 +446,21 @@ async function setInputFilePayloads(step: Step, action: ActionOf<'setInputFilePa
     return;
   }
   await deliver(step.home.context, await sharedReference(step));
+}
+
+/** Sets in-memory files on the file input `element` in `context`: the page builds them from their bytes (`SET_PAYLOADS`). */
+async function setPayloads(step: Step, context: string, element: { sharedId: string }, files: ReturnType<typeof payloadsArgument>): Promise<void> {
+  const answer = await step.budget.send(() =>
+    step.home.tab.connection.send('script.callFunction', {
+      functionDeclaration: SET_PAYLOADS,
+      target: { context },
+      arguments: [element, files],
+      awaitPromise: false,
+      resultOwnership: 'none',
+    }),
+  );
+  if (answer.type === 'exception') throw new EngineError('ENGINE_FAILURE', `setInputFiles: the page did not take the files: ${answer.exceptionDetails.text}`, { retryable: false });
+  if (answer.result.type === 'string') throw new TestError('INVALID_ARGUMENT', `setInputFiles: ${answer.result.value}`);
 }
 
 /** Whether the file input a chooser or the node names takes a directory (`webkitdirectory`). */

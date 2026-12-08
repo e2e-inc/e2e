@@ -8,9 +8,11 @@
  * exactly as given.
  */
 
-import { statSync, type Stats } from 'node:fs';
+import { readFileSync, statSync, type Stats } from 'node:fs';
 import path from 'node:path';
 import { TestError } from '@e2e-dev/core/engine';
+import { unsupported } from './errors.ts';
+import { mediaTypeOf } from './media-types.ts';
 
 /** What a list of upload paths names: regular files, or exactly one directory. */
 export type UploadSelection = { readonly kind: 'files'; readonly files: readonly string[] } | { readonly kind: 'directory'; readonly directory: string };
@@ -69,6 +71,26 @@ export function checkSelectionFits(selection: UploadSelection, takesDirectory: b
 /** The paths `input.setFiles` takes for a selection: the directory itself, which the browser walks, or the files. */
 export function selectionPaths(selection: UploadSelection): string[] {
   return selection.kind === 'directory' ? [selection.directory] : [...selection.files];
+}
+
+/** The most bytes one `setInputFiles` reads into memory for a browser on another machine, Playwright's limit. */
+const REMOTE_UPLOAD_LIMIT = 50 * 1024 * 1024;
+
+/**
+ * The files of a selection as in-memory payloads, for a browser that cannot
+ * read the runner's disk (a hosted one, or `connect`): each named by its
+ * base name, with the media type its extension implies. A directory cannot
+ * go that way, and the files may total at most 50 MB.
+ */
+export function readUploads(selection: UploadSelection): UploadPayload[] {
+  if (selection.kind === 'directory') {
+    throw unsupported('setInputFiles: a browser on another machine (a hosted browser, or connect) cannot read a directory on the runner; pass the files themselves');
+  }
+  const bytes = selection.files.reduce((total, file) => total + statOf(file).size, 0);
+  if (bytes > REMOTE_UPLOAD_LIMIT) {
+    throw refused(`the files total ${(bytes / 1024 / 1024).toFixed(1)} MB; a browser on another machine (a hosted browser, or connect) takes at most 50 MB in one call`);
+  }
+  return selection.files.map((file) => ({ name: path.basename(file), mimeType: mediaTypeOf(file), buffer: readFileSync(file) }));
 }
 
 /** A page function: whether the element (the call's argument) is a file input that takes a directory. */

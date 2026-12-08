@@ -5,6 +5,7 @@ import { Budget } from '../../src/budget.ts';
 import { LIBRARY_CALL } from '../../src/page-lib.ts';
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
 import { Tab } from '../../src/tab.ts';
+import { SET_PAYLOADS, TAKES_DIRECTORY } from '../../src/uploads.ts';
 
 /** A tab whose browser fails every command: the checks under test run before any reaches it. */
 function offlineTab(): Tab {
@@ -80,7 +81,7 @@ function budgetFor(label: string): Budget {
 function setInputFiles(paths: readonly string[]): Promise<void> {
   const tab = offlineTab();
   const budget = new Budget({ signal: new AbortController().signal, timeoutMs: 1000, runId: 'run', attemptId: 'attempt', origin: 'test' }, 'setInputFiles');
-  const context = { projectRoot: path.resolve(import.meta.dirname, '../..'), home: () => ({ tab, context: 'top', pageId: 'n1' }) };
+  const context = { projectRoot: path.resolve(import.meta.dirname, '../..'), remoteBrowser: false, home: () => ({ tab, context: 'top', pageId: 'n1' }) };
   return performOnNode(context, { tab, context: 'top', pageId: 'n1' }, { kind: 'setInputFiles', paths: [...paths] }, budget);
 }
 
@@ -91,6 +92,57 @@ describe('setInputFiles', () => {
 
   it('refuses a path with nothing at it, in the words of the web engine', async () => {
     await expect(setInputFiles(['tests/no-such-file.txt'])).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringMatching(/ENOENT: no such file or directory, stat '.*no-such-file\.txt'/) });
+  });
+});
+
+/**
+ * A tab whose node is a file input that takes files, ready at once. Records
+ * the protocol method of every command, and the arguments of the page call
+ * that sets in-memory files.
+ */
+function fileInputTab(): { tab: Tab; methods: string[]; payloads: unknown[] } {
+  let receive: (message: string) => void = () => undefined;
+  const methods: string[] = [];
+  const payloads: unknown[] = [];
+  const reply = (id: number, result: unknown): void => queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result })));
+  const transport: BidiTransport = {
+    send: (message) => {
+      const { id, method, params } = JSON.parse(message) as { id: number; method: string; params: { functionDeclaration?: string; arguments?: { value: unknown }[] } };
+      methods.push(method);
+      if (method !== 'script.callFunction') return reply(id, {});
+      const declaration = params.functionDeclaration;
+      if (declaration === TAKES_DIRECTORY) return reply(id, { type: 'success', result: { type: 'boolean', value: false }, realm: 'r' });
+      if (declaration === SET_PAYLOADS) {
+        payloads.push(params.arguments?.[1]);
+        return reply(id, { type: 'success', result: { type: 'undefined' }, realm: 'r' });
+      }
+      if (declaration !== LIBRARY_CALL) return reply(id, { type: 'success', result: { type: 'node', sharedId: 'input-1' }, realm: 'r' });
+      const [name, json] = params.arguments ?? [];
+      const args = JSON.parse(String(json?.value)) as unknown[];
+      const value = name?.value === 'op' && args[1] === 'isFileInput' ? true : { ok: true };
+      reply(id, { type: 'success', result: { type: 'string', value: JSON.stringify(value) }, realm: 'r' });
+    },
+    onMessage: (handler) => {
+      receive = handler;
+    },
+    onClose: () => undefined,
+    close: () => undefined,
+  };
+  return { tab: new Tab(new BidiConnection(transport), 'top'), methods, payloads };
+}
+
+describe('setInputFiles on an attached browser', () => {
+  it('hands the browser the bytes of each file, never a path on the runner', async () => {
+    const { tab, methods, payloads } = fileInputTab();
+    const home = { tab, context: 'top', pageId: 'n1' };
+    const context = { projectRoot: path.resolve(import.meta.dirname, '../..'), remoteBrowser: true, home: () => home };
+    await performOnNode(context, home, { kind: 'setInputFiles', paths: ['package.json'] }, budgetFor('setInputFiles'));
+    expect(methods).not.toContain('input.setFiles');
+    expect(payloads).toEqual([
+      expect.objectContaining({
+        value: [expect.objectContaining({ value: [['name', { type: 'string', value: 'package.json' }], ['mimeType', { type: 'string', value: 'application/json' }], ['data', expect.anything()]] })],
+      }),
+    ]);
   });
 });
 
@@ -116,14 +168,14 @@ describe('check', () => {
 
   it('fails when the click replaced the box and the one that left was still unchecked', async () => {
     const { tab, inputs } = scriptedTab(replacedCheckbox(), () => ({ type: 'boolean', value: false }));
-    const context = { projectRoot: '.', home: () => home(tab) };
+    const context = { projectRoot: '.', remoteBrowser: false, home: () => home(tab) };
     await expect(performOnNode(context, home(tab), { kind: 'check' }, budgetFor('check'))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/left the page unchecked/) });
     expect(inputs).toHaveLength(1);
   });
 
   it('passes when the box that left was checked, as a row removed once done is', async () => {
     const { tab } = scriptedTab(replacedCheckbox(), () => ({ type: 'boolean', value: true }));
-    const context = { projectRoot: '.', home: () => home(tab) };
+    const context = { projectRoot: '.', remoteBrowser: false, home: () => home(tab) };
     await expect(performOnNode(context, home(tab), { kind: 'check' }, budgetFor('check'))).resolves.toBeUndefined();
   });
 });
@@ -141,7 +193,7 @@ describe('the actionable point', () => {
       },
       () => ({ type: 'null' }),
     );
-    await performOnNode({ projectRoot: '.', home: () => home(tab) }, home(tab), { kind: 'tap' }, budgetFor('tap'));
+    await performOnNode({ projectRoot: '.', remoteBrowser: false, home: () => home(tab) }, home(tab), { kind: 'tap' }, budgetFor('tap'));
     expect(scrolls).toEqual(['if-needed', 'end', 'center']);
     expect(inputs).toHaveLength(1);
   });
@@ -156,7 +208,7 @@ describe('the actionable point', () => {
       },
       () => ({ type: 'null' }),
     );
-    await performOnNode({ projectRoot: '.', home: () => home(tab) }, home(tab), { kind: 'tap' }, budgetFor('tap'));
+    await performOnNode({ projectRoot: '.', remoteBrowser: false, home: () => home(tab) }, home(tab), { kind: 'tap' }, budgetFor('tap'));
     expect(scrolls).toEqual(['if-needed', 'if-needed', 'if-needed']);
   });
 });
@@ -165,7 +217,7 @@ describe('dragTo', () => {
   it('refuses a drop target in another tab before any input', async () => {
     const source = scriptedTab(() => ({ value: null }), () => ({ type: 'null' }));
     const other = offlineTab();
-    const context = { projectRoot: '.', home: () => ({ tab: other, context: 'top', pageId: 'n2' }) };
+    const context = { projectRoot: '.', remoteBrowser: false, home: () => ({ tab: other, context: 'top', pageId: 'n2' }) };
     await expect(performOnNode(context, { tab: source.tab, context: 'top', pageId: 'n1' }, { kind: 'dragTo', target: { id: 'n2', revision: 'r1' } }, budgetFor('dragTo'))).rejects.toMatchObject({
       code: 'NOT_ACTIONABLE',
       message: expect.stringMatching(/another tab/),

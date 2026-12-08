@@ -861,7 +861,7 @@ export class BidiSurface {
   // --- acting ---
 
   private actions(): ActionContext {
-    return { projectRoot: this.projectRoot, home: (ref) => this.home(ref) };
+    return { projectRoot: this.projectRoot, remoteBrowser: this.remote !== undefined, home: (ref) => this.home(ref) };
   }
 
   /** Where a node of the attempt lives; stale when no tab of the attempt has it. */

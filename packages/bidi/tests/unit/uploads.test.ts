@@ -1,6 +1,8 @@
+import { mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { checkSelectionFits, payloadsArgument, selectionPaths, selectUploads } from '../../src/uploads.ts';
+import { checkSelectionFits, payloadsArgument, readUploads, selectionPaths, selectUploads } from '../../src/uploads.ts';
 
 const root = path.resolve(import.meta.dirname, '../..');
 
@@ -56,5 +58,30 @@ describe('payloadsArgument', () => {
 
   it('refuses a file with no name', () => {
     expect(() => payloadsArgument([{ name: '', mimeType: 'text/plain', buffer: new Uint8Array() }])).toThrow(/nonempty name/);
+  });
+});
+
+describe('readUploads', () => {
+  it('reads each file as its base name, its media type by extension, and its bytes', () => {
+    const [manifest, table] = readUploads(selectUploads(root, ['package.json', 'tests/unit/uploads.test.ts']));
+    expect(manifest).toEqual({ name: 'package.json', mimeType: 'application/json', buffer: readFileSync(path.join(root, 'package.json')) });
+    expect(table).toMatchObject({ name: 'uploads.test.ts', mimeType: 'application/octet-stream' });
+  });
+
+  it('refuses a directory as unsupported', () => {
+    expect(() => readUploads(selectUploads(root, ['tests']))).toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringMatching(/cannot read a directory on the runner/) }));
+  });
+
+  it('refuses files over 50 MB in all before reading them', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'e2e-bidi-uploads-'));
+    try {
+      for (const name of ['a.bin', 'b.bin']) {
+        writeFileSync(path.join(dir, name), '');
+        truncateSync(path.join(dir, name), 26 * 1024 * 1024);
+      }
+      expect(() => readUploads(selectUploads(dir, ['a.bin', 'b.bin']))).toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT', message: expect.stringMatching(/the files total 52\.0 MB; .* at most 50 MB/) }));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

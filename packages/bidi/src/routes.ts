@@ -13,6 +13,7 @@ import { STATUS_CODES } from 'node:http';
 import path from 'node:path';
 import { TestError, type WebResponse } from '@e2e-dev/core/engine';
 import { unsupported } from './errors.ts';
+import { mediaTypeOf } from './media-types.ts';
 import type { RouteFulfillResponse, RouteContinueOverrides, WebRequest, WebRoute } from './fixtures.ts';
 import type { BidiNetwork, InterceptedRequest, RequestRecord } from './network.ts';
 import { parseContinue, parseFulfill, requireNoArguments, type FulfillDecision } from './route-options.ts';
@@ -56,29 +57,6 @@ const BROWSER_OWNED = new Set(['host', 'content-length', 'connection', 'keep-ali
  * store's cookies, current when the request goes on, and the page's origin.
  */
 const BROWSER_KEPT = new Set(['cookie', 'origin']);
-
-/** Content types by file extension, for a `path` fulfill with no type given. */
-const MIME_TYPES: Readonly<Record<string, string>> = {
-  '.html': 'text/html',
-  '.htm': 'text/html',
-  '.css': 'text/css',
-  '.js': 'text/javascript',
-  '.mjs': 'text/javascript',
-  '.json': 'application/json',
-  '.txt': 'text/plain',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.webp': 'image/webp',
-  '.ico': 'image/x-icon',
-  '.woff': 'font/woff',
-  '.woff2': 'font/woff2',
-  '.wasm': 'application/wasm',
-  '.pdf': 'application/pdf',
-  '.xml': 'application/xml',
-};
 
 /** The routes one attempt registered, oldest first, and the dispatch the network runs on each held request. */
 export class RouteTable {
@@ -252,7 +230,7 @@ function fulfillResponse(decision: FulfillDecision, record: RequestRecord): { st
         : typeof decision.body === 'string'
           ? Buffer.from(decision.body, 'utf8')
           : (decision.body ?? Buffer.alloc(0));
-  const type = decision.contentType ?? (decision.json !== undefined ? 'application/json' : decision.path !== undefined ? (MIME_TYPES[path.extname(decision.path).toLowerCase()] ?? 'application/octet-stream') : undefined);
+  const type = decision.contentType ?? (decision.json !== undefined ? 'application/json' : decision.path !== undefined ? mediaTypeOf(decision.path) : undefined);
   const headers: Header[] = [];
   for (const [name, value] of Object.entries(decision.headers)) {
     if (type !== undefined && name.toLowerCase() === 'content-type') continue;
