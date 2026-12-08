@@ -691,8 +691,8 @@ importers:
   packages/e2b:
     dependencies:
       agent-device:
-        specifier: 0.21.47
-        version: 0.21.47(ai@7.0.164(zod@4.6.7))
+        specifier: 0.21.46
+        version: 0.21.46(ai@7.0.164(zod@4.6.7))
     devDependencies:
       '@e2e-dev/mobile':
         specifier: workspace:*
@@ -964,8 +964,8 @@ importers:
   packages/limrun:
     dependencies:
       agent-device:
-        specifier: 0.21.47
-        version: 0.21.47(ai@7.0.134(zod@4.6.7))
+        specifier: 0.21.46
+        version: 0.21.46(ai@7.0.134(zod@4.6.7))
     devDependencies:
       '@e2e-dev/mobile':
         specifier: workspace:*
@@ -992,8 +992,8 @@ importers:
         specifier: 0.2.5
         version: 0.2.5
       agent-device:
-        specifier: 0.21.47
-        version: 0.21.47(ai@7.1.1(zod@4.6.7))
+        specifier: 0.21.46
+        version: 0.21.46(ai@7.1.1(zod@4.6.7))
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -1059,8 +1059,8 @@ importers:
   packages/revyl:
     dependencies:
       '@agent-device/revyl':
-        specifier: 0.21.47
-        version: 0.21.47
+        specifier: 0.21.46
+        version: 0.21.46
     devDependencies:
       '@e2e-dev/mobile':
         specifier: workspace:*
@@ -1105,8 +1105,8 @@ importers:
   packages/testmu:
     dependencies:
       '@agent-device/testmu':
-        specifier: 0.21.47
-        version: 0.21.47
+        specifier: 0.21.46
+        version: 0.21.46
     devDependencies:
       '@e2e-dev/mobile':
         specifier: workspace:*
@@ -1157,11 +1157,11 @@ importers:
 
 packages:
 
-  '@agent-device/revyl@0.21.47':
-    resolution: {integrity: sha512-Dx1CUO0NFfwanmtO6bAQYDBYayCKmEyvOiYDTiCVcenANvEucYrPr8vcnD4b/fYgqcC+pkSVafEeygxKSP4bSw==}
+  '@agent-device/revyl@0.21.46':
+    resolution: {integrity: sha512-/Tg+tgTy+eH/n3c1zTzcScjUB+GdDJbyZSUQfO4jaQKjDR4XCMr5lfunY05Pic/2IwkVDOcm5Uqsl4yhfqlDJg==}
 
-  '@agent-device/testmu@0.21.47':
-    resolution: {integrity: sha512-3Ka5QU9c447RvvZMK2KL0ZMrAo1pt17p07jpwPWorXP6rAE8pgDb+mBUV/libBOMY1k0XaYWR9H1PTtFOBDarA==}
+  '@agent-device/testmu@0.21.46':
+    resolution: {integrity: sha512-x3MxbZTKFQJGY0oSDVbeMF/lid+5UD/I19rao7LTKsSxbVsdBWEL6mSgXXbk1Al5GpOX/aKh45YbIr4OwiWzQA==}
 
   '@agentclientprotocol/sdk@2.13.2':
     resolution: {integrity: sha512-In+QiV+B2u5O4vC1TVTxRojsy+aFI8wdFJOUC7x9n2MdUzpRv6G2mR1O8kxAYhoIChVyTrrfTbi/cCcumWgqSQ==}
@@ -4150,8 +4150,8 @@ packages:
     engines: {node: '>=18.18'}
     hasBin: true
 
-  agent-device@0.21.47:
-    resolution: {integrity: sha512-coY26FLKxwip7YCcKpQ7LigbHmDGxDrEe43XcF3nIG2OFuHs8UeDoAzio1PVBcDEIQLuTUNqhlhuWKnWrwVsIQ==}
+  agent-device@0.21.46:
+    resolution: {integrity: sha512-smV9SO9btNoHIilCQmCd2i63ie01OeF6li87z8+pw4wzLMKdqGEpWphIKAtHLn3gTUHUocjgrHSrlgDu4vQOZQ==}
     engines: {node: '>=22.12'}
     hasBin: true
     peerDependencies:
@@ -6759,9 +6759,9 @@ packages:
 
 snapshots:
 
-  '@agent-device/revyl@0.21.47': {}
+  '@agent-device/revyl@0.21.46': {}
 
-  '@agent-device/testmu@0.21.47': {}
+  '@agent-device/testmu@0.21.46': {}
 
   '@agentclientprotocol/sdk@2.13.2(@modelcontextprotocol/server@2.5.0)(zod@4.6.7)':
     dependencies:
@@ -9489,15 +9489,15 @@ snapshots:
 
   agent-cli-detector@0.1.8: {}
 
-  agent-device@0.21.47(ai@7.0.134(zod@4.6.7)):
+  agent-device@0.21.46(ai@7.0.134(zod@4.6.7)):
     optionalDependencies:
       ai: 7.0.134(zod@4.6.7)
 
-  agent-device@0.21.47(ai@7.0.164(zod@4.6.7)):
+  agent-device@0.21.46(ai@7.0.164(zod@4.6.7)):
     optionalDependencies:
       ai: 7.0.164(zod@4.6.7)
 
-  agent-device@0.21.47(ai@7.1.1(zod@4.6.7)):
+  agent-device@0.21.46(ai@7.1.1(zod@4.6.7)):
     optionalDependencies:
       ai: 7.1.1(zod@4.6.7)
 
