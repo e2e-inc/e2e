@@ -14,6 +14,7 @@ import type { MaskState } from '@e2e-dev/dom';
 import { SECURE_FIELD_SELECTOR } from '@e2e-dev/dom';
 import { pageCall, pageCallInRealm, PageCallError, type PageMetrics } from './page-lib.ts';
 import type { Tab } from './tab.ts';
+import type { BrowsingContext } from 'webdriver-bidi-protocol';
 
 /** A capture's pixels and, on a whole page, how many CSS pixels wide they are and how far the page is scrolled. */
 interface Shot {
@@ -33,6 +34,13 @@ type MaskedCapture = { readonly masked: number } & (Shot | { readonly withheld: 
 
 /** How long a capture whose masks did not hold waits for the navigation event that explains it, which can arrive after the capture's own answers. */
 const NAVIGATION_EVENT_GRACE_MS = 100;
+/**
+ * How long a screenshot may still take once the tab's own document started
+ * a navigation under it. Chromium can leave such a `captureScreenshot`
+ * unanswered for good, which held the step to its timeout; one abandoned
+ * here is taken again, as any capture a navigation spoiled is.
+ */
+const OVERTAKEN_SCREENSHOT_MS = 1_000;
 /** The pause between two captures a navigation spoiled, so a redirect loop is not asked again in the same moment. */
 const RETRY_PAUSE_MS = 25;
 
@@ -56,6 +64,8 @@ interface NavigationWatch {
   replaced(): boolean;
   /** Resolves once a navigation started, or after `ms`. */
   whenReplaced(ms: number): Promise<void>;
+  /** Resolves once the tab's own document started a navigation; never for a frame's. */
+  readonly topReplaced: Promise<void>;
   stop(): void;
 }
 
@@ -66,13 +76,19 @@ function watchNavigations(tab: Tab): NavigationWatch {
   const started = new Promise<void>((resolve) => {
     wake = resolve;
   });
+  let wakeTop: () => void = () => undefined;
+  const topReplaced = new Promise<void>((resolve) => {
+    wakeTop = resolve;
+  });
   const stop = tab.connection.on('browsingContext.navigationStarted', (info) => {
     if (!tab.holds(info.context)) return;
     replaced = true;
     wake();
+    if (info.context === tab.context) wakeTop();
   });
   return {
     replaced: () => replaced,
+    topReplaced,
     whenReplaced: async (ms) => {
       if (replaced || ms <= 0) return;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -94,7 +110,7 @@ async function capture(tab: Tab, region: EngineScreenshotOptions | undefined, un
   for (;;) {
     const watch = watchNavigations(tab);
     try {
-      const taken = await maskedCapture(tab, region);
+      const taken = await maskedCapture(tab, region, watch);
       if (!('withheld' in taken) || until === undefined) return taken;
       // A navigation that started before the watch did is seen only in the realms; one that starts under the capture may be seen only in its event.
       if (!taken.replaced) await watch.whenReplaced(Math.min(NAVIGATION_EVENT_GRACE_MS, until - Date.now()));
@@ -111,8 +127,8 @@ async function capture(tab: Tab, region: EngineScreenshotOptions | undefined, un
   }
 }
 
-function maskedCapture(tab: Tab, region: EngineScreenshotOptions | undefined): Promise<MaskedCapture> {
-  const turn = (captures.get(tab) ?? Promise.resolve()).then(() => captureUnderMasks(tab, region));
+function maskedCapture(tab: Tab, region: EngineScreenshotOptions | undefined, watch: NavigationWatch): Promise<MaskedCapture> {
+  const turn = (captures.get(tab) ?? Promise.resolve()).then(() => captureUnderMasks(tab, region, watch));
   captures.set(tab, turn.catch(() => undefined));
   return turn;
 }
@@ -131,7 +147,7 @@ async function maskCall(tab: Tab, context: string, name: 'placeMasks' | 'removeM
   }
 }
 
-async function captureUnderMasks(tab: Tab, region: EngineScreenshotOptions | undefined): Promise<MaskedCapture> {
+async function captureUnderMasks(tab: Tab, region: EngineScreenshotOptions | undefined, watch: NavigationWatch): Promise<MaskedCapture> {
   const documents = await documentsOf(tab);
   const placed: MaskState[] = [];
   // Frames that took no masks: harmless only when they are gone by the time the pixels are taken.
@@ -150,7 +166,7 @@ async function captureUnderMasks(tab: Tab, region: EngineScreenshotOptions | und
       if (call.state === undefined) unmasked.add(context);
       placed.push(call.state ?? { count: 0, boxes: '', placed: context !== tab.context });
     }
-    shot = region === undefined ? await captureViewport(tab) : await capturePage(tab, region);
+    shot = region === undefined ? await captureViewport(tab, watch) : await capturePage(tab, region, watch);
     frames = await documentsOf(tab).catch(() => undefined);
   } finally {
     for (const [index, context] of documents.entries()) {
@@ -187,14 +203,37 @@ async function captureUnderMasks(tab: Tab, region: EngineScreenshotOptions | und
   return { masked, ...shot };
 }
 
-async function captureViewport(tab: Tab): Promise<Shot> {
+/**
+ * The browser's screenshot, abandoned `OVERTAKEN_SCREENSHOT_MS` after the
+ * tab's own document started a navigation under it, with an error the
+ * capture reads as one a navigation spoiled.
+ */
+async function screenshot(tab: Tab, params: BrowsingContext.CaptureScreenshotParameters, watch: NavigationWatch): Promise<string> {
+  const pending = tab.connection.send('browsingContext.captureScreenshot', params);
+  const stop = new AbortController();
+  const overtaken = watch.topReplaced
+    .then(() => sleep(OVERTAKEN_SCREENSHOT_MS, stop.signal))
+    .then(() => {
+      throw new EngineError('OPERATION_TIMEOUT', 'the browser did not answer a screenshot that a navigation overtook', { retryable: false });
+    });
+  // Whichever loses the race settles unwatched: an abandoned screenshot may still answer, or the wait be stopped.
+  overtaken.catch(() => undefined);
+  pending.catch(() => undefined);
+  try {
+    return (await Promise.race([pending, overtaken])).data;
+  } finally {
+    stop.abort();
+  }
+}
+
+async function captureViewport(tab: Tab, watch: NavigationWatch): Promise<Shot> {
   const metrics = await tab.call('metrics');
-  const { data } = await tab.connection.send('browsingContext.captureScreenshot', { context: tab.context, origin: 'viewport', format: { type: 'image/png' } });
+  const data = await screenshot(tab, { context: tab.context, origin: 'viewport', format: { type: 'image/png' } }, watch);
   return { image: Buffer.from(data, 'base64'), cssWidth: metrics.width };
 }
 
 /** The whole page, cut to the region's clip. */
-async function capturePage(tab: Tab, region: EngineScreenshotOptions): Promise<Shot> {
+async function capturePage(tab: Tab, region: EngineScreenshotOptions, watch: NavigationWatch): Promise<Shot> {
   const metrics: PageMetrics = await tab.call('metrics');
   const whole = { x: 0, y: 0, width: Math.ceil(metrics.pageWidth), height: Math.ceil(metrics.pageHeight) };
   let kept = whole;
@@ -204,12 +243,11 @@ async function capturePage(tab: Tab, region: EngineScreenshotOptions): Promise<S
     if (inside === undefined) throw new TestError('INVALID_ARGUMENT', `screenshot clip { x: ${x}, y: ${y}, width: ${width}, height: ${height} } is outside the page (${whole.width}x${whole.height})`);
     kept = inside;
   }
-  const { data } = await tab.connection.send('browsingContext.captureScreenshot', {
-    context: tab.context,
-    origin: 'document',
-    format: { type: 'image/png' },
-    clip: { type: 'box', x: kept.x, y: kept.y, width: kept.width, height: kept.height },
-  });
+  const data = await screenshot(
+    tab,
+    { context: tab.context, origin: 'document', format: { type: 'image/png' }, clip: { type: 'box', x: kept.x, y: kept.y, width: kept.width, height: kept.height } },
+    watch,
+  );
   return { image: Buffer.from(data, 'base64'), cssWidth: kept.width, scroll: { x: metrics.scrollX, y: metrics.scrollY } };
 }
 

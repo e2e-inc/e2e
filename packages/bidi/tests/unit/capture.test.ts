@@ -148,9 +148,11 @@ describe('a capture a navigation spoiled', () => {
    * the capture and replaced the document under it with no event to show
    * (`realm`: the masks are taken away in another realm than the one they
    * were placed in); or it discarded the document as the masks were placed
-   * (`discarded`, Firefox's answer for a document a navigation tore down).
+   * (`discarded`, Firefox's answer for a document a navigation tore down);
+   * or it starts during the screenshot, which the browser then never
+   * answers (`unanswered`, as Chromium can leave it).
    */
-  type Spoiler = 'event' | 'throws' | 'realm' | 'discarded';
+  type Spoiler = 'event' | 'throws' | 'realm' | 'discarded' | 'unanswered';
 
   /** A tab whose first `spoiled` captures a navigation spoils as `how` says; later captures hold. */
   function navigatingTab(spoiled: number, how: Spoiler = 'event'): { tab: Tab; shots: () => number } {
@@ -166,7 +168,8 @@ describe('a capture a navigation spoiled', () => {
         if (command.method === 'browsingContext.getTree') return answer({ contexts: [{ context: 'top', children: [] }] });
         if (command.method === 'browsingContext.captureScreenshot') {
           shots += 1;
-          if (shots <= spoiled && how === 'event') send({ type: 'event', method: 'browsingContext.navigationStarted', params: { context: 'top', navigation: `n${shots}`, timestamp: 0, url: 'http://localhost/next' } });
+          if (shots <= spoiled && (how === 'event' || how === 'unanswered')) send({ type: 'event', method: 'browsingContext.navigationStarted', params: { context: 'top', navigation: `n${shots}`, timestamp: 0, url: 'http://localhost/next' } });
+          if (shots <= spoiled && how === 'unanswered') return;
           return answer({ data: PNG.toString('base64') });
         }
         const name = command.params.arguments?.[0]?.value;
@@ -223,6 +226,12 @@ describe('a capture a navigation spoiled', () => {
   it('takes the capture again when a navigation discarded the document its masks were placed in', async () => {
     const { tab } = navigatingTab(2, 'discarded');
     await expect(shoot(tab, Date.now() + 2_000)).resolves.toBe('screenshots/shot.png');
+  });
+
+  it('takes the capture again when the browser never answers a screenshot a navigation overtook', async () => {
+    const { tab, shots } = navigatingTab(1, 'unanswered');
+    await expect(shoot(tab, Date.now() + 5_000)).resolves.toBe('screenshots/shot.png');
+    expect(shots()).toBe(2);
   });
 
   it('withholds a capture whose masks were lost in the same document, with no navigation under it', async () => {
