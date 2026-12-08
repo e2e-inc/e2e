@@ -325,6 +325,14 @@ export class BidiNetwork {
     return sent.length === 0 ? undefined : sent.map((cookie) => `${cookie.name}=${bytesText(cookie.value)}`).join('; ');
   }
 
+  /**
+   * A request's body as text: the event's on Chromium, the collector's copy
+   * on Firefox, read within the body read's time; undefined without one.
+   */
+  async postData(record: RequestRecord): Promise<string | undefined> {
+    return record.hasBody ? (await this.requestBody(record))?.text : undefined;
+  }
+
   /** The configured headers a request to `url` carries, when the app's credentials cover its origin. */
   configuredHeadersFor(url: string): Readonly<Record<string, string>> | undefined {
     return this.host.configuredHeadersFor?.(url);

@@ -4,7 +4,9 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Deadline, type AppLogEntry } from '@e2e-dev/core/engine';
 import { describe, expect, it } from 'vitest';
+import type { EngineFixtureContext } from '@e2e-dev/core/engine';
 import { BidiNetwork, type NetworkHost, type RequestRecord } from '../../src/network.ts';
+import { networkMembers } from '../../src/network-fixture.ts';
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
 import { toRoutePattern } from '../../src/route-pattern.ts';
 import { RouteTable, storedRoute } from '../../src/routes.ts';
@@ -291,6 +293,22 @@ describe('routes', () => {
     await settle();
     expect(ran).toEqual([]);
     expect(calls('network.continueRequest')).toEqual([{ method: 'network.continueRequest', params: { request: 'r1' } }]);
+  });
+});
+
+describe('waits', () => {
+  it("reads a request body Firefox gives only through the collector for waitForRequest and waitForResponse's request", async () => {
+    const { network, emit, tab, calls } = await setup('firefox', undefined, { answers: { 'network.getData': { bytes: { type: 'string', value: 'hello=world' } } } });
+    const context = { app: { resolveUrl: (url: string) => new URL(url, 'http://app.test/').href }, operation: () => ({ timeoutMs: 5_000, signal: new AbortController().signal }) } as unknown as EngineFixtureContext;
+    const { members } = networkMembers({ network, shownTab: () => tab, browserName: () => 'firefox', projectRoot: () => process.cwd(), failOnDialog: () => undefined }, context);
+    const request = members.waitForRequest('**/submit');
+    const response = members.waitForResponse('**/submit');
+    await settle();
+    expect(calls('network.addDataCollector')).toHaveLength(1);
+    emit('network.beforeRequestSent', requestEvent('r1', 'http://app.test/submit', { method: 'POST', bodySize: 11 }));
+    emit('network.responseStarted', { ...responseEvent('r1', 'http://app.test/submit'), request: requestEvent('r1', 'http://app.test/submit', { method: 'POST', bodySize: 11 }).request });
+    expect((await request).postData).toBe('hello=world');
+    expect((await response).request.postData).toBe('hello=world');
   });
 });
 

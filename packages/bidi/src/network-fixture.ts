@@ -49,7 +49,9 @@ export function networkMembers(deps: NetworkFixtureDeps, context: EngineFixtureC
    * One wait for a request or a response of the active tab: the test's
    * predicate over each candidate's view, or the pattern over its request's
    * URL and method. The pattern compiles before the wait, so an invalid glob
-   * fails before anything waits.
+   * fails before anything waits. A view can take a read of the browser (a
+   * request body), so candidates are judged one at a time, in the order the
+   * browser sent them.
    */
   const wait = <Candidate, View>(
     api: 'browser.waitForResponse' | 'browser.waitForRequest',
@@ -57,7 +59,7 @@ export function networkMembers(deps: NetworkFixtureDeps, context: EngineFixtureC
     options: { readonly timeout?: number } | undefined,
     subscribe: (listener: (candidate: Candidate) => void) => () => void,
     requestOf: (candidate: Candidate) => RequestRecord,
-    view: (candidate: Candidate) => View,
+    view: (candidate: Candidate) => Promise<View>,
     settle: (view: View) => void,
   ): Promise<View> => {
     rejectUnknownOptions(api, options, ['timeout']);
@@ -83,17 +85,21 @@ export function networkMembers(deps: NetworkFixtureDeps, context: EngineFixtureC
           ? setTimeout(() => finish(() => reject(new EngineError('OPERATION_TIMEOUT', `${api} timed out after ${String(operation.timeoutMs)}ms waiting for ${patternLabel(pattern)}`, { retryable: false }))), Math.max(1, operation.timeoutMs))
           : undefined;
         operation.signal.addEventListener('abort', cancelled, { once: true });
+        let judged = Promise.resolve();
         const off = subscribe((candidate) => {
-          if (done || requestOf(candidate).tab !== tab) return;
-          const seen = view(candidate);
+          const request = requestOf(candidate);
+          if (done || request.tab !== tab) return;
+          if (urlMatches !== undefined && !(urlMatches(request.url) && routeMethodMatches(wanted as NormalizedRoutePattern, request.method))) return;
+          const viewed = view(candidate);
+          judged = judged.then(async () => judge(await viewed));
+        });
+        const judge = (seen: View): void => {
+          if (done) return;
           if (urlMatches !== undefined) {
-            const request = requestOf(candidate);
-            if (urlMatches(request.url) && routeMethodMatches(wanted as NormalizedRoutePattern, request.method)) {
-              finish(() => {
-                settle(seen);
-                resolve(seen);
-              });
-            }
+            finish(() => {
+              settle(seen);
+              resolve(seen);
+            });
             return;
           }
           let verdict: unknown;
@@ -114,7 +120,7 @@ export function networkMembers(deps: NetworkFixtureDeps, context: EngineFixtureC
             },
             (cause: unknown) => finish(() => reject(cause)),
           );
-        });
+        };
       });
     })();
   };
@@ -151,7 +157,7 @@ export function networkMembers(deps: NetworkFixtureDeps, context: EngineFixtureC
         options,
         (listener) => network.onResponse(listener),
         (response) => response.request,
-        pageResponse,
+        async (response) => pageResponse(response, await network.postData(response.request)),
         (response) => {
           // Starts the read while the browser still holds the body: a later navigation can drop it.
           void response.body().catch(() => undefined);
@@ -165,7 +171,7 @@ export function networkMembers(deps: NetworkFixtureDeps, context: EngineFixtureC
         options,
         (listener) => network.onRequest(listener),
         (record) => record,
-        (record) => webRequest(record, record.inlinePostData),
+        async (record) => webRequest(record, await network.postData(record)),
         () => undefined,
       );
     },
@@ -199,7 +205,7 @@ export function networkMembers(deps: NetworkFixtureDeps, context: EngineFixtureC
  * the same failure: a body the browser could not read is `ACTION_FAILED`,
  * never an empty string the server did not send.
  */
-function pageResponse(response: ResponseRecord): PageResponse {
+function pageResponse(response: ResponseRecord, postData: string | undefined): PageResponse {
   let read: Promise<Buffer> | undefined;
   const body = async (): Promise<Buffer> => {
     read ??= response.body().catch((cause: unknown) => {
@@ -217,7 +223,7 @@ function pageResponse(response: ResponseRecord): PageResponse {
     // oxlint-disable-next-line e2e/no-unchecked-json -- public API: the caller names T, unknown by default
     json: async <T = unknown>() => JSON.parse(await text()) as T,
     text,
-    request: webRequest(response.request, response.request.inlinePostData),
+    request: webRequest(response.request, postData),
   };
 }
 
