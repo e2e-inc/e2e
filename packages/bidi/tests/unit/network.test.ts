@@ -385,6 +385,32 @@ describe('waits', () => {
     await expect((await latin).body()).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('firefox did not hand over the 1-byte body') });
     expect(await (await gzip).text()).toBe('');
   });
+
+  it("bounds a returned response's body read by the action timeout, and a read the predicate left pending once it is returned", async () => {
+    const { network, emit, tab } = await setup();
+    const { members } = networkMembers({ network, shownTab: () => tab, browserName: () => 'chromium', projectRoot: () => process.cwd(), failOnDialog: () => undefined }, fixtureContext(50));
+    const slow = members.waitForResponse('**/slow', { timeout: 5_000 });
+    const pending = new Map<string, Promise<Buffer>>();
+    const predicate = members.waitForResponse((response) => {
+      const read = response.body();
+      read.catch(() => undefined);
+      pending.set(response.url, read);
+      return response.url.endsWith('/also-slow');
+    }, { timeout: 5_000 });
+    await settle();
+    // Headers arrive; the bodies never finish.
+    emit('network.beforeRequestSent', requestEvent('r1', 'http://app.test/slow'));
+    emit('network.responseStarted', responseEvent('r1', 'http://app.test/slow'));
+    emit('network.beforeRequestSent', requestEvent('r2', 'http://app.test/also-slow'));
+    emit('network.responseStarted', responseEvent('r2', 'http://app.test/also-slow'));
+    const started = Date.now();
+    await expect((await slow).text()).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'waitForResponse: response body did not finish within 50ms' });
+    await predicate;
+    // The read of a response the wait did not return ends with the wait.
+    await expect(pending.get('http://app.test/slow')).rejects.toMatchObject({ code: 'CANCELLED' });
+    await expect(pending.get('http://app.test/also-slow')).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'waitForResponse: response body did not finish within 50ms' });
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
 });
 
 describe('requests', () => {

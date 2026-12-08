@@ -8,9 +8,11 @@
 import {
   Deadline,
   EngineError,
+  raceAbort,
   rejectUnknownOptions,
   stepTimeout,
   TestError,
+  withTimeout,
   type EngineFixtureContext,
   type FixtureOperation,
   type FixtureOperations,
@@ -25,6 +27,12 @@ import { urlPattern } from './url-glob.ts';
 
 /** How each browser says a navigation gave way to one the page started while it loaded. */
 const CONCURRENT_NAVIGATION = /canceled by concurrent navigation|navigation was aborted by another navigation|NS_BINDING_ABORTED/i;
+
+/** One candidate as a wait judges it: the view its predicate reads and the wait returns, and what to do once it is the one returned. */
+interface Seen<View> {
+  readonly view: View;
+  settle(): void;
+}
 
 /** The members this module adds to the `browser` fixture. */
 export type NetworkMembers = Pick<BidiBrowser, 'route' | 'unroute' | 'unrouteAll' | 'waitForResponse' | 'waitForRequest' | 'setNetwork'>;
@@ -51,7 +59,7 @@ export function networkMembers(deps: NetworkFixtureDeps, context: EngineFixtureC
    * URL and method. The pattern compiles before the wait, so an invalid glob
    * fails before anything waits. A view can take a read of the browser (a
    * request body), so candidates are judged one at a time, in the order the
-   * browser sent them.
+   * browser sent them. `waitSignal` aborts when the wait ends.
    */
   const wait = <Candidate, View>(
     api: 'browser.waitForResponse' | 'browser.waitForRequest',
@@ -59,8 +67,7 @@ export function networkMembers(deps: NetworkFixtureDeps, context: EngineFixtureC
     options: { readonly timeout?: number } | undefined,
     subscribe: (listener: (candidate: Candidate) => void) => () => void,
     requestOf: (candidate: Candidate) => RequestRecord,
-    view: (candidate: Candidate) => Promise<View>,
-    settle: (view: View) => void,
+    see: (candidate: Candidate, waitSignal: AbortSignal) => Promise<Seen<View>>,
   ): Promise<View> => {
     rejectUnknownOptions(api, options, ['timeout']);
     deps.failOnDialog();
@@ -68,6 +75,7 @@ export function networkMembers(deps: NetworkFixtureDeps, context: EngineFixtureC
     const urlMatches = typeof wanted === 'function' ? undefined : urlPattern(wanted.url, baseHref).matches;
     const operation = context.operation(stepTimeout(options?.timeout, api));
     const tab = deps.shownTab();
+    const ended = new AbortController();
     return (async () => {
       await network.ensureCollector();
       return await new Promise<View>((resolve, reject) => {
@@ -79,6 +87,7 @@ export function networkMembers(deps: NetworkFixtureDeps, context: EngineFixtureC
           clearTimeout(timer);
           operation.signal.removeEventListener('abort', cancelled);
           outcome();
+          ended.abort();
         };
         const cancelled = (): void => finish(() => reject(new EngineError('CANCELLED', `${api} was cancelled`, { retryable: false })));
         const timer = Number.isFinite(operation.timeoutMs)
@@ -90,21 +99,21 @@ export function networkMembers(deps: NetworkFixtureDeps, context: EngineFixtureC
           const request = requestOf(candidate);
           if (done || request.tab !== tab) return;
           if (urlMatches !== undefined && !(urlMatches(request.url) && routeMethodMatches(wanted as NormalizedRoutePattern, request.method))) return;
-          const viewed = view(candidate);
+          const viewed = see(candidate, ended.signal);
           judged = judged.then(async () => judge(await viewed));
         });
-        const judge = (seen: View): void => {
+        const judge = (seen: Seen<View>): void => {
           if (done) return;
           if (urlMatches !== undefined) {
             finish(() => {
-              settle(seen);
-              resolve(seen);
+              seen.settle();
+              resolve(seen.view);
             });
             return;
           }
           let verdict: unknown;
           try {
-            verdict = (wanted as (view: View) => unknown)(seen);
+            verdict = (wanted as (view: View) => unknown)(seen.view);
           } catch (cause) {
             finish(() => reject(cause));
             return;
@@ -113,8 +122,8 @@ export function networkMembers(deps: NetworkFixtureDeps, context: EngineFixtureC
             (matched) => {
               if (matched) {
                 finish(() => {
-                  settle(seen);
-                  resolve(seen);
+                  seen.settle();
+                  resolve(seen.view);
                 });
               }
             },
@@ -157,11 +166,7 @@ export function networkMembers(deps: NetworkFixtureDeps, context: EngineFixtureC
         options,
         (listener) => network.onResponse(listener),
         (response) => response.request,
-        async (response) => pageResponse(response, await network.postData(response.request)),
-        (response) => {
-          // Starts the read while the browser still holds the body: a later navigation can drop it.
-          void response.body().catch(() => undefined);
-        },
+        async (response, waitSignal) => pageResponse(response, await network.postData(response.request), waitSignal, context),
       );
     },
     waitForRequest(pattern, options) {
@@ -171,8 +176,7 @@ export function networkMembers(deps: NetworkFixtureDeps, context: EngineFixtureC
         options,
         (listener) => network.onRequest(listener),
         (record) => record,
-        async (record) => webRequest(record, await network.postData(record)),
-        () => undefined,
+        async (record) => ({ view: webRequest(record, await network.postData(record)), settle: () => undefined }),
       );
     },
     async setNetwork(state) {
@@ -203,19 +207,42 @@ export function networkMembers(deps: NetworkFixtureDeps, context: EngineFixtureC
  * The `PageResponse` over one response a wait saw. Its body is read once,
  * when first asked for, and every read after hands back the same bytes or
  * the same failure: a body the browser could not read is `ACTION_FAILED`,
- * never an empty string the server did not send.
+ * never an empty string the server did not send. While the wait runs, a
+ * read is bounded by the wait alone, whose timeout bounds the predicate that
+ * reads it. A read after the wait, and a read of the returned response the
+ * predicate left pending, each take an action timeout of their own, as the
+ * web engine's do: the wait's timeout bounds the match, never a body still
+ * streaming in behind headers that already arrived. `settle` starts reading
+ * the returned response at once, while the browser still holds the body: a
+ * later navigation can drop it.
  */
-function pageResponse(response: ResponseRecord, postData: string | undefined): PageResponse {
-  let read: Promise<Buffer> | undefined;
-  const body = async (): Promise<Buffer> => {
-    read ??= response.body().catch((cause: unknown) => {
+function pageResponse(response: ResponseRecord, postData: string | undefined, waitSignal: AbortSignal, context: EngineFixtureContext): Seen<PageResponse> {
+  let started: Promise<Buffer> | undefined;
+  let settled = false;
+  const start = (): Promise<Buffer> =>
+    (started ??= response.body().catch((cause: unknown) => {
       throw new TestError('ACTION_FAILED', `waitForResponse: response body could not be read: ${cause instanceof Error ? cause.message : String(cause)}`);
-    });
-    return Buffer.from(await read);
+    }));
+  const body = async (): Promise<Buffer> => {
+    if (!settled && !waitSignal.aborted) {
+      const inWait = await raceAbort(start(), waitSignal, 'waitForResponse body').catch((cause: unknown) => {
+        // The wait returned this response while the read was pending: it goes on as a read of that response.
+        if (settled) return undefined;
+        throw cause;
+      });
+      if (inWait !== undefined) return Buffer.from(inWait);
+    }
+    const { signal, timeoutMs } = context.operation();
+    const bytes = await raceAbort(
+      withTimeout(start(), timeoutMs, () => new TestError('ACTION_FAILED', `waitForResponse: response body did not finish within ${String(timeoutMs)}ms`)),
+      signal,
+      'waitForResponse body',
+    );
+    return Buffer.from(bytes);
   };
   const text = async (): Promise<string> => new TextDecoder().decode(await body());
   const headers = Object.fromEntries(Object.entries(response.headers).filter(([name]) => name !== 'set-cookie'));
-  return {
+  const view: PageResponse = {
     url: response.url,
     status: response.status,
     headers,
@@ -224,6 +251,14 @@ function pageResponse(response: ResponseRecord, postData: string | undefined): P
     json: async <T = unknown>() => JSON.parse(await text()) as T,
     text,
     request: webRequest(response.request, postData),
+  };
+  return {
+    view,
+    settle() {
+      settled = true;
+      // Never rejects unheard: a failed read is kept for the readers.
+      start().catch(() => undefined);
+    },
   };
 }
 
