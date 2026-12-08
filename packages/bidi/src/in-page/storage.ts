@@ -1,8 +1,7 @@
 /**
  * Page-side halves of a saved session: reading one origin's `localStorage`
  * and IndexedDB, and writing them back, in the shape the web engine saves
- * (Playwright's `storageState({ indexedDB: true })`), so a session saved on
- * either engine restores on the other. A record whose key or value is plain
+ * (Playwright's `storageState({ indexedDB: true })`). A record whose key or value is plain
  * JSON is kept as it is (`key`, `value`); any other is kept in Playwright's
  * serialized form (`keyEncoded`, `valueEncoded`): dates, typed arrays,
  * maps, sets, and the rest. Sent as source text (`toString()`), so each

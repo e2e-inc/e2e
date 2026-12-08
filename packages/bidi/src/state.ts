@@ -1,10 +1,10 @@
 /**
  * Saved sessions: what a setup test's `session.save` keeps of the attempt
  * and an ordinary test's restore puts back. The snapshot is the web engine's
- * (`playwright-storage-state`, Playwright's `storageState({ indexedDB: true })`),
- * so a session saved on either engine restores on the other: the user
- * context's cookies, `httpOnly` ones included, and the `localStorage` and
- * IndexedDB of every origin the attempt's tabs and frames loaded. A snapshot
+ * (`playwright-storage-state`, Playwright's `storageState({ indexedDB: true })`):
+ * the user context's cookies, `httpOnly` ones included, and the
+ * `localStorage` and IndexedDB of every origin the attempt's tabs and frames
+ * loaded. A snapshot
  * of this engine's first format (`e2e-bidi-storage`) still restores.
  * Restoring replaces the attempt's whole user context, never merges into it.
  * The harness owns the snapshot once `capture` returns; nothing here keeps,
