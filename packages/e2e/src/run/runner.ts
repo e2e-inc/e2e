@@ -9,6 +9,7 @@ import { collect, collectInMemory, collectSetups, targetsOfFiles, type Collectio
 import type { ModuleRegistration } from '../collect/registry.ts';
 import { emptyTargetNotices, runsOnPairs } from '../collect/target-tests.ts';
 import {
+  consumesSession,
   repeatEach,
   select,
   selectTargets,
@@ -325,11 +326,6 @@ export interface InMemoryTests {
 export interface InMemoryExplore {
   snapshot(): ReportExplore;
   subscribe(listener: (progress: ExploreProgress) => void): void;
-}
-
-/** Whether a test of the registration consumes a session a setup test produces. */
-function consumesSession(registration: ModuleRegistration): boolean {
-  return registration.tests.some((test) => test.options.session !== undefined);
 }
 
 /** How long a reporter's `onRunFinished` may take before the run stops waiting for it. */

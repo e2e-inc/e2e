@@ -55,7 +55,7 @@ code 2. From an agent's shell, run `npx e2e init --yes` when its defaults fit
 (web engine, Vercel AI Gateway, the skill in `.agents/skills/` with a pointer
 line in `AGENTS.md` and `CLAUDE.md`, MCP registration, no dependency install),
 then install the dependencies. A flag per question overrides one default
-(`--engine web,mobile`, `--gateway`, `--endpoint`, `--skills`, `--mcp`,
+(`--engine web,mobile`, `--gateway`, `--endpoint`, `--model`, `--skills`, `--mcp`,
 `--ci`, `--install`); `npx e2e init --help` lists the values. When the client
 already has the e2e plugin, pass `--skills none --mcp none`, since the
 plugin gives both.
@@ -286,8 +286,9 @@ provider packages, not the runner. `CI` switches CI defaults (topic
 `@e2e-dev/mobile` drives iOS simulators, Android emulators, and connected
 phones through [agent-device](https://github.com/callstack/agent-device);
 it needs Xcode with a simulator runtime or the Android SDK with an emulator.
-Run `npx e2e doctor` to check. Name a phone in `device` by the name
-`npx agent-device devices` lists, not its UDID or serial. On an iPhone,
+Run `npx e2e doctor` to check. Name a phone in `device` by the name or the id
+`npx agent-device devices` lists: its UDID on iOS, its adb serial on Android.
+Use the id to tell two phones of the same model apart. On an iPhone,
 device settings (permissions, `clearState`, network, location, appearance,
 biometrics, keychain) and the clipboard are simulator-only.
 
