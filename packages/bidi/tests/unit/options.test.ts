@@ -19,7 +19,13 @@ describe('resolveOptions', () => {
   });
 
   it('accepts undefined for every option, as read from the environment', () => {
-    expect(resolveOptions({ browser: undefined, executablePath: undefined, args: undefined, viewport: undefined, testIdAttribute: undefined, settle: undefined })).toEqual(resolveOptions({}));
+    expect(resolveOptions({ browser: undefined, executablePath: undefined, args: undefined, viewport: undefined, testIdAttribute: undefined, settle: undefined, screencast: undefined })).toEqual(resolveOptions({}));
+  });
+
+  it('keeps the screencast size and quality given', () => {
+    expect(resolveOptions({ screencast: { size: { width: 800, height: 450 }, quality: 60 } }).screencast).toEqual({ size: { width: 800, height: 450 }, quality: 60 });
+    expect(resolveOptions({ screencast: { quality: 0 } }).screencast).toEqual({ quality: 0 });
+    expect(resolveOptions({ screencast: {} }).screencast).toEqual({});
   });
 
   it.each(['browser', 'executablePath', 'args', 'testIdAttribute', 'settle'])('refuses %s: null rather than taking the default', (key) => {
@@ -60,6 +66,13 @@ describe('resolveOptions', () => {
     [{ testIdAttribute: 'data test' }, /attribute name/],
     [{ settle: -1 }, /settle/],
     [{ unknownOption: true }, /unknownOption/],
+    [{ screencast: true }, /^bidi\(\{ screencast \}\) must be a plain object: \{ size\?, quality\? \}$/],
+    [{ screencast: { fps: 30 } }, /bidi\(\{ screencast \}\) has unknown key "fps"; it is \{ size\?, quality\? \}/],
+    [{ screencast: { size: { width: 800, height: 450, depth: 1 } } }, /bidi\(\{ screencast: \{ size \} \}\) has unknown key "depth"; it is \{ width, height \}/],
+    [{ screencast: { size: { width: 0, height: 450 } } }, /bidi\(\{ screencast: \{ size \} \}\) must be \{ width, height \} in whole pixels, each at least 1/],
+    [{ screencast: { size: { width: 800.5, height: 450 } } }, /in whole pixels/],
+    [{ screencast: { quality: 101 } }, /bidi\(\{ screencast: \{ quality \} \}\) must be an integer from 0 through 100/],
+    [{ screencast: { quality: 50.5 } }, /an integer from 0 through 100/],
   ])('refuses %j', (options, message) => {
     expect(() => resolveOptions(options as unknown as BidiOptions)).toThrow(message);
   });

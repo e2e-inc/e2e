@@ -120,6 +120,7 @@ needs chromedriver, geckodriver, or Playwright.
 | `testIdAttribute` | the attribute `getByTestId` reads | `'data-testid'` |
 | `settle` | ms to wait after an agent action for a navigation to start, or `false` | `100` |
 | `webmcp` | launch the browser with [WebMCP](#webmcp) | `false` |
+| `screencast` | `{ size?, quality? }` of the engine's [video](#video) | the viewport's size, quality `90` |
 | `initScripts` | scripts every document runs before its own: source, `{ path }`, or a function | none |
 | `headers` | HTTP headers for requests to the app's origin | none |
 | `basicAuth` | `{ username, password }` for a `401` from the app's origin | none |
@@ -328,6 +329,18 @@ The video follows the tab `screen` reads and is saved as one `.webm` with the
 test's results. To record part of a test, call `app.startRecording()` and
 `app.stopRecording()`. Chromium sends a frame each time the page paints;
 Firefox's tab is captured about ten times a second.
+
+`screencast` sets the video's frame size and each frame's JPEG quality, as
+on [`web()`](/reference/web#screencast):
+
+```ts title="e2e.config.ts"
+bidi({ screencast: { size: { width: 800, height: 450 }, quality: 60 } });
+```
+
+`size` takes whole pixels, each side at least 1, and defaults to the
+viewport's size, or the window's under `viewport: null`. `quality` is an
+integer from 0 through 100. A provider that records its browsers ignores
+both.
 
 Encoding needs ffmpeg: the engine finds one, or downloads it on the first
 recording. Set `E2E_FFMPEG_PATH` to use your own.

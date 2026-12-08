@@ -1230,7 +1230,8 @@ export class BidiSurface {
     if (this.attempt !== attempt || this.recorder !== undefined) throw invalidState('the attempt ended while its video started');
     this.recordings += 1;
     const relative = `video/video${this.recordings === 1 ? '' : `-${String(this.recordings)}`}.webm`;
-    const recorder = new Recorder(ffmpeg, { connection, shown: () => this.shown, screencast: this.options.browser === 'chromium' }, attempt.artifactsDir, relative, this.viewport ?? (await this.windowViewport()));
+    const { size, quality } = this.options.screencast ?? {};
+    const recorder = new Recorder(ffmpeg, { connection, shown: () => this.shown, screencast: this.options.browser === 'chromium' }, attempt.artifactsDir, relative, size ?? this.viewport ?? (await this.windowViewport()), quality);
     this.recorder = recorder;
     recorder.start();
   }

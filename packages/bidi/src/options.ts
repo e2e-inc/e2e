@@ -15,6 +15,14 @@ export interface ViewportSize {
   readonly height: number;
 }
 
+/** The engine's own recording of the shown tab: the frame size and the JPEG quality of each frame it encodes. */
+export interface BidiScreencastOptions {
+  /** Frame size in pixels, each side at least 1; default the viewport's, or the window's under `viewport: null`. A smaller size makes a smaller file. */
+  readonly size?: ViewportSize | undefined;
+  /** JPEG quality of each captured frame, an integer from 0 through 100. Default 90. */
+  readonly quality?: number | undefined;
+}
+
 /**
  * Options of the BiDi engine. Every optional value also accepts `undefined`,
  * so values read straight from `process.env` need no conditional spread.
@@ -60,6 +68,13 @@ export interface BidiOptions extends PageOptions {
    * outcome. Default 100.
    */
   readonly settle?: number | false | undefined;
+  /**
+   * How the engine records an attempt that records video: the frame size
+   * and JPEG quality. A provider that records its browsers records in the
+   * engine's place and ignores it. Which attempts record is the config's
+   * `video`.
+   */
+  readonly screencast?: BidiScreencastOptions | undefined;
 }
 
 const OPTION_KEYS = Object.keys({
@@ -71,6 +86,7 @@ const OPTION_KEYS = Object.keys({
   settle: true,
   connect: true,
   webmcp: true,
+  screencast: true,
 } satisfies Record<Exclude<keyof BidiOptions, keyof PageOptions>, true>).concat(PAGE_OPTION_KEYS);
 
 /** The options with defaults applied. */
@@ -85,6 +101,8 @@ export interface ResolvedBidiOptions extends ResolvedPageOptions {
   readonly remote?: RemoteSource;
   /** Present when the browser launches with WebMCP. */
   readonly webmcp?: true;
+  /** The frame size and JPEG quality of the engine's recording, when `screencast` was given. */
+  readonly screencast?: { readonly size?: ViewportSize; readonly quality?: number };
 }
 
 const DEFAULT_VIEWPORT: ViewportSize = { width: 1280, height: 720 };
@@ -146,8 +164,40 @@ export function resolveOptions(options: BidiOptions): ResolvedBidiOptions {
     settleMs: settle === false ? 0 : settle,
     ...(remote === undefined ? {} : { remote }),
     ...(options.webmcp === true ? { webmcp: true as const } : {}),
+    ...(options.screencast === undefined ? {} : { screencast: resolveScreencast(options.screencast) }),
     ...resolvePageOptions(options),
   };
+}
+
+/** `bidi({ screencast })`: a frame size in whole pixels and a 0-100 JPEG quality, each optional, refused as `web({ screencast })` refuses them. */
+function resolveScreencast(screencast: unknown): NonNullable<ResolvedBidiOptions['screencast']> {
+  if (!isPlainObject(screencast)) throw new ConfigurationError('INVALID_CONFIG', 'bidi({ screencast }) must be a plain object: { size?, quality? }');
+  for (const key of Object.keys(screencast)) {
+    if (key !== 'size' && key !== 'quality') {
+      throw new ConfigurationError('INVALID_CONFIG', `bidi({ screencast }) has unknown key "${key}"; it is { size?, quality? }, and which attempts record is the config's video`);
+    }
+  }
+  const { size, quality } = screencast as { size?: unknown; quality?: unknown };
+  if (size !== undefined) {
+    const fields = isPlainObject(size) ? size : {};
+    const unknownKey = Object.keys(fields).find((key) => key !== 'width' && key !== 'height');
+    if (unknownKey !== undefined) throw new ConfigurationError('INVALID_CONFIG', `bidi({ screencast: { size } }) has unknown key "${unknownKey}"; it is { width, height }`);
+    if (!isSize(size)) throw new ConfigurationError('INVALID_CONFIG', 'bidi({ screencast: { size } }) must be { width, height } in whole pixels, each at least 1');
+  }
+  if (quality !== undefined && (!Number.isInteger(quality) || (quality as number) < 0 || (quality as number) > 100)) {
+    throw new ConfigurationError('INVALID_CONFIG', 'bidi({ screencast: { quality } }) must be an integer from 0 through 100');
+  }
+  return {
+    ...(size === undefined ? {} : { size: { width: (size as ViewportSize).width, height: (size as ViewportSize).height } }),
+    ...(quality === undefined ? {} : { quality: quality as number }),
+  };
+}
+
+/** An object literal (or `Object.create(null)`): not an array, a class instance, or a primitive. */
+function isPlainObject(value: unknown): value is object {
+  if (typeof value !== 'object' || value === null) return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
 }
 
 /** Whether a value is a size of whole CSS pixels above 0. */

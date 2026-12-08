@@ -26,7 +26,7 @@ import type { Tab } from './tab.ts';
 
 /** Frames a second of the encoded video. */
 const FPS = 25;
-/** JPEG quality of a screencast frame (0 to 100) and of a screenshot frame (0 to 1). */
+/** JPEG quality of each frame, 0 to 100, when `bidi({ screencast })` names none. */
 const JPEG_QUALITY = 90;
 /** How often a polled tab is captured: at most this often, and never two captures at once. */
 const POLL_INTERVAL_MS = 100;
@@ -81,13 +81,14 @@ export class Recorder {
   private readonly absolute: string;
   private readonly size: Size;
 
-  /** `relative` is the file under the attempt's artifacts; `size` the video's, in pixels, made even. */
+  /** `relative` is the file under the attempt's artifacts; `size` the video's, in pixels, made even; `quality` each frame's JPEG quality, 0 to 100. */
   constructor(
     private readonly ffmpeg: string,
     private readonly host: RecordingHost,
     artifactsDir: string,
     private readonly relative: string,
     size: Size,
+    private readonly quality: number = JPEG_QUALITY,
   ) {
     this.absolute = path.join(artifactsDir, relative);
     this.screencast = host.screencast;
@@ -123,9 +124,9 @@ export class Recorder {
       this.encoder = new FrameEncoder(this.ffmpeg, this.size, this.absolute);
     }
     const encoder = this.encoder;
-    let source = this.screencast ? await screencastSource(this.host.connection, tab, encoder, this.size) : undefined;
+    let source = this.screencast ? await screencastSource(this.host.connection, tab, encoder, this.size, this.quality) : undefined;
     if (this.screencast && source === undefined && !tab.closed) this.screencast = false;
-    source ??= pollSource(this.host.connection, tab, encoder);
+    source ??= pollSource(this.host.connection, tab, encoder, this.quality);
     // The recording ended while the source started: it feeds no encoder that closed.
     if (this.stopped) {
       await source.stop();
@@ -140,7 +141,7 @@ export class Recorder {
   private async snap(): Promise<void> {
     const { source, encoder } = this;
     if (source === undefined || encoder === undefined || source.tab.closed) return;
-    const shot = await answerWithin(capture(this.host.connection, source.tab), CAPTURE_TIMEOUT_MS).catch(() => undefined);
+    const shot = await answerWithin(capture(this.host.connection, source.tab, this.quality), CAPTURE_TIMEOUT_MS).catch(() => undefined);
     if (shot !== undefined) await encoder.frame(shot);
   }
 
@@ -195,19 +196,19 @@ export class Recorder {
   }
 }
 
-/** A JPEG screenshot of the tab's viewport. */
-async function capture(connection: BidiConnection, tab: Tab): Promise<Buffer> {
-  const { data } = await connection.send('browsingContext.captureScreenshot', { context: tab.context, format: { type: 'image/jpeg', quality: JPEG_QUALITY / 100 } });
+/** A JPEG screenshot of the tab's viewport at `quality` (0 to 100; BiDi takes 0 to 1). */
+async function capture(connection: BidiConnection, tab: Tab, quality: number): Promise<Buffer> {
+  const { data } = await connection.send('browsingContext.captureScreenshot', { context: tab.context, format: { type: 'image/jpeg', quality: quality / 100 } });
   return Buffer.from(data, 'base64');
 }
 
 /** Records a tab by capturing it every `POLL_INTERVAL_MS`, one capture at a time. */
-function pollSource(connection: BidiConnection, tab: Tab, encoder: FrameEncoder): Source {
+function pollSource(connection: BidiConnection, tab: Tab, encoder: FrameEncoder, quality: number): Source {
   const stopped = new AbortController();
   const loop = (async () => {
     while (!stopped.signal.aborted && !tab.closed) {
       const began = Date.now();
-      const shot = await answerWithin(capture(connection, tab), CAPTURE_TIMEOUT_MS).catch(() => undefined);
+      const shot = await answerWithin(capture(connection, tab, quality), CAPTURE_TIMEOUT_MS).catch(() => undefined);
       if (stopped.signal.aborted) return;
       if (shot !== undefined) await encoder.frame(shot);
       await sleep(Math.max(1, POLL_INTERVAL_MS - (Date.now() - began)));
@@ -228,7 +229,7 @@ function pollSource(connection: BidiConnection, tab: Tab, encoder: FrameEncoder)
  * Each frame is acknowledged once the encoder took it, so the tab sends no
  * faster than ffmpeg encodes.
  */
-async function screencastSource(connection: BidiConnection, tab: Tab, encoder: FrameEncoder, size: Size): Promise<Source | undefined> {
+async function screencastSource(connection: BidiConnection, tab: Tab, encoder: FrameEncoder, size: Size, quality: number): Promise<Source | undefined> {
   const cdp = (method: string, params: object, session: string): Promise<unknown> => connection.sendExtension('goog:cdp.sendCommand', { method, params, session });
   let session: string | undefined;
   try {
@@ -250,7 +251,7 @@ async function screencastSource(connection: BidiConnection, tab: Tab, encoder: F
     void encoder.frame(Buffer.from(frame.data, 'base64')).then(ack).catch(() => undefined);
   });
   try {
-    await cdp('Page.startScreencast', { format: 'jpeg', quality: JPEG_QUALITY, maxWidth: size.width, maxHeight: size.height }, cdpSession);
+    await cdp('Page.startScreencast', { format: 'jpeg', quality, maxWidth: size.width, maxHeight: size.height }, cdpSession);
   } catch {
     off();
     return undefined;

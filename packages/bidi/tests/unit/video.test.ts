@@ -26,14 +26,16 @@ function fakeFfmpeg(): string {
   return file;
 }
 
-/** A browser that answers each screenshot with `frame` and refuses the mapper's `goog:cdp` commands, recording the methods it was sent. */
-function fakeBrowser(frame: string): { connection: BidiConnection; methods: string[] } {
+/** A browser that answers each screenshot with `frame` and refuses the mapper's `goog:cdp` commands, recording the methods it was sent and the screenshots' formats. */
+function fakeBrowser(frame: string): { connection: BidiConnection; methods: string[]; formats: unknown[] } {
   let receive: (message: string) => void = () => undefined;
   const methods: string[] = [];
+  const formats: unknown[] = [];
   const transport: BidiTransport = {
     send: (message) => {
-      const { id, method } = JSON.parse(message) as { id: number; method: string };
+      const { id, method, params } = JSON.parse(message) as { id: number; method: string; params: { format?: unknown } };
       methods.push(method);
+      if (method === 'browsingContext.captureScreenshot') formats.push(params.format);
       const answer = method.startsWith('goog:cdp.')
         ? { type: 'error', id, error: 'unknown command', message: method }
         : { type: 'success', id, result: method === 'browsingContext.captureScreenshot' ? { data: Buffer.from(frame).toString('base64') } : {} };
@@ -45,7 +47,7 @@ function fakeBrowser(frame: string): { connection: BidiConnection; methods: stri
     onClose: () => undefined,
     close: () => undefined,
   };
-  return { connection: new BidiConnection(transport), methods };
+  return { connection: new BidiConnection(transport), methods, formats };
 }
 
 const size = { width: 801, height: 600 };
@@ -65,6 +67,44 @@ describe.skipIf(process.platform === 'win32')('Recorder', () => {
     const written = readFileSync(path.join(artifacts, 'video/video.webm'), 'utf8');
     // The timeline repeats the last frame for every tick, up to a second past the end.
     expect(written.split('<frame>').length - 1).toBeGreaterThanOrEqual(25);
+  });
+
+  it('captures each frame at the quality given, 90 by default', async () => {
+    for (const [quality, expected] of [[undefined, 0.9], [40, 0.4]] as const) {
+      const { connection, formats } = fakeBrowser('<frame>');
+      const tab = new Tab(connection, 'tab');
+      const recorder = new Recorder(fakeFfmpeg(), { connection, shown: () => tab, screencast: false }, tempDir(), 'video/video.webm', size, quality);
+      recorder.start();
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      await recorder.stop();
+      expect(formats.length).toBeGreaterThan(0);
+      expect(new Set(formats.map((format) => JSON.stringify(format)))).toEqual(new Set([JSON.stringify({ type: 'image/jpeg', quality: expected })]));
+    }
+  });
+
+  it('asks the DevTools screencast for frames of the size and quality given', async () => {
+    let receive: (message: string) => void = () => undefined;
+    const started: unknown[] = [];
+    const transport: BidiTransport = {
+      send: (message) => {
+        const { id, method, params } = JSON.parse(message) as { id: number; method: string; params: { method?: string; params?: unknown } };
+        if (method === 'goog:cdp.sendCommand' && params.method === 'Page.startScreencast') started.push(params.params);
+        const result = method === 'goog:cdp.getSession' ? { session: 'cdp-1' } : method === 'browsingContext.captureScreenshot' ? { data: Buffer.from('<frame>').toString('base64') } : {};
+        setTimeout(() => receive(JSON.stringify({ type: 'success', id, result })), 5);
+      },
+      onMessage: (handler) => {
+        receive = handler;
+      },
+      onClose: () => undefined,
+      close: () => undefined,
+    };
+    const connection = new BidiConnection(transport);
+    const tab = new Tab(connection, 'tab');
+    const recorder = new Recorder(fakeFfmpeg(), { connection, shown: () => tab, screencast: true }, tempDir(), 'video/video.webm', { width: 641, height: 360 }, 55);
+    recorder.start();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    await recorder.stop();
+    expect(started).toEqual([{ format: 'jpeg', quality: 55, maxWidth: 640, maxHeight: 360 }]);
   });
 
   it('writes nothing when no tab was shown', async () => {
