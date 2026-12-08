@@ -134,3 +134,77 @@ describe('masked capture', () => {
     await expect(shoot(tab)).resolves.toBe('screenshots/shot.png');
   });
 });
+
+describe('a capture a navigation spoiled', () => {
+  let dir: string | undefined;
+  afterEach(() => {
+    if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+
+  /**
+   * A tab whose first `spoiled` captures lose their masks to a navigation
+   * that starts during the screenshot, or, with `throws`, whose metrics call
+   * a navigation overtook; later captures hold.
+   */
+  function navigatingTab(spoiled: number, throws = false): { tab: Tab; shots: () => number } {
+    let receive: (message: string) => void = () => undefined;
+    let shots = 0;
+    const send = (payload: unknown): void => queueMicrotask(() => receive(JSON.stringify(payload)));
+    const transport: BidiTransport = {
+      send: (message) => {
+        const command = JSON.parse(message) as { id: number; method: string; params: { arguments?: { value: string }[] } };
+        const answer = (result: unknown): void => send({ type: 'success', id: command.id, result });
+        if (command.method === 'browsingContext.getTree') return answer({ contexts: [{ context: 'top', children: [] }] });
+        if (command.method === 'browsingContext.captureScreenshot') {
+          shots += 1;
+          if (shots <= spoiled) send({ type: 'event', method: 'browsingContext.navigationStarted', params: { context: 'top', navigation: `n${shots}`, timestamp: 0, url: 'http://localhost/next' } });
+          return answer({ data: PNG.toString('base64') });
+        }
+        const name = command.params.arguments?.[0]?.value;
+        if (name === 'metrics') {
+          if (throws && shots < spoiled) {
+            shots += 1;
+            send({ type: 'event', method: 'browsingContext.navigationStarted', params: { context: 'top', navigation: `n${shots}`, timestamp: 0, url: 'http://localhost/next' } });
+            return send({ type: 'error', id: command.id, error: 'unknown error', message: 'Execution context was destroyed.' });
+          }
+          return answer({ type: 'success', realm: 'r', result: { type: 'string', value: JSON.stringify({ width: 1, height: 1, scrollX: 0, scrollY: 0, pageWidth: 1, pageHeight: 1, devicePixelRatio: 1 }) } });
+        }
+        const lost = name === 'removeMasks' && shots <= spoiled && !throws;
+        answer({ type: 'success', realm: 'r', result: { type: 'string', value: JSON.stringify(lost ? { ...CLEAN, placed: false } : CLEAN) } });
+      },
+      onMessage: (handler) => {
+        receive = handler;
+      },
+      onClose: () => undefined,
+      close: () => undefined,
+    };
+    return { tab: new Tab(new BidiConnection(transport), 'top'), shots: () => shots };
+  }
+
+  const shoot = (tab: Tab, until?: number): Promise<string> => {
+    dir = mkdtempSync(path.join(tmpdir(), 'e2e-bidi-capture-'));
+    return screenshotFile(tab, dir, 'shot.png', undefined, until);
+  };
+
+  it('takes the capture again of the document that replaced the one it masked', async () => {
+    const { tab, shots } = navigatingTab(2);
+    await expect(shoot(tab, Date.now() + 2_000)).resolves.toBe('screenshots/shot.png');
+    expect(shots()).toBe(3);
+  });
+
+  it('takes the capture again when a navigation overtook one of its calls', async () => {
+    const { tab } = navigatingTab(2, true);
+    await expect(shoot(tab, Date.now() + 2_000)).resolves.toBe('screenshots/shot.png');
+  });
+
+  it('times out when the page replaced its document during every capture', async () => {
+    const { tab } = navigatingTab(Number.POSITIVE_INFINITY);
+    await expect(shoot(tab, Date.now() + 300)).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+  });
+
+  it('withholds a spoiled capture without a deadline to take it again by', async () => {
+    const { tab } = navigatingTab(1);
+    await expect(shoot(tab)).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+  });
+});

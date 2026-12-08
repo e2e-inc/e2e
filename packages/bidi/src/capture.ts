@@ -8,7 +8,8 @@
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { ConfigurationError, readPngSize, TestError, type EngineScreenshotOptions, type EngineSnapshot, type ObservationPixels } from '@e2e-dev/core/engine';
+import { ConfigurationError, EngineError, readPngSize, sleep, TestError, type EngineScreenshotOptions, type EngineSnapshot, type ObservationPixels } from '@e2e-dev/core/engine';
+import { frameGone } from './errors.ts';
 import type { MaskState } from '@e2e-dev/dom';
 import { SECURE_FIELD_SELECTOR } from '@e2e-dev/dom';
 import { pageCall, type PageMetrics } from './page-lib.ts';
@@ -24,6 +25,11 @@ interface Shot {
 /** A capture with its masks painted over, or why it is withheld; `masked` says how many regions the masks cover either way. */
 type MaskedCapture = { readonly masked: number } & (Shot | { readonly withheld: string });
 
+/** How long a capture whose masks did not hold waits for the navigation event that explains it, which can arrive after the capture's own answers. */
+const NAVIGATION_EVENT_GRACE_MS = 100;
+/** The pause between two captures a navigation spoiled, so a redirect loop is not asked again in the same moment. */
+const RETRY_PAUSE_MS = 25;
+
 /** One capture of a tab at a time: the masks are the page's, and a second capture would take the first one's away. */
 const captures = new WeakMap<Tab, Promise<unknown>>();
 
@@ -37,6 +43,65 @@ async function documentsOf(tab: Tab): Promise<string[]> {
   };
   for (const context of contexts) walk(context);
   return found;
+}
+
+/** Whether one of the tab's documents started a navigation while it was watched, and a wait for one. */
+interface NavigationWatch {
+  replaced(): boolean;
+  /** Resolves once a navigation started, or after `ms`. */
+  whenReplaced(ms: number): Promise<void>;
+  stop(): void;
+}
+
+/** Watches the tab's own document and its frames' for a navigation, which replaces the document a capture's masks were placed in. */
+function watchNavigations(tab: Tab): NavigationWatch {
+  let replaced = false;
+  let wake: () => void = () => undefined;
+  const started = new Promise<void>((resolve) => {
+    wake = resolve;
+  });
+  const stop = tab.connection.on('browsingContext.navigationStarted', (info) => {
+    if (!tab.holds(info.context)) return;
+    replaced = true;
+    wake();
+  });
+  return {
+    replaced: () => replaced,
+    whenReplaced: async (ms) => {
+      if (replaced || ms <= 0) return;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([started, new Promise<void>((resolve) => (timer = setTimeout(resolve, ms)))]);
+      clearTimeout(timer);
+    },
+    stop,
+  };
+}
+
+/**
+ * A masked capture, taken again while a navigation replaced a document under
+ * it and `until` (epoch ms) leaves time: the masks are placed again in the
+ * document that replaced it, by the same rule. A capture with no navigation
+ * under it answers at once, kept or withheld; so does every capture without
+ * `until`. Once the time is spent on navigations, `replacedUntil` answers.
+ */
+async function capture(tab: Tab, region: EngineScreenshotOptions | undefined, until: number | undefined): Promise<MaskedCapture | { readonly replacedUntil: number }> {
+  for (;;) {
+    const watch = watchNavigations(tab);
+    try {
+      const taken = await maskedCapture(tab, region);
+      if (!('withheld' in taken) || until === undefined) return taken;
+      await watch.whenReplaced(Math.min(NAVIGATION_EVENT_GRACE_MS, until - Date.now()));
+      if (!watch.replaced()) return taken;
+      if (Date.now() >= until) return { replacedUntil: until };
+    } catch (cause) {
+      // A call a navigation overtook (the page's metrics, the screenshot) throws instead of withholding.
+      if (until === undefined || cause instanceof TestError || !(frameGone(cause) || watch.replaced())) throw cause;
+      if (Date.now() >= until) return { replacedUntil: until };
+    } finally {
+      watch.stop();
+    }
+    await sleep(Math.max(0, Math.min(RETRY_PAUSE_MS, until - Date.now())));
+  }
 }
 
 function maskedCapture(tab: Tab, region: EngineScreenshotOptions | undefined): Promise<MaskedCapture> {
@@ -131,11 +196,18 @@ function overlap(
   return width > 0 && height > 0 ? { x, y, width, height } : undefined;
 }
 
-/** Adds the pixels of the viewport, or with `fullPage` of the whole page, to an observation, or leaves them out when they are withheld. */
-export async function withPixels(tab: Tab, snapshot: EngineSnapshot, fullPage: boolean): Promise<EngineSnapshot> {
-  const capture = await maskedCapture(tab, fullPage ? { fullPage: true } : undefined);
-  if ('withheld' in capture) return { ...snapshot, maskedRegionCount: capture.masked };
-  const data = new Uint8Array(capture.image);
+/**
+ * Adds the pixels of the viewport, or with `fullPage` of the whole page, to
+ * an observation, or leaves them out when they are withheld. With `until`
+ * (epoch ms), a capture a navigation spoiled is taken again until then.
+ */
+export async function withPixels(tab: Tab, snapshot: EngineSnapshot, fullPage: boolean, until?: number): Promise<EngineSnapshot> {
+  const taken = await capture(tab, fullPage ? { fullPage: true } : undefined, until);
+  // Pixels the navigations left no time for are withheld: a count with no pixels says so.
+  if ('replacedUntil' in taken) return { ...snapshot, maskedRegionCount: 0 };
+  if ('withheld' in taken) return { ...snapshot, maskedRegionCount: taken.masked };
+  const shot = taken;
+  const data = new Uint8Array(shot.image);
   const size = readPngSize(data);
   if (size === undefined) throw new Error('the tab capture is not a PNG');
   const pixels: ObservationPixels = {
@@ -143,26 +215,35 @@ export async function withPixels(tab: Tab, snapshot: EngineSnapshot, fullPage: b
     mediaType: 'image/png',
     width: size.width,
     height: size.height,
-    scale: capture.cssWidth > 0 ? size.width / capture.cssWidth : 1,
-    ...(capture.scroll === undefined ? {} : { scroll: capture.scroll }),
+    scale: shot.cssWidth > 0 ? size.width / shot.cssWidth : 1,
+    ...(shot.scroll === undefined ? {} : { scroll: shot.scroll }),
   };
-  return { ...snapshot, pixels, maskedRegionCount: capture.masked };
+  return { ...snapshot, pixels, maskedRegionCount: shot.masked };
 }
 
 /**
  * `app.screenshot(label)`: the viewport, or the whole page the region asks
  * for, with its masks painted over, written under the attempt's artifacts as
  * `screenshots/<n>-<label>.png`. Refused with `POLICY_DENIED` when the
- * capture is withheld.
+ * capture is withheld. With `until` (epoch ms), a capture a navigation
+ * spoiled is taken again of the document that replaced it, until then, as
+ * the web engine takes it.
  */
-export async function screenshotFile(tab: Tab, artifactsDir: string, name: string, region?: EngineScreenshotOptions): Promise<string> {
-  const capture = await maskedCapture(tab, region);
-  if ('withheld' in capture) throw new ConfigurationError('POLICY_DENIED', capture.withheld);
+export async function screenshotFile(tab: Tab, artifactsDir: string, name: string, region?: EngineScreenshotOptions, until?: number): Promise<string> {
+  const shot = await captureOf(tab, region, until);
+  if ('withheld' in shot) throw new ConfigurationError('POLICY_DENIED', shot.withheld);
   const relative = path.posix.join('screenshots', name);
   const absolute = path.join(artifactsDir, relative);
   mkdirSync(path.dirname(absolute), { recursive: true });
-  writeFileSync(absolute, capture.image);
+  writeFileSync(absolute, shot.image);
   return relative;
+}
+
+/** `capture`, with a time spent on navigations answered as `OPERATION_TIMEOUT`. */
+async function captureOf(tab: Tab, region: EngineScreenshotOptions | undefined, until: number | undefined): Promise<MaskedCapture> {
+  const taken = await capture(tab, region, until);
+  if ('replacedUntil' in taken) throw new EngineError('OPERATION_TIMEOUT', 'the screenshot timed out: the page replaced its document during every capture', { retryable: false });
+  return taken;
 }
 
 /** A screenshot's file name: its number in the attempt and a label that cannot turn into a path (letters, digits, dashes). */

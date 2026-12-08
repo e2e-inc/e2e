@@ -1163,9 +1163,9 @@ export class BidiSurface {
     const tab = this.requireTab();
     const attempt = this.attempt;
     if (attempt === undefined) throw invalidState('a screenshot is taken inside a test');
-    return await withBudget(operation, 'screenshot', async () => {
+    return await withBudget(operation, 'screenshot', async (budget) => {
       this.artifactCounter += 1;
-      return await screenshotFile(tab, attempt.artifactsDir, screenshotName(this.artifactCounter, label), options);
+      return await screenshotFile(tab, attempt.artifactsDir, screenshotName(this.artifactCounter, label), options, Date.now() + budget.waits.remaining());
     });
   }
 }
