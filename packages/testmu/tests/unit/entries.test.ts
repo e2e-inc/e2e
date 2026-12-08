@@ -2,7 +2,8 @@
  * Each entry imports only its own engine, at runtime and in its types, so a
  * project with one engine installed loads and type-checks the entry it uses:
  * the root never reaches `@e2e-dev/web`, and `./web` never reaches
- * `@e2e-dev/mobile` or agent-device.
+ * `@e2e-dev/mobile` or agent-device. `./web` takes its provider types from
+ * `e2e/engine`, so the BiDi engine uses it without `@e2e-dev/web` installed.
  */
 
 import { readFileSync } from 'node:fs';
@@ -36,9 +37,10 @@ it('keeps the root entry off @e2e-dev/web', () => {
   expect(imported).not.toContain('@e2e-dev/web');
 });
 
-it('keeps the ./web entry off @e2e-dev/mobile and agent-device', () => {
+it('keeps the ./web entry off @e2e-dev/mobile, agent-device, and @e2e-dev/web', () => {
   const imported = packagesImportedBy('web.ts');
 
-  expect(imported).toContain('@e2e-dev/web');
+  expect(imported).toContain('e2e/engine');
+  expect(imported).not.toContain('@e2e-dev/web');
   expect([...imported].filter((name) => name === '@e2e-dev/mobile' || name.includes('agent-device'))).toEqual([]);
 });
