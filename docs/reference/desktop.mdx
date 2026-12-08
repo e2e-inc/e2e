@@ -164,7 +164,11 @@ the app you already run, with your documents and signed-in accounts, instead of
 launching a fresh one.
 
 - The copy stays as it is. It is not brought forward, and no launch argument
-  or environment variable reaches it.
+  or environment variable reaches it. In an Electron app or a Chromium
+  browser, the engine turns on the accessibility tree of its
+  [web content](#web-content), and turns it back off when the session closes.
+  If the session's process is killed before then, the tree stays on until the
+  app quits.
 - Closing the session leaves the copy running. `desktop.closeApp()` refuses
   to quit it, and no later run's cleanup ends it.
 - When no copy runs, `app.open()` launches one as without `attach`, and the

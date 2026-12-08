@@ -334,9 +334,9 @@ export class AppProcess {
     const { pid, token } = this;
     this.host.onGone();
     if (pid === undefined) return;
-    // A copy the user started is theirs: the session lets it go and leaves it running.
+    // A copy the user started is theirs: the session lets it go and leaves it running, with any switch the engine turned on to read its web pages turned back off.
     if (this.attached) {
-      this.host.driver()?.forgetProcess(pid);
+      await this.host.driver()?.letGo(pid);
       this.drop();
       return;
     }

@@ -137,6 +137,20 @@ pub fn forget_process(pid: i32) {
     renderer::forget_process(pid);
 }
 
+/// Lets go of a copy the user runs, which the session attached to and leaves running: on macOS, the switch the engine
+/// wrote on to read the copy's web pages is written back off (`renderer::let_go`), then the process's refs are dropped.
+/// It talks to the app, so it runs on a blocking thread.
+#[napi]
+pub async fn let_go(pid: i32) {
+    init();
+    let _ = spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        renderer::let_go(pid);
+        refs::forget_process(pid);
+    })
+    .await;
+}
+
 #[napi(object)]
 pub struct LaunchOptions {
     pub path: Option<String>,

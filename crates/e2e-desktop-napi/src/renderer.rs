@@ -17,6 +17,10 @@
 //! its attribute back as false after one. A browser's write is judged by
 //! reading the attribute back, Electron's by its answer, and the read that
 //! follows waits the two seconds out.
+//!
+//! The switch stays on while the app runs. A copy the engine launched quits at the end of the test, but a copy the
+//! user runs, which an `e2e mcp` session attached to, keeps running after the session: `let_go` writes the switch
+//! back off there, when the engine turned it on.
 
 use crate::ax::{self, AXError, Element};
 use crate::{launch, process};
@@ -85,6 +89,8 @@ struct State {
     /// Whether the app's bundle ships Chromium's renderer helper, once its bundle was found: it cannot change while the
     /// process runs, and a native app is classified again every `RECHECK`.
     chromium_bundle: Option<bool>,
+    /// Whether the engine wrote the app's switch on, and not another assistive client: `let_go` writes it back off.
+    switched: bool,
 }
 
 /// What `advance` asks of an app.
@@ -94,7 +100,7 @@ trait App {
     fn chromium_bundle(&self) -> Option<bool>;
     fn settable(&self, attribute: &str) -> Result<bool, AXError>;
     fn read(&self, attribute: &str) -> Result<Option<bool>, AXError>;
-    fn write(&self, attribute: &str) -> Result<(), AXError>;
+    fn write(&self, attribute: &str, on: bool) -> Result<(), AXError>;
 }
 
 struct Live {
@@ -126,8 +132,8 @@ impl App for Live {
         }
     }
 
-    fn write(&self, attribute: &str) -> Result<(), AXError> {
-        self.element.set_bool(attribute, true)
+    fn write(&self, attribute: &str, on: bool) -> Result<(), AXError> {
+        self.element.set_bool(attribute, on)
     }
 }
 
@@ -159,6 +165,32 @@ pub fn forget_process(pid: i32) {
     states().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|(known, _), _| *known != pid);
 }
 
+/// Lets go of a process that keeps running: a copy the user runs, which a session attached to. The switch the engine
+/// wrote on is written back off, so the app stops building its pages' trees and its windows move as before; a switch
+/// another assistive client turned on is left on. Then what is known of the process is dropped.
+pub fn let_go(pid: i32) {
+    let Some(started) = process::started(pid) else { return forget_process(pid) };
+    let known = states().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&(pid, started)).cloned();
+    if let Some(known) = known {
+        // Taken after a read of the app still in progress, which could write the switch on again.
+        let known = known.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        switch_off(*known, &Live { pid, element: Element::application(pid) });
+    }
+    forget_process(pid);
+}
+
+/// Writes the switch of an app back off when the engine wrote it on. The answer is not judged: the app is let go
+/// either way, and a browser answers `kAXErrorNotImplemented` to a write it applied.
+fn switch_off(state: Option<State>, app: &impl App) {
+    let Some(State { kind, switched: true, .. }) = state else { return };
+    let attribute = match kind {
+        Kind::Electron => MANUAL,
+        Kind::Browser => ENHANCED,
+        Kind::Native(_) => return,
+    };
+    let _ = app.write(attribute, false);
+}
+
 fn ready() -> Prepared {
     Prepared { readiness: Readiness::Ready, building_until: None, page_host: None }
 }
@@ -181,11 +213,12 @@ fn page_host(kind: Kind) -> Option<&'static str> {
     }
 }
 
-/// What a read can rely on in an app whose pages are readable from `from`.
-fn readable(kind: Kind, from: Instant, now: Instant) -> (Option<State>, Prepared) {
+/// What a read can rely on in an app whose pages are readable from `from`. `switched` is whether the engine wrote the
+/// switch on.
+fn readable(kind: Kind, from: Instant, now: Instant, switched: bool) -> (Option<State>, Prepared) {
     let readiness = if now < from { Readiness::Settling { until: from } } else { Readiness::Ready };
     (
-        Some(State { kind, readable_from: Some(from), chromium_bundle: None }),
+        Some(State { kind, readable_from: Some(from), chromium_bundle: None, switched }),
         Prepared { readiness, building_until: Some(from + BUILDING), page_host: page_host(kind) },
     )
 }
@@ -228,35 +261,37 @@ fn advance(previous: Option<State>, app: &impl App, clock: &dyn Fn() -> Instant)
             None => return unreadable(previous, None),
         },
     };
-    let from = previous.filter(|state| state.kind == kind).and_then(|state| state.readable_from);
+    let same = previous.filter(|state| state.kind == kind);
+    let from = same.and_then(|state| state.readable_from);
+    let switched = same.is_some_and(|state| state.switched);
     match kind {
-        Kind::Native(_) => (Some(State { kind, readable_from: None, chromium_bundle }), ready()),
+        Kind::Native(_) => (Some(State { kind, readable_from: None, chromium_bundle, switched: false }), ready()),
         // Electron reads its switch back as false after a write it applied: once written, it is not read again.
         Kind::Electron => match from {
-            Some(from) => readable(kind, from, now),
+            Some(from) => readable(kind, from, now, switched),
             None => match app.read(MANUAL) {
                 // On already: another assistive client asked for the complete tree.
-                Ok(Some(true)) => readable(kind, now, now),
+                Ok(Some(true)) => readable(kind, now, now, false),
                 Err(_) => unreadable(previous, Some(kind)),
-                Ok(_) => match app.write(MANUAL) {
-                    Ok(()) => readable(kind, clock() + SETTLE, now),
+                Ok(_) => match app.write(MANUAL, true) {
+                    Ok(()) => readable(kind, clock() + SETTLE, now, true),
                     Err(_) => unreadable(previous, Some(kind)),
                 },
             },
         },
         // A browser's switch is read every time: a window manager can turn it off while it moves a window.
         Kind::Browser => match app.read(ENHANCED) {
-            Ok(Some(true)) => readable(kind, from.unwrap_or(now), now),
+            Ok(Some(true)) => readable(kind, from.unwrap_or(now), now, switched),
             Err(_) => unreadable(previous, Some(kind)),
             Ok(_) => {
                 // The write's answer is no evidence: a browser answers kAXErrorNotImplemented to a write it applied.
-                let _ = app.write(ENHANCED);
+                let _ = app.write(ENHANCED, true);
                 let from = clock() + SETTLE;
                 match app.read(ENHANCED) {
-                    Ok(Some(true)) => readable(kind, from, now),
+                    Ok(Some(true)) => readable(kind, from, now, true),
                     // The write may have applied though the read back failed: a later read that finds the switch on still
-                    // waits out `SETTLE` from this write.
-                    _ => unreadable(Some(State { kind, readable_from: Some(from), chromium_bundle: None }), Some(kind)),
+                    // waits out `SETTLE` from this write, and letting the app go writes it off.
+                    _ => unreadable(Some(State { kind, readable_from: Some(from), chromium_bundle: None, switched: true }), Some(kind)),
                 }
             }
         },
@@ -265,7 +300,7 @@ fn advance(previous: Option<State>, app: &impl App, clock: &dyn Fn() -> Instant)
 
 #[cfg(test)]
 mod tests {
-    use super::{App, BUILDING, ENHANCED, Kind, MANUAL, Prepared, RECHECK, Readiness, SETTLE, State, advance};
+    use super::{App, BUILDING, ENHANCED, Kind, MANUAL, Prepared, RECHECK, Readiness, SETTLE, State, advance, switch_off};
     use crate::ax::{self, AXError};
     use std::cell::{Cell, RefCell};
     use std::time::{Duration, Instant};
@@ -319,9 +354,9 @@ mod tests {
             if reads.len() > 1 { reads.remove(0) } else { reads[0] }
         }
 
-        fn write(&self, attribute: &str) -> Result<(), AXError> {
+        fn write(&self, attribute: &str, on: bool) -> Result<(), AXError> {
             self.asked.set(self.asked.get() + 1);
-            self.writes.borrow_mut().push(attribute.to_owned());
+            self.writes.borrow_mut().push(if on { attribute.to_owned() } else { format!("{attribute} off") });
             self.write
         }
     }
@@ -469,5 +504,35 @@ mod tests {
         let app = Fake::new(true, &[MANUAL], &[Ok(Some(false))]);
         let (_, prepared) = advance(None, &app, &clock);
         assert_eq!(prepared.readiness, Readiness::Settling { until: now + Duration::from_secs(1) + SETTLE });
+    }
+
+    #[test]
+    fn switches_off_on_letting_go_only_what_the_engine_switched_on() {
+        let now = Instant::now();
+        // Electron, switched on by the engine, and read again after the debounce.
+        let electron = Fake::new(true, &[MANUAL], &[Ok(Some(false))]);
+        let (state, _) = advance(None, &electron, &|| now);
+        let (state, _) = advance(state, &electron, &|| now + SETTLE);
+        switch_off(state, &electron);
+        assert_eq!(electron.writes.borrow().as_slice(), [MANUAL.to_owned(), format!("{MANUAL} off")]);
+        // A browser, switched on by the engine, whose write answers kAXErrorNotImplemented: still switched off.
+        let mut browser = Fake::new(true, &[ENHANCED], &[Ok(Some(false)), Ok(Some(true))]);
+        browser.write = Err(ax::AX_NOT_IMPLEMENTED);
+        let (state, _) = advance(None, &browser, &|| now);
+        let (state, _) = advance(state, &browser, &|| now + SETTLE);
+        switch_off(state, &browser);
+        assert_eq!(browser.writes.borrow().as_slice(), [ENHANCED.to_owned(), format!("{ENHANCED} off")]);
+        // A switch another assistive client turned on is left on.
+        for settable in [MANUAL, ENHANCED] {
+            let theirs = Fake::new(true, &[settable], &[Ok(Some(true))]);
+            let (state, _) = advance(None, &theirs, &|| now);
+            switch_off(state, &theirs);
+            assert!(theirs.writes.borrow().is_empty());
+        }
+        // A native app is never written to.
+        let native = Fake::new(false, &[ENHANCED], &[Ok(Some(false))]);
+        let (state, _) = advance(None, &native, &|| now);
+        switch_off(state, &native);
+        assert_eq!(native.asked.get(), 0);
     }
 }

@@ -142,6 +142,11 @@ export class FakeDriver implements DesktopDriver {
     this.calls.push({ method: 'forgetProcess', args: [pid] });
   }
 
+  letGo(pid: number): Promise<void> {
+    this.calls.push({ method: 'letGo', args: [pid] });
+    return Promise.resolve();
+  }
+
   launch(options: Parameters<DesktopDriver['launch']>[0]): Promise<Envelope<Launched>> {
     return this.answer('launch', [options], spawnApp());
   }

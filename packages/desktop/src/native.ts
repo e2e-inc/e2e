@@ -67,6 +67,13 @@ export interface LaunchOptions {
   inputId?: number
 }
 
+/**
+ * Lets go of a copy the user runs, which the session attached to and leaves running: on macOS, the switch the engine
+ * wrote on to read the copy's web pages is written back off (`renderer::let_go`), then the process's refs are dropped.
+ * It talks to the app, so it runs on a blocking thread.
+ */
+export declare function letGo(pid: number): Promise<void>
+
 /** The windows of a process. */
 export declare function listWindows(pid: number): Promise<Envelope<readonly RawWindow[]>>
 

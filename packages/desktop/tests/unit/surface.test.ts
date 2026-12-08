@@ -400,6 +400,9 @@ describe('DesktopSurface: attaching to a running copy', () => {
     await surface.endAttempt({ signal, timeoutMs: 2_000 });
     await surface.dispose({ signal, timeoutMs: 2_000 });
     expect(alive(copy)).toBe(true);
+    // Let go, so the switch the engine turned on to read a Chromium app's pages goes back off; never forgotten as a process that quit.
+    expect(fake.of('letGo').map((call) => call.args[0])).toEqual([copy]);
+    expect(fake.of('forgetProcess')).toEqual([]);
   });
 
   it('neither looks for nor attaches to a running copy once the open has no budget left', async () => {
@@ -418,6 +421,7 @@ describe('DesktopSurface: attaching to a running copy', () => {
     const own = fake.pid;
     await surface.endAttempt({ signal, timeoutMs: 2_000 });
     expect(await gone(own)).toBe(true);
+    expect(fake.of('letGo')).toEqual([]);
   });
 
   it('attaches to the copy in front when several run, and refuses to pick when none is', async () => {

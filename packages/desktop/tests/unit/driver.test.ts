@@ -105,6 +105,7 @@ const NATIVE_FUNCTIONS = [
   'processStarted',
   'processesCarrying',
   'forgetProcess',
+  'letGo',
   'launch',
   'runningCopies',
   'listWindows',
