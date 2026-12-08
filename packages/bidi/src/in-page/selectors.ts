@@ -309,6 +309,33 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
   };
 
   /**
+   * The errors that mean the browser refused a selector's native CSS, as
+   * opposed to a syntax error: a forgiving list drops the branch that raised
+   * one, however deep in that branch it was raised.
+   */
+  const refusals: unknown[] = [];
+
+  /** A selector list's selectors as text, split at each comma outside quotes, brackets, and parentheses. */
+  const splitList = (text: string): string[] => {
+    const branches: string[] = [];
+    let start = 0;
+    let index = 0;
+    while (index < text.length) {
+      const c = text[index];
+      if (c === '\\') index += 2;
+      else if (c === '"' || c === "'") index = endOfString(text, index);
+      else if (c === '(' || c === '[') index = closing(text, index) + 1;
+      else if (c === ',') {
+        branches.push(text.substring(start, index));
+        index += 1;
+        start = index;
+      } else index += 1;
+    }
+    branches.push(text.substring(start));
+    return branches;
+  };
+
+  /**
    * A CSS selector list as complex selectors of compounds, the way
    * Playwright's evaluator walks them: each compound keeps its native CSS,
    * checked with `matches`, apart from the custom pseudo-classes, and the
@@ -317,7 +344,9 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
    * scope, as Playwright's parser reads it: `> p` is `:scope > p`, in a part
    * (`host >> > p`) and in `:has(> p)` alike. A `forgiving` list, the
    * argument of `:is()` and `:where()`, drops a selector whose native CSS the
-   * browser refuses, as CSS does, where any other list is refused whole.
+   * browser refuses, as CSS does, also one the browser refuses inside a
+   * nested `:not()` or `:has()`, where any other list is refused whole. A
+   * syntax error is refused in a forgiving list too, as Playwright refuses it.
    */
   const parseCss = (source: string, forgiving = false): Complex[] => {
     // A comment is no token, as in Playwright's CSS tokenizer: dropped before anything reads the text, so its whitespace is no combinator. One inside a quoted string is text.
@@ -338,6 +367,18 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
         text += c;
         at += 1;
       }
+    }
+    if (forgiving) {
+      const kept: Complex[] = [];
+      for (const branch of splitList(text)) {
+        if (trimCss(branch) === '') throw invalid(`unexpected "," in ${JSON.stringify(text)}`);
+        try {
+          kept.push(...parseCss(branch));
+        } catch (error) {
+          if (refusals.indexOf(error) === -1) throw error;
+        }
+      }
+      return kept;
     }
     const complexes: Complex[] = [];
     let compounds: Compound[] = [];
@@ -441,18 +482,17 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
     for (const complex of complexes) if (complex[0]!.combinator !== '') complex.unshift({ css: '', funcs: [{ name: 'scope', args: [] }], combinator: '' });
     // A compound's native part must parse on its own; checked once here, so a selector that matches nothing is still refused.
     const probe = (root.ownerDocument ?? (root as Document)).createDocumentFragment();
-    const valid = (complex: Complex): boolean => {
+    for (const complex of complexes) {
       for (const compound of complex) {
         try {
           if (compound.css !== '') probe.querySelector(compound.css);
         } catch {
-          return false;
+          const refusal = invalid(`${JSON.stringify(text)} is not a valid selector`);
+          refusals.push(refusal);
+          throw refusal;
         }
       }
-      return true;
-    };
-    if (forgiving) return complexes.filter(valid);
-    for (const complex of complexes) if (!valid(complex)) throw invalid(`${JSON.stringify(text)} is not a valid selector`);
+    }
     return complexes;
   };
 

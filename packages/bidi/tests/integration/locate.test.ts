@@ -149,6 +149,15 @@ describe.each(['chromium', 'firefox'] as const)('locate on %s', (name) => {
     expect(await ids(css('#inner-section >> :is(:scope) > b'))).toEqual([]);
   });
 
+  it('drops the branch of :is() or :where() whose nested :not() or :has() holds a selector the browser refuses', async () => {
+    // Chromium refuses Firefox's own pseudo-class; neither browser knows the made-up one.
+    const refused = name === 'chromium' ? ':-moz-focusring' : ':-e2e-unknown';
+    expect(await ids(css(`li:is(#plain, :not(${refused}))`))).toEqual(['plain']);
+    expect(await ids(css(`li:where(:has(${refused}), #plain)`))).toEqual(['plain']);
+    await expect(ids(css(`li:not(#plain, :not(${refused}))`))).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
+    await expect(ids(css('li:is(#plain,,b)'))).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
+  });
+
   it('decodes a CSS hex escape in a text pseudo-class argument, as Playwright does', async () => {
     expect(await ids(css('li:has-text("\\70 lain")'))).toEqual(['plain']);
     expect(await ids(css('li:text-is("\\000070lain")'))).toEqual(['plain']);

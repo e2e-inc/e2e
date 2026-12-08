@@ -349,6 +349,19 @@ describe('querySelectorAll in the page', () => {
     }
   });
 
+  it('drops the branch of :is() and :where() that holds a refused selector in a nested :not() or :has()', () => {
+    const document = build([['html', {}, ['div', { id: 'd' }, ['button', { id: 'ok', class: 'ok' }], ['button', { id: 'other' }]]]]);
+    expect(query('button:is(.ok, :not(:-moz-focusring))', document)).toEqual(['ok']);
+    expect(query('button:where(:not(.x, :-moz-focusring), .ok)', document)).toEqual(['ok']);
+    expect(query('div:is(:has(:-moz-focusring), #d)', document)).toEqual(['d']);
+    expect(query('button:is(.ok, :not(:not(:-moz-focusring)))', document)).toEqual(['ok']);
+    expect(query('button:is(:not(:-moz-focusring))', document)).toEqual([]);
+    // A strict list stays strict at the top, and a syntax error is refused inside a forgiving list, as Playwright refuses it.
+    for (const selector of ['button:not(:is(.ok), :not(:-moz-focusring))', 'button:is(.ok,,.other)', 'button:is(.ok, )', 'button:is(, .ok)', 'button:is(.ok, :not(:text(ok)))', 'button:is(.ok, :not(.x >))']) {
+      expect(() => query(selector, document), selector).toThrow(/^invalid: /);
+    }
+  });
+
   it('takes only quoted strings as the arguments of :has-text(), :text(), :text-is(), and :text-matches(), as Playwright does', () => {
     // Playwright reads an unquoted argument as a selector: a regular expression literal is a token error, a word not a string.
     for (const selector of ['p:has-text(/gam+a/i)', 'p:text(/gamma/)', 'p:text-is(/Gamma/)', 'p:text-matches(/gam+a/)', 'p:has-text(gamma)', 'p:text-matches("gam+a", i)', 'p:has-text(12)', 'p:has-text()', 'p:has-text("gamma",)', 'p:has-text("a" "b")', 'p:has-text("a", "b")', 'p:visible()', 'p:visible("x")', 'p:scope("x")', '.absent >> p:has-text(gamma)']) {

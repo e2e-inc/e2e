@@ -94,6 +94,8 @@ test.describe('selector syntax', { platforms: ['web'] }, () => {
     // `:-moz-focusring` is Firefox's alone: Chromium refuses it, and the list keeps `.ok`.
     expect(await ids(browser.locator('button:is(.ok, :-moz-focusring)'))).toEqual(['ok']);
     expect(await ids(browser.locator('button:where(.ok, :-moz-focusring)'))).toEqual(['ok']);
+    // A refused part inside a nested `:not()` drops its branch too.
+    expect(await ids(browser.locator('button:is(.ok, :not(:-moz-focusring))'))).toEqual(['ok']);
   });
 
   test('reads a CSS hex escape, the space that ends it included', async ({ browser }) => {
