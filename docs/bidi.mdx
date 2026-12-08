@@ -224,7 +224,10 @@ size, such as an empty `<div role="button">` or an option of a closed
 `<select>`, is still found, while `display: none`, `aria-hidden="true"`, and
 `visibility: hidden` (except on a `<select>`'s options) leave an element out.
 A mixed checkbox or toggle button matches neither `checked: true` nor
-`checked: false`, and the same for `pressed`.
+`checked: false`, and the same for `pressed`. `screen.getByLabel` matches a
+control's labels (its `aria-label`, its `aria-labelledby` targets, and its
+`<label>` elements), not every accessible name, so a button is not found by
+its text.
 
 Sessions work too: a setup test's `session.save()` keeps the user context's
 cookies, and the `localStorage` and IndexedDB of every origin the attempt

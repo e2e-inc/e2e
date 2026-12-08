@@ -1,4 +1,4 @@
-import type { LocatorExpression } from '@e2e-dev/core/engine';
+import type { LocatorExpression, TextPattern } from '@e2e-dev/core/engine';
 import { describe, expect, it, vi } from 'vitest';
 import type { RawObservedNode } from '@e2e-dev/dom';
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
@@ -399,6 +399,25 @@ describe('locateInTab', () => {
     expect(await locate(checkbox(false))).toEqual(['Off']);
     expect(await locate(checkbox(true))).toEqual([]);
     expect(await locate(checkbox(undefined))).toEqual(['Off', 'Mixed']);
+  });
+
+  it('answers a label query from the labels of a control, not from accessible names', async () => {
+    const page = fakePage({
+      top: {
+        nodes: [
+          node({ parent: -1, role: 'document' }),
+          node({ parent: 0, role: 'textbox', name: 'Email', labels: ['Email', 'Work address'] }),
+          // Named by its text, which labels nothing.
+          node({ parent: 0, role: 'button', name: 'Email' }),
+        ],
+        ids: ['1', '2', '3'],
+      },
+    });
+    const label = (value: TextPattern): LocatorExpression => ({ kind: 'query', query: { kind: 'label', value } });
+    const locate = async (expression: LocatorExpression): Promise<(string | undefined)[]> => (await locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), expression, Date.now() + 5_000)).nodes.map((found) => found.role);
+    expect(await locate(label({ kind: 'string', value: 'Email', exact: true }))).toEqual(['textbox']);
+    expect(await locate(label({ kind: 'regexp', source: '^work', flags: 'i' }))).toEqual(['textbox']);
+    expect(await locate(label({ kind: 'string', value: 'Phone', exact: false }))).toEqual([]);
   });
 
   it('reads again when a truncated read found no match', async () => {

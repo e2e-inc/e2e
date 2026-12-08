@@ -15,6 +15,7 @@ import {
   OBSERVED_TEXT_LIMIT,
   resolveExpression,
   sameSite,
+  matchesText,
   TestError,
   type EngineSnapshot,
   type LocatorExpression,
@@ -61,6 +62,8 @@ interface Captured {
   readonly frameContexts: Map<string, string>;
   /** With `Walk.roles`, what role queries read beyond the tree, across every document read. */
   readonly roles: RoleStates;
+  /** Each node's labels as the reader names them (an `aria-label`, an `aria-labelledby` target, a `<label>`), for a label query. */
+  readonly labels: Map<string, readonly string[]>;
 }
 
 /** The ids of the nodes Playwright's role selector reads as hidden, and as `mixed` checked or pressed. */
@@ -128,6 +131,11 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
   const selected = new Map<string, Set<string>>();
   for (const [selector, matched] of Object.entries(answer.selected)) selected.set(selector, new Set(matched.map((id) => (framePath.length === 0 && id === walk.tab.rootPageId ? ROOT_ID : id))));
   const ariaHidden = new Set(ids.filter((_, index) => nodes[index]?.ariaHidden === true));
+  const labels = new Map<string, readonly string[]>();
+  for (let index = 0; index < nodes.length; index += 1) {
+    const named = nodes[index]?.labels;
+    if (named !== null && named !== undefined && named.length > 0) labels.set(ids[index]!, named);
+  }
   const local = (id: string): string => (framePath.length === 0 && id === walk.tab.rootPageId ? ROOT_ID : id);
   const roles: RoleStates = {
     hidden: new Set((answer.roles?.hidden ?? []).map(local)),
@@ -183,13 +191,14 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
     // A frame under aria-hidden is out of the accessibility tree with everything in it.
     for (const id of raw.ariaHidden === true ? read.documentOf.keys() : read.ariaHidden) ariaHidden.add(id);
     for (const key of ['hidden', 'mixedChecked', 'mixedPressed'] as const) for (const id of read.roles[key]) roles[key].add(id);
+    for (const [id, named] of read.labels) labels.set(id, named);
     for (const [selector, matched] of read.selected) {
       const into = selected.get(selector) ?? new Set();
       for (const id of matched) into.add(id);
       selected.set(selector, into);
     }
   }
-  return { tree: assembleTree(nodes, ids, framePath, children), nodeCount, truncated, answer, selected, ariaHidden, documentOf, frameContexts, roles };
+  return { tree: assembleTree(nodes, ids, framePath, children), nodeCount, truncated, answer, selected, ariaHidden, documentOf, frameContexts, roles, labels };
 }
 
 /**
@@ -286,41 +295,34 @@ function readSelectors(expression: LocatorExpression, into: Set<string>): Set<st
   return into;
 }
 
-/** Whether a role query is anywhere in the expression. */
-function hasRoleQuery(expression: LocatorExpression): boolean {
+/** Whether `test` holds for the expression or any part inside it, frames and scopes included. */
+function anyPart(expression: LocatorExpression, test: (part: LocatorExpression) => boolean): boolean {
+  if (test(expression)) return true;
   switch (expression.kind) {
     case 'frame':
-      return hasRoleQuery(expression.source);
-    case 'query':
-      return expression.query.kind === 'role' || (expression.scope !== undefined && hasRoleQuery(expression.scope));
-    case 'filter':
-      return hasRoleQuery(expression.source) || (expression.has !== undefined && hasRoleQuery(expression.has)) || (expression.hasNot !== undefined && hasRoleQuery(expression.hasNot));
     case 'index':
-      return hasRoleQuery(expression.source);
-    case 'union':
-      return hasRoleQuery(expression.left) || hasRoleQuery(expression.right);
+      return anyPart(expression.source, test);
+    case 'query':
     case 'selector':
-      return expression.scope !== undefined && hasRoleQuery(expression.scope);
+      return expression.scope !== undefined && anyPart(expression.scope, test);
+    case 'filter':
+      return anyPart(expression.source, test) || (expression.has !== undefined && anyPart(expression.has, test)) || (expression.hasNot !== undefined && anyPart(expression.hasNot, test));
+    case 'union':
+      return anyPart(expression.left, test) || anyPart(expression.right, test);
   }
 }
 
-/** Whether a selector anywhere in the expression has a scope. */
-function hasScopedSelector(expression: LocatorExpression): boolean {
-  switch (expression.kind) {
-    case 'frame':
-      return hasScopedSelector(expression.source);
-    case 'query':
-      return expression.scope !== undefined && hasScopedSelector(expression.scope);
-    case 'filter':
-      return hasScopedSelector(expression.source) || (expression.has !== undefined && hasScopedSelector(expression.has)) || (expression.hasNot !== undefined && hasScopedSelector(expression.hasNot));
-    case 'index':
-      return hasScopedSelector(expression.source);
-    case 'union':
-      return hasScopedSelector(expression.left) || hasScopedSelector(expression.right);
-    case 'selector':
-      return expression.scope !== undefined;
-  }
-}
+/** Whether a role query is anywhere in the expression: only then does the page report `RoleStates`. */
+const isRoleQuery = (part: LocatorExpression): boolean => part.kind === 'query' && part.query.kind === 'role';
+
+/**
+ * Whether a part resolves outside core's one pass over the tree (`rewrite`
+ * in `locateInTab`): a frame, a role or label query, or a scoped selector.
+ */
+const needsRewrite = (part: LocatorExpression): boolean =>
+  part.kind === 'frame' ||
+  (part.kind === 'query' && (part.query.kind === 'role' || part.query.kind === 'label')) ||
+  (part.kind === 'selector' && part.scope !== undefined);
 
 /**
  * The ids of the elements `selector` matches searched from each of
@@ -383,7 +385,7 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
   const framed = hasFrame(expression);
   if (framed) framesAlong(expression);
   const selectors = [...readSelectors(expression, new Set())];
-  const roles = hasRoleQuery(expression);
+  const roles = anyPart(expression, isRoleQuery);
   const read = await capture({ tab, context, mode: 'all', enterFrames: framed, selectors, roles, deadline }, tab.context, [], MAX_LOCATE_NODES);
   const order = new Map<string, number>();
   const byId = new Map<string, SemanticNode>();
@@ -522,6 +524,16 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
         const query = within === undefined ? part : { ...part, scope: within };
         const roots = documentRoots(document, scopeRoots.get(document) ?? []);
         const options = { textQuery: 'text', offTree, selector: answerIn(document) } as const;
+        if (query.query.kind === 'label') {
+          // A label query reads a control's labels, as Playwright's getByLabel does, not its accessible name: a button is not labelled by its text.
+          const pattern = query.query.value;
+          const labelled = (node: SemanticNode): SemanticNode => {
+            const label = read.labels.get(node.ref.id)?.find((each) => matchesText(each, pattern));
+            const { name: _name, ...rest } = node;
+            return { ...rest, ...(label === undefined ? {} : { name: label }), ...(node.children === undefined ? {} : { children: node.children.map(labelled) }) };
+          };
+          return markOf(resolveExpression(query, roots.map(labelled), options), document);
+        }
         if (query.query.kind !== 'role') return markOf(resolveExpression(query, roots, options), document);
         // A role query reads hidden as Playwright's role selector does, and a mixed state as neither checked nor unchecked.
         const wanted = query.query;
@@ -561,7 +573,7 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
       }
     }
   };
-  const resolved = framed || roles || hasScopedSelector(expression) ? await rewrite(expression, tab.context) : expression;
+  const resolved = anyPart(expression, needsRewrite) ? await rewrite(expression, tab.context) : expression;
   const nodes = resolveExpression(resolved, [read.tree], { textQuery: 'text', offTree, selector: answerIn(documentIn(resolved) ?? tab.context) });
   // A read cut at its node cap (or a frame that closed under it) can leave the one match out: no match is not proof of absence, so the locator reads again until its deadline.
   if (read.truncated && nodes.length === 0) throw stale(`the page was read only in part (more than ${MAX_LOCATE_NODES} elements, or a frame that changed under the read), so no match does not show the element is absent`);
