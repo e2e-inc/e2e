@@ -66,6 +66,15 @@ on:
 env:
   # The repository's own runs are not usage: the CLI sends no telemetry from CI here.
   E2E_TELEMETRY_DISABLED: '1'
+  # Turborepo's remote cache on Vercel: the `TURBO_TOKEN` secret and the
+  # `TURBO_TEAM` variable. Only a push to main writes to it; every other run
+  # (pull requests, the merge queue, schedules, dispatches, and the nightly
+  # agent-device run, which builds against another driver) only reads. A
+  # fork's pull request gets no token and keeps the runner's local cache.
+  TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+  TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+  TURBO_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'local:rw,remote:rw' || 'local:rw,remote:r' }}
+  TURBO_TELEMETRY_DISABLED: '1'
   # A pull request from a fork runs with no secrets and a read-only token, as
   # GitHub grants on `pull_request`: the agentic suite is skipped there and
   # shared caches are restore-only. Never switch this workflow to
