@@ -74,11 +74,11 @@ describe('surfaceOf', () => {
     const surface = new BidiSurface(resolveOptions({ connect: { cdpEndpoint: () => 'ws://127.0.0.1:9' } }));
     const handle = {} as EngineHandle;
     registerSurface(handle, surface);
-    const live = surfaceOf(handle)!;
-    expect(() => live.context()).toThrow();
+    expect(() => surfaceOf(handle)!.context()).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
 
     await surface.init(initInfo);
     await surface.startAttempt(attempt);
+    const live = surfaceOf(handle)!;
     expect(live.context()).toBe('tab1');
     expect(live.userContext()).toBe('uc');
     await expect(live.send('browsingContext.getTree', {})).resolves.toEqual({ answered: 'browsingContext.getTree' });
@@ -100,9 +100,9 @@ describe('surfaceOf', () => {
     const surface = new BidiSurface(resolveOptions({ connect: { cdpEndpoint: () => 'ws://127.0.0.1:9' } }));
     const handle = {} as EngineHandle;
     registerSurface(handle, surface);
-    const live = surfaceOf(handle)!;
     await surface.init(initInfo);
     await surface.startAttempt(attempt);
+    const live = surfaceOf(handle)!;
     const seen: unknown[] = [];
     live.on('script.message', (params) => seen.push(params));
 
@@ -113,6 +113,52 @@ describe('surfaceOf', () => {
     expect(() => live.send('browsingContext.getTree', {})).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
     expect(() => live.on('script.message', () => undefined)).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
     expect(fake.sent.slice(sentBefore)).not.toContain('browsingContext.getTree');
+    await surface.dispose(cleanup);
+  });
+
+  it('refuses a handle made outside an attempt, even once one runs', async () => {
+    const fake = fakeBrowser();
+    vi.mocked(attachBrowser).mockResolvedValue(fake.browser);
+    const surface = new BidiSurface(resolveOptions({ connect: { cdpEndpoint: () => 'ws://127.0.0.1:9' } }));
+    const handle = {} as EngineHandle;
+    registerSurface(handle, surface);
+    await surface.init(initInfo);
+    const early = surfaceOf(handle)!;
+    await surface.startAttempt(attempt);
+    const sentBefore = fake.sent.length;
+    expect(() => early.context()).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
+    expect(() => early.userContext()).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
+    expect(() => early.send('browsingContext.getTree', {})).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
+    expect(() => early.on('script.message', () => undefined)).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
+    expect(fake.sent.slice(sentBefore)).not.toContain('browsingContext.getTree');
+    await surface.endAttempt(cleanup);
+    await surface.dispose(cleanup);
+  });
+
+  it("keeps a handle from the next attempt's tab: it reaches only the attempt it was made in", async () => {
+    const fake = fakeBrowser();
+    vi.mocked(attachBrowser).mockResolvedValue(fake.browser);
+    const surface = new BidiSurface(resolveOptions({ connect: { cdpEndpoint: () => 'ws://127.0.0.1:9' } }));
+    const handle = {} as EngineHandle;
+    registerSurface(handle, surface);
+    await surface.init(initInfo);
+    await surface.startAttempt(attempt);
+    const first = surfaceOf(handle)!;
+    expect(first.context()).toBe('tab1');
+    await surface.endAttempt(cleanup);
+
+    // The same attempt context object again: the binding is to the attempt, not to what the harness passed.
+    await surface.startAttempt(attempt);
+    const sentBefore = fake.sent.length;
+    expect(() => first.context()).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
+    expect(() => first.userContext()).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
+    expect(() => first.send('browsingContext.getTree', {})).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
+    expect(() => first.on('script.message', () => undefined)).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
+    expect(fake.sent.slice(sentBefore)).not.toContain('browsingContext.getTree');
+    const second = surfaceOf(handle)!;
+    expect(second.context()).toBe('tab2');
+    await expect(second.send('browsingContext.getTree', {})).resolves.toEqual({ answered: 'browsingContext.getTree' });
+    await surface.endAttempt(cleanup);
     await surface.dispose(cleanup);
   });
 });

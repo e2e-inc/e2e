@@ -118,6 +118,8 @@ export class BidiSurface {
   private appInfo: EngineAppInfo = {};
   private browser: LaunchedBrowser | undefined;
   private attempt: EngineAttemptContext | undefined;
+  /** A token made fresh for each attempt, so a `surfaceOf` handle can tell its own attempt from a later one. */
+  private attemptToken: object | undefined;
   private userContext: string | undefined;
   private tabList: Tab[] = [];
   private shown: Tab | undefined;
@@ -329,6 +331,17 @@ export class BidiSurface {
     return stop;
   }
 
+  /** The token of the attempt running now, which a `surfaceOf` handle is bound to; undefined outside an attempt. */
+  attemptIdentity(): object | undefined {
+    return this.attemptToken;
+  }
+
+  /** Throws `INVALID_STATE` unless `identity` is the token of the attempt running now: a `surfaceOf` handle reaches only the attempt it was made in. */
+  requireAttemptIdentity(identity: object | undefined): void {
+    if (identity === undefined) throw invalidState('surfaceOf(engine) was called outside an attempt: call it inside the test that uses it');
+    if (identity !== this.attemptToken) throw invalidState('the attempt this surfaceOf(engine) handle was made in has ended: call surfaceOf(engine) again inside the running test');
+  }
+
   /** The attempt's user context, for `surfaceOf`; throws outside an attempt. */
   attemptUserContext(): string {
     return this.requireUserContext();
@@ -518,6 +531,7 @@ export class BidiSurface {
     // A relaunch that outlived the launch timeout: the harness has ended this attempt, so nothing of it is installed.
     if (generation !== this.generation || context.signal.aborted) throw superseded();
     this.attempt = context;
+    this.attemptToken = {};
     this.artifactCounter = 0;
     this.recordings = 0;
     this.userAgentTold = false;
@@ -548,6 +562,7 @@ export class BidiSurface {
     this.shown = undefined;
     this.ownContexts.clear();
     this.attempt = undefined;
+    this.attemptToken = undefined;
     for (const stop of this.attemptListeners) stop();
     this.dialogs.reset();
     await this.network.detach().catch(() => undefined);
