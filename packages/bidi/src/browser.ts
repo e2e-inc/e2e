@@ -31,6 +31,7 @@ import {
 } from '@e2e-dev/core/engine';
 import { cookieMatchesUrl, cookieUrlsLabel, resolveCookieUrl, resolveCookieUrls, validateCookies } from './cookies.ts';
 import type { DialogHandler } from './dialogs.ts';
+import { collectDownloads, downloadName, type DownloadSink } from './downloads.ts';
 import { decodeEvaluation, evaluationDeclaration, localValue, pageFunctionSource } from './evaluation.ts';
 import type { BidiBrowser, BidiBrowserExpectation, BidiBrowserTab, Cookie, CookieFilter, FrameScreen } from './fixtures.ts';
 import { hasKey } from './input.ts';
@@ -90,6 +91,13 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
       return undefined;
     }
   };
+
+  /** Where `waitForDownload` saves and attaches the files it waited for. */
+  const downloadSink = (): DownloadSink => ({
+    tracker: surface.downloads,
+    artifactPath: (folder, label) => surface.artifactPath(folder, (counter) => downloadName(counter, label)),
+    attach: (relative) => context.attachArtifact('download', relative),
+  });
 
   /** Relative URLs and URL matching need the configured base; resolving the empty reference yields it, or lets the harness raise `APP_URL_REQUIRED`. */
   const baseHref = (): string => context.app.resolveUrl('');
@@ -333,6 +341,17 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
     },
     newTab: async () => handle(await guarded(() => surface.openTab(context.operation()))),
     webmcp: createWebMcp(surface, context),
+    async waitForDownload(trigger, options) {
+      rejectUnknownOptions('browser.waitForDownload', options, ['timeout']);
+      const [file] = await guarded(() => collectDownloads(downloadSink(), trigger, 1, context.operation(stepTimeout(options?.timeout, 'browser.waitForDownload')), 'browser.waitForDownload'));
+      return file!;
+    },
+    async waitForDownloads(trigger, options) {
+      rejectUnknownOptions('browser.waitForDownloads', options, ['count', 'timeout']);
+      const count = options?.count;
+      if (!Number.isSafeInteger(count) || count < 1) throw new TestError('INVALID_ARGUMENT', 'waitForDownloads: count must be a positive safe integer');
+      return await guarded(() => collectDownloads(downloadSink(), trigger, count, context.operation(stepTimeout(options.timeout, 'browser.waitForDownloads')), 'browser.waitForDownloads'));
+    },
     keyboard: {
       press: (key) => surface.pressKey(plainText(key, 'press'), context.operation()),
       async down(key) {
@@ -389,6 +408,8 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
     onDialog: action,
     waitForPopup: { ...action, timeout: false },
     newTab: action,
+    waitForDownload: { ...action, timeout: false },
+    waitForDownloads: { ...action, timeout: false },
     keyboard: {
       down: { ...action, label: (key) => String(key) },
       up: { ...action, label: (key) => String(key) },

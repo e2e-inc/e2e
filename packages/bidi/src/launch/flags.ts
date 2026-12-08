@@ -167,6 +167,8 @@ const FIREFOX_PREFS: Readonly<Record<string, string | number | boolean>> = {
    * instead of failing stale. `back` and `forward` load the page again.
    */
   'browser.sessionhistory.max_total_viewers': 0,
+  // A PDF downloads, as it does in Chromium's headless shell, instead of opening in Firefox's viewer.
+  'pdfjs.disabled': true,
 };
 
 /** The arguments Chromium launches with on `profile`: the switches above, and its DevTools endpoint on a free port. */
@@ -186,7 +188,9 @@ export function chromiumArgs(profile: string, headed: boolean, extra: readonly s
  * Firefox launches with on it, its BiDi endpoint on a free port.
  */
 export function firefoxArgs(profile: string, headed: boolean, extra: readonly string[], prefs: Readonly<Record<string, string | number | boolean>> = {}): string[] {
-  const lines = Object.entries({ ...FIREFOX_PREFS, ...prefs }).map(([key, value]) => `user_pref(${JSON.stringify(key)}, ${JSON.stringify(value)});`);
+  // A save the attempt's download behavior does not cover (the browser's own "save link") lands in the profile, never in the user's Downloads folder.
+  const merged = { ...FIREFOX_PREFS, 'browser.download.folderList': 2, 'browser.download.dir': path.join(profile, 'downloads'), 'browser.download.useDownloadDir': true, ...prefs };
+  const lines = Object.entries(merged).map(([key, value]) => `user_pref(${JSON.stringify(key)}, ${JSON.stringify(value)});`);
   writeFileSync(path.join(profile, 'user.js'), `${lines.join('\n')}\n`);
   return [
     '--remote-debugging-port=0',

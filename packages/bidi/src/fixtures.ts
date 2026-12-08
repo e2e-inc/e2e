@@ -191,6 +191,16 @@ export interface BidiBrowser extends Expectable<BidiBrowserExpectation> {
    * `navigator.onLine` is `false`. Every attempt starts online.
    */
   setNetwork(state: 'online' | 'offline'): Promise<void>;
+  /** Runs a trigger and waits for its download, saved as a `download` artifact. */
+  waitForDownload(
+    trigger: () => Promise<void>,
+    options?: { timeout?: number },
+  ): Promise<{ path: string; absolutePath: string; suggestedFilename: string }>;
+  /** Runs one trigger and waits for the requested number of completed downloads. */
+  waitForDownloads(
+    trigger: () => Promise<void>,
+    options: { count: number; timeout?: number },
+  ): Promise<readonly { path: string; absolutePath: string; suggestedFilename: string }[]>;
   /** Viewport-level keyboard, for whatever has focus. */
   readonly keyboard: {
     /** Sends one key, with its modifiers: `'Escape'`, `'ControlOrMeta+A'`, `'Shift+Tab'`. */

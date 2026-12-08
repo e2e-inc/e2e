@@ -1,0 +1,149 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { OperationContext } from '@e2e-dev/core/engine';
+import { collectDownloads, downloadName, DownloadTracker, type DownloadSink } from '../../src/downloads.ts';
+import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
+
+const scratch: string[] = [];
+afterEach(() => {
+  for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function tempDir(): string {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'bidi-downloads-test-'));
+  scratch.push(dir);
+  return dir;
+}
+
+/** A connection whose browser answers every command, records them, and sends the events `emit` is given. */
+function fakeBrowser(): { connection: BidiConnection; sent: { method: string; params: unknown }[]; emit(method: string, params: unknown): void } {
+  let receive: (message: string) => void = () => undefined;
+  const sent: { method: string; params: unknown }[] = [];
+  const transport: BidiTransport = {
+    send: (message) => {
+      const { id, method, params } = JSON.parse(message) as { id: number; method: string; params: unknown };
+      sent.push({ method, params });
+      queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result: {} })));
+    },
+    onMessage: (handler) => {
+      receive = handler;
+    },
+    onClose: () => undefined,
+    close: () => undefined,
+  };
+  return { connection: new BidiConnection(transport), sent, emit: (method, params) => receive(JSON.stringify({ type: 'event', method, params })) };
+}
+
+function operation(timeoutMs: number): OperationContext {
+  return { signal: new AbortController().signal, timeoutMs, runId: 'run', attemptId: 'attempt', origin: 'test' };
+}
+
+/** A sink writing artifacts under `dir`, recording what it attached. */
+function sinkFor(tracker: DownloadTracker, dir: string): DownloadSink & { attached: string[] } {
+  let counter = 0;
+  const attached: string[] = [];
+  return {
+    tracker,
+    attached,
+    artifactPath: (folder, label) => {
+      counter += 1;
+      const relative = `${folder}/${downloadName(counter, label)}`;
+      mkdirSync(path.join(dir, folder), { recursive: true });
+      return { relative, absolute: path.join(dir, relative) };
+    },
+    attach: (relative) => {
+      attached.push(relative);
+    },
+  };
+}
+
+const begin = (download: string, extra: object = {}): object => ({ context: 'tab', navigation: null, timestamp: 0, url: 'http://app/file', download, suggestedFilename: 'report.txt', userContext: 'mine', ...extra });
+
+describe('DownloadTracker', () => {
+  it("points the user context's downloads at a directory of the attempt's, and removes it at the end", async () => {
+    const browser = fakeBrowser();
+    const tracker = new DownloadTracker(() => true);
+    await tracker.allow(browser.connection, 'mine');
+    const { params } = browser.sent.find((each) => each.method === 'browser.setDownloadBehavior')!;
+    const folder = (params as { downloadBehavior: { destinationFolder: string } }).downloadBehavior.destinationFolder;
+    expect(params).toMatchObject({ downloadBehavior: { type: 'allowed' }, userContexts: ['mine'] });
+    expect(existsSync(folder)).toBe(true);
+    tracker.clear();
+    expect(existsSync(folder)).toBe(false);
+  });
+
+  it('saves the downloads a trigger starts as artifacts, in start order, and only the attempt\'s', async () => {
+    const browser = fakeBrowser();
+    const tracker = new DownloadTracker((origin) => origin.userContext === 'mine');
+    tracker.follow(browser.connection);
+    const saved = tempDir();
+    const artifacts = tempDir();
+    writeFileSync(path.join(saved, 'a'), 'first');
+    writeFileSync(path.join(saved, 'b'), 'second');
+    const sink = sinkFor(tracker, artifacts);
+    const files = await collectDownloads(
+      sink,
+      async () => {
+        browser.emit('browsingContext.downloadWillBegin', begin('other', { userContext: 'theirs' }));
+        browser.emit('browsingContext.downloadWillBegin', begin('1', { suggestedFilename: '../a b.txt' }));
+        browser.emit('browsingContext.downloadWillBegin', begin('2'));
+        browser.emit('browsingContext.downloadEnd', { ...begin('2'), status: 'complete', filepath: path.join(saved, 'b') });
+        browser.emit('browsingContext.downloadEnd', { ...begin('1'), status: 'complete', filepath: path.join(saved, 'a') });
+      },
+      2,
+      operation(5_000),
+      'browser.waitForDownloads',
+    );
+    expect(files.map((file) => [file.path, file.suggestedFilename])).toEqual([
+      ['downloads/001-.._a_b.txt', '../a b.txt'],
+      ['downloads/002-report.txt', 'report.txt'],
+    ]);
+    expect(files.map((file) => readFileSync(file.absolutePath, 'utf8'))).toEqual(['first', 'second']);
+    expect(sink.attached).toEqual(['downloads/001-.._a_b.txt', 'downloads/002-report.txt']);
+  });
+
+  it('fails with the browser canceling the download', async () => {
+    const browser = fakeBrowser();
+    const tracker = new DownloadTracker(() => true);
+    tracker.follow(browser.connection);
+    const run = collectDownloads(sinkFor(tracker, tempDir()), async () => {
+      browser.emit('browsingContext.downloadWillBegin', begin('1'));
+      browser.emit('browsingContext.downloadEnd', { ...begin('1'), status: 'canceled' });
+    }, 1, operation(5_000), 'browser.waitForDownload');
+    await expect(run).rejects.toThrow(/canceled "report.txt"/);
+  });
+
+  it('says no download started when the trigger started none', async () => {
+    const tracker = new DownloadTracker(() => true);
+    tracker.follow(fakeBrowser().connection);
+    const run = collectDownloads(sinkFor(tracker, tempDir()), async () => undefined, 1, operation(100), 'browser.waitForDownload');
+    await expect(run).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/^no download started within 100ms; the trigger resolved after \d+ms$/) });
+  });
+
+  it('keeps the error of a trigger that failed', async () => {
+    const tracker = new DownloadTracker(() => true);
+    const run = collectDownloads(sinkFor(tracker, tempDir()), () => Promise.reject(new Error('the trigger broke')), 1, operation(1_000), 'browser.waitForDownload');
+    await expect(run).rejects.toThrow('the trigger broke');
+  });
+
+  it('leaves downloads unsupported on a browser that refused the events', () => {
+    const tracker = new DownloadTracker(() => true);
+    tracker.refuseEvents(new Error('unknown event'));
+    expect(() => tracker.watch(() => undefined)).toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY' }));
+  });
+
+  it('tells a navigation that turned into a download from one that failed', async () => {
+    const browser = fakeBrowser();
+    const tracker = new DownloadTracker(() => true);
+    tracker.follow(browser.connection);
+    const since = Date.now();
+    const aborted = new Error('browsingContext.navigate: unknown error: net::ERR_ABORTED');
+    expect(await tracker.turnedIntoDownload('tab', since, new Error('net::ERR_CONNECTION_REFUSED'), 50)).toBe(false);
+    expect(await tracker.turnedIntoDownload('tab', since, aborted, 50)).toBe(false);
+    setTimeout(() => browser.emit('browsingContext.downloadWillBegin', begin('1')), 20);
+    expect(await tracker.turnedIntoDownload('tab', since, aborted, 1_000)).toBe(true);
+    expect(await tracker.turnedIntoDownload('other-tab', since, undefined, 0)).toBe(false);
+  });
+});

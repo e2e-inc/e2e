@@ -11,7 +11,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { accessSync, closeSync, constants, openSync, readSync, statSync } from 'node:fs';
+import { accessSync, closeSync, constants, mkdirSync, openSync, readSync, statSync } from 'node:fs';
 import path from 'node:path';
 import {
   Deadline,
@@ -52,6 +52,7 @@ import { Budget, answerWithin, withBudget } from './budget.ts';
 import { screenshotFile, screenshotName, withPixels } from './capture.ts';
 import { sameSiteOf } from './cookies.ts';
 import { DialogRouter, type DialogHandler } from './dialogs.ts';
+import { DOWNLOAD_EVENTS, DownloadTracker, downloadStarting } from './downloads.ts';
 import type { LocalValue } from './evaluation.ts';
 import { closedTab, invalidState, notActionable, stale } from './errors.ts';
 import { withLibraryCheck } from './install/host-libraries.ts';
@@ -128,6 +129,8 @@ export class BidiSurface {
       }
     },
   });
+  /** The attempt's downloads: those of its user context, or of its tabs when an event names no user context. */
+  readonly downloads = new DownloadTracker((origin) => (origin.userContext === undefined ? this.topLevelOf(origin.context) !== undefined : origin.userContext === this.userContext));
   private nextId = 1;
   private artifactCounter = 0;
   private viewport: ViewportSize;
@@ -308,6 +311,9 @@ export class BidiSurface {
     // A file chooser a control opens, which `setInputFiles` waits for; a browser without the event leaves such controls unsupported.
     await connection.send('session.subscribe', { events: ['input.fileDialogOpened'] }).catch(() => undefined);
     this.stopListening.push(...(await this.network.follow(connection)));
+    // Downloads a trigger starts, which `waitForDownload` waits for; a browser without the events leaves it unsupported.
+    await connection.send('session.subscribe', { events: DOWNLOAD_EVENTS }).catch((cause: unknown) => this.downloads.refuseEvents(cause));
+    this.stopListening.push(...this.downloads.follow(connection));
     this.stopListening.push(
       connection.on('browsingContext.contextCreated', (info) => {
         if (info.parent !== null && info.parent !== undefined) {
@@ -437,6 +443,7 @@ export class BidiSurface {
     this.attempt = undefined;
     this.dialogs.reset();
     await this.network.detach().catch(() => undefined);
+    this.downloads.clear();
     if (this.remote?.perAttempt === true) {
       await this.endAttemptBrowser(this.remote, userContext, context);
       return;
@@ -486,6 +493,7 @@ export class BidiSurface {
     this.userContext = userContext;
     await installPreloadScripts(connection, userContext);
     await this.network.attach(userContext);
+    await this.downloads.allow(connection, userContext);
     const tab = await this.newTab(generation);
     if (generation !== this.generation) throw superseded();
     this.shown = tab;
@@ -516,12 +524,17 @@ export class BidiSurface {
   async open(url: string, operation: OperationContext): Promise<void> {
     this.failOnDialog();
     const tab = this.requireTab();
+    const since = Date.now();
     await withBudget(operation, 'navigation', (budget) =>
       tab.exclusive(() =>
         tab.navigating(async () => {
           try {
             await budget.send(() => this.connection().send('browsingContext.navigate', { context: tab.context, url, wait: 'complete' }));
+            // Firefox answers a navigation that turned into a download as one that loaded.
+            if (await this.downloads.turnedIntoDownload(tab.context, since, undefined, 0)) throw downloadStarting(url, undefined);
           } catch (cause) {
+            if (cause instanceof EngineError && cause.message.endsWith('Download is starting')) throw cause;
+            if (await this.downloads.turnedIntoDownload(tab.context, since, cause)) throw downloadStarting(url, cause);
             throw unreachable(cause);
           }
           tab.keyboard.reset();
@@ -928,12 +941,17 @@ export class BidiSurface {
   /** `browser.goto()`: the tab navigates to `url` and the step ends once the page loaded (`complete`) or its DOM is parsed (`interactive`). */
   async navigate(tab: Tab, url: string, wait: 'complete' | 'interactive', operation: OperationContext): Promise<void> {
     this.failOnDialog();
+    const since = Date.now();
     await withBudget(operation, 'browser.goto', (budget) =>
       tab.exclusive(() =>
         tab.navigating(async () => {
           try {
             await budget.send(() => this.connection().send('browsingContext.navigate', { context: tab.context, url, wait }));
+            // Firefox answers a navigation that turned into a download as one that loaded.
+            if (await this.downloads.turnedIntoDownload(tab.context, since, undefined, 0)) throw downloadStarting(url, undefined);
           } catch (cause) {
+            if (cause instanceof EngineError && cause.message.endsWith('Download is starting')) throw cause;
+            if (await this.downloads.turnedIntoDownload(tab.context, since, cause)) throw downloadStarting(url, cause);
             throw unreachable(cause);
           }
           tab.keyboard.reset();
@@ -1058,6 +1076,17 @@ export class BidiSurface {
   /** `browser.onDialog()`: answers the page's dialogs from now on, until what it returns is called. */
   onDialog(handler: DialogHandler): () => void {
     return this.dialogs.add(handler);
+  }
+
+  /** A fresh path under the attempt's artifacts, in `folder`, numbered with its screenshots: `name` gets the number. */
+  artifactPath(folder: string, name: (counter: number) => string): { readonly relative: string; readonly absolute: string } {
+    const attempt = this.attempt;
+    if (attempt === undefined) throw invalidState('an artifact is written inside a test');
+    this.artifactCounter += 1;
+    const relative = path.posix.join(folder, name(this.artifactCounter));
+    const absolute = path.join(attempt.artifactsDir, relative);
+    mkdirSync(path.dirname(absolute), { recursive: true });
+    return { relative, absolute };
   }
 
   // --- pixels ---

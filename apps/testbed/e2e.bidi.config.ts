@@ -65,6 +65,8 @@ export default {
     'tests/frame-goto.e2e.ts',
     'tests/set-input-files.e2e.ts',
     'tests/filechooser.e2e.ts',
+    'tests/download.e2e.ts',
+    'tests/dialogs-frames.e2e.ts',
   ],
   // The target keeps the name `web`: tests/screenshot.e2e.ts writes the stored screenshots it compares against under `-web-`.
   targets: base.targets.map((target) => ({ ...target, engine: bidi({ browser }) })),
