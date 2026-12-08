@@ -591,10 +591,13 @@ pnpm --filter @e2e-dev/testbed run test:headed
 - `test` tasks are never cached (`cache: false`): they read Chromium,
   devices, and model keys that no hash covers. `envMode` is `loose`, so every
   task sees the whole environment.
-- CI shares builds through Turborepo's remote cache on Vercel (the
-  `TURBO_TOKEN` secret and `TURBO_TEAM` variable, in each workflow's `env`).
+- CI shares builds through Turborepo's remote cache on Vercel: the
+  `TURBO_TEAM` variable in each workflow's `env`, the `TURBO_TOKEN` secret
+  only on the steps that run turbo, so installs and tests never see it. A new
+  step that runs `pnpm run build` or `pnpm typecheck` gets the token too.
   Only a push to main writes to it; every other run only reads.
-  `release.yml` has no token, so what publishes is always built from source.
+  `release.yml` and `examples.yml` have no token, so what publishes is always
+  built from source.
 - `pnpm typecheck` runs each package's `typecheck` after the builds it
   depends on. The package `typecheck` covers `tests/**`, which is what makes
   `tests/types/sdk-types.ts` a test.
