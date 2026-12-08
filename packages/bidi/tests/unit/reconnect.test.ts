@@ -9,8 +9,12 @@ import { describe, expect, it } from 'vitest';
 import { BidiClosedError, BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
 import { ReconnectingTransport, type BidiLink } from '../../src/protocol/reconnect.ts';
 
-/** A link to a fake browser that numbers what it adds per link, holds back commands named in `hold`, and can be dropped. */
-function fakeLink(name: string, hold: ReadonlySet<string> = new Set()) {
+/**
+ * A link to a fake browser that numbers what it adds per link, holds back
+ * commands named in `hold`, and can be dropped. `before` runs as each
+ * command arrives, ahead of its response, as a browser sends an event first.
+ */
+function fakeLink(name: string, hold: ReadonlySet<string> = new Set(), before: (method: string) => void = () => undefined) {
   const received: { method: string; params: Record<string, unknown> }[] = [];
   let receive: (message: string) => void = () => undefined;
   const closeHandlers: ((reason?: string) => void)[] = [];
@@ -19,6 +23,7 @@ function fakeLink(name: string, hold: ReadonlySet<string> = new Set()) {
     send: (text) => {
       const { id, method, params } = JSON.parse(text) as { id: number; method: string; params: Record<string, unknown> };
       received.push({ method, params });
+      before(method);
       if (hold.has(method)) return;
       const result =
         method === 'session.subscribe'
@@ -129,6 +134,31 @@ describe('ReconnectingTransport', () => {
     expect(second.received.at(-1)).toEqual({ method: 'network.removeIntercept', params: { intercept: 'two-intercept' } });
     second.emit('network.beforeRequestSent', { context: 'tab', isBlocked: true, intercepts: ['two-intercept'], request: { request: 'r2' } });
     expect(held.at(-1)).toEqual([intercept]);
+  });
+
+  it('delivers what the new link sends while the state is sent again once it is in place, before the queued commands', async () => {
+    const first = fakeLink('one');
+    const order: string[] = [];
+    // The restored intercept holds a page request before the rest of the state (the viewport) is sent again.
+    const second = fakeLink('two', new Set(), (method) => {
+      order.push(`sent ${method}`);
+      if (method === 'browsingContext.setViewport') second.emit('network.beforeRequestSent', { context: 'tab', isBlocked: true, intercepts: ['two-intercept'], request: { request: 'r1' } });
+    });
+    const { connection } = connect(first, async () => second.link);
+    connection.on('network.beforeRequestSent', (event) => order.push(`event ${JSON.stringify(event.intercepts)}`));
+    await connection.send('session.subscribe', { events: ['network.beforeRequestSent'] });
+    const { intercept } = await connection.send('network.addIntercept', { phases: ['beforeRequestSent'] });
+    await connection.send('browsingContext.setViewport', { context: 'tab', viewport: { width: 800, height: 600 } });
+
+    first.drop('the mapper exited');
+    await connection.send('browsingContext.getTree', {});
+    expect(order).toEqual([
+      'sent session.subscribe',
+      'sent network.addIntercept',
+      'sent browsingContext.setViewport',
+      `event ${JSON.stringify([intercept])}`,
+      'sent browsingContext.getTree',
+    ]);
   });
 
   it('queues the commands sent while it reconnects and sends them in order once the state is in place', async () => {

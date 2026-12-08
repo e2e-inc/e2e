@@ -8,6 +8,10 @@
  * viewport) is sent again on the new link, and the ids the new link gives
  * back are mapped to the ones the engine already holds.
  *
+ * Events the new link sends while the state is sent again (a request the
+ * restored intercept already holds) wait until the state is in place, then
+ * reach the engine in order, before the commands queued meanwhile.
+ *
  * Commands in flight when the link dropped are failed, never sent again:
  * whether the browser ran one is unknown. A reconnect that fails closes the
  * transport for good.
@@ -111,6 +115,8 @@ export class ReconnectingTransport implements BidiTransport {
    * the removal still names it.
    */
   private renamed = new Map<string, string>();
+  /** The link a reconnect sends the session's state on, and the messages it sent meanwhile that were not the transport's own. */
+  private replaying: { readonly link: BidiLink; readonly held: string[] } | undefined;
   private nextOwnId = OWN_ID_BASE;
   /** How many links were opened after the first; for tests and messages. */
   reconnects = 0;
@@ -182,8 +188,10 @@ export class ReconnectingTransport implements BidiTransport {
         return;
       }
       this.reconnects += 1;
-      // Messages of the new link reach this transport before the state is sent, so its responses are read; nothing reaches the engine until the state is in place.
+      // Messages of the new link reach this transport before the state is sent, so its responses are read; the rest wait until the state is in place.
       const opened = link;
+      const replay = { link: opened, held: [] as string[] };
+      this.replaying = replay;
       opened.transport.onMessage((message) => this.receive(opened, message));
       let lost: string | undefined;
       opened.transport.onClose((closeReason) => {
@@ -210,6 +218,8 @@ export class ReconnectingTransport implements BidiTransport {
       this.renamed = new Map(this.state.flatMap((entry) => (entry.knownId !== undefined && entry.currentId !== undefined && entry.currentId !== entry.knownId ? [[entry.currentId, entry.knownId] as const] : [])));
       this.link = undefined;
       this.adopt(opened);
+      this.replaying = undefined;
+      for (const message of replay.held) this.deliverCurrent(message);
       const queued = this.queued;
       this.queued = [];
       for (const message of queued) opened.transport.send(this.track(message));
@@ -221,6 +231,7 @@ export class ReconnectingTransport implements BidiTransport {
       this.closeHandler?.(`the browser connection dropped (${reason}) and reconnecting failed: ${signal.aborted ? `no new connection within ${this.options.timeoutMs}ms` : why}`);
     } finally {
       this.reconnecting = undefined;
+      this.replaying = undefined;
     }
   }
 
@@ -366,7 +377,13 @@ export class ReconnectingTransport implements BidiTransport {
       }
     }
     // A message of a link that is no longer current (it raced its own drop) is not the session's.
-    if (this.link === link) this.deliver(this.renamed.size > 0 && message.includes(INTERCEPTS) ? this.knownIntercepts(message) : message);
+    if (this.link === link) this.deliverCurrent(message);
+    else if (this.replaying?.link === link) this.replaying.held.push(message);
+  }
+
+  /** Hands a message of the current link to the connection, naming intercepts by the ids the engine holds. */
+  private deliverCurrent(message: string): void {
+    this.deliver(this.renamed.size > 0 && message.includes(INTERCEPTS) ? this.knownIntercepts(message) : message);
   }
 
   /** An event with the intercepts that hold its request named by the ids the engine holds, not the current link's. */
