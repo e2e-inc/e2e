@@ -717,6 +717,7 @@ export class BidiSurface {
 
   /** Reads the shown tab's screen, with its pixels when asked. */
   async observe(operation: OperationContext, options?: EngineObserveOptions): Promise<EngineSnapshot> {
+    this.failOnDialog();
     return await withBudget(operation, 'observe', async (budget) => {
       const tab = this.shown;
       if (tab === undefined || tab.closed) return { root: { ref: { id: ROOT_ID, revision: '' }, role: 'document' }, viewport: this.viewport };
@@ -837,12 +838,14 @@ export class BidiSurface {
   /** Reads computed style properties of a node. */
   async readStyle(ref: NodeRef, properties: readonly ComputedStyleProperty[], operation: OperationContext): Promise<ComputedStyleValues> {
     const requested = validateComputedStyleProperties(properties);
+    this.failOnDialog();
     const home = this.home(ref);
     return await withBudget(operation, 'read computed style', () => home.tab.op(home, 'readStyle', requested) as Promise<ComputedStyleValues>);
   }
 
   /** Measures how much of a node is inside its tab's viewport. */
   async viewportIntersection(ref: NodeRef, operation: OperationContext): Promise<ViewportIntersection> {
+    this.failOnDialog();
     const home = this.home(ref);
     return await withBudget(operation, 'measure viewport intersection', () => home.tab.op(home, 'viewportIntersection'));
   }

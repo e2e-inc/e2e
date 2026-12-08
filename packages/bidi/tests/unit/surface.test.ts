@@ -326,3 +326,26 @@ describe('BidiSurface.doctor', () => {
     expect(headed?.message).not.toContain('headless shell');
   });
 });
+
+describe('BidiSurface dialogs', () => {
+  /** A surface whose tab opened an alert nothing answered. */
+  async function withUnansweredDialog(): Promise<BidiSurface> {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    fake.emit('browsingContext.userPromptOpened', { context: 'tab2', type: 'alert', message: 'Saved', handler: 'dismiss', userContext: 'uc1' });
+    await vi.waitFor(() => expect(fake.calls('browsingContext.handleUserPrompt')).toHaveLength(1));
+    return surface;
+  }
+
+  it('fails the observation after a dialog nothing answered, as the web engine does', async () => {
+    const surface = await withUnansweredDialog();
+    await expect(surface.observe(operation())).rejects.toThrow(/unhandled alert dialog/);
+  });
+
+  it('fails a style read and a viewport measure after a dialog nothing answered', async () => {
+    const surface = await withUnansweredDialog();
+    await expect(surface.readStyle({ id: 'n1', revision: 'r' }, ['color'], operation())).rejects.toThrow(/unhandled alert dialog/);
+    const again = await withUnansweredDialog();
+    await expect(again.viewportIntersection({ id: 'n1', revision: 'r' }, operation())).rejects.toThrow(/unhandled alert dialog/);
+  });
+});
