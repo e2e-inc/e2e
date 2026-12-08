@@ -180,6 +180,16 @@ test.describe('selector syntax', { platforms: ['web'] }, () => {
     expect(await ids(browser.locator('button:where(section > x-wrap > *)'))).toEqual(['b']);
   });
 
+  test('orders combined matches with an open shadow root after its host\'s light subtree', async ({ browser }) => {
+    await browser.goto(content(`
+      <div id=host><span id=light>Light</span></div><ul><li id=after>After</li></ul>
+      <script>document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<span id=inner>Inner</span><slot></slot>';</script>
+    `));
+    expect(await ids(browser.locator('span, li >> nth=1'))).toEqual(['inner']);
+    expect(await ids(browser.locator('li, span >> nth=2'))).toEqual(['after']);
+    expect(await ids(browser.locator('li >> internal:or="span" >> nth=1'))).toEqual(['inner']);
+  });
+
   test('refuses a selector it cannot parse', async ({ browser }) => {
     await browser.goto(content(page));
     expect(await codeOf(() => browser.locator('div[').count())).toBe('INVALID_LOCATOR');

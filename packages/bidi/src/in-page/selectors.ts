@@ -609,16 +609,19 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
     return matchesCompound(el, complex[complex.length - 1]!, inner) && matchesBefore(el, complex, complex.length - 2, inner);
   };
 
-  /** Every element under the scope in Playwright's query order, open shadow roots included: the order matches sort by. */
+  /** Every element of the document in Playwright's `sortInDOMOrder` order: a host, its light subtree, then its open shadow root's, before the host's next sibling. */
   let order: Map<Element, number> | undefined;
   const sortMatches = (elements: Element[]): Element[] => {
     if (elements.length < 2) return elements;
     if (order === undefined) {
       order = new Map();
       const document = root.ownerDocument ?? (root as Document);
-      const visit = (at: Document | ShadowRoot): void => {
-        for (const el of Array.from(at.querySelectorAll('*'))) order!.set(el, order!.size);
-        for (const el of Array.from(at.querySelectorAll('*'))) if (el.shadowRoot !== null) visit(el.shadowRoot);
+      const visit = (at: Document | Element | ShadowRoot): void => {
+        for (const el of Array.from(at.children)) {
+          order!.set(el, order!.size);
+          visit(el);
+          if (el.shadowRoot !== null) visit(el.shadowRoot);
+        }
       };
       visit(document);
     }

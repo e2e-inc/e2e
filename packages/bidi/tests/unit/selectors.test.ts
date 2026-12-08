@@ -257,6 +257,15 @@ describe('querySelectorAll in the page', () => {
     expect(query('button:where(section > x-wrap > *)', document)).toEqual(['b']);
   });
 
+  it('orders combined matches as Playwright does: a host, its light subtree, its open shadow root, then its next sibling', () => {
+    const document = build([
+      ['html', {}, ['body', {}, ['div', { id: 'host', shadow: [['span', { id: 'inner' }], ['li', { id: 'inner-li' }]] }, ['span', { id: 'light' }]], ['li', { id: 'after' }]]],
+    ]);
+    expect(query('span, li', document)).toEqual(['light', 'inner', 'inner-li', 'after']);
+    expect(query('li, span >> nth=2', document)).toEqual(['inner-li']);
+    expect(query('span >> internal:or="li" >> nth=3', document)).toEqual(['after']);
+  });
+
   it('reads a part that starts with /, (, or .. as XPath', () => {
     vi.stubGlobal('XPathResult', { ORDERED_NODE_SNAPSHOT_TYPE: 7 });
     const document = build([['html', {}, ['body', {}, ['ul', {}, ['li', { id: 'l1' }], ['li', { id: 'l2' }]]]]]);
