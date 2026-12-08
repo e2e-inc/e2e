@@ -11,6 +11,7 @@ import type { AddressInfo } from 'node:net';
 import { gzipSync } from 'node:zlib';
 import type { EngineAttemptContext, OperationContext } from '@e2e-dev/core/engine';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { gotoNetworkIdle } from '../../src/network-fixture.ts';
 import { resolveOptions, type BidiOptions } from '../../src/options.ts';
 import { toRoutePattern } from '../../src/route-pattern.ts';
 import { RouteTable, storedRoute } from '../../src/routes.ts';
@@ -211,6 +212,27 @@ describe.each(['chromium', 'firefox'] as const)('%s', (browser) => {
     expect(await inPage(surface, 'document.body.innerText')).toBe('unzipped');
     expect(fetched).toEqual([expect.not.objectContaining({ 'content-encoding': expect.anything() })]);
     expect(fetched[0]).not.toHaveProperty('content-length');
+  });
+
+  it("waits for the document's open request after a networkidle navigation to a fragment", async () => {
+    let answered = 0;
+    paths.set('/slow', (_request, response) => {
+      setTimeout(() => {
+        answered = Date.now();
+        response.writeHead(200, { 'content-type': 'text/plain' });
+        response.end('late');
+      }, 1_500);
+    });
+    const surface = await started();
+    await surface.open(`${origin}/`, operation());
+    await inPage(surface, `(window.slow = fetch('/slow').then((r) => r.text()), 'started')`);
+    // The request must have started before the navigation does, as the page's own load would have started it.
+    while (!hits.some((hit) => hit.startsWith('/slow '))) await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await gotoNetworkIdle(surface, surface.network, surface.shownTab(), `${origin}/#panel`, operation());
+    expect(answered).toBeGreaterThan(0);
+    expect(Date.now() - answered).toBeGreaterThanOrEqual(450);
+    expect(await inPage(surface, 'window.slow')).toBe('late');
   });
 
   it('sends a multipart upload with a binary file to the server as the page sent it, through route.fetch()', async () => {

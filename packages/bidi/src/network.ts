@@ -198,6 +198,8 @@ export class BidiNetwork {
   private readonly held = new Map<string, { readonly url: string; readonly headers: readonly Header[] }>();
   /** URLs of navigation requests a route aborted, by tab, for the step whose navigation failed for it. */
   private readonly routeAborts = new WeakMap<Tab, string>();
+  /** The sequence of the newest request for each tab's own document (its first hop), for an idle wait that counts that document's requests. */
+  private readonly documents = new WeakMap<Tab, number>();
 
   constructor(private readonly host: NetworkHost) {}
 
@@ -411,6 +413,19 @@ export class BidiNetwork {
   }
 
   /**
+   * The mark an idle wait after a navigation of `tab` that started at
+   * `since` counts from: just before the request for the tab's document
+   * now, so the document's requests count, its own pending ones too, and a
+   * document it replaced is left out. A navigation that kept the document
+   * (to a fragment) sent no such request, so the requests the document
+   * started before it still count. Without a document request seen, `since`.
+   */
+  documentMark(tab: Tab, since: number): number {
+    const document = this.documents.get(tab);
+    return document === undefined ? since : document - 1;
+  }
+
+  /**
    * Waits until no request of `tab` that started after `since` has been in
    * flight for 500ms, Playwright's `networkidle`. A request that ends
    * because its frame went away ends here too; an event stream counts as
@@ -575,6 +590,7 @@ export class BidiNetwork {
       return;
     }
     const record = toRecord(event, tab, event.context, (this.sequence += 1));
+    if (record.navigation && record.context === tab.context && record.redirectCount === 0) this.documents.set(tab, record.sequence);
     // The next hop of a redirect ends the previous one, which Firefox reports no response for when a route fulfilled it.
     if (record.redirectCount > 0) this.ended(record.id, record.redirectCount - 1, { failure: REDIRECT_BODY });
     if (!isEventStream(event.request)) {

@@ -263,7 +263,12 @@ function pageResponse(response: ResponseRecord, postData: string | undefined, wa
   };
 }
 
-/** Navigates the tab and waits for the network to go idle, all within one operation's budget. */
+/**
+ * Navigates the tab and waits for the network to go idle, all within one
+ * operation's budget. The wait counts the requests of the document the tab
+ * shows after the navigation: a navigation to a fragment keeps the document
+ * and the requests it still has open, as Playwright's does.
+ */
 export async function gotoNetworkIdle(surface: BidiSurface, network: BidiNetwork, tab: Tab, url: string, operation: ReturnType<EngineFixtureContext['operation']>): Promise<void> {
   const started = Date.now();
   const since = network.mark();
@@ -274,5 +279,5 @@ export async function gotoNetworkIdle(surface: BidiSurface, network: BidiNetwork
     if (!(cause instanceof Error && CONCURRENT_NAVIGATION.test(cause.message))) throw cause;
   }
   const remaining = Math.max(1, operation.timeoutMs - (Date.now() - started));
-  await network.waitForIdle(tab, since, new Deadline(remaining), operation.signal, 'browser.goto');
+  await network.waitForIdle(tab, network.documentMark(tab, since), new Deadline(remaining), operation.signal, 'browser.goto');
 }

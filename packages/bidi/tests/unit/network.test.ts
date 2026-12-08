@@ -546,6 +546,24 @@ describe('requests', () => {
     expect(fired).toBe(true);
   });
 
+  it("counts the document's own open requests after a navigation that kept it, and leaves out a replaced document's", async () => {
+    const { network, emit, tab } = await setup();
+    emit('network.beforeRequestSent', requestEvent('doc1', 'http://app.test/', { navigation: 'n1' }));
+    emit('network.responseCompleted', responseEvent('doc1', 'http://app.test/'));
+    emit('network.beforeRequestSent', requestEvent('r1', 'http://app.test/slow'));
+    await settle();
+    const fragment = network.mark();
+    // A fragment navigation sends no request: the document and its open request stay.
+    await expect(network.waitForIdle(tab, network.documentMark(tab, fragment), new Deadline(200), new AbortController().signal, 'browser.goto')).rejects.toThrow('1 request still open (http://app.test/slow)');
+    const replaced = network.mark();
+    emit('network.beforeRequestSent', requestEvent('doc2', 'http://app.test/next', { navigation: 'n2' }));
+    emit('network.beforeRequestSent', requestEvent('frame-doc', 'http://app.test/frame', { navigation: 'n3', context: 'frame1' }));
+    emit('network.responseCompleted', responseEvent('doc2', 'http://app.test/next'));
+    await settle();
+    // The frame's document request belongs to the new document and counts; the old document's open request does not.
+    await expect(network.waitForIdle(tab, network.documentMark(tab, replaced), new Deadline(200), new AbortController().signal, 'browser.goto')).rejects.toThrow('1 request still open (http://app.test/frame)');
+  });
+
   it('times out an idle wait naming what is still open', async () => {
     const { network, emit, tab } = await setup();
     const since = network.mark();
