@@ -113,6 +113,11 @@ export class RemoteBrowsers {
     }
   }
 
+  /** Whether a provider leases the browsers, rather than the `connect` resolvers naming them. */
+  get leased(): boolean {
+    return this.leases !== undefined;
+  }
+
   /** Whether every attempt attaches to a browser of its own, instead of a user context on the worker's browser. */
   get perAttempt(): boolean {
     return this.connect?.reconnectEndpoint !== undefined || this.leases?.scope === 'attempt';

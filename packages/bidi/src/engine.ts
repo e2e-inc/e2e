@@ -26,6 +26,7 @@ import type { BidiFixtures } from './fixtures.ts';
 import { resolveOptions, type BidiOptions, type ResolvedBidiOptions } from './options.ts';
 import { providerVideo } from './provider-video.ts';
 import { registerSurface } from './live-surface.ts';
+import type { RemoteBrowsers } from './remote.ts';
 import { validatePermissions } from './permissions.ts';
 import { BidiSurface } from './surface.ts';
 
@@ -50,6 +51,8 @@ const NATIVE_APP_KEYS = ['bundleId', 'appPath', 'launchArguments'] as const;
 export function bidi(options: BidiOptions = {}): BidiEngine {
   const resolved = resolveOptions(options);
   const surface = new BidiSurface(resolved);
+  // A browser per attempt runs the attempt in its default user context, which nothing replaces.
+  const ownBrowser = surface.remote?.perAttempt === true ? surface.remote : undefined;
   const handle = defineEngine<BidiFixtures, 'web', 'attempt'>({
     name: 'bidi',
     version: ownVersion(),
@@ -92,12 +95,16 @@ export function bidi(options: BidiOptions = {}): BidiEngine {
       switchTab: (index, operation) => surface.switchTab(index, operation),
       closeTab: (index, operation) => surface.closeTab(index, operation),
       restart: (operation) => surface.restart(operation),
-      reset: (operation) => surface.reset(operation),
+      reset: ownBrowser === undefined ? (operation) => surface.reset(operation) : () => Promise.reject(clearStateLimit(ownBrowser)),
     },
-    state: {
-      capture: (operation) => surface.captureState(operation),
-      restore: (state, operation) => surface.restoreState(state, operation),
-    },
+    ...(ownBrowser === undefined
+      ? {
+          state: {
+            capture: (operation) => surface.captureState(operation),
+            restore: (state, operation) => surface.restoreState(state, operation),
+          },
+        }
+      : {}),
     artifacts: {
       screenshot: (label, operation, screenshotOptions) => surface.screenshot(label, operation, screenshotOptions),
       startVideo: (operation) => surface.startVideo(operation),
@@ -111,6 +118,18 @@ export function bidi(options: BidiOptions = {}): BidiEngine {
   });
   registerSurface(handle, surface);
   return handle;
+}
+
+/**
+ * Why `app.clearState()` is refused on a browser per attempt: it replaces
+ * the attempt's user context, and the attempt runs in the browser's default
+ * one, which stays. Every attempt starts on a fresh browser already, and a
+ * provider's `worker` scope has the reset.
+ */
+function clearStateLimit(remote: RemoteBrowsers): ConfigurationError {
+  const mode = remote.leased ? `${remote.label} with scope "attempt"` : 'connect.reconnectEndpoint';
+  const remedy = remote.leased ? '; every attempt already starts on a fresh browser, and scope "worker" can clear one mid-test' : '';
+  return new ConfigurationError('UNSUPPORTED_CAPABILITY', `app.clearState() is unavailable with ${mode}: it replaces the user context, and the attempt runs in the browser's default one${remedy}`);
 }
 
 /** A bidi target opens its app at `app.url`, over http(s) or from a `file:` URL: it has no installed app, and its permissions are ones its browser takes. */

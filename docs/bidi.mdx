@@ -190,10 +190,14 @@ engine (see [Hosted browsers](/reference/web#hosted-browsers)):
 - `worker` leases one browser per worker before the run, each attempt in a
   user context of its own, and releases them after it. A worker whose
   browser drops leases a replacement for its next attempt.
-- `attempt` leases a fresh browser per attempt. When the connection drops
-  mid-attempt, the next command reattaches through the lease's
-  `reconnectEndpoint` and carries on in the same tabs. A command that was in
-  flight fails and isn't sent again.
+- `attempt` leases a fresh browser per attempt. The attempt runs in the
+  browser's default user context, on its first tab, so a provider that
+  refuses new contexts works, and so does a profile the service loads into
+  the default one. When the connection drops mid-attempt, the next command
+  reattaches through the lease's `reconnectEndpoint` and carries on in the
+  same tabs. A command that was in flight fails and isn't sent again.
+  `app.clearState()` and saved sessions replace the user context, so they
+  fail with `UNSUPPORTED_CAPABILITY`, as on the web engine.
 
 A provider's `cdpHeaders` go on the DevTools handshake, its `record`
 records the attempt's video in place of the engine, and its `downloads`
@@ -226,7 +230,10 @@ The engine calls `cdpEndpoint` once per worker, and again when an attempt
 finds the browser gone. Add `reconnectEndpoint` to give each attempt a
 fresh browser: `cdpEndpoint` is called at every attempt start, and
 `reconnectEndpoint` names the same browser again after the connection
-drops. Detaching never closes the browser; whoever started it ends it.
+drops. As with a provider's `attempt` scope, the attempt then runs in the
+browser's default user context, on its first tab, without
+`app.clearState()` or saved sessions. Detaching never closes the browser;
+whoever started it ends it.
 
 `browser.waitForDownload` copies the file from where the browser saved it,
 so it needs a browser on the runner's machine. On another machine it fails
@@ -235,7 +242,8 @@ with `UNSUPPORTED_CAPABILITY`, since the runner cannot read that disk.
 ## Write a test
 
 Import `test` from `@e2e-dev/bidi`. Each attempt gets its own user context,
-so it starts with no cookies, storage, or tabs from another test.
+or its own browser, so it starts with no cookies, storage, or tabs from
+another test.
 
 ```ts title="tests/sign-in.e2e.ts"
 import { test } from '@e2e-dev/bidi';

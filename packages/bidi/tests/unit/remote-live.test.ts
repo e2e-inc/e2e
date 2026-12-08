@@ -15,7 +15,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
-import type { EngineAttemptContext, EngineFixtureContext, EngineInitInfo, OperationContext } from '@e2e-dev/core/engine';
+import type { BrowserProvider, EngineAttemptContext, EngineFixtureContext, EngineInitInfo, OperationContext } from '@e2e-dev/core/engine';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { installedExecutable } from '../../src/install/index.ts';
 import { attachBrowser } from '../../src/launch/attach.ts';
@@ -49,7 +49,8 @@ const TOOLS_PAGE = `<!doctype html>
 /** Starts Chrome with a DevTools port on a fresh profile and resolves with its http endpoint. */
 async function startChrome(): Promise<{ readonly child: ChildProcess; readonly http: string; readonly profile: string }> {
   const profile = mkdtempSync(path.join(tmpdir(), 'e2e-bidi-remote-'));
-  const child = spawn(executable!, ['--headless', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  // No keychain: on macOS the default profile's cookie store waits on it, and a hosted Chrome has none.
+  const child = spawn(executable!, ['--headless', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--use-mock-keychain', '--password-store=basic', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
   const ws = await new Promise<string>((resolve, reject) => {
     createInterface({ input: child.stderr! }).on('line', (line) => {
       const match = /DevTools listening on (ws:\/\/\S+)/.exec(line);
@@ -139,6 +140,43 @@ describe.skipIf(executable === undefined || process.platform === 'win32')('a rea
       expect(browser.lostReason).toMatch(/attached through connect\.cdpEndpoint/);
     } finally {
       await browser.close();
+    }
+  });
+
+  it("runs an attempt-scoped lease in the browser's default user context and first tab, and leaves both there", async () => {
+    const seed = await attachBrowser({ target: { endpoint: chrome.http }, source: 'a test', timeoutMs: 30_000, signal });
+    let firstTab: string;
+    try {
+      const { contexts } = await seed.connection.send('browsingContext.getTree', { maxDepth: 0 });
+      firstTab = contexts.find((each) => each.userContext === 'default')!.context;
+      const cookie = { name: 'profile', value: { type: 'string', value: 'kept' }, domain: '127.0.0.1' } as const;
+      await seed.connection.send('storage.setCookie', { cookie, partition: { type: 'storageKey', userContext: 'default' } });
+    } finally {
+      await seed.close();
+    }
+    const leased: BrowserProvider = { name: 'local', scope: 'attempt', acquire: () => Promise.resolve({ id: 'chrome', cdpEndpoint: chrome.http }), release: () => Promise.resolve() };
+    const info = { runId: 'run', targetName: 'web', projectRoot: process.cwd(), app: {}, env: {}, headed: false, signal, log: () => undefined };
+    const prepared = (await new BidiSurface(resolveOptions({ browser: leased })).prepare({ ...info, slots: 1 } as never)) as { env: Record<string, string> };
+    const surface = new BidiSurface(resolveOptions({ browser: leased }));
+    await surface.init({ ...info, env: prepared.env, workerSlot: 0 });
+    const operation: OperationContext = { signal, timeoutMs: 10_000, runId: 'run', attemptId: 'a', origin: 'test' };
+    await surface.startAttempt({ attemptId: 'a', artifactsDir: tmpdir(), resolveSecret: () => Promise.reject(new Error('no secrets here')), signal, appLog: () => undefined, navigation: () => undefined, environment: () => undefined });
+    try {
+      expect(surface.shownTab().context).toBe(firstTab);
+      expect(surface.openTabs()).toHaveLength(1);
+      await surface.open(`${origin}/page`, operation);
+      expect(await surface.cookies(operation)).toContainEqual(expect.objectContaining({ name: 'profile', value: 'kept' }));
+    } finally {
+      await surface.dispose({ signal, timeoutMs: 5_000 });
+    }
+    const after = await attachBrowser({ target: { endpoint: chrome.http }, source: 'a test', timeoutMs: 30_000, signal });
+    try {
+      const { contexts } = await after.connection.send('browsingContext.getTree', { maxDepth: 0 });
+      expect(contexts.map((each) => each.context)).toContain(firstTab);
+      const { cookies } = await after.connection.send('storage.getCookies', { partition: { type: 'storageKey', userContext: 'default' } });
+      expect(cookies.map((each) => each.name)).toContain('profile');
+    } finally {
+      await after.close();
     }
   });
 

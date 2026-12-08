@@ -26,7 +26,16 @@ function fakeBrowser() {
     send: (text) => {
       const { id, method, params } = JSON.parse(text) as { id: number; method: string; params: Record<string, unknown> };
       sent.push({ method, params });
-      const result = method === 'browser.createUserContext' ? { userContext: `uc${(next += 1)}` } : method === 'browsingContext.create' ? { context: `tab${(next += 1)}` } : method === 'script.addPreloadScript' ? { script: 'preload' } : {};
+      const result =
+        method === 'browser.createUserContext'
+          ? { userContext: `uc${(next += 1)}` }
+          : method === 'browsingContext.create'
+            ? { context: `tab${(next += 1)}` }
+            : method === 'script.addPreloadScript'
+              ? { script: 'preload' }
+              : method === 'browsingContext.getTree'
+                ? { contexts: [{ context: 'first', userContext: 'default', url: 'https://example.test/', children: null, parent: null, originalOpener: null, clientWindow: 'w' }] }
+                : {};
       void Promise.resolve().then(() => receive(JSON.stringify({ type: 'success', id, result })));
     },
     onMessage: (handler) => {
@@ -213,13 +222,45 @@ describe('the surface over remote browsers', () => {
       expect(call.target).toEqual({ endpoint: `ws://127.0.0.1:9/${index + 1}` });
       await expect(call.reconnect!(signal)).resolves.toEqual({ endpoint: `ws://127.0.0.1:9/${index + 1}/again` });
       await worker.endAttempt(cleanup);
-      expect(browsers[index]!.calls('browser.removeUserContext')).toHaveLength(1);
       expect(browsers[index]!.state.closed).toBe(1);
     }
     expect(cloud.acquired).toEqual(['lease-1 for a1', 'lease-2 for a2']);
     expect(cloud.released).toEqual(['lease-1', 'lease-2']);
     await worker.dispose(cleanup);
     await runner.finish(finishInfo);
+  });
+
+  it("runs an attempt on its own browser in the default user context and first tab, and removes nothing of the browser's", async () => {
+    const cloud = provider('attempt');
+    const fake = fakeBrowser();
+    vi.mocked(attachBrowser).mockResolvedValueOnce(fake.browser);
+    const worker = new BidiSurface(resolveOptions({ browser: cloud.impl }));
+    await worker.init(initInfo((await new BidiSurface(resolveOptions({ browser: cloud.impl })).prepare(prepareInfo()) as { env: Record<string, string> }).env));
+    await worker.startAttempt(attempt('a1'));
+    expect(fake.calls('browser.createUserContext')).toEqual([]);
+    expect(fake.calls('browsingContext.create')).toEqual([]);
+    expect(fake.calls('script.addPreloadScript').every((call) => JSON.stringify(call.params['userContexts']) === '["default"]')).toBe(true);
+    expect(fake.calls('browsingContext.navigate').map((call) => call.params)).toEqual([{ context: 'first', url: 'about:blank', wait: 'complete' }]);
+    expect(worker.shownTab().context).toBe('first');
+    expect(worker.attemptUserContext()).toBe('default');
+    await worker.endAttempt(cleanup);
+    expect(fake.calls('browser.removeUserContext')).toEqual([]);
+    expect(fake.calls('browsingContext.close')).toEqual([]);
+    expect(fake.state.closed).toBe(1);
+    await worker.dispose(cleanup);
+  });
+
+  it('refuses app.clearState() and saved sessions on a browser per attempt, as the web engine does', async () => {
+    const cloud = provider('attempt');
+    const engine = bidi({ browser: cloud.impl });
+    await expect(engine.session?.reset?.({ signal, timeoutMs: 1_000 } as never)).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: expect.stringContaining('app.clearState() is unavailable with browser provider "fake-cloud" with scope "attempt"'),
+    });
+    expect(engine.state).toBeUndefined();
+    const reconnecting = bidi({ connect: { cdpEndpoint: () => 'ws://127.0.0.1:9/', reconnectEndpoint: () => 'ws://127.0.0.1:9/' } });
+    expect(reconnecting.state).toBeUndefined();
+    expect(bidi({ browser: provider('worker').impl }).state).toBeDefined();
   });
 
   it('attaches connect.cdpEndpoint once per worker, and again for an attempt that finds the browser gone', async () => {

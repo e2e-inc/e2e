@@ -82,6 +82,9 @@ import { NavigationWatch } from './action-settle.ts';
 const LAUNCH_TIMEOUT_MS = 60_000;
 /** The size a video takes when a window-sized viewport could not be measured. */
 const DEFAULT_WINDOW: ViewportSize = { width: 1280, height: 720 };
+/** WebDriver BiDi's id of a browser's default user context, the one a browser of the attempt's own runs it in. */
+const DEFAULT_USER_CONTEXT = 'default';
+
 /** How long the read that hands the trace an action's screen may take. */
 const TRACE_READ_MS = 1_000;
 
@@ -271,21 +274,18 @@ export class BidiSurface {
   }
 
   /**
-   * Ends an attempt that had a browser of its own: removes its user context,
-   * detaches, and gives the lease back, every step attempted whatever the
-   * earlier ones did.
+   * Ends an attempt that had a browser of its own: detaches, and gives the
+   * lease back, whatever the detach did. The attempt ran in the browser's
+   * default user context, which stays; the browser goes with the lease, or
+   * with whoever started it.
    */
-  private async endAttemptBrowser(remote: RemoteBrowsers, userContext: string | undefined, context: EngineCleanupContext): Promise<void> {
+  private async endAttemptBrowser(remote: RemoteBrowsers, context: EngineCleanupContext): Promise<void> {
     const browser = this.browser;
     this.browser = undefined;
     for (const stop of this.stopListening) stop();
     this.stopListening = [];
     this.unremoved.clear();
     try {
-      if (browser?.running === true && userContext !== undefined) {
-        const removal = browser.connection.send('browser.removeUserContext', { userContext });
-        await withTimeout(removal, Math.max(1, context.timeoutMs), () => new Error('removing the user context timed out')).catch(() => undefined);
-      }
       await browser?.close();
     } finally {
       await remote.endAttempt(context);
@@ -519,7 +519,7 @@ export class BidiSurface {
     this.downloads.clear();
     this.credentials.endAttempt();
     if (this.remote?.perAttempt === true) {
-      await this.endAttemptBrowser(this.remote, userContext, context);
+      await this.endAttemptBrowser(this.remote, context);
       return;
     }
     if (userContext !== undefined) this.unremoved.add(userContext);
@@ -554,13 +554,18 @@ export class BidiSurface {
    * Makes the attempt's user context, with the preload script, and its first
    * tab, for `generation`: once a newer one took over (the attempt ended, or
    * its state was cleared again), it removes what it made and changes nothing.
+   * An attempt with a browser of its own (a provider's `attempt` scope,
+   * `connect` with `reconnectEndpoint`) runs in that browser's default user
+   * context, on its first tab, as the web engine's does: a service can
+   * refuse new contexts, and a persistent profile lives in the default one.
    */
   private async openUserContext(generation: number): Promise<void> {
     const connection = this.connection();
     if (generation !== this.generation) throw superseded();
-    const { userContext } = await connection.send('browser.createUserContext', {});
+    const ownBrowser = this.remote?.perAttempt === true;
+    const userContext = ownBrowser ? DEFAULT_USER_CONTEXT : (await connection.send('browser.createUserContext', {})).userContext;
     if (generation !== this.generation) {
-      await this.removeUserContext(userContext).catch(() => undefined);
+      if (!ownBrowser) await this.removeUserContext(userContext).catch(() => undefined);
       throw superseded();
     }
     // From here the context is the surface's: whoever takes over removes it.
@@ -570,16 +575,36 @@ export class BidiSurface {
     await this.setup.install(connection, userContext);
     await this.network.attach(userContext);
     await this.downloads.allow(connection, userContext, this.remote?.downloads());
-    const tab = await this.newTab(generation);
+    const tab = ownBrowser ? await this.firstTab(generation) : await this.newTab(generation);
     if (generation !== this.generation) throw superseded();
     this.shown = tab;
     this.history.shown(tab);
   }
 
+  /**
+   * The browser's own first tab of its default user context, as the
+   * attempt's first tab instead of a second one beside it, which a hosted
+   * browser's live view and recording would show behind the test's. It is
+   * navigated to `about:blank` first, so its document runs the preload
+   * scripts as a new tab's does. A browser with no such tab gets a new one.
+   */
+  private async firstTab(generation: number): Promise<Tab> {
+    const { contexts } = await this.connection().send('browsingContext.getTree', { maxDepth: 0 });
+    const first = contexts.find((info) => info.userContext === DEFAULT_USER_CONTEXT);
+    if (first === undefined) return await this.newTab(generation);
+    if (generation !== this.generation) throw superseded();
+    await this.connection().send('browsingContext.navigate', { context: first.context, url: 'about:blank', wait: 'complete' });
+    return await this.takeTab(first.context, generation);
+  }
+
   /** Opens a blank tab in the attempt's user context, while `generation` holds it. */
   private async newTab(generation = this.generation): Promise<Tab> {
     if (generation !== this.generation) throw superseded();
-    const context = await this.createContext(false);
+    return await this.takeTab(await this.createContext(false), generation);
+  }
+
+  /** Makes `context` one of the attempt's tabs, sized and with its pointer at the corner, while `generation` holds it. */
+  private async takeTab(context: string, generation: number): Promise<Tab> {
     if (generation !== this.generation) throw superseded();
     const tab = new Tab(this.connection(), context);
     this.tabList.push(tab);
