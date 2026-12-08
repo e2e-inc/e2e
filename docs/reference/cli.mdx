@@ -264,12 +264,12 @@ bunx e2e init --yes --ci gitlab
 | Job | GitHub Actions | GitLab CI/CD |
 | --- | --- | --- |
 | Web | `ubuntu-latest`, with Chromium | The `node` image on GitLab's runners, with Chromium |
+| iOS | `macos-26`: builds the app, boots the image's iPhone 17 Pro on a pinned iOS runtime, installs the app | A self-managed Mac: creates a simulator of its own on a pinned runtime |
+| Android | `ubuntu-latest` with KVM: builds a release APK, runs it on an API 36 emulator | A self-managed Linux runner with KVM: boots an AVD named `e2e` |
 
 The web job installs Chromium with `e2e-web install` for `@e2e-dev/web`, and
 with [`e2e-bidi install`](/bidi#set-up) for `@e2e-dev/bidi`, each cached
 between runs.
-| iOS | `macos-26`: builds the app, boots the image's iPhone 17 Pro on a pinned iOS runtime, installs the app | A self-managed Mac: creates a simulator of its own on a pinned runtime |
-| Android | `ubuntu-latest` with KVM: builds a release APK, runs it on an API 36 emulator | A self-managed Linux runner with KVM: boots an AVD named `e2e` |
 
 | Service | File | Runs | Model key |
 | --- | --- | --- | --- |
