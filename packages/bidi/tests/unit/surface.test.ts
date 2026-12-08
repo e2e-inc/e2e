@@ -349,3 +349,48 @@ describe('BidiSurface dialogs', () => {
     await expect(again.viewportIntersection({ id: 'n1', revision: 'r' }, operation())).rejects.toThrow(/unhandled alert dialog/);
   });
 });
+
+describe('BidiSurface trace', () => {
+  /** A page whose read answers one document node, and whose user agent is `UA`. */
+  function readablePage(fake: ReturnType<typeof fakeBrowser>): void {
+    const meta = {
+      nodes: [{ parent: -1, role: 'document', name: null, labels: null, text: null, value: null, selection: null, inputPurpose: 'none', states: { checked: null, disabled: false, selected: null, expanded: null, pressed: null, focused: false, hidden: false, secure: false, readonly: null, empty: null }, level: null, attributes: {}, testId: null, rect: { x: 0, y: 0, width: 800, height: 600 }, origin: null }],
+      ids: ['1'],
+      truncated: false,
+      href: 'http://localhost/',
+      title: '',
+      baseURI: 'http://localhost/',
+      viewport: { width: 800, height: 600 },
+      selected: {},
+      invalid: {},
+    };
+    fake.answers.set('script.callFunction', () => ({ result: { type: 'success', realm: 'r', result: { type: 'array', value: [{ type: 'string', value: JSON.stringify(meta) }] } } }));
+    fake.answers.set('script.evaluate', () => ({ result: { type: 'success', realm: 'r', result: { type: 'string', value: 'UA/1' } } }));
+  }
+
+  /** A started surface whose attempt keeps every screen and environment fact it is handed. */
+  async function tracing() {
+    const fake = fakeBrowser();
+    readablePage(fake);
+    vi.mocked(launchBrowser).mockResolvedValue(fake.browser);
+    const surface = new BidiSurface(resolveOptions({ executablePath: process.execPath }));
+    await surface.init(initInfo);
+    const screens: unknown[] = [];
+    const facts: Record<string, string>[] = [];
+    await surface.startAttempt({ ...attempt, screen: (snapshot) => screens.push(snapshot), environment: (each) => facts.push({ ...each }) });
+    return { fake, surface, screens, facts };
+  }
+
+  it('hands the trace the screen after open, resize, and a tab switch or close', async () => {
+    const { surface, screens } = await tracing();
+    await surface.open('http://localhost/', operation());
+    expect(screens).toHaveLength(1);
+    await surface.resize({ width: 640, height: 480 }, operation());
+    expect(screens).toHaveLength(2);
+    await surface.openTab(operation());
+    await surface.switchTab(0, operation());
+    expect(screens).toHaveLength(3);
+    await surface.closeTab(1, operation());
+    expect(screens).toHaveLength(4);
+  });
+});

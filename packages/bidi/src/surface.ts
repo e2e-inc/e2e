@@ -557,6 +557,7 @@ export class BidiSurface {
         }),
       ),
     );
+    await this.traceShown();
   }
 
   /** `app.back()`: the shown tab's previous history entry, once it loaded. */
@@ -564,6 +565,7 @@ export class BidiSurface {
     this.failOnDialog();
     const tab = this.requireTab();
     await withBudget(operation, 'back', (budget) => tab.exclusive(() => tab.navigating(() => this.traverseHistory(tab, -1, budget))));
+    await this.traceShown();
   }
 
   /**
@@ -652,6 +654,7 @@ export class BidiSurface {
     await withBudget(operation, 'resize', async (budget) => {
       for (const tab of this.tabList) await budget.send(() => this.sizeTab(tab));
     });
+    await this.traceShown();
   }
 
   private async closeContext(tab: Tab): Promise<void> {
@@ -754,6 +757,12 @@ export class BidiSurface {
     } catch {
       // The trace is evidence; a read that fails or a sink that throws never fails the step.
     }
+  }
+
+  /** Hands the trace the screen the shown tab is left on, after a move of the session's (`open`, `back`, a tab switch or close, a resize), as after an action. */
+  private async traceShown(): Promise<void> {
+    const tab = this.shown;
+    if (tab !== undefined) await this.traceScreen(tab);
   }
 
   // --- acting ---
@@ -862,6 +871,7 @@ export class BidiSurface {
       if (tab.closed) throw new TestError('ACTION_FAILED', `tab ${String(index + 1)} closed while it was being shown`);
       this.shown = tab;
     });
+    await this.traceShown();
   }
 
   /** Closes the tab at `index`; the one before it is shown next. */
@@ -874,6 +884,7 @@ export class BidiSurface {
       await this.closeContext(tab);
       if (this.shown === tab) this.shown = this.tabList[Math.max(0, position - 1)];
     });
+    await this.traceShown();
   }
 
   /** The attempt's open tabs, in the order they opened. */
