@@ -40,7 +40,11 @@ function connectFailed(text: string, cause?: unknown): EngineError {
 /**
  * The DevTools WebSocket URL of `target`: a `ws:` or `wss:` endpoint as it
  * is, and an `http:` or `https:` one through its `/json/version`, as
- * Chromium serves it, asked with the same headers.
+ * Chromium serves it, asked with the same headers. Only the path of the
+ * `webSocketDebuggerUrl` it names is taken, on the endpoint's own host and
+ * port (`wss:` for `https:`): the handshake carries the same headers, which
+ * a response must not send to another origin, and Chromium behind a proxy
+ * names its own address there (`ws://localhost:9222/...`).
  */
 async function webSocketUrl(target: CdpTarget, signal: AbortSignal): Promise<string> {
   let url: URL;
@@ -66,7 +70,18 @@ async function webSocketUrl(target: CdpTarget, signal: AbortSignal): Promise<str
   }
   const debuggerUrl = typeof body === 'object' && body !== null ? (body as Record<string, unknown>).webSocketDebuggerUrl : undefined;
   if (typeof debuggerUrl !== 'string' || debuggerUrl === '') throw connectFailed(`${redactUrl(versionUrl.href)} names no webSocketDebuggerUrl`);
-  return debuggerUrl;
+  let named: URL;
+  try {
+    named = new URL(debuggerUrl);
+  } catch {
+    throw connectFailed(`${redactUrl(versionUrl.href)} names a webSocketDebuggerUrl that is not a URL`);
+  }
+  const socket = new URL(url);
+  socket.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  socket.pathname = named.pathname;
+  socket.search = named.search;
+  socket.hash = '';
+  return socket.href;
 }
 
 /** Sends one command on a transport with no connection on it yet and resolves with its result: the session's handshake. */
