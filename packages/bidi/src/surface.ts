@@ -66,6 +66,7 @@ import { BidiError } from './protocol/connection.ts';
 import { BidiNetwork } from './network.ts';
 import { locateInTab, observeTab, type ReadContext } from './read.ts';
 import { observeShown } from './observation.ts';
+import { tellUserAgent } from './environment.ts';
 import { captureState, readState, restoreState } from './state.ts';
 import type { ResolvedBidiOptions } from './options.ts';
 import { ROOT_ID, Tab, type NodeHome } from './tab.ts';
@@ -137,6 +138,8 @@ export class BidiSurface {
   readonly downloads = new DownloadTracker((origin) => (origin.userContext === undefined ? this.topLevelOf(origin.context) !== undefined : origin.userContext === this.userContext));
   private nextId = 1;
   private artifactCounter = 0;
+  /** Whether the attempt's environment line has the page's user agent, told once after its first navigation. */
+  private userAgentTold = false;
   private viewport: ViewportSize;
   private stopListening: (() => void)[] = [];
   /**
@@ -433,6 +436,7 @@ export class BidiSurface {
     this.attempt = context;
     this.artifactCounter = 0;
     this.recordings = 0;
+    this.userAgentTold = false;
     this.dialogs.reset();
     this.viewport = this.options.viewport;
     await this.openUserContext(generation);
@@ -557,6 +561,7 @@ export class BidiSurface {
         }),
       ),
     );
+    this.navigated(tab);
     await this.traceShown();
   }
 
@@ -763,6 +768,14 @@ export class BidiSurface {
   private async traceShown(): Promise<void> {
     const tab = this.shown;
     if (tab !== undefined) await this.traceScreen(tab);
+  }
+
+  /** After the attempt's first navigation, tells its environment line the user agent the page reports. */
+  private navigated(tab: Tab): void {
+    const attempt = this.attempt;
+    if (this.userAgentTold || attempt === undefined || this.browser?.running !== true) return;
+    this.userAgentTold = true;
+    tellUserAgent(this.browser.connection, tab.context, attempt.environment);
   }
 
   // --- acting ---
@@ -987,6 +1000,7 @@ export class BidiSurface {
         }),
       ),
     );
+    this.navigated(tab);
   }
 
   /** The title of the tab's document. */

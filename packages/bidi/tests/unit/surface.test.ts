@@ -393,4 +393,14 @@ describe('BidiSurface trace', () => {
     await surface.closeTab(1, operation());
     expect(screens).toHaveLength(4);
   });
+
+  it("adds the page's user agent to the environment line after the first navigation", async () => {
+    const { surface, facts } = await tracing();
+    expect(facts).toEqual([{ browser: 'chromium 1' }]);
+    await surface.open('http://localhost/', operation());
+    await vi.waitFor(() => expect(facts).toContainEqual({ 'user agent': 'UA/1' }));
+    await surface.open('http://localhost/again', operation());
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(facts.filter((each) => 'user agent' in each)).toHaveLength(1);
+  });
 });
