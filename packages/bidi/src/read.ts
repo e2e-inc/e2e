@@ -254,6 +254,7 @@ function hasFrame(expression: LocatorExpression): boolean {
     case 'frame':
       return true;
     case 'query':
+    case 'selector':
       return expression.scope !== undefined && hasFrame(expression.scope);
     case 'filter':
       return hasFrame(expression.source) || (expression.has !== undefined && hasFrame(expression.has)) || (expression.hasNot !== undefined && hasFrame(expression.hasNot));
@@ -261,8 +262,6 @@ function hasFrame(expression: LocatorExpression): boolean {
       return hasFrame(expression.source);
     case 'union':
       return hasFrame(expression.left) || hasFrame(expression.right);
-    case 'selector':
-      return false;
   }
 }
 
@@ -385,12 +384,11 @@ function framesAlong(expression: LocatorExpression): readonly string[] {
       return left;
     }
     case 'query':
+    case 'selector':
       return expression.scope === undefined ? [] : framesAlong(expression.scope);
     case 'filter':
     case 'index':
       return framesAlong(expression.source);
-    case 'selector':
-      return [];
     case 'frame':
       return [expression.selector, ...framesAlong(expression.source)];
   }

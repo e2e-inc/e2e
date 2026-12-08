@@ -110,6 +110,14 @@ test.describe('selector syntax', { platforms: ['web'] }, () => {
     expect(await ids(browser.locator('div >> p', { within: browser.locator('#s1') }))).toEqual(['p1', 'p2', 'p3']);
   });
 
+  test('runs a scoped selector inside the frame of its within locator', async ({ browser }) => {
+    const inner = content('<section><p id=inside>Inside</p></section><p id=beside>Beside</p>');
+    await browser.goto(content(`<section><p id=outside>Outside</p></section><iframe id=f src="${inner}"></iframe>`));
+    const within = browser.frameLocator('#f').locator('section');
+    await expect(browser.locator('p', { within })).toHaveCount(1);
+    expect(await ids(browser.locator('p', { within }))).toEqual(['inside']);
+  });
+
   test('crosses open shadow roots but not closed ones', async ({ browser }) => {
     await browser.goto(content(`
       <div id=open-host></div>

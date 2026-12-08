@@ -256,9 +256,26 @@ describe('locateInTab', () => {
         nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'form' }), node({ parent: 1, role: 'button', name: 'Pay' }), node({ parent: 0, role: 'button', name: 'Cancel' })],
         ids: ['3', '4', '5', '6'],
         selected: { '#f': [], form: ['4'] },
+        scoped: { button: (scopes) => ({ ids: scopes.includes('4') ? ['5'] : [], unlisted: 0 }) },
       },
     });
   }
+
+  it('runs a selector scoped to a frame locator inside that frame', async () => {
+    const expression: LocatorExpression = { kind: 'selector', selector: 'button', scope: { kind: 'frame', selector: '#f', source: { kind: 'selector', selector: 'form' } } };
+    const { nodes } = await locateInTab(new Tab(new BidiConnection(framedPage()), 'top'), readContext(), expression, Date.now() + 5_000);
+    expect(nodes.map((found) => found.name)).toEqual(['Pay']);
+  });
+
+  it('refuses a selector scoped to or() of locators through different frames', async () => {
+    const union: LocatorExpression = {
+      kind: 'union',
+      left: { kind: 'frame', selector: '#f', source: { kind: 'selector', selector: 'form' } },
+      right: { kind: 'frame', selector: '#missing', source: { kind: 'selector', selector: 'form' } },
+    };
+    const expression: LocatorExpression = { kind: 'selector', selector: 'button', scope: union };
+    await expect(locateInTab(new Tab(new BidiConnection(framedPage()), 'top'), readContext(), expression, Date.now() + 5_000)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: /same document/ });
+  });
 
   it('answers a query scoped to a frame locator in the frame document', async () => {
     const expression: LocatorExpression = { ...button, scope: { kind: 'frame', selector: '#f', source: { kind: 'selector', selector: 'form' } } };
