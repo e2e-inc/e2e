@@ -585,7 +585,9 @@ pnpm --filter @e2e-dev/testbed run test:headed
   from the repository root (README, `skills/e2e`, the English docs pages, the
   sibling manifests behind `sibling-versions.json`), so a change there misses
   the cache. A build step that reads a new file outside its package adds it
-  to the task's `inputs`, or turbo restores a stale `dist`.
+  to the task's `inputs`, or turbo restores a stale `dist`. The same goes
+  for a `typecheck` that imports another package's sources by path:
+  `apps/dom-conformance` does, so its `turbo.json` turns its cache off.
 - `test` tasks are never cached (`cache: false`): they read Chromium,
   devices, and model keys that no hash covers. `envMode` is `loose`, so every
   task sees the whole environment.
