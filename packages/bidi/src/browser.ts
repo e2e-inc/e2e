@@ -35,6 +35,7 @@ import { decodeEvaluation, evaluationDeclaration, localValue, pageFunctionSource
 import type { BidiBrowser, BidiBrowserExpectation, BidiBrowserTab, Cookie, CookieFilter, FrameScreen } from './fixtures.ts';
 import { hasKey } from './input.ts';
 import { unsupported } from './errors.ts';
+import { gotoNetworkIdle, networkMembers } from './network-fixture.ts';
 import { isSize } from './options.ts';
 import type { BidiSurface, BrowserCookie } from './surface.ts';
 import type { Tab } from './tab.ts';
@@ -200,7 +201,13 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
     if (values.some((value) => typeof value !== 'number' || !Number.isFinite(value))) throw new TestError('INVALID_ARGUMENT', `browser.mouse.${call} takes two numbers`);
   };
 
+  const network = networkMembers(
+    { network: surface.network, shownTab: () => surface.shownTab(), browserName: () => surface.identity().name, projectRoot: () => surface.projectDir(), failOnDialog: () => surface.failOnDialog() },
+    context,
+  );
+
   const browser: Omit<BidiBrowser, keyof Expectable<BidiBrowserExpectation>> = {
+    ...network.members,
     get name() {
       return surface.identity().name as BidiBrowser['name'];
     },
@@ -210,15 +217,18 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
     async goto(url, options) {
       rejectUnknownOptions('browser.goto', options, ['waitUntil', 'timeout']);
       const waitUntil = options?.waitUntil ?? 'load';
-      if (waitUntil !== 'load' && waitUntil !== 'domcontentloaded') {
-        throw new TestError('INVALID_ARGUMENT', `browser.goto({ waitUntil }) takes 'load' or 'domcontentloaded' on a bidi() target, not ${JSON.stringify(waitUntil)}`);
+      if (waitUntil !== 'load' && waitUntil !== 'domcontentloaded' && waitUntil !== 'networkidle') {
+        throw new TestError('INVALID_ARGUMENT', `browser.goto({ waitUntil }) takes 'load', 'domcontentloaded', or 'networkidle', not ${JSON.stringify(waitUntil)}`);
       }
       const resolved = context.app.resolveUrl(url);
-      await surface.navigate(surface.shownTab(), resolved, waitUntil === 'load' ? 'complete' : 'interactive', navigationOperation('browser.goto', options));
+      const tab = surface.shownTab();
+      if (waitUntil === 'networkidle') return await gotoNetworkIdle(surface, surface.network, tab, resolved, navigationOperation('browser.goto', options));
+      await surface.network.navigating(tab, () => surface.navigate(tab, resolved, waitUntil === 'load' ? 'complete' : 'interactive', navigationOperation('browser.goto', options)));
     },
     async reload(options) {
       rejectUnknownOptions('browser.reload', options, ['timeout']);
-      await surface.reload(surface.shownTab(), navigationOperation('browser.reload', options));
+      const tab = surface.shownTab();
+      await surface.network.navigating(tab, () => surface.reload(tab, navigationOperation('browser.reload', options)));
     },
     async back(options) {
       rejectUnknownOptions('browser.back', options, ['timeout']);
@@ -361,6 +371,7 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
     },
   };
   return context.fixture('browser', context.expectable(browser, () => context.fixture('expect', expectation(false), matchers)), {
+    ...network.operations,
     goto: { ...navigationCall, label: (url) => String(url) },
     reload: navigationCall,
     back: navigationCall,

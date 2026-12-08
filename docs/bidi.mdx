@@ -138,6 +138,7 @@ members below.
 | Navigation | `goto`, `reload`, `back`, `forward`, `url`, `title`, `waitForURL` |
 | Page | `locator`, `frameLocator`, `evaluate` |
 | Input | `keyboard.press`, `down`, `up`, `type`; `mouse.move`, `wheel`, `down`, `up` |
+| Network | `route`, `unroute`, `unrouteAll`, `waitForRequest`, `waitForResponse`, `setNetwork('offline')`, `goto({ waitUntil: 'networkidle' })` |
 | Cookies | `cookies`, `setCookies`, `clearCookies` |
 | Tabs and dialogs | `tabs`, `newTab`, `waitForPopup`, `onDialog` |
 | Viewport | `setViewport` |
@@ -149,8 +150,10 @@ See [Authentication](/authentication).
 
 ### Not supported yet
 
-- `browser.route()` and other network interception, `browser.clock`, video,
-  and downloads
+- `browser.clock`, video, and downloads
+- `request.postData` of a navigation POST a route holds on Chromium is
+  `undefined`: the browser doesn't send that body to a route
+  ([puppeteer#15607](https://github.com/puppeteer/puppeteer/issues/15607))
 - `app.permissions`, emulation (geolocation, locale, color scheme), and
   hosted browser providers
 - An HTML drag starts in the page: the drag events it fires aren't trusted,
@@ -165,6 +168,12 @@ Chromium can see a different result there:
 - After a tap opens a `<select>`, the next tap closes its list and reaches
   nothing else.
 - A key pressed while Alt is held still types its character.
+- `route.continue({ url })` fails with `UNSUPPORTED_CAPABILITY`: Firefox
+  can't send a held request to another URL
+  ([Bugzilla 2014825](https://bugzilla.mozilla.org/show_bug.cgi?id=2014825)).
+- A failed request reports Firefox's own error text: an aborted navigation
+  fails with `NS_ERROR_ABORT`, not `net::ERR_FAILED`, and a refused
+  `fetch()` rejects with `NetworkError when attempting to fetch resource.`
 
 ## Next
 

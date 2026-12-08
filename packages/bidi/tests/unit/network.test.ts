@@ -1,0 +1,234 @@
+/** The attempt's network over a scripted browser: routes, redirect hops, waits, idle, and the app log's network lines. */
+
+import { Deadline, type AppLogEntry } from '@e2e-dev/core/engine';
+import { describe, expect, it } from 'vitest';
+import { BidiNetwork, type RequestRecord } from '../../src/network.ts';
+import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
+import { toRoutePattern } from '../../src/route-pattern.ts';
+import { RouteTable, storedRoute } from '../../src/routes.ts';
+import { Tab } from '../../src/tab.ts';
+import type { WebRoute } from '../../src/fixtures.ts';
+
+/** A command the fake browser received. */
+interface Sent {
+  readonly method: string;
+  readonly params: Record<string, unknown>;
+}
+
+/** A browser that answers every command with an empty result, and sends the events a test emits. */
+function fakeBrowser() {
+  const sent: Sent[] = [];
+  let receive: (message: string) => void = () => undefined;
+  const transport: BidiTransport = {
+    send: (text) => {
+      const { id, method, params } = JSON.parse(text) as { id: number; method: string; params: Record<string, unknown> };
+      sent.push({ method, params });
+      const result = method === 'network.addIntercept' ? { intercept: 'i1' } : method === 'network.addDataCollector' ? { collector: 'c1' } : {};
+      void Promise.resolve().then(() => receive(JSON.stringify({ type: 'success', id, result })));
+    },
+    onMessage: (handler) => {
+      receive = handler;
+    },
+    onClose: () => undefined,
+    close: () => undefined,
+  };
+  const connection = new BidiConnection(transport);
+  return {
+    connection,
+    sent,
+    emit: (method: string, params: unknown) => receive(JSON.stringify({ type: 'event', method, params })),
+    calls: (method: string) => sent.filter((each) => each.method === method),
+  };
+}
+
+/** A network over the fake browser, with one tab `tab1` and the app log lines it wrote. */
+async function setup(browserName = 'chromium') {
+  const browser = fakeBrowser();
+  const tab = new Tab(browser.connection, 'tab1');
+  const log: AppLogEntry[] = [];
+  const network = new BidiNetwork({
+    connection: () => browser.connection,
+    tabOf: (context) => (context === 'tab1' || context === 'frame1' ? tab : undefined),
+    userContext: () => 'uc1',
+    browserName: () => browserName,
+    appLog: (entry) => log.push(entry),
+  });
+  await network.follow(browser.connection);
+  return { ...browser, tab, network, log };
+}
+
+/** A `network.beforeRequestSent` event's parameters. */
+function requestEvent(id: string, url: string, options: { method?: string; headers?: Record<string, string>; redirectCount?: number; blocked?: boolean; context?: string; navigation?: string | null; destination?: string; initiatorType?: string | null } = {}) {
+  return {
+    context: options.context ?? 'tab1',
+    isBlocked: options.blocked ?? false,
+    navigation: options.navigation ?? null,
+    redirectCount: options.redirectCount ?? 0,
+    timestamp: 0,
+    ...(options.blocked === true ? { intercepts: ['i1'] } : {}),
+    request: {
+      request: id,
+      url,
+      method: options.method ?? 'GET',
+      headers: Object.entries(options.headers ?? {}).map(([name, value]) => ({ name, value: { type: 'string', value } })),
+      cookies: [],
+      headersSize: 0,
+      bodySize: null,
+      destination: options.destination ?? '',
+      initiatorType: options.initiatorType ?? null,
+      timings: {},
+    },
+  };
+}
+
+/** A response event's parameters for request `id`. */
+function responseEvent(id: string, url: string, status = 200, statusText = 'OK') {
+  return {
+    ...requestEvent(id, url),
+    response: { url, protocol: 'http/1.1', status, statusText, fromCache: false, headers: [], mimeType: 'text/html', bytesReceived: 0, headersSize: 0, bodySize: 0, content: { size: 0 } },
+  };
+}
+
+/** Lets the fake browser's replies and the handlers they wake run. */
+async function settle(): Promise<void> {
+  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
+}
+
+/** A route over `pattern` that records the order it ran in and decides with `decide`. */
+function route(network: BidiNetwork, pattern: string, decide: (route: WebRoute) => Promise<void>) {
+  const wire = toRoutePattern('browser.route', pattern);
+  return storedRoute(wire, (url) => pattern === '**/*' || url.endsWith(pattern.replace('**', '')), decide, {
+    network,
+    browserName: () => 'chromium',
+    projectRoot: () => process.cwd(),
+    resolveUrl: (url) => new URL(url, 'http://app.test/').href,
+    actionTimeout: () => 1000,
+  });
+}
+
+describe('routes', () => {
+  it('runs routes newest first, falls back down the chain, and continues a request no route decided', async () => {
+    const { network, emit, calls } = await setup();
+    const table = new RouteTable(network);
+    const ran: number[] = [];
+    await table.add(route(network, '**/*', async (each) => { ran.push(1); await each.fallback(); }));
+    await table.add(route(network, '**/page.html', async (each) => { ran.push(2); await each.fallback(); }));
+    expect(calls('network.addIntercept')).toHaveLength(1);
+    emit('network.beforeRequestSent', requestEvent('r1', 'http://app.test/page.html', { blocked: true }));
+    await settle();
+    expect(ran).toEqual([2, 1]);
+    expect(calls('network.continueRequest')).toEqual([{ method: 'network.continueRequest', params: { request: 'r1' } }]);
+  });
+
+  it('fulfills with the derived content type and the CORS headers a cross-origin request needs', async () => {
+    const { network, emit, calls } = await setup();
+    const table = new RouteTable(network);
+    await table.add(route(network, '**/*', (each) => each.fulfill({ status: 201, json: { ok: true } })));
+    emit('network.beforeRequestSent', requestEvent('r1', 'http://api.test/cars', { blocked: true, headers: { Origin: 'http://app.test' } }));
+    await settle();
+    const provided = calls('network.provideResponse')[0];
+    if (provided === undefined) throw new Error('no response provided');
+    const headers = Object.fromEntries((provided.params['headers'] as { name: string; value: { value: string } }[]).map((header) => [header.name, header.value.value]));
+    expect(provided.params).toMatchObject({ request: 'r1', statusCode: 201, reasonPhrase: 'Created', body: { type: 'base64', value: Buffer.from('{"ok":true}').toString('base64') } });
+    expect(headers).toEqual({ 'content-type': 'application/json', 'access-control-allow-origin': 'http://app.test', 'access-control-allow-credentials': 'true', vary: 'Origin' });
+  });
+
+  it('answers a CORS preflight for a routed request itself, and lets one for an unrouted request through', async () => {
+    const { network, emit, calls } = await setup();
+    const table = new RouteTable(network);
+    await table.add(route(network, '**/cars', (each) => each.continue()));
+    const preflight = { method: 'OPTIONS', blocked: true, headers: { origin: 'http://app.test', 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type' } };
+    emit('network.beforeRequestSent', requestEvent('r1', 'http://api.test/cars', preflight));
+    emit('network.beforeRequestSent', requestEvent('r2', 'http://api.test/other', preflight));
+    await settle();
+    expect(calls('network.provideResponse').map((call) => [call.params['request'], call.params['statusCode']])).toEqual([['r1', 204]]);
+    expect(calls('network.continueRequest').map((call) => call.params['request'])).toEqual(['r2']);
+  });
+
+  it('latches a handler that decides nothing and aborts its request', async () => {
+    const { network, emit, calls } = await setup();
+    const table = new RouteTable(network);
+    await table.add(route(network, '**/*', () => Promise.resolve()));
+    emit('network.beforeRequestSent', requestEvent('r1', 'http://app.test/', { blocked: true }));
+    await settle();
+    expect(calls('network.failRequest').map((call) => call.params['request'])).toEqual(['r1']);
+    expect(() => network.failOnLatched()).toThrow('route handler returned without calling fulfill, continue, fallback, or abort');
+    expect(() => network.failOnLatched()).not.toThrow();
+  });
+
+  it('changes every redirect hop the way a continue changed the request, and the cookie a route set is never sent', async () => {
+    const { network, emit, calls } = await setup();
+    const table = new RouteTable(network);
+    await table.add(route(network, '**/*', (each) => each.continue({ headers: { ...each.request.headers, custom: 'value', cookie: 'override', foo: undefined } })));
+    const headers = { accept: '*/*', foo: 'a', cookie: 'kept=1' };
+    emit('network.beforeRequestSent', requestEvent('r1', 'http://app.test/redirect', { blocked: true, headers }));
+    await settle();
+    emit('network.beforeRequestSent', requestEvent('r1', 'http://app.test/echo', { blocked: true, headers, redirectCount: 1 }));
+    await settle();
+    const sent = calls('network.continueRequest').map((call) => Object.fromEntries((call.params['headers'] as { name: string; value: { value: string } }[]).map((header) => [header.name, header.value.value])));
+    expect(sent[0]).toEqual({ accept: '*/*', custom: 'value' });
+    expect(sent[1]).toEqual({ accept: '*/*', cookie: 'kept=1', custom: 'value' });
+  });
+
+  it('stops the intercept once the last route is gone', async () => {
+    const { network, calls } = await setup();
+    const table = new RouteTable(network);
+    await table.add(route(network, '**/*', (each) => each.continue()));
+    await table.remove(() => true);
+    expect(calls('network.removeIntercept')).toEqual([{ method: 'network.removeIntercept', params: { intercept: 'i1' } }]);
+  });
+});
+
+describe('requests', () => {
+  it('leaves Firefox fetching the site icon to the browser, and the fragment off a request URL', async () => {
+    const { network, emit, calls } = await setup('firefox');
+    const seen: RequestRecord[] = [];
+    network.onRequest((record) => seen.push(record));
+    await new RouteTable(network).add(route(network, '**/*', (each) => each.abort()));
+    emit('network.beforeRequestSent', requestEvent('r1', 'http://app.test/favicon.ico', { blocked: true, destination: 'image' }));
+    emit('network.beforeRequestSent', requestEvent('r2', 'http://app.test/page.html#top', { headers: { Host: 'app.test', Accept: '*/*' } }));
+    await settle();
+    expect(calls('network.continueRequest').map((call) => call.params['request'])).toEqual(['r1']);
+    expect(seen.map((record) => [record.url, record.headers])).toEqual([['http://app.test/page.html', { accept: '*/*' }]]);
+  });
+
+  it('waits for the network to stay quiet 500ms after the last request of the tab ended', async () => {
+    const { network, emit, tab } = await setup();
+    const since = network.mark();
+    emit('network.beforeRequestSent', requestEvent('r1', 'http://app.test/data.json', { context: 'frame1' }));
+    await settle();
+    const started = Date.now();
+    const idle = network.waitForIdle(tab, since, new Deadline(5_000), new AbortController().signal, 'browser.goto');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const ended = Date.now();
+    emit('network.responseCompleted', responseEvent('r1', 'http://app.test/data.json'));
+    await idle;
+    expect(Date.now() - ended).toBeGreaterThanOrEqual(500);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(700);
+  });
+
+  it('times out an idle wait naming what is still open', async () => {
+    const { network, emit, tab } = await setup();
+    const since = network.mark();
+    emit('network.beforeRequestSent', requestEvent('r1', 'http://app.test/never'));
+    await settle();
+    await expect(network.waitForIdle(tab, since, new Deadline(200), new AbortController().signal, 'browser.goto')).rejects.toThrow(
+      'timed out in browser.goto waiting for the network to go idle: 1 request still open (http://app.test/never)',
+    );
+  });
+
+  it('logs failed requests and error responses, not cancellations or a missing favicon', async () => {
+    const { emit, log } = await setup();
+    emit('network.fetchError', { ...requestEvent('r1', 'http://app.test/api'), errorText: 'net::ERR_CONNECTION_REFUSED' });
+    emit('network.fetchError', { ...requestEvent('r2', 'http://app.test/old'), errorText: 'net::ERR_ABORTED' });
+    emit('network.responseCompleted', responseEvent('r3', 'http://app.test/missing', 404, 'Not Found'));
+    emit('network.responseCompleted', responseEvent('r4', 'http://app.test/favicon.ico', 404, 'Not Found'));
+    emit('network.responseCompleted', responseEvent('r5', 'http://app.test/boom', 500, 'Internal Server Error'));
+    await settle();
+    expect(log).toEqual([
+      { source: 'network', level: 'error', text: 'GET http://app.test/api net::ERR_CONNECTION_REFUSED' },
+      { source: 'network', level: 'warning', text: 'GET http://app.test/missing 404 Not Found' },
+      { source: 'network', level: 'error', text: 'GET http://app.test/boom 500 Internal Server Error' },
+    ]);
+  });
+});

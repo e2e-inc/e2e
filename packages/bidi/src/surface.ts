@@ -56,6 +56,7 @@ import { doctorBrowser, ensureBrowser, installedExecutable, pinnedVersion } from
 import { launchBrowser, type LaunchedBrowser } from './launch/launch.ts';
 import { installPreloadScripts } from './page-lib.ts';
 import { BidiError } from './protocol/connection.ts';
+import { BidiNetwork } from './network.ts';
 import { locateInTab, observeTab, type ReadContext } from './read.ts';
 import { captureState, readState, restoreState } from './state.ts';
 import type { ResolvedBidiOptions } from './options.ts';
@@ -108,6 +109,20 @@ export class BidiSurface {
   /** Tabs the engine opened for itself (a restore's storage seeding): never the attempt's. */
   private readonly ownContexts = new Set<string>();
   private readonly dialogs = new DialogRouter();
+  /** The attempt's requests and responses, routes, and offline state. */
+  readonly network: BidiNetwork = new BidiNetwork({
+    connection: () => this.connection(),
+    tabOf: (context) => this.topLevelOf(context),
+    userContext: () => this.userContext,
+    browserName: () => this.options.browser,
+    appLog: (entry) => {
+      try {
+        this.attempt?.appLog(entry);
+      } catch {
+        // The harness's sink never fails a page event.
+      }
+    },
+  });
   private nextId = 1;
   private artifactCounter = 0;
   private viewport: ViewportSize;
@@ -222,6 +237,7 @@ export class BidiSurface {
     await connection.send('session.subscribe', { events: EVENTS });
     // A file chooser a control opens, which `setInputFiles` waits for; a browser without the event leaves such controls unsupported.
     await connection.send('session.subscribe', { events: ['input.fileDialogOpened'] }).catch(() => undefined);
+    this.stopListening.push(...(await this.network.follow(connection)));
     this.stopListening.push(
       connection.on('browsingContext.contextCreated', (info) => {
         if (info.parent !== null && info.parent !== undefined) {
@@ -346,6 +362,7 @@ export class BidiSurface {
     this.ownContexts.clear();
     this.attempt = undefined;
     this.dialogs.reset();
+    await this.network.detach().catch(() => undefined);
     if (userContext !== undefined) this.unremoved.add(userContext);
     if (this.unremoved.size === 0 || this.browser?.running !== true) return;
     const removals = Promise.allSettled([...this.unremoved].map((each) => this.removeUserContext(each)));
@@ -370,6 +387,7 @@ export class BidiSurface {
   /** A dialog the test's last step opened has no next step to fail: the attempt fails with it, as a step would. */
   async settleAttempt(context: EngineCleanupContext): Promise<void> {
     await answerWithin(this.dialogs.settled(), context.timeoutMs);
+    await this.network.settled(context.timeoutMs);
     this.failOnDialog();
   }
 
@@ -389,6 +407,7 @@ export class BidiSurface {
     // From here the context is the surface's: whoever takes over removes it.
     this.userContext = userContext;
     await installPreloadScripts(connection, userContext);
+    await this.network.attach(userContext);
     const tab = await this.newTab(generation);
     if (generation !== this.generation) throw superseded();
     this.shown = tab;
@@ -649,6 +668,7 @@ export class BidiSurface {
   failOnDialog(): void {
     const unhandled = this.dialogs.take();
     if (unhandled !== undefined) throw unhandled;
+    this.network.failOnLatched();
   }
 
   private requireTab(): Tab {
@@ -809,6 +829,11 @@ export class BidiSurface {
   }
 
   // --- what the fixture asks ---
+
+  /** The project root, which a route's `fulfill({ path })` resolves against. */
+  projectDir(): string {
+    return this.projectRoot;
+  }
 
   /** The browser's name and version. */
   identity(): { readonly name: string; readonly version: string } {

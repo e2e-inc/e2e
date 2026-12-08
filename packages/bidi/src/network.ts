@@ -1,0 +1,667 @@
+/**
+ * The attempt's network, as WebDriver BiDi's `network` module tells it: every
+ * request the attempt's tabs and their frames send, the responses they get,
+ * and the failures. It feeds the app log the requests that failed and the
+ * responses with an error status, answers `waitForRequest` and
+ * `waitForResponse`, counts what is still in flight for `networkidle`, holds
+ * the requests a test route intercepts until the route decides, and takes
+ * the attempt offline.
+ */
+
+import { Deadline, EngineError, pollCondition, TestError, withTimeout, type AppLogEntry } from '@e2e-dev/core/engine';
+import { cookieMatchesUrl } from './cookies.ts';
+import { unsupported } from './errors.ts';
+import { BidiError, type BidiConnection, type BidiEventParams } from './protocol/connection.ts';
+import type { Tab } from './tab.ts';
+
+/** The network events the attempt's requests are read from. */
+const NETWORK_EVENTS: [string, ...string[]] = ['network.beforeRequestSent', 'network.responseStarted', 'network.responseCompleted', 'network.fetchError'];
+
+/** How long the network must stay quiet for `networkidle`, as Playwright counts it. */
+const IDLE_MS = 500;
+/** The largest body the data collector keeps, request or response. */
+const MAX_COLLECTED_BYTES = 50 * 1024 * 1024;
+/**
+ * How long a request body read may take. Chromium never answers one for a
+ * navigation POST it holds at an intercept (puppeteer#15607), so the read
+ * gives up and the request goes on without its body.
+ */
+const REQUEST_BODY_READ_MS = 2_000;
+
+type RequestData = BidiEventParams<'network.beforeRequestSent'>['request'];
+type ResponseData = BidiEventParams<'network.responseStarted'>['response'];
+type Header = RequestData['headers'][number];
+
+/** What the network needs of the surface it serves. */
+export interface NetworkHost {
+  /** The live protocol connection; throws when the browser is gone. */
+  connection(): BidiConnection;
+  /** The attempt's tab a browsing context belongs to, its own or a frame's. */
+  tabOf(context: string): Tab | undefined;
+  /** The attempt's user context, while an attempt runs. */
+  userContext(): string | undefined;
+  /** The browser the engine launched. */
+  browserName(): string;
+  /** Takes one app log entry; never throws. */
+  appLog(entry: AppLogEntry): void;
+}
+
+/** One request a page of the attempt sent, as the browser reported it before it went out. */
+export interface RequestRecord {
+  /** The browser's request id; a redirect keeps it. */
+  readonly id: string;
+  readonly tab: Tab;
+  /** The browsing context that sent it: the tab's, or one of its frames'. */
+  readonly context: string;
+  /** Whether it loads a document of `context`. */
+  readonly navigation: boolean;
+  /** Which hop of a redirect chain this is: 0 for the request the page made. */
+  readonly redirectCount: number;
+  readonly url: string;
+  readonly method: string;
+  /** Request headers, lower-cased names; the cookies the browser adds are folded in as `cookie`. */
+  readonly headers: Readonly<Record<string, string>>;
+  /** The headers as the browser listed them, for a continue that keeps them. */
+  readonly rawHeaders: readonly Header[];
+  /** Whether the request carries a body. */
+  readonly hasBody: boolean;
+  /** The body as Chromium puts it on the event, when it is short enough to. */
+  readonly inlinePostData: string | undefined;
+  /** The order the request started in, for an idle wait that ignores what an earlier document left running. */
+  readonly sequence: number;
+}
+
+/** One response a request got, as its headers arrived. */
+export interface ResponseRecord {
+  readonly request: RequestRecord;
+  readonly url: string;
+  readonly status: number;
+  readonly statusText: string;
+  /** Response headers, lower-cased names, several values of one name joined. */
+  readonly headers: Readonly<Record<string, string>>;
+  /** Resolves with the response's body bytes, or rejects with what kept the browser from reading it. */
+  body(): Promise<Buffer>;
+}
+
+/** A request held at the intercept: what a route reads, and the decisions the browser takes for it. */
+export interface InterceptedRequest {
+  readonly record: RequestRecord;
+  /** The request body as text, when it has one the browser could read. */
+  readonly postData: string | undefined;
+}
+
+/** What decides a request held at the intercept: the routes, newest first. */
+export type InterceptDispatcher = (request: InterceptedRequest) => Promise<void>;
+
+/** What a continue changed of a request's headers: the ones it set to another value, and the ones it dropped. */
+interface HeaderChange {
+  readonly set: readonly Header[];
+  readonly dropped: ReadonlySet<string>;
+}
+
+/** A request the network watches until it ends, for an idle wait. */
+interface InFlight {
+  readonly record: RequestRecord;
+  ended: boolean;
+}
+
+/** One hop's response, kept until its body is read or the request ends. */
+interface Hop {
+  readonly done: Promise<string | undefined>;
+  finish(failure: string | undefined): void;
+}
+
+export class BidiNetwork {
+  private sequence = 0;
+  private readonly inFlight = new Map<string, InFlight>();
+  /** When a request of each tab last ended, which an idle wait counts its quiet from. */
+  private readonly lastEnded = new WeakMap<Tab, number>();
+  private readonly hops = new Map<string, Hop>();
+  private readonly requestListeners = new Set<(record: RequestRecord) => void>();
+  private readonly responseListeners = new Set<(response: ResponseRecord) => void>();
+  /** Bodies a route fulfilled a request with, which the browser may not keep: by request id. */
+  private readonly provided = new Map<string, Buffer>();
+  private intercept: string | undefined;
+  private intercepting: Promise<string> | undefined;
+  private collector: string | undefined;
+  private collecting: Promise<string | undefined> | undefined;
+  private offline = false;
+  private dispatcher: InterceptDispatcher | undefined;
+  /** Failures of route handlers no step awaited, the first of which fails the next step. */
+  private readonly failures: Error[] = [];
+  /** Route handlers still running, which the attempt's end waits for. */
+  private readonly running = new Set<Promise<unknown>>();
+  /** What a route's continue changed of a request's headers, by request id, for each redirect hop to change the same way. */
+  private readonly headerChanges = new Map<string, HeaderChange>();
+  /** URLs of navigation requests a route aborted, by tab, for the step whose navigation failed for it. */
+  private readonly routeAborts = new WeakMap<Tab, string>();
+
+  constructor(private readonly host: NetworkHost) {}
+
+  /** Subscribes to the network events and routes them; returns what stops listening. */
+  async follow(connection: BidiConnection): Promise<(() => void)[]> {
+    await connection.send('session.subscribe', { events: NETWORK_EVENTS });
+    return [
+      connection.on('network.beforeRequestSent', (event) => this.requestSent(event)),
+      connection.on('network.responseStarted', (event) => this.responseStarted(event)),
+      connection.on('network.responseCompleted', (event) => {
+        if (event.response.status < 300 || event.response.status >= 400) this.headerChanges.delete(event.request.request);
+        this.ended(event.request.request, event.redirectCount, undefined);
+        this.reportResponse(event.request, event.response);
+      }),
+      connection.on('network.fetchError', (event) => {
+        this.headerChanges.delete(event.request.request);
+        this.ended(event.request.request, event.redirectCount, event.errorText);
+        this.reportFailure(event.request, event.errorText);
+      }),
+      connection.on('browsingContext.contextDestroyed', (event) => {
+        // A frame or tab that went away takes its requests with it, whether or not the browser says they failed.
+        for (const [id, flight] of this.inFlight) {
+          if (flight.record.context === event.context || flight.record.tab.context === event.context) this.forget(id);
+        }
+      }),
+    ];
+  }
+
+  /** Starts an attempt's user context: offline again when the attempt took the browser offline before a context replaced its own. */
+  async attach(userContext: string): Promise<void> {
+    if (this.offline) await this.applyOffline(userContext, true);
+  }
+
+  /** Ends the attempt: its routes, waits, and offline state go, and the intercept and collector with them. */
+  async detach(): Promise<void> {
+    this.offline = false;
+    this.dispatcher = undefined;
+    this.requestListeners.clear();
+    this.responseListeners.clear();
+    this.inFlight.clear();
+    for (const hop of this.hops.values()) hop.finish('the attempt ended');
+    this.hops.clear();
+    this.provided.clear();
+    this.headerChanges.clear();
+    this.failures.length = 0;
+    this.running.clear();
+    const intercept = this.intercept;
+    const collector = this.collector;
+    this.intercept = undefined;
+    this.intercepting = undefined;
+    this.collector = undefined;
+    this.collecting = undefined;
+    let connection: BidiConnection;
+    try {
+      connection = this.host.connection();
+    } catch {
+      return;
+    }
+    if (intercept !== undefined) await connection.send('network.removeIntercept', { intercept }).catch(() => undefined);
+    if (collector !== undefined) await connection.send('network.removeDataCollector', { collector }).catch(() => undefined);
+  }
+
+  // --- what the fixture asks ---
+
+  /** Starts holding every request at the intercept for `dispatch`, until `stopIntercepting`. */
+  async startIntercepting(dispatch: InterceptDispatcher): Promise<void> {
+    this.dispatcher = dispatch;
+    await this.ensureCollector();
+    if (this.intercept !== undefined) return;
+    this.intercepting ??= this.host
+      .connection()
+      .send('network.addIntercept', { phases: ['beforeRequestSent'] })
+      .then(({ intercept }) => intercept);
+    try {
+      this.intercept = await this.intercepting;
+    } finally {
+      this.intercepting = undefined;
+    }
+  }
+
+  /** Lets requests go out again without a stop at the intercept. */
+  async stopIntercepting(): Promise<void> {
+    const intercept = this.intercept;
+    this.intercept = undefined;
+    this.dispatcher = undefined;
+    if (intercept !== undefined) await this.host.connection().send('network.removeIntercept', { intercept });
+  }
+
+  /** Calls `listener` with every request a page of the attempt sends, until the returned function is called. */
+  onRequest(listener: (record: RequestRecord) => void): () => void {
+    this.requestListeners.add(listener);
+    return () => this.requestListeners.delete(listener);
+  }
+
+  /** Calls `listener` with every response a page of the attempt gets, until the returned function is called. */
+  onResponse(listener: (response: ResponseRecord) => void): () => void {
+    this.responseListeners.add(listener);
+    return () => this.responseListeners.delete(listener);
+  }
+
+  /**
+   * Starts collecting request and response bodies, so a response a wait
+   * returns can be read and an intercepted request's body is there. Bodies
+   * of requests that started before are not kept. A browser without data
+   * collection leaves bodies unread, not the wait failing.
+   */
+  async ensureCollector(): Promise<void> {
+    if (this.collector !== undefined) return;
+    const userContext = this.host.userContext();
+    if (userContext === undefined) return;
+    this.collecting ??= this.addCollector();
+    this.collector = await this.collecting;
+  }
+
+  private async addCollector(): Promise<string | undefined> {
+    const connection = this.host.connection();
+    for (const dataTypes of [['request', 'response'], ['response']] as const) {
+      try {
+        const { collector } = await connection.send('network.addDataCollector', { dataTypes: [...dataTypes] as ['response'], maxEncodedDataSize: MAX_COLLECTED_BYTES });
+        return collector;
+      } catch {
+        // A browser that collects no request bodies may still collect responses.
+      }
+    }
+    return undefined;
+  }
+
+  /** `browser.setNetwork`: the attempt's user context offline or back online, its tabs and the ones it opens after. */
+  async setOffline(offline: boolean): Promise<void> {
+    const userContext = this.host.userContext();
+    if (userContext === undefined) throw new EngineError('INVALID_STATE', 'the network is set inside a test: no attempt is running', { retryable: false });
+    await this.applyOffline(userContext, offline);
+    this.offline = offline;
+  }
+
+  private async applyOffline(userContext: string, offline: boolean): Promise<void> {
+    try {
+      await this.host.connection().send('emulation.setNetworkConditions', { networkConditions: offline ? { type: 'offline' } : null, userContexts: [userContext] });
+    } catch (cause) {
+      if (cause instanceof BidiError && (cause.error === 'unknown command' || cause.error === 'unsupported operation')) {
+        throw unsupported(`browser.setNetwork needs emulation.setNetworkConditions, which this ${this.host.browserName()} build does not support`);
+      }
+      throw cause;
+    }
+  }
+
+  /** The `cookie` header the attempt's cookie store holds for `url` now, or undefined when it holds none for it. */
+  async cookieHeader(url: string): Promise<string | undefined> {
+    const userContext = this.host.userContext();
+    if (userContext === undefined) return undefined;
+    const { cookies } = await this.host.connection().send('storage.getCookies', { partition: { type: 'storageKey', userContext } });
+    const sent = cookies.filter((cookie) => cookieMatchesUrl(cookie, url));
+    return sent.length === 0 ? undefined : sent.map((cookie) => `${cookie.name}=${bytesText(cookie.value)}`).join('; ');
+  }
+
+  /** Records that a route aborts a request, so a navigation that fails for it says so. */
+  noteRouteAbort(record: RequestRecord): void {
+    if (record.navigation && record.context === record.tab.context) this.routeAborts.set(record.tab, record.url);
+  }
+
+  /**
+   * Runs one navigation of `tab` the test asked for. When it fails after a
+   * test route aborted its document request, or while the test holds the
+   * browser offline, it failed because of what the test did: an action
+   * failure, not an engine fault.
+   */
+  async navigating<T>(tab: Tab, work: () => Promise<T>): Promise<T> {
+    this.routeAborts.delete(tab);
+    try {
+      return await work();
+    } catch (cause) {
+      const aborted = this.routeAborts.get(tab);
+      const reason = aborted !== undefined ? `a route aborted the request for ${aborted}` : this.offline ? "the browser is offline (browser.setNetwork('offline'))" : undefined;
+      if (reason === undefined || (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT')) throw cause;
+      // A handler that failed aborted the request: its own error says why, the browser's only that it was aborted.
+      if (aborted !== undefined) this.failOnLatched();
+      const message = cause instanceof Error ? cause.message : String(cause);
+      throw new TestError('ACTION_FAILED', `navigation failed: ${reason}: ${message.split('\n')[0]}`, { cause });
+    } finally {
+      this.routeAborts.delete(tab);
+    }
+  }
+
+  /** A mark of now: an idle wait from it ignores the requests that started before. */
+  mark(): number {
+    return this.sequence;
+  }
+
+  /**
+   * Waits until no request of `tab` that started after `since` has been in
+   * flight for 500ms, Playwright's `networkidle`. A request that ends
+   * because its frame went away ends here too; an event stream counts as
+   * ended once its headers arrived.
+   */
+  async waitForIdle(tab: Tab, since: number, deadline: Deadline, signal: AbortSignal, api: string): Promise<void> {
+    let quietSince = Date.now();
+    let open: InFlight[] = [];
+    await pollCondition({
+      deadline,
+      signal,
+      negated: false,
+      evaluate: () => {
+        open = [...this.inFlight.values()].filter((flight) => !flight.ended && flight.record.tab === tab && flight.record.sequence > since);
+        if (open.length > 0) quietSince = Date.now();
+        // A request that ended between two polls ended later than the last poll that saw it open.
+        quietSince = Math.max(quietSince, this.lastEnded.get(tab) ?? 0);
+        return Promise.resolve(Date.now() - quietSince >= IDLE_MS);
+      },
+      onTimeout: () =>
+        new EngineError(
+          'OPERATION_TIMEOUT',
+          `timed out in ${api} waiting for the network to go idle: ${open.length === 0 ? 'requests kept starting' : `${String(open.length)} request${open.length === 1 ? '' : 's'} still open (${open.map((flight) => flight.record.url).slice(0, 3).join(', ')})`}`,
+          { retryable: false },
+        ),
+    });
+  }
+
+  // --- what a route handler failed with ---
+
+  /** Tracks a route handler still running, so the attempt's end waits for it. */
+  track(work: Promise<unknown>): void {
+    const settled = work.catch(() => undefined);
+    this.running.add(settled);
+    void settled.then(() => this.running.delete(settled));
+  }
+
+  /** Keeps a failure no step awaited, for the next step to fail with. */
+  latch(failure: Error): void {
+    this.failures.push(failure);
+  }
+
+  /** Throws the first failure a route handler latched, once. */
+  failOnLatched(): void {
+    const failure = this.failures.shift();
+    if (failure !== undefined) {
+      this.failures.length = 0;
+      throw failure;
+    }
+  }
+
+  /** Waits, within `ms`, for the route handlers still running. */
+  async settled(ms: number): Promise<void> {
+    if (this.running.size === 0) return;
+    await withTimeout(Promise.all(this.running), Math.max(1, ms), () => new Error('route handlers still running')).catch(() => undefined);
+  }
+
+  // --- protocol decisions for a held request ---
+
+  /**
+   * Sends a held request on, unchanged or with overrides. New headers for a
+   * request whose `original` headers are given are remembered, and every
+   * redirect hop of it changes the same headers the same way, as the request
+   * the page made would have: the browser builds a hop from the headers it
+   * had, not the ones a route sent.
+   */
+  async continueRequest(id: string, overrides: { url?: string; method?: string; headers?: Header[]; body?: string } = {}, original?: readonly Header[]): Promise<void> {
+    if (overrides.headers !== undefined && original !== undefined) this.headerChanges.set(id, headerChange(original, overrides.headers));
+    await this.decide(() =>
+      this.host.connection().send('network.continueRequest', {
+        request: id,
+        ...(overrides.url === undefined ? {} : { url: overrides.url }),
+        ...(overrides.method === undefined ? {} : { method: overrides.method }),
+        ...(overrides.headers === undefined ? {} : { headers: overrides.headers }),
+        ...(overrides.body === undefined ? {} : { body: { type: 'string', value: overrides.body } }),
+      }),
+    );
+  }
+
+  /** Answers a held request without the network. */
+  async provideResponse(id: string, response: { status: number; reasonPhrase: string; headers: Header[]; body: Buffer }): Promise<void> {
+    this.provided.set(id, response.body);
+    await this.decide(() =>
+      this.host.connection().send('network.provideResponse', {
+        request: id,
+        statusCode: response.status,
+        reasonPhrase: response.reasonPhrase,
+        headers: response.headers,
+        body: { type: 'base64', value: response.body.toString('base64') },
+      }),
+    );
+  }
+
+  /** Fails a held request, as a network error. */
+  async failRequest(id: string): Promise<void> {
+    await this.decide(() => this.host.connection().send('network.failRequest', { request: id }));
+  }
+
+  /** Sends one decision; a request the page cancelled meanwhile is no longer held, which is no failure. */
+  private async decide(send: () => Promise<unknown>): Promise<void> {
+    try {
+      await send();
+    } catch (cause) {
+      if (gone(cause)) return;
+      throw cause;
+    }
+  }
+
+  // --- events ---
+
+  private requestSent(event: BidiEventParams<'network.beforeRequestSent'>): void {
+    const tab = event.context === null ? undefined : this.host.tabOf(event.context);
+    const held = event.isBlocked && this.intercept !== undefined && event.intercepts?.includes(this.intercept) === true;
+    if (tab === undefined || event.context === null || isBrowserFavicon(event.request)) {
+      // A request of no tab of the attempt (another user context's), or the browser's own: no route, wait, or idle count sees it.
+      if (held) void this.continueRequest(event.request.request).catch(() => undefined);
+      return;
+    }
+    const record = toRecord(event, tab, event.context, (this.sequence += 1));
+    const previous = this.hops.get(record.id);
+    // The next hop of a redirect ends the previous one: its response has no body to read.
+    previous?.finish('the response redirected');
+    this.hops.delete(record.id);
+    if (!isEventStream(event.request)) this.inFlight.set(record.id, { record, ended: false });
+    // A copy: a listener that removes itself must not skip the next one.
+    for (const listener of Array.from(this.requestListeners)) listener(record);
+    if (!held) return;
+    const dispatch = this.dispatcher;
+    // A redirect's next hop goes on as the route that took the first decided; the route saw the request once.
+    if (dispatch === undefined || record.redirectCount > 0) {
+      const change = record.redirectCount > 0 ? this.headerChanges.get(record.id) : undefined;
+      void this.continueRequest(record.id, change === undefined ? {} : { headers: changed(record.rawHeaders, change) }).catch(() => undefined);
+      return;
+    }
+    const work = (async () => {
+      const postData = record.hasBody ? await this.requestBody(event.request) : undefined;
+      await dispatch({ record, postData });
+    })();
+    this.track(work);
+    work.catch((cause: unknown) => {
+      this.latch(cause instanceof Error ? cause : new Error(String(cause)));
+      void this.failRequest(record.id).catch(() => undefined);
+    });
+  }
+
+  /** A request's body: what Chromium put on the event, else the collector's copy, else nothing within the read's time. */
+  private async requestBody(request: RequestData): Promise<string | undefined> {
+    const inline = (request as { readonly 'goog:postData'?: unknown })['goog:postData'];
+    if (typeof inline === 'string') return inline;
+    const collector = this.collector;
+    if (collector === undefined) return undefined;
+    try {
+      const { bytes } = await withTimeout(
+        this.host.connection().send('network.getData', { dataType: 'request', request: request.request, collector }),
+        REQUEST_BODY_READ_MS,
+        () => new Error('the request body read timed out'),
+      );
+      return bytesText(bytes);
+    } catch {
+      return undefined;
+    }
+  }
+
+  private responseStarted(event: BidiEventParams<'network.responseStarted'>): void {
+    const tab = event.context === null ? undefined : this.host.tabOf(event.context);
+    if (tab === undefined || event.context === null || isBrowserFavicon(event.request)) return;
+    const record = toRecord(event, tab, event.context, this.sequence);
+    if (isEventStream(event.request, event.response)) this.forget(record.id);
+    let finish!: (failure: string | undefined) => void;
+    const done = new Promise<string | undefined>((resolve) => {
+      finish = resolve;
+    });
+    this.hops.get(record.id)?.finish(undefined);
+    this.hops.set(record.id, { done, finish });
+    const response: ResponseRecord = {
+      request: record,
+      url: withoutFragment(event.response.url),
+      status: event.response.status,
+      statusText: event.response.statusText,
+      headers: headerRecord(event.response.headers, '\n'),
+      body: () => this.responseBody(record.id, done),
+    };
+    for (const listener of Array.from(this.responseListeners)) listener(response);
+  }
+
+  /** The body of a response once it finished: the bytes a route provided, else the collector's copy. */
+  private async responseBody(id: string, done: Promise<string | undefined>): Promise<Buffer> {
+    const failure = await done;
+    const provided = this.provided.get(id);
+    if (provided !== undefined) return Buffer.from(provided);
+    if (failure !== undefined) throw new Error(failure);
+    const collector = this.collector;
+    if (collector === undefined) throw new Error('the browser keeps no response bodies (network.addDataCollector failed)');
+    const { bytes } = await this.host.connection().send('network.getData', { dataType: 'response', request: id, collector });
+    return bytes.type === 'base64' ? Buffer.from(bytes.value, 'base64') : Buffer.from(bytes.value, 'utf8');
+  }
+
+  private ended(id: string, _redirectCount: number, failure: string | undefined): void {
+    this.forget(id);
+    const hop = this.hops.get(id);
+    hop?.finish(failure);
+  }
+
+  private forget(id: string): void {
+    const flight = this.inFlight.get(id);
+    if (flight === undefined) return;
+    flight.ended = true;
+    this.lastEnded.set(flight.record.tab, Date.now());
+    this.inFlight.delete(id);
+  }
+
+  // --- the app log ---
+
+  private reportFailure(request: RequestData, errorText: string): void {
+    if (this.host.userContext() === undefined || isCancelled(errorText)) return;
+    this.host.appLog({ source: 'network', level: 'error', text: `${request.method} ${request.url} ${errorText}` });
+  }
+
+  private reportResponse(request: RequestData, response: ResponseData): void {
+    if (this.host.userContext() === undefined) return;
+    const { status } = response;
+    if (status < 400 || isMissingFavicon(response)) return;
+    this.host.appLog({ source: 'network', level: status >= 500 ? 'error' : 'warning', text: `${request.method} ${request.url} ${String(status)}${response.statusText === '' ? '' : ` ${response.statusText}`}` });
+  }
+}
+
+/**
+ * Whether a decision failed because the request is no longer held: the page
+ * cancelled it, or its frame went away. Chromium's mapper passes the
+ * DevTools text on as an `unknown error`.
+ */
+function gone(cause: unknown): boolean {
+  if (!(cause instanceof BidiError)) return false;
+  return cause.error === 'no such request' || /Invalid InterceptionId|Invalid state for continue|No such request|no such frame/i.test(cause.message);
+}
+
+/** What `sent` changed of `original`: the headers set to a value the request did not have, and the names left out. */
+function headerChange(original: readonly Header[], sent: readonly Header[]): HeaderChange {
+  const before = headerRecord(original, ', ');
+  const after = headerRecord(sent, ', ');
+  return {
+    set: sent.filter((header) => before[header.name.toLowerCase()] !== after[header.name.toLowerCase()]),
+    dropped: new Set(Object.keys(before).filter((name) => after[name] === undefined && name !== 'cookie' && name !== 'origin')),
+  };
+}
+
+/** A redirect hop's headers with a continue's change applied. */
+function changed(headers: readonly Header[], change: HeaderChange): Header[] {
+  const replaced = new Set(change.set.map((header) => header.name.toLowerCase()));
+  return [...headers.filter((header) => !replaced.has(header.name.toLowerCase()) && !change.dropped.has(header.name.toLowerCase())), ...change.set];
+}
+
+/** A URL without its fragment, which no request sends: the URL the request is for. */
+function withoutFragment(url: string): string {
+  const hash = url.indexOf('#');
+  return hash < 0 ? url : url.slice(0, hash);
+}
+
+/** A request as the fixture reads it, from the event that carried it. */
+function toRecord(event: BidiEventParams<'network.beforeRequestSent'>, tab: Tab, context: string, sequence: number): RequestRecord {
+  const { request } = event;
+  const headers = headerRecord(request.headers, ', ');
+  // The connection's, which Firefox lists and Chromium does not: a test reads the request the page made.
+  delete headers['host'];
+  if (headers['cookie'] === undefined && request.cookies.length > 0) {
+    // Chromium adds cookies after the intercept, so the event lists them apart from the headers.
+    headers['cookie'] = request.cookies.map((cookie) => `${cookie.name}=${bytesText(cookie.value)}`).join('; ');
+  }
+  const inline = (request as { readonly 'goog:hasPostData'?: unknown })['goog:hasPostData'];
+  const inlinePostData = (request as { readonly 'goog:postData'?: unknown })['goog:postData'];
+  return {
+    id: request.request,
+    tab,
+    context,
+    navigation: event.navigation !== null,
+    redirectCount: event.redirectCount,
+    url: withoutFragment(request.url),
+    method: request.method,
+    headers,
+    rawHeaders: request.headers,
+    hasBody: inline === true || (request.bodySize ?? 0) > 0,
+    inlinePostData: typeof inlinePostData === 'string' ? inlinePostData : undefined,
+    sequence,
+  };
+}
+
+/** Headers as a record of lower-cased names; several values of one name are joined with `join`, `set-cookie` always with a line break. */
+function headerRecord(headers: readonly Header[], join: string): Record<string, string> {
+  const record: Record<string, string> = {};
+  for (const header of headers) {
+    const name = header.name.toLowerCase();
+    const value = bytesText(header.value);
+    const known = record[name];
+    record[name] = known === undefined ? value : `${known}${name === 'set-cookie' ? '\n' : join}${value}`;
+  }
+  return record;
+}
+
+/** A protocol byte value as text. */
+function bytesText(value: { readonly type: 'string' | 'base64'; readonly value: string }): string {
+  return value.type === 'string' ? value.value : Buffer.from(value.value, 'base64').toString('utf8');
+}
+
+/** Whether a request is an event stream, which stays open for good and so never counts against `networkidle`. */
+function isEventStream(request: RequestData, response?: ResponseData): boolean {
+  if ((request as { readonly 'goog:resourceType'?: unknown })['goog:resourceType'] === 'EventSource') return true;
+  return response !== undefined && response.mimeType.split(';')[0]?.trim().toLowerCase() === 'text/event-stream';
+}
+
+/**
+ * Whether a failed request is one the browser cancelled because the page
+ * moved on, not the app failing: Chromium's and Firefox's abort codes, read
+ * as `@e2e-dev/web` reads them.
+ */
+function isCancelled(errorText: string): boolean {
+  return errorText.includes('ERR_ABORTED') || errorText.includes('NS_BINDING_ABORTED') || errorText.includes('cancelled');
+}
+
+/**
+ * Whether a request is Firefox fetching the site's icon for its tab strip:
+ * an image no element of the page asked for. Chromium sends no such request
+ * in a session it automates.
+ */
+function isBrowserFavicon(request: RequestData): boolean {
+  if (request.destination !== 'image' || request.initiatorType !== null) return false;
+  try {
+    return new URL(request.url).pathname === '/favicon.ico';
+  } catch {
+    return false;
+  }
+}
+
+/** A browser's own request for a site icon the app never served: noise on every page of most apps. */
+function isMissingFavicon(response: ResponseData): boolean {
+  if (response.status !== 404) return false;
+  try {
+    return new URL(response.url).pathname === '/favicon.ico';
+  } catch {
+    return false;
+  }
+}

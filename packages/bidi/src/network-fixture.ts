@@ -1,0 +1,236 @@
+/**
+ * The network half of the `browser` fixture: `route`, `unroute`,
+ * `unrouteAll`, `waitForResponse`, `waitForRequest`, and `setNetwork`, with
+ * the names, signatures, and errors of `@e2e-dev/web`'s, over the surface's
+ * `BidiNetwork`.
+ */
+
+import {
+  Deadline,
+  EngineError,
+  rejectUnknownOptions,
+  stepTimeout,
+  TestError,
+  type EngineFixtureContext,
+  type FixtureOperation,
+  type FixtureOperations,
+} from '@e2e-dev/core/engine';
+import type { BidiBrowser, PageResponse, WebRequest } from './fixtures.ts';
+import type { BidiNetwork, RequestRecord, ResponseRecord } from './network.ts';
+import { patternLabel, routePatternsEqual, routeMethodMatches, toRoutePattern, toWaitPattern, type NormalizedRoutePattern } from './route-pattern.ts';
+import { RouteTable, storedRoute, webRequest } from './routes.ts';
+import type { BidiSurface } from './surface.ts';
+import type { Tab } from './tab.ts';
+import { urlPattern } from './url-glob.ts';
+
+/** How each browser says a navigation gave way to one the page started while it loaded. */
+const CONCURRENT_NAVIGATION = /canceled by concurrent navigation|navigation was aborted by another navigation|NS_BINDING_ABORTED/i;
+
+/** The members this module adds to the `browser` fixture. */
+export type NetworkMembers = Pick<BidiBrowser, 'route' | 'unroute' | 'unrouteAll' | 'waitForResponse' | 'waitForRequest' | 'setNetwork'>;
+
+/** What the fixture's network members need of the surface. */
+export interface NetworkFixtureDeps {
+  readonly network: BidiNetwork;
+  readonly shownTab: () => Tab;
+  readonly browserName: () => string;
+  readonly projectRoot: () => string;
+  /** Fails the call on a dialog nothing answered, and on a route handler's failure no step awaited. */
+  readonly failOnDialog: () => void;
+}
+
+/** Builds the network members of one attempt's `browser` fixture, and how the harness records each. */
+export function networkMembers(deps: NetworkFixtureDeps, context: EngineFixtureContext): { members: NetworkMembers; operations: FixtureOperations<NetworkMembers> } {
+  const { network } = deps;
+  const routes = new RouteTable(network);
+  const baseHref = (): string => context.app.resolveUrl('');
+
+  /**
+   * One wait for a request or a response of the active tab: the test's
+   * predicate over each candidate's view, or the pattern over its request's
+   * URL and method. The pattern compiles before the wait, so an invalid glob
+   * fails before anything waits.
+   */
+  const wait = <Candidate, View>(
+    api: 'browser.waitForResponse' | 'browser.waitForRequest',
+    pattern: unknown,
+    options: { readonly timeout?: number } | undefined,
+    subscribe: (listener: (candidate: Candidate) => void) => () => void,
+    requestOf: (candidate: Candidate) => RequestRecord,
+    view: (candidate: Candidate) => View,
+    settle: (view: View) => void,
+  ): Promise<View> => {
+    rejectUnknownOptions(api, options, ['timeout']);
+    deps.failOnDialog();
+    const wanted = toWaitPattern(api, pattern as Parameters<typeof toWaitPattern>[1]) as NormalizedRoutePattern | ((view: View) => unknown);
+    const urlMatches = typeof wanted === 'function' ? undefined : urlPattern(wanted.url, baseHref).matches;
+    const operation = context.operation(stepTimeout(options?.timeout, api));
+    const tab = deps.shownTab();
+    return (async () => {
+      await network.ensureCollector();
+      return await new Promise<View>((resolve, reject) => {
+        let done = false;
+        const finish = (outcome: () => void): void => {
+          if (done) return;
+          done = true;
+          off();
+          clearTimeout(timer);
+          operation.signal.removeEventListener('abort', cancelled);
+          outcome();
+        };
+        const cancelled = (): void => finish(() => reject(new EngineError('CANCELLED', `${api} was cancelled`, { retryable: false })));
+        const timer = Number.isFinite(operation.timeoutMs)
+          ? setTimeout(() => finish(() => reject(new EngineError('OPERATION_TIMEOUT', `${api} timed out after ${String(operation.timeoutMs)}ms waiting for ${patternLabel(pattern)}`, { retryable: false }))), Math.max(1, operation.timeoutMs))
+          : undefined;
+        operation.signal.addEventListener('abort', cancelled, { once: true });
+        const off = subscribe((candidate) => {
+          if (done || requestOf(candidate).tab !== tab) return;
+          const seen = view(candidate);
+          if (urlMatches !== undefined) {
+            const request = requestOf(candidate);
+            if (urlMatches(request.url) && routeMethodMatches(wanted as NormalizedRoutePattern, request.method)) {
+              finish(() => {
+                settle(seen);
+                resolve(seen);
+              });
+            }
+            return;
+          }
+          let verdict: unknown;
+          try {
+            verdict = (wanted as (view: View) => unknown)(seen);
+          } catch (cause) {
+            finish(() => reject(cause));
+            return;
+          }
+          void Promise.resolve(verdict).then(
+            (matched) => {
+              if (matched) {
+                finish(() => {
+                  settle(seen);
+                  resolve(seen);
+                });
+              }
+            },
+            (cause: unknown) => finish(() => reject(cause)),
+          );
+        });
+      });
+    })();
+  };
+
+  const members: NetworkMembers = {
+    async route(pattern, handler) {
+      const wirePattern = toRoutePattern('browser.route', pattern);
+      if (typeof handler !== 'function') throw new TestError('INVALID_ARGUMENT', 'browser.route takes a handler function');
+      const { matches } = urlPattern(wirePattern.url, baseHref);
+      deps.failOnDialog();
+      await routes.add(
+        storedRoute(wirePattern, matches, handler, {
+          network,
+          browserName: deps.browserName,
+          projectRoot: deps.projectRoot,
+          resolveUrl: (url) => context.app.resolveUrl(url),
+          actionTimeout: () => context.operation().timeoutMs,
+        }),
+      );
+    },
+    async unroute(pattern) {
+      const wirePattern = toRoutePattern('browser.unroute', pattern);
+      deps.failOnDialog();
+      await routes.remove((route) => routePatternsEqual(route.pattern, wirePattern));
+    },
+    async unrouteAll() {
+      deps.failOnDialog();
+      await routes.remove(() => true);
+    },
+    waitForResponse(pattern, options) {
+      return wait<ResponseRecord, PageResponse>(
+        'browser.waitForResponse',
+        pattern,
+        options,
+        (listener) => network.onResponse(listener),
+        (response) => response.request,
+        pageResponse,
+        (response) => {
+          // Starts the read while the browser still holds the body: a later navigation can drop it.
+          void response.body().catch(() => undefined);
+        },
+      );
+    },
+    waitForRequest(pattern, options) {
+      return wait<RequestRecord, WebRequest>(
+        'browser.waitForRequest',
+        pattern,
+        options,
+        (listener) => network.onRequest(listener),
+        (record) => record,
+        (record) => webRequest(record, record.inlinePostData),
+        () => undefined,
+      );
+    },
+    async setNetwork(state) {
+      if (state !== 'online' && state !== 'offline') {
+        throw new TestError('INVALID_ARGUMENT', `browser.setNetwork takes "online" or "offline", got ${JSON.stringify(state)}`);
+      }
+      deps.failOnDialog();
+      await network.setOffline(state === 'offline');
+    },
+  };
+  const action: FixtureOperation = { kind: 'resource' };
+  const label = (pattern: unknown): string => patternLabel(pattern);
+  return {
+    members,
+    operations: {
+      route: { ...action, label },
+      unroute: { ...action, label },
+      unrouteAll: action,
+      // Each wait owns its deadline, so its timeout names the pattern it waited for.
+      waitForResponse: { ...action, timeout: false, label },
+      waitForRequest: { ...action, timeout: false, label },
+      setNetwork: { ...action, label: (state) => String(state) },
+    },
+  };
+}
+
+/**
+ * The `PageResponse` over one response a wait saw. Its body is read once,
+ * when first asked for, and every read after hands back the same bytes or
+ * the same failure: a body the browser could not read is `ACTION_FAILED`,
+ * never an empty string the server did not send.
+ */
+function pageResponse(response: ResponseRecord): PageResponse {
+  let read: Promise<Buffer> | undefined;
+  const body = async (): Promise<Buffer> => {
+    read ??= response.body().catch((cause: unknown) => {
+      throw new TestError('ACTION_FAILED', `waitForResponse: response body could not be read: ${cause instanceof Error ? cause.message : String(cause)}`);
+    });
+    return Buffer.from(await read);
+  };
+  const text = async (): Promise<string> => new TextDecoder().decode(await body());
+  const headers = Object.fromEntries(Object.entries(response.headers).filter(([name]) => name !== 'set-cookie'));
+  return {
+    url: response.url,
+    status: response.status,
+    headers,
+    body,
+    // oxlint-disable-next-line e2e/no-unchecked-json -- public API: the caller names T, unknown by default
+    json: async <T = unknown>() => JSON.parse(await text()) as T,
+    text,
+    request: webRequest(response.request, response.request.inlinePostData),
+  };
+}
+
+/** Navigates the tab and waits for the network to go idle, all within one operation's budget. */
+export async function gotoNetworkIdle(surface: BidiSurface, network: BidiNetwork, tab: Tab, url: string, operation: ReturnType<EngineFixtureContext['operation']>): Promise<void> {
+  const started = Date.now();
+  const since = network.mark();
+  try {
+    await network.navigating(tab, () => surface.navigate(tab, url, 'complete', operation));
+  } catch (cause) {
+    // The page sent the tab elsewhere while it loaded (a client redirect): the idle wait below covers the document that replaced it.
+    if (!(cause instanceof Error && CONCURRENT_NAVIGATION.test(cause.message))) throw cause;
+  }
+  const remaining = Math.max(1, operation.timeoutMs - (Date.now() - started));
+  await network.waitForIdle(tab, since, new Deadline(remaining), operation.signal, 'browser.goto');
+}
