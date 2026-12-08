@@ -214,6 +214,44 @@ describe.each(['chromium', 'firefox'] as const)('%s', (browser) => {
     expect(fetched[0]).not.toHaveProperty('content-length');
   });
 
+  it("sends the request's Accept-Encoding through route.fetch(), and keeps a coding Node cannot decode as the server sent it", async () => {
+    const accepted: string[] = [];
+    paths.set('/negotiated', (request, response) => {
+      const encodings = request.headers['accept-encoding'] ?? '';
+      accepted.push(encodings);
+      if (!encodings.includes('gzip')) {
+        response.writeHead(406, { 'content-type': 'text/plain' });
+        response.end('not acceptable');
+        return;
+      }
+      const body = gzipSync('<!doctype html><p>negotiated</p>');
+      response.writeHead(200, { 'content-type': 'text/html', 'content-encoding': 'gzip', 'content-length': String(body.length) });
+      response.end(body);
+    });
+    const opaque = Buffer.from([0, 1, 2, 3, 255]);
+    paths.set('/opaque', (_request, response) => {
+      response.writeHead(200, { 'content-type': 'application/octet-stream', 'content-encoding': 'x-opaque', 'content-length': String(opaque.length) });
+      response.end(opaque);
+    });
+    const surface = await started({ headers: { 'Accept-Encoding': 'gzip, identity;q=0' } });
+    const fetched = new Map<string, { status: number; headers: Record<string, string>; body: Buffer }>();
+    await route(surface, async (each) => {
+      const path = new URL(each.request.url).pathname;
+      if (path !== '/negotiated' && path !== '/opaque') return await each.continue();
+      const response = await each.fetch();
+      const body = await response.body();
+      fetched.set(path, { status: response.status, headers: { ...response.headers }, body });
+      if (path === '/opaque') return await each.fulfill({ status: 200, contentType: 'text/plain', body: 'opaque read' });
+      await each.fulfill({ status: response.status, headers: response.headers, body });
+    });
+    await surface.open(`${origin}/negotiated`, operation());
+    expect(await inPage(surface, 'document.body.innerText')).toBe('negotiated');
+    expect(fetched.get('/negotiated')?.status).toBe(200);
+    expect(accepted).toEqual(['gzip, identity;q=0']);
+    expect(await inPage(surface, `fetch('/opaque').then((r) => r.text())`)).toBe('opaque read');
+    expect(fetched.get('/opaque')).toEqual({ status: 200, headers: expect.objectContaining({ 'content-encoding': 'x-opaque', 'content-length': '5' }), body: opaque });
+  });
+
   it("waits for the document's open request after a networkidle navigation to a fragment", async () => {
     let answered = 0;
     paths.set('/slow', (_request, response) => {

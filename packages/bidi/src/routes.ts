@@ -288,7 +288,10 @@ function unreadableBody(): TestError {
 /**
  * `route.fetch()`: the request sent from the runner, as the page would send
  * it with the `configured` headers in place of any of the same name, without
- * following a redirect, and the response read whole. The browser has no
+ * following a redirect, and the response read whole. `Accept-Encoding` goes
+ * as the request or the configuration has it (or as `fetch` sets it without
+ * one), as Playwright sends it; the headers of a body `fetch` decoded drop
+ * the coding it no longer has. The browser has no
  * command that fetches a held request's response without deciding it, so
  * the runner sends it, as Playwright's `route.fetch` does.
  */
@@ -298,8 +301,6 @@ async function fetchUpstream(record: RequestRecord, postBody: Buffer | undefined
     if (!BROWSER_OWNED.has(name)) headers.set(name, value);
   }
   for (const [name, value] of Object.entries(configured ?? {})) headers.set(name, value);
-  // The body is handed back to the page as read: a compressed one would keep a content-encoding it no longer has.
-  headers.set('accept-encoding', 'identity');
   let response: Response;
   let bytes: Buffer;
   try {
