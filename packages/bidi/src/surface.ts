@@ -44,6 +44,7 @@ import {
   type ViewportPoint,
   type ViewportSize,
 } from '@e2e-dev/core/engine';
+import { appLogEntry } from './app-log.ts';
 import { performAtPoint, performOnNode, pressKey, scrollTabTo, swipeTab, typeText, type ActionContext } from './actions.ts';
 import { Budget, answerWithin, withBudget } from './budget.ts';
 import { screenshotFile, screenshotName, withPixels } from './capture.ts';
@@ -288,8 +289,8 @@ export class BidiSurface {
       }),
       connection.on('log.entryAdded', (entry) => {
         if (this.attempt === undefined || this.topLevelOf(entry.source.context ?? '') === undefined) return;
-        const level = entry.level === 'error' ? 'error' : entry.level === 'warn' ? 'warning' : 'info';
-        this.attempt.appLog({ source: entry.type === 'javascript' ? 'error' : 'console', level, text: entry.text ?? '' });
+        const line = appLogEntry(entry);
+        if (line !== undefined) this.attempt.appLog(line);
       }),
     );
   }
