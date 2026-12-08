@@ -82,6 +82,8 @@ interface FakeDocument {
   readonly selected?: Readonly<Record<string, readonly string[]>>;
   /** The browsing context of each iframe node, by its `frame` index. */
   readonly frames?: readonly string[];
+  /** What the page reports for role queries when the read asks (`ReadAnswer.roles`). */
+  readonly roles?: { readonly hidden: string[]; readonly mixedChecked: string[]; readonly mixedPressed: string[] };
   /** What a scoped selector matches from the elements whose ids it is given: `queryWithin`'s answer. */
   readonly scoped?: Readonly<Record<string, (scopes: readonly string[]) => { ids: string[]; unlisted: number; invalid?: string }>>;
   /** A protocol error the read of this document answers instead of its nodes. */
@@ -127,6 +129,7 @@ function fakePage(documents: Readonly<Record<string, FakeDocument>>, urls: Reado
           // Only what the read asked for: a selector the engine left out of the request answers nothing.
           selected: Object.fromEntries(Object.entries(document.selected ?? {}).filter(([selector]) => requested(params.arguments).includes(selector))),
           invalid: {},
+          ...(JSON.parse(params.arguments?.[1]?.value ?? '[]')[2] === true && document.roles !== undefined ? { roles: document.roles } : {}),
         };
         const windows = (document.frames ?? []).map((context) => ({ type: 'window', value: { context } }));
         answer = { type: 'success', id, result: { type: 'success', realm: 'r', result: { type: 'array', value: [{ type: 'string', value: JSON.stringify(meta) }, ...windows] } } };
@@ -370,6 +373,32 @@ describe('locateInTab', () => {
     const locate = (selector: string): Promise<unknown> => locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), { kind: 'selector', selector, scope: { kind: 'selector', selector: 'div' } }, Date.now() + 5_000);
     await expect(locate('p')).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
     await expect(locate('p[')).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
+  });
+
+  it('reads hidden and mixed states for a role query as Playwright does', async () => {
+    const hidden = { checked: null, disabled: false, selected: null, expanded: null, pressed: null, focused: false, hidden: true, secure: false, readonly: null, empty: null };
+    const page = fakePage({
+      top: {
+        nodes: [
+          node({ parent: -1, role: 'document' }),
+          // No box, so hidden to the tree, but in the accessibility tree: an empty button, or an option of a closed select.
+          node({ parent: 0, role: 'button', name: 'Empty', states: hidden }),
+          // Shown, but hidden for ARIA.
+          node({ parent: 0, role: 'button', name: 'Gone' }),
+          node({ parent: 0, role: 'checkbox', name: 'Off' }),
+          node({ parent: 0, role: 'checkbox', name: 'Mixed' }),
+        ],
+        ids: ['1', '2', '3', '4', '5'],
+        roles: { hidden: ['3'], mixedChecked: ['5'], mixedPressed: [] },
+      },
+    });
+    const locate = async (expression: LocatorExpression): Promise<(string | undefined)[]> => (await locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), expression, Date.now() + 5_000)).nodes.map((found) => found.name);
+    expect(await locate(button)).toEqual(['Empty']);
+    expect(await locate({ kind: 'query', query: { ...button.query, visible: true } } as LocatorExpression)).toEqual([]);
+    const checkbox = (checked: boolean | undefined): LocatorExpression => ({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'checkbox', exact: true }, ...(checked === undefined ? {} : { states: { checked } }) } });
+    expect(await locate(checkbox(false))).toEqual(['Off']);
+    expect(await locate(checkbox(true))).toEqual([]);
+    expect(await locate(checkbox(undefined))).toEqual(['Off', 'Mixed']);
   });
 
   it('reads again when a truncated read found no match', async () => {

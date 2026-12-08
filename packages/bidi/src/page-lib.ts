@@ -13,6 +13,7 @@
 import type { BidiConnection } from './protocol/connection.ts';
 import { activeUnder, nextFrame, nodeOp, type NodeOps } from './in-page/node-ops.ts';
 import { querySelectorAllFunction } from './in-page/selectors.ts';
+import { roleStatesFunction } from './in-page/role-states.ts';
 import { MODAL_ORDER_INIT_SCRIPT, placeMasks, readSemanticsFunction, REGISTRY_KEY, removeMasks, type MaskState, type RawObservedNode, type SemanticMode } from '@e2e-dev/dom';
 
 /** Where the preload script records closed shadow roots; the reader and the masks repeat the literal. */
@@ -56,8 +57,12 @@ export async function installPreloadScripts(connection: BidiConnection, userCont
 
 /** The library's entries, by name, with the arguments each takes and what it answers. */
 export interface PageLibrary {
-  /** Reads the document; with `selectors`, also the ids of the elements each one matches. */
-  read(options: ReadOptions, selectors: readonly string[]): ReadAnswer;
+  /**
+   * Reads the document; with `selectors`, also the ids of the elements each
+   * one matches, and with `roles`, what a role query reads beyond the tree
+   * (`ReadAnswer.roles`).
+   */
+  read(options: ReadOptions, selectors: readonly string[], roles: boolean): ReadAnswer;
   /**
    * The elements `selector` matches searched from each element a read
    * stamped with an id in `scopes`, as Playwright searches `scope >>
@@ -132,6 +137,8 @@ export interface ReadAnswer {
   readonly invalid: Record<string, string>;
   /** Each listed iframe's browsing context, by `RawObservedNode.frame`; null for a frame with no window. */
   readonly frames: (string | null)[];
+  /** With `roles`, the ids of the elements Playwright's role selector reads as hidden, and as `mixed` checked or pressed (`in-page/role-states.ts`). */
+  readonly roles?: { readonly hidden: string[]; readonly mixedChecked: string[]; readonly mixedPressed: string[] };
 }
 
 /** The library as one expression. */
@@ -153,6 +160,7 @@ const LIBRARY = `(() => {
   const querySelectorAll = ${querySelectorAllFunction.toString()};
   // Playwright's selector language, from the document: CSS crosses open shadow roots only, as Playwright's does.
   const queryAll = (selector) => querySelectorAll(selector, document);
+  const roleStates = ${roleStatesFunction.toString()};
   // An iframe the reader listed, by its selector: the path in the document, then the positions inside each shadow root
   // on the way, joined by ' >>> '. A separator inside an attribute value has a quote after it; the positions have none.
   const frameAt = (selector) => {
@@ -171,7 +179,7 @@ const LIBRARY = `(() => {
   };
   const REF_KEY = Symbol.for('e2e.observation.ref');
   return {
-    read(options, selectors) {
+    read(options, selectors, roles) {
       // No prototype: __proto__ is a selector too, and an entry like any other.
       const matched = Object.create(null);
       const invalid = Object.create(null);
@@ -199,6 +207,12 @@ const LIBRARY = `(() => {
         selected,
         invalid,
       };
+      if (roles) {
+        const registry = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})];
+        const found = roleStates(read.ids.map((id) => registry?.get(id)?.deref()), read.nodes.map((node) => node.role));
+        const idsOf = (indices) => indices.map((index) => read.ids[index]);
+        meta.roles = { hidden: idsOf(found.hidden), mixedChecked: idsOf(found.mixedChecked), mixedPressed: idsOf(found.mixedPressed) };
+      }
       return [JSON.stringify(meta), ...read.frames];
     },
     queryWithin(selector, scopes) {
@@ -345,8 +359,8 @@ export async function focusedFrame(connection: BidiConnection, context: string):
 }
 
 /** Reads one document of a browsing context. */
-export async function pageRead(connection: BidiConnection, context: string, options: ReadOptions, selectors: readonly string[]): Promise<ReadAnswer> {
-  const result = await callFunction(connection, context, 'read', [options, selectors]);
+export async function pageRead(connection: BidiConnection, context: string, options: ReadOptions, selectors: readonly string[], roles = false): Promise<ReadAnswer> {
+  const result = await callFunction(connection, context, 'read', [options, selectors, roles]);
   const items = result.type === 'array' && Array.isArray(result.value) ? (result.value as RemoteValue[]) : [];
   const first = items[0];
   if (first?.type !== 'string' || typeof first.value !== 'string') throw new PageCallError('the page answered the read with no data');

@@ -59,6 +59,15 @@ interface Captured {
   readonly documentOf: Map<string, string>;
   /** The browsing context of the document each entered iframe node shows. */
   readonly frameContexts: Map<string, string>;
+  /** With `Walk.roles`, what role queries read beyond the tree, across every document read. */
+  readonly roles: RoleStates;
+}
+
+/** The ids of the nodes Playwright's role selector reads as hidden, and as `mixed` checked or pressed. */
+interface RoleStates {
+  readonly hidden: Set<string>;
+  readonly mixedChecked: Set<string>;
+  readonly mixedPressed: Set<string>;
 }
 
 interface Walk {
@@ -68,6 +77,8 @@ interface Walk {
   /** Whether a frame is entered: in an observation, frames on the site; in a locate, only when the expression has a frame. */
   readonly enterFrames: boolean;
   readonly selectors: readonly string[];
+  /** Whether the page also reports what role queries read (`RoleStates`): only a locate with a role query asks. */
+  readonly roles?: boolean;
   readonly deadline: number;
 }
 
@@ -103,7 +114,7 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
         ? { kind: 'tree', maxNodes: budget, idSeed: walk.context.reserveIds(budget), nameLimit: OBSERVED_NAME_LIMIT, textLimit: OBSERVED_TEXT_LIMIT }
         : { kind: 'all', maxNodes: budget, idSeed: walk.context.reserveIds(budget) },
   };
-  const answer = await by(pageRead(walk.tab.connection, browsingContext, options, walk.selectors), deadline, framePath.length === 0 ? 'the page did not answer the read in time' : 'a frame did not answer the read in time');
+  const answer = await by(pageRead(walk.tab.connection, browsingContext, options, walk.selectors, walk.roles === true), deadline, framePath.length === 0 ? 'the page did not answer the read in time' : 'a frame did not answer the read in time');
   const invalid = Object.entries(answer.invalid)[0];
   if (invalid !== undefined) throw selectorError(invalid[0], invalid[1]);
   const { nodes } = answer;
@@ -117,6 +128,12 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
   const selected = new Map<string, Set<string>>();
   for (const [selector, matched] of Object.entries(answer.selected)) selected.set(selector, new Set(matched.map((id) => (framePath.length === 0 && id === walk.tab.rootPageId ? ROOT_ID : id))));
   const ariaHidden = new Set(ids.filter((_, index) => nodes[index]?.ariaHidden === true));
+  const local = (id: string): string => (framePath.length === 0 && id === walk.tab.rootPageId ? ROOT_ID : id);
+  const roles: RoleStates = {
+    hidden: new Set((answer.roles?.hidden ?? []).map(local)),
+    mixedChecked: new Set((answer.roles?.mixedChecked ?? []).map(local)),
+    mixedPressed: new Set((answer.roles?.mixedPressed ?? []).map(local)),
+  };
   const documentOf = new Map<string, string>(ids.map((id) => [id, browsingContext]));
   const frameContexts = new Map<string, string>();
   let nodeCount = nodes.length;
@@ -165,13 +182,14 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
     truncated ||= read.truncated;
     // A frame under aria-hidden is out of the accessibility tree with everything in it.
     for (const id of raw.ariaHidden === true ? read.documentOf.keys() : read.ariaHidden) ariaHidden.add(id);
+    for (const key of ['hidden', 'mixedChecked', 'mixedPressed'] as const) for (const id of read.roles[key]) roles[key].add(id);
     for (const [selector, matched] of read.selected) {
       const into = selected.get(selector) ?? new Set();
       for (const id of matched) into.add(id);
       selected.set(selector, into);
     }
   }
-  return { tree: assembleTree(nodes, ids, framePath, children), nodeCount, truncated, answer, selected, ariaHidden, documentOf, frameContexts };
+  return { tree: assembleTree(nodes, ids, framePath, children), nodeCount, truncated, answer, selected, ariaHidden, documentOf, frameContexts, roles };
 }
 
 /**
@@ -268,6 +286,24 @@ function readSelectors(expression: LocatorExpression, into: Set<string>): Set<st
   return into;
 }
 
+/** Whether a role query is anywhere in the expression. */
+function hasRoleQuery(expression: LocatorExpression): boolean {
+  switch (expression.kind) {
+    case 'frame':
+      return hasRoleQuery(expression.source);
+    case 'query':
+      return expression.query.kind === 'role' || (expression.scope !== undefined && hasRoleQuery(expression.scope));
+    case 'filter':
+      return hasRoleQuery(expression.source) || (expression.has !== undefined && hasRoleQuery(expression.has)) || (expression.hasNot !== undefined && hasRoleQuery(expression.hasNot));
+    case 'index':
+      return hasRoleQuery(expression.source);
+    case 'union':
+      return hasRoleQuery(expression.left) || hasRoleQuery(expression.right);
+    case 'selector':
+      return expression.scope !== undefined && hasRoleQuery(expression.scope);
+  }
+}
+
 /** Whether a selector anywhere in the expression has a scope. */
 function hasScopedSelector(expression: LocatorExpression): boolean {
   switch (expression.kind) {
@@ -347,7 +383,8 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
   const framed = hasFrame(expression);
   if (framed) framesAlong(expression);
   const selectors = [...readSelectors(expression, new Set())];
-  const read = await capture({ tab, context, mode: 'all', enterFrames: framed, selectors, deadline }, tab.context, [], MAX_LOCATE_NODES);
+  const roles = hasRoleQuery(expression);
+  const read = await capture({ tab, context, mode: 'all', enterFrames: framed, selectors, roles, deadline }, tab.context, [], MAX_LOCATE_NODES);
   const order = new Map<string, number>();
   const byId = new Map<string, SemanticNode>();
   const index = (node: SemanticNode): void => {
@@ -436,6 +473,26 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
     if (spansDocuments(part, scope)) throw unsupported('a locator chained from or() of locators in different frames cannot be resolved: build it in each frame');
   };
   const scopeRoots = new Map<string, readonly SemanticNode[]>([[tab.context, [read.tree]]]);
+  const roleViews = new Map<string, readonly SemanticNode[]>();
+  /**
+   * One document's nodes as a role query reads them: each node's `hidden`
+   * state is Playwright's hidden-for-ARIA (`RoleStates.hidden`), not render
+   * visibility, so an empty element with no box and an option of a closed
+   * select are found. The ids are the tree's, so a mark made from the view
+   * answers in the tree.
+   */
+  const roleView = (document: string, roots: readonly SemanticNode[]): readonly SemanticNode[] => {
+    const known = roleViews.get(document);
+    if (known !== undefined) return known;
+    const view = (node: SemanticNode): SemanticNode => ({
+      ...node,
+      states: { ...node.states, hidden: read.roles.hidden.has(node.ref.id) },
+      ...(node.children === undefined ? {} : { children: node.children.map(view) }),
+    });
+    const made = roots.map(view);
+    roleViews.set(document, made);
+    return made;
+  };
   /**
    * Rewrites each `frame` part into a marked selector whose matches are its
    * source's, resolved in the iframe's document, and each scoped selector
@@ -463,7 +520,18 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
         if (within !== undefined) oneDocument(within, scope);
         const document = (within === undefined ? undefined : documentIn(within)) ?? scope;
         const query = within === undefined ? part : { ...part, scope: within };
-        return markOf(resolveExpression(query, documentRoots(document, scopeRoots.get(document) ?? []), { textQuery: 'text', offTree, selector: answerIn(document) }), document);
+        const roots = documentRoots(document, scopeRoots.get(document) ?? []);
+        const options = { textQuery: 'text', offTree, selector: answerIn(document) } as const;
+        if (query.query.kind !== 'role') return markOf(resolveExpression(query, roots, options), document);
+        // A role query reads hidden as Playwright's role selector does, and a mixed state as neither checked nor unchecked.
+        const wanted = query.query;
+        const found = resolveExpression(query, roleView(document, roots), options).filter((node) => {
+          const id = node.ref.id;
+          if (wanted.visible === true && byId.get(id)?.states?.hidden === true) return false;
+          if (wanted.states?.checked !== undefined && read.roles.mixedChecked.has(id)) return false;
+          return !(wanted.states?.pressed !== undefined && read.roles.mixedPressed.has(id));
+        });
+        return markOf(found, document);
       }
       case 'filter': {
         const source = await rewrite(part.source, scope);
@@ -493,7 +561,7 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
       }
     }
   };
-  const resolved = framed || hasScopedSelector(expression) ? await rewrite(expression, tab.context) : expression;
+  const resolved = framed || roles || hasScopedSelector(expression) ? await rewrite(expression, tab.context) : expression;
   const nodes = resolveExpression(resolved, [read.tree], { textQuery: 'text', offTree, selector: answerIn(documentIn(resolved) ?? tab.context) });
   // A read cut at its node cap (or a frame that closed under it) can leave the one match out: no match is not proof of absence, so the locator reads again until its deadline.
   if (read.truncated && nodes.length === 0) throw stale(`the page was read only in part (more than ${MAX_LOCATE_NODES} elements, or a frame that changed under the read), so no match does not show the element is absent`);

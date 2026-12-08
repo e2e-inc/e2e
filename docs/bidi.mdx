@@ -219,6 +219,13 @@ element the `within` locator matches, as Playwright's chained locators do:
 XPath starts at that element, and every element a CSS selector names must
 be inside it.
 
+`screen.getByRole` finds what it finds on `@e2e-dev/web`: an element with no
+size, such as an empty `<div role="button">` or an option of a closed
+`<select>`, is still found, while `display: none`, `aria-hidden="true"`, and
+`visibility: hidden` (except on a `<select>`'s options) leave an element out.
+A mixed checkbox or toggle button matches neither `checked: true` nor
+`checked: false`, and the same for `pressed`.
+
 Sessions work too: a setup test's `session.save()` keeps the user context's
 cookies, and the `localStorage` and IndexedDB of every origin the attempt
 loaded, open or not. A restore replaces them. The saved session has the web

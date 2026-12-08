@@ -42,7 +42,7 @@ describe('page library', () => {
       expect(declaration.length).toBeGreaterThan(0);
       expect(() => new Function(`return (${declaration});`)).not.toThrow();
     }
-    expect(read.args.map((arg) => arg.value)).toEqual(['read', JSON.stringify([options, ['#a']])]);
+    expect(read.args.map((arg) => arg.value)).toEqual(['read', JSON.stringify([options, ['#a'], false])]);
   });
 
   // A window answers as its browsing context only when the call returns it as it is: as JSON it is `{}`.
