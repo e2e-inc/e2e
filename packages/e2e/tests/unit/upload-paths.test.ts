@@ -222,6 +222,8 @@ describe('projectEntry', () => {
     expect(projectEntry(root, path.join(project, 'through-file.png'))).toBe('unresolvable');
     symlinkSync(`file.txt${path.sep}`, path.join(project, 'as-directory.png'));
     expect(projectEntry(root, path.join(project, 'as-directory.png'))).toBe('unresolvable');
+    symlinkSync(['file.txt', '.'].join(path.sep), path.join(project, 'file-dot.png'));
+    expect(projectEntry(root, path.join(project, 'file-dot.png'))).toBe('unresolvable');
     // A check that only asks where a path could lead still follows both links' text.
     expect(realpathOfExisting(path.join(project, 'as-directory.png'))).toBe(path.join(realpathSync(project), 'file.txt'));
     expect(realpathOfExisting(path.join(project, 'through-file.png'))).toBe(path.join(realpathSync(project), 'new.png'));

@@ -53,7 +53,7 @@ function openableRealpath(existing: string): string {
 /**
  * How a resolution follows a dangling symlink. `realpath` spells what
  * exists. Where the OS would refuse the link (a target ending in a
- * separator, a `..` after something that is no directory), a `strict`
+ * separator, a `.` or `..` after something that is no directory), a `strict`
  * resolution stops and leaves the link in its result, for a caller that
  * acts through the path; otherwise it follows the link's text anyway, the
  * conservative reading for a caller that only asks where a path could lead.
@@ -95,22 +95,22 @@ function danglingLinkTarget(entry: string, { realpath, strict }: LinkResolver): 
     const root = path.parse(text).root;
     let current = root === '' ? realpath(path.dirname(entry)) : path.resolve(root);
     for (const segment of text.slice(root.length).split(path.sep === '\\' ? /[\\/]+/ : '/')) {
-      if (segment === '' || segment === '.') continue;
-      if (segment !== '..') {
+      if (segment === '') continue;
+      if (segment !== '.' && segment !== '..') {
         current = path.join(current, segment);
         continue;
       }
-      // `..` leaves the directory the path so far really names, after its
-      // symlinks, not the one its text names: `latest/..` with `latest`
-      // pointing at `exports/final` is `exports`. The OS fails it on anything
-      // but a directory; a lenient resolver then steps back by the text.
+      // The OS fails `.` and `..` on anything but a directory; a lenient
+      // resolver then reads on by the text. `..` leaves the directory the
+      // path so far really names, after its symlinks, not the one its text
+      // names: `latest/..` with `latest` pointing at `exports/final` is `exports`.
       let real = current;
       try {
         real = realDirectory(current, realpath);
       } catch (cause) {
         if (strict) throw cause;
       }
-      current = path.dirname(real);
+      if (segment === '..') current = path.dirname(real);
     }
     return current;
   } catch {
