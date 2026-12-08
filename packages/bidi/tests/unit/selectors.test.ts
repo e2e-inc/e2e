@@ -202,6 +202,9 @@ describe('querySelectorAll in the page', () => {
     expect(query('div:has(p:has-text("gamma"))', sections)).toEqual(['d2']);
     // Shadow roots count: d3 holds p4 in its own, and d4 sits in it.
     expect(query('div:has(p:visible)', sections)).toEqual(['d1', 'd2', 'd3', 'd4']);
+    // Plain :has() looks into open shadow roots too, which native CSS does not.
+    expect(query('div:has(.inner)', sections)).toEqual(['d3', 'd4']);
+    expect(query('#d3:has(> .inner)', sections)).toEqual(['d3']);
     // A leading combinator is relative to the element.
     expect(query('section:has(> div > p:text-is("Alpha"))', sections)).toEqual(['s1']);
     expect(query('section:has(> p:text-is("Alpha"))', sections)).toEqual([]);

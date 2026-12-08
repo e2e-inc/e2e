@@ -134,6 +134,8 @@ test.describe('selector syntax', { platforms: ['web'] }, () => {
     expect(await ids(browser.locator('#open-host .inner'))).toEqual(['o1', 'o2']);
     expect(await ids(browser.locator('css:light=.inner'))).toEqual([]);
     expect(await ids(browser.locator('text=nested'))).toEqual(['o2']);
+    expect(await ids(browser.locator('div:has(.inner)'))).toEqual(['open-host', null]);
+    expect(await ids(browser.locator('#open-host:has(> span)'))).toEqual(['open-host']);
   });
 
   test('refuses a selector it cannot parse', async ({ browser }) => {

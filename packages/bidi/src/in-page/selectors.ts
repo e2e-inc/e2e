@@ -13,7 +13,8 @@
  * - `css=` (the default): CSS that crosses into open shadow roots, its
  *   combinators included (`host > .inside`), never into closed ones, plus
  *   `:has-text()`, `:text()`, `:text-is()`, `:text-matches()`, `:visible`,
- *   and `:scope`, inside `:has()`, `:is()`, `:not()`, and `:where()` too.
+ *   and `:scope`, inside `:has()`, `:is()`, `:not()`, and `:where()` too;
+ *   `:has()` looks into open shadow roots under the element as well.
  *   `css:light=` stays out of shadow roots.
  * - `xpath=` (the default for a part starting with `/`, `(`, or `..`, which
  *   no CSS selector can start with), from the scope: an absolute path
@@ -44,7 +45,7 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
   interface Func {
     readonly name: string;
     readonly args: (string | number)[];
-    /** The selector list of `:has()`, `:is()`, `:not()`, or `:where()` when it holds a custom pseudo-class, which this engine evaluates. */
+    /** The selector list of `:has()`, or of `:is()`, `:not()`, or `:where()` when it holds a custom pseudo-class, which this engine evaluates. */
     readonly selectors?: Complex[];
   }
   interface Compound {
@@ -74,7 +75,7 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
   const NESTED = ['internal:has', 'internal:has-not', 'internal:and', 'internal:or', 'internal:chain'];
   const UNSUPPORTED_ENGINES = ['left-of', 'right-of', 'above', 'below', 'near', 'internal:role', 'internal:label', 'internal:attr', 'internal:testid', 'internal:control', 'role', 'aria-ref', 'aria-template'];
   const CUSTOM_PSEUDOS = ['has-text', 'text', 'text-is', 'text-matches', 'visible', 'scope'];
-  /** The native pseudo-classes that take a selector list: evaluated here, as Playwright does, when the list uses a custom pseudo-class. */
+  /** The native pseudo-classes that take a selector list: evaluated here, as Playwright does, when the list uses a custom pseudo-class, and `:has()` always. */
   const LIST_PSEUDOS = ['has', 'is', 'not', 'where'];
   const UNSUPPORTED_PSEUDOS = ['light', 'nth-match', 'left-of', 'right-of', 'above', 'below', 'near'];
 
@@ -270,7 +271,8 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
           const open = index + match[0].length;
           const end = closing(text, open);
           const selectors = parseCss(text.substring(open + 1, end), name === 'has');
-          if (selectors.some((complex) => complex.some((compound) => compound.funcs.length > 0))) {
+          // `:has()` always: native CSS never looks into the open shadow roots under the element, which Playwright's `:has()` does.
+          if (name === 'has' || selectors.some((complex) => complex.some((compound) => compound.funcs.length > 0))) {
             // A `:has()` argument that starts with a combinator is relative to the element, as `:scope` followed by it.
             const scoped = (complex: Complex): Complex => (complex[0]!.combinator === '' ? complex : [{ css: '', funcs: [{ name: 'scope', args: [] }], combinator: '' }, ...complex]);
             funcs.push({ name, args: [], selectors: name === 'has' ? selectors.map(scoped) : selectors });
