@@ -118,7 +118,7 @@ needs chromedriver, geckodriver, or Playwright.
 | `colorScheme` | `'light' \| 'dark' \| 'no-preference'` | the browser's |
 | `reducedMotion` | `'reduce' \| 'no-preference'` | the browser's |
 | `testIdAttribute` | the attribute `getByTestId` reads | `'data-testid'` |
-| `settle` | ms to wait after an agent action, or `false` | `100` |
+| `settle` | ms to wait after an agent action for a navigation to start, or `false` | `100` |
 | `webmcp` | launch the browser with [WebMCP](#webmcp) | `false` |
 | `initScripts` | scripts every document runs before its own: source, `{ path }`, or a function | none |
 | `headers` | HTTP headers for requests to the app's origin | none |
@@ -127,6 +127,10 @@ needs chromedriver, geckodriver, or Playwright.
 
 `args` can't set the profile, the debugging endpoint, or headless mode: the
 engine owns those. Run with `--headed` to see the browser.
+
+When an agent action starts a navigation, during the action or in the
+`settle` window, the engine waits until the new page's DOM is parsed, up to 5
+seconds, before the agent looks at the screen again.
 
 There's no WebKit: WebKit has no WebDriver BiDi endpoint, so
 `bidi({ browser: 'webkit' })` is a config error. Use

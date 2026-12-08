@@ -52,9 +52,12 @@ export interface BidiOptions extends PageOptions {
   /** The attribute `getByTestId` reads. Default `data-testid`. */
   readonly testIdAttribute?: string | undefined;
   /**
-   * How long the engine waits after an action the agent took before the
-   * agent observes again, in milliseconds; `false` skips the wait. A test's
-   * own steps never wait: `expect` polls their outcome. Default 100.
+   * How long the engine waits after an action the agent took for a
+   * navigation to start, in milliseconds; `false` skips the wait. When one
+   * started, during the action or in this window, the engine also waits for
+   * the new document's DOM to be parsed, up to 5 seconds, before the agent
+   * observes again. A test's own steps never wait: `expect` polls their
+   * outcome. Default 100.
    */
   readonly settle?: number | false | undefined;
 }

@@ -17,7 +17,6 @@ import {
   Deadline,
   EngineError,
   pollCondition,
-  sleep,
   TestError,
   validateComputedStyleProperties,
   withTimeout,
@@ -77,6 +76,7 @@ import { ROOT_ID, Tab, type NodeHome } from './tab.ts';
 import { ensureFfmpeg } from './ffmpeg.ts';
 import { Recorder } from './video.ts';
 import { TabHistory } from './tab-history.ts';
+import { NavigationWatch } from './action-settle.ts';
 
 /** How long launching the browser and opening its session may take. */
 const LAUNCH_TIMEOUT_MS = 60_000;
@@ -146,6 +146,8 @@ export class BidiSurface {
   });
   /** The attempt's downloads: those of its user context, or of its tabs when an event names no user context. */
   readonly downloads = new DownloadTracker((origin) => (origin.userContext === undefined ? this.topLevelOf(origin.context) !== undefined : origin.userContext === this.userContext));
+  /** Navigations of every tab, for the wait after an agent's action. */
+  private readonly navigations = new NavigationWatch();
   private nextId = 1;
   private artifactCounter = 0;
   /** Whether the attempt's environment line has the page's user agent, told once after its first navigation. */
@@ -363,6 +365,7 @@ export class BidiSurface {
     // Downloads a trigger starts, which `waitForDownload` waits for; a browser without the events leaves it unsupported.
     await connection.send('session.subscribe', { events: DOWNLOAD_EVENTS }).catch((cause: unknown) => this.downloads.refuseEvents(cause));
     this.stopListening.push(...this.downloads.follow(connection));
+    this.stopListening.push(...(await this.navigations.follow(connection)));
     this.stopListening.push(
       connection.on('browsingContext.contextCreated', (info) => {
         if (info.parent !== null && info.parent !== undefined) {
@@ -883,12 +886,15 @@ export class BidiSurface {
 
   /**
    * Every action goes through here: its input within the operation's budget,
-   * one gesture at a time per tab, then time for the UI to settle when an
-   * agent acts, then the screen it left for the trace.
+   * one gesture at a time per tab, then, when an agent acts, the wait for a
+   * navigation it started (`action-settle.ts`), then the screen it left for
+   * the trace.
    */
   private async act(operation: OperationContext, label: string, tab: Tab, input: (budget: Budget) => Promise<void>): Promise<void> {
+    const since = this.navigations.mark();
+    const began = Date.now();
     await withBudget(operation, label, (budget) => tab.exclusive(() => input(budget)));
-    if (operation.origin === 'agent' && this.options.settleMs > 0) await sleep(Math.min(this.options.settleMs, operation.timeoutMs), operation.signal);
+    if (operation.origin === 'agent' && this.options.settleMs > 0) await this.navigations.settle(tab.context, since, this.options.settleMs, operation.timeoutMs - (Date.now() - began), operation.signal);
     await this.traceScreen(tab);
   }
 
