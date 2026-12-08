@@ -640,7 +640,10 @@ export class BidiNetwork {
   /**
    * The body of a hop's response once it finished: the bytes a route
    * provided, else the collector's copy. A redirect has none: the collector
-   * keeps one body per request id, the last hop's.
+   * keeps one body per request id, the last hop's. Firefox's collector hands
+   * back no bytes for a text body in a charset it does not decode (such as
+   * ISO-8859-1): an empty copy of a response that had a body fails rather
+   * than read as a body the server never sent.
    */
   private async responseBody(id: string, hop: Hop): Promise<Buffer> {
     const end = await hop.done;
@@ -650,7 +653,10 @@ export class BidiNetwork {
     const collector = this.collector;
     if (collector === undefined) throw new Error('the browser keeps no response bodies (network.addDataCollector failed)');
     const { bytes } = await this.host.connection().send('network.getData', { dataType: 'response', request: id, collector });
-    return bytes.type === 'base64' ? Buffer.from(bytes.value, 'base64') : Buffer.from(bytes.value, 'utf8');
+    const read = bytes.type === 'base64' ? Buffer.from(bytes.value, 'base64') : Buffer.from(bytes.value, 'utf8');
+    const length = bodyLength(end.response);
+    if (read.length === 0 && length > 0) throw new Error(`${this.host.browserName()} did not hand over the ${String(length)}-byte body (network.getData returned none)`);
+    return read;
   }
 
   /** Ends one hop of a request: it leaves the idle count, and the network lets go of its hop and the body a route fulfilled it with. */
@@ -724,6 +730,17 @@ function hopKey(id: string, redirectCount: number): string {
 /** Whether a response is a redirect the browser follows: a 3xx status naming where to. */
 function isRedirect(response: ResponseData): boolean {
   return response.status >= 300 && response.status < 400 && response.headers.some((header) => header.name.toLowerCase() === 'location');
+}
+
+/**
+ * How many bytes a response's body had, as the browser counted them:
+ * Chromium's decoded size, else the bytes it received, which Firefox gives
+ * alone. A content encoding can shrink received bytes to an empty body, so
+ * then only the decoded size counts.
+ */
+function bodyLength(response: ResponseData): number {
+  if (response.content.size > 0) return response.content.size;
+  return response.headers.some((header) => header.name.toLowerCase() === 'content-encoding') ? 0 : (response.bodySize ?? 0);
 }
 
 /** A URL without its fragment, which no request sends: the URL the request is for. */

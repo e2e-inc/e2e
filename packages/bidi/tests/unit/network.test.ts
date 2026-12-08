@@ -93,7 +93,7 @@ function requestEvent(id: string, url: string, options: { method?: string; heade
 }
 
 /** A response event's parameters for request `id`, at hop `redirectCount`. */
-function responseEvent(id: string, url: string, status = 200, statusText = 'OK', options: { redirectCount?: number; headers?: Record<string, string>; bodySize?: number } = {}) {
+function responseEvent(id: string, url: string, status = 200, statusText = 'OK', options: { redirectCount?: number; headers?: Record<string, string>; bodySize?: number; contentSize?: number } = {}) {
   return {
     ...requestEvent(id, url, { redirectCount: options.redirectCount ?? 0 }),
     response: {
@@ -107,7 +107,8 @@ function responseEvent(id: string, url: string, status = 200, statusText = 'OK',
       bytesReceived: 0,
       headersSize: 0,
       bodySize: options.bodySize ?? 0,
-      content: { size: options.bodySize ?? 0 },
+      // Firefox counts the bytes received only: its decoded size is always 0.
+      content: { size: options.contentSize ?? options.bodySize ?? 0 },
     },
   };
 }
@@ -367,6 +368,22 @@ describe('waits', () => {
     expect(kept.provided.size).toBe(0);
     expect(kept.hops.size).toBe(0);
     expect(await (await waited).text()).toBe('x'.repeat(1024));
+  });
+
+  it("fails a body Firefox's collector hands back empty although the response had one, and keeps an empty compressed body empty", async () => {
+    const { network, emit, tab } = await setup('firefox', undefined, { answers: { 'network.getData': { bytes: { type: 'string', value: '' } } } });
+    const { members } = networkMembers({ network, shownTab: () => tab, browserName: () => 'firefox', projectRoot: () => process.cwd(), failOnDialog: () => undefined }, fixtureContext());
+    const latin = members.waitForResponse('**/latin');
+    const gzip = members.waitForResponse('**/gzip-empty');
+    await settle();
+    emit('network.beforeRequestSent', requestEvent('r1', 'http://app.test/latin'));
+    emit('network.responseStarted', responseEvent('r1', 'http://app.test/latin'));
+    emit('network.responseCompleted', responseEvent('r1', 'http://app.test/latin', 200, 'OK', { bodySize: 1, contentSize: 0 }));
+    emit('network.beforeRequestSent', requestEvent('r2', 'http://app.test/gzip-empty'));
+    emit('network.responseStarted', responseEvent('r2', 'http://app.test/gzip-empty'));
+    emit('network.responseCompleted', responseEvent('r2', 'http://app.test/gzip-empty', 200, 'OK', { bodySize: 20, contentSize: 0, headers: { 'Content-Encoding': 'gzip' } }));
+    await expect((await latin).body()).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('firefox did not hand over the 1-byte body') });
+    expect(await (await gzip).text()).toBe('');
   });
 });
 

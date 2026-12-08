@@ -388,6 +388,9 @@ Chromium can see a different result there:
   fails with `NS_ERROR_ABORT`, not `net::ERR_FAILED`, and a refused
   `fetch()` rejects with `NetworkError when attempting to fetch resource.`
 - An Alt+click on a link follows it, where Chromium downloads its target.
+- Firefox doesn't hand over a text response body in a charset other than
+  UTF-8, such as ISO-8859-1, so `body()`, `text()`, and `json()` of that
+  response fail with `ACTION_FAILED` instead of returning an empty body.
 - `setInputFiles` with a directory fails with `UNSUPPORTED_CAPABILITY`:
   Firefox's BiDi file upload takes files only.
 - Firefox's BiDi can't emulate `prefers-reduced-motion`, so the engine
