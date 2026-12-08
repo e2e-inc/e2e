@@ -44,4 +44,29 @@ describe('attaching over an http: CDP endpoint', () => {
     expect(vi.mocked(chromiumMapper).mock.calls[0]?.[0]).toBe(`ws${origin.slice('http'.length)}/devtools/browser/abc?session=1`);
     expect(vi.mocked(chromiumMapper).mock.calls[0]?.[3]).toEqual({ 'x-api-key': 'key' });
   });
+
+  it('refuses a redirect from /json/version, so the headers reach no other host', async () => {
+    const elsewhere: IncomingHttpHeaders[] = [];
+    const other = createServer((request, response) => {
+      elsewhere.push(request.headers);
+      response.end('{}');
+    });
+    await new Promise<void>((resolve) => other.listen(0, '127.0.0.1', resolve));
+    try {
+      server = createServer((_request, response) => {
+        response.statusCode = 302;
+        response.setHeader('location', `http://localhost:${(other.address() as AddressInfo).port}/json/version`);
+        response.end();
+      });
+      await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+      const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const attach = attachBrowser({ target: { endpoint: `${origin}/?token=secret`, headers: { 'x-api-key': 'key' } }, source: 'test', timeoutMs: 5_000, signal: new AbortController().signal });
+      await expect(attach).rejects.toThrow(`could not read ${origin}/json/version?…: HTTP 302 redirect`);
+      await expect(attach).rejects.not.toThrow('secret');
+      expect(elsewhere).toEqual([]);
+      expect(chromiumMapper).not.toHaveBeenCalled();
+    } finally {
+      await new Promise<void>((resolve) => other.close(() => resolve()));
+    }
+  });
 });

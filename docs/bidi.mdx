@@ -224,7 +224,8 @@ bidi({ connect: { cdpEndpoint: async () => process.env.CHROME_CDP_URL! } });
 For an `http://` or `https://` endpoint, the engine reads `/json/version`
 and opens the WebSocket path it names on the endpoint's own host and port,
 so the headers go only to the host you configured, even when Chromium names
-another address behind a proxy.
+another address behind a proxy. It follows no redirect from `/json/version`:
+name the address the endpoint redirects to.
 
 The engine calls `cdpEndpoint` once per worker, and again when an attempt
 finds the browser gone. Add `reconnectEndpoint` to give each attempt a

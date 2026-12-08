@@ -44,7 +44,9 @@ function connectFailed(text: string, cause?: unknown): EngineError {
  * `webSocketDebuggerUrl` it names is taken, on the endpoint's own host and
  * port (`wss:` for `https:`): the handshake carries the same headers, which
  * a response must not send to another origin, and Chromium behind a proxy
- * names its own address there (`ws://localhost:9222/...`).
+ * names its own address there (`ws://localhost:9222/...`). For the same
+ * reason a redirect is refused, not followed: fetch would send a custom
+ * header such as `x-api-key` to wherever it points.
  */
 async function webSocketUrl(target: CdpTarget, signal: AbortSignal): Promise<string> {
   let url: URL;
@@ -61,7 +63,10 @@ async function webSocketUrl(target: CdpTarget, signal: AbortSignal): Promise<str
   versionUrl.pathname = `${url.pathname.replace(/\/$/, '')}/json/version`;
   let body: unknown;
   try {
-    const response = await fetch(versionUrl, { signal, ...(target.headers === undefined ? {} : { headers: { ...target.headers } }) });
+    const response = await fetch(versionUrl, { signal, redirect: 'manual', ...(target.headers === undefined ? {} : { headers: { ...target.headers } }) });
+    if (response.status >= 300 && response.status < 400) {
+      throw new Error(`HTTP ${response.status} redirect, which the engine does not follow so the headers reach only the endpoint you configured; name the address it redirects to`);
+    }
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     body = await response.json();
   } catch (cause) {
