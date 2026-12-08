@@ -234,14 +234,6 @@ iOS `other`, the type of an element the platform did not classify, is typed
 into when it holds a value or only text, as a custom-drawn field (Compose
 Multiplatform, Flutter) can.
 
-On an iOS simulator, a tap on a node first checks which element would receive
-the touch. A check that cannot tell returns `NODE_STALE` with nothing sent,
-then retries after a fresh observation. A tap whose touch went down but whose
-outcome is unknown is `ACTION_MAY_HAVE_COMMITTED`, so a step that may have
-already run is never repeated. A simulator that cannot send the touch at all
-is `ENGINE_FAILURE`, whose hint says to restart the simulator. Each applies
-from `@e2e-dev/mobile` 0.14.0.
-
 #### `videoTouches`
 
 ```ts
@@ -791,9 +783,7 @@ await device.openApp('com.example.app', { relaunch: true, launchArguments: { App
 
 - `app` is a bundle id, package, or display name.
 - `relaunch: true` terminates the app first, so it starts fresh. Without it,
-  a running app is brought forward as it is, except on an iOS simulator when
-  the call passes `launchArguments`: the running app is terminated and
-  launched with them (from `@e2e-dev/mobile` 0.14.0).
+  a running app is brought forward as it is.
 - `launchArguments` and `permissions` apply to this launch alone. On a
   relaunch of the pinned app they replace the target's `app.launchArguments`
   and `app.permissions`, which apply otherwise. An open without `relaunch`

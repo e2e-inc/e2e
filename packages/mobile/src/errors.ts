@@ -11,14 +11,11 @@
  * | a daemon with no runtime for the command (`details.reason`)  | UNSUPPORTED_CAPABILITY       |
  * | a stale-ref refusal by `details.reason` (action paths only)  | NODE_STALE (retryable)        |
  * | target_still_moving with `details.dispatched: no`            | NODE_STALE (retryable)        |
- * | target_receiver_unconfirmed with `details.dispatched: no`    | NODE_STALE (retryable)        |
  * | a covered or keyboard-occluded target, `dispatched: no`      | NOT_ACTIONABLE, with the hint |
  * | a target with no screen origin to aim at, `dispatched: no`   | NOT_ACTIONABLE, with the hint |
  * | screen.swipe({ from, to }) off agent-device's viewport       | NOT_ACTIONABLE, with the hint |
  * | the iOS runner busy, wedged, or past its watchdog           | ENGINE_FAILURE, naming the   |
  * | a snapshot the iOS runner acquired but could not present    |   runner and the recovery    |
- * | an iOS simulator tap that may have landed (outcome unknown)  | ACTION_MAY_HAVE_COMMITTED     |
- * | an iOS simulator tap whose touch contact could not be sent   | ENGINE_FAILURE with the hint  |
  * | anything else, agent-device's own timeouts included         | ENGINE_FAILURE with the text |
  *
  * `OPERATION_TIMEOUT` is never produced here. In the contract it means the
@@ -91,22 +88,6 @@ const NO_SESSION_REASON = 'session_or_device_selector_required';
  * `COMMAND_FAILED`, but nothing was sent and the backend cannot do it.
  */
 const RUNTIME_MISSING_REASON = 'generic-route-runtime-missing';
-
-/**
- * A synthesized gesture whose touch went down but whose outcome the iOS
- * runner could not confirm (`dispatched: unknown`). Since agent-device
- * 0.21.47 an iOS simulator tap has no XCTest fallback, so a tap that fails
- * after touch-down ends here: the input may have landed.
- */
-const GESTURE_OUTCOME_UNKNOWN_CODE = 'SYNTHESIZED_GESTURE_OUTCOME_UNKNOWN';
-
-/**
- * How agent-device 0.21.47 words an iOS simulator tap whose touchscreen
- * contact could not be prepared. It arrives as `UNSUPPORTED_OPERATION`, but
- * the simulator is at fault, not the engine's capabilities: its hint says to
- * restart the simulator and rebuild the runner. Nothing was sent.
- */
-const SIMULATOR_CONTACT_REFUSAL = /^simulator tap could not send a touchscreen HID contact\b/;
 
 /**
  * The `details.reason` values agent-device refuses an `@ref` with: the ref
@@ -284,12 +265,6 @@ export function translateError(cause: unknown, operation: string, where?: string
   if (isNoSession(cause)) {
     return new EngineError('INVALID_STATE', text, options);
   }
-  if (normalized.code === GESTURE_OUTCOME_UNKNOWN_CODE) {
-    return new EngineError('ACTION_MAY_HAVE_COMMITTED', text, options);
-  }
-  if (SIMULATOR_CONTACT_REFUSAL.test(normalized.message)) {
-    return new EngineError('ENGINE_FAILURE', text, options);
-  }
   if (UNSUPPORTED_CODES.has(normalized.code) || UNSUPPORTED_PATTERN.test(normalized.message) || details(cause).reason === RUNTIME_MISSING_REASON) {
     return new EngineError('UNSUPPORTED_CAPABILITY', text, options);
   }
@@ -452,19 +427,13 @@ export async function refusedSwipePath(
   return new EngineError('NOT_ACTIONABLE', `${operation} failed: ${text}`, { retryable: false, cause });
 }
 
-/** Refusals with nothing sent whose fix is a fresh observation, retryable only when `dispatched: no`. */
-const RETRY_AFTER_REOBSERVE_REASONS: ReadonlySet<string> = new Set(['target_still_moving', 'target_receiver_unconfirmed']);
-
 /**
  * Like translateError, but a ref agent-device refused as stale becomes
  * retryable `NODE_STALE`: nothing was dispatched, so the harness may
  * re-observe and re-resolve the node instead of failing the action. Existing
  * stale-ref reasons are sufficient on their own: Android dialog recovery can
- * mark a refused drag as `dispatched: unknown`. A `target_still_moving` refusal,
- * and a `target_receiver_unconfirmed` one (0.21.47: the iOS hit test before a
- * press could not tell what would receive the touch, and agent-device's hint
- * is a fresh snapshot and a retry), additionally require `dispatched: no`;
- * missing or unknown dispatch is not retryable.
+ * mark a refused drag as `dispatched: unknown`. A `target_still_moving` refusal
+ * additionally requires `dispatched: no`; missing or unknown dispatch is not retryable.
  * A target agent-device refused for a reason in `NOT_ACTIONABLE_REASONS` with
  * nothing dispatched is `NOT_ACTIONABLE`, with the move that gets past it: an
  * action failure on a healthy device, never an infrastructure one.
@@ -472,7 +441,8 @@ const RETRY_AFTER_REOBSERVE_REASONS: ReadonlySet<string> = new Set(['target_stil
 export function staleOr(cause: unknown, operation: string, where?: string): Error {
   if (isClassified(cause)) return cause;
   const { reason, dispatched } = details(cause);
-  if (typeof reason === 'string' && (STALE_REF_REASONS.has(reason) || (RETRY_AFTER_REOBSERVE_REASONS.has(reason) && dispatched === 'no'))) {
+  if ((typeof reason === 'string' && STALE_REF_REASONS.has(reason)) ||
+      (reason === 'target_still_moving' && dispatched === 'no')) {
     return new EngineError('NODE_STALE', `${operation}: ${message(cause)}`, { retryable: true, cause });
   }
   if (typeof reason === 'string' && NOT_ACTIONABLE_REASONS.has(reason) && dispatched === 'no') {
