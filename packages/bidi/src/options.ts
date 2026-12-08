@@ -43,8 +43,12 @@ export interface BidiOptions extends PageOptions {
   readonly executablePath?: string | undefined;
   /** Extra command-line arguments for the browser. */
   readonly args?: readonly string[] | undefined;
-  /** The viewport of every attempt's tabs, in CSS pixels. Default 1280 by 720. */
-  readonly viewport?: ViewportSize | undefined;
+  /**
+   * The viewport of every attempt's tabs, in CSS pixels. Default 1280 by 720.
+   * `null` emulates no size: the page fills the browser window, and
+   * `browser.setViewport` still fixes one for the rest of the attempt.
+   */
+  readonly viewport?: ViewportSize | null | undefined;
   /** The attribute `getByTestId` reads. Default `data-testid`. */
   readonly testIdAttribute?: string | undefined;
   /**
@@ -71,7 +75,7 @@ export interface ResolvedBidiOptions extends ResolvedPageOptions {
   readonly browser: BrowserName;
   readonly executablePath?: string;
   readonly args: readonly string[];
-  readonly viewport: ViewportSize;
+  readonly viewport: ViewportSize | null;
   readonly testIdAttribute: string;
   readonly settleMs: number;
   /** Where the browsers come from when the engine does not launch them. */
@@ -125,7 +129,7 @@ export function resolveOptions(options: BidiOptions): ResolvedBidiOptions {
   const owned = args.map(ownedArgument).find((reason) => reason !== undefined);
   if (owned !== undefined) throw new ConfigurationError('INVALID_CONFIG', `bidi({ args }) ${owned}`);
   const viewport = options.viewport === undefined ? DEFAULT_VIEWPORT : options.viewport;
-  if (!isSize(viewport)) throw new ConfigurationError('INVALID_CONFIG', 'bidi({ viewport }) takes { width, height }, whole CSS pixels above 0');
+  if (viewport !== null && !isSize(viewport)) throw new ConfigurationError('INVALID_CONFIG', 'bidi({ viewport }) takes { width, height }, whole CSS pixels above 0');
   const testIdAttribute = options.testIdAttribute === undefined ? 'data-testid' : options.testIdAttribute;
   if (typeof testIdAttribute !== 'string' || !/^[A-Za-z_:][-A-Za-z0-9_:.]*$/.test(testIdAttribute)) throw new ConfigurationError('INVALID_CONFIG', 'bidi({ testIdAttribute }) takes an attribute name, such as "data-testid"');
   const settle = options.settle === undefined ? DEFAULT_SETTLE_MS : options.settle;
@@ -134,7 +138,7 @@ export function resolveOptions(options: BidiOptions): ResolvedBidiOptions {
     browser,
     ...(options.executablePath === undefined ? {} : { executablePath: options.executablePath }),
     args: [...args],
-    viewport: { width: viewport.width, height: viewport.height },
+    viewport: viewport === null ? null : { width: viewport.width, height: viewport.height },
     testIdAttribute,
     settleMs: settle === false ? 0 : settle,
     ...(remote === undefined ? {} : { remote }),

@@ -8,6 +8,7 @@
 import type { App, WebResponse } from '@e2e-dev/core';
 import type { Expectable, JsonValue, Locator, Screen, TextMatch } from '@e2e-dev/core/engine';
 import type { DialogHandler } from './dialogs.ts';
+import type { BidiMedia } from './media.ts';
 import type { BrowserName } from './install/index.ts';
 import type { WebMcp } from './webmcp.ts';
 
@@ -161,6 +162,15 @@ export interface BidiBrowser extends Expectable<BidiBrowserExpectation> {
   clearCookies(options?: CookieFilter): Promise<void>;
   /** Sets the viewport size of every tab of the attempt. */
   setViewport(size: { width: number; height: number }): Promise<void>;
+  /**
+   * Emulates CSS media features on every open tab and every tab opened after
+   * them, the app's own included, for the rest of the attempt: the page's
+   * `@media` rules and `matchMedia` both read them. A feature left out keeps
+   * its value. Works before the first navigation, so the page loads with
+   * them. On Firefox, `reducedMotion` can only repeat `bidi({ reducedMotion })`:
+   * any other value rejects with `UNSUPPORTED_CAPABILITY`.
+   */
+  emulateMedia(media: BidiMedia): Promise<void>;
   /** Registers an attempt-scoped dialog handler and returns an unsubscribe function. */
   onDialog(handler: DialogHandler): Promise<() => Promise<void>>;
   /** Returns the open tabs, in the order they opened. */

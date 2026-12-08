@@ -184,7 +184,7 @@ export function chromiumArgs(profile: string, headed: boolean, extra: readonly s
 }
 
 /**
- * Writes the preferences above into `profile` and returns the arguments
+ * Writes the preferences above, and `prefs` over them, into `profile` and returns the arguments
  * Firefox launches with on it, its BiDi endpoint on a free port.
  */
 export function firefoxArgs(profile: string, headed: boolean, extra: readonly string[], prefs: Readonly<Record<string, string | number | boolean>> = {}): string[] {

@@ -1,15 +1,19 @@
 /**
  * What every document of an attempt starts with beside the engine's own
- * preload scripts: the init scripts, configured and added. The surface opens
+ * preload scripts: the init scripts, configured and added, and what the
+ * pages emulate (locale, time zone, user agent, media, the device pixel
+ * ratio). The surface opens
  * each user context through `install`, the attempt's first and each one
  * `app.clearState()` or a session restore puts in its place, so what a test
  * set up survives a replacement.
  */
 
 import path from 'node:path';
-import type { EngineDoctorCheck, OperationContext } from '@e2e-dev/core/engine';
+import type { EngineDoctorCheck, OperationContext, ViewportSize } from '@e2e-dev/core/engine';
 import { withBudget } from './budget.ts';
+import { applyEmulation, applyMedia, checkMediaChange } from './emulation.ts';
 import { ConfiguredInitScripts, initScriptPreload } from './init-scripts.ts';
+import type { BidiMedia } from './media.ts';
 import type { ResolvedBidiOptions } from './options.ts';
 import type { BidiConnection } from './protocol/connection.ts';
 
@@ -25,9 +29,11 @@ export class PageSetup {
   /** The preload scripts the attempt added after the configured ones, in order. */
   private added: string[] = [];
   private projectRoot = process.cwd();
+  /** The media features the attempt's pages report: the configured ones, then each `emulateMedia`. */
+  private media: BidiMedia = {};
 
   constructor(
-    options: ResolvedBidiOptions,
+    private readonly options: ResolvedBidiOptions,
     private readonly host: PageSetupHost,
   ) {
     this.configured = new ConfiguredInitScripts(options.initScripts ?? []);
@@ -47,6 +53,10 @@ export class PageSetup {
   /** Forgets what the previous attempt added. */
   startAttempt(): void {
     this.added = [];
+    this.media = {
+      ...(this.options.colorScheme === undefined ? {} : { colorScheme: this.options.colorScheme }),
+      ...(this.options.reducedMotion === undefined ? {} : { reducedMotion: this.options.reducedMotion }),
+    };
   }
 
   /** Registers the attempt's setup on a user context it just opened, before any tab of it loads a page. */
@@ -54,6 +64,33 @@ export class PageSetup {
     for (const declaration of [...this.configured.forAttempt().map(initScriptPreload), ...this.added]) {
       await connection.send('script.addPreloadScript', { functionDeclaration: declaration, userContexts: [userContext] });
     }
+    await applyEmulation(connection, userContext, this.options);
+    if (this.media.colorScheme !== undefined || this.media.reducedMotion !== undefined) await applyMedia(connection, userContext, this.media, this.options.browser);
+  }
+
+  /** Sizes one tab: `viewport` in CSS pixels at the configured device pixel ratio, or the window's own size for null. */
+  async sizeTab(context: string, viewport: ViewportSize | null): Promise<void> {
+    if (viewport === null) return;
+    await this.host.connection().send('browsingContext.setViewport', {
+      context,
+      viewport: { width: viewport.width, height: viewport.height },
+      ...(this.options.deviceScaleFactor === undefined ? {} : { devicePixelRatio: this.options.deviceScaleFactor }),
+    });
+  }
+
+  /**
+   * `browser.emulateMedia`: the features it names, on every tab of the
+   * attempt and every one opened after, for the rest of the attempt; a
+   * feature it leaves out keeps its value.
+   */
+  async emulateMedia(media: BidiMedia, operation: OperationContext): Promise<void> {
+    checkMediaChange(media, this.options);
+    await withBudget(operation, 'browser.emulateMedia', async (budget) => {
+      this.media = { ...this.media, ...media };
+      const userContext = this.host.userContext();
+      if (userContext === undefined) return;
+      await budget.send(() => applyMedia(this.host.connection(), userContext, this.media, this.options.browser));
+    });
   }
 
   /** A path a test names, relative to the project root. */

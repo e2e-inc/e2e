@@ -109,7 +109,13 @@ needs chromedriver, geckodriver, or Playwright.
 | `connect` | `{ cdpEndpoint, reconnectEndpoint? }`, see [Attach to a running Chromium](#attach-to-a-running-chromium) | none |
 | `executablePath` | `string`, absolute or from the project root | the pinned build |
 | `args` | `string[]`, extra browser arguments | `[]` |
-| `viewport` | `{ width, height }` in CSS pixels | `1280` by `720` |
+| `viewport` | `{ width, height }` in CSS pixels, or `null` for the window's size | `1280` by `720` |
+| `deviceScaleFactor` | device pixels per CSS pixel; needs a `viewport` size | `1` |
+| `locale` | a BCP 47 tag, such as `'de-DE'` | the browser's |
+| `timezoneId` | an IANA time zone, such as `'Europe/Berlin'` | the machine's |
+| `userAgent` | the `User-Agent` pages send and report | the browser's |
+| `colorScheme` | `'light' \| 'dark' \| 'no-preference'` | the browser's |
+| `reducedMotion` | `'reduce' \| 'no-preference'` | the browser's |
 | `testIdAttribute` | the attribute `getByTestId` reads | `'data-testid'` |
 | `settle` | ms to wait after an agent action, or `false` | `100` |
 | `webmcp` | launch the browser with [WebMCP](#webmcp) | `false` |
@@ -211,7 +217,7 @@ members below.
 | Cookies | `cookies`, `setCookies`, `clearCookies` |
 | Tabs and dialogs | `tabs`, `newTab`, `waitForPopup`, `onDialog` |
 | Downloads | `waitForDownload`, `waitForDownloads` |
-| Viewport | `setViewport` |
+| Viewport and media | `setViewport`, `emulateMedia` |
 | Matchers | `expect(browser).toHaveURL`, `toHaveTitle`, `toHaveClass` |
 | WebMCP | `webmcp.tools`, `webmcp.callTool` |
 
@@ -277,7 +283,7 @@ recording. Set `E2E_FFMPEG_PATH` to use your own.
 - `request.postData` of a navigation POST a route holds on Chromium is
   `undefined`: the browser doesn't send that body to a route
   ([puppeteer#15607](https://github.com/puppeteer/puppeteer/issues/15607))
-- `app.permissions`, and emulation (geolocation, locale, color scheme)
+- `app.permissions`, and geolocation
 - An HTML drag starts in the page: the drag events it fires aren't trusted,
   so an app that checks `event.isTrusted` on them ignores the drop
 - A locator reads at most 50,000 elements of a page. On a larger page it
@@ -317,6 +323,11 @@ Chromium can see a different result there:
 - An Alt+click on a link follows it, where Chromium downloads its target.
 - `setInputFiles` with a directory fails with `UNSUPPORTED_CAPABILITY`:
   Firefox's BiDi file upload takes files only.
+
+- Firefox's BiDi can't emulate `prefers-reduced-motion`, so the engine
+  launches Firefox with `reducedMotion` as a preference for the whole run.
+  `browser.emulateMedia({ reducedMotion })` rejects with
+  `UNSUPPORTED_CAPABILITY` unless it repeats that value.
 
 ## Reach the live browser
 

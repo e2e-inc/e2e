@@ -21,7 +21,7 @@ describe('resolveOptions', () => {
     expect(resolveOptions({ browser: undefined, executablePath: undefined, args: undefined, viewport: undefined, testIdAttribute: undefined, settle: undefined })).toEqual(resolveOptions({}));
   });
 
-  it.each(['browser', 'executablePath', 'args', 'viewport', 'testIdAttribute', 'settle'])('refuses %s: null rather than taking the default', (key) => {
+  it.each(['browser', 'executablePath', 'args', 'testIdAttribute', 'settle'])('refuses %s: null rather than taking the default', (key) => {
     expect(() => resolveOptions({ [key]: null } as unknown as BidiOptions)).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
   });
 
@@ -61,5 +61,36 @@ describe('resolveOptions', () => {
     [{ unknownOption: true }, /unknownOption/],
   ])('refuses %j', (options, message) => {
     expect(() => resolveOptions(options as unknown as BidiOptions)).toThrow(message);
+  });
+});
+
+describe('page options', () => {
+  it('takes viewport: null as the window\'s own size', () => {
+    expect(resolveOptions({ viewport: null }).viewport).toBeNull();
+  });
+
+  it('keeps the emulation options given, and adds none by default', () => {
+    const resolved = resolveOptions({ locale: 'de-DE', timezoneId: 'Europe/Berlin', userAgent: 'agent/1', colorScheme: 'dark', reducedMotion: 'reduce', deviceScaleFactor: 2 });
+    expect(resolved).toMatchObject({ locale: 'de-DE', timezoneId: 'Europe/Berlin', userAgent: 'agent/1', colorScheme: 'dark', reducedMotion: 'reduce', deviceScaleFactor: 2 });
+    expect(Object.keys(resolveOptions({}))).not.toContain('locale');
+  });
+
+  it.each([
+    [{ locale: 'und' }, 'bidi({ locale }) must be a BCP 47 language tag such as "de-DE", got "und"'],
+    [{ locale: '' }, 'bidi({ locale }) must be a BCP 47 language tag such as "de-DE", got ""'],
+    [{ timezoneId: 'europe/berlin' }, 'bidi({ timezoneId }) must be an IANA time zone such as "Europe/Berlin", got "europe/berlin"'],
+    [{ timezoneId: '+01:00' }, 'bidi({ timezoneId }) must be an IANA time zone such as "Europe/Berlin", got "+01:00"'],
+    [{ userAgent: '' }, 'bidi({ userAgent }) must be a non-empty string'],
+    [{ userAgent: 'a\nb' }, 'bidi({ userAgent }) must not contain a control character'],
+    [{ colorScheme: 'night' }, 'bidi({ colorScheme }) must be "light", "dark", or "no-preference", got "night"'],
+    [{ reducedMotion: true }, 'bidi({ reducedMotion }) must be "reduce" or "no-preference", got true'],
+    [{ deviceScaleFactor: 0 }, 'bidi({ deviceScaleFactor }) must be a number above 0'],
+    [{ deviceScaleFactor: 2, viewport: null }, 'bidi({ deviceScaleFactor }) needs a viewport size; viewport: null leaves the window at its own scale'],
+  ])('refuses %j', (options, message) => {
+    expect(() => resolveOptions(options as BidiOptions)).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message }));
+  });
+
+  it('accepts a time zone alias', () => {
+    expect(resolveOptions({ timezoneId: 'US/Eastern' }).timezoneId).toBe('US/Eastern');
   });
 });

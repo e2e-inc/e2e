@@ -36,6 +36,7 @@ import { decodeEvaluation, evaluationDeclaration, localValue, pageFunctionSource
 import type { BidiBrowser, BidiBrowserExpectation, BidiBrowserTab, Cookie, CookieFilter, FrameScreen } from './fixtures.ts';
 import { hasKey } from './input.ts';
 import { initScriptLabel, testInitScriptSource } from './init-scripts.ts';
+import { MEDIA_KEYS, mediaLabel, mediaProblem } from './media.ts';
 import { unsupported } from './errors.ts';
 import { gotoNetworkIdle, networkMembers } from './network-fixture.ts';
 import { isSize } from './options.ts';
@@ -334,6 +335,18 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
       await guarded(() => surface.resize({ width: size.width, height: size.height }, context.operation()));
       context.attachViewport({ width: size.width, height: size.height, scale: 1 });
     },
+    async emulateMedia(media) {
+      if (typeof media !== 'object' || media === null) throw new TestError('INVALID_ARGUMENT', 'browser.emulateMedia takes { colorScheme?, reducedMotion? }');
+      rejectUnknownOptions('browser.emulateMedia', media, MEDIA_KEYS);
+      for (const key of MEDIA_KEYS) {
+        const problem = mediaProblem((name) => `browser.emulateMedia({ ${name} })`, key, media[key]);
+        if (problem !== undefined) throw new TestError('INVALID_ARGUMENT', problem);
+      }
+      // Read once, so a test that changes its object later changes nothing here.
+      const { colorScheme, reducedMotion } = media;
+      const requested = { ...(colorScheme === undefined ? {} : { colorScheme }), ...(reducedMotion === undefined ? {} : { reducedMotion }) };
+      await guarded(() => surface.setup.emulateMedia(requested, context.operation()));
+    },
     // Async so the harness records the registration as a `browser.onDialog` step.
     async onDialog(handler: DialogHandler) {
       if (handler !== 'accept' && handler !== 'dismiss' && typeof handler !== 'function') {
@@ -418,6 +431,7 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
     setCookies: action,
     clearCookies: action,
     setViewport: action,
+    emulateMedia: { ...action, label: (media) => mediaLabel(media) },
     onDialog: action,
     waitForPopup: { ...action, timeout: false },
     newTab: action,

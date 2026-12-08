@@ -28,3 +28,5 @@ export type {
 } from '@e2e-dev/core/engine';
 export type { BidiApp, BidiBrowser, BidiBrowserExpectation, BidiBrowserTab, BidiFixtures, Cookie, CookieFields, CookieFilter, FrameScreen } from './fixtures.ts';
 export type { PageResponse, RouteContinueOverrides, RouteFulfillResponse, RouteMatcher, WebRequest, WebRoute } from './fixtures.ts';
+export type { BidiInitScript } from './init-scripts.ts';
+export type { BidiMedia } from './media.ts';

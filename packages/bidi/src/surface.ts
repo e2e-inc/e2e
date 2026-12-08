@@ -56,6 +56,7 @@ import { DialogRouter, type DialogHandler } from './dialogs.ts';
 import { DOWNLOAD_EVENTS, DownloadTracker, downloadStarting } from './downloads.ts';
 import type { LocalValue } from './evaluation.ts';
 import { closedTab, invalidState, notActionable, stale } from './errors.ts';
+import { firefoxPreferences } from './emulation.ts';
 import { withLibraryCheck } from './install/host-libraries.ts';
 import { doctorBrowser, ensureBrowser, installedExecutable, pinnedVersion } from './install/index.ts';
 import { launchBrowser, type LaunchedBrowser } from './launch/launch.ts';
@@ -76,6 +77,8 @@ import { Recorder } from './video.ts';
 
 /** How long launching the browser and opening its session may take. */
 const LAUNCH_TIMEOUT_MS = 60_000;
+/** The size a video takes when a window-sized viewport could not be measured. */
+const DEFAULT_WINDOW: ViewportSize = { width: 1280, height: 720 };
 /** How long the read that hands the trace an action's screen may take. */
 const TRACE_READ_MS = 1_000;
 
@@ -143,7 +146,8 @@ export class BidiSurface {
   private userAgentTold = false;
   /** Every http(s) origin the attempt's tabs and frames loaded, or a restore put storage in: a saved session keeps the storage of each. */
   private readonly touchedOrigins = new Set<string>();
-  private viewport: ViewportSize;
+  /** The size every tab of the attempt shows; null fills the window. */
+  private viewport: ViewportSize | null;
   private stopListening: (() => void)[] = [];
   /**
    * Bumped whenever the attempt's user context changes hands: an attempt's
@@ -225,7 +229,7 @@ export class BidiSurface {
         executable,
         headed: info.headed,
         args: webmcp === undefined ? this.options.args : [...this.options.args, ...webmcp.args],
-        ...(webmcp === undefined ? {} : { firefoxPrefs: webmcp.firefoxPrefs }),
+        firefoxPrefs: { ...firefoxPreferences(this.options), ...webmcp?.firefoxPrefs },
         env: info.env,
         timeoutMs: LAUNCH_TIMEOUT_MS,
         signal,
@@ -558,7 +562,7 @@ export class BidiSurface {
   }
 
   private async sizeTab(tab: Tab): Promise<void> {
-    await this.connection().send('browsingContext.setViewport', { context: tab.context, viewport: { width: this.viewport.width, height: this.viewport.height } });
+    await this.setup.sizeTab(tab.context, this.viewport);
   }
 
   // --- the app ---
@@ -773,7 +777,7 @@ export class BidiSurface {
     this.failOnDialog();
     return await withBudget(operation, 'observe', async (budget) => {
       const tab = this.shown;
-      if (tab === undefined || tab.closed) return { root: { ref: { id: ROOT_ID, revision: '' }, role: 'document' }, viewport: this.viewport };
+      if (tab === undefined || tab.closed) return { root: { ref: { id: ROOT_ID, revision: '' }, role: 'document' }, viewport: this.viewport ?? { width: 0, height: 0 } };
       return await observeShown(tab, { context: this.readContext(), deadline: Date.now() + budget.deadline.remaining(), tabs: this.tabsFact(tab), viewport: this.viewport, location: () => this.urlOf(tab) }, options);
     });
   }
@@ -1189,9 +1193,25 @@ export class BidiSurface {
     if (this.attempt !== attempt || this.recorder !== undefined) throw invalidState('the attempt ended while its video started');
     this.recordings += 1;
     const relative = `video/video${this.recordings === 1 ? '' : `-${String(this.recordings)}`}.webm`;
-    const recorder = new Recorder(ffmpeg, { connection, shown: () => this.shown, screencast: this.options.browser === 'chromium' }, attempt.artifactsDir, relative, this.viewport);
+    const recorder = new Recorder(ffmpeg, { connection, shown: () => this.shown, screencast: this.options.browser === 'chromium' }, attempt.artifactsDir, relative, this.viewport ?? (await this.windowViewport()));
     this.recorder = recorder;
     recorder.start();
+  }
+
+  /** The shown tab's viewport as the window sizes it (`viewport: null`), measured in the page; the default size when no tab answers. */
+  private async windowViewport(): Promise<ViewportSize> {
+    const tab = this.shown;
+    if (tab !== undefined && !tab.closed) {
+      const answer = await answerWithin(
+        this.connection().send('script.evaluate', { expression: '[innerWidth, innerHeight]', target: { context: tab.context }, awaitPromise: false, resultOwnership: 'none' }),
+        TRACE_READ_MS,
+      ).catch(() => undefined);
+      if (answer?.type === 'success' && answer.result.type === 'array') {
+        const [width, height] = (answer.result.value ?? []).map((each) => (each.type === 'number' && typeof each.value === 'number' ? each.value : 0));
+        if (width !== undefined && height !== undefined && width > 0 && height > 0) return { width, height };
+      }
+    }
+    return DEFAULT_WINDOW;
   }
 
   /** Stops the recording and returns its file: one segment, or none when no tab was shown. */

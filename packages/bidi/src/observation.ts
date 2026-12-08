@@ -22,8 +22,8 @@ export interface ObservationInput {
   /** When the observation must be done, in epoch milliseconds. */
   readonly deadline: number;
   readonly tabs: EngineSnapshot['tabs'];
-  /** The viewport the tab was sized to, for a fallback with no read to measure it. */
-  readonly viewport: ViewportSize;
+  /** The viewport the tab was sized to, for a fallback with no read to measure it; null when the window sizes it (`viewport: null`), and the capture is measured instead. */
+  readonly viewport: ViewportSize | null;
   /** The URL the tab shows, asked of the browser rather than the page. */
   location(): Promise<string>;
 }
@@ -54,8 +54,11 @@ async function pixelsOnly(tab: Tab, input: ObservationInput, fullPage: boolean, 
   const location = await answerWithin(input.location(), input.deadline - Date.now());
   // A page shown from a file can frame another local file no tree lists: no pixels of it go out.
   if (location === undefined || location.startsWith('file:')) throw cause;
-  const bare: EngineSnapshot = { location, root: { ref: { id: ROOT_ID, revision: '' } }, viewport: input.viewport };
+  const bare: EngineSnapshot = { location, root: { ref: { id: ROOT_ID, revision: '' } }, viewport: input.viewport ?? { width: 0, height: 0 } };
   const captured = await answerWithin(withPixels(tab, bare, fullPage, input.deadline), input.deadline - Date.now());
   if (captured?.pixels === undefined) throw cause;
-  return { ...captured, truncated: true, treeUnavailable: true };
+  const { pixels } = captured;
+  // A window-sized viewport has no size of its own: a viewport capture's CSS size is it.
+  const viewport = input.viewport ?? (fullPage ? undefined : { width: Math.round(pixels.width / pixels.scale), height: Math.round(pixels.height / pixels.scale) });
+  return { ...captured, ...(viewport === undefined ? {} : { viewport }), truncated: true, treeUnavailable: true };
 }
