@@ -88,6 +88,11 @@ export class AppProcess {
   private started: number | undefined;
   /** Whether `pid` is a copy the user started, which the session attached to: the engine reads and drives it, and never quits it. */
   attached = false;
+  /**
+   * The driver's let-go of the last attached copy, which can outlast the close that waited on it: the next attach waits
+   * for it, so no read of the copy finds the switch it is turning off.
+   */
+  private lettingGo: Promise<unknown> | undefined;
   /** The token the launch put in that process's environment. */
   private token: string | undefined;
   /**
@@ -201,6 +206,12 @@ export class AppProcess {
   async attach(target: LaunchTarget, operation: OperationContext): Promise<RunningCopy | undefined> {
     const driver = this.host.requireDriver();
     await this.quitNow(operation.signal, operation.timeoutMs, false);
+    if (this.lettingGo !== undefined) {
+      const settled = await settleWithin(this.lettingGo, operation.timeoutMs, operation.signal);
+      if (operation.signal.aborted) throw new EngineError('CANCELLED', `attaching to a running copy of ${target.label} was cancelled`, { retryable: false, cause: NOT_SENT });
+      if (settled === 'timeout') throw new EngineError('OPERATION_TIMEOUT', `look for a running copy of ${target.label}: the operation's budget ran out while the last copy the session attached to was still being let go`, { retryable: false, cause: NOT_SENT });
+      this.lettingGo = undefined;
+    }
     // The quit takes time too: a lookup with no budget left could still answer, and attach after the open gave up.
     if (operation.timeoutMs <= 0) throw new EngineError('OPERATION_TIMEOUT', `look for a running copy of ${target.label}: the operation's budget ran out before it was sent`, { retryable: false, cause: NOT_SENT });
     const copies = await call(() => driver.runningCopies('path' in target ? { path: target.path } : { bundleId: target.bundleId }), {
@@ -341,7 +352,9 @@ export class AppProcess {
       const driver = this.host.driver();
       if (driver !== undefined) {
         const remaining = Math.max(deadline - Date.now(), 0);
-        const off = await settleWithin(driver.letGo(pid, remaining), remaining, signal);
+        const lettingGo = driver.letGo(pid, remaining);
+        this.lettingGo = lettingGo.catch(() => undefined);
+        const off = await settleWithin(lettingGo, remaining, signal);
         if (off !== true) this.host.log(`${this.appName ?? 'the app'} (process ${pid}) did not turn its web content's accessibility tree back off in time; it stays on until the app quits`);
       }
       this.drop();

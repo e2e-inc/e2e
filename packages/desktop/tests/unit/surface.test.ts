@@ -408,12 +408,21 @@ describe('DesktopSurface: attaching to a running copy', () => {
     expect(logs.filter((line) => line.includes('did not turn'))).toEqual([]);
   });
 
-  it('says so when the attached copy does not turn its switch back off in time', async () => {
-    const { surface, fake, logs } = await launched({ runningCopies: [runningCopy()] }, attach);
+  it('ends the session within its budget when the attached copy keeps its switch on, says so, and attaches again only once the driver let it go', async () => {
+    const { surface, fake, logs } = await launched({ runningCopies: [runningCopy(), runningCopy()] }, attach);
+    const copy = fake.pid;
     fake.letGoOff = false;
-    await surface.endAttempt({ signal, timeoutMs: 2_000 });
-    expect(logs.at(-1)).toBe(`SpikeForm (process ${fake.pid}) did not turn its web content's accessibility tree back off in time; it stays on until the app quits`);
-    expect(alive(fake.pid)).toBe(true);
+    fake.letGoMs = 800;
+    const started = Date.now();
+    await surface.endAttempt({ signal, timeoutMs: 200 });
+    expect(Date.now() - started).toBeLessThan(600);
+    expect(logs.at(-1)).toBe(`SpikeForm (process ${copy}) did not turn its web content's accessibility tree back off in time; it stays on until the app quits`);
+    expect(alive(copy)).toBe(true);
+    // The driver's let-go still runs: the next attach waits for it before it looks for the copy.
+    await surface.restart(operation());
+    const methods = fake.calls.map((call) => call.method);
+    expect(methods.indexOf('letGoSettled')).toBeGreaterThan(-1);
+    expect(methods.indexOf('letGoSettled')).toBeLessThan(methods.lastIndexOf('runningCopies'));
   });
 
   it('neither looks for nor attaches to a running copy once the open has no budget left', async () => {
