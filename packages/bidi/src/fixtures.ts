@@ -9,6 +9,7 @@ import type { App, WebResponse } from '@e2e-dev/core';
 import type { Expectable, JsonValue, Locator, Screen, TextMatch } from '@e2e-dev/core/engine';
 import type { DialogHandler } from './dialogs.ts';
 import type { BrowserName } from './install/index.ts';
+import type { WebMcp } from './webmcp.ts';
 
 /** `app` on a bidi target. A `bidi()` target always declares `app.url`, so `baseUrl` is always set. */
 export interface BidiApp extends App {
@@ -201,6 +202,12 @@ export interface BidiBrowser extends Expectable<BidiBrowserExpectation> {
     /** Types plain text. Never a secret: fill one with `locator.fill`. */
     type(text: string): Promise<void>;
   };
+  /**
+   * The tools the active tab's page registers through WebMCP, listed and
+   * called from test code. Needs a browser with WebMCP: `bidi({ webmcp: true })`,
+   * or a browser the engine attaches to started with `--enable-features=WebMCP`.
+   */
+  readonly webmcp: WebMcp;
   /** Pointer input from test code, in viewport CSS pixels. */
   readonly mouse: {
     /** Moves the pointer. */

@@ -1,5 +1,5 @@
 /**
- * The attach against a real Chromium: the pinned
+ * The attach and `browser.webmcp` against a real Chromium: the pinned
  * Chrome for Testing build when it is installed (`e2e install`, or any
  * earlier bidi run), skipped where it is not, so the suite stays offline.
  * A local Chrome started with `--remote-debugging-port` stands in for a
@@ -15,9 +15,13 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import type { EngineAttemptContext, EngineFixtureContext, EngineInitInfo, OperationContext } from '@e2e-dev/core/engine';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { installedExecutable } from '../../src/install/index.ts';
 import { attachBrowser } from '../../src/launch/attach.ts';
+import { resolveOptions } from '../../src/options.ts';
+import { BidiSurface } from '../../src/surface.ts';
+import { createWebMcp } from '../../src/webmcp.ts';
 
 const executable = installedExecutable('chromium', true, process.env);
 const signal = new AbortController().signal;
@@ -136,5 +140,53 @@ describe.skipIf(executable === undefined || process.platform === 'win32')('a rea
     } finally {
       await browser.close();
     }
+  });
+
+  describe('browser.webmcp', () => {
+    const attempt: EngineAttemptContext = {
+      attemptId: 'a',
+      artifactsDir: tmpdir(),
+      resolveSecret: () => Promise.reject(new Error('no secrets here')),
+      signal,
+      appLog: () => undefined,
+      navigation: () => undefined,
+      environment: () => undefined,
+    };
+    const initInfo: EngineInitInfo = { runId: 'run', targetName: 'web', projectRoot: process.cwd(), app: {}, env: process.env, headed: false, workerSlot: 0, signal, log: () => undefined };
+    const operation = (): OperationContext => ({ signal, timeoutMs: 10_000, runId: 'run', attemptId: 'a', origin: 'test' });
+    const fixtureContext = { operation } as unknown as EngineFixtureContext;
+
+    async function surfaceWith(webmcp: boolean): Promise<BidiSurface> {
+      const surface = new BidiSurface(resolveOptions({ executablePath: executable!, webmcp }));
+      await surface.init(initInfo);
+      await surface.startAttempt(attempt);
+      await surface.open(`${origin}/tools`, operation());
+      return surface;
+    }
+
+    it('lists and calls the tools a page registers on a browser launched with webmcp', async () => {
+      const surface = await surfaceWith(true);
+      try {
+        const webmcp = createWebMcp(surface, fixtureContext);
+        const tools = await webmcp.tools();
+        expect(tools.map((tool) => tool.name)).toEqual(['add', 'refuse']);
+        expect(tools[0]).toMatchObject({ description: 'Adds two numbers', annotations: { readOnly: true } });
+        await expect(webmcp.callTool('add', { a: 2, b: 3 })).resolves.toEqual({ content: [{ type: 'text', text: '5' }] });
+        // Chromium hands a caller its own words for a tool that threw.
+        await expect(webmcp.callTool('refuse')).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'browser.webmcp.callTool: the tool "refuse" failed: Tool execution failed.' });
+        await expect(webmcp.callTool('missing')).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('Available tools: add, refuse.') });
+      } finally {
+        await surface.dispose({ signal, timeoutMs: 5_000 });
+      }
+    });
+
+    it('says how to turn WebMCP on when the browser runs without it', async () => {
+      const surface = await surfaceWith(false);
+      try {
+        await expect(createWebMcp(surface, fixtureContext).tools()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('bidi({ webmcp: true })') });
+      } finally {
+        await surface.dispose({ signal, timeoutMs: 5_000 });
+      }
+    });
   });
 });

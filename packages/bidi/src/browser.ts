@@ -40,6 +40,7 @@ import { isSize } from './options.ts';
 import type { BidiSurface, BrowserCookie } from './surface.ts';
 import type { Tab } from './tab.ts';
 import { urlPattern, describeExpectedUrl } from './url-glob.ts';
+import { createWebMcp } from './webmcp.ts';
 
 /** One read of a matcher poll: whether the condition holds (undefined: nothing to read yet), and what was seen. */
 interface Sample {
@@ -331,6 +332,7 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
       return handle(await surface.waitForPopup(trigger, context.operation(stepTimeout(options?.timeout, 'browser.waitForPopup'))));
     },
     newTab: async () => handle(await guarded(() => surface.openTab(context.operation()))),
+    webmcp: createWebMcp(surface, context),
     keyboard: {
       press: (key) => surface.pressKey(plainText(key, 'press'), context.operation()),
       async down(key) {
@@ -394,6 +396,7 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
       type: { ...action, label: (text) => `${typeof text === 'string' ? [...text].length : 0} chars` },
     },
     mouse: { move: action, wheel: action, down: action, up: action },
+    webmcp: { tools: action, callTool: { ...action, label: (name) => String(name) } },
   });
 }
 

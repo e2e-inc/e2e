@@ -201,6 +201,7 @@ interface SourceOptions {
   readonly connect?: unknown;
   readonly executablePath?: unknown;
   readonly args?: unknown;
+  readonly webmcp?: unknown;
 }
 
 /** Names a value's kind for a config error without echoing it: a CDP URL can carry a session token. */
@@ -241,6 +242,12 @@ export function resolveRemoteSource(options: SourceOptions): RemoteSource | unde
     if (options[key] !== undefined) {
       throw new ConfigurationError('INVALID_CONFIG', `bidi({ ${key} }) is a launch setting, and with ${elsewhere} the engine does not launch the browser; remove ${key}`);
     }
+  }
+  if (options.webmcp === true) {
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      `bidi({ webmcp }) is a launch setting, and with ${elsewhere} the engine does not launch the browser; start that browser with --enable-features=WebMCP and remove webmcp`,
+    );
   }
   return source;
 }

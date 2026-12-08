@@ -114,6 +114,8 @@ describe('bidi({ browser: provider }) and bidi({ connect }) config', () => {
     expect(() => bidi({ browser: 'firefox', connect: { cdpEndpoint: () => 'ws://x' } })).toThrow(/only Chromium speaks/);
     expect(() => bidi({ browser: cloud, executablePath: '/bin/chrome' })).toThrow(/executablePath \}\) is a launch setting/);
     expect(() => bidi({ connect: { cdpEndpoint: () => 'ws://x' }, args: ['--mute-audio'] })).toThrow(/args \}\) is a launch setting/);
+    expect(() => bidi({ browser: cloud, webmcp: true })).toThrow(/--enable-features=WebMCP/);
+    expect(() => bidi({ webmcp: 'yes' as never })).toThrow(/webmcp \}\) must be true or false/);
   });
 
   it('checks the provider and connect shapes, naming bidi', () => {

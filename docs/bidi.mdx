@@ -107,6 +107,7 @@ needs chromedriver, geckodriver, or Playwright.
 | `viewport` | `{ width, height }` in CSS pixels | `1280` by `720` |
 | `testIdAttribute` | the attribute `getByTestId` reads | `'data-testid'` |
 | `settle` | ms to wait after an agent action, or `false` | `100` |
+| `webmcp` | launch the browser with [WebMCP](#webmcp) | `false` |
 
 `args` can't set the profile, the debugging endpoint, or headless mode: the
 engine owns those. Run with `--headed` to see the browser.
@@ -145,8 +146,8 @@ engine (see [Hosted browsers](/reference/web#hosted-browsers)):
 
 A provider's `cdpHeaders` go on the DevTools handshake, and its `record`
 records the attempt's video in place of the engine. Providers serve
-Chromium only, so `executablePath` and `args` are config errors beside
-one.
+Chromium only, so `executablePath`, `args`, and `webmcp` are config errors
+beside one.
 
 ## Attach to a running Chromium
 
@@ -198,6 +199,7 @@ members below.
 | Tabs and dialogs | `tabs`, `newTab`, `waitForPopup`, `onDialog` |
 | Viewport | `setViewport` |
 | Matchers | `expect(browser).toHaveURL`, `toHaveTitle`, `toHaveClass` |
+| WebMCP | `webmcp.tools`, `webmcp.callTool` |
 
 Sessions work too: a setup test's `session.save()` keeps the user context's
 cookies and each open origin's `localStorage`, and a restore replaces them.
@@ -212,6 +214,19 @@ See [Authentication](/authentication).
 - `app.permissions`, and emulation (geolocation, locale, color scheme)
 - An HTML drag starts in the page: the drag events it fires aren't trusted,
   so an app that checks `event.isTrusted` on them ignores the drop
+
+### WebMCP
+
+`browser.webmcp` lists and calls the tools the active tab's page registers
+through [WebMCP](https://github.com/webmachinelearning/webmcp), as on the
+[web engine](/reference/web#webmcp). Set `bidi({ webmcp: true })` to launch the
+browser with it. A browser the engine attaches to must be started with
+`--enable-features=WebMCP`.
+
+```ts
+const tools = await browser.webmcp.tools();
+const result = await browser.webmcp.callTool('add', { a: 2, b: 3 });
+```
 
 ### On Firefox
 

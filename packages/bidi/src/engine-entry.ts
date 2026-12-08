@@ -11,6 +11,7 @@ export { bidi as default } from './engine.ts';
 export type { BidiOptions, ViewportSize } from './options.ts';
 export type { BrowserName } from './install/index.ts';
 export type { Dialog, DialogHandler } from './dialogs.ts';
+export type { WebMcp, WebMcpTool } from './webmcp.ts';
 export type { BidiConnectOptions, CdpEndpointResolver } from './remote.ts';
 export type {
   BrowserDownloadContext,

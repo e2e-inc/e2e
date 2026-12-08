@@ -59,6 +59,7 @@ import { doctorBrowser, ensureBrowser, installedExecutable, pinnedVersion } from
 import { launchBrowser, type LaunchedBrowser } from './launch/launch.ts';
 import { installPreloadScripts } from './page-lib.ts';
 import { RemoteBrowsers } from './remote.ts';
+import { webmcpLaunch } from './webmcp.ts';
 import { BidiError } from './protocol/connection.ts';
 import { BidiNetwork } from './network.ts';
 import { locateInTab, observeTab, type ReadContext } from './read.ts';
@@ -188,12 +189,14 @@ export class BidiSurface {
       this.options.executablePath !== undefined
         ? path.resolve(info.projectRoot, this.options.executablePath)
         : (installedExecutable(this.options.browser, info.headed, info.env) ?? (await ensureBrowser(this.options.browser, info.headed, { env: info.env, log: info.log, signal: info.signal })));
+    const webmcp = this.options.webmcp === true ? webmcpLaunch(this.options.browser) : undefined;
     const launch = (signal: AbortSignal): Promise<LaunchedBrowser> =>
       launchBrowser({
         browser: this.options.browser,
         executable,
         headed: info.headed,
-        args: this.options.args,
+        args: webmcp === undefined ? this.options.args : [...this.options.args, ...webmcp.args],
+        ...(webmcp === undefined ? {} : { firefoxPrefs: webmcp.firefoxPrefs }),
         env: info.env,
         timeoutMs: LAUNCH_TIMEOUT_MS,
         signal,
@@ -233,6 +236,11 @@ export class BidiSurface {
     } finally {
       await remote.endAttempt(context);
     }
+  }
+
+  /** The BiDi connection to the running browser, for what speaks the protocol beside the surface (`browser.webmcp`). */
+  liveConnection(): LaunchedBrowser['connection'] {
+    return this.connection();
   }
 
   /** The attempt running now, for what records it beside the surface (a provider's recording). */

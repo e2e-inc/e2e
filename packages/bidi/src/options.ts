@@ -30,6 +30,12 @@ export interface BidiOptions {
   /** Attach to a Chromium that runs elsewhere over its DevTools endpoint instead of launching one. Excludes a provider in `browser`. */
   readonly connect?: BidiConnectOptions | undefined;
   /**
+   * Launches the browser with WebMCP, so `browser.webmcp` can list and call
+   * the tools a page registers. Off by default; a browser the engine
+   * attaches to has to be started with `--enable-features=WebMCP`.
+   */
+  readonly webmcp?: boolean | undefined;
+  /**
    * The browser executable to launch instead of the pinned build the engine
    * downloads: absolute, or relative to the project root.
    */
@@ -56,6 +62,7 @@ const OPTION_KEYS = Object.keys({
   testIdAttribute: true,
   settle: true,
   connect: true,
+  webmcp: true,
 } satisfies Record<keyof BidiOptions, true>);
 
 /** The options with defaults applied. */
@@ -68,6 +75,8 @@ export interface ResolvedBidiOptions {
   readonly settleMs: number;
   /** Where the browsers come from when the engine does not launch them. */
   readonly remote?: RemoteSource;
+  /** Present when the browser launches with WebMCP. */
+  readonly webmcp?: true;
 }
 
 const DEFAULT_VIEWPORT: ViewportSize = { width: 1280, height: 720 };
@@ -102,6 +111,7 @@ function windowsTrim(argument: string): string {
 export function resolveOptions(options: BidiOptions): ResolvedBidiOptions {
   if (typeof options !== 'object' || options === null) throw new ConfigurationError('INVALID_CONFIG', 'bidi() takes an options object');
   rejectUnknownKeys('bidi()', options, OPTION_KEYS);
+  if (options.webmcp !== undefined && typeof options.webmcp !== 'boolean') throw new ConfigurationError('INVALID_CONFIG', `bidi({ webmcp }) must be true or false, got ${JSON.stringify(options.webmcp)}`);
   const remote = resolveRemoteSource(options);
   // Only a missing value defaults: a null one (from JSON an agent wrote for e2e mcp) is a config error. A provider leases Chromium.
   const browser = options.browser === undefined || remote !== undefined ? 'chromium' : options.browser;
@@ -127,6 +137,7 @@ export function resolveOptions(options: BidiOptions): ResolvedBidiOptions {
     testIdAttribute,
     settleMs: settle === false ? 0 : settle,
     ...(remote === undefined ? {} : { remote }),
+    ...(options.webmcp === true ? { webmcp: true as const } : {}),
   };
 }
 
