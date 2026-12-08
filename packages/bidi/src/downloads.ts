@@ -173,6 +173,8 @@ export interface DownloadSink {
   attach(relative: string): void;
   /** A leased browser's downloads, read through its provider: the file is on the browser's machine, not the runner's. */
   readonly remote?: LeaseDownloads | undefined;
+  /** Whether the browser was attached rather than launched (`connect`, or a provider): it may save on a machine the runner cannot read. */
+  readonly attachedBrowser: boolean;
 }
 
 /**
@@ -230,7 +232,12 @@ export async function collectDownloads(
           const saved = await Promise.race([download.finished, aborted]);
           if (closed) throw timedOut();
           const { relative, absolute } = sink.artifactPath('downloads', download.suggestedFilename);
-          if (sink.remote === undefined) await copyFile(saved, absolute);
+          if (sink.remote === undefined) await copyFile(saved, absolute).catch((cause: unknown) => {
+            if (sink.attachedBrowser && cause instanceof Error && 'code' in cause && cause.code === 'ENOENT') {
+              throw unsupported(`${api}: the browser saved ${JSON.stringify(download.suggestedFilename)} on its own machine, where the runner cannot read it; attach to a browser on this machine, or use a browser provider that serves downloads`);
+            }
+            throw cause;
+          });
           else await writeFile(absolute, await sink.remote.read(saved, operation.signal, download.suggestedFilename));
           // Late work attaches nothing once the call has failed.
           if (closed) throw timedOut();

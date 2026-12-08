@@ -47,6 +47,7 @@ function sinkFor(tracker: DownloadTracker, dir: string): DownloadSink & { attach
   return {
     tracker,
     attached,
+    attachedBrowser: false,
     artifactPath: (folder, label) => {
       counter += 1;
       const relative = `${folder}/${downloadName(counter, label)}`;
@@ -134,6 +135,25 @@ describe('DownloadTracker', () => {
     expect(reads).toEqual([path.join('/remote/downloads', 'report.txt')]);
     expect(readFileSync(files[0]!.absolutePath, 'utf8')).toBe('from the provider');
     tracker.clear();
+  });
+
+  it('says an attached browser saved the file where the runner cannot read it, when the file is not on this machine', async () => {
+    const browser = fakeBrowser();
+    const tracker = new DownloadTracker(() => true);
+    tracker.follow(browser.connection);
+    const sink = { ...sinkFor(tracker, tempDir()), attachedBrowser: true };
+    const run = collectDownloads(
+      sink,
+      async () => {
+        browser.emit('browsingContext.downloadWillBegin', begin('1'));
+        browser.emit('browsingContext.downloadEnd', { ...begin('1'), status: 'complete', filepath: '/on/the/browser/machine/report.txt' });
+      },
+      1,
+      operation(5_000),
+      'browser.waitForDownload',
+    );
+    await expect(run).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('the browser saved "report.txt" on its own machine, where the runner cannot read it') });
+    expect(sink.attached).toEqual([]);
   });
 
   it('fails with the browser canceling the download', async () => {

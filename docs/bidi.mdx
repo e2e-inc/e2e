@@ -217,6 +217,10 @@ fresh browser: `cdpEndpoint` is called at every attempt start, and
 `reconnectEndpoint` names the same browser again after the connection
 drops. Detaching never closes the browser; whoever started it ends it.
 
+`browser.waitForDownload` copies the file from where the browser saved it,
+so it needs a browser on the runner's machine. On another machine it fails
+with `UNSUPPORTED_CAPABILITY`, since the runner cannot read that disk.
+
 ## Write a test
 
 Import `test` from `@e2e-dev/bidi`. Each attempt gets its own user context,

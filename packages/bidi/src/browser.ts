@@ -103,6 +103,7 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
     artifactPath: (folder, label) => surface.artifactPath(folder, (counter) => downloadName(counter, label)),
     attach: (relative) => context.attachArtifact('download', relative),
     remote: surface.remote?.downloads(),
+    attachedBrowser: surface.remote !== undefined,
   });
 
   /** Relative URLs and URL matching need the configured base; resolving the empty reference yields it, or lets the harness raise `APP_URL_REQUIRED`. */
