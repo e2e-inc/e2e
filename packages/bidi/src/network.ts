@@ -129,6 +129,13 @@ export class BidiNetwork {
   /** Bodies a route fulfilled a request with, which the browser may not keep: by request id. */
   private readonly provided = new Map<string, Buffer>();
   private intercept: string | undefined;
+  /**
+   * Intercepts this module removed during the attempt. Removing one does not
+   * resume the requests it blocked, and the browser may report one it
+   * blocked after the removal was sent: such a request is still this
+   * module's to continue.
+   */
+  private readonly removed = new Set<string>();
   private intercepting: Promise<string> | undefined;
   private collector: string | undefined;
   private collecting: Promise<string | undefined> | undefined;
@@ -189,6 +196,7 @@ export class BidiNetwork {
     this.provided.clear();
     this.headerChanges.clear();
     this.held.clear();
+    this.removed.clear();
     this.failures.length = 0;
     this.running.clear();
     const intercept = this.intercept;
@@ -230,7 +238,9 @@ export class BidiNetwork {
     const intercept = this.intercept;
     this.intercept = undefined;
     this.dispatcher = undefined;
-    if (intercept !== undefined) await this.host.connection().send('network.removeIntercept', { intercept });
+    if (intercept === undefined) return;
+    this.removed.add(intercept);
+    await this.host.connection().send('network.removeIntercept', { intercept });
   }
 
   /** Calls `listener` with every request a page of the attempt sends, until the returned function is called. */
@@ -474,7 +484,7 @@ export class BidiNetwork {
 
   private requestSent(event: BidiEventParams<'network.beforeRequestSent'>): void {
     const tab = event.context === null ? undefined : this.host.tabOf(event.context);
-    const held = event.isBlocked && this.intercept !== undefined && event.intercepts?.includes(this.intercept) === true;
+    const held = event.isBlocked && event.intercepts?.some((id) => this.isOwnIntercept(id)) === true;
     if (held) this.held.set(event.request.request, { url: event.request.url, headers: event.request.headers });
     if (tab === undefined || event.context === null || isBrowserFavicon(event.request)) {
       // A request of no tab of the attempt (another user context's), or the browser's own: no route, wait, or idle count sees it.
@@ -510,6 +520,11 @@ export class BidiNetwork {
       this.latch(cause instanceof Error ? cause : new Error(String(cause)));
       void this.failRequest(record.id).catch(() => undefined);
     });
+  }
+
+  /** Whether an intercept is this module's: the one it holds now, or one it removed during the attempt. */
+  private isOwnIntercept(id: string): boolean {
+    return id === this.intercept || this.removed.has(id);
   }
 
   /** A request's body: what Chromium put on the event, else the collector's copy, else nothing within the read's time. */

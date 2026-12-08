@@ -190,6 +190,18 @@ describe('routes', () => {
     await table.remove(() => true);
     expect(calls('network.removeIntercept')).toEqual([{ method: 'network.removeIntercept', params: { intercept: 'i1' } }]);
   });
+
+  it('continues a request the removed intercept blocked before the removal took effect', async () => {
+    const { network, emit, calls } = await setup();
+    const table = new RouteTable(network);
+    const ran: string[] = [];
+    await table.add(route(network, '**/*', async (each) => { ran.push(each.request.url); await each.abort(); }));
+    await table.remove(() => true);
+    emit('network.beforeRequestSent', requestEvent('r1', 'http://app.test/late', { blocked: true }));
+    await settle();
+    expect(ran).toEqual([]);
+    expect(calls('network.continueRequest')).toEqual([{ method: 'network.continueRequest', params: { request: 'r1' } }]);
+  });
 });
 
 describe('requests', () => {
