@@ -35,6 +35,7 @@ import { collectDownloads, downloadName, type DownloadSink } from './downloads.t
 import { decodeEvaluation, evaluationDeclaration, localValue, pageFunctionSource } from './evaluation.ts';
 import type { BidiBrowser, BidiBrowserExpectation, BidiBrowserTab, Cookie, CookieFilter, FrameScreen } from './fixtures.ts';
 import { hasKey } from './input.ts';
+import { initScriptLabel, testInitScriptSource } from './init-scripts.ts';
 import { unsupported } from './errors.ts';
 import { gotoNetworkIdle, networkMembers } from './network-fixture.ts';
 import { isSize } from './options.ts';
@@ -275,6 +276,10 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
       const report = await surface.evaluate(surface.shownTab(), declaration, localValue(arg), context.operation());
       return decodeEvaluation(report) as T;
     },
+    async addInitScript(script: unknown, ...rest: unknown[]) {
+      const source = await testInitScriptSource(script, rest.length === 0 ? undefined : { arg: rest[0] }, (file) => surface.setup.projectPath(file));
+      await guarded(() => surface.setup.addInitScript(source, context.operation()));
+    },
     async cookies(urls) {
       const targets = resolveCookieUrls(urls, context.app.resolveUrl);
       const all = await guarded(() => surface.cookies(context.operation()));
@@ -408,6 +413,7 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
     title: action,
     waitForURL: { ...navigationCall, verifies: true, label: (url) => String(url) },
     evaluate: action,
+    addInitScript: { ...action, label: (script) => initScriptLabel(script) },
     cookies: { ...action, label: cookieUrlsLabel },
     setCookies: action,
     clearCookies: action,

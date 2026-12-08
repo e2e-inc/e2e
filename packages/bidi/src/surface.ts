@@ -62,6 +62,7 @@ import { launchBrowser, type LaunchedBrowser } from './launch/launch.ts';
 import { installPreloadScripts } from './page-lib.ts';
 import { RemoteBrowsers } from './remote.ts';
 import { webmcpLaunch } from './webmcp.ts';
+import { PageSetup } from './page-setup.ts';
 import { BidiError } from './protocol/connection.ts';
 import { BidiNetwork } from './network.ts';
 import { locateInTab, observeTab, type ReadContext } from './read.ts';
@@ -162,9 +163,13 @@ export class BidiSurface {
   private recorder: Recorder | undefined;
   private recordings = 0;
 
+  /** What every document of the attempt starts with: init scripts, replayed on each user context it opens. */
+  readonly setup: PageSetup;
+
   constructor(private readonly options: ResolvedBidiOptions) {
     this.viewport = options.viewport;
     this.remote = options.remote === undefined ? undefined : new RemoteBrowsers(options.remote);
+    this.setup = new PageSetup(options, { connection: () => this.connection(), userContext: () => this.userContext });
   }
 
   // --- run and worker lifecycle ---
@@ -177,7 +182,12 @@ export class BidiSurface {
   }
 
   /** For `e2e doctor`: whether a run has a browser to start. */
-  doctor(info: EngineDoctorInfo): Promise<readonly EngineDoctorCheck[]> {
+  async doctor(info: EngineDoctorInfo): Promise<readonly EngineDoctorCheck[]> {
+    return [...(await this.browserCheck(info)), ...(await this.setup.doctor(info.projectRoot))];
+  }
+
+  /** The `browser` check of `e2e doctor`. */
+  private browserCheck(info: EngineDoctorInfo): Promise<readonly EngineDoctorCheck[]> {
     if (this.remote !== undefined) return Promise.resolve([this.remote.doctorCheck()]);
     if (this.options.executablePath !== undefined) {
       const executable = path.resolve(info.projectRoot, this.options.executablePath);
@@ -199,6 +209,7 @@ export class BidiSurface {
     this.projectRoot = info.projectRoot;
     this.appInfo = info.app;
     this.env = info.env;
+    await this.setup.load(info.projectRoot);
     if (this.remote !== undefined) {
       await this.initRemote(this.remote, info);
       return;
@@ -450,6 +461,7 @@ export class BidiSurface {
     this.touchedOrigins.clear();
     this.dialogs.reset();
     this.viewport = this.options.viewport;
+    this.setup.startAttempt();
     await this.openUserContext(generation);
     if (this.browser !== undefined) context.environment({ browser: `${this.browser.name} ${this.browser.version}` });
   }
@@ -522,6 +534,7 @@ export class BidiSurface {
     // From here the context is the surface's: whoever takes over removes it.
     this.userContext = userContext;
     await installPreloadScripts(connection, userContext);
+    await this.setup.install(connection, userContext);
     await this.network.attach(userContext);
     await this.downloads.allow(connection, userContext, this.remote?.downloads());
     const tab = await this.newTab(generation);

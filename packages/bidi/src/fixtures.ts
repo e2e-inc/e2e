@@ -141,6 +141,15 @@ export interface BidiBrowser extends Expectable<BidiBrowserExpectation> {
   /** Evaluates trusted test code with one required JSON-safe argument. */
   evaluate<T extends JsonValue, Arg extends JsonValue>(fn: string | ((arg: Arg) => T | Promise<T>), arg: Arg): Promise<T>;
   /**
+   * Adds a script every document runs before the page's own, from the next
+   * navigation on, in every tab and frame of the attempt: JavaScript source, a
+   * `{ path }` relative to the project root, or a function. It survives
+   * `app.clearState()` and a restored session, and ends with the attempt.
+   */
+  addInitScript(script: string | { path: string } | (() => unknown)): Promise<void>;
+  /** Adds an init script function called with one JSON argument. */
+  addInitScript<Arg extends JsonValue>(script: (arg: Arg) => unknown, arg: Arg): Promise<void>;
+  /**
    * Returns every cookie of the attempt, or only those a request to `urls`
    * (one URL or several) would carry. A relative URL resolves against the
    * base URL.

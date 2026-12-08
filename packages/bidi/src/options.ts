@@ -7,6 +7,7 @@
 import { ConfigurationError, rejectUnknownKeys, type BrowserProvider } from '@e2e-dev/core/engine';
 import type { BrowserName } from './install/index.ts';
 import { resolveRemoteSource, type BidiConnectOptions, type RemoteSource } from './remote.ts';
+import { PAGE_OPTION_KEYS, resolvePageOptions, type PageOptions, type ResolvedPageOptions } from './page-options.ts';
 
 /** A viewport size in CSS pixels. */
 export interface ViewportSize {
@@ -18,7 +19,7 @@ export interface ViewportSize {
  * Options of the BiDi engine. Every optional value also accepts `undefined`,
  * so values read straight from `process.env` need no conditional spread.
  */
-export interface BidiOptions {
+export interface BidiOptions extends PageOptions {
   /**
    * The browser to launch: `'chromium'` (Chrome for Testing, through the
    * chromium-bidi mapper) or `'firefox'`. Default `'chromium'`. A
@@ -63,10 +64,10 @@ const OPTION_KEYS = Object.keys({
   settle: true,
   connect: true,
   webmcp: true,
-} satisfies Record<keyof BidiOptions, true>);
+} satisfies Record<Exclude<keyof BidiOptions, keyof PageOptions>, true>).concat(PAGE_OPTION_KEYS);
 
 /** The options with defaults applied. */
-export interface ResolvedBidiOptions {
+export interface ResolvedBidiOptions extends ResolvedPageOptions {
   readonly browser: BrowserName;
   readonly executablePath?: string;
   readonly args: readonly string[];
@@ -138,6 +139,7 @@ export function resolveOptions(options: BidiOptions): ResolvedBidiOptions {
     settleMs: settle === false ? 0 : settle,
     ...(remote === undefined ? {} : { remote }),
     ...(options.webmcp === true ? { webmcp: true as const } : {}),
+    ...resolvePageOptions(options),
   };
 }
 

@@ -113,6 +113,7 @@ needs chromedriver, geckodriver, or Playwright.
 | `testIdAttribute` | the attribute `getByTestId` reads | `'data-testid'` |
 | `settle` | ms to wait after an agent action, or `false` | `100` |
 | `webmcp` | launch the browser with [WebMCP](#webmcp) | `false` |
+| `initScripts` | scripts every document runs before its own: source, `{ path }`, or a function | none |
 
 `args` can't set the profile, the debugging endpoint, or headless mode: the
 engine owns those. Run with `--headed` to see the browser.
@@ -120,6 +121,12 @@ engine owns those. Run with `--headed` to see the browser.
 There's no WebKit: WebKit has no WebDriver BiDi endpoint, so
 `bidi({ browser: 'webkit' })` is a config error. Use
 [`web({ browser: 'webkit' })`](/web) for WebKit.
+
+An init script, from `initScripts` or `browser.addInitScript`, runs in every
+tab and frame of the attempt before the page's own scripts, and survives
+`app.clearState()`. The engine runs it inside a function, so a top-level
+`var` stays local to it: assign to `globalThis` to share a value with the
+page.
 
 ## Use a hosted browser
 
@@ -198,7 +205,7 @@ members below.
 | Area | Members |
 | --- | --- |
 | Navigation | `goto`, `reload`, `back`, `forward`, `url`, `title`, `waitForURL` |
-| Page | `locator` (and its `within` option), `frameLocator`, `evaluate` |
+| Page | `locator` (and its `within` option), `frameLocator`, `evaluate`, `addInitScript` |
 | Input | `keyboard.press`, `down`, `up`, `type`; `mouse.move`, `wheel`, `down`, `up` |
 | Network | `route`, `unroute`, `unrouteAll`, `waitForRequest`, `waitForResponse`, `setNetwork('offline')`, `goto({ waitUntil: 'networkidle' })` |
 | Cookies | `cookies`, `setCookies`, `clearCookies` |
