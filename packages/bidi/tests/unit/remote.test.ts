@@ -7,7 +7,10 @@
  */
 
 import type { BrowserLease, BrowserProvider, EngineAttemptContext, EngineInitInfo, EnginePrepareInfo } from '@e2e-dev/core/engine';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { bidi } from '../../src/engine.ts';
 import { attachBrowser } from '../../src/launch/attach.ts';
 import type { LaunchedBrowser } from '../../src/launch/launch.ts';
@@ -84,12 +87,17 @@ function provider(scope: 'worker' | 'attempt' = 'worker', extra: Partial<Browser
 }
 
 const signal = new AbortController().signal;
+/** Where an attempt writes what it records (a provider's video, for one): never the package directory. */
+const artifactsDir = mkdtempSync(path.join(tmpdir(), 'bidi-remote-'));
+afterAll(() => {
+  rmSync(artifactsDir, { recursive: true, force: true });
+});
 const log = (): void => undefined;
 const prepareInfo = (env: Record<string, string | undefined> = {}): EnginePrepareInfo => ({ runId: 'run', targetName: 'web', projectRoot: process.cwd(), slots: 1, app: {}, env, headed: false, signal, log }) as unknown as EnginePrepareInfo;
 const initInfo = (env: Record<string, string | undefined>): EngineInitInfo => ({ runId: 'run', targetName: 'web', projectRoot: process.cwd(), app: {}, env, headed: false, workerSlot: 0, signal, log });
 const attempt = (attemptId = 'a1'): EngineAttemptContext => ({
   attemptId,
-  artifactsDir: process.cwd(),
+  artifactsDir,
   resolveSecret: () => Promise.reject(new Error('no secrets here')),
   signal,
   appLog: () => undefined,

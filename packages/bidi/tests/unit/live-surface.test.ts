@@ -1,7 +1,10 @@
 /** `surfaceOf`: the live browser behind a `bidi()` handle, for out-of-band BiDi calls; nothing for any other handle. */
 
 import type { EngineAttemptContext, EngineHandle, EngineInitInfo } from '@e2e-dev/core/engine';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { bidi } from '../../src/engine.ts';
 import { attachBrowser } from '../../src/launch/attach.ts';
 import type { LaunchedBrowser } from '../../src/launch/launch.ts';
@@ -39,10 +42,15 @@ function fakeBrowser() {
 }
 
 const signal = new AbortController().signal;
+/** Where an attempt writes what it records (a provider's video, for one): never the package directory. */
+const artifactsDir = mkdtempSync(path.join(tmpdir(), 'bidi-live-surface-'));
+afterAll(() => {
+  rmSync(artifactsDir, { recursive: true, force: true });
+});
 const initInfo: EngineInitInfo = { runId: 'run', targetName: 'web', projectRoot: process.cwd(), app: {}, env: {}, headed: false, workerSlot: 0, signal, log: () => undefined };
 const attempt: EngineAttemptContext = {
   attemptId: 'a',
-  artifactsDir: process.cwd(),
+  artifactsDir,
   resolveSecret: () => Promise.reject(new Error('no secrets here')),
   signal,
   appLog: () => undefined,

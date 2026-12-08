@@ -1,7 +1,8 @@
 import type { EngineAttemptContext, EngineInitInfo, OperationContext } from '@e2e-dev/core/engine';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { launchBrowser, type LaunchedBrowser } from '../../src/launch/launch.ts';
 import { resolveOptions } from '../../src/options.ts';
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
@@ -66,10 +67,15 @@ function deferred<T>() {
 }
 
 const signal = new AbortController().signal;
+/** Where an attempt writes what it records (a provider's video, for one): never the package directory. */
+const artifactsDir = mkdtempSync(path.join(tmpdir(), 'bidi-surface-'));
+afterAll(() => {
+  rmSync(artifactsDir, { recursive: true, force: true });
+});
 const initInfo: EngineInitInfo = { runId: 'run', targetName: 'web', projectRoot: process.cwd(), app: {}, env: {}, headed: false, workerSlot: 0, signal, log: () => undefined };
 const attempt: EngineAttemptContext = {
   attemptId: 'a',
-  artifactsDir: process.cwd(),
+  artifactsDir,
   resolveSecret: () => Promise.reject(new Error('no secrets here')),
   signal,
   appLog: () => undefined,
