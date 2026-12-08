@@ -134,6 +134,7 @@ fn select_in_combo(combo: HWND, option: &str, guard: &Guard) -> Outcome<()> {
             let selected = ask(combo, CB_GETCURSEL, 0, 0).ok_or_else(unanswered)?;
             let original = shown_text(combo).ok_or_else(|| Failure::refused(codes::ACTION_FAILED, "select: the combo box's text could not be read"))?;
             saved = Some((selected, original));
+            guard.live("select")?;
         }
         if ask(combo, CB_SETCURSEL, index, 0) == Some(index as isize) && shown_text(combo).as_deref().map(str::trim) == Some(wanted) {
             chosen = Some(index);
