@@ -67,8 +67,8 @@
     "test:unit": "vitest run tests/unit"
   },
   "dependencies": {
-    "@swc/anyfiles-image": "0.2.2",
-    "agent-device": "0.21.46",
+    "@swc/anyfiles-image": "0.2.5",
+    "agent-device": "0.21.47",
     "zod": "4.6.7"
   },
   "peerDependencies": {
