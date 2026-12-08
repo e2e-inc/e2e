@@ -149,10 +149,11 @@ page.
 [protected previews](/web#protected-previews)), with one difference: the
 headers go only on requests to `app.url`'s origin and the origins in
 `credentialOrigins`. A redirect from there to another origin doesn't carry
-them. Only the attempt's own tabs, frames, and workers get the headers and
-the password: a tab that was already open in a browser `connect` attaches
-to gets neither. Pass the password as `secrets.get(name)` to keep it out of
-reports, logs, and model input.
+them. `basicAuth` answers a challenge from each hop of a redirect that stays
+within those origins. Only the attempt's own tabs, frames, and workers get
+the headers and the password: a tab that was already open in a browser
+`connect` attaches to gets neither. Pass the password as `secrets.get(name)`
+to keep it out of reports, logs, and model input.
 
 With `headers` set, the browser's HTTP cache is off and pages can't register
 a service worker, as on the web engine, so neither answers a request without

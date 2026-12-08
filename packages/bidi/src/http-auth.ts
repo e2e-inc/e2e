@@ -33,6 +33,12 @@ export interface BidiBasicAuth {
   readonly password: string | Secret;
 }
 
+/** One hop of a request's redirect chain: its URL, and how many redirects came before it. */
+interface Hop {
+  readonly url: string;
+  readonly redirectCount: number;
+}
+
 /** The credential options as `bidi()` takes them. */
 export interface CredentialOptions {
   /**
@@ -169,8 +175,15 @@ export class HttpCredentials {
   private origins: ReadonlySet<string> = new Set();
   /** The attempt's basic-auth password in plain text; undefined between attempts. */
   private password: string | undefined;
-  /** Requests whose challenge was answered once: a second challenge means the credentials were refused. */
+  /** Hops, as `request redirectCount`, whose challenge was answered once: a second challenge means the credentials were refused. */
   private readonly answered = new Set<string>();
+  /**
+   * The newest hop each request of a redirect chain sent, by request id, from
+   * `beforeRequestSent`. Firefox reports a later hop's challenge with the
+   * first hop's URL and a redirect count of 0, so the challenge alone would
+   * scope the credentials by an origin the request has left.
+   */
+  private readonly hops = new Map<string, Hop>();
   /** The intercepts `attach` added on the current browser. */
   private readonly intercepts = new Set<string>();
 
@@ -194,6 +207,7 @@ export class HttpCredentials {
   /** Resolves the attempt's password, registering it for redaction. */
   async startAttempt(context: Pick<EngineAttemptContext, 'resolveSecret'>): Promise<void> {
     this.answered.clear();
+    this.hops.clear();
     const basicAuth = this.options.basicAuth;
     if (basicAuth === undefined) return;
     const { username, password } = basicAuth;
@@ -204,6 +218,7 @@ export class HttpCredentials {
   endAttempt(): void {
     this.password = undefined;
     this.answered.clear();
+    this.hops.clear();
   }
 
   /** The configured headers a request to `url` carries: all of them on one of the origins, none elsewhere. */
@@ -241,7 +256,12 @@ export class HttpCredentials {
     if (!this.active || this.origins.size === 0) return () => undefined;
     const urlPatterns = [...this.origins].map(originPattern);
     const mine = this.intercepts;
-    const events: [string, ...string[]] = this.options.headers === undefined ? ['network.authRequired'] : ['network.beforeRequestSent', 'network.authRequired'];
+    const followsHops = this.options.basicAuth !== undefined;
+    const events: [string, ...string[]] = [
+      'network.authRequired',
+      ...(this.options.headers !== undefined || followsHops ? ['network.beforeRequestSent'] : []),
+      ...(followsHops ? ['network.responseCompleted', 'network.fetchError'] : []),
+    ];
     await connection.send('session.subscribe', { events });
     if (this.options.headers !== undefined) mine.add((await connection.send('network.addIntercept', { phases: ['beforeRequestSent'], urlPatterns })).intercept);
     if (this.options.basicAuth !== undefined) mine.add((await connection.send('network.addIntercept', { phases: ['authRequired'], urlPatterns })).intercept);
@@ -249,6 +269,7 @@ export class HttpCredentials {
     const ours = (intercepts: readonly string[] | undefined): boolean => intercepts !== undefined && intercepts.length > 0 && intercepts.every((id) => mine.has(id));
     const stops = [
       connection.on('network.beforeRequestSent', (event) => {
+        if (followsHops) this.hops.set(event.request.request, { url: event.request.url, redirectCount: event.redirectCount });
         if (!event.isBlocked || !ours(event.intercepts)) return;
         const added = this.ownRequest(event) ? this.configuredHeadersFor(event.request.url) : undefined;
         const headers = added === undefined ? undefined : withHeaders(event.request.headers, added);
@@ -256,22 +277,43 @@ export class HttpCredentials {
       }),
       connection.on('network.authRequired', (event) => {
         if (!event.isBlocked || !ours(event.intercepts)) return;
-        const answer = this.ownRequest(event) ? this.answer(event.request.request, event.request.url) : { action: 'default' as const };
+        const answer = this.ownRequest(event) ? this.answer(event.request.request, this.hopOf(event)) : { action: 'default' as const };
         void connection.send('network.continueWithAuth', { request: event.request.request, ...answer }).catch(() => undefined);
       }),
+      ...(followsHops
+        ? [
+            connection.on('network.responseCompleted', (event) => {
+              if (event.response.status < 300 || event.response.status >= 400) this.hops.delete(event.request.request);
+            }),
+            connection.on('network.fetchError', (event) => {
+              this.hops.delete(event.request.request);
+            }),
+          ]
+        : []),
     ];
     return () => {
       for (const stop of stops) stop();
     };
   }
 
-  /** How to answer one challenge: the credentials once for an origin in scope, a refusal the second time, and the browser's own way elsewhere. */
-  private answer(request: string, url: string): Network.ContinueWithAuthCredentials | Network.ContinueWithAuthNoCredentials {
-    const origin = originOf(url);
+  /** The hop a challenge came from: the newest one its request sent, when the browser reported that one already. */
+  private hopOf(event: { readonly redirectCount: number; readonly request: { readonly request: string; readonly url: string } }): Hop {
+    const sent = this.hops.get(event.request.request);
+    return sent !== undefined && sent.redirectCount >= event.redirectCount ? sent : { url: event.request.url, redirectCount: event.redirectCount };
+  }
+
+  /**
+   * How to answer one challenge: the credentials once per hop of a redirect
+   * chain for an origin in scope, a refusal the second time on the same hop,
+   * and the browser's own way elsewhere.
+   */
+  private answer(request: string, hop: Hop): Network.ContinueWithAuthCredentials | Network.ContinueWithAuthNoCredentials {
+    const origin = originOf(hop.url);
     const basicAuth = this.options.basicAuth;
     if (basicAuth === undefined || this.password === undefined || origin === undefined || !this.origins.has(origin)) return { action: 'default' };
-    if (this.answered.has(request)) return { action: 'cancel' };
-    this.answered.add(request);
+    const key = `${request} ${hop.redirectCount}`;
+    if (this.answered.has(key)) return { action: 'cancel' };
+    this.answered.add(key);
     return { action: 'provideCredentials', credentials: { type: 'password', username: basicAuth.username, password: this.password } };
   }
 }

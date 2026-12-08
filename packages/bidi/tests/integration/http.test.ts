@@ -22,7 +22,7 @@ let server: Server;
 let origin: string;
 /** What the server answers, by path; a test sets its own. */
 const paths = new Map<string, Handler>();
-/** The requests the server took, as `path header` lines. */
+/** The requests the server took, as `path x-gate authorization` lines. */
 const hits: string[] = [];
 
 beforeAll(async () => {
@@ -62,6 +62,27 @@ const attempt: EngineAttemptContext = {
   environment: () => undefined,
 };
 const cleanup = { signal, timeoutMs: 5_000 };
+/** The `Authorization` value of the credentials the basic-auth tests configure. */
+const PREVIEW_CREDENTIALS = `Basic ${Buffer.from('preview:pw').toString('base64')}`;
+
+/** A page behind basic auth: `401` without the preview credentials, else `ok`, or a redirect to `location`. */
+function protectedPage(location?: () => string): Handler {
+  return (request, response) => {
+    if (request.headers.authorization !== PREVIEW_CREDENTIALS) {
+      response.writeHead(401, { 'www-authenticate': 'Basic realm="preview"', 'content-type': 'text/html' });
+      response.end('<p>unauthorized</p>');
+    } else if (location !== undefined) {
+      response.writeHead(302, { location: location() });
+      response.end();
+    } else {
+      response.writeHead(200, { 'content-type': 'text/html' });
+      response.end('<p>ok</p>');
+    }
+  };
+}
+
+/** The server's origin under another host name, `localhost`: another origin to the browser. */
+const otherOrigin = (): string => origin.replace('127.0.0.1', 'localhost');
 
 /** A counter's response the browser may keep for an hour: `count <n>`. */
 function cacheable(): Handler {
@@ -140,5 +161,14 @@ describe.each(['chromium', 'firefox'] as const)('%s', (browser) => {
     await table.remove(() => true);
     expect(await inPage(surface, `fetch('/cached').then((r) => r.text())`)).toBe('count 2');
     expect(hits.filter((hit) => hit.startsWith('/cached '))).toHaveLength(2);
+  });
+
+  it('answers the basic-auth challenge of each hop of a redirect in scope', async () => {
+    paths.set('/a', protectedPage(() => `${otherOrigin()}/b`));
+    paths.set('/b', protectedPage());
+    const surface = await started({ basicAuth: { username: 'preview', password: 'pw' }, credentialOrigins: [otherOrigin()] });
+    await surface.open(`${origin}/a`, operation());
+    expect(await inPage(surface, 'document.body.innerText')).toBe('ok');
+    expect(await inPage(surface, 'location.href')).toBe(`${otherOrigin()}/b`);
   });
 });

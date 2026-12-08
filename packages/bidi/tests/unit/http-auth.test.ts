@@ -25,12 +25,16 @@ function fakeConnection() {
   return { sent, connection, emit, handlers };
 }
 
-const request = (id: string, url: string, intercepts: string[], headers: { name: string; value: { type: 'string'; value: string } }[] = [], context = 'tab') => ({
+const request = (id: string, url: string, intercepts: string[], headers: { name: string; value: { type: 'string'; value: string } }[] = [], context = 'tab', redirectCount = 0) => ({
   context,
   isBlocked: true,
   intercepts,
+  redirectCount,
   request: { request: id, url, headers },
 });
+
+/** A request's hop as `beforeRequestSent` reports it to a subscriber that holds no intercept for it. */
+const sentHop = (id: string, url: string, redirectCount: number) => ({ context: 'tab', isBlocked: false, redirectCount, request: { request: id, url, headers: [] } });
 
 /** The attempt's requests in these tests: those of the context `tab`. */
 const attemptTab = (event: { readonly context: string | null }): boolean => event.context === 'tab';
@@ -166,5 +170,37 @@ describe('HttpCredentials', () => {
     expect(credentials.fetchHeadersFor('http://127.0.0.1:4000/private', {})).toBeUndefined();
     credentials.endAttempt();
     expect(credentials.fetchHeadersFor('http://127.0.0.1:3000/private', {})).toEqual({ 'x-gate': 'open' });
+  });
+
+  it('answers the challenge of each hop of a redirect once, by the hop the request sent last', async () => {
+    const { sent, connection, emit } = fakeConnection();
+    const credentials = new HttpCredentials({ basicAuth: { username: 'preview', password: 'pw' }, credentialOrigins: ['http://api.test:4000'] }, attemptTab);
+    credentials.init('http://127.0.0.1:3000');
+    await credentials.attach(connection);
+    await credentials.startAttempt({ resolveSecret: async () => 'unused' });
+    sent.length = 0;
+    const provided = { action: 'provideCredentials', credentials: { type: 'password', username: 'preview', password: 'pw' } };
+    // Chromium: each hop's challenge names that hop.
+    await emit('network.beforeRequestSent', sentHop('r1', 'http://127.0.0.1:3000/a', 0));
+    await emit('network.authRequired', request('r1', 'http://127.0.0.1:3000/a', ['i1']));
+    await emit('network.beforeRequestSent', sentHop('r1', 'http://api.test:4000/b', 1));
+    await emit('network.authRequired', request('r1', 'http://api.test:4000/b', ['i1'], [], 'tab', 1));
+    await emit('network.authRequired', request('r1', 'http://api.test:4000/b', ['i1'], [], 'tab', 1));
+    // Firefox: a later hop's challenge names the first hop; the hop sent last says where it went.
+    await emit('network.beforeRequestSent', sentHop('r2', 'http://127.0.0.1:3000/r', 0));
+    await emit('network.beforeRequestSent', sentHop('r2', 'http://elsewhere.test/private', 1));
+    await emit('network.authRequired', request('r2', 'http://127.0.0.1:3000/r', ['i1']));
+    await emit('network.beforeRequestSent', sentHop('r3', 'http://127.0.0.1:3000/a', 0));
+    await emit('network.authRequired', request('r3', 'http://127.0.0.1:3000/a', ['i1']));
+    await emit('network.beforeRequestSent', sentHop('r3', 'http://api.test:4000/b', 1));
+    await emit('network.authRequired', request('r3', 'http://127.0.0.1:3000/a', ['i1']));
+    expect(sent.filter(({ method }) => method === 'network.continueWithAuth').map(({ params }) => params)).toEqual([
+      { request: 'r1', ...provided },
+      { request: 'r1', ...provided },
+      { request: 'r1', action: 'cancel' },
+      { request: 'r2', action: 'default' },
+      { request: 'r3', ...provided },
+      { request: 'r3', ...provided },
+    ]);
   });
 });
