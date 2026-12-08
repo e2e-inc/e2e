@@ -230,7 +230,9 @@ control's labels (its `aria-label`, its `aria-labelledby` targets, and its
 its text. `filter({ hasText })` tests each match's whole text, its text and
 its descendants' joined with nothing between, as Playwright does: a regular
 expression anchored with `^` and `$` must match all of it, not one
-descendant's.
+descendant's. `filter({ has })` and `filter({ hasNot })` fail with
+`INVALID_LOCATOR` when the inner locator goes through a frame the filtered
+locator is not in.
 
 Sessions work too: a setup test's `session.save()` keeps the user context's
 cookies, and the `localStorage` and IndexedDB of every origin the attempt

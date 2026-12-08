@@ -304,6 +304,16 @@ describe('locateInTab', () => {
     expect(nodes.map((found) => found.role)).toEqual(['form']);
   });
 
+  it('refuses a filter whose has locator goes through a frame the filtered locator is not in', async () => {
+    const throughFrame: LocatorExpression = { kind: 'frame', selector: '#f', source: button };
+    for (const expression of [
+      { kind: 'filter', source: { kind: 'selector', selector: 'form' }, has: throughFrame },
+      { kind: 'filter', source: { kind: 'selector', selector: 'form' }, hasNot: throughFrame },
+    ] satisfies LocatorExpression[]) {
+      await expect(locateInTab(new Tab(new BidiConnection(framedPage()), 'top'), readContext(), expression, Date.now() + 5_000)).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
+    }
+  });
+
   it('leaves a node under aria-hidden out of a role query, in the page and in a frame, and in no other query', async () => {
     const page = fakePage({
       top: {

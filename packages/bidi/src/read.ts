@@ -580,12 +580,13 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
           source = markOf(matches.filter((node) => kept.has(node.ref.id)), inside);
         }
         const { hasText: _hasText, hasNotText: _hasNotText, ...rest } = part;
-        return {
-          ...rest,
-          source,
-          ...(part.has === undefined ? {} : { has: await rewrite(part.has, inside) }),
-          ...(part.hasNot === undefined ? {} : { hasNot: await rewrite(part.hasNot, inside) }),
-        };
+        const has = part.has === undefined ? undefined : await rewrite(part.has, inside);
+        const hasNot = part.hasNot === undefined ? undefined : await rewrite(part.hasNot, inside);
+        for (const inner of [has, hasNot]) {
+          // Playwright refuses an inner locator built through a frame the outer one is not in: it would look for an element of another document inside each match.
+          if (inner !== undefined && (documentIn(inner) ?? inside) !== inside) throw new TestError('INVALID_LOCATOR', 'the locator given to filter({ has }) or filter({ hasNot }) goes through a frame the filtered locator is not in; build it from the same frame');
+        }
+        return { ...rest, source, ...(has === undefined ? {} : { has }), ...(hasNot === undefined ? {} : { hasNot }) };
       }
       case 'index':
         return { ...part, source: await rewrite(part.source, scope) };
