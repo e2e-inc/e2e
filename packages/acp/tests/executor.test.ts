@@ -679,11 +679,15 @@ describe('acp', () => {
     const later = () => context({ attempt: { attempt: first.ctx.attempt as never, end: first.end } }).ctx;
     const scalars = tool(z.union([z.array(z.string()), z.number()]));
     await expect(executor.runStep(withTools(first.ctx, { scalars }))).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('not an object, or a union of objects') });
-    // A schema whose JSON Schema is a reference to a definition of a string.
-    const reference = tool(z.object({}));
-    const jsonSchema = { input: () => ({ $ref: '#/$defs/Sku', $defs: { Sku: { type: 'string' } } }), output: () => ({}) };
-    Object.assign(reference.tool, { inputSchema: { '~standard': { version: 1, vendor: 'test', validate: (value: unknown) => ({ value }), jsonSchema } } });
-    await expect(executor.runStep(withTools(later(), { reference }))).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('not an object, or a union of objects') });
+    // A reference lists as what it refers to: a string is refused, an object (its type written as a list) is listed.
+    const referring = (target: object) => {
+      const jsonSchema = { input: () => ({ $ref: '#/$defs/T', $defs: { T: target } }), output: () => ({}) };
+      const referred = tool(z.object({}));
+      Object.assign(referred.tool, { inputSchema: { '~standard': { version: 1, vendor: 'test', validate: (value: unknown) => ({ value }), jsonSchema } } });
+      return referred;
+    };
+    await expect(executor.runStep(withTools(later(), { reference: referring({ type: 'string' }) }))).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('not an object, or a union of objects') });
+    expect(stepTools({ active: undefined, halt: () => undefined }, later(), { order: referring({ type: ['object'] }) }).map((listed) => listed.name)).toContain('order');
     const lookup = tool(z.discriminatedUnion('kind', [z.object({ kind: z.literal('sku'), sku: z.string() }), z.object({ kind: z.literal('id'), id: z.number() })]));
     await expect(executor.runStep(withTools(later(), { lookup }))).resolves.toMatchObject({ status: 'passed' });
     expect(JSON.stringify(log().find((entry) => entry['call'] === 'lookup'))).toContain('found');
@@ -716,14 +720,8 @@ describe('acp', () => {
   });
 
   it("sends what a tool's own toModelOutput makes of its result", async () => {
-    const report = defineTool(
-      { description: 'Reports', inputSchema: z.object({}), execute: async () => ({ rows: 'x'.repeat(30_000) }), toModelOutput: ({ output }) => ({ type: 'text', value: `${output.rows.length} rows` }) },
-      { mutates: false },
-    );
-    const echo = defineTool(
-      { description: 'Echoes', inputSchema: z.object({}), execute: async () => 'abc', toModelOutput: ({ output }) => ({ type: 'json', value: { echoed: output } }) },
-      { mutates: false },
-    );
+    const report = defineTool({ description: 'Reports', inputSchema: z.object({}), execute: async () => ({ rows: 'x'.repeat(30_000) }), toModelOutput: ({ output }) => ({ type: 'text', value: `${output.rows.length} rows` }) }, { mutates: false });
+    const echo = defineTool({ description: 'Echoes', inputSchema: z.object({}), execute: async () => 'abc', toModelOutput: ({ output }) => ({ type: 'json', value: { echoed: output } }) }, { mutates: false });
     const { executor, log } = scripted([[{ call: 'report', args: {} }, { call: 'echo', args: {} }, pass]]);
     const step = context();
     cleanups.push(step.end);

@@ -331,8 +331,9 @@ function inputJsonSchema(schema: unknown): Record<string, unknown> {
 function objectShaped(json: unknown, root: Record<string, unknown>, following: Set<string>): boolean {
   if (typeof json !== 'object' || json === null) return false;
   const node = json as Record<string, unknown>;
-  if (node['type'] === 'object') return true;
-  if (node['type'] !== undefined) return false;
+  const type = node['type'];
+  if (type === 'object' || (Array.isArray(type) && type.length === 1 && type[0] === 'object')) return true;
+  if (type !== undefined) return false;
   const ref = node['$ref'];
   if (typeof ref === 'string') {
     const local = /^#\/(\$defs|definitions)\/([^/~%]+)$/.exec(ref);
