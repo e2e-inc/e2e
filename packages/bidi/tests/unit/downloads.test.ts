@@ -209,6 +209,37 @@ describe('DownloadTracker', () => {
     expect(() => tracker.watch(() => undefined)).toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY' }));
   });
 
+  it("keeps one attempt's refused download behavior from the next attempt, and a refusal of the events for the browser", async () => {
+    let refuse = true;
+    let receive: (message: string) => void = () => undefined;
+    const transport: BidiTransport = {
+      send: (message) => {
+        const { id } = JSON.parse(message) as { id: number };
+        const answer = refuse ? { type: 'error', id, error: 'unsupported operation', message: 'no downloads here' } : { type: 'success', id, result: {} };
+        queueMicrotask(() => receive(JSON.stringify(answer)));
+      },
+      onMessage: (handler) => {
+        receive = handler;
+      },
+      onClose: () => undefined,
+      close: () => undefined,
+    };
+    const connection = new BidiConnection(transport);
+    const tracker = new DownloadTracker(() => true);
+    await tracker.allow(connection, 'uc1');
+    expect(() => tracker.watch(() => undefined)).toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY' }));
+    tracker.clear();
+
+    refuse = false;
+    await tracker.allow(connection, 'uc2');
+    tracker.watch(() => undefined)();
+    tracker.refuseEvents(new Error('unknown event'));
+    tracker.clear();
+    await tracker.allow(connection, 'uc3');
+    expect(() => tracker.watch(() => undefined)).toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY' }));
+    tracker.clear();
+  });
+
   it('tells a navigation that turned into a download from one that failed', async () => {
     const browser = fakeBrowser();
     const tracker = new DownloadTracker(() => true);

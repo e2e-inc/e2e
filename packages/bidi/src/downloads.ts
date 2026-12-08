@@ -63,8 +63,10 @@ export class DownloadTracker {
   private remoteDir: string | undefined;
   private readonly pending = new Map<string, Pending>();
   private readonly watchers = new Set<(download: BrowserDownload) => void>();
-  /** Why the browser cannot report downloads, once it refused the events or the behavior. */
-  private refusal: string | undefined;
+  /** Why the browser cannot report downloads, once it refused the events: it holds for the browser. */
+  private eventsRefusal: string | undefined;
+  /** Why the attempt's user context cannot save downloads, once the browser refused the behavior: it holds for the attempt only. */
+  private attemptRefusal: string | undefined;
   /** The contexts a download started in recently, with when: a navigation there that failed turned into the download. */
   private readonly startedIn = new Map<string, number>();
 
@@ -104,13 +106,13 @@ export class DownloadTracker {
 
   /** The browser refused the download events: no download can be waited for. */
   refuseEvents(cause: unknown): void {
-    this.refusal ??= `the browser reports no downloads over WebDriver BiDi (${cause instanceof Error ? cause.message : String(cause)})`;
+    this.eventsRefusal ??= `the browser reports no downloads over WebDriver BiDi (${cause instanceof Error ? cause.message : String(cause)})`;
   }
 
   /**
    * Has `userContext` save its downloads into the attempt's directory, made
    * on the first call of the attempt. A browser that refuses leaves
-   * downloads unsupported, and the attempt goes on.
+   * downloads unsupported for this attempt, and the attempt goes on.
    */
   async allow(connection: BidiConnection, userContext: string, remote?: LeaseDownloads): Promise<void> {
     // A leased browser saves on its own machine, into the folder its provider reads from; it is never removed here.
@@ -120,13 +122,14 @@ export class DownloadTracker {
     try {
       await connection.send('browser.setDownloadBehavior', { downloadBehavior: { type: 'allowed', destinationFolder }, userContexts: [userContext] });
     } catch (cause) {
-      this.refusal ??= `the browser cannot save downloads for the attempt (${cause instanceof Error ? cause.message : String(cause)})`;
+      this.attemptRefusal ??= `the browser cannot save downloads for the attempt (${cause instanceof Error ? cause.message : String(cause)})`;
     }
   }
 
   /** Calls `watcher` for every download that starts from now on, until what it returns is called. */
   watch(watcher: (download: BrowserDownload) => void): () => void {
-    if (this.refusal !== undefined) throw unsupported(`browser.waitForDownload: ${this.refusal}`);
+    const refusal = this.eventsRefusal ?? this.attemptRefusal;
+    if (refusal !== undefined) throw unsupported(`browser.waitForDownload: ${refusal}`);
     this.watchers.add(watcher);
     return () => {
       this.watchers.delete(watcher);
@@ -151,8 +154,9 @@ export class DownloadTracker {
     return false;
   }
 
-  /** Ends the attempt's downloads: those in flight fail, and the directory goes with what it holds. */
+  /** Ends the attempt's downloads: those in flight fail, the directory goes with what it holds, and the next attempt asks the browser again. */
   clear(): void {
+    this.attemptRefusal = undefined;
     for (const { settle } of this.pending.values()) settle({ failure: new EngineError('ENGINE_FAILURE', 'download failed: the attempt ended first', { retryable: false }) });
     this.pending.clear();
     this.watchers.clear();
