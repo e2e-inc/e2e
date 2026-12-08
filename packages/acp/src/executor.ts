@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { AgentError, type ExecutorExtension, type JsonValue, type StepExecutor, type StepExecutorContext, type StepVerdict } from 'e2e';
 import { BASE_RULES, redactSecrets, redactStepText, VERDICT_RULES } from 'e2e/agent';
-import { ConfigurationError, TestError } from 'e2e/engine';
+import { ConfigurationError } from 'e2e/engine';
 import { claudeCodeLaunch, codexLaunch, registerSavedCodexLogin } from './presets.ts';
 import { antigravityLaunch, devinLaunch } from './native-presets.ts';
 import { holdSession, type HeldSession } from './held.ts';
@@ -228,14 +228,13 @@ function lists(held: Held, offered: ExtraTools): boolean {
   return Object.entries(offered).every(([name, tool]) => held.offered[name] === tool);
 }
 
-/** Refuses an `agent.act` tool an MCP server cannot list, as core refuses other invalid `agent.act` tools. */
+/** Refuses an `agent.act` tool an MCP server cannot list, before the step closes a session for it. */
 function checkStepTools(ctx: StepExecutorContext): void {
   for (const [name, defined] of Object.entries(ctx.step.tools ?? {})) {
     if (!appliesTo(defined, ctx)) continue;
-    const unlisted = unlistable((defined.tool as { inputSchema?: unknown }).inputSchema);
-    if (unlisted !== undefined) {
-      throw new TestError('INVALID_ARGUMENT', `agent.act options.tools.${name} has no schema an ACP agent can list (${unlisted}): give it a z.object() inputSchema`);
-    }
+    const unlisted = unlistable(name, (defined.tool as { inputSchema?: unknown }).inputSchema);
+    // An executor fails a step with an agent code: a configuration problem it finds is a policy denial, as core maps one.
+    if (unlisted !== undefined) throw new AgentError('POLICY_DENIED', `agent.act options.tools.${name} cannot be listed to an ACP agent: ${unlisted}`);
   }
 }
 

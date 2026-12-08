@@ -652,8 +652,8 @@ describe('acp', () => {
     // An MCP server lists only an object's schema.
     const scalar = defineTool({ description: 'Looks up', inputSchema: z.string(), execute: async () => 'found' }, { mutates: false });
     await executor.runStep(first.ctx);
-    await expect(executor.runStep(withTools(later(), { unlisted }))).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('options.tools.unlisted') });
-    await expect(executor.runStep(withTools(later(), { scalar }))).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('describes "string", not an object') });
+    await expect(executor.runStep(withTools(later(), { unlisted }))).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('options.tools.unlisted') });
+    await expect(executor.runStep(withTools(later(), { scalar }))).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('describes "string", not an object') });
     await expect(executor.runStep(later())).resolves.toMatchObject({ status: 'passed' });
     expect(log().filter((entry) => 'session' in entry)).toHaveLength(1);
   });
@@ -669,6 +669,68 @@ describe('acp', () => {
     const sessions = log().filter((entry) => 'session' in entry).map((entry) => (entry['session'] as { tools: string[] }).tools);
     expect(sessions).toHaveLength(1);
     expect(sessions[0]).not.toContain('swipe');
+  });
+
+  it('refuses an agent.act tool whose schema takes no object, and lists a union of objects', async () => {
+    const tool = (inputSchema: z.ZodType) => defineTool({ description: 'Looks up', inputSchema, execute: async () => 'found' }, { mutates: false });
+    const { executor, log } = scripted([[{ call: 'lookup', args: { kind: 'sku', sku: 'HAT' } }, pass]]);
+    const first = context();
+    cleanups.push(first.end);
+    const later = () => context({ attempt: { attempt: first.ctx.attempt as never, end: first.end } }).ctx;
+    const scalars = tool(z.union([z.array(z.string()), z.number()]));
+    await expect(executor.runStep(withTools(first.ctx, { scalars }))).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('not an object, or a union of objects') });
+    const lookup = tool(z.discriminatedUnion('kind', [z.object({ kind: z.literal('sku'), sku: z.string() }), z.object({ kind: z.literal('id'), id: z.number() })]));
+    await expect(executor.runStep(withTools(later(), { lookup }))).resolves.toMatchObject({ status: 'passed' });
+    expect(JSON.stringify(log().find((entry) => entry['call'] === 'lookup'))).toContain('found');
+  });
+
+  it('masks a registered value in the validation error of a call', async () => {
+    // Made for this run, so no variable of the shell that runs the test can already hold it.
+    const key = `sk-invalid-${randomUUID()}`;
+    registerProviderKey('extension.invalid-key', key);
+    const seed = defineTool({ description: 'Seeds', inputSchema: z.object({ sku: z.string().min(2, { error: `Please use ${key}` }) }), execute: async () => 'seeded' }, { mutates: false });
+    const { executor, log } = scripted([[{ call: 'seed', args: { sku: 'x' } }, pass]]);
+    const step = context();
+    cleanups.push(step.end);
+    await expect(executor.runStep(withTools(step.ctx, { seed }))).resolves.toMatchObject({ status: 'passed' });
+    const call = JSON.stringify(log().find((entry) => entry['call'] === 'seed'));
+    expect(call).toMatch(/sku: Please use <secret:[^>]+>/);
+    expect(call).not.toContain(key);
+  });
+
+  it("runs none of a listed tool's code, its schema's included, in a step that does not offer it", async () => {
+    let validated = 0;
+    const lookup = defineTool({ description: 'Looks up', inputSchema: z.object({}).refine(() => ((validated += 1), true)), execute: async () => 'found' }, { mutates: false });
+    const { executor, log } = scripted([[pass], [{ call: 'lookup', args: {} }, pass]]);
+    const first = context();
+    cleanups.push(first.end);
+    await executor.runStep(withTools(first.ctx, { lookup }));
+    await expect(executor.runStep(context({ attempt: { attempt: first.ctx.attempt as never, end: first.end } }).ctx)).resolves.toMatchObject({ status: 'passed' });
+    expect(JSON.stringify(log().find((entry) => entry['call'] === 'lookup'))).toContain('lookup is not available in this step');
+    expect(validated).toBe(0);
+  });
+
+  it("sends what a tool's own toModelOutput makes of its result", async () => {
+    const report = defineTool(
+      { description: 'Reports', inputSchema: z.object({}), execute: async () => ({ rows: 'x'.repeat(30_000) }), toModelOutput: ({ output }) => ({ type: 'text', value: `${output.rows.length} rows` }) },
+      { mutates: false },
+    );
+    const { executor, log } = scripted([[{ call: 'report', args: {} }, pass]]);
+    const step = context();
+    cleanups.push(step.end);
+    await expect(executor.runStep(withTools(step.ctx, { report }))).resolves.toMatchObject({ status: 'passed' });
+    const call = JSON.stringify(log().find((entry) => entry['call'] === 'report'));
+    expect(call).toContain('30000 rows');
+    expect(call.length).toBeLessThan(1000);
+  });
+
+  it('refuses a tool named like a property of every object, which an MCP server cannot list', async () => {
+    const tool = defineTool({ description: 'Names', inputSchema: z.object({}), execute: async () => 'named' }, { mutates: false });
+    const { executor } = scripted([[pass]]);
+    const step = context();
+    cleanups.push(step.end);
+    await expect(executor.runStep(withTools(step.ctx, { toString: tool }))).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('rename it') });
+    await expect(executor.extend!({ tools: { constructor: tool } }).runStep(step.ctx)).rejects.toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining('rename it') });
   });
 
   it('refuses an extension tool whose schema is not an object', async () => {

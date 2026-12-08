@@ -21,6 +21,7 @@ interface SdkTool {
   readonly description?: string;
   readonly inputSchema: unknown;
   readonly execute?: (input: unknown, options: { toolCallId: string; messages: [] }) => unknown;
+  readonly toModelOutput?: (options: { toolCallId: string; input: unknown; output: unknown }) => unknown;
 }
 type SdkTools = Readonly<Record<string, SdkTool>>;
 
@@ -158,7 +159,9 @@ export function stepTools(slot: StepSlot, first: StepExecutorContext, extra: Ext
         if (!readOnly && active.ctx.step.kind === 'assert') {
           throw new Error('this step is an assertion: read the screen and conclude, do not change it');
         }
-        return answer(active, args);
+        // A session lists the tools of earlier steps of its attempt too: one this step does not offer runs none of its code, its schema's included.
+        if (active.tools[name] === undefined) throw new Error(unavailable(name));
+        return answer(active, await validated(tool.inputSchema, args));
       }),
   });
   const widest = widestStep(first);
@@ -166,21 +169,19 @@ export function stepTools(slot: StepSlot, first: StepExecutorContext, extra: Ext
   const readOnlyTools = createGrammarTools(assertionContext);
   const actions = createGrammarTools(widest) as SdkTools;
   const tools = Object.entries(actions).map(([name, tool]) =>
-    serve(name, tool, name in readOnlyTools, async (active, args) => screen(await runAction(active.tools, name, args))),
+    serve(name, tool, Object.hasOwn(readOnlyTools, name), async (active, args) => screen(await runAction(active.tools, name, args))),
   );
   const offered = createProjectTools(widest, extra) as SdkTools;
   for (const [name, defined] of Object.entries(extra)) {
     const tool = offered[name];
     // Scoped to another platform: no step of this attempt gets it.
     if (tool === undefined) continue;
-    if (name in actions || name === 'complete_step') {
-      throw new ConfigurationError('INVALID_CONFIG', `the ${name} tool name is reserved for the agent's own tools: an extension cannot take it`);
+    if (Object.hasOwn(actions, name) || name === 'complete_step') {
+      throw new ConfigurationError('INVALID_CONFIG', `the ${name} tool name is reserved for the agent's own tools`);
     }
-    const unlisted = unlistable(tool.inputSchema);
-    if (unlisted !== undefined) {
-      throw new ConfigurationError('INVALID_CONFIG', `the ${name} tool has no schema an MCP server can list (${unlisted}): give it a z.object() inputSchema`);
-    }
-    tools.push(serve(name, tool, !defined.annotations.mutates, async (active, args) => plain(await run(active.tools, name, args))));
+    const unlisted = unlistable(name, tool.inputSchema);
+    if (unlisted !== undefined) throw new ConfigurationError('INVALID_CONFIG', `the ${name} tool cannot be listed to an ACP agent: ${unlisted}`);
+    tools.push(serve(name, tool, !defined.annotations.mutates, async (active, input) => projectResult(tool, input, await run(active.tools, name, input))));
   }
   const conclusion = createVerdictTool().tool as SdkTool;
   tools.push({
@@ -193,7 +194,7 @@ export function stepTools(slot: StepSlot, first: StepExecutorContext, extra: Ext
     openWorld: false,
     run: (args) =>
       guarded('complete_step', async (active) => {
-        const answer = await runAction({ complete_step: active.conclusion.tool as SdkTool }, 'complete_step', args);
+        const answer = await runAction({ complete_step: active.conclusion.tool as SdkTool }, 'complete_step', await validated(conclusion.inputSchema, args));
         const text = typeof answer === 'string' ? answer : answer.text;
         return { text: active.conclusion.concluded() ? `${text} Wait for the next instruction.` : text };
       }),
@@ -231,32 +232,82 @@ function plain(output: unknown): ToolResult {
   return { text: typeof output === 'string' ? output : (JSON.stringify(output) ?? '') };
 }
 
-/** Why an MCP server cannot list `schema` as a tool's input: it lists an object's JSON Schema. Undefined when it can. */
-export function unlistable(schema: unknown): string | undefined {
+/**
+ * What the agent reads of a project tool's result. The runner cuts a text
+ * result, and hands a structured one, redacted, to the tool's own
+ * `toModelOutput`, which decides what the model reads of it, as the
+ * built-in agent's model reads it.
+ */
+async function projectResult(tool: SdkTool, input: unknown, output: unknown): Promise<ToolResult> {
+  if (typeof output === 'string' || tool.toModelOutput === undefined) return plain(output);
+  return modelOutput(await tool.toModelOutput({ toolCallId: 'e2e', input, output }));
+}
+
+/** An AI SDK tool result output as an MCP result: its text, JSON, or the text and first image of its content. */
+function modelOutput(output: unknown): ToolResult {
+  const { type, value, reason } = output as { readonly type?: string; readonly value?: unknown; readonly reason?: unknown };
+  if (type === 'text' || type === 'error-text') return { text: String(value), isError: type === 'error-text' };
+  if (type === 'json' || type === 'error-json') return { text: JSON.stringify(value) ?? '', isError: type === 'error-json' };
+  if (type === 'execution-denied') return { text: typeof reason === 'string' ? reason : 'The tool refused this call.', isError: true };
+  if (type !== 'content' || !Array.isArray(value)) return plain(output);
+  const texts: string[] = [];
+  let image: ToolResult['image'];
+  for (const part of value as readonly Record<string, unknown>[]) {
+    if (part['type'] === 'text' && typeof part['text'] === 'string') texts.push(part['text']);
+    else if (image === undefined) image = imageOf(part);
+  }
+  return { text: texts.join('\n'), ...(image === undefined ? {} : { image }) };
+}
+
+/** A content part's image inline as base64, when it holds one; a link or a provider's reference has nothing to send. */
+function imageOf(part: Readonly<Record<string, unknown>>): ToolResult['image'] {
+  const mediaType = part['mediaType'];
+  if (typeof mediaType !== 'string' || !mediaType.startsWith('image/')) return undefined;
+  const file = part['data'] as { readonly type?: unknown; readonly data?: unknown } | string | undefined;
+  const data = typeof file === 'string' ? file : file?.type === 'data' ? file.data : undefined;
+  if (typeof data === 'string') return { data, mimeType: mediaType };
+  return data instanceof Uint8Array ? encodeImage({ data, mediaType }) : undefined;
+}
+
+/** `args` as the tool's schema parses them. Validated here, not by the MCP server, so the call's error is masked like any other. */
+async function validated(schema: unknown, args: unknown): Promise<unknown> {
+  const result = await (schema as StandardSchemaWithJSON)['~standard'].validate(args);
+  if (result.issues === undefined) return result.value;
+  const issues = result.issues.map((issue) => {
+    const path = (issue.path ?? []).map((key) => String(typeof key === 'object' ? key.key : key)).join('.');
+    return path === '' ? issue.message : `${path}: ${issue.message}`;
+  });
+  throw new Error(`invalid input: ${issues.join('; ')}`);
+}
+
+/** Why an MCP server cannot list a tool, with what to do about it; undefined when it can. */
+export function unlistable(name: string, schema: unknown): string | undefined {
+  // The MCP SDK keeps its tools by name in a plain object.
+  if (name in Object.prototype) return 'an MCP server cannot list a tool named like a property of every object: rename it';
   try {
     inputJsonSchema(schema);
     return undefined;
   } catch (error) {
-    return message(error);
+    return `${message(error)}: give it a z.object() inputSchema`;
   }
 }
 
 /**
- * `schema` as the tool list shows it: validated by its own code, with the
- * `description`, `title` and `$comment` of its JSON Schema masked with what
- * the run knows each time the agent lists its tools, as the built-in agent
- * masks them in a model request.
+ * `schema` as the tool list shows it: the `description`, `title` and
+ * `$comment` of its JSON Schema masked with what the run knows each time the
+ * agent lists its tools, as the built-in agent masks them in a model
+ * request. The MCP server takes any input: the tool's call validates it.
  */
 function listedSchema(schema: unknown, redact: (text: string) => string): StandardSchemaWithJSON<Record<string, unknown>> {
-  const standard = (schema as StandardSchemaWithJSON<Record<string, unknown>>)['~standard'];
+  const standard = (schema as StandardSchemaWithJSON)['~standard'];
   let json: Record<string, unknown> | undefined;
   const listed = () => maskSchema((json ??= inputJsonSchema(schema)), redact) as Record<string, unknown>;
-  return { '~standard': { version: 1, vendor: standard.vendor, validate: (value) => standard.validate(value), jsonSchema: { input: listed, output: listed } } };
+  return { '~standard': { version: 1, vendor: standard.vendor, validate: (value) => ({ value: value as Record<string, unknown> }), jsonSchema: { input: listed, output: listed } } };
 }
 
 /** The JSON Schema an MCP server lists for `schema`, by the MCP SDK's rules: an object, or a root with no type, which it lists as one. */
 function inputJsonSchema(schema: unknown): Record<string, unknown> {
-  if (typeof schema !== 'object' || schema === null || !('~standard' in schema)) throw new Error('it is not a Standard Schema');
+  if ((typeof schema !== 'object' && typeof schema !== 'function') || schema === null || !('~standard' in schema)) throw new Error('its inputSchema is not a Standard Schema');
   const standard = (schema as StandardSchemaWithJSON)['~standard'];
   let json: Record<string, unknown>;
   if (typeof standard.jsonSchema?.input === 'function') {
@@ -265,10 +316,22 @@ function inputJsonSchema(schema: unknown): Record<string, unknown> {
     // Zod before 4.2 has no Standard JSON Schema: the MCP SDK converts it with Zod itself.
     json = z.toJSONSchema(schema as z.ZodType, { target: 'draft-2020-12', io: 'input' });
   } else {
-    throw new Error(`a ${standard.vendor} schema has no JSON Schema`);
+    throw new Error(`its inputSchema, a ${standard.vendor} schema, has no JSON Schema`);
   }
-  if (json.type !== undefined && json.type !== 'object') throw new Error(`it describes ${JSON.stringify(json.type)}, not an object`);
+  if (json.type !== undefined && json.type !== 'object') throw new Error(`its inputSchema describes ${JSON.stringify(json.type)}, not an object`);
+  if (!objectShaped(json)) throw new Error('its inputSchema is not an object, or a union of objects');
   return json;
+}
+
+/** Whether a JSON Schema takes only objects: one, or a union or intersection of them, which a root with no type is when it lists anything. */
+function objectShaped(json: unknown): boolean {
+  if (typeof json !== 'object' || json === null) return false;
+  const node = json as Record<string, unknown>;
+  if (node['type'] === 'object' || '$ref' in node) return true;
+  if (node['type'] !== undefined) return false;
+  if (['properties', 'patternProperties', 'additionalProperties', 'required'].some((key) => key in node)) return true;
+  const members = ['anyOf', 'oneOf', 'allOf'].flatMap((key) => (Array.isArray(node[key]) ? (node[key] as unknown[]) : []));
+  return members.length > 0 && members.every(objectShaped);
 }
 
 /** The JSON Schema keywords whose value is one schema or a list of schemas. */
@@ -289,7 +352,8 @@ const SCHEMA_NAME_MAPS: ReadonlySet<string> = new Set(['$defs', 'definitions', '
  */
 function maskSchema(node: unknown, redact: (text: string) => string): unknown {
   if (Array.isArray(node)) return node.map((item) => maskSchema(item, redact));
-  if (typeof node !== 'object' || node === null) return node;
+  // Only plain data is copied: anything else, such as an instance with its own `toJSON`, goes on as it is.
+  if (typeof node !== 'object' || node === null || ![Object.prototype, null].includes(Object.getPrototypeOf(node))) return node;
   return Object.fromEntries(
     Object.entries(node).map(([key, value]) => {
       if (key === 'description' || key === 'title' || key === '$comment') return [key, typeof value === 'string' ? redact(value) : value];
