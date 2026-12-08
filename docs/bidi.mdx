@@ -260,8 +260,9 @@ members below.
 | WebMCP | `webmcp.tools`, `webmcp.callTool` |
 
 `browser.locator` reads Playwright's selector syntax, as on `@e2e-dev/web`:
-CSS, which reaches into open shadow roots but not closed ones, XPath,
-`text=`, `>>` chains, `nth=`, `visible=`, `id=` and `data-testid=`, and the
+CSS, which reaches into open shadow roots but not closed ones, XPath (a
+part that starts with `/` or `(` is XPath too, as in `/html/body/ul/li`,
+where `@e2e-dev/web` needs `//` or `xpath=`), `text=`, `>>` chains, `nth=`, `visible=`, `id=` and `data-testid=`, and the
 `:has-text()`, `:text()`, `:text-is()`, `:text-matches()`, and `:visible`
 pseudo-classes, inside `:has()`, `:is()`, `:not()`, and `:where()` too, as in
 `div:has(p:visible)`. Layout selectors such as `left-of=`, `:nth-match()`, and

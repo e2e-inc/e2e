@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { querySelectorAllFunction } from '../../src/in-page/selectors.ts';
 
 // The selector engine runs in a browser; this fake DOM gives it trees of elements whose native CSS is a tag name, `#id`, `.class`, or `*`.
@@ -95,6 +95,15 @@ class FakeDocument extends FakeNode {
   get documentElement(): FakeElement | null {
     return this.children[0] ?? null;
   }
+  /** The XPath expressions evaluated, in order. */
+  readonly evaluated: string[] = [];
+  /** Records the expression and answers with the elements under the context whose tag is the expression's last name step. */
+  evaluate(expression: string, context: FakeNode): { snapshotLength: number; snapshotItem(index: number): FakeElement | null } {
+    this.evaluated.push(expression);
+    const tag = /([a-z]+)[^a-z]*$/.exec(expression)?.[1];
+    const found = context.descendants().filter((el) => el.tagName === tag);
+    return { snapshotLength: found.length, snapshotItem: (index) => found[index] ?? null };
+  }
 }
 
 /** A node of a fake document: a text node's string, or an element's tag, attributes, and children. */
@@ -151,6 +160,10 @@ const sections = build([
 ]);
 
 describe('querySelectorAll in the page', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it('chains parts with >>, each from the matches of the part before', () => {
     expect(query('section >> div >> p', sections)).toEqual(['p1', 'p2', 'p3', 'p4', 'p5']);
     expect(query('div >> nth=1 >> p', sections)).toEqual(['p2', 'p3']);
@@ -198,6 +211,15 @@ describe('querySelectorAll in the page', () => {
     expect(query('div:is(:not(:has(p:text("alpha"))))', sections)).toEqual(['d2', 'd3', 'd4']);
     // Only :has() takes a relative selector.
     expect(() => query('div:is(> p:visible)', sections)).toThrow(/^invalid: /);
+  });
+
+  it('reads a part that starts with /, (, or .. as XPath', () => {
+    vi.stubGlobal('XPathResult', { ORDERED_NODE_SNAPSHOT_TYPE: 7 });
+    const document = build([['html', {}, ['body', {}, ['ul', {}, ['li', { id: 'l1' }], ['li', { id: 'l2' }]]]]]);
+    expect(query('/html/body/ul/li', document)).toEqual(['l1', 'l2']);
+    expect(query('(//li)[1]', document)).toEqual(['l1', 'l2']);
+    expect(query('//ul >> ../ul/li', document)).toEqual(['l1', 'l2']);
+    expect(document.evaluated).toEqual(['/html/body/ul/li', '(//li)[1]', '//ul', '../ul/li']);
   });
 
   it('keeps a >> inside quotes as part of the text', () => {

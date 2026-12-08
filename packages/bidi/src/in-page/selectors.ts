@@ -15,8 +15,9 @@
  *   `:has-text()`, `:text()`, `:text-is()`, `:text-matches()`, `:visible`,
  *   and `:scope`, inside `:has()`, `:is()`, `:not()`, and `:where()` too.
  *   `css:light=` stays out of shadow roots.
- * - `xpath=` (the default for a part starting with `//` or `..`), from the
- *   scope: an absolute path searched from an element is made relative to it.
+ * - `xpath=` (the default for a part starting with `/`, `(`, or `..`, which
+ *   no CSS selector can start with), from the scope: an absolute path
+ *   searched from an element is made relative to it.
  * - `text=` (the default for a quoted part) and `internal:text=`,
  *   `internal:has-text=`, `internal:has-not-text=`, with Playwright's
  *   matching: a quoted body is exact, `/re/flags` a regular expression, and
@@ -95,7 +96,8 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
       } else if (part.length > 1 && ((part[0] === '"' && part[part.length - 1] === '"') || (part[0] === "'" && part[part.length - 1] === "'"))) {
         name = 'text';
         body = part;
-      } else if (/^\(*\/\//.test(part) || part.startsWith('..')) {
+      } else if (part.startsWith('/') || part.startsWith('(') || part.startsWith('..')) {
+        // Playwright takes `//` and `..`; a CSS selector cannot start with `/` or `(`, so an absolute path and a parenthesized expression are XPath too, as this engine always read them.
         name = 'xpath';
         body = part;
       } else {
