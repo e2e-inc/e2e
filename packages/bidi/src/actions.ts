@@ -7,8 +7,6 @@
  * moved into the tab's viewport through the frames between.
  */
 
-import { statSync, type Stats } from 'node:fs';
-import path from 'node:path';
 import {
   EngineError,
   pollCondition,
@@ -28,7 +26,9 @@ import type { Budget } from './budget.ts';
 import { isGone, lostFocus, notActionable, stale, unsupported } from './errors.ts';
 import { parseChord, type MouseButton } from './input.ts';
 import type { NodeOps, Readiness } from './in-page/node-ops.ts';
+import { BidiError } from './protocol/connection.ts';
 import type { NodeHome, Tab } from './tab.ts';
+import { checkSelectionFits, payloadsArgument, selectionPaths, selectUploads, SET_PAYLOADS, TAKES_DIRECTORY } from './uploads.ts';
 
 /** How long a long press holds by default. */
 const LONG_PRESS_MS = 800;
@@ -110,7 +110,7 @@ export function performOnNode(context: ActionContext, home: NodeHome, action: Lo
     case 'setInputFiles':
       return setInputFiles(step, action);
     case 'setInputFilePayloads':
-      throw unsupported('setInputFilePayloads is not supported; pass file paths to setInputFiles');
+      return setInputFilePayloads(step, action);
     case 'dragTo':
       return dragTo(step, action);
     case 'swipe':
@@ -406,51 +406,81 @@ async function selectOption(step: Step, action: ActionOf<'selectOption'>): Promi
 }
 
 /**
- * Files for a file input, through the protocol's `input.setFiles`; for a
- * control that opens a file chooser (a button over a hidden input), the
- * control is tapped and the files go to the input the chooser was opened for.
+ * Files for a file input, through the protocol's `input.setFiles`: regular
+ * files, or one directory for a `webkitdirectory` input. For a control that
+ * opens a file chooser (a button over a hidden input), the control is tapped
+ * and the files go to the input the chooser was opened for.
  */
 async function setInputFiles(step: Step, action: ActionOf<'setInputFiles'>): Promise<void> {
-  const files = action.paths.map((file) => path.resolve(step.context.projectRoot, file));
-  // The protocol attaches a directory as a file named after it: only regular files go out.
-  for (const file of files) {
-    const stat = statOf(file);
-    if (stat === undefined) throw new TestError('INVALID_ARGUMENT', `setInputFiles: no file at ${file}`);
-    if (stat.isDirectory()) throw new TestError('INVALID_ARGUMENT', `setInputFiles: ${file} is a directory; pass the files themselves`);
-    if (!stat.isFile()) throw new TestError('INVALID_ARGUMENT', `setInputFiles: ${file} is not a regular file; pass the files themselves`);
-  }
-  if (!(await op(step, 'isFileInput'))) return await chooseFiles(step, files);
+  const selection = selectUploads(step.context.projectRoot, action.paths);
+  const paths = selectionPaths(selection);
+  const deliver = async (context: string, element: { sharedId: string }): Promise<void> => {
+    checkSelectionFits(selection, await takesDirectory(step, context, element));
+    await step.budget.send(() => step.home.tab.connection.send('input.setFiles', { context, element, files: paths })).catch((cause: unknown) => {
+      // Firefox's `input.setFiles` adds each path as a file and refuses a directory.
+      if (selection.kind === 'directory' && cause instanceof BidiError && cause.error === 'unsupported operation') {
+        throw unsupported('this browser cannot upload a directory over WebDriver BiDi: its input.setFiles takes files only; pass the files themselves, or run the test on Chromium');
+      }
+      throw cause;
+    });
+  };
+  if (!(await op(step, 'isFileInput'))) return await chooseFiles(step, deliver);
   await waitReady(step, 'checkFileInput');
-  const takes = await op(step, 'takesFiles', files.length);
+  const takes = await op(step, 'takesFiles', paths.length);
   if (!takes.ok) throw new TestError('INVALID_ARGUMENT', `setInputFiles: ${takes.reason}`);
-  if (files.length === 0) {
+  if (paths.length === 0) {
     await step.budget.send(() => op(step, 'clearFiles'));
     return;
   }
-  const element = await sharedReference(step);
-  await step.budget.send(() => step.home.tab.connection.send('input.setFiles', { context: step.home.context, element, files }));
+  await deliver(step.home.context, await sharedReference(step));
 }
 
 /**
- * What is at a path to upload, or undefined when nothing is. A path the file
- * system refuses to read (too long, a link loop, no permission) is the test's
- * argument to fix, as a missing file is.
+ * In-memory files for a file input: the page builds them from their bytes
+ * and sets them, with the input and change events a choice fires
+ * (`SET_PAYLOADS`). A control that opens a file chooser is tapped, and the
+ * files go to the input the chooser was opened for.
  */
-function statOf(file: string): Stats | undefined {
-  try {
-    return statSync(file, { throwIfNoEntry: false });
-  } catch (cause) {
-    const code = cause instanceof Error && 'code' in cause && typeof cause.code === 'string' ? cause.code : undefined;
-    throw new TestError('INVALID_ARGUMENT', `setInputFiles: cannot read ${file}${code === undefined ? '' : ` (${code})`}`, { cause });
+async function setInputFilePayloads(step: Step, action: ActionOf<'setInputFilePayloads'>): Promise<void> {
+  const files = payloadsArgument(action.files);
+  const deliver = async (context: string, element: { sharedId: string }): Promise<void> => {
+    const answer = await step.budget.send(() =>
+      step.home.tab.connection.send('script.callFunction', {
+        functionDeclaration: SET_PAYLOADS,
+        target: { context },
+        arguments: [element, files],
+        awaitPromise: false,
+        resultOwnership: 'none',
+      }),
+    );
+    if (answer.type === 'exception') throw new EngineError('ENGINE_FAILURE', `setInputFiles: the page did not take the files: ${answer.exceptionDetails.text}`, { retryable: false });
+    if (answer.result.type === 'string') throw new TestError('INVALID_ARGUMENT', `setInputFiles: ${answer.result.value}`);
+  };
+  if (!(await op(step, 'isFileInput'))) return await chooseFiles(step, deliver);
+  await waitReady(step, 'checkFileInput');
+  const takes = await op(step, 'takesFiles', action.files.length);
+  if (!takes.ok) throw new TestError('INVALID_ARGUMENT', `setInputFiles: ${takes.reason}`);
+  if (action.files.length === 0) {
+    await step.budget.send(() => op(step, 'clearFiles'));
+    return;
   }
+  await deliver(step.home.context, await sharedReference(step));
+}
+
+/** Whether the file input a chooser or the node names takes a directory (`webkitdirectory`). */
+async function takesDirectory(step: Step, context: string, element: { sharedId: string }): Promise<boolean> {
+  const answer = await step.budget.send(() =>
+    step.home.tab.connection.send('script.callFunction', { functionDeclaration: TAKES_DIRECTORY, target: { context }, arguments: [element], awaitPromise: false, resultOwnership: 'none' }),
+  );
+  return answer.type === 'success' && answer.result.type === 'boolean' && answer.result.value;
 }
 
 /**
- * Taps a control and sets `files` on the file input whose chooser the tap
+ * Taps a control and hands `deliver` the file input whose chooser the tap
  * opened, reported as `input.fileDialogOpened` (the session dismisses the
  * dialog itself). `ACTION_FAILED` when no chooser opens before the deadline.
  */
-async function chooseFiles(step: Step, files: readonly string[]): Promise<void> {
+async function chooseFiles(step: Step, deliver: (context: string, element: { sharedId: string }) => Promise<void>): Promise<void> {
   const { tab } = step.home;
   let opened!: (info: { readonly context: string; readonly element?: { readonly sharedId: string } }) => void;
   const chooser = new Promise<{ readonly context: string; readonly element?: { readonly sharedId: string } }>((resolve) => {
@@ -465,8 +495,7 @@ async function chooseFiles(step: Step, files: readonly string[]): Promise<void> 
     const waitMs = Math.max(1, step.deadline.remaining());
     const info = await withTimeout(chooser, waitMs, () => new TestError('ACTION_FAILED', `the control opened no file chooser within ${waitMs}ms of the tap`));
     if (info.element === undefined) throw unsupported('the file chooser the control opened names no file input to take the files');
-    const element = { sharedId: info.element.sharedId };
-    await step.budget.send(() => tab.connection.send('input.setFiles', { context: info.context, element, files: [...files] }));
+    await deliver(info.context, { sharedId: info.element.sharedId });
   } finally {
     stop();
   }

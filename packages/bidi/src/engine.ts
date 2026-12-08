@@ -66,7 +66,7 @@ export function bidi(options: BidiOptions = {}): BidiEngine {
     readStyle: (ref, properties, operation) => surface.readStyle(ref, properties, operation),
     viewportIntersection: (ref, operation) => surface.viewportIntersection(ref, operation),
     perform: (ref, action, operation) => surface.perform(ref, action, operation),
-    actions: [...LOCATOR_ACTION_KINDS, 'blur', 'multiTap', 'scrollTo'],
+    actions: [...LOCATOR_ACTION_KINDS, 'blur', 'setInputFilePayloads', 'multiTap', 'scrollTo'],
     tapModifiers: true,
     // Both browsers paint the whole page past the viewport, and the masks with it.
     fullPageScreenshots: true,

@@ -205,6 +205,13 @@ Sessions work too: a setup test's `session.save()` keeps the user context's
 cookies and each open origin's `localStorage`, and a restore replaces them.
 See [Authentication](/authentication).
 
+### Uploads
+
+`locator.setInputFiles` takes file paths, in-memory files
+(`{ name, mimeType, buffer }`), or one directory for an
+`<input webkitdirectory>`, on the input itself or on a control that opens a
+file chooser.
+
 ### Not supported yet
 
 - `browser.clock`, video, and downloads
@@ -243,6 +250,8 @@ Chromium can see a different result there:
 - A failed request reports Firefox's own error text: an aborted navigation
   fails with `NS_ERROR_ABORT`, not `net::ERR_FAILED`, and a refused
   `fetch()` rejects with `NetworkError when attempting to fetch resource.`
+- `setInputFiles` with a directory fails with `UNSUPPORTED_CAPABILITY`:
+  Firefox's BiDi file upload takes files only.
 
 ## Reach the live browser
 
