@@ -12,6 +12,7 @@
 
 import type { BidiConnection } from './protocol/connection.ts';
 import { activeUnder, nextFrame, nodeOp, type NodeOps } from './in-page/node-ops.ts';
+import { querySelectorAllFunction } from './in-page/selectors.ts';
 import { MODAL_ORDER_INIT_SCRIPT, placeMasks, readSemanticsFunction, REGISTRY_KEY, removeMasks, type MaskState, type RawObservedNode, type SemanticMode } from '@e2e-dev/dom';
 
 /** Where the preload script records closed shadow roots; the reader and the masks repeat the literal. */
@@ -136,31 +137,9 @@ const LIBRARY = `(() => {
     return found;
   };
   const shadowOf = (el) => el.shadowRoot ?? closedRoots?.get(el) ?? null;
-  const queryAll = (selector) => {
-    const xpath = selector.startsWith('xpath=') ? selector.slice(6) : selector.startsWith('/') || selector.startsWith('(') ? selector : undefined;
-    if (xpath !== undefined) {
-      const result = document.evaluate(xpath, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
-      const found = [];
-      for (let index = 0; index < result.snapshotLength; index += 1) {
-        const node = result.snapshotItem(index);
-        if (node instanceof Element) found.push(node);
-      }
-      return found;
-    }
-    const css = selector.startsWith('css=') ? selector.slice(4) : selector;
-    const found = [];
-    const visit = (root) => {
-      found.push(...root.querySelectorAll(css));
-      for (const el of root.querySelectorAll('*')) {
-        const shadow = shadowOf(el);
-        if (shadow !== null) visit(shadow);
-      }
-    };
-    visit(document);
-    if (found.length < 2) return found;
-    const ordered = new Set(found);
-    return [...ordered].sort((a, b) => (a === b ? 0 : a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
-  };
+  const querySelectorAll = ${querySelectorAllFunction.toString()};
+  // Playwright's selector language, from the document: CSS crosses open shadow roots only, as Playwright's does.
+  const queryAll = (selector) => querySelectorAll(selector, document);
   // An iframe the reader listed, by its selector: the path in the document, then the positions inside each shadow root
   // on the way, joined by ' >>> '. A separator inside an attribute value has a quote after it; the positions have none.
   const frameAt = (selector) => {

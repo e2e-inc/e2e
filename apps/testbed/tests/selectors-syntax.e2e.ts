@@ -1,0 +1,109 @@
+/**
+ * The selector language `browser.locator` takes: Playwright's, whichever
+ * engine runs it. `@e2e-dev/web` hands the selector to Playwright, and
+ * `@e2e-dev/bidi` evaluates the same syntax in the page, so each case here
+ * pins what Playwright answers and both engines must agree.
+ *
+ * Not covered: a `*` capture, which web()'s own read step appended to the
+ * selector breaks.
+ */
+
+import { test } from '@e2e-dev/web';
+import { expect } from 'e2e';
+import { content } from './helpers.ts';
+
+/** The ids of the current matches, in document order. */
+async function ids(locator: { all(): Promise<{ getAttribute(name: string): Promise<string | null> }[]> }): Promise<(string | null)[]> {
+  return Promise.all((await locator.all()).map((match) => match.getAttribute('id')));
+}
+
+/** The error code a call rejected with, undefined when it resolved. */
+async function codeOf(call: () => Promise<unknown>): Promise<unknown> {
+  try {
+    await call();
+    return undefined;
+  } catch (error) {
+    return (error as { code?: unknown }).code;
+  }
+}
+
+const page = `
+  <section id=s1>
+    <div id=d1><p id=p1>Alpha</p><span id=x1>one</span></div>
+    <div id=d2><p id=p2>Beta <b>bold</b></p><p id=p3>Gamma</p></div>
+  </section>
+  <section id=s2>
+    <div id=d3 data-testid=third><p id=p4 style="display:none">Hidden</p><p id=p5>Delta</p></div>
+  </section>
+`;
+
+test.describe('selector syntax', { platforms: ['web'] }, () => {
+  test('chains parts with >>, each from the matches of the one before', async ({ browser }) => {
+    await browser.goto(content(page));
+    expect(await ids(browser.locator('section >> div >> p'))).toEqual(['p1', 'p2', 'p3', 'p4', 'p5']);
+    expect(await ids(browser.locator('css=section >> css=div >> nth=1 >> p'))).toEqual(['p2', 'p3']);
+    expect(await ids(browser.locator('p >> nth=-1'))).toEqual(['p5']);
+    expect(await ids(browser.locator('#s2 >> p'))).toEqual(['p4', 'p5']);
+  });
+
+  test('matches text with text= and a quoted part', async ({ browser }) => {
+    await browser.goto(content(page));
+    expect(await ids(browser.locator('text=alpha'))).toEqual(['p1']);
+    expect(await ids(browser.locator('text="Alpha"'))).toEqual(['p1']);
+    expect(await ids(browser.locator('text="alpha"'))).toEqual([]);
+    expect(await ids(browser.locator("'Gamma'"))).toEqual(['p3']);
+    expect(await ids(browser.locator('text=/^beta/i'))).toEqual(['p2']);
+    expect(await ids(browser.locator('#s1 >> text=beta'))).toEqual(['p2']);
+    expect(await ids(browser.locator('#s1 >> text=bold'))).toEqual([null]);
+  });
+
+  test('takes Playwright pseudo-classes in CSS', async ({ browser }) => {
+    await browser.goto(content(page));
+    expect(await ids(browser.locator('div:has-text("gamma")'))).toEqual(['d2']);
+    expect(await ids(browser.locator('section:has-text("delta") p'))).toEqual(['p4', 'p5']);
+    expect(await ids(browser.locator('#d3 p:visible'))).toEqual(['p5']);
+    expect(await ids(browser.locator('#d3 p >> visible=false'))).toEqual(['p4']);
+    expect(await ids(browser.locator('p:text-is("Gamma")'))).toEqual(['p3']);
+    expect(await ids(browser.locator('p:text-matches("^D", "")'))).toEqual(['p5']);
+    expect(await ids(browser.locator('div p:text("bet")'))).toEqual(['p2']);
+  });
+
+  test('reads attribute engines', async ({ browser }) => {
+    await browser.goto(content(page));
+    expect(await ids(browser.locator('id=p3'))).toEqual(['p3']);
+    expect(await ids(browser.locator('data-testid=third >> p'))).toEqual(['p4', 'p5']);
+  });
+
+  test('runs XPath from the scope', async ({ browser }) => {
+    await browser.goto(content(page));
+    expect(await ids(browser.locator('//section[2]//p'))).toEqual(['p4', 'p5']);
+    expect(await ids(browser.locator('xpath=//p', { within: browser.locator('#d2') }))).toEqual(['p2', 'p3']);
+    expect(await ids(browser.locator('#d1 >> xpath=..'))).toEqual(['s1']);
+    expect(await ids(browser.locator('#p2 >> xpath=following-sibling::p'))).toEqual(['p3']);
+  });
+
+  test('crosses open shadow roots but not closed ones', async ({ browser }) => {
+    await browser.goto(content(`
+      <div id=open-host></div>
+      <div id=closed-host></div>
+      <script>
+        const open = document.getElementById('open-host').attachShadow({ mode: 'open' });
+        open.innerHTML = '<span id=o1 class=inner>open</span><div><span id=o2 class=inner>nested</span></div>';
+        const closed = document.getElementById('closed-host').attachShadow({ mode: 'closed' });
+        closed.innerHTML = '<span id=c1 class=inner>closed</span>';
+      </script>
+    `));
+    expect(await ids(browser.locator('.inner'))).toEqual(['o1', 'o2']);
+    expect(await ids(browser.locator('#open-host > .inner'))).toEqual(['o1']);
+    expect(await ids(browser.locator('#open-host .inner'))).toEqual(['o1', 'o2']);
+    expect(await ids(browser.locator('css:light=.inner'))).toEqual([]);
+    expect(await ids(browser.locator('text=nested'))).toEqual(['o2']);
+  });
+
+  test('refuses a selector it cannot parse', async ({ browser }) => {
+    await browser.goto(content(page));
+    expect(await codeOf(() => browser.locator('div[').count())).toBe('INVALID_LOCATOR');
+    expect(await codeOf(() => browser.locator('nosuchengine=foo').count())).toBe('INVALID_LOCATOR');
+    expect(await codeOf(() => browser.locator('text=/(/').count())).toBe('INVALID_LOCATOR');
+  });
+});

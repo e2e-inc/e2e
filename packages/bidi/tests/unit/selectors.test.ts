@@ -1,0 +1,201 @@
+import { describe, expect, it } from 'vitest';
+import { querySelectorAllFunction } from '../../src/in-page/selectors.ts';
+
+// The selector engine runs in a browser; this fake DOM gives it trees of elements whose native CSS is a tag name, `#id`, `.class`, or `*`.
+
+/** Whether one native compound (`tag`, `#id`, `.class`, `*`, or a tag with one id or class) matches. */
+function nativeMatches(el: FakeElement, css: string): boolean {
+  const match = /^([a-z*][a-z0-9-]*)?(?:#([\w-]+))?(?:\.([\w-]+))?$/.exec(css);
+  if (match === null) throw new SyntaxError(`'${css}' is not a valid selector`);
+  const [, tag, id, cls] = match;
+  if (tag !== undefined && tag !== '*' && el.tagName.toLowerCase() !== tag) return false;
+  if (id !== undefined && el.id !== id) return false;
+  return cls === undefined || el.className.split(' ').includes(cls);
+}
+
+class FakeNode {
+  childNodes: FakeNode[] = [];
+  parentNode: FakeNode | null = null;
+  nodeType = 1;
+  nodeValue: string | null = null;
+  ownerDocument: FakeDocument | null = null;
+  get firstChild(): FakeNode | null {
+    return this.childNodes[0] ?? null;
+  }
+  get nextSibling(): FakeNode | null {
+    const siblings = this.parentNode?.childNodes ?? [];
+    return siblings[siblings.indexOf(this) + 1] ?? null;
+  }
+  get children(): FakeElement[] {
+    return this.childNodes.filter((node): node is FakeElement => node instanceof FakeElement);
+  }
+  /** Every element under this node in its own tree, in document order. */
+  descendants(): FakeElement[] {
+    return this.children.flatMap((child) => [child, ...child.descendants()]);
+  }
+  querySelectorAll(css: string): FakeElement[] {
+    const lists = css.split(',').map((part) => part.trim());
+    // A browser parses the selector before it looks at any element.
+    for (const list of lists) nativeMatches(new FakeElement('probe'), list);
+    return this.descendants().filter((el) => lists.some((list) => nativeMatches(el, list)));
+  }
+  querySelector(css: string): FakeElement | null {
+    return this.querySelectorAll(css)[0] ?? null;
+  }
+  contains(node: FakeNode | null): boolean {
+    for (let at = node; at !== null; at = at.parentNode) if (at === this) return true;
+    return false;
+  }
+}
+
+class FakeElement extends FakeNode {
+  shadowRoot: FakeShadowRoot | null = null;
+  id = '';
+  className = '';
+  constructor(readonly tagName: string) {
+    super();
+  }
+  get nodeName(): string {
+    return this.tagName.toUpperCase();
+  }
+  get parentElement(): FakeElement | null {
+    return this.parentNode instanceof FakeElement ? this.parentNode : null;
+  }
+  get previousElementSibling(): FakeElement | null {
+    const siblings = this.parentNode?.children ?? [];
+    return siblings[siblings.indexOf(this) - 1] ?? null;
+  }
+  matches(css: string): boolean {
+    return nativeMatches(this, css);
+  }
+}
+
+class FakeShadowRoot extends FakeNode {
+  override nodeType = 11;
+  constructor(readonly host: FakeElement) {
+    super();
+  }
+}
+
+class FakeText extends FakeNode {
+  override nodeType = 3;
+  constructor(text: string) {
+    super();
+    this.nodeValue = text;
+  }
+}
+
+class FakeDocument extends FakeNode {
+  override nodeType = 9;
+  head = null;
+  createDocumentFragment(): FakeNode {
+    return new FakeNode();
+  }
+  get documentElement(): FakeElement | null {
+    return this.children[0] ?? null;
+  }
+}
+
+/** A node of a fake document: a text node's string, or an element's tag, attributes, and children. */
+type Spec = string | ElementSpec;
+interface ElementSpec extends Array<string | { id?: string; class?: string; shadow?: Spec[] } | Spec> {
+  0: string;
+  1: { id?: string; class?: string; shadow?: Spec[] };
+}
+
+/** Builds a fake document from a nested spec: `[tag, { id, class, shadow }, ...children]`, a string a text node. */
+function build(spec: Spec[]): FakeDocument {
+  const document = new FakeDocument();
+  const append = (parent: FakeNode, child: Spec): void => {
+    let node: FakeNode;
+    if (typeof child === 'string') node = new FakeText(child);
+    else {
+      const [tag, attributes, ...rest] = child;
+      const children = rest as Spec[];
+      const el = new FakeElement(tag);
+      el.id = attributes.id ?? '';
+      el.className = attributes.class ?? '';
+      for (const inner of children) append(el, inner);
+      if (attributes.shadow !== undefined) {
+        el.shadowRoot = new FakeShadowRoot(el);
+        el.shadowRoot.ownerDocument = document;
+        for (const inner of attributes.shadow) append(el.shadowRoot, inner);
+      }
+      node = el;
+    }
+    node.ownerDocument = document;
+    node.parentNode = parent;
+    parent.childNodes.push(node);
+  };
+  for (const child of spec) append(document, child);
+  return document;
+}
+
+/** The ids of what `selector` matches from `root`. */
+function query(selector: string, root: FakeNode): string[] {
+  return (querySelectorAllFunction(selector, root as unknown as Document) as unknown as FakeElement[]).map((el) => el.id);
+}
+
+const sections = build([
+  [
+    'html',
+    {},
+    [
+      'body',
+      {},
+      ['section', { id: 's1' }, ['div', { id: 'd1' }, ['p', { id: 'p1' }, 'Alpha']], ['div', { id: 'd2' }, ['p', { id: 'p2' }, 'Beta'], ['p', { id: 'p3' }, 'Gamma']]],
+      ['section', { id: 's2' }, ['div', { id: 'd3', shadow: [['p', { id: 'p4', class: 'inner' }, 'Delta'], ['div', { id: 'd4' }, ['p', { id: 'p5', class: 'inner' }, 'Epsilon']]] }]],
+    ],
+  ],
+]);
+
+describe('querySelectorAll in the page', () => {
+  it('chains parts with >>, each from the matches of the part before', () => {
+    expect(query('section >> div >> p', sections)).toEqual(['p1', 'p2', 'p3', 'p4', 'p5']);
+    expect(query('div >> nth=1 >> p', sections)).toEqual(['p2', 'p3']);
+    expect(query('p >> nth=-1', sections)).toEqual(['p5']);
+  });
+
+  it('walks CSS combinators across open shadow roots', () => {
+    expect(query('#d3 > .inner', sections)).toEqual(['p4']);
+    expect(query('#d3 .inner', sections)).toEqual(['p4', 'p5']);
+    // A shadow root's child has the host for its parent.
+    expect(query('section > div > p', sections)).toEqual(['p1', 'p2', 'p3', 'p4']);
+    expect(query('css:light=.inner', sections)).toEqual([]);
+  });
+
+  it('searches from the scope, never matching the scope itself', () => {
+    const d2 = sections.querySelector('#d2')!;
+    expect(query('p', d2)).toEqual(['p2', 'p3']);
+    // The ancestor walk stops at the scope, as Playwright's does.
+    expect(query('section p', d2)).toEqual([]);
+    expect(query('div', d2)).toEqual([]);
+  });
+
+  it('matches text as Playwright does: lax, exact in quotes, or a regular expression', () => {
+    expect(query('text=gamma', sections)).toEqual(['p3']);
+    expect(query('text="Gamma"', sections)).toEqual(['p3']);
+    expect(query('text="gamma"', sections)).toEqual([]);
+    expect(query('"Beta"', sections)).toEqual(['p2']);
+    expect(query('text=/^eps/i', sections)).toEqual(['p5']);
+    expect(query('div:has-text("beta")', sections)).toEqual(['d2']);
+  });
+
+  it('keeps a >> inside quotes as part of the text', () => {
+    const document = build([['html', {}, ['p', { id: 'q' }, 'a >> b']]]);
+    expect(query('text="a >> b"', document)).toEqual(['q']);
+    expect(query('html >> text="a >> b"', document)).toEqual(['q']);
+  });
+
+  it('refuses what it cannot parse with an invalid: message', () => {
+    for (const selector of ['div[', 'p::', 'unknown-engine=x', 'text=/(/', 'div >>', 'div >', ', p', 'nth=one', 'internal:has=div']) {
+      expect(() => query(selector, sections), selector).toThrow(/^invalid: /);
+    }
+  });
+
+  it('refuses Playwright syntax it does not implement with an unsupported: message', () => {
+    for (const selector of ['left-of=div', 'internal:role=button', 'p:nth-match(div, 2)', 'p:right-of(div)']) {
+      expect(() => query(selector, sections), selector).toThrow(/^unsupported: /);
+    }
+  });
+});

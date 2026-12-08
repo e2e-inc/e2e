@@ -16,6 +16,7 @@ import {
   OBSERVED_TEXT_LIMIT,
   resolveExpression,
   sameSite,
+  TestError,
   type EngineSnapshot,
   type LocatorExpression,
   type SemanticNode,
@@ -105,7 +106,7 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
   };
   const answer = await by(pageRead(walk.tab.connection, browsingContext, options, walk.selectors), deadline, framePath.length === 0 ? 'the page did not answer the read in time' : 'a frame did not answer the read in time');
   const invalid = Object.entries(answer.invalid)[0];
-  if (invalid !== undefined) throw new EngineError('INVALID_STATE', `the selector ${JSON.stringify(invalid[0])} is not one the page can read: ${invalid[1]}`, { retryable: false });
+  if (invalid !== undefined) throw selectorError(invalid[0], invalid[1]);
   const { nodes } = answer;
   const ids = [...answer.ids];
   if (!Array.isArray(ids) || ids.length !== nodes.length || nodes.length === 0) throw stale('the page had no document to read');
@@ -172,6 +173,17 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
     }
   }
   return { tree: assembleTree(nodes, ids, framePath, children), nodeCount, truncated, answer, selected, ariaHidden, documentOf, frameContexts };
+}
+
+/**
+ * The error for a selector the page refused: `UNSUPPORTED_CAPABILITY` for
+ * Playwright syntax the engine does not implement, `INVALID_LOCATOR` for one
+ * it cannot parse, as `@e2e-dev/web` reports a selector Playwright cannot.
+ */
+function selectorError(selector: string, reason: string): Error {
+  if (reason.startsWith('unsupported: ')) return unsupported(`the selector ${JSON.stringify(selector)} uses ${reason.slice('unsupported: '.length)} on a bidi() target`);
+  const why = reason.startsWith('invalid: ') ? reason.slice('invalid: '.length) : reason;
+  return new TestError('INVALID_LOCATOR', `the selector ${JSON.stringify(selector)} is not one the page can read: ${why}`);
 }
 
 /** The URL a frame's browsing context shows, as the browser reports it. */
