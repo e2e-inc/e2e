@@ -2,7 +2,7 @@
 
 import { Deadline, type AppLogEntry } from '@e2e-dev/core/engine';
 import { describe, expect, it } from 'vitest';
-import { BidiNetwork, type RequestRecord } from '../../src/network.ts';
+import { BidiNetwork, type NetworkHost, type RequestRecord } from '../../src/network.ts';
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
 import { toRoutePattern } from '../../src/route-pattern.ts';
 import { RouteTable, storedRoute } from '../../src/routes.ts';
@@ -42,7 +42,7 @@ function fakeBrowser() {
 }
 
 /** A network over the fake browser, with one tab `tab1` and the app log lines it wrote. */
-async function setup(browserName = 'chromium', configuredHeadersFor?: (url: string) => Readonly<Record<string, string>> | undefined) {
+async function setup(browserName = 'chromium', configuredHeadersFor?: (url: string) => Readonly<Record<string, string>> | undefined, extra: Pick<NetworkHost, 'sharedIntercept'> = {}) {
   const browser = fakeBrowser();
   const tab = new Tab(browser.connection, 'tab1');
   const log: AppLogEntry[] = [];
@@ -53,20 +53,21 @@ async function setup(browserName = 'chromium', configuredHeadersFor?: (url: stri
     browserName: () => browserName,
     appLog: (entry) => log.push(entry),
     ...(configuredHeadersFor === undefined ? {} : { configuredHeadersFor }),
+    ...extra,
   });
   await network.follow(browser.connection);
   return { ...browser, tab, network, log };
 }
 
 /** A `network.beforeRequestSent` event's parameters. */
-function requestEvent(id: string, url: string, options: { method?: string; headers?: Record<string, string>; redirectCount?: number; blocked?: boolean; context?: string; navigation?: string | null; destination?: string; initiatorType?: string | null } = {}) {
+function requestEvent(id: string, url: string, options: { method?: string; headers?: Record<string, string>; redirectCount?: number; blocked?: boolean; intercepts?: string[]; context?: string; navigation?: string | null; destination?: string; initiatorType?: string | null } = {}) {
   return {
     context: options.context ?? 'tab1',
     isBlocked: options.blocked ?? false,
     navigation: options.navigation ?? null,
     redirectCount: options.redirectCount ?? 0,
     timestamp: 0,
-    ...(options.blocked === true ? { intercepts: ['i1'] } : {}),
+    ...(options.blocked === true ? { intercepts: options.intercepts ?? ['i1'] } : {}),
     request: {
       request: id,
       url,
@@ -189,6 +190,16 @@ describe('routes', () => {
     await table.add(route(network, '**/*', (each) => each.continue()));
     await table.remove(() => true);
     expect(calls('network.removeIntercept')).toEqual([{ method: 'network.removeIntercept', params: { intercept: 'i1' } }]);
+  });
+
+  it('leaves a request of no tab of the attempt to another intercept holding it, and continues it beside the credentials\'', async () => {
+    const { network, emit, calls } = await setup('chromium', undefined, { sharedIntercept: (id) => id === 'credentials' });
+    await new RouteTable(network).add(route(network, '**/*', (each) => each.abort()));
+    emit('network.beforeRequestSent', requestEvent('r1', 'http://app.test/', { blocked: true, context: 'seed', intercepts: ['i1', 'seed', 'credentials'] }));
+    emit('network.beforeRequestSent', requestEvent('r2', 'http://app.test/', { blocked: true, context: 'other', intercepts: ['i1', 'credentials'] }));
+    await settle();
+    expect(calls('network.continueRequest').map((call) => call.params['request'])).toEqual(['r2']);
+    expect(calls('network.failRequest')).toEqual([]);
   });
 
   it('continues a request the removed intercept blocked before the removal took effect', async () => {

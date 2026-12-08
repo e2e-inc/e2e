@@ -163,6 +163,8 @@ export class HttpCredentials {
   private password: string | undefined;
   /** Requests whose challenge was answered once: a second challenge means the credentials were refused. */
   private readonly answered = new Set<string>();
+  /** The intercepts `attach` added on the current browser. */
+  private readonly intercepts = new Set<string>();
 
   constructor(private readonly options: ResolvedCredentialOptions) {}
 
@@ -199,11 +201,17 @@ export class HttpCredentials {
     return this.options.headers !== undefined && origin !== undefined && this.origins.has(origin) ? this.options.headers : undefined;
   }
 
+  /** Whether an intercept is one `attach` added on the current browser. */
+  holdsIntercept(id: string): boolean {
+    return this.intercepts.has(id);
+  }
+
   /** Installs the intercepts on a browser and follows their events; resolves with what stops following them. */
   async attach(connection: BidiConnection): Promise<() => void> {
+    this.intercepts.clear();
     if (!this.active || this.origins.size === 0) return () => undefined;
     const urlPatterns = [...this.origins].map(originPattern);
-    const mine = new Set<string>();
+    const mine = this.intercepts;
     const events: [string, ...string[]] = this.options.headers === undefined ? ['network.authRequired'] : ['network.beforeRequestSent', 'network.authRequired'];
     await connection.send('session.subscribe', { events });
     if (this.options.headers !== undefined) mine.add((await connection.send('network.addIntercept', { phases: ['beforeRequestSent'], urlPatterns })).intercept);

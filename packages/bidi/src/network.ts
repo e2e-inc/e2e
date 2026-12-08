@@ -51,6 +51,12 @@ export interface NetworkHost {
    * them, since the credential intercept leaves a request another one holds.
    */
   configuredHeadersFor?(url: string): Readonly<Record<string, string>> | undefined;
+  /**
+   * Whether an intercept leaves a request it holds beside this module's for
+   * this module to decide: the credentials', which answer only the requests
+   * no other intercept holds.
+   */
+  sharedIntercept?(id: string): boolean;
 }
 
 /** One request a page of the attempt sent, as the browser reported it before it went out. */
@@ -488,7 +494,8 @@ export class BidiNetwork {
     if (held) this.held.set(event.request.request, { url: event.request.url, headers: event.request.headers });
     if (tab === undefined || event.context === null || isBrowserFavicon(event.request)) {
       // A request of no tab of the attempt (another user context's), or the browser's own: no route, wait, or idle count sees it.
-      if (held) void this.continueRequest(event.request.request).catch(() => undefined);
+      // One an intercept of another holds too (a saved session's seed tab, which the engine answers itself) is that one's to decide.
+      if (held && event.intercepts?.every((id) => this.isOwnIntercept(id) || this.host.sharedIntercept?.(id) === true) === true) void this.continueRequest(event.request.request).catch(() => undefined);
       return;
     }
     const record = toRecord(event, tab, event.context, (this.sequence += 1));
