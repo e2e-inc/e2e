@@ -11,8 +11,9 @@ The machine is released when the run ends.
 ## Requirements
 
 - An Argent Cloud API key.
-- A Mac with Apple silicon, or Linux on x86_64 or arm64. No Xcode is needed
-  to run tests. Intel Macs are not supported.
+- A Mac with Apple silicon, or Linux on x86_64 or arm64 with glibc 2.35 or
+  later, such as Ubuntu 22.04. No Xcode is needed to run tests. Intel Macs
+  are not supported.
 - Your app, built for the iOS simulator.
 
 ## Set up
@@ -96,7 +97,7 @@ export default {
   ```
   </CodeGroup>
 
-  The first run on a machine downloads the Argent Cloud client from GitHub.
+  The first run on a machine downloads agent-device's iOS runner from GitHub.
   Later runs start right away.
   </Step>
 </Steps>
@@ -129,22 +130,21 @@ test('greets the name you type', async ({ app, screen }) => {
 | `device` | A booted iPhone, else the first iPhone on the newest iOS | Simulator to lease by name, such as `'iPhone 17 Pro'`. |
 | `acquireTimeout` | `600` | Seconds to wait for a free machine. |
 | `reversePorts` | None | Local ports the simulator reaches, such as Metro's `8081`. |
-| `simRemote` | `SIM_REMOTE_BIN`, then the downloaded client | Path to a `sim-remote` executable. |
+| `simRemote` | `SIM_REMOTE_BIN`, then the installed client | Path to a `sim-remote` executable. |
 
 ## Run in CI
 
 - Store `ARGENT_CLOUD_API_KEY` as a secret.
-- Cache the client between jobs, so each job skips the download:
+- Cache the runner between jobs, so each job skips the download:
   - macOS: `~/Library/Caches/e2e-argent`
   - Linux: `$XDG_CACHE_HOME/e2e-argent`, by default `~/.cache/e2e-argent`
 
 ## Troubleshooting
 
 <Accordion title="The first run can't download from github.com">
-The first run on a machine downloads two files from GitHub: the Argent Cloud
-client (`sim-remote`) and agent-device's iOS runner. Behind a firewall the run
-stops before leasing a machine, with an error that starts
-`argent() could not download`.
+The first run on a machine downloads agent-device's iOS runner from GitHub.
+Behind a firewall the run stops before leasing a machine, with an error that
+starts `argent() could not download`.
 
 To fix it, do one of these:
 
@@ -154,8 +154,6 @@ To fix it, do one of these:
 - Copy the cache directory from a machine that has run the tests:
   - macOS: `~/Library/Caches/e2e-argent`
   - Linux: `$XDG_CACHE_HOME/e2e-argent`, by default `~/.cache/e2e-argent`
-
-`SIM_REMOTE_BIN` replaces only the client download, not the runner's.
 </Accordion>
 
 ## How it works
@@ -163,10 +161,12 @@ To fix it, do one of these:
 <Accordion title="The Argent Cloud client">
 The provider talks to Argent Cloud through `sim-remote`, Argent Cloud's client.
 
-- On first use, it downloads the `sim-remote` version it's tested with from
-  github.com and checks its sha256.
-- It keeps the client in the cache directory above, next to agent-device's
-  iOS runner, which it downloads and checks the same way.
+- The client comes from the `argent-cloud` npm package, which installs with
+  `@e2e-dev/argent` at the version it's tested with. It is an optional
+  dependency for your platform, so don't install with `--omit=optional`.
+- On first use, the provider copies the client into the cache directory
+  above, next to agent-device's iOS runner, which it downloads from
+  github.com and checks against its sha256.
 - To use another build, set `SIM_REMOTE_BIN` to it. The provider doesn't look
   for `sim-remote` on `PATH`.
 </Accordion>

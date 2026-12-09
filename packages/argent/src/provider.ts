@@ -9,7 +9,7 @@ import type { DeviceProvider, DeviceRequest } from '@e2e-dev/mobile';
 import { ConfigurationError, rejectUnknownKeys } from 'e2e/engine';
 import { boot, type CloudSession, installShims, login, logout, pickSimulator, reverse, simRemote, simulators } from './cloud.ts';
 import { agentDevice, identify, startDaemon, stopDaemon } from './daemon.ts';
-import { SIM_REMOTE } from './sim-remote.ts';
+import { binaryPath } from 'argent-cloud';
 
 const exec = promisify(execFile);
 
@@ -20,7 +20,7 @@ export interface ArgentOptions {
   readonly acquireTimeout?: number;
   /** Local ports the simulator reaches on this machine, such as a Metro dev server's `8081`. */
   readonly reversePorts?: readonly number[];
-  /** Path to the `sim-remote` executable. Defaults to `SIM_REMOTE_BIN` in the run environment, then a pinned sim-remote downloaded on first use. */
+  /** Path to the `sim-remote` executable. Defaults to `SIM_REMOTE_BIN` in the run environment, then the Argent Cloud client installed with this package. */
   readonly simRemote?: string;
 }
 
@@ -105,16 +105,16 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
       const cache = cacheDir(request.env);
       const configured = options.simRemote ?? request.env['SIM_REMOTE_BIN']?.trim();
       // A path is relative to the project, not to this process's directory; every later process gets it absolute.
-      // Worker slots acquire in parallel: they share one download in flight; later calls find it cached.
-      const bin = configured ? path.resolve(request.projectRoot, configured) : await pinnedSimRemoteOnce(cache, request.signal);
+      // Worker slots acquire in parallel: they share one copy in flight; later calls find it cached.
+      const bin = configured ? path.resolve(request.projectRoot, configured) : await packagedSimRemoteOnce(cache);
       if (!await access(bin, constants.X_OK).then(() => true, () => false)) {
-        throw new ConfigurationError('INVALID_CONFIG', `argent() cannot run sim-remote: ${bin} is not an executable${configured?.includes('/') === false ? ' (a bare name is a file in the project root; PATH is not searched)' : ''}. Fix SIM_REMOTE_BIN or the simRemote option, or unset both to use the sim-remote the provider downloads`);
+        throw new ConfigurationError('INVALID_CONFIG', `argent() cannot run sim-remote: ${bin} is not an executable${configured?.includes('/') === false ? ' (a bare name is a file in the project root; PATH is not searched)' : ''}. Fix SIM_REMOTE_BIN or the simRemote option, or unset both to use the client installed with @e2e-dev/argent`);
       }
       if (path.basename(bin) !== 'sim-remote') {
         // sim-remote starts its daemon by that name: under another it runs whichever `sim-remote` is on PATH.
         throw new ConfigurationError('INVALID_CONFIG', `sim-remote must be installed under the name \`sim-remote\` (rename a downloaded sim-remote-<target> file), not ${bin}: sim-remote starts its daemon by that name`);
       }
-      // Before leasing, as sim-remote's: a machine that can't reach GitHub holds no cloud machine.
+      // Before leasing: a machine that can't reach GitHub holds no cloud machine.
       const runnerApp = await releaseRunner(installed, cache, request.signal);
       request.signal.throwIfAborted();
 
@@ -310,41 +310,38 @@ async function releaseRunner(version: string, cache: string, signal: AbortSignal
 }
 
 /**
- * The sim-remote this package is tested with, from its GitHub release, checked against the sha256
- * pinned here and kept in the cache. It is written whole under a temporary name and renamed into
- * place, so parallel workers never run a partial file and a bad download is never cached.
+ * The Argent Cloud client of the `argent-cloud` package, copied into the cache as `sim-remote`: it
+ * starts its daemon, and picks its commands, by that name. The copy is written whole under a
+ * temporary name and renamed into place, so parallel workers never run a partial file.
  */
-const simRemoteDownloads = new Map<string, Promise<string>>();
+const simRemoteCopies = new Map<string, Promise<string>>();
 
-/** The pinned sim-remote in `cache`, by the one download in flight there, if any. */
-function pinnedSimRemoteOnce(cache: string, signal: AbortSignal): Promise<string> {
-  let pending = simRemoteDownloads.get(cache);
+/** The packaged sim-remote in `cache`, by the one copy in flight there, if any. */
+function packagedSimRemoteOnce(cache: string): Promise<string> {
+  let pending = simRemoteCopies.get(cache);
   if (pending === undefined) {
-    pending = pinnedSimRemote(cache, signal).finally(() => simRemoteDownloads.delete(cache));
-    simRemoteDownloads.set(cache, pending);
+    pending = packagedSimRemote(cache).finally(() => simRemoteCopies.delete(cache));
+    simRemoteCopies.set(cache, pending);
   }
   return pending;
 }
 
-async function pinnedSimRemote(cache: string, signal: AbortSignal): Promise<string> {
-  const { version, assets } = SIM_REMOTE;
-  const asset = assets[`${process.platform}-${process.arch}`];
-  if (asset === undefined) {
-    throw new ConfigurationError('INVALID_CONFIG', `argent() has no sim-remote for ${process.platform} ${process.arch}: sim-remote ships for Apple silicon Macs and Linux x86_64 or arm64 only`);
+async function packagedSimRemote(cache: string): Promise<string> {
+  let source: string;
+  try {
+    source = binaryPath();
+  } catch (cause) {
+    // No build for this platform, or the platform package was left out of the install.
+    throw new ConfigurationError('INVALID_CONFIG', `argent() has no Argent Cloud client: ${messageOf(cause)}`);
   }
+  const manifest: unknown = JSON.parse(await readFile(path.join(path.dirname(source), '..', 'package.json'), 'utf8'));
+  const version = isRecord(manifest) && typeof manifest['version'] === 'string' ? manifest['version'] : 'unknown';
   const bin = path.join(cache, `sim-remote-${version}`, 'sim-remote');
   if (await access(bin, constants.X_OK).then(() => true, () => false)) return bin;
-  const url = `https://github.com/software-mansion/sim-remote-releases/releases/download/v${version}/${asset.name}`;
-  const response = await download(url, cache, signal);
-  const file = Buffer.from(await response.arrayBuffer().catch((cause: unknown) => {
-    if (signal.aborted) throw signal.reason;
-    throw unreachable(url, cache, cause);
-  }));
-  if (createHash('sha256').update(file).digest('hex') !== asset.sha256) throw new Error(`sim-remote ${version} from ${url} does not match the sha256 @e2e-dev/argent pins for it`);
   await mkdir(path.dirname(bin), { recursive: true });
   const temp = `${bin}.${process.pid}-${Math.random().toString(36).slice(2)}`;
   try {
-    await writeFile(temp, file, { mode: 0o755 });
+    await copyFile(source, temp);
     await chmod(temp, 0o755);
     await rename(temp, bin);
   } finally {
@@ -390,7 +387,7 @@ async function download(url: string, cache: string, signal: AbortSignal): Promis
 /** A first run's download that failed, with what to do on a machine that can't reach GitHub. */
 function unreachable(url: string, cache: string, cause: unknown): Error {
   return new Error(
-    `argent() could not download ${url}: ${messageOf(cause)}. A machine's first run downloads the Argent Cloud client and agent-device's iOS runner from github.com. ` +
+    `argent() could not download ${url}: ${messageOf(cause)}. A machine's first run downloads agent-device's iOS runner from github.com. ` +
       `Allow github.com and release-assets.githubusercontent.com, or copy ${cache} from a machine that has run the tests: https://e2e.com/docs/integrations/argent#troubleshooting`,
     { cause },
   );

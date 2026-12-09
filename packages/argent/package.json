@@ -60,6 +60,7 @@
     "node": "^22.22.3 || >=24.8.0"
   },
   "dependencies": {
-    "agent-device": "0.21.46"
+    "agent-device": "0.21.46",
+    "argent-cloud": "1.5.2"
   }
 }
