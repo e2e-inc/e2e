@@ -262,6 +262,19 @@ describe('nodeOp', () => {
     expect(fired).toEqual([true, true]);
   });
 
+  it('fires real events where the page replaced UIEvent but not Event', () => {
+    const input = new FakeInput(doc);
+    input.type = 'date';
+    const fired: string[] = [];
+    input.dispatchEvent = (event?: Event) => {
+      fired.push(`${event?.type}:${event instanceof Event}`);
+      return true;
+    };
+    vi.stubGlobal('UIEvent', function NotAnEvent() {});
+    expect(nodeOp(asNode(input), 'setValue', ['2024-01-02'])).toEqual({ ok: true });
+    expect(fired).toEqual(['input:true', 'change:true']);
+  });
+
   it('focuses the editing host for an element inside it, and selects the element there', () => {
     const host = new FakeHTMLElement('DIV', doc);
     host.isContentEditable = true;
