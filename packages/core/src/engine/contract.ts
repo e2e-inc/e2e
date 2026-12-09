@@ -29,6 +29,17 @@ export type SelectOption =
 export const ENGINE_SPI_VERSION = 1;
 export type EngineSpiVersion = typeof ENGINE_SPI_VERSION;
 
+/**
+ * Names the first screen of a session wherever a screen id goes
+ * (`OperationContext.screen`, `EngineScreens`): the one the app showed first
+ * since the last launch, restart, or reset. A test's `screen` is pinned to
+ * it. Once it has closed it stays closed, and a call that names it fails,
+ * until the session has no open screen and opens one again. It shares the
+ * namespace of `EngineScreen.id` and is never one: no engine may give a
+ * screen this id.
+ */
+export const FIRST_SCREEN = 'first';
+
 /** What every engine call carries: budget, ids, and who is acting. */
 export interface OperationContext {
   /**
@@ -39,7 +50,7 @@ export interface OperationContext {
   /**
    * Remaining operation budget when the call starts. A waiting call's last
    * locate or read can get more than its deadline leaves: as long as the
-   * slowest one it has seen.
+   * slowest one it has seen. Always finite, at most 2147483647 ms.
    */
   readonly timeoutMs: number;
   /** The run id. */
@@ -54,6 +65,15 @@ export interface OperationContext {
    * transition to end first.
    */
   readonly origin: 'test' | 'agent';
+  /**
+   * The screen the call reads or acts on: an id `EngineScreens.list` gave,
+   * or `FIRST_SCREEN`. Omitted, the call goes to the active screen. Only an
+   * engine that declares `screens` receives one. Naming a screen never makes
+   * it the active one. A screen that has closed is `ACTION_FAILED`, never a
+   * read of another screen in its place. A call with no screen of its own (a
+   * restart, a state capture) ignores it.
+   */
+  readonly screen?: string;
 }
 
 export type TextPattern =
@@ -266,6 +286,14 @@ export interface SemanticNode {
    * outermost first. Absent for nodes in the main document.
    */
   readonly framePath?: readonly string[];
+  /**
+   * How many children the engine left out of `children` because they lie
+   * wholly out of view, such as the rows of a long list scrolled away: a
+   * scroll brings them into a later observation. Absent when the engine
+   * listed every child it read. The harness shows the count on the node's
+   * line, so a reader knows the list goes on.
+   */
+  readonly childrenOutOfView?: number;
   /** Child nodes. */
   readonly children?: readonly SemanticNode[];
 }

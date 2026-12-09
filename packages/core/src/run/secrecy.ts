@@ -7,7 +7,7 @@ import { sharedSecretsBrand } from '../internal/brands.ts';
 import { ConfigurationError, ensureErrorRedactor, setErrorRedactor } from '../internal/errors.ts';
 import { realmSlot } from '../internal/realm-slot.ts';
 import { createRedactor, SecretLedger, type SecretList, type SecretsBeside } from '../internal/redact.ts';
-import { unavailableCode } from '../secrets.ts';
+import { requireSecret, unavailableCode } from '../secrets.ts';
 import type { Secret } from '../types.ts';
 
 /**
@@ -132,6 +132,7 @@ export const PROVIDER_KEY_VARIABLES: readonly string[] = [
   'DEEPSEEK_API_KEY',
   'FIREWORKS_API_KEY',
   'FRIENDLI_TOKEN',
+  'GEMINI_API_KEY',
   'GMI_CLOUD_APIKEY',
   'GOOGLE_GENERATIVE_AI_API_KEY',
   'GROQ_API_KEY',
@@ -156,6 +157,7 @@ export const PROVIDER_KEY_VARIABLES: readonly string[] = [
   'TELNYX_API_KEY',
   'TOGETHER_API_KEY',
   'VERCEL_OIDC_TOKEN',
+  'WINDSURF_API_KEY',
   'XAI_API_KEY',
   'ZAI_API_KEY',
   'ZHIPU_API_KEY',
@@ -395,13 +397,10 @@ function learn(ledger: SecretLedger, name: string, value: string): void {
  */
 export async function resolveSecretValue(
   secret: Secret,
-  secrets: ResolvedConfig['allSecrets'],
+  store: Pick<ResolvedConfig, 'credentials' | 'secrets' | 'allSecrets'>,
   ledger: SecretLedger,
 ): Promise<string> {
-  const registered = secrets.get(secret.name);
-  if (registered === undefined) {
-    throw new ConfigurationError(unavailableCode(secret), `secret "${secret.name}" is not configured`);
-  }
+  const registered = requireSecret(secret, store);
   const value = registered.value;
   const plaintext = typeof value === 'function' ? await value() : value;
   if (typeof plaintext !== 'string' || secretLength(plaintext) < MIN_SECRET_LENGTH) {

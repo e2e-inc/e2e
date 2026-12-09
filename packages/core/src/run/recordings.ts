@@ -108,7 +108,7 @@ class SessionRecordings {
         if (url === undefined) {
           throw new EngineError('ENGINE_FAILURE', `the engine returned a video link that is not an http(s) URL: ${JSON.stringify(segment.url)}`, { retryable: false });
         }
-        ids.push(sink.link(url, { mediaType: segment.mediaType, startedAt: segment.startedAt }));
+        ids.push(sink.link(url, { mediaType: segment.mediaType, startedAt: segment.startedAt, recording: true }));
         videos.push({ url, mediaType: segment.mediaType, startedAt: segment.startedAt });
         continue;
       }
@@ -117,7 +117,7 @@ class SessionRecordings {
       const absolute = path.join(sink.dir, relative);
       mkdirSync(path.dirname(absolute), { recursive: true });
       renameSync(path.join(sink.dir, segment.path), absolute);
-      ids.push(sink.register('video', relative, { startedAt: segment.startedAt }));
+      ids.push(sink.register('video', relative, { startedAt: segment.startedAt, recording: true }));
       videos.push({ path: absolute, startedAt: segment.startedAt });
     }
     const [first, ...rest] = videos;

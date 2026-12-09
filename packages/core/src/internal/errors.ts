@@ -421,6 +421,11 @@ export function classifyError(value: unknown): E2EError {
   return new TestError('ERROR', String(value));
 }
 
+/** Every error a rejection carries: each one of an `AggregateError`, as closing a host or a session throws, else the one. */
+export function classifyErrors(value: unknown): E2EError[] {
+  return value instanceof AggregateError ? value.errors.map(classifyError) : [classifyError(value)];
+}
+
 const MAX_MESSAGE_BYTES = 8192;
 
 /** Serializes an error into the bounded report-1 error shape. */
@@ -535,8 +540,8 @@ const RECORDED_CONTROL_PATTERN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-
 
 /**
  * `sanitizeText` that keeps `\r\n` line breaks, for text the run records:
- * serialized errors and skip reasons, which reach report files, reporter
- * events, and `openHost` callers. A lone `\r` still becomes U+FFFD, since on
+ * serialized errors and skip reasons, which reach report files and reporter
+ * events. A lone `\r` still becomes U+FFFD, since on
  * a terminal it rewinds the line and the text after it overwrites the text
  * before.
  */

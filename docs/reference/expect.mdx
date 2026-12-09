@@ -308,6 +308,8 @@ Waits for an exact match count.
 await expect(screen.getByTestId('todo')).toHaveCount(3);
 ```
 
+A count that is not a non-negative integer is `INVALID_ARGUMENT`.
+
 #### `toHaveAccessibleName`
 
 Waits for an accessible name.
@@ -350,7 +352,9 @@ the test file by default, on every engine that captures pixels. The
 #### `toHaveScreenshot`
 
 Waits for the screen, or the one match of a locator, to look like its stored
-screenshot: `name`, or one named after the test.
+screenshot: `name`, or one named after the test. On a context from
+[`context.create()`](/reference/context), the default name has the test's
+title and the context's name.
 
 ```ts
 await expect(screen).toHaveScreenshot('home.png');
@@ -409,7 +413,7 @@ Both forms take the [Screenshot options](#screenshot-options). `fullPage` and
 The type is [`ScreenshotOptions`](#screenexpectation-and-screenshotoptions).
 
 - `fullPage` and `clip` are available from `e2e` 0.27.0. `fullPage` also needs
-  `@e2e-dev/web` 0.17.3 or `@e2e-dev/electron` 0.1.2.
+  `@e2e-dev/web` 0.18.0 or `@e2e-dev/electron` 0.2.0.
 - `fullPage` compares the whole scrollable page. The web and Electron engines
   declare it; the mobile and desktop engines don't. Masks land where their locators sit
   on the page, however far it's scrolled.
@@ -592,6 +596,8 @@ anything array-like.
 expect(items).toHaveLength(3);
 ```
 
+An `expected` that is not a non-negative integer is `INVALID_ARGUMENT`.
+
 #### `toHaveProperty`
 
 Requires the property at `path` to exist; with `expected`, to equal it by
@@ -664,6 +670,8 @@ expect(count).toBeGreaterThan(1);
 expect(count).toBeLessThanOrEqual(10);
 ```
 
+A bound that is neither a number nor a bigint is `INVALID_ARGUMENT`, negated too.
+
 #### `toBeCloseTo`
 
 Requires a number within `10 ** -digits / 2` of `expected`.
@@ -673,7 +681,8 @@ expect(totals.lineTotal).toBeCloseTo(60); // digits default: 2
 ```
 
 `toBeCloseTo(60)` accepts 59.996 and rejects 59.99. Infinite values pass only
-when they are the same infinity.
+when they are the same infinity. An `expected` that is not a number is
+`INVALID_ARGUMENT`.
 
 #### `toBeInstanceOf`
 
@@ -934,9 +943,7 @@ await expect.poll(() => readStatus(), { message: 'the batch never finished' }).n
   capped by the test deadline in the body, or the hook's `cleanupTimeout`
   during `afterEach`. In `beforeAll`, `afterAll`, and worker fixture teardown,
   it is capped by the hook deadline. `0` polls until that cap, so outside a
-  test, hook, or hosted session it is `INVALID_CONFIG`. The maximum timeout
-  is 2147483647 ms. A hosted session (`openHost()`) defaults to
-  `config.expect.timeout` too.
+  test or hook it is `INVALID_CONFIG`. The maximum timeout is 2147483647 ms.
 - `interval` is the pause between reads in milliseconds, a finite number
   above 0. It is deprecated: pass `intervals: [<ms>]`. It will be removed no
   earlier than April 1, 2027.
@@ -953,9 +960,9 @@ Every value matcher is available, returning a promise.
   ends the poll and marks the test skipped.
 - `toMatchSchema` resolves to the schema's output for the passing read.
 - When the attempt is cancelled, the loop stops with `CANCELLED`. At the
-  attempt's deadline the test or hosted session fails with `TEST_TIMEOUT`.
+  attempt's deadline the test fails with `TEST_TIMEOUT`.
   If a sample failed, the last failure is recorded under `secondaryErrors`
-  for a test body or hosted session. For a suite hook or worker fixture
+  for a test body. For a suite hook or worker fixture
   teardown, the last failure is included in the timeout message.
   A `read` in flight is abandoned, not stopped: work it started can go on,
   except that running steps are cancelled and later step calls are refused.
@@ -1015,8 +1022,7 @@ await expect(async () => {
 
 - `timeout` is the deadline in milliseconds, from 0 through 2147483647. At
   `0` there is no timeout, and the block is retried until the test or hook
-  deadline. Outside a test, hook, or hosted session (`openHost()`), a
-  positive `timeout` is required.
+  deadline. Outside a test or hook, a positive `timeout` is required.
 - `intervals` is the list of pauses between tries, in milliseconds. Each
   entry must be a positive safe integer. The last entry repeats.
 
@@ -1060,7 +1066,7 @@ The last line is `last: no try completed` when no try finished, and
 With no `timeout`, a block that never passes runs until the test times out.
 The error is then `TEST_TIMEOUT`, or the hook's timeout error in a hook.
 If a try failed, the block's last error is recorded under `secondaryErrors`
-for a test body or hosted session. For a suite hook or worker fixture
+for a test body. For a suite hook or worker fixture
 teardown, the last error is included in the timeout message.
 
 | Throws | When |

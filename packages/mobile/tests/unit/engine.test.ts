@@ -268,12 +268,13 @@ describe('lifecycle', () => {
       headed: false,
       log: (line) => lines.push(line),
     });
-    expect(h.sessions).toEqual(['e2e-ios-0', 'e2e-ios-1']);
-    expect(h.fake.methods()).toEqual(['devices.boot', 'command.prepare', 'apps.open', 'devices.boot', 'command.prepare', 'apps.open']);
-    expect(h.fake.calls[0]!.args).toEqual({ platform: 'ios', device: 'iPhone 17' });
-    expect(h.fake.calls[1]!.args).toEqual({ action: 'ios-runner', platform: 'ios', device: 'iPhone 17' });
-    expect(h.fake.calls[2]!.args).toEqual({ app: 'Settings', platform: 'ios', device: 'iPhone 17' });
-    expect(h.fake.calls[3]!.args).toEqual({ platform: 'ios', device: 'iPhone 17 Pro' });
+    // The inventory is read once through slot 0's session, to match a configured name against device ids.
+    expect(h.sessions).toEqual(['e2e-ios-0', 'e2e-ios-0', 'e2e-ios-1']);
+    expect(h.fake.methods()).toEqual(['devices.list', 'devices.boot', 'command.prepare', 'apps.open', 'devices.boot', 'command.prepare', 'apps.open']);
+    expect(h.fake.calls[1]!.args).toEqual({ platform: 'ios', device: 'iPhone 17' });
+    expect(h.fake.calls[2]!.args).toEqual({ action: 'ios-runner', platform: 'ios', device: 'iPhone 17' });
+    expect(h.fake.calls[3]!.args).toEqual({ app: 'Settings', platform: 'ios', device: 'iPhone 17' });
+    expect(h.fake.calls[4]!.args).toEqual({ platform: 'ios', device: 'iPhone 17 Pro' });
     // One line of step times per slot, after its `booting` line.
     expect(lines).toEqual([
       'booting iPhone 17 (1 of 2)',
@@ -289,14 +290,14 @@ describe('lifecycle', () => {
     // yet is not opened either, and the log says why.
     const bare = harness({ device: 'iPhone 16e' }, false);
     await bare.prepare({ runId: 'run-1', targetName: 'ios', projectRoot: PROJECT_ROOT, slots: 1, env: {}, signal: new AbortController().signal, headed: false, log: () => undefined });
-    expect(bare.fake.methods()).toEqual(['devices.boot', 'command.prepare']);
+    expect(bare.fake.methods()).toEqual(['devices.list', 'devices.boot', 'command.prepare']);
     const build = harness({ device: 'iPhone 16e', appPath: 'build/App.app' }, false);
     await build.prepare({ runId: 'run-1', targetName: 'ios', projectRoot: PROJECT_ROOT, slots: 1, env: {}, signal: new AbortController().signal, headed: false, log: () => undefined });
-    expect(build.fake.methods()).toEqual(['devices.boot', 'command.prepare']);
+    expect(build.fake.methods()).toEqual(['devices.list', 'devices.boot', 'command.prepare']);
     const pinnedBuild = harness({ device: 'iPhone 16e', appPath: 'build/App.app' });
     const pinnedLines: string[] = [];
     await pinnedBuild.prepare({ runId: 'run-1', targetName: 'ios', projectRoot: PROJECT_ROOT, slots: 1, env: {}, signal: new AbortController().signal, headed: false, log: (line) => pinnedLines.push(line) });
-    expect(pinnedBuild.fake.methods()).toEqual(['devices.boot', 'command.prepare']);
+    expect(pinnedBuild.fake.methods()).toEqual(['devices.list', 'devices.boot', 'command.prepare']);
     expect(pinnedLines[1]).toMatch(/Settings awaits the suite's device.installApp\(\)/);
     expect(pinnedLines[2]).toMatch(/^iPhone 16e: boot \d+\.\ds, iOS runner \d+\.\ds$/);
 
@@ -312,7 +313,7 @@ describe('lifecycle', () => {
       headed: false,
       log: () => undefined,
     });
-    expect(single.sessions).toEqual(['qa-0']);
+    expect(single.sessions).toEqual(['qa-0', 'qa-0']);
     expect(single.fake.lastArgs('devices.boot')).toEqual({ platform: 'ios', device: 'iPhone 16e' });
   });
 
@@ -326,7 +327,8 @@ describe('lifecycle', () => {
       // One named device is one worker, whatever the run planned.
       expect(result?.workers).toBe(1);
       expect(h.fake.lastArgs('devices.boot')).toEqual({ platform: 'ios', device: 'iPhone 17 Pro' });
-      expect(h.fake.methods()).not.toContain('devices.list');
+      // Read once to match the name against device ids, never to discover a pool.
+      expect(h.fake.methods().filter((method) => method === 'devices.list')).toHaveLength(1);
       const handed = result?.env ?? {};
       expect(handed[poolVariableIn(handed, 'IOS')]).toBe(JSON.stringify([{ device: 'iPhone 17 Pro' }]));
     }
@@ -335,7 +337,7 @@ describe('lifecycle', () => {
   it('warms each device with a plain open and no launch arguments', async () => {
     const h = harness({ device: 'iPhone 16e', launchArguments: ['-e2e', 'YES'], permissions: { camera: 'grant' } });
     const result = await h.prepare({ runId: 'run-1', targetName: 'ios', projectRoot: PROJECT_ROOT, slots: 1, env: {}, signal: new AbortController().signal, headed: false, log: () => undefined });
-    expect(h.fake.methods()).toEqual(['devices.boot', 'command.prepare', 'apps.open']);
+    expect(h.fake.methods()).toEqual(['devices.list', 'devices.boot', 'command.prepare', 'apps.open']);
     expect(h.fake.lastArgs('apps.open')).toEqual({ app: 'Settings', platform: 'ios', device: 'iPhone 16e' });
     const handed = result?.env ?? {};
     expect(handed[poolVariableIn(handed, 'IOS')]).toBe(JSON.stringify([{ device: 'iPhone 16e' }]));
@@ -376,7 +378,7 @@ describe('lifecycle', () => {
     await h.prepare(info);
     expect(lines[1]).toMatch(/runner not prepared.*runner still building/);
     // The warm-up open would start the runner again under open's shorter budget, so the slot is left unopened.
-    expect(h.fake.methods()).toEqual(['devices.boot', 'command.prepare']);
+    expect(h.fake.methods()).toEqual(['devices.list', 'devices.boot', 'command.prepare']);
 
     h.fake.respond('command.prepare', () => {
       throw new AppError('RUNNER_BUSY', 'the runner is still finishing a command');
@@ -615,10 +617,15 @@ describe('lifecycle', () => {
       expect(lines, lines.join(' | ')).toContain(`slot 0 keeps A: no other booted device is free, and the claim ends with its command, so the worker's start tries it again`);
       await expect(boot(h, 'ios', 0, env)).resolves.toBeUndefined();
     }
-    // Another device free: the runner start or the open refused on A by another host's `transient:prepare` moves to B.
+    // Another device free: the runner start or the open refused on A by another host's `transient:prepare` moves to B,
+    // past the shut-down Z listed before it, which a move never boots.
     for (const method of ['command.prepare', 'apps.open'] as const) {
       const h = harness({ device: undefined });
-      h.fake.respond('devices.list', () => [{ platform: 'ios', id: 'A', name: 'A', booted: true }, { platform: 'ios', id: 'B', name: 'B', booted: true }]);
+      h.fake.respond('devices.list', () => [
+        { platform: 'ios', id: 'A', name: 'A', booted: true },
+        { platform: 'ios', id: 'Z', name: 'Z', booted: false },
+        { platform: 'ios', id: 'B', name: 'B', booted: true },
+      ]);
       h.fake.respond(method, (args) => {
         if ((args as { udid?: string }).udid === 'A') throw transient('prepare');
         return method === 'apps.open' ? { session: 's', appName: 'Settings', appBundleId: 'com.apple.Preferences', identifiers: {} } : {};
@@ -644,8 +651,9 @@ describe('lifecycle', () => {
     expect(moved.rejected, 'devices.boot refused by transient:prepare').toBeUndefined();
     expect(moved.env[poolVariableIn(moved.env, 'IOS')]).toBe(JSON.stringify([{ deviceId: 'B' }]));
     // With no other device free, a refused boot ends the run as on main: the slot never booted, so nothing waits for it.
+    // A shut-down device is no free one: the slot does not move to Z.
     const alone = harness({ device: undefined });
-    alone.fake.respond('devices.list', () => [{ platform: 'ios', id: 'A', name: 'A', booted: true }]);
+    alone.fake.respond('devices.list', () => [{ platform: 'ios', id: 'A', name: 'A', booted: true }, { platform: 'ios', id: 'Z', name: 'Z', booted: false }]);
     alone.fake.respond('devices.boot', () => {
       throw transient('prepare');
     });
@@ -796,7 +804,8 @@ describe('lifecycle', () => {
         throw claimed('A');
       });
       expect(await bound(atBoot.prepare(info))).toMatch(/^rejected: boot failed: ios device A is owned by session/);
-      expect(atBoot.fake.methods()).not.toContain('devices.list');
+      // A configured name is matched against the inventory once; no second read looks for a replacement.
+      expect(atBoot.fake.methods().filter((method) => method === 'devices.list').length).toBeLessThanOrEqual(1);
     }
     // So is the device `e2e run --device` names over a target that names none, even with another one free: refused at
     // the open or the runner start, it is left to the first attempt.
@@ -806,8 +815,9 @@ describe('lifecycle', () => {
       pinned.fake.respond(method, () => {
         throw inSession('A');
       });
-      expect(await bound(pinned.prepare({ ...info, device: 'A' })), method).toBe(JSON.stringify([{ device: 'A' }]));
-      expect(pinned.fake.methods(), method).not.toContain('devices.list');
+      // `A` is a listed device id, so it binds as that id; the one inventory read matches it and no second one moves it.
+      expect(await bound(pinned.prepare({ ...info, device: 'A' })), method).toBe(JSON.stringify([{ deviceId: 'A' }]));
+      expect(pinned.fake.methods().filter((call) => call === 'devices.list'), method).toHaveLength(1);
     }
     for (const configured of ['A', lease, undefined] as const) {
       for (const [method, left] of [['apps.open', /did not open \(open Settings failed: Device is already in use/], ['command.prepare', /automation runner not prepared \(.*Device is already in use/]] as const) {
@@ -1015,6 +1025,64 @@ describe('lifecycle', () => {
     const byUdid = harness({ device: '2BBF3F07-AF66-4F95-82AB-BF442506FC89' });
     await boot(byUdid);
     expect(byUdid.fake.lastArgs('devices.boot')).toEqual({ platform: 'ios', udid: '2BBF3F07-AF66-4F95-82AB-BF442506FC89' });
+  });
+
+  it('binds a configured name that is a listed device id as that id on both platforms, case aside, and keeps every other entry a name', async () => {
+    const info = (device?: string) => ({ runId: 'run-1', targetName: 'android', projectRoot: PROJECT_ROOT, slots: 3, env: {}, signal: new AbortController().signal, headed: false, ...(device === undefined ? {} : { device }), log: () => undefined });
+    const listed = [
+      { platform: 'android', id: 'R58M12ABCDE', name: 'Pixel 8', booted: true },
+      { platform: 'android', id: '1A2B3C4D', name: 'Pixel 8', booted: true },
+      { platform: 'ios', id: 'Pixel_9', name: 'not android', booted: true },
+    ];
+    const h = harness({ device: ['R58M12ABCDE', '1A2B3C4D', 'Pixel_9'], platform: 'android' });
+    h.fake.respond('devices.list', () => listed);
+    const result = await h.prepare(info());
+    expect(h.fake.lastArgs('devices.list')).toEqual({ platform: 'android' });
+    const handed = result?.env ?? {};
+    expect(handed[poolVariableIn(handed, 'ANDROID')]).toBe(JSON.stringify([{ deviceId: 'R58M12ABCDE' }, { deviceId: '1A2B3C4D' }, { device: 'Pixel_9' }]));
+    const boots = h.fake.calls.filter((call) => call.method === 'devices.boot').map((call) => call.args);
+    expect(boots).toEqual([
+      { platform: 'android', serial: 'R58M12ABCDE' },
+      { platform: 'android', serial: '1A2B3C4D' },
+      { platform: 'android', device: 'Pixel_9' },
+    ]);
+
+    // --device takes a serial the same way.
+    const flag = harness({ platform: 'android' });
+    flag.fake.respond('devices.list', () => listed);
+    await flag.prepare(info('1A2B3C4D'));
+    expect(flag.fake.lastArgs('devices.boot')).toEqual({ platform: 'android', serial: '1A2B3C4D' });
+
+    // agent-device lists a shut-down AVD under its AVD name, which is no serial: it boots by name.
+    const avd = harness({ device: 'Pixel_8_Pro', platform: 'android' });
+    avd.fake.respond('devices.list', () => [...listed, { platform: 'android', id: 'Pixel_8_Pro', name: 'Pixel_8_Pro', kind: 'emulator', booted: false }]);
+    await avd.prepare(info());
+    expect(avd.fake.lastArgs('devices.boot')).toEqual({ platform: 'android', device: 'Pixel_8_Pro' });
+
+    // A physical iPhone is listed under its hardware UDID, in the current or the pre-2018 form, matched case aside.
+    const iphones = [
+      { platform: 'ios', id: '00008030-001A2B3C0E12802E', name: 'iPhone', kind: 'device', booted: true },
+      { platform: 'ios', id: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678', name: 'iPhone', kind: 'device', booted: true },
+    ];
+    const physical = harness({ device: ['00008030-001a2b3c0e12802e', 'A1B2C3D4E5F60718293A4B5C6D7E8F9012345678', 'iPhone'] });
+    physical.fake.respond('devices.list', () => iphones);
+    await physical.prepare({ ...info(), targetName: 'ios' });
+    expect(physical.fake.calls.filter((call) => call.method === 'devices.boot').map((call) => call.args)).toEqual([
+      { platform: 'ios', udid: '00008030-001A2B3C0E12802E' },
+      { platform: 'ios', udid: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678' },
+      { platform: 'ios', device: 'iPhone' },
+    ]);
+
+    // A simulator UDID or an emulator serial needs no listing; a failed listing fails prepare, as discovery does.
+    for (const [device, platform] of [['emulator-5556', 'android'], ['2BBF3F07-AF66-4F95-82AB-BF442506FC89', 'ios']] as const) {
+      const direct = harness({ device, platform });
+      await direct.prepare({ ...info(), targetName: platform });
+      expect(direct.fake.methods()).not.toContain('devices.list');
+    }
+    const offline = harness({ device: 'R58M12ABCDE', platform: 'android' });
+    offline.fake.respond('devices.list', () => { throw new AppError('COMMAND_FAILED', 'adb is missing'); });
+    await expect(offline.prepare(info())).rejects.toThrow(/adb is missing/);
+    expect(offline.fake.methods()).not.toContain('devices.boot');
   });
 
   it('carries the configured settle window on actions, and none when settle is false; both budgets are non-negative integers', async () => {
@@ -2494,14 +2562,18 @@ describe('device fixture', () => {
   const minted: unknown[] = [];
   /** What the fixture declared to the harness recorder last, for the step labels. */
   let declared: FixtureOperations<Device> | undefined;
-  function fixture(h: Harness, operationForCall: () => OperationContext = () => ({ ...operation(), timeoutMs: 5_000, origin: 'test' })): Device {
+  function fixture(
+    h: Harness,
+    operationForCall: () => OperationContext = () => ({ ...operation(), timeoutMs: 5_000, origin: 'test' }),
+    signal = new AbortController().signal,
+  ): Device {
     const context = {
       targetName: 'ios-simulator',
       fixture: (_name: string, value: object, operations: FixtureOperations<Device>) => {
         declared = operations;
         return value;
       },
-      signal: new AbortController().signal,
+      signal,
       headed: false,
       timeouts: { test: 30_000, action: 5_000, assertion: 5_000 },
       operation: operationForCall,
@@ -3382,7 +3454,7 @@ describe('device fixture', () => {
     expect(h.fake.lastArgs('interactions.scroll')).toEqual({ direction: 'down', postGestureStabilization: false });
   });
 
-  it('counts a back, home, remote or hardware button press, shake, lock, unlock, alert, keyboard, rotation, or fold as an action, so a control that arrives with it waits out the transition budget', async () => {
+  it('counts a back, home, remote or hardware button press, shake, lock, unlock, alert, keyboard, rotation, fold, or locale change as an action, so a control that arrives with it waits out the transition budget', async () => {
     autoAdvanceTimers();
     const h = harness({ transition: 120 });
     await openAttempt(h);
@@ -3401,6 +3473,7 @@ describe('device fixture', () => {
       () => device.dismissKeyboard(),
       () => device.setOrientation('landscape-left'),
       () => device.fold('half-open'),
+      () => device.setLocale('fr-FR'),
     ]) {
       h.fake.respond('capture.snapshot', () => SETTINGS_SNAPSHOT);
       await observed(h, 'Back');
@@ -4037,6 +4110,118 @@ describe('device fixture', () => {
     const count = android.fake.calls.length;
     await expect(fixture(android).clearKeychain()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     expect(android.fake.calls.length).toBe(count);
+  });
+
+  it('sets the device locale through agent-device and puts back the one it replaced when the attempt ends', async () => {
+    const h = harness({ platform: 'android', bundleId: 'com.example.app' });
+    const previous = ['de-DE', 'fr-FR'];
+    h.fake.respond('settings.update', (args) => {
+      const { setting, state } = args as { setting: string; state: string };
+      return setting === 'locale' ? { locale: state, previousLocale: previous.shift() ?? null } : {};
+    });
+    await openAttempt(h);
+    const before = h.fake.calls.length;
+    await fixture(h).setLocale('fr-fr');
+    await fixture(h).setLocale('zh-hans-cn');
+    await h.engine.endAttempt!(cleanup());
+    // A later attempt that changes nothing restores nothing.
+    await h.engine.startAttempt!({ attemptId: 'a2', artifactsDir, signal: new AbortController().signal, resolveSecret: noSecrets, ...ignoreTrace });
+    await h.engine.endAttempt!(cleanup());
+    expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
+      ['settings.update', { platform: 'android', setting: 'locale', state: 'fr-FR' }],
+      ['settings.update', { platform: 'android', setting: 'locale', state: 'zh-Hans-CN' }],
+      // The locale before the attempt's first change, not the one before its last.
+      ['settings.update', { platform: 'android', setting: 'locale', state: 'de-DE' }],
+    ]);
+  });
+
+  it('resets the locale when agent-device reported none before, and retries a failed restore before the next attempt runs', async () => {
+    const h = harness();
+    let refuse = true;
+    h.fake.respond('settings.update', (args) => {
+      const { state } = args as { state: string };
+      if (state === 'reset' && refuse) {
+        refuse = false;
+        throw new AppError('COMMAND_FAILED', 'simctl spawn failed');
+      }
+      return { locale: state, previousLocale: null };
+    });
+    await openAttempt(h);
+    const before = h.fake.calls.length;
+    await fixture(h).setLocale('ja');
+    await expect(h.engine.endAttempt!(cleanup())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    await h.engine.startAttempt!({ attemptId: 'a2', artifactsDir, signal: new AbortController().signal, resolveSecret: noSecrets, ...ignoreTrace });
+    // The retry went out before the second attempt's test could run in Japanese.
+    const started = h.fake.calls.length;
+    await h.engine.endAttempt!(cleanup());
+    expect(h.fake.calls.length).toBe(started);
+    expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
+      ['settings.update', { platform: 'ios', setting: 'locale', state: 'ja' }],
+      ['settings.update', { platform: 'ios', setting: 'locale', state: 'reset' }],
+      ['settings.update', { platform: 'ios', setting: 'locale', state: 'reset' }],
+    ]);
+  });
+
+  it('puts back a locale whose change landed after its caller gave up', async () => {
+    const h = harness({ platform: 'android', bundleId: 'com.example.app' });
+    let land: (() => void) | undefined;
+    h.fake.respond('settings.update', (args) => {
+      const { state } = args as { state: string };
+      if (state !== 'fr-FR') return { locale: state, previousLocale: 'de-DE' };
+      return new Promise((resolve) => {
+        land = () => resolve({ locale: state, previousLocale: 'de-DE' });
+      });
+    });
+    await openAttempt(h);
+    const before = h.fake.calls.length;
+    const abandon = new AbortController();
+    const change = fixture(h, undefined, abandon.signal).setLocale('fr-FR');
+    await vi.waitFor(() => expect(land).toBeDefined());
+    abandon.abort();
+    await expect(change).rejects.toBeDefined();
+    const ending = h.engine.endAttempt!(cleanup());
+    await sleep(10);
+    // Nothing is restored while the change is still on its way.
+    expect(h.fake.calls.length).toBe(before + 1);
+    land!();
+    await ending;
+    expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
+      ['settings.update', { platform: 'android', setting: 'locale', state: 'fr-FR' }],
+      ['settings.update', { platform: 'android', setting: 'locale', state: 'de-DE' }],
+    ]);
+  });
+
+  it('tries a restore the attempt could not make once more when the worker is disposed, before the session closes', async () => {
+    const h = harness();
+    let refusals = 1;
+    h.fake.respond('settings.update', (args) => {
+      const { state } = args as { state: string };
+      if (state === 'en-GB' && refusals-- > 0) throw new AppError('COMMAND_FAILED', 'simctl spawn failed');
+      return { locale: state, previousLocale: 'en-GB' };
+    });
+    await openAttempt(h);
+    const before = h.fake.calls.length;
+    await fixture(h).setLocale('fr-FR');
+    await expect(h.engine.endAttempt!(cleanup())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    // An odd budget halves to a fraction, which AbortSignal.timeout refuses.
+    await h.engine.dispose!({ ...cleanup(), timeoutMs: 5_001 });
+    expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
+      ['settings.update', { platform: 'ios', setting: 'locale', state: 'fr-FR' }],
+      ['settings.update', { platform: 'ios', setting: 'locale', state: 'en-GB' }],
+      ['settings.update', { platform: 'ios', setting: 'locale', state: 'en-GB' }],
+      ['sessions.close', undefined],
+    ]);
+  });
+
+  it('refuses a locale that is not a language, script, and region tag before any device command', async () => {
+    const h = harness();
+    await openAttempt(h);
+    const before = h.fake.calls.length;
+    for (const locale of ['en_US', 'de-DE-u-co-phonebk', 'sl-rozaj', '', 'not a locale', 42, undefined]) {
+      await expect(fixture(h).setLocale(locale as string)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    }
+    await h.engine.endAttempt!(cleanup());
+    expect(h.fake.calls.length).toBe(before);
   });
 
   it('shakes the selected simulator or emulator, and maps agent-device\'s refusal of a physical device to UNSUPPORTED_CAPABILITY with its hint', async () => {

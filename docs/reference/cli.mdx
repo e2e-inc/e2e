@@ -609,8 +609,9 @@ Guide for e2e 0.24.0, but package.json declares e2e 0.23.0 and no installed copy
 
 ##### Plugins and skill registries
 
-The e2e plugin installs the `e2e`, `create-verification-skill`, and
-`migrate-to-e2e` skills across projects, not the npm package. The e2e
+The e2e plugin installs the `e2e`, `create-verification-skill`,
+`migrate-to-e2e`, and `desktop-computer-use` skills across projects, not the
+npm package. The e2e
 repository is a plugin marketplace for Claude Code and Codex, and for Grok
 Build, which reads the Claude Code files. Cursor loads the plugin from its
 local plugins folder.
@@ -640,7 +641,7 @@ cp -R "$repo/plugins/e2e" ~/.cursor/plugins/local/
 - On Cursor Teams and Enterprise, local plugins need the admin setting
   **Allow Local Plugin Imports**, or an admin imports `e2e-inc/e2e` as a
   team marketplace.
-- Invoke the other two skills under the plugin's name: `/e2e:<skill>` in
+- Invoke the other skills under the plugin's name: `/e2e:<skill>` in
   Claude Code, `$e2e:<skill>` in Codex, and `/<skill>` in Cursor.
 - The plugin also adds the [MCP server](/reference/mcp#setup).
 
@@ -658,14 +659,16 @@ codex plugin marketplace upgrade e2e
 ```
 </CodeGroup>
 
-The three skills are also published on [ClawHub](https://clawhub.ai/) under
-`@e2e`, for OpenClaw. Hermes Agent reads the repository as a tap:
+The skills are also published on [ClawHub](https://clawhub.ai/) under
+`@e2e`, for OpenClaw, `desktop-computer-use` from `e2e` 0.27.0. Hermes Agent
+reads the repository as a tap:
 
 <CodeGroup>
 ```bash OpenClaw
 openclaw skills install @e2e/e2e
 openclaw skills install @e2e/create-verification-skill
 openclaw skills install @e2e/migrate-to-e2e
+openclaw skills install @e2e/desktop-computer-use
 ```
 
 ```bash Hermes
@@ -830,7 +833,7 @@ Test files, directories, or globs relative to the project root:
 | `--workers <n>` | Replaces `config.workers`; an integer 1-1024. Default: the config. |
 | `--fully-parallel` | Runs the tests of one file in parallel on every target, over [`fullyParallel`](/reference/config#fullyparallel) in the config and on a target. |
 | `--action-timeout <ms>` | Replaces [`actionTimeout`](/reference/config#actiontimeout) for this run; an integer 1-2147483647, anything else is a usage error, exit 2. Default: the config, else `30000`. A call's own `timeout` still wins. |
-| `--assertion-timeout <ms>` | Replaces [`assertionTimeout`](/reference/config#assertiontimeout) for this run; an integer 1-2147483647, anything else is a usage error, exit 2. Default: the config, else `5000`. A matcher's own `timeout` still wins. |
+| `--assertion-timeout <ms>` | Replaces [`expect.timeout`](/reference/config#expect-timeout) for this run; an integer 1-2147483647, anything else is a usage error, exit 2. Default: the config, else `5000`. A matcher's own `timeout` still wins. |
 | `--max-failures <n>` | Stops the run once this many tests (at least 1) have failed or timed out. Tests running on other workers end `interrupted`. Tests not started, including the rest of the file whose test reached the limit, are skipped with cause `failure-limit` and the reason `run stopped after 3 failures (--max-failures 3)`. Exits 1, the failures' own code, not 130. |
 | `--max-duration <ms>` | Overrides [`maxDuration`](/reference/config#maxduration) for one run; an integer 1-2147483647. Default: the config. Exits 1, not 130. |
 | `--repeat-each <n>` | Runs every selected test this many times, at least 1. Default: `1`. Each run is its own result, with `repeat` 0 through `n - 1` and its own `id`. The list reporter titles later runs `(repeat #1)`, `(repeat #2)`, and puts their artifacts under a `repeat-<n>` directory. Setup tests run once. With the replay cache on, the first run records and the rest replay; add `--no-cache` to call the model each time. The `list` summary adds a `Repeats` row (`1 of 2 tests passed all 5 runs`) and one line per test that did not pass every run, naming the failed runs. The `markdown` page has the same tally. |
@@ -859,9 +862,6 @@ test's own `trace` or `video` still wins. A bare flag is `on`: bare `--trace`
 keeps a page for every test. The value is optional and greedy:
 `--trace tests/a.e2e.ts` reads the file as a mode and fails. Write
 `--trace=<mode>`, or put test files before the flag.
-
-The removed `--artifacts <dir>` fails and names the `--output` to pass
-instead.
 
 <a id="since-last-run" />
 
