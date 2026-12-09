@@ -12,7 +12,7 @@ import { didYouMean } from '../internal/suggest.ts';
 import { isRecordingMode, legacyTraceSpelling, RECORDING_MODES, type RecordingKind, type ResolvedRecording } from '../internal/recording-modes.ts';
 import { isStepExecutor } from '../agent/executor.ts';
 import { compileGlob, compileGlobList, literalPrefix } from '../internal/globs.ts';
-import { isRecord } from './command.ts';
+import { isRecord } from '../internal/objects.ts';
 import { resolveExpectConfig } from './expect-group.ts';
 import { boundedInt, describeValue, optionalBoolean, timerMs } from './validate.ts';
 import type { ArtifactStore, ArtifactsConfig, CacheMode, ModelInstance, PassOptions, SecretProvider, SecretPurpose, RecordingMode, CacheStore, ProjectConfig } from '../types.ts';
@@ -132,7 +132,7 @@ export interface CliOverrides {
   fullyParallel?: boolean;
   /** `--action-timeout <ms>`: the budget of every engine operation, over the config's `actionTimeout`. */
   actionTimeout?: number;
-  /** `--assertion-timeout <ms>`: the default `expect` deadline, over the config's `assertionTimeout`. */
+  /** `--assertion-timeout <ms>`: the default `expect` deadline, over the config's `expect.timeout`. */
   assertionTimeout?: number;
   /** Replay cache mode override; `--no-cache` maps to `'off'`. */
   cache?: CacheMode;

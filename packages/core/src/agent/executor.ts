@@ -77,7 +77,7 @@ export interface ExecutorAttempt {
   readonly attemptId: string;
   /**
    * The test's title path, outermost `describe` first, redacted; empty
-   * outside `e2e run` (an `openHost` session, `e2e mcp`).
+   * outside a test (a live `e2e mcp` session without `test`, or `@e2e-dev/core`).
    */
   readonly titlePath: readonly string[];
   /** Zero-based retry index of this attempt. */
@@ -140,6 +140,8 @@ export interface ExecutorNode {
   readonly testId?: string;
   readonly rect?: SemanticNode['rect'];
   readonly framePath?: readonly string[];
+  /** How many children the engine left out because they lie out of view (`SemanticNode.childrenOutOfView`). */
+  readonly childrenOutOfView?: number;
   readonly children?: readonly ExecutorNode[];
 }
 

@@ -240,8 +240,9 @@ The runner replaces every registered secret value with `<secret:name>` in:
 - model input, including project tool results, structured text fields, tool
   or engine error messages, and a tool's description with the `description`,
   `title` and `$comment` texts of its input schema (in the
-  [ACP executor](/subscriptions#use-your-coding-agent)'s tool list, the
-  tool's own description only), and the same three texts in an
+  [ACP executor](/subscriptions#use-your-coding-agent)'s tool list before
+  `@e2e-dev/acp` 0.1.6, the tool's own description only), and the same
+  three texts in an
   `agent.extract` schema, as the model and a custom executor's `answer`
   read it,
 - reports and trace pages, including skip reasons and AI trace tool results,
@@ -269,17 +270,23 @@ agent's `system`, and an `e2e explore` goal.
 
 ### Provider keys
 
-The keys your model provider or coding agent signs in with are redacted from
-the terminal, reports, trace pages, and what the run sends the model of
-the screen, tool results, the model's own prose, and a `system` text a config writes, of the built-in agent or of `acp()`. Each shows as `<secret:NAME>`.
+e2e replaces the provider credentials listed below with `<secret:NAME>` in
+the terminal, reports, trace pages, and model input. For the built-in agent
+and `acp()`, model input includes the screen, tool results, the model's
+earlier replies, and the config's `system` text.
 
 | Source | Name in the marker |
 | --- | --- |
-| The key variable of each [model provider](/models), such as `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `AI_GATEWAY_API_KEY`, and `OPENROUTER_API_KEY`, plus `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`, `LLM_API_KEY`, `OPENCODE_API_KEY`, and `VERCEL_OIDC_TOKEN`, in the environment of the run or of an `acp()` agent | The variable |
+| The key variable of each [model provider](/models), such as `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `AI_GATEWAY_API_KEY`, and `OPENROUTER_API_KEY`, plus `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`, `GEMINI_API_KEY`, `LLM_API_KEY`, `OPENCODE_API_KEY`, `VERCEL_OIDC_TOKEN`, and `WINDSURF_API_KEY`, in the environment of the run or of an `acp()` agent | The variable |
 | A [subscription login](/subscriptions) the run sends | `<provider>.access-token`, `<provider>.refresh-token` |
 | The login `codex()` finds in `auth.json` under the agent's `CODEX_HOME`, or `.codex` in its home | `codex.api-key`, `codex.id-token`, `codex.access-token`, `codex.refresh-token` |
 | The API key in an explicit `DEFAULT_AUTH_REQUEST` that `codex()` sends to its adapter | `codex.api-key` |
 | A key you register with [`registerProviderKey`](/executors#provider-keys) | The name you give |
+
+Redaction of `WINDSURF_API_KEY` and `GEMINI_API_KEY` is available from
+`e2e` 0.27.0. Starting with `@e2e-dev/acp` 0.1.6, configuring `acp()`
+registers both keys on older `e2e` installations in the supported peer range
+(`>=0.26.0 <1`).
 
 | Rule | Detail |
 | --- | --- |
@@ -359,8 +366,8 @@ Redaction matches strings. These pass through:
   arguments. The model repeats them to call the tool, or the provider reads
   them, so masking them would change the tool. The
   [ACP executor](/subscriptions#use-your-coding-agent) lists tools itself:
-  it masks each tool's own description with the values known when its
-  coding agent reads the list, and not field descriptions,
+  it masks each tool's descriptions with the values known when its coding
+  agent reads the list,
 - a description that is not a text string, and one inside a part of a
   tool's input schema that is not plain data: a class instance, a proxy, or
   an object or list with a `toJSON` method of its own or with a property
@@ -444,7 +451,7 @@ project-relative path you configure.
 | `results/.../*.webm`, `*.mp4` | Video, opt-in through `video` or `--video`. | incomplete |
 | `results/.../downloads/*` | Files the app served. See [Downloads](#downloads). | complete or incomplete |
 | `results/.../screen-at-failure.txt` | The redacted tree at the moment of failure. | complete |
-| `ai-trace.json` | Every model call except a test filter's, opt-in through `--ai-trace`. Prompts are the redacted ones the model saw. Inline image bytes are replaced by their size. | as the prompt |
+| `ai-trace.json` | Every model call except a test filter's, opt-in through `--ai-trace`. Prompts are the redacted ones the model saw. Inline image bytes, and binary values such as a `Buffer` or `Uint8Array` in a call's output or a tool result, are replaced by their size. | as the prompt |
 | `sessions/<runId>/` | Encrypted sessions, deleted at cleanup. | encrypted |
 | `videos/<session>/*.webm`, `*.mp4` | Videos an `e2e mcp` session recorded with `start_recording`, kept until you delete them. Never handed to `artifacts.store`. | none |
 | `cache.dir` (default `.e2e/cache/`) | Replay cache entries. | secret-free by construction |
@@ -496,14 +503,14 @@ plugins, and app can make more connections.
 
 ### Attached desktop apps
 
-Available from `@e2e-dev/desktop` 0.1.2 with `e2e` 0.27.0.
+Available from `@e2e-dev/desktop` 0.2.0 with `e2e` 0.27.0.
 
 [`desktop({ attach: true })`](/reference/desktop#attach) lets an `e2e mcp`
 session drive a copy of a macOS app that you started. A test run never does.
 
 | Rule | Detail |
 | --- | --- |
-| Who may attach | Only a worker on macOS that serves an `e2e mcp` session that runs no test. In a test run (`e2e run`, `openHost`, `open_session {test}`), the worker fails to start with `INVALID_CONFIG`, so a test always starts from a copy the engine launched. |
+| Who may attach | Only a worker on macOS that serves an `e2e mcp` session that runs no test. In a test run (`e2e run`, `open_session {test}`), the worker fails to start with `INVALID_CONFIG`, so a test always starts from a copy the engine launched. |
 | Which copy | Only one you started. A copy that another e2e run or session launched carries that run's launch token, and the engine never attaches to it, since that run quits it at its end. |
 | Quitting | The engine never quits an attached copy. Closing the session lets it go, `desktop.closeApp()` refuses with `UNSUPPORTED_CAPABILITY`, and no launch record names it, so no later run's cleanup ends it. |
 | Environment | The copy keeps the environment you started it with. Nothing of the run's environment reaches it, so the [environment rule](/reference/desktop#environment) has nothing to cut. |

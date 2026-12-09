@@ -23,15 +23,15 @@ import { checkAgentTools, resolveAgentTools } from '@e2e-dev/core/lib/config/age
 import { NEVER_ABORTS, abortError, cancelledError } from '@e2e-dev/core/lib/internal/time';
 import { LocatorEngine } from '@e2e-dev/core/lib/locator/engine';
 import { allocateTargetPorts } from '../run/app-ports.ts';
-import { selectTarget } from '../run/select-target.ts';
 import { NO_HELD_TEST, type HeldTestAttachment } from '../run/step-attachment-wire.ts';
 import { SharedProcesses } from '@e2e-dev/core/lib/run/process-pool';
 import { outputLayout } from '@e2e-dev/core/lib/run/output';
 import { processSecrets, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
-import { openStandaloneAttempt, type OneShotAttempt } from '../run/standalone-kinds.ts';
+import { engineInUse, openStandaloneAttempt, type OneShotAttempt } from './attempt.ts';
 import { copyServiceValues, NO_SERVICES, startServices, type RunServices } from '../run/services.ts';
 import type { ResolvedRunConfig } from '../config/resolve-run.ts';
 import type { StandaloneAttempt } from '@e2e-dev/core/lib/run/standalone-attempt';
+import { isEngineOwned } from '@e2e-dev/core/lib/run/standalone';
 import { selectStandaloneTest, testLocation } from '../run/standalone-test.ts';
 import { createSessionCatalog, isGrammarVerb, type SessionCatalog } from '../session-tools/catalog.ts';
 import { sessionFills, sessionSecretLines, sessionSecretParams } from '../session-tools/secrets.ts';
@@ -423,9 +423,8 @@ export class SessionHost {
     // here when installed. Without it the catalog reads the tools' Standard
     // Schemas, and only a model-backed call needs the package.
     await loadAiSdkIfInstalled();
-    // The config is claimed before it evaluates: its top-level code resolves
-    // secrets against the registry an open session installed, which only
-    // knows that session's config.
+    // Claim the config before it evaluates so open sessions stay on one config
+    // (credentials resolve through a single process-wide registry).
     const source = this.configSource(options);
     this.sessions.claimConfig(id, 'file' in source ? `config ${source.file}` : ENGINE_DEFAULTS);
     const withhold = this.options.withholdOutput ?? ((load) => load());
@@ -444,9 +443,11 @@ export class SessionHost {
     // for the opened target alone, so another target's URL cannot fail the open.
     // An engine session has one target, whatever `--target` names in a config.
     const named = 'file' in source ? (options.target ?? this.options.defaultTarget) : undefined;
-    const { config, target } = await allocateTargetPorts(loaded, selectTarget(loaded, named, 'pass target to open_session, or start e2e mcp --target <name>'));
+    const { config, target } = await allocateTargetPorts(loaded, selectSessionTarget(loaded, named));
     usage.resolved(target.platform, target.engine);
     this.sessions.claimEngine(id, target.name, target.engine);
+    // Refused before services start; opening the worker checks again, since another owner can claim the engine meanwhile.
+    if (isEngineOwned(target.engine)) throw engineInUse(target.name);
     // Selected before anything boots: a name that selects no test, or several, costs no engine.
     if (options.path !== undefined && options.test !== undefined) {
       throw new ConfigurationError('INVALID_ARGUMENT', 'open_session: test leaves the session on the screen where the test stopped, so path has nothing to open; pass one or the other');
@@ -551,7 +552,7 @@ export class SessionHost {
         fills: sessionFills(config),
         testRan: test === undefined ? undefined : testLocation(test.pair.test),
         hasAgent: config.agent.model !== undefined || config.agent.executor !== undefined,
-        locator: new LocatorEngine({
+        locator: LocatorEngine.create({
           session: attempt.session,
           budget: attempt.budget,
           runId: attempt.runId,
@@ -753,9 +754,9 @@ export class SessionHost {
     return defineMcpTool({
       name: 'open_session',
       description: [
-        'Open a live session on one target of an e2e project. The reply has the session ID and its tools.',
+        'Open a live session on one target of an e2e project, or on an app with no project. The reply has the session ID and its tools.',
         "The target's config decides the engine, the app URL or pinned app, and any app command.",
-        'In a project without an e2e config file, pass engine and app: {engine: "@e2e-dev/web", app: {url: "http://localhost:3000"}}.',
+        'In a project without an e2e config file, pass engine and app: {engine: "@e2e-dev/web", app: {url: "http://localhost:3000"}}, or, for a desktop app on this computer, {engine: "@e2e-dev/desktop", app: {bundleId: "<app>"}}.',
         'Pass test to run one test first; the session opens on the screen where it passed or failed, and a failure and its line lead the reply.',
         'To use a held test, pass only attach: {attach: "k3f9"}.',
       ].join(' '),
@@ -798,8 +799,8 @@ export class SessionHost {
         app: z
           .looseObject({
             url: z.string().min(1).optional().describe('The URL the session opens, and the base of relative navigation'),
-            bundleId: z.string().min(1).optional().describe('An installed app to launch: its bundle id, package, or display name'),
-            appPath: z.string().min(1).optional().describe("A build to install and launch: an .app, .ipa, or .apk, relative to the server's working directory"),
+            bundleId: z.string().min(1).optional().describe("An installed app to launch, as the engine names one: a bundle id, a package, an app's name, or an executable's name"),
+            appPath: z.string().min(1).optional().describe("A build, relative to the server's working directory: a desktop .app or .exe the engine launches, or a mobile .app, .ipa, or .apk it installs and launches"),
           })
           .optional()
           .describe(
@@ -860,4 +861,20 @@ export class SessionHost {
       call: async (args) => textResult(await this.close('closed by the agent', args.session)),
     });
   }
+}
+
+/** Selects the named target, or the only one the config declares. */
+function selectSessionTarget(config: ResolvedConfig, name: string | undefined): ResolvedTarget {
+  const names = config.targets.map((target) => `"${target.name}"`).join(', ');
+  if (name !== undefined) {
+    const target = config.targets.find((candidate) => candidate.name === name);
+    if (target === undefined) throw new ConfigurationError('UNKNOWN_TARGET', `unknown target "${name}"; the config declares ${names}`);
+    return target;
+  }
+  const [only] = config.targets;
+  if (only === undefined) throw new ConfigurationError('INVALID_CONFIG', 'the config declares no targets');
+  if (config.targets.length > 1) {
+    throw new ConfigurationError('TARGET_REQUIRED', `the config declares several targets (${names}); pass target to open_session, or start e2e mcp --target <name>`);
+  }
+  return only;
 }

@@ -220,6 +220,7 @@
               "reference/test",
               "reference/expect",
               "reference/screen",
+              "reference/context",
               "reference/app",
               "reference/request",
               "reference/agent"

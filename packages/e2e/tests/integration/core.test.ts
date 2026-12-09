@@ -2,17 +2,21 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StepExecutor, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
 import { createAgent, defineTool } from '@e2e-dev/core/agent';
 import { z } from 'zod';
-import { launch, SessionState, type Host, type Session } from '@e2e-dev/core';
-import { defineEngine, ENGINE_SPI_VERSION } from '@e2e-dev/core/engine';
+import { launch, SessionState, type Host, type Session, type SessionContext, type WindowContext } from '@e2e-dev/core';
+import { defineEngine, ENGINE_SPI_VERSION, type EngineFixtureContext, type EngineHandle } from '@e2e-dev/core/engine';
 import { publishAttempt } from '@e2e-dev/core/lib/expect/attempt';
 import { SoftFailures } from '@e2e-dev/core/lib/expect/soft';
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
+import { EngineSessions } from '@e2e-dev/core/lib/run/engine-sessions';
+import { openWorker } from '@e2e-dev/core/lib/run/standalone';
+import { resolveProjectConfig } from '@e2e-dev/core/lib/config/resolve';
 import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
+import { gate } from '../helpers/gate.ts';
 import type { ScriptedNode } from '../helpers/scripted-scene.ts';
 
 const PROJECTS = path.join(import.meta.dirname, '..', 'tmp-projects');
@@ -92,7 +96,7 @@ describe('e2e/core', { timeout: 60_000 }, () => {
     const first = await opened.newSession();
     await first.app.open('/');
     expect(await first.screen.getByTestId('sale-price').textContent()).toBe('39,000');
-    expect(Object.keys(first).toSorted()).toEqual(['app', 'close', 'gadget', 'platform', 'saveState', 'screen', 'setDefaultTimeout']);
+    expect(Object.keys(first).toSorted()).toEqual(['app', 'close', 'context', 'gadget', 'platform', 'saveState', 'screen', 'setDefaultTimeout']);
     expect('agent' in first).toBe(false);
     await expect(opened.newSession()).rejects.toMatchObject({ code: 'WORKER_PROTOCOL' });
     await first.close();
@@ -102,6 +106,39 @@ describe('e2e/core', { timeout: 60_000 }, () => {
     await opened.close();
     expect(fake.stats()).toMatchObject({ inits: 1, attemptsStarted: 2, attemptsEnded: 2, disposes: 1 });
     await expect(opened.newSession()).rejects.toMatchObject({ code: 'WORKER_PROTOCOL' });
+  });
+
+  it('gives a session its context with the engine\'s screens, and without the agent, create, and close a test\'s has', async () => {
+    const fake = createFakeEngine({ scene: shop, screens: {} });
+    const session = await (await host(fake.engine, { app: FAKE_APP })).newSession();
+    const context = session.context as SessionContext<WindowContext>;
+    expect(context.name).toBe('default');
+    expect(context.app).toBe(session.app);
+    expect(context.screen).toBe(session.screen);
+    fake.screens!.add('Popup');
+    const [first, popup] = await context.screens();
+    expect(await Promise.all([first!.title(), popup!.title()])).toEqual(['Main', 'Popup']);
+    // Each screen is acted on and read by itself: the popup's cart opens, the first screen's stays shut.
+    await session.app.open('/');
+    await popup!.getByRole('button', 'Add to cart').tap();
+    expect([await popup!.getByRole('region', 'Cart').isVisible(), await session.screen.getByRole('region', 'Cart').isVisible()]).toEqual([true, false]);
+    // The session has no core `agent` fixture, its host opens the next session, and its own close() ends it.
+    expect(Object.keys(context).toSorted()).toEqual(['app', 'name', 'screen', 'screens', 'target', 'waitForScreen']);
+    // @ts-expect-error a session's context has no agent
+    expect(context.agent).toBeUndefined();
+    // @ts-expect-error nor create()
+    expect(context.create).toBeUndefined();
+    // @ts-expect-error nor close()
+    expect(session.context.close).toBeUndefined();
+  });
+
+  it('refuses an engine\'s context member named as one a test\'s context has, though a session\'s has none', async () => {
+    const fake = createFakeEngine({
+      scene: shop,
+      members: () => ({ context: (context: EngineFixtureContext) => context.fixture('context', { close: async () => undefined }, { close: { kind: 'resource' } }) }),
+    });
+    const session = await (await host(fake.engine, { app: FAKE_APP })).newSession();
+    expect(() => session.context).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('the engine\'s context member "close" would replace the core one') }));
   });
 
   it('closes a host whose failed launch could not end its attempt, and throws the cleanup failure from close', async () => {
@@ -114,6 +151,84 @@ describe('e2e/core', { timeout: 60_000 }, () => {
     await expect(opened.newSession()).rejects.toMatchObject({ code: 'WORKER_PROTOCOL' });
     expect(fake.stats()).toMatchObject({ attemptsStarted: 1, attemptsEnded: 1, disposes: 1 });
     await expect(opened.close()).rejects.toThrow('closing the host failed: attempt end failed: isolation did not close');
+  });
+
+  it('retires the worker when a launch whose fixtures failed cannot end its attempt', async () => {
+    const fake = createFakeEngine({ onEndAttempt: () => { throw new Error('isolation did not close'); }, platform: 'kiosk' });
+    const resolved = resolveProjectConfig({ targets: [{ name: 'kiosk', engine: fake.engine, app: FAKE_APP }] }, { projectRoot: dir, env: {} });
+    const worker = await openWorker({ config: resolved, target: resolved.targets[0]!, headed: false, env: {}, signal: new AbortController().signal }, {
+      sessions: (options) => new EngineSessions(options),
+      identity: (attemptId) => ({ testId: `core:${attemptId}`, segments: ['core', attemptId] }),
+    });
+    await expect(worker.openAttempt({
+      signal: new AbortController().signal,
+      environment: () => { throw new Error('fixtures broke'); },
+    })).rejects.toThrow('fixtures broke');
+    const reuse = await worker.openAttempt({ signal: new AbortController().signal }).then(() => 'opened', (cause: unknown) => cause);
+    expect(reuse).toMatchObject({ code: 'WORKER_PROTOCOL' });
+    expect(fake.stats()).toMatchObject({ attemptsStarted: 1, attemptsEnded: 1, disposes: 1 });
+    expect((await worker.close()).map((error) => error.message).join('\n')).toContain('isolation did not close');
+  });
+
+  it('has no session deadline even when a session stays open past 24.9 days', async () => {
+    const fake = createFakeEngine();
+    const opened = await host(fake.engine);
+    const session = await opened.newSession();
+    const now = Date.now();
+    const spy = vi.spyOn(Date, 'now').mockReturnValue(now + 2_147_483_648);
+    try {
+      await expect(session.close()).resolves.toBeUndefined();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('refuses a core host on an engine instance an e2e mcp session already owns', async () => {
+    const attemptModule = new URL('../../dist/mcp/attempt.js', import.meta.url).href;
+    const resolveRunModule = new URL('../../dist/config/resolve-run.js', import.meta.url).href;
+    const { openStandaloneAttempt } = (await import(attemptModule)) as typeof import('../../src/mcp/attempt.ts');
+    const { resolveConfig } = (await import(resolveRunModule)) as typeof import('../../src/config/resolve-run.ts');
+    const fake = createFakeEngine({ platform: 'kiosk' });
+    const resolved = resolveConfig({ targets: [{ name: 'kiosk', engine: fake.engine, app: FAKE_APP }] }, { projectRoot: dir, env: {} });
+    const mcpAttempt = await openStandaloneAttempt({
+      config: resolved, target: resolved.targets[0]!, headed: false, env: {}, signal: new AbortController().signal, timeoutMs: 60_000,
+    });
+    try {
+      await expect(launch(fake.engine, { app: FAKE_APP, cwd: dir, env: {}, handleSignals: false })).rejects.toMatchObject({ code: 'WORKER_PROTOCOL' });
+      expect(fake.stats()).toMatchObject({ inits: 1 });
+    } finally {
+      await mcpAttempt.close();
+    }
+  });
+
+  it('releases the engine after a clean close even when a beforeAll hook failed in an e2e mcp test', async () => {
+    const attemptModule = new URL('../../dist/mcp/attempt.js', import.meta.url).href;
+    const standaloneTestModule = new URL('../../dist/run/standalone-test.js', import.meta.url).href;
+    const resolveRunModule = new URL('../../dist/config/resolve-run.js', import.meta.url).href;
+    const { openStandaloneAttempt } = (await import(attemptModule)) as typeof import('../../src/mcp/attempt.ts');
+    const { selectStandaloneTest } = (await import(standaloneTestModule)) as typeof import('../../src/run/standalone-test.ts');
+    const { resolveConfig } = (await import(resolveRunModule)) as typeof import('../../src/config/resolve-run.ts');
+    writeFileSync(path.join(dir, 'hooks.e2e.ts'), `import { beforeAll, test } from 'e2e';
+beforeAll(() => { throw new Error('db down'); });
+test('needs db', async () => {});
+`);
+    const fake = createFakeEngine({ platform: 'kiosk' });
+    const resolved = resolveConfig({ targets: [{ name: 'kiosk', engine: fake.engine, app: FAKE_APP }], tests: ['hooks.e2e.ts'] }, { projectRoot: dir, env: {} });
+    const selected = await selectStandaloneTest(resolved, resolved.targets[0]!, 'hooks.e2e.ts', 'before-all-test');
+    const mcpAttempt = await openStandaloneAttempt({
+      config: resolved, target: resolved.targets[0]!, headed: false, env: {}, signal: new AbortController().signal, timeoutMs: 60_000, test: selected,
+    });
+    let closeErrors: readonly unknown[];
+    try {
+      const outcome = await mcpAttempt.test!.run();
+      expect(outcome.status).toBe('failed');
+    } finally {
+      closeErrors = await mcpAttempt.close();
+    }
+    expect(closeErrors).toEqual([]);
+
+    const reopened = await host(fake.engine, { app: FAKE_APP });
+    expect(reopened.platform).toBe('kiosk');
   });
 
   it('runs past screen.pause() right away in a program', async () => {
@@ -130,6 +245,46 @@ describe('e2e/core', { timeout: 60_000 }, () => {
     const fake = createFakeEngine();
     await host(fake.engine);
     await expect(host(fake.engine)).rejects.toMatchObject({ code: 'WORKER_PROTOCOL' });
+  });
+
+  it.each(['dispose', 'finish'] as const)('keeps the engine claimed after a failed %s, refusing the next launch() before prepare', async (hook) => {
+    const fake = createFakeEngine(hook === 'dispose' ? { onDispose: () => { throw new Error('unsafe worker dispose'); } } : {});
+    let prepares = 0;
+    const engine: EngineHandle = {
+      ...fake.engine,
+      async prepare() { prepares += 1; },
+      ...(hook === 'finish' ? { async finish() { throw new Error('unsafe worker finish'); } } : {}),
+    };
+    const opened = await host(engine);
+    await expect(opened.close()).rejects.toThrow(`unsafe worker ${hook}`);
+    await expect(host(engine)).rejects.toMatchObject({ code: 'WORKER_PROTOCOL' });
+    expect(prepares).toBe(1);
+    expect(fake.stats()).toMatchObject({ inits: 1, disposes: 1 });
+  });
+
+  it.each(['dispose', 'finish'] as const)('keeps the engine claimed until an asynchronous %s settles', async (hook) => {
+    const entered = gate();
+    const release = gate();
+    const hold = async (): Promise<void> => {
+      entered.open();
+      await release.promise;
+    };
+    const fake = createFakeEngine(hook === 'dispose' ? { onDispose: hold } : {});
+    let prepares = 0;
+    const engine: EngineHandle = { ...fake.engine, async prepare() { prepares += 1; }, ...(hook === 'finish' ? { finish: hold } : {}) };
+    const opened = await host(engine);
+    const closing = opened.close();
+    try {
+      await entered.promise;
+      await expect(host(engine)).rejects.toMatchObject({ code: 'WORKER_PROTOCOL' });
+      expect(prepares).toBe(1);
+    } finally {
+      release.open();
+    }
+    await closing;
+    await host(engine);
+    expect(prepares).toBe(2);
+    expect(fake.stats()).toMatchObject({ inits: 2, disposes: 1 });
   });
 
   it('hands the engine of each host a token of its own and leaves the target named as the program wrote it', async () => {
@@ -343,11 +498,13 @@ describe('e2e/core', { timeout: 60_000 }, () => {
   it('closes a host, and a session, whose test gave up its seat while it was opening', async () => {
     const ended = new AbortController();
     let seats = 0;
-    const gaveUp = { signal: new AbortController().signal, take: () => undefined };
-    const steps = { progress: () => undefined, video: () => Promise.resolve() };
+    /** The openings each seat was handed, for the test to wait out: each settles once it has closed what it opened. */
+    const waited: Promise<unknown>[] = [];
+    const gaveUp = { signal: new AbortController().signal, take: () => undefined, wait: (opening: Promise<unknown>) => { waited.push(opening); } };
+    const steps = { progress: () => undefined, video: () => Promise.resolve(), verified: () => undefined, placed: () => undefined };
     publishAttempt(
       {
-        attemptId: 'a1', owner: 'suite', testKind: 'test', assertionTimeout: 1_000, budget: new AttemptBudget(ended.signal, new Deadline(1_000)), soft: new SoftFailures(),
+        attemptId: 'a1', testKind: 'test', assertionTimeout: 1_000, budget: new AttemptBudget(ended.signal, new Deadline(1_000)), soft: new SoftFailures(),
         // The first host is taken, with a session nobody takes; the second host is not taken either.
         guests: { video: false, host: () => ((seats += 1) === 1 ? { signal: gaveUp.signal, take: () => true as const } : gaveUp), session: () => gaveUp, visit: () => steps, gaveUp: () => undefined },
       },
@@ -356,11 +513,18 @@ describe('e2e/core', { timeout: 60_000 }, () => {
     try {
       const kept = createFakeEngine({ scene: shop });
       const opened = await host(kept.engine, { app: FAKE_APP });
-      await expect(opened.newSession()).rejects.toMatchObject({ code: 'CANCELLED', message: expect.stringContaining('ended before it was open') });
+      const opening = opened.newSession();
+      // The seat is handed the opening itself and the caller a fork of it, so the two are compared by how they settle.
+      expect(waited).toHaveLength(1);
+      await expect(waited[0]).rejects.toMatchObject({ code: 'CANCELLED' });
+      await expect(opening).rejects.toMatchObject({ code: 'CANCELLED', message: expect.stringContaining('ended before it was open') });
       expect(kept.stats()).toMatchObject({ attemptsStarted: 1, attemptsEnded: 1 });
 
       const dropped = createFakeEngine({ scene: shop });
-      await expect(launch(dropped.engine, { app: FAKE_APP, cwd: dir, env: {}, handleSignals: false })).rejects.toMatchObject({ code: 'CANCELLED', message: expect.stringContaining('ended before it was open') });
+      const launching = launch(dropped.engine, { app: FAKE_APP, cwd: dir, env: {}, handleSignals: false });
+      expect(waited).toHaveLength(2);
+      await expect(waited[1]).rejects.toMatchObject({ code: 'CANCELLED' });
+      await expect(launching).rejects.toMatchObject({ code: 'CANCELLED', message: expect.stringContaining('ended before it was open') });
       expect(dropped.stats()).toMatchObject({ inits: 1, disposes: 1 });
     } finally {
       ended.abort();

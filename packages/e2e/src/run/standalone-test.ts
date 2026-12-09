@@ -14,7 +14,7 @@ import { settleStagedTraces, type AgentCacheContext } from '@e2e-dev/core/lib/ca
 import { inLoadOf } from '../collect/collect-file.ts';
 import { collect, type CollectedFile } from '../collect/collect.ts';
 import type { TestIdentity } from '@e2e-dev/core/lib/run/records';
-import { select, type TestTargetPair } from '../collect/select.ts';
+import { consumedSessions, select, type TestTargetPair } from '../collect/select.ts';
 import type { ResolvedConfig, ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
 import type { OperationContext, TargetSession } from '@e2e-dev/core/lib/engine/surface';
 import { publishAttempt } from '@e2e-dev/core/lib/expect/attempt';
@@ -23,7 +23,7 @@ import { SoftFailures } from '@e2e-dev/core/lib/expect/soft';
 import {
   classifyError, ConfigurationError, E2EError, InfrastructureError, serializeError, TestError, TestTimeoutError, type ErrorPhase, type SerializedError,
 } from '@e2e-dev/core/lib/internal/errors';
-import type { ExpectedFailureInfo } from '@e2e-dev/core/lib/internal/expected-failure';
+import { lateExpectedFailureError, type ExpectedFailureInfo } from '@e2e-dev/core/lib/internal/expected-failure';
 import { attemptStep, isRuntimeSkip, type CaughtRuntimeSkip } from '../internal/skip.ts';
 import { settleExpectedFailure } from './expected-failure.ts';
 import { withAbort, withTimeout } from '@e2e-dev/core/lib/internal/time';
@@ -103,8 +103,9 @@ export async function selectStandaloneTest(
   if (pair.test.serialId !== undefined) {
     throw unsupported(`${named} is in a serial group, whose tests run in order on one shared attempt; a session runs a test alone, so run the group with npx e2e run`);
   }
-  if (pair.options.session !== undefined) {
-    throw unsupported(`${named} starts from session "${pair.options.session}", which a setup test saves first; a session does not run setup tests yet, so run it with npx e2e run`);
+  const [saved] = consumedSessions(pair.options);
+  if (saved !== undefined) {
+    throw unsupported(`${named} starts from session "${saved}", which a setup test saves first; a session does not run setup tests yet, so run it with npx e2e run`);
   }
   if (otherAgents.length > 0) {
     const agents = [pair, ...otherAgents].map((each) => `"${each.agent}"`).join(', ');
@@ -294,7 +295,6 @@ export function createStandaloneTestRun(env: StandaloneTestEnvironment, test: St
       publishAttempt(
         {
           attemptId,
-          owner: 'host',
           testKind: 'test',
           assertionTimeout: config.assertionTimeout,
           toPass: config.toPass,
@@ -302,7 +302,6 @@ export function createStandaloneTestRun(env: StandaloneTestEnvironment, test: St
           step: attemptStep(steps, budget),
           budget,
           soft,
-          polls,
           expectFailure: (reason) => (expectedFailure ??= reason),
           setTimeout: (update) => {
             if (phase !== 'beforeEach' && phase !== 'body') return 'teardown';
@@ -407,7 +406,7 @@ export function createStandaloneTestRun(env: StandaloneTestEnvironment, test: St
       evidence = await captureFailureEvidence({
         session: env.session,
         error: failure,
-        // A hosted attempt takes in no session beside its own.
+        // An e2e mcp test attempt takes in no session beside its own.
         ownStep: true,
         ledger: sessionLedger(env.session, config.allSecrets),
         config,
@@ -486,8 +485,9 @@ export function createStandaloneTestRun(env: StandaloneTestEnvironment, test: St
         const leaveWorkerFixtures = started.fixtures?.enter();
         try {
           publishAttempt({
-            attemptId, owner: 'host', testKind: 'test', assertionTimeout: config.assertionTimeout, toPass: config.toPass,
-            budget, soft, polls: new PollScope('the test teardown'), setTimeout: () => 'teardown',
+            attemptId, testKind: 'test', assertionTimeout: config.assertionTimeout, toPass: config.toPass,
+            budget, soft, setTimeout: () => 'teardown',
+            expectFailure: () => { throw lateExpectedFailureError(); },
             step: attemptStep(steps, budget),
             recordSecondaryError: (error) => { retryErrors.push(serialize(error, 'afterEach')); },
           }, publication.signal);
