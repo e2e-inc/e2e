@@ -235,6 +235,19 @@ it('installs the build on the leased simulator, opens the reverse ports, and on 
   expect(await leaseDirs()).toEqual([]);
 });
 
+it('creates its cache private to this user under a umask that lets the group write', async () => {
+  await rm(cache(), { recursive: true });
+  // No runner download: the cache is made before it.
+  vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('fetch failed'); }));
+  const umask = process.umask(0o002);
+  try {
+    await expect(argent().acquire(request())).rejects.toThrow(/could not download/);
+  } finally {
+    process.umask(umask);
+  }
+  expect((await stat(cache())).mode & 0o777).toBe(0o700);
+});
+
 // On a Mac the cache is in ~/Library/Caches, whatever XDG_CACHE_HOME says.
 it.runIf(process.platform === 'linux')('keeps its downloads in the run environment\'s XDG_CACHE_HOME', async () => {
   await packageClient();

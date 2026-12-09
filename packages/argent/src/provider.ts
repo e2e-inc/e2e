@@ -107,6 +107,8 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
       }
       const hostPath = request.env['PATH'] ?? '';
       const cache = cacheDir(request.env);
+      // Private whatever the umask: agent-device refuses the stand-in Xcode in it if others could change it.
+      await mkdir(cache, { recursive: true, mode: 0o700 });
       const configured = options.simRemote ?? request.env['SIM_REMOTE_BIN']?.trim();
       // A path is relative to the project, not to this process's directory; every later process gets it absolute.
       // Worker slots acquire in parallel: they share one copy in flight; later calls find it cached.
