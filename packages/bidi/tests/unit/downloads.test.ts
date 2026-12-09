@@ -276,6 +276,22 @@ describe('DownloadTracker', () => {
     tracker.clear();
   });
 
+  it("takes a file whose name starts with two dots as in the attempt's download folder, and the folder's parent as outside it", async () => {
+    const browser = fakeBrowser();
+    const tracker = new DownloadTracker(() => true);
+    tracker.follow(browser.connection);
+    await tracker.allow(browser.connection, 'mine');
+    const { params } = browser.sent.find((each) => each.method === 'browser.setDownloadBehavior')!;
+    const folder = (params as { downloadBehavior: { destinationFolder: string } }).downloadBehavior.destinationFolder;
+    writeFileSync(path.join(folder, '..report.txt'), 'downloaded');
+    writeFileSync(path.join(folder, '..', `${path.basename(folder)}-beside.txt`), 'not a download');
+    expect(await tracker.holds(path.join(folder, '..report.txt'))).toBe(true);
+    expect(await tracker.holds(path.join(folder, '..', `${path.basename(folder)}-beside.txt`))).toBe(false);
+    expect(await tracker.holds(folder)).toBe(false);
+    rmSync(path.join(folder, '..', `${path.basename(folder)}-beside.txt`));
+    tracker.clear();
+  });
+
   it('fails with the browser canceling the download', async () => {
     const browser = fakeBrowser();
     const tracker = new DownloadTracker(() => true);

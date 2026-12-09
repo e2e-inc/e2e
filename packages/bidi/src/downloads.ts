@@ -149,7 +149,7 @@ export class DownloadTracker {
     if (this.dir === undefined) return false;
     try {
       const relative = path.relative(await realpath(this.dir), await realpath(file));
-      return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
+      return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
     } catch {
       return false;
     }
