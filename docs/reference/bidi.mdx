@@ -292,7 +292,10 @@ route ([puppeteer#15607](https://github.com/puppeteer/puppeteer/issues/15607)),
 for example a form that uploads a file. `request.postData` of such a request
 is `undefined`, and `route.fetch()` on it fails with `ACTION_FAILED` and
 sends nothing to the server, since it can't send the body the page sent.
-Call `route.continue()` or `route.fulfill()` instead.
+Call `route.continue()` or `route.fulfill()` instead. A navigation POST
+whose body Chromium gives as text, such as a form without a file, is sent as
+that text's UTF-8 bytes, since DevTools doesn't return the bytes while the
+request is held.
 
 #### `clock`
 
