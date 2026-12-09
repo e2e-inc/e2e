@@ -3487,8 +3487,10 @@ describe('device fixture', () => {
       expect(Date.now() - startedAt).toBeGreaterThanOrEqual(100);
       expect(h.fake.lastArgs('interactions.press')).toEqual({ ref: '@e11' });
     }
-    // A read leaves the budget alone: the clipboard changes no screen.
+    // A read leaves the budget alone: the clipboard and the lock state change no screen.
     await device.clipboard();
+    h.fake.respond('command.lockScreen', () => ({ action: 'lock-screen', state: 'unlocked', message: 'read' }));
+    await device.isLocked();
     const startedAt = Date.now();
     await h.engine.perform!((await observed(h, 'Submit')).ref, { kind: 'tap' }, { ...operation(), origin: 'test' });
     expect(Date.now() - startedAt).toBeLessThan(100);
@@ -4207,6 +4209,58 @@ describe('device fixture', () => {
       throw new AppError('COMMAND_FAILED', 'Pixel 9 still reports the keyguard hidden', { reason: 'lock-screen-unverified', dispatched: 'unknown' });
     });
     await expect(fixture(h).lock()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('still reports the keyguard hidden') });
+  });
+
+  it('reads the lock state through lock-screen status, with the status action only', async () => {
+    const android = harness({ platform: 'android', device: 'emulator-5554', bundleId: 'com.example.app' });
+    await openAttempt(android);
+    let state = 'locked';
+    android.fake.respond('command.lockScreen', () => ({ action: 'lock-screen', state, message: 'read' }));
+    const before = android.fake.calls.length;
+    await expect(fixture(android).isLocked()).resolves.toBe(true);
+    state = 'unlocked';
+    await expect(fixture(android).isLocked()).resolves.toBe(false);
+    expect(android.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
+      ['command.lockScreen', { platform: 'android', serial: 'emulator-5554', action: 'status' }],
+      ['command.lockScreen', { platform: 'android', serial: 'emulator-5554', action: 'status' }],
+    ]);
+  });
+
+  it('maps a device that cannot read the lock state, and a daemon too old to, to UNSUPPORTED_CAPABILITY', async () => {
+    const ios = harness();
+    await openAttempt(ios);
+    ios.fake.respond('command.lockScreen', () => {
+      throw new AppError('UNSUPPORTED_OPERATION', 'Runtime operation lock-screen status is unavailable', {
+        reason: 'unsupported-device-kind',
+        hint: 'lock-screen is supported on iPhone and iPad simulators only.',
+      });
+    });
+    await expect(fixture(ios).isLocked()).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: expect.stringContaining('Hint: lock-screen is supported on iPhone and iPad simulators only.'),
+    });
+
+    // agent-device 0.21.46's daemon, which knows only lock and unlock.
+    const old = harness({ platform: 'android', bundleId: 'com.example.app' });
+    await openAttempt(old);
+    old.fake.respond('command.lockScreen', () => {
+      throw new AppError('INVALID_ARGS', 'lock-screen requires exactly one action: lock, unlock.');
+    });
+    await expect(fixture(old).isLocked()).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: expect.stringMatching(/0\.21\.47 or newer.*requires exactly one action: lock, unlock/),
+    });
+  });
+
+  it('reports a lock state the device cannot read, or one agent-device does not name, as ENGINE_FAILURE', async () => {
+    const h = harness({ platform: 'android', bundleId: 'com.example.app' });
+    await openAttempt(h);
+    h.fake.respond('command.lockScreen', () => {
+      throw new AppError('COMMAND_FAILED', 'Unable to read the keyguard state of Pixel 9', { reason: 'lock-screen-state-unreadable', dispatched: 'no' });
+    });
+    await expect(fixture(h).isLocked()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('Unable to read the keyguard state') });
+    h.fake.respond('command.lockScreen', () => ({ action: 'lock-screen', state: 'dozing', message: 'read' }));
+    await expect(fixture(h).isLocked()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('"dozing"') });
   });
 
   it('measures toBeInViewport against the unfolded screen after fold', async () => {

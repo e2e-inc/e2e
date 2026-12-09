@@ -10,6 +10,7 @@ import { parseKey, TestError, type EngineFixtureContext, type Locator, type View
 import { appLabel, linkLabel, linkTarget } from './links.ts';
 import { pressRemote, requireRemoteKey, type RemoteKey } from './remote.ts';
 import { pressButton, requireHardwareButton, type HardwareButton } from './buttons.ts';
+import { readLocked } from './lock-state.ts';
 import type { DevicePermission, MobilePlatform, PermissionState } from './options.ts';
 import type { DeviceSelection } from './bindings.ts';
 import { unsupported } from './support.ts';
@@ -262,6 +263,21 @@ export interface Device {
    * backend that has no lock command).
    */
   unlock(): Promise<void>;
+  /**
+   * Whether the screen is locked, as the device reports it: the keyguard
+   * on an Android phone or tablet, SpringBoard's lock state on an iPhone or
+   * iPad simulator, the same state `lock()` and `unlock()` wait for. It
+   * changes nothing on the device: a display that is off stays off, and
+   * reads unlocked when no lock screen is up (an Android screen lock set to
+   * None, or an iOS simulator that was never locked).
+   * `UNSUPPORTED_CAPABILITY` on a device agent-device cannot lock (a
+   * physical iPhone or iPad, a TV, a device a provider drives through a
+   * backend that has no lock command), and on a daemon older than
+   * agent-device 0.21.47, as a provider can run. `ENGINE_FAILURE` when the
+   * device does not report the state, such as an Android device that is
+   * still booting.
+   */
+  isLocked(): Promise<boolean>;
   /** Accepts or dismisses the visible system alert. */
   alert(action: 'accept' | 'dismiss'): Promise<void>;
   /**
@@ -502,6 +518,9 @@ export function createDeviceFixture(surface: AgentDeviceSurface, context: Engine
     async unlock() {
       await surface.screenCommand('device.unlock', (client) => client.command.lockScreen({ ...surface.selection(), action: 'unlock' }), context.signal);
     },
+    async isLocked() {
+      return surface.command('device.isLocked', (client) => readLocked(client, surface.selection()), context.signal);
+    },
     async alert(action) {
       await surface.screenCommand('device.alert', (client) => client.command.alert({ ...surface.selection(), action }), context.signal);
     },
@@ -569,6 +588,7 @@ export function createDeviceFixture(surface: AgentDeviceSurface, context: Engine
     shake: action,
     lock: action,
     unlock: action,
+    isLocked: action,
     alert: { ...action, label: (value) => value },
     dismissKeyboard: action,
     isKeyboardShown: action,
