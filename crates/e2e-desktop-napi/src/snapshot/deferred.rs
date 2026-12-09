@@ -7,7 +7,7 @@
 //! read in their place, as before.
 
 use super::{RawNode, Walk, outside};
-use crate::ax::Element;
+use crate::ax::{self, Element};
 use crate::roles;
 use crate::windows::Rect;
 
@@ -40,14 +40,26 @@ struct Mark {
 
 impl Walk {
     /// Which of a list's children are out of view, by index; empty for a list read in order: a short one, one whose
-    /// part of the screen is unknown, or one read after the deadline. A child whose frame the app did not give is read
-    /// in its place: nothing proves it out of view.
+    /// part of the screen is unknown, or one whose scan the deadline or the app stalling stopped, so the walk reads it
+    /// in order and stops where it always did. A child whose frame the app did not give is read in its place: nothing
+    /// proves it out of view.
     pub(super) fn out_of_view(&self, role: &str, children: &[Element], clip: Option<Rect>) -> Vec<bool> {
         let Some(clip) = clip else { return Vec::new() };
-        if !roles::large(role) || children.len() <= LONG_LIST || self.expired() {
+        if !roles::large(role) || children.len() <= LONG_LIST {
             return Vec::new();
         }
-        children.iter().map(|child| matches!(child.read_frame(), Ok(Some((x, y, width, height))) if outside(Rect { x, y, width, height }, clip))).collect()
+        let mut out = Vec::with_capacity(children.len());
+        for child in children {
+            if self.expired() {
+                return Vec::new();
+            }
+            out.push(match child.read_frame() {
+                Ok(Some((x, y, width, height))) => outside(Rect { x, y, width, height }, clip),
+                Err(ax::AX_CANNOT_COMPLETE) => return Vec::new(),
+                _ => false,
+            });
+        }
+        out
     }
 
     /// Leaves a list's children out of view for the end of the read, or out of it: `node.elided` counts them until
