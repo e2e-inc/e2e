@@ -69,6 +69,37 @@ describe.skipIf(process.platform === 'win32')('Recorder', () => {
     expect(written.split('<frame>').length - 1).toBeGreaterThanOrEqual(25);
   });
 
+  it('sends no second screenshot while the browser has not answered the first', async () => {
+    let receive: (message: string) => void = () => undefined;
+    const methods: string[] = [];
+    const transport: BidiTransport = {
+      send: (message) => {
+        const { id, method } = JSON.parse(message) as { id: number; method: string };
+        methods.push(method);
+        // Screenshots go unanswered, as in a browser whose renderer hung.
+        if (method === 'browsingContext.captureScreenshot') return;
+        const answer = method.startsWith('goog:cdp.') ? { type: 'error', id, error: 'unknown command', message: method } : { type: 'success', id, result: {} };
+        setTimeout(() => receive(JSON.stringify(answer)), 5);
+      },
+      onMessage: (handler) => {
+        receive = handler;
+      },
+      onClose: () => undefined,
+      close: () => undefined,
+    };
+    const connection = new BidiConnection(transport);
+    const tab = new Tab(connection, 'tab');
+    const recorder = new Recorder(fakeFfmpeg(), { connection, shown: () => tab, screencast: true }, tempDir(), 'video/video.webm', size);
+    const screenshots = (): number => methods.filter((method) => method === 'browsingContext.captureScreenshot').length;
+    recorder.start();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const first = screenshots();
+    // Past two capture timeouts, each of which used to send another screenshot beside the unanswered one.
+    await new Promise((resolve) => setTimeout(resolve, 4_000));
+    expect(screenshots()).toBe(first);
+    await recorder.abandon();
+  }, 15_000);
+
   it('captures each frame at the quality given, 90 by default', async () => {
     for (const [quality, expected] of [[undefined, 0.9], [40, 0.4]] as const) {
       const { connection, formats } = fakeBrowser('<frame>');

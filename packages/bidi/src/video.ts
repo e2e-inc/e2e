@@ -202,13 +202,20 @@ async function capture(connection: BidiConnection, tab: Tab, quality: number): P
   return Buffer.from(data, 'base64');
 }
 
-/** Records a tab by capturing it every `POLL_INTERVAL_MS`, one capture at a time. */
+/** Records a tab by capturing it every `POLL_INTERVAL_MS`, one capture at a time, and none beside one the browser has not answered. */
 function pollSource(connection: BidiConnection, tab: Tab, encoder: FrameEncoder, quality: number): Source {
   const stopped = new AbortController();
+  // The capture in flight: one the browser has not answered is waited on again, never sent a second time beside it.
+  let inFlight: Promise<Buffer | undefined> | undefined;
   const loop = (async () => {
     while (!stopped.signal.aborted && !tab.closed) {
       const began = Date.now();
-      const shot = await answerWithin(capture(connection, tab, quality), CAPTURE_TIMEOUT_MS).catch(() => undefined);
+      inFlight ??= capture(connection, tab, quality)
+        .catch(() => undefined)
+        .finally(() => {
+          inFlight = undefined;
+        });
+      const shot = await answerWithin(inFlight, CAPTURE_TIMEOUT_MS);
       if (stopped.signal.aborted) return;
       if (shot !== undefined) await encoder.frame(shot);
       await sleep(Math.max(1, POLL_INTERVAL_MS - (Date.now() - began)));
