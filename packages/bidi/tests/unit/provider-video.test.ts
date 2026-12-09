@@ -49,4 +49,60 @@ describe('providerVideo', () => {
     await expect(video.stopVideo!(operation())).resolves.toEqual([expect.objectContaining({ url: 'https://videos.example/lease-1' })]);
     expect(state.stopped).toEqual(['lease-1', 'lease-1', 'lease-1']);
   });
+
+  it('ends a start the provider does not answer at the operation timeout, and stops the recording that arrives late', async () => {
+    let arrive: () => void = () => undefined;
+    let recordSignal: AbortSignal | undefined;
+    const stopped: string[] = [];
+    const late: LeaseRecording = {
+      provider: 'browser provider "test"',
+      leaseId: 'late',
+      recording: {
+        startedAt: new Date().toISOString(),
+        stop: () => {
+          stopped.push('late');
+          return Promise.resolve({ url: 'https://videos.example/late', mediaType: 'video/mp4' });
+        },
+      },
+    };
+    const record = (signal: AbortSignal): Promise<LeaseRecording> => {
+      recordSignal = signal;
+      return new Promise((resolve) => {
+        arrive = () => resolve(late);
+      });
+    };
+    const surface = { remote: { records: true, recorder: () => record }, attemptContext: () => ({ attemptId: 'a', artifactsDir }) } as unknown as BidiSurface;
+    const video = providerVideo(surface);
+    const begun = Date.now();
+    await expect(video.startVideo!(operation(50))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    expect(Date.now() - begun).toBeLessThan(2_000);
+    expect(recordSignal?.aborted).toBe(true);
+    arrive();
+    await expect.poll(() => stopped).toEqual(['late']);
+    await expect(video.stopVideo!(operation())).resolves.toEqual([]);
+  });
+
+  it('ends a stop the provider does not answer at the operation timeout, and keeps the recording for the next stop', async () => {
+    let hang = true;
+    let stopSignal: AbortSignal | undefined;
+    const record = (): Promise<LeaseRecording> =>
+      Promise.resolve({
+        provider: 'browser provider "test"',
+        leaseId: 'slow',
+        recording: {
+          startedAt: new Date().toISOString(),
+          stop: ({ signal }: { readonly signal: AbortSignal }) => {
+            stopSignal = signal;
+            return hang ? new Promise<never>(() => undefined) : Promise.resolve({ url: 'https://videos.example/slow', mediaType: 'video/mp4' });
+          },
+        },
+      });
+    const surface = { remote: { records: true, recorder: () => record }, attemptContext: () => ({ attemptId: 'a', artifactsDir }) } as unknown as BidiSurface;
+    const video = providerVideo(surface);
+    await video.startVideo!(operation());
+    await expect(video.stopVideo!(operation(50))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    expect(stopSignal?.aborted).toBe(true);
+    hang = false;
+    await expect(video.stopVideo!(operation())).resolves.toEqual([expect.objectContaining({ url: 'https://videos.example/slow' })]);
+  });
 });

@@ -6,7 +6,7 @@
  * `video` directory or a link to the recording the service keeps.
  */
 
-import { EngineError, raceAbort, stopProviderRecording, type EngineArtifacts, type LeaseRecording, type OperationContext, type VideoSegment } from '@e2e-dev/core/engine';
+import { EngineError, raceAbort, stopProviderRecording, withTimeout, type EngineArtifacts, type LeaseRecording, type OperationContext, type VideoSegment } from '@e2e-dev/core/engine';
 import type { BidiSurface } from './surface.ts';
 
 /** How long a recording that started after its step gave up gets to stop. */
@@ -23,31 +23,37 @@ class ProviderVideo {
     const attempt = this.surface.attemptContext();
     const record = attempt === undefined ? undefined : this.surface.remote?.recorder(attempt.attemptId);
     if (attempt === undefined || record === undefined) throw new EngineError('INVALID_STATE', 'video starts inside an attempt on a browser its provider records', { retryable: false });
-    // A recording an earlier attempt left running is ended first: two never overlap. A stop that fails fails the start
-    // and keeps that recording's handle, which a new one would otherwise replace with nothing left to stop it.
-    await this.stop(operation);
     const stopLate = (late: LeaseRecording): Promise<unknown> => this.end(late, attempt.artifactsDir, AbortSignal.timeout(LATE_STOP_MS)).catch(() => undefined);
-    let starting: Promise<LeaseRecording> | undefined;
-    let recording: LeaseRecording;
-    try {
-      recording = await raceAbort(() => (starting = record(operation.signal)), operation.signal, 'video');
-    } catch (cause) {
-      // The abort won the race: a recording whose start completes afterwards is stopped once it arrives, never left running.
-      void starting?.then(stopLate, () => undefined);
-      throw cause;
-    }
-    if (operation.signal.aborted) {
-      await stopLate(recording);
-      throw new EngineError('CANCELLED', 'video cancelled', { retryable: false });
-    }
-    this.started = { recording, artifactsDir: attempt.artifactsDir };
+    await bounded(operation, async (signal) => {
+      // A recording an earlier attempt left running is ended first: two never overlap. A stop that fails fails the start
+      // and keeps that recording's handle, which a new one would otherwise replace with nothing left to stop it.
+      await this.stopWithin(signal);
+      let starting: Promise<LeaseRecording> | undefined;
+      let recording: LeaseRecording;
+      try {
+        recording = await raceAbort(() => (starting = record(signal)), signal, 'video');
+      } catch (cause) {
+        // The abort won the race: a recording whose start completes afterwards is stopped once it arrives, never left running.
+        void starting?.then(stopLate, () => undefined);
+        throw cause;
+      }
+      if (signal.aborted) {
+        await stopLate(recording);
+        throw new EngineError('CANCELLED', 'video cancelled', { retryable: false });
+      }
+      this.started = { recording, artifactsDir: attempt.artifactsDir };
+    });
   }
 
   /** Stops the recording as the attempt's one segment; nothing when none was started. A stop that failed keeps the recording, so a second stop tries again. */
-  async stop(operation: OperationContext): Promise<readonly VideoSegment[]> {
+  stop(operation: OperationContext): Promise<readonly VideoSegment[]> {
+    return bounded(operation, (signal) => this.stopWithin(signal));
+  }
+
+  private async stopWithin(signal: AbortSignal): Promise<readonly VideoSegment[]> {
     const started = this.started;
     if (started === undefined) return [];
-    const segment = await this.end(started.recording, started.artifactsDir, operation.signal);
+    const segment = await this.end(started.recording, started.artifactsDir, signal);
     if (this.started === started) this.started = undefined;
     return [segment];
   }
@@ -55,6 +61,21 @@ class ProviderVideo {
   private end(started: LeaseRecording, artifactsDir: string, signal: AbortSignal): Promise<VideoSegment> {
     return stopProviderRecording(started.recording, { artifactsDir, provider: started.provider, leaseId: started.leaseId, signal });
   }
+}
+
+/**
+ * Runs `work` within the operation's budget: the operation's signal does not
+ * end at `timeoutMs`, so the signal `work` gets aborts then too, and the call
+ * fails as a timeout instead of waiting on a provider that does not answer.
+ */
+async function bounded<T>(operation: OperationContext, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const over = new AbortController();
+  const signal = AbortSignal.any([operation.signal, over.signal]);
+  const timedOut = (): EngineError => {
+    over.abort();
+    return new EngineError('OPERATION_TIMEOUT', `video timed out after ${String(operation.timeoutMs)}ms`, { retryable: false });
+  };
+  return await raceAbort(() => withTimeout(work(signal), Math.max(1, operation.timeoutMs), timedOut), operation.signal, 'video');
 }
 
 /**
