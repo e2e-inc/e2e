@@ -304,6 +304,27 @@ describe('planning', () => {
     expect(((await next.body())['context'] as { app: unknown }).app).toBe('the app override');
   });
 
+  it('hands an override that names context a context holding only the overrides it names itself', async () => {
+    const seen: unknown[] = [];
+    const screenOverride = logged([], 'screen', 'the screen override', { uses: ['screen'] });
+    const appOverride = fixture(
+      'app',
+      async ({ context }, use) => {
+        seen.push(context);
+        await use('the app override');
+      },
+      { uses: ['app', 'screen', 'context'] },
+    );
+    const agentOverride = logged([], 'agent', 'the agent override', { uses: ['agent'] });
+    const chain = [screenOverride, appOverride, agentOverride];
+    const builtIns = { context: { name: 'default', app: 'built-in app', screen: 'built-in screen', agent: 'built-in agent' }, platform: 'toy' };
+    const bound = attempt(chain, ['context'], { builtIns });
+    await bound.setUp();
+    // It names screen, so its context.screen is the override it got; it names no agent override, so its context.agent is the built-in.
+    expect(seen).toEqual([{ name: 'default', app: 'built-in app', screen: 'the screen override', agent: 'built-in agent' }]);
+    expect((await bound.body())['context']).toEqual({ name: 'default', app: 'the app override', screen: 'the screen override', agent: 'the agent override' });
+  });
+
   it('names the cycle that runs through context', () => {
     const chain = [logged([], 'a', 'A', { uses: ['context'] }), logged([], 'app', 'APP', { uses: ['app', 'a'] })];
     expect(() => planAttempt(toyTarget(), testNaming(chain, ['a']), [])).toThrow(

@@ -147,9 +147,9 @@ class Planner {
    * `context` is among them, adds the overrides of the fixtures it holds
    * (`HELD_FIXTURES`) that the code does not name itself: the test's own
    * context holds what code naming `app`, `screen`, or `agent` would get.
-   * An override of one of those fixtures that names `context` gets the
-   * built-in context: it holds none of the overrides, so an override of
-   * `app` naming `context` and one of `agent` naming `app` are no cycle.
+   * An override of one of those fixtures that names `context` gets no
+   * override it does not name itself, so an override of `app` naming
+   * `context` and one of `agent` naming `app` are no cycle.
    */
   resolveAll(names: readonly string[], what: string, source: SourceLocation | undefined, scope: PlannedScope, from?: FixtureDefinition): FixtureInputs {
     const inputs = new Map(names.map((name) => [name, this.resolve(name, what, source, scope, from)] as const));
