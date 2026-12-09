@@ -41,7 +41,6 @@ export type NetworkMembers = Pick<BidiBrowser, 'route' | 'unroute' | 'unrouteAll
 /** What the fixture's network members need of the surface. */
 export interface NetworkFixtureDeps {
   readonly network: BidiNetwork;
-  readonly shownTab: () => Tab;
   readonly browserName: () => string;
   readonly projectRoot: () => string;
   /** Fails the call on a dialog nothing answered, and on a route handler's failure no step awaited. */
@@ -55,7 +54,8 @@ export function networkMembers(deps: NetworkFixtureDeps, context: EngineFixtureC
   const baseHref = (): string => context.app.resolveUrl('');
 
   /**
-   * One wait for a request or a response of the active tab: the test's
+   * One wait for a request or a response of any tab of the attempt, as the
+   * web engine waits on every page of its context: the test's
    * predicate over each candidate's view, or the pattern over its request's
    * URL and method. The pattern compiles before the wait, so an invalid glob
    * fails before anything waits. A view can take a read of the browser (a
@@ -77,7 +77,6 @@ export function networkMembers(deps: NetworkFixtureDeps, context: EngineFixtureC
     const wanted = toWaitPattern(api, pattern as Parameters<typeof toWaitPattern>[1]) as NormalizedRoutePattern | ((view: View) => unknown);
     const urlMatches = typeof wanted === 'function' ? undefined : urlPattern(wanted.url, baseHref).matches;
     const operation = context.operation(stepTimeout(options?.timeout, api));
-    const tab = deps.shownTab();
     const ended = new AbortController();
     return new Promise<View>((resolve, reject) => {
       let done = false;
@@ -98,7 +97,7 @@ export function networkMembers(deps: NetworkFixtureDeps, context: EngineFixtureC
       let judged = Promise.resolve();
       const off = subscribe((candidate) => {
         const request = requestOf(candidate);
-        if (done || request.tab !== tab) return;
+        if (done) return;
         if (urlMatches !== undefined && !(urlMatches(request.url) && routeMethodMatches(wanted as NormalizedRoutePattern, request.method))) return;
         const viewed = ready.then(() => see(candidate, ended.signal));
         judged = judged.then(async () => judge(await viewed)).catch((cause: unknown) => finish(() => reject(cause)));

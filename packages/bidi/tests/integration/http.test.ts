@@ -9,9 +9,9 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { gzipSync } from 'node:zlib';
-import type { EngineAttemptContext, OperationContext } from '@e2e-dev/core/engine';
+import type { EngineAttemptContext, EngineFixtureContext, OperationContext } from '@e2e-dev/core/engine';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { gotoNetworkIdle } from '../../src/network-fixture.ts';
+import { gotoNetworkIdle, networkMembers } from '../../src/network-fixture.ts';
 import { resolveOptions, type BidiOptions } from '../../src/options.ts';
 import { toRoutePattern } from '../../src/route-pattern.ts';
 import { RouteTable, storedRoute } from '../../src/routes.ts';
@@ -250,6 +250,20 @@ describe.each(['chromium', 'firefox'] as const)('%s', (browser) => {
     expect(accepted).toEqual(['gzip, identity;q=0']);
     expect(await inPage(surface, `fetch('/opaque').then((r) => r.text())`)).toBe('opaque read');
     expect(fetched.get('/opaque')).toEqual({ status: 200, headers: expect.objectContaining({ 'content-encoding': 'x-opaque', 'content-length': '5' }), body: opaque });
+  });
+
+  it('hears a request and its response from a background screen in waitForRequest and waitForResponse', async () => {
+    const surface = await started();
+    await surface.open(`${origin}/`, operation());
+    const screen = await surface.openScreen(operation());
+    const context = { app: { resolveUrl: (url: string) => new URL(url, origin).href }, operation: (timeoutMs?: number) => ({ ...operation(), timeoutMs: timeoutMs ?? 15_000 }) } as unknown as EngineFixtureContext;
+    const { members } = networkMembers({ network: surface.network, browserName: () => browser, projectRoot: () => process.cwd(), failOnDialog: () => undefined }, context);
+    const request = members.waitForRequest('**/checkout', { timeout: 5_000 });
+    const response = members.waitForResponse('**/checkout', { timeout: 5_000 });
+    await surface.navigate(`${origin}/checkout`, 'complete', { ...operation(), screen: screen.id }, 'browser.goto');
+    expect(surface.shownTab()).not.toBe(surface.tabFor({ screen: screen.id }));
+    expect((await request).url).toBe(`${origin}/checkout`);
+    expect((await response).status).toBe(200);
   });
 
   it("waits for the document's open request after a networkidle navigation to a fragment", async () => {

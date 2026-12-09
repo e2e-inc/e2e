@@ -230,14 +230,14 @@ export interface BidiBrowser extends Expectable<BidiBrowserExpectation> {
   /** Removes every route the attempt registered. */
   unrouteAll(): Promise<void>;
   /**
-   * Waits for a response on the active tab matching a URL pattern, a
+   * Waits for a response in any tab matching a URL pattern, a
    * `{ method, url }` matcher, or a predicate. The predicate runs per response
    * until one returns or resolves to a truthy value; throwing fails the wait
    * with the predicate's own error.
    */
   waitForResponse(pattern: string | RegExp | RouteMatcher | ((response: PageResponse) => boolean | Promise<boolean>), options?: { timeout?: number }): Promise<PageResponse>;
   /**
-   * Waits for a request on the active tab matching a URL pattern, a
+   * Waits for a request from any tab matching a URL pattern, a
    * `{ method, url }` matcher, or a predicate, and resolves when the page sends
    * it. Predicate matching and errors work the same way as in
    * `waitForResponse`.
@@ -250,12 +250,12 @@ export interface BidiBrowser extends Expectable<BidiBrowserExpectation> {
    * `navigator.onLine` is `false`. Every attempt starts online.
    */
   setNetwork(state: 'online' | 'offline'): Promise<void>;
-  /** Runs a trigger and waits for its download, saved as a `download` artifact. */
+  /** Runs a trigger and waits for its download, in whichever tab it starts, saved as a `download` artifact. */
   waitForDownload(
     trigger: () => Promise<void>,
     options?: { timeout?: number },
   ): Promise<{ path: string; absolutePath: string; suggestedFilename: string }>;
-  /** Runs one trigger and waits for the requested number of completed downloads. */
+  /** Runs one trigger and waits for the requested number of completed downloads, in whichever tabs they start. */
   waitForDownloads(
     trigger: () => Promise<void>,
     options: { count: number; timeout?: number },

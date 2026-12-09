@@ -95,12 +95,10 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
     }
   };
 
-  /** Where one `waitForDownload` takes its downloads from, the tab active when it starts, and saves and attaches the files. */
+  /** Where one `waitForDownload` saves and attaches the files of the downloads it takes, from any tab of the attempt. */
   const downloadSink = (): DownloadSink => {
-    const tab = surface.shownTab();
     return {
       tracker: surface.downloads,
-      inShownTab: (browsingContext) => tab.holds(browsingContext),
       artifactPath: (folder, label) => surface.artifactPath(folder, (counter) => downloadName(counter, label)),
       attach: (relative) => context.attachArtifact('download', relative),
       remote: surface.remote?.downloads(),
@@ -221,7 +219,7 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
   };
 
   const network = networkMembers(
-    { network: surface.network, shownTab: () => surface.shownTab(), browserName: () => surface.identity().name, projectRoot: () => surface.projectDir(), failOnDialog: () => surface.failOnDialog() },
+    { network: surface.network, browserName: () => surface.identity().name, projectRoot: () => surface.projectDir(), failOnDialog: () => surface.failOnDialog() },
     context,
   );
 

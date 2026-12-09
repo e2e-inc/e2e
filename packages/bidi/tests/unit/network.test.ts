@@ -444,8 +444,8 @@ describe('routes', () => {
 
 describe('waits', () => {
   it("reads a request body Firefox gives only through the collector for waitForRequest and waitForResponse's request", async () => {
-    const { network, emit, tab, calls } = await setup('firefox', undefined, { answers: { 'network.getData': { bytes: { type: 'string', value: 'hello=world' } } } });
-    const { members } = networkMembers({ network, shownTab: () => tab, browserName: () => 'firefox', projectRoot: () => process.cwd(), failOnDialog: () => undefined }, fixtureContext());
+    const { network, emit, calls } = await setup('firefox', undefined, { answers: { 'network.getData': { bytes: { type: 'string', value: 'hello=world' } } } });
+    const { members } = networkMembers({ network, browserName: () => 'firefox', projectRoot: () => process.cwd(), failOnDialog: () => undefined }, fixtureContext());
     const request = members.waitForRequest('**/submit');
     const response = members.waitForResponse('**/submit');
     await settle();
@@ -456,10 +456,23 @@ describe('waits', () => {
     expect((await response).request.postData).toBe('hello=world');
   });
 
+  it('hears a request and a response of any tab of the attempt, a background one included, as the web engine does', async () => {
+    const { network, emit } = await setup();
+    const { members } = networkMembers({ network, browserName: () => 'chromium', projectRoot: () => process.cwd(), failOnDialog: () => undefined }, fixtureContext(1_000));
+    const request = members.waitForRequest('**/checkout');
+    const response = members.waitForResponse('**/checkout');
+    await settle();
+    emit('network.beforeRequestSent', requestEvent('r0', 'http://other.test/checkout', { context: 'their-tab' }));
+    emit('network.beforeRequestSent', requestEvent('r1', 'http://app.test/checkout'));
+    emit('network.responseStarted', responseEvent('r1', 'http://app.test/checkout'));
+    expect((await request).url).toBe('http://app.test/checkout');
+    expect((await response).status).toBe(200);
+  });
+
   it('sees a request and a response the browser sends while the body collector is being added, and reads the body once it is in place', async () => {
-    const { network, emit, tab, calls, defer } = await setup('firefox', undefined, { answers: { 'network.getData': { bytes: { type: 'string', value: 'hello=world' } } } });
+    const { network, emit, calls, defer } = await setup('firefox', undefined, { answers: { 'network.getData': { bytes: { type: 'string', value: 'hello=world' } } } });
     const release = defer('network.addDataCollector');
-    const { members } = networkMembers({ network, shownTab: () => tab, browserName: () => 'firefox', projectRoot: () => process.cwd(), failOnDialog: () => undefined }, fixtureContext(1_000));
+    const { members } = networkMembers({ network, browserName: () => 'firefox', projectRoot: () => process.cwd(), failOnDialog: () => undefined }, fixtureContext(1_000));
     const request = members.waitForRequest('**/submit');
     const response = members.waitForResponse('**/submit');
     await settle();
@@ -474,8 +487,8 @@ describe('waits', () => {
   });
 
   it("reads each redirect hop's own body: the final response's bytes, never a fulfilled redirect's, and none for a redirect", async () => {
-    const { network, emit, tab, calls } = await setup('chromium', undefined, { answers: { 'network.getData': { bytes: { type: 'string', value: 'final' } } } });
-    const { members } = networkMembers({ network, shownTab: () => tab, browserName: () => 'chromium', projectRoot: () => process.cwd(), failOnDialog: () => undefined }, fixtureContext());
+    const { network, emit, calls } = await setup('chromium', undefined, { answers: { 'network.getData': { bytes: { type: 'string', value: 'final' } } } });
+    const { members } = networkMembers({ network, browserName: () => 'chromium', projectRoot: () => process.cwd(), failOnDialog: () => undefined }, fixtureContext());
     await members.route('**/next', (each) => each.fulfill({ status: 302, headers: { location: '/final' }, body: 'redirect bytes' }));
     const redirect = members.waitForResponse('**/next');
     const final = members.waitForResponse('**/final');
@@ -492,9 +505,9 @@ describe('waits', () => {
   });
 
   it('lets go of a fulfilled body and its hop once the request ends, while a response a wait returned still reads it', async () => {
-    const { network, emit, tab, calls } = await setup('firefox');
+    const { network, emit, calls } = await setup('firefox');
     const kept = network as unknown as { provided: Map<string, Buffer>; hops: Map<string, unknown> };
-    const { members } = networkMembers({ network, shownTab: () => tab, browserName: () => 'firefox', projectRoot: () => process.cwd(), failOnDialog: () => undefined }, fixtureContext());
+    const { members } = networkMembers({ network, browserName: () => 'firefox', projectRoot: () => process.cwd(), failOnDialog: () => undefined }, fixtureContext());
     await members.route('**/big*', (each) => each.fulfill({ body: 'x'.repeat(1024) }));
     await members.route('**/moved', (each) => each.fulfill({ status: 302, headers: { location: '/big-final' } }));
     const waited = members.waitForResponse('**/big1');
@@ -516,8 +529,8 @@ describe('waits', () => {
   });
 
   it("fails a body Firefox's collector hands back empty although the response had one, and keeps an empty compressed body empty", async () => {
-    const { network, emit, tab } = await setup('firefox', undefined, { answers: { 'network.getData': { bytes: { type: 'string', value: '' } } } });
-    const { members } = networkMembers({ network, shownTab: () => tab, browserName: () => 'firefox', projectRoot: () => process.cwd(), failOnDialog: () => undefined }, fixtureContext());
+    const { network, emit } = await setup('firefox', undefined, { answers: { 'network.getData': { bytes: { type: 'string', value: '' } } } });
+    const { members } = networkMembers({ network, browserName: () => 'firefox', projectRoot: () => process.cwd(), failOnDialog: () => undefined }, fixtureContext());
     const latin = members.waitForResponse('**/latin');
     const gzip = members.waitForResponse('**/gzip-empty');
     await settle();
@@ -532,8 +545,8 @@ describe('waits', () => {
   });
 
   it("bounds a returned response's body read by the action timeout, and a read the predicate left pending once it is returned", async () => {
-    const { network, emit, tab } = await setup();
-    const { members } = networkMembers({ network, shownTab: () => tab, browserName: () => 'chromium', projectRoot: () => process.cwd(), failOnDialog: () => undefined }, fixtureContext(50));
+    const { network, emit } = await setup();
+    const { members } = networkMembers({ network, browserName: () => 'chromium', projectRoot: () => process.cwd(), failOnDialog: () => undefined }, fixtureContext(50));
     const slow = members.waitForResponse('**/slow', { timeout: 5_000 });
     const pending = new Map<string, Promise<Buffer>>();
     const predicate = members.waitForResponse((response) => {
