@@ -55,7 +55,12 @@ async function pixelsOnly(tab: Tab, input: ObservationInput, fullPage: boolean, 
   const location = await answerWithin(input.location(), input.deadline - Date.now());
   // A page shown from a file can frame another local file no tree lists: no pixels of it go out.
   if (location === undefined || location.startsWith('file:')) throw cause;
-  const bare: EngineSnapshot = { location, root: { ref: { id: ROOT_ID, revision: '' } }, viewport: input.viewport ?? { width: 0, height: 0 } };
+  const bare: EngineSnapshot = {
+    location,
+    root: { ref: { id: ROOT_ID, revision: '' } },
+    viewport: input.viewport ?? { width: 0, height: 0 },
+    ...(input.tabs === undefined ? {} : { tabs: input.tabs }),
+  };
   const captured = await answerWithin(withPixels(tab, bare, fullPage, input.deadline), input.deadline - Date.now());
   if (captured?.pixels === undefined) throw cause;
   // The tab may have moved on during the capture: pixels that need not show `location`, or that may show a file, never go out under it.

@@ -57,6 +57,12 @@ describe('observeShown', () => {
     expect(snapshot.pixels?.width).toBe(1);
   });
 
+  it('keeps the attempt\'s tabs in a pixels-only answer', async () => {
+    const tab = stalledTab();
+    const snapshot = await observeShown(tab, { ...input(tab), tabs: { count: 2, active: 1 } }, fallback);
+    expect(snapshot).toMatchObject({ treeUnavailable: true, tabs: { count: 2, active: 1 } });
+  });
+
   it('fails with the timeout when the caller does not allow pixels in place of the tree', async () => {
     const tab = stalledTab();
     await expect(observeShown(tab, input(tab), { pixels: true })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
