@@ -4866,18 +4866,19 @@ describe('deterministic actions', () => {
     expect(h.fake.calls.filter((call) => call.method === 'interactions.press')).toHaveLength(1);
   });
 
-  it('refuses a point when the viewport changed during the transition wait', async () => {
+  it('sends a point at once when the screen was read after the last action', async () => {
     const h = harness({ transition: 120 });
     await openAttempt(h);
+    await sleep(150);
+    const about = await observed(h, 'About');
+    await h.engine.perform!(about.ref, { kind: 'tap' }, test());
     await observed(h, 'About');
+    const readAt = Date.now();
+
     await h.engine.performAt!({ x: 10, y: 20 }, { kind: 'tap' }, test());
-    const taps = h.fake.calls.filter((call) => call.method === 'interactions.press').length;
-    h.fake.respond('capture.screenshot', () => ({ logicalWidth: 844, logicalHeight: 390, width: 2532, height: 1170, pixelDensity: 3 }));
-    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, viewport: { width: 844, height: 390 } }));
 
-    await expect(h.engine.performAt!({ x: 10, y: 20 }, { kind: 'tap' }, test())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: false });
-
-    expect(h.fake.calls.filter((call) => call.method === 'interactions.press')).toHaveLength(taps);
+    expect(Date.now() - readAt).toBeLessThan(60);
+    expect(h.fake.calls.filter((call) => call.method === 'interactions.press')).toHaveLength(2);
   });
 
   it('keeps agent-origin point actions immediate', async () => {

@@ -555,6 +555,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private screenBeforeAction: ProjectedScreen | undefined;
   /** The most recent projection of the screen, from any observe or locate. */
   private latestScreen: ProjectedScreen | undefined;
+  /** Whether the screen was projected since the last action, so a point placed from it is current. */
+  private observedSinceAction = false;
   /** Budget a control that came with the last action gets to finish arriving; see DEFAULT_TRANSITION_MS. */
   private readonly transitionMs: number;
   /** Whether snapshots keep interactive nodes only, from the `snapshot` option. */
@@ -1224,6 +1226,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       originUnknown: raw.warnings?.includes(ORIGIN_WARNING) === true,
     };
     this.latestScreen = projected;
+    this.observedSinceAction = true;
     const read = projected.viewport;
     if (read !== undefined && (this.knownViewport === undefined || sameScreen(read, this.knownViewport))) this.knownViewport = read;
     return projected;
@@ -1479,19 +1482,15 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /**
-   * The transition wait of a test's point action. Core placed the point on the
-   * viewport it read before the call, so when the wait changed the viewport
-   * (a rotation) the point is stale: refuse it rather than tap elsewhere.
+   * The transition wait of a test's point action, only for a point placed
+   * blind: with nothing read since the last action, the test chose the point
+   * without seeing what the action did. A point placed from a read after it
+   * (a percentage resolved on the viewport, a `position` inside a control's
+   * box, a replayed `tap_at`) is current, and waiting would send it late.
    */
   private async waitOutTransitionAtPoint(operation: OperationContext, budget: InputBudget): Promise<void> {
-    const known = this.knownViewport;
-    const waits = this.transitionMs - (Date.now() - this.lastActionAt) > 0;
+    if (this.observedSinceAction) return;
     await this.waitOutTransition(operation, budget);
-    if (!waits || known === undefined) return;
-    const now = await this.viewport(operation, budget);
-    if (Math.abs(now.width - known.width) >= 1 || Math.abs(now.height - known.height) >= 1) {
-      throw new EngineError('NODE_STALE', 'the viewport changed during the transition wait; place the point again', { retryable: false });
-    }
   }
 
   /**
@@ -1578,6 +1577,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private markAction(before: ProjectedScreen | undefined): void {
     this.screenBeforeAction = before;
     this.lastActionAt = Date.now();
+    this.observedSinceAction = false;
   }
 
   async perform(ref: NodeRef, action: LocatorAction, operation: OperationContext, input: InputBudget): Promise<void> {

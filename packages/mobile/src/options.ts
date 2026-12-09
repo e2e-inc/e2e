@@ -120,7 +120,8 @@ export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform>
    * the control has not reached. Unmoved controls are acted on immediately
    * only when keyboard visibility is unchanged. Opening or closing the
    * keyboard also uses the remaining budget. Screen swipes and actions at a
-   * point in tests wait out the remaining budget first. Raise it for slower
+   * point chosen blind, with no read since the last action, wait out the
+   * remaining budget first in tests. Raise it for slower
    * transitions.
    */
   readonly transition?: number | undefined;

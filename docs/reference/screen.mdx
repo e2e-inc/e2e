@@ -433,7 +433,8 @@ await screen.tapAt({ x: '50%', y: '50%' });
   percentage of the viewport from `'0%'` through `'100%'`, rounded to the
   nearest pixel (`'100%'` is the last one). They may mix: `{ x: '50%', y: 120 }`.
 - Nothing is resolved; the page decides what the tap lands on. On a mobile
-  target the tap first waits out the remaining `transition` budget
+  target a point given in pixels, with no read of the screen since the last
+  action, first waits out the remaining `transition` budget
   ([mobile reference](/reference/mobile)), within `actionTimeout`.
 - Uses `config.actionTimeout`.
 - Prefer a locator when the tree lists the control, since a point moves with
