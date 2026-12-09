@@ -55,7 +55,7 @@ import { screenshotFile, screenshotName } from './capture.ts';
 import { AttemptClock } from './clock.ts';
 import { deleteCookies, storeCookies, storedCookies, type BrowserCookie } from './cookie-store.ts';
 import { DialogRouter, type DialogHandler } from './dialogs.ts';
-import { DOWNLOAD_EVENTS, DownloadTracker, downloadStarting } from './downloads.ts';
+import { DOWNLOAD_EVENTS, DownloadTracker, downloadStarting, withoutFragment } from './downloads.ts';
 import type { LocalValue } from './evaluation.ts';
 import { closedTab, invalidState, isGone, noTab, notActionable, stale, superseded, unreachable } from './errors.ts';
 import { firefoxPreferences } from './emulation.ts';
@@ -1195,7 +1195,9 @@ export class BidiSurface {
    * ("Download is starting"): Chromium aborts it, and Firefox answers it as
    * one that loaded without committing a document. A download the loaded
    * document starts while it loads is not the navigation's: the page loads,
-   * and the download is reported as any other.
+   * and the download is reported as any other. Neither is one the page it
+   * leaves starts while the navigation fails: only a download of a URL the
+   * navigation requested, `url` or a redirect hop, is the navigation's.
    */
   private async navigateTab(tab: Tab, url: string, wait: 'complete' | 'interactive', budget: Budget, since: number): Promise<void> {
     const connection = this.connection();
@@ -1203,17 +1205,32 @@ export class BidiSurface {
     const note = (info: { readonly context: string; readonly navigation: string | null }): void => {
       if (info.context === tab.context && info.navigation !== null) committed.add(info.navigation);
     };
-    const stop = [connection.on('browsingContext.domContentLoaded', note), connection.on('browsingContext.load', note), connection.on('browsingContext.fragmentNavigated', note)];
+    const target = withoutFragment(url);
+    const hops = new Set([target]);
+    /** The ids of the tab's document requests for `url`: a redirect keeps the id, so each hop of one is this navigation's. */
+    const requests = new Set<string>();
+    const hop = (event: BidiEventParams<'network.beforeRequestSent'>): void => {
+      if (event.context !== tab.context || event.navigation === null) return;
+      const hopUrl = withoutFragment(event.request.url);
+      if (event.redirectCount === 0 && hopUrl === target) requests.add(event.request.request);
+      if (requests.has(event.request.request)) hops.add(hopUrl);
+    };
+    const stop = [
+      connection.on('browsingContext.domContentLoaded', note),
+      connection.on('browsingContext.load', note),
+      connection.on('browsingContext.fragmentNavigated', note),
+      connection.on('network.beforeRequestSent', hop),
+    ];
     try {
       let navigation: string | null;
       try {
         ({ navigation } = await budget.send(() => connection.send('browsingContext.navigate', { context: tab.context, url, wait })));
       } catch (cause) {
-        if (await this.downloads.turnedIntoDownload(tab.context, since, cause)) throw downloadStarting(url, cause);
+        if (await this.downloads.turnedIntoDownload(tab.context, since, cause, { urls: hops })) throw downloadStarting(url, cause);
         throw unreachable(cause);
       }
       if (navigation !== null && committed.has(navigation)) return;
-      if (await this.downloads.turnedIntoDownload(tab.context, since, undefined, 0, navigation ?? undefined)) throw downloadStarting(url, undefined);
+      if (await this.downloads.turnedIntoDownload(tab.context, since, undefined, { waitMs: 0, navigation: navigation ?? undefined })) throw downloadStarting(url, undefined);
     } finally {
       for (const each of stop) each();
     }

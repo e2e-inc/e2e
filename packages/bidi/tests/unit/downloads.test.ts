@@ -246,11 +246,11 @@ describe('DownloadTracker', () => {
     tracker.follow(browser.connection);
     const since = Date.now();
     const aborted = new Error('browsingContext.navigate: unknown error: net::ERR_ABORTED');
-    expect(await tracker.turnedIntoDownload('tab', since, new Error('net::ERR_CONNECTION_REFUSED'), 50)).toBe(false);
-    expect(await tracker.turnedIntoDownload('tab', since, aborted, 50)).toBe(false);
+    expect(await tracker.turnedIntoDownload('tab', since, new Error('net::ERR_CONNECTION_REFUSED'), { waitMs: 50 })).toBe(false);
+    expect(await tracker.turnedIntoDownload('tab', since, aborted, { waitMs: 50 })).toBe(false);
     setTimeout(() => browser.emit('browsingContext.downloadWillBegin', begin('1')), 20);
-    expect(await tracker.turnedIntoDownload('tab', since, aborted, 1_000)).toBe(true);
-    expect(await tracker.turnedIntoDownload('other-tab', since, undefined, 0)).toBe(false);
+    expect(await tracker.turnedIntoDownload('tab', since, aborted, { waitMs: 1_000 })).toBe(true);
+    expect(await tracker.turnedIntoDownload('other-tab', since, undefined, { waitMs: 0 })).toBe(false);
   });
 
   it("counts only a download the browser names the navigation for, or none, as that navigation's", async () => {
@@ -260,9 +260,21 @@ describe('DownloadTracker', () => {
     const since = Date.now();
     browser.emit('browsingContext.downloadWillBegin', begin('1', { navigation: 'earlier' }));
     await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(await tracker.turnedIntoDownload('tab', since, undefined, 0, 'nav')).toBe(false);
+    expect(await tracker.turnedIntoDownload('tab', since, undefined, { waitMs: 0, navigation: 'nav' })).toBe(false);
     browser.emit('browsingContext.downloadWillBegin', begin('2', { navigation: 'nav' }));
     await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(await tracker.turnedIntoDownload('tab', since, undefined, 0, 'nav')).toBe(true);
+    expect(await tracker.turnedIntoDownload('tab', since, undefined, { waitMs: 0, navigation: 'nav' })).toBe(true);
+  });
+
+  it("counts only a download of one of the navigation's own URLs when they are given", async () => {
+    const browser = fakeBrowser();
+    const tracker = new DownloadTracker(() => true);
+    tracker.follow(browser.connection);
+    const since = Date.now();
+    const failed = new Error('net::ERR_EMPTY_RESPONSE');
+    browser.emit('browsingContext.downloadWillBegin', begin('1', { url: 'http://app/export.csv' }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(await tracker.turnedIntoDownload('tab', since, failed, { urls: new Set(['http://app/hang-up']) })).toBe(false);
+    expect(await tracker.turnedIntoDownload('tab', since, failed, { urls: new Set(['http://app/go', 'http://app/export.csv']) })).toBe(true);
   });
 });

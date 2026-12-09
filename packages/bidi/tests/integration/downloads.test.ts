@@ -30,6 +30,16 @@ beforeAll(async () => {
         response.writeHead(404);
         response.end();
       }, 500);
+    } else if (path === '/to-report') {
+      response.writeHead(302, { location: '/report.csv' });
+      response.end();
+    } else if (path === '/hang-up') {
+      // Fails the connection after the page below started its download, as a server that went away does.
+      setTimeout(() => request.socket.destroy(), 800);
+      return;
+    } else if (path === '/exporter') {
+      response.writeHead(200, { 'content-type': 'text/html' });
+      response.end('<!doctype html><title>Exporter</title><a id="file" href="/report.csv" download>report</a><script>setTimeout(() => document.getElementById("file").click(), 300)</script>');
     } else if (path === '/export') {
       response.writeHead(200, { 'content-type': 'text/html' });
       response.end('<!doctype html><title>Export</title><p>Export complete</p><a id="file" href="/report.csv" download>report</a><script>document.getElementById("file").click()</script><img src="/slow.png">');
@@ -86,6 +96,24 @@ describe.each(['chromium', 'firefox'] as const)('%s', (browser) => {
     await surface.open(`${origin}/`, operation());
     await expect(surface.open(`${origin}/report.csv`, operation())).rejects.toThrow(`navigation to ${origin}/report.csv failed: Download is starting`);
     await expect(surface.navigate(`${origin}/report.csv`, 'complete', operation(), 'browser.goto')).rejects.toThrow('Download is starting');
+    await expect(surface.navigate(`${origin}/to-report#top`, 'complete', operation(), 'browser.goto')).rejects.toThrow('Download is starting');
+  });
+
+  it('fails a navigation whose connection fails as unreachable, though the page it leaves starts a download meanwhile', async () => {
+    const surface = await started();
+    for (const navigate of [() => surface.open(`${origin}/hang-up`, operation()), () => surface.navigate(`${origin}/hang-up?again`, 'complete', operation(), 'browser.goto')]) {
+      await surface.open(`${origin}/exporter`, operation());
+      const downloads: BrowserDownload[] = [];
+      const stop = surface.downloads.watch((download) => downloads.push(download));
+      try {
+        const failure = await navigate().then(() => undefined, (cause: unknown) => cause);
+        expect(downloads.map((download) => download.suggestedFilename)).toEqual([expect.stringMatching(/^report(\(1\))?\.csv$/)]);
+        expect(failure).toBeInstanceOf(Error);
+        expect((failure as Error).message).not.toContain('Download is starting');
+      } finally {
+        stop();
+      }
+    }
   });
 
   it('loads a page that starts a download of its own while it loads, and reports the download', async () => {

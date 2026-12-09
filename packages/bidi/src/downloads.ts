@@ -42,6 +42,16 @@ export interface DownloadedFile {
   readonly suggestedFilename: string;
 }
 
+/** Which downloads `turnedIntoDownload` counts as the navigation's. */
+export interface DownloadMatch {
+  /** How long an aborted navigation waits for its download to start. */
+  readonly waitMs?: number;
+  /** The navigation id: a download the browser names another navigation for is not this one's. */
+  readonly navigation?: string | undefined;
+  /** The URLs the navigation requested, its redirect hops included, as `withoutFragment` writes them: a download of another URL is not this one's. */
+  readonly urls?: ReadonlySet<string> | undefined;
+}
+
 /** Where a download event came from: its browsing context, and its user context when the browser says. */
 interface Origin {
   readonly context: string;
@@ -67,8 +77,8 @@ export class DownloadTracker {
   private eventsRefusal: string | undefined;
   /** Why the attempt's user context cannot save downloads, once the browser refused the behavior: it holds for the attempt only. */
   private attemptRefusal: string | undefined;
-  /** The downloads that started in each context, with when and the navigation the browser names for each: a navigation there may have turned into one. */
-  private readonly startedIn = new Map<string, { readonly at: number; readonly navigation: string | null }[]>();
+  /** The downloads that started in each context, with when, the navigation the browser names for each, and the URL: a navigation there may have turned into one. */
+  private readonly startedIn = new Map<string, { readonly at: number; readonly navigation: string | null; readonly url: string }[]>();
 
   constructor(private readonly belongs: (origin: Origin) => boolean) {}
 
@@ -78,7 +88,7 @@ export class DownloadTracker {
       connection.on('browsingContext.downloadWillBegin', (info) => {
         if (!this.belongs(info)) return;
         const starts = this.startedIn.get(info.context) ?? [];
-        starts.push({ at: Date.now(), navigation: info.navigation });
+        starts.push({ at: Date.now(), navigation: info.navigation, url: info.url });
         this.startedIn.set(info.context, starts);
         let settle!: Pending['settle'];
         const finished = new Promise<string>((resolve, reject) => {
@@ -143,11 +153,16 @@ export class DownloadTracker {
    * (ms since the epoch), turned into a download. The browser can answer the
    * navigation before it reports the download, so an aborted one waits up to
    * `waitMs` for a download to start there. With `navigation`, only a
-   * download the browser names that navigation for (or none) counts.
+   * download the browser names that navigation for (or none) counts. With
+   * `urls`, only a download of one of those URLs counts: the navigation's
+   * own hops, since a browser can name a pending navigation for a download
+   * the page it leaves started.
    */
-  async turnedIntoDownload(context: string, since: number, cause: unknown, waitMs = DOWNLOAD_START_WAIT_MS, navigation?: string): Promise<boolean> {
+  async turnedIntoDownload(context: string, since: number, cause: unknown, { waitMs = DOWNLOAD_START_WAIT_MS, navigation, urls }: DownloadMatch = {}): Promise<boolean> {
     const started = (): boolean =>
-      this.startedIn.get(context)?.some((start) => start.at >= since && (navigation === undefined || start.navigation === null || start.navigation === navigation)) === true;
+      this.startedIn
+        .get(context)
+        ?.some((start) => start.at >= since && (navigation === undefined || start.navigation === null || start.navigation === navigation) && (urls === undefined || urls.has(withoutFragment(start.url)))) === true;
     if (started()) return true;
     if (!(cause instanceof Error) || !ABORTED.test(cause.message)) return false;
     const until = Date.now() + waitMs;
@@ -269,6 +284,17 @@ export async function collectDownloads(
 /** A navigation the browser turned into a download, said as the web engine says it. */
 export function downloadStarting(url: string, cause: unknown): EngineError {
   return new EngineError('ENGINE_FAILURE', `navigation to ${url} failed: Download is starting`, { retryable: false, cause });
+}
+
+/** `url` without its fragment, which a request never carries, so a navigation's URL and its download's compare. */
+export function withoutFragment(url: string): string {
+  try {
+    const parsed = new URL(url);
+    parsed.hash = '';
+    return parsed.href;
+  } catch {
+    return url;
+  }
 }
 
 /** A download's artifact name: its number in the attempt and its suggested name, kept to letters, digits, dots, dashes, and underscores so it cannot become a path. */
