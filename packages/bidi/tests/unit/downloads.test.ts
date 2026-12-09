@@ -7,9 +7,19 @@ import { collectDownloads, downloadName, DownloadTracker, type DownloadSink } fr
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
 
 const scratch: string[] = [];
+const trackers: DownloadTracker[] = [];
 afterEach(() => {
+  // An ended attempt's download directory goes at the sweep the surface runs after the user context is gone.
+  for (const tracker of trackers.splice(0)) tracker.sweep();
   for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
+
+/** A tracker whose ended attempts' download directories are removed after the test. */
+function newTracker(belongs: ConstructorParameters<typeof DownloadTracker>[0]): DownloadTracker {
+  const tracker = new DownloadTracker(belongs);
+  trackers.push(tracker);
+  return tracker;
+}
 
 function tempDir(): string {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'bidi-downloads-test-'));
@@ -65,7 +75,7 @@ const begin = (download: string, extra: object = {}): object => ({ context: 'tab
 describe('DownloadTracker', () => {
   it("points the user context's downloads at a directory of the attempt's, and removes it at the end", async () => {
     const browser = fakeBrowser();
-    const tracker = new DownloadTracker(() => true);
+    const tracker = newTracker(() => true);
     await tracker.allow(browser.connection, 'mine');
     const { params } = browser.sent.find((each) => each.method === 'browser.setDownloadBehavior')!;
     const folder = (params as { downloadBehavior: { destinationFolder: string } }).downloadBehavior.destinationFolder;
@@ -80,7 +90,7 @@ describe('DownloadTracker', () => {
 
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('keeps a download directory it cannot remove for the next sweep', async () => {
     const browser = fakeBrowser();
-    const tracker = new DownloadTracker(() => true);
+    const tracker = newTracker(() => true);
     await tracker.allow(browser.connection, 'mine');
     const { params } = browser.sent.find((each) => each.method === 'browser.setDownloadBehavior')!;
     const folder = (params as { downloadBehavior: { destinationFolder: string } }).downloadBehavior.destinationFolder;
@@ -102,7 +112,7 @@ describe('DownloadTracker', () => {
 
   it('saves the downloads a trigger starts as artifacts, in start order, and only the attempt\'s', async () => {
     const browser = fakeBrowser();
-    const tracker = new DownloadTracker((origin) => origin.userContext === 'mine');
+    const tracker = newTracker((origin) => origin.userContext === 'mine');
     tracker.follow(browser.connection);
     const saved = tempDir();
     const artifacts = tempDir();
@@ -132,7 +142,7 @@ describe('DownloadTracker', () => {
 
   it('takes the downloads of every tab of the attempt, a background one included, as the web engine does', async () => {
     const browser = fakeBrowser();
-    const tracker = new DownloadTracker((origin) => origin.userContext === 'mine');
+    const tracker = newTracker((origin) => origin.userContext === 'mine');
     tracker.follow(browser.connection);
     const saved = tempDir();
     writeFileSync(path.join(saved, 'background'), 'background tab');
@@ -158,7 +168,7 @@ describe('DownloadTracker', () => {
 
   it("saves a leased browser's downloads in its provider's folder and reads them through the provider", async () => {
     const browser = fakeBrowser();
-    const tracker = new DownloadTracker(() => true);
+    const tracker = newTracker(() => true);
     tracker.follow(browser.connection);
     const reads: string[] = [];
     const remote = {
@@ -190,7 +200,7 @@ describe('DownloadTracker', () => {
 
   it('writes nothing from a provider read that finished after the wait timed out, and ends the read', async () => {
     const browser = fakeBrowser();
-    const tracker = new DownloadTracker(() => true);
+    const tracker = newTracker(() => true);
     tracker.follow(browser.connection);
     let finish: (bytes: Uint8Array) => void = () => undefined;
     let readSignal: AbortSignal | undefined;
@@ -229,7 +239,7 @@ describe('DownloadTracker', () => {
 
   it('says an attached browser saved the file where the runner cannot read it, when the file is not on this machine', async () => {
     const browser = fakeBrowser();
-    const tracker = new DownloadTracker(() => true);
+    const tracker = newTracker(() => true);
     tracker.follow(browser.connection);
     const sink = { ...sinkFor(tracker, tempDir()), attachedBrowser: true };
     const run = collectDownloads(
@@ -248,7 +258,7 @@ describe('DownloadTracker', () => {
 
   it("copies an attached browser's download only from the attempt's download folder, never another file of the runner's", async () => {
     const browser = fakeBrowser();
-    const tracker = new DownloadTracker(() => true);
+    const tracker = newTracker(() => true);
     tracker.follow(browser.connection);
     await tracker.allow(browser.connection, 'mine');
     const { params } = browser.sent.find((each) => each.method === 'browser.setDownloadBehavior')!;
@@ -285,7 +295,7 @@ describe('DownloadTracker', () => {
 
   it("takes a file whose name starts with two dots as in the attempt's download folder, and the folder's parent as outside it", async () => {
     const browser = fakeBrowser();
-    const tracker = new DownloadTracker(() => true);
+    const tracker = newTracker(() => true);
     tracker.follow(browser.connection);
     await tracker.allow(browser.connection, 'mine');
     const { params } = browser.sent.find((each) => each.method === 'browser.setDownloadBehavior')!;
@@ -301,7 +311,7 @@ describe('DownloadTracker', () => {
 
   it('fails with the browser canceling the download', async () => {
     const browser = fakeBrowser();
-    const tracker = new DownloadTracker(() => true);
+    const tracker = newTracker(() => true);
     tracker.follow(browser.connection);
     const run = collectDownloads(sinkFor(tracker, tempDir()), async () => {
       browser.emit('browsingContext.downloadWillBegin', begin('1'));
@@ -311,20 +321,20 @@ describe('DownloadTracker', () => {
   });
 
   it('says no download started when the trigger started none', async () => {
-    const tracker = new DownloadTracker(() => true);
+    const tracker = newTracker(() => true);
     tracker.follow(fakeBrowser().connection);
     const run = collectDownloads(sinkFor(tracker, tempDir()), async () => undefined, 1, operation(100), 'browser.waitForDownload');
     await expect(run).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/^no download started within 100ms; the trigger resolved after \d+ms$/) });
   });
 
   it('keeps the error of a trigger that failed', async () => {
-    const tracker = new DownloadTracker(() => true);
+    const tracker = newTracker(() => true);
     const run = collectDownloads(sinkFor(tracker, tempDir()), () => Promise.reject(new Error('the trigger broke')), 1, operation(1_000), 'browser.waitForDownload');
     await expect(run).rejects.toThrow('the trigger broke');
   });
 
   it('leaves downloads unsupported on a browser that refused the events', () => {
-    const tracker = new DownloadTracker(() => true);
+    const tracker = newTracker(() => true);
     tracker.refuseEvents(new Error('unknown event'));
     expect(() => tracker.watch(() => undefined)).toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY' }));
   });
@@ -345,7 +355,7 @@ describe('DownloadTracker', () => {
       close: () => undefined,
     };
     const connection = new BidiConnection(transport);
-    const tracker = new DownloadTracker(() => true);
+    const tracker = newTracker(() => true);
     await tracker.allow(connection, 'uc1');
     expect(() => tracker.watch(() => undefined)).toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY' }));
     tracker.clear();
@@ -362,7 +372,7 @@ describe('DownloadTracker', () => {
 
   it('tells a navigation that turned into a download from one that failed', async () => {
     const browser = fakeBrowser();
-    const tracker = new DownloadTracker(() => true);
+    const tracker = newTracker(() => true);
     tracker.follow(browser.connection);
     const since = Date.now();
     const aborted = new Error('browsingContext.navigate: unknown error: net::ERR_ABORTED');
@@ -375,7 +385,7 @@ describe('DownloadTracker', () => {
 
   it("counts only a download the browser names the navigation for, or none, as that navigation's", async () => {
     const browser = fakeBrowser();
-    const tracker = new DownloadTracker(() => true);
+    const tracker = newTracker(() => true);
     tracker.follow(browser.connection);
     const since = Date.now();
     browser.emit('browsingContext.downloadWillBegin', begin('1', { navigation: 'earlier' }));
@@ -388,7 +398,7 @@ describe('DownloadTracker', () => {
 
   it("counts only a download of one of the navigation's own URLs when they are given", async () => {
     const browser = fakeBrowser();
-    const tracker = new DownloadTracker(() => true);
+    const tracker = newTracker(() => true);
     tracker.follow(browser.connection);
     const since = Date.now();
     const failed = new Error('net::ERR_EMPTY_RESPONSE');
