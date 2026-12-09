@@ -1174,11 +1174,21 @@ test('needs db', async () => {});
 
       it('replays the read-only calls of one model turn with no model call, in the order the model made them', async () => {
         const ran: string[] = [];
-        const timed = (name: string, ms: number) => defineTool({
+        // The recorded lookup ends only after the stock check: on replay the gate is open, so each call ends as it starts.
+        const checked = gate();
+        const lookupItem = defineTool({
           inputSchema: z.object({ item: z.string() }),
           execute: async () => {
-            await new Promise((resolve) => setTimeout(resolve, ms));
-            ran.push(name);
+            await checked.promise;
+            ran.push('lookup_item');
+            return { stock: 3 };
+          },
+        }, { mutates: false });
+        const checkStock = defineTool({
+          inputSchema: z.object({ item: z.string() }),
+          execute: async () => {
+            ran.push('check_stock');
+            checked.open();
             return { stock: 3 };
           },
         }, { mutates: false });
@@ -1198,7 +1208,7 @@ test('needs db', async () => {});
           engine: createFakeEngine({ scene: shop }).engine,
           model,
           // The first call ends last, so its place comes from when it started.
-          tools: () => ({ lookup_item: timed('lookup_item', 80), check_stock: timed('check_stock', 10) }),
+          tools: () => ({ lookup_item: lookupItem, check_stock: checkStock }),
           instruction: 'buy the book',
           done: (session) => session.screen.getByRole('status', 'Paid').waitFor(),
         });
