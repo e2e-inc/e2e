@@ -252,7 +252,8 @@ export class Keyboard {
 
   async down(name: string): Promise<void> {
     if (await this.devtoolsKey(name, 'down')) return;
-    const value = this.valueFor(name);
+    // A key already down repeats as it went down, whatever Shift did since: its release has one value to clear.
+    const value = this.downValues.get(name) ?? this.valueFor(name);
     await this.send([{ type: 'keyDown', value }]);
     this.held.add(value);
     this.downValues.set(name, value);

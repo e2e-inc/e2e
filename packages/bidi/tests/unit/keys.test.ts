@@ -126,6 +126,16 @@ describe('Keyboard keys', () => {
     expect(keyValues(sent)).toEqual(['keyDown \uE056', 'keyDown \uE008', 'keyUp \uE056']);
   });
 
+  it('repeats a numpad key that is down as it went down, so its release clears it, whatever Shift did since', async () => {
+    const { keys, sent } = recordingKeyboard();
+    await keys.down('Numpad1');
+    await keys.down('Shift');
+    await keys.down('Numpad1');
+    await keys.up('Numpad1');
+    await keys.up('Shift');
+    expect(keyValues(sent)).toEqual(['keyDown \uE056', 'keyDown \uE008', 'keyDown \uE056', 'keyUp \uE056', 'keyUp \uE008']);
+  });
+
   it('presses a key with no WebDriver key code through the DevTools protocol', async () => {
     const { keys, sent } = recordingKeyboard();
     await keys.press('AudioVolumeMute');
