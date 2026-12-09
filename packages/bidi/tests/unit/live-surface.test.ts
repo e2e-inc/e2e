@@ -94,6 +94,24 @@ describe('surfaceOf', () => {
     await surface.dispose(cleanup);
   });
 
+  it('refuses the tab and user context ids once the browser is gone, as it refuses commands', async () => {
+    const fake = fakeBrowser();
+    vi.mocked(attachBrowser).mockResolvedValue(fake.browser);
+    const surface = new BidiSurface(resolveOptions({ connect: { cdpEndpoint: () => 'ws://127.0.0.1:9' } }));
+    const handle = {} as EngineHandle;
+    registerSurface(handle, surface);
+    await surface.init(initInfo);
+    await surface.startAttempt(attempt);
+    const live = surfaceOf(handle)!;
+    expect(live.context()).toBe('tab1');
+    (fake.browser as { running: boolean }).running = false;
+    expect(() => live.context()).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
+    expect(() => live.userContext()).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
+    (fake.browser as { running: boolean }).running = true;
+    await surface.endAttempt(cleanup);
+    await surface.dispose(cleanup);
+  });
+
   it('refuses commands and listeners once the attempt ended, and stops the listeners the attempt added', async () => {
     const fake = fakeBrowser();
     vi.mocked(attachBrowser).mockResolvedValue(fake.browser);

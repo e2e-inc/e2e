@@ -50,6 +50,8 @@ export function surfaceOf(engine: EngineHandle): BidiLiveSurface | undefined {
   const identity = surface.attemptIdentity();
   const bound = (): BidiSurface => {
     surface.requireAttemptIdentity(identity);
+    // The ids a gone browser had name nothing: every accessor fails as `send` does.
+    surface.attemptConnection();
     return surface;
   };
   return {
