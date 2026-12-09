@@ -264,7 +264,7 @@ export interface OperationContext {
 | --- | --- |
 | `screen` | The [screen](#screens) the call reads or acts on: an id `screens.list` gave, or `FIRST_SCREEN`. Omitted, the call goes to the active screen. Only an engine that declares `screens` receives one. |
 | `signal` | Aborts when the attempt, or the hook running the call, ends. It does not abort at `timeoutMs`: bound each call by that budget yourself. |
-| `timeoutMs` | The operation budget left when the call starts. A waiting call's last locate or read can get more than its deadline leaves: as long as the slowest one it has seen. |
+| `timeoutMs` | The operation budget left when the call starts. A waiting call's last locate or read can get more than its deadline leaves: as long as the slowest one it has seen. Always finite, at most 2147483647 ms. |
 | `origin` | `'test'` for a test's own deterministic step, `'agent'` for the agent acting on a screen it observed. A deterministic step verifies its outcome with `expect`, so an engine may act as soon as the target holds still. An agent reads the screen right after acting, so an engine may wait for the transition to end first. |
 
 ### Capabilities
