@@ -1515,7 +1515,35 @@ describe('DesktopSurface: keys', () => {
   it('presses keys as driver combos into the window of the launched process, without physical input', async () => {
     const { surface, fake } = await launched({});
     await surface.pressKey('ControlOrMeta+a', operation());
-    expect(last(fake, 'press')).toEqual({ pid: fake.pid, windowId: 'w-mine', combo: 'cmd+a', physical: false, inputId: expect.any(Number), timeoutMs: expect.any(Number) });
+    expect(last(fake, 'press')).toEqual({ pid: fake.pid, windowId: 'w-mine', combo: 'cmd+a', physical: false, inputId: expect.any(Number), clipboardHolder: expect.any(Number), timeoutMs: expect.any(Number) });
+  });
+
+  it("names itself to the driver's clipboard keeper on every key, and releases the clipboard before the app quits", async () => {
+    const appRanAtRelease: boolean[] = [];
+    const release: Scripted = (driver) => {
+      appRanAtRelease.push(alive(driver.pid));
+      return ok({ restored: true });
+    };
+    const { surface, fake } = await launched({ releaseClipboard: [release] });
+    await surface.pressKey('ControlOrMeta+c', operation());
+    await surface.pressKey('ControlOrMeta+v', operation());
+    const presses = fake.of('press').map((call) => call.args[0] as { clipboardHolder?: number; inputId: number });
+    const holder = presses[0]?.clipboardHolder;
+    expect(presses.map((press) => press.clipboardHolder)).toEqual([expect.any(Number), holder]);
+    // The holder is no key's input id, so cancelling a key's input never names it.
+    expect(presses.map((press) => press.inputId)).not.toContain(holder);
+    await surface.endAttempt({ signal, timeoutMs: 5_000 });
+    expect(fake.of('releaseClipboard').map((call) => call.args[0])).toEqual([holder]);
+    // Released while the app still ran: an app that quits first hands the pasteboard the data it promised, a newer write.
+    expect(appRanAtRelease).toEqual([true]);
+  });
+
+  it('logs a clipboard that could not be put back, and still quits the app', async () => {
+    const { surface, fake, logs } = await launched({ releaseClipboard: [failure('ACTION_FAILED', 'not_delivered', 'the clipboard held before the session\'s Copy or Cut could not be put back')] });
+    await surface.pressKey('ControlOrMeta+c', operation());
+    await surface.endAttempt({ signal, timeoutMs: 5_000 });
+    expect(logs).toContainEqual(expect.stringMatching(/could not be put back/));
+    expect(await gone(fake.pid)).toBe(true);
   });
 
   it('presses keys through the real keyboard with physicalInput', async () => {
