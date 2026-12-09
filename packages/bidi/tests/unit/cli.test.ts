@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { main, type InstallRequest } from '../../src/cli.ts';
 
 /** Runs `e2e-bidi` with recorded output, a fake installer, and a fake system-dependency install that exits with `depsCode`. */
-async function run(args: readonly string[], { depsCode = 0, fail }: { depsCode?: number; fail?: Error } = {}) {
+async function run(args: readonly string[], { depsCode = 0, fail, signal, onDeps }: { depsCode?: number; fail?: Error; signal?: AbortSignal; onDeps?: () => void } = {}) {
   const installed: InstallRequest[] = [];
   const deps: (readonly string[])[] = [];
   let stdout = '';
@@ -17,6 +17,7 @@ async function run(args: readonly string[], { depsCode = 0, fail }: { depsCode?:
     },
     installDeps: async (browsers) => {
       deps.push(browsers);
+      onDeps?.();
       return depsCode;
     },
     install: async (request, log) => {
@@ -25,7 +26,7 @@ async function run(args: readonly string[], { depsCode = 0, fail }: { depsCode?:
       log(`downloading ${request.browser}`);
       return `${request.browser} ${request.headed ? 'headed' : 'headless'} is installed`;
     },
-  });
+  }, signal);
   return { code, installed, deps, stdout, stderr };
 }
 
@@ -63,6 +64,12 @@ describe('e2e-bidi', () => {
     const failed = await run(['install', 'firefox'], { fail: new InfrastructureError('BROWSER_INSTALL_FAILED', 'Firefox 161.0.1 has SHA-256 0, expected 1') });
     expect(failed).toMatchObject({ code: 1, stderr: 'Firefox 161.0.1 has SHA-256 0, expected 1\n' });
     expect((await run(['install'], { fail: new InfrastructureError('CANCELLED', 'installing was cancelled') })).code).toBe(130);
+  });
+
+  it('downloads nothing after an interrupt that came while the system dependencies installed, and exits 130', async () => {
+    const interrupted = new AbortController();
+    const result = await run(['install', '--with-deps'], { signal: interrupted.signal, onDeps: () => interrupted.abort() });
+    expect(result).toMatchObject({ code: 130, installed: [], stderr: 'installing was cancelled\n' });
   });
 
   it.each([[['--help']], [['help']], [['install', 'firefox', '-h']]])('prints usage for %j without installing anything', async (args) => {

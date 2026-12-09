@@ -94,6 +94,11 @@ export async function main(args: readonly string[], io: CliIo = PROCESS_IO, sign
       return code;
     }
   }
+  // An interrupt that came while the system dependencies installed has fired already: no listener added now would hear it.
+  if (signal?.aborted === true) {
+    io.stderr('installing was cancelled\n');
+    return 130;
+  }
   const controller = new AbortController();
   const stop = (): void => controller.abort();
   signal?.addEventListener('abort', stop, { once: true });
