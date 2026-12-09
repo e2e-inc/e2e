@@ -151,6 +151,9 @@ it('runs the argent-cloud package\'s client from the cache as sim-remote when SI
 
 it('shares one copy of the client between acquires in parallel', async () => {
   await packageClient();
+  // Each copy looks the client up once: a second lookup is a second copy.
+  const lookup = vi.fn(client.binaryPath);
+  client.binaryPath = lookup;
   const acquire = () => argent({ device: 'iPhone 99' }).acquire(request({}, { SIM_REMOTE_BIN: undefined, PATH: '/usr/bin:/bin' }));
   const results = await Promise.allSettled([acquire(), acquire()]);
   expect(results).toEqual([
@@ -159,6 +162,7 @@ it('shares one copy of the client between acquires in parallel', async () => {
   ]);
   expect((await recorded()).filter((call) => call.startsWith('login '))).toHaveLength(2);
   expect(await readdir(path.join(cache(), 'sim-remote-9.9.9'))).toEqual(['sim-remote']);
+  expect(lookup).toHaveBeenCalledTimes(1);
 });
 
 it('refuses a machine the argent-cloud package has no client for as a configuration error, before leasing', async () => {
@@ -245,6 +249,10 @@ it('creates its cache private to this user under a umask that lets the group wri
   } finally {
     process.umask(umask);
   }
+  expect((await stat(cache())).mode & 0o777).toBe(0o700);
+  // A cache an earlier version left group-writable is made private too.
+  await chmod(cache(), 0o775);
+  await expect(argent().acquire(request())).rejects.toThrow(/could not download/);
   expect((await stat(cache())).mode & 0o777).toBe(0o700);
 });
 
