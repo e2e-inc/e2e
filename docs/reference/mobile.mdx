@@ -647,11 +647,14 @@ await app.open();
 - When the test ends, e2e puts back the locale the device had before the
   test's first `setLocale`, or resets it when there was none. The members
   of a serial group share one attempt, so there it's put back when the
-  group ends. On iOS that
-  is one `AppleLanguages` entry, so a simulator with a list of preferred
-  languages keeps only the first. A restore that fails is a cleanup failure
-  of the test, and e2e tries it again when the next test on that device
-  ends.
+  group ends.
+- The restore puts back one locale. On iOS it's the old region setting
+  (`AppleLocale`), which also becomes the only language, so `AppleLanguages
+  ['en-GB']` with `AppleLocale` `en_US` comes back as `en-US`. On Android
+  it's the first locale of the system list.
+- A restore that fails is a cleanup failure of the test. e2e tries it again
+  before the next test on that device starts, and that test fails to start
+  if it fails again. When the worker stops instead, e2e tries once more.
 - An app shows only the languages it ships. For any other locale it falls
   back to its development language.
 
