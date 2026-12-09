@@ -134,6 +134,7 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
   const answer = await by(pageRead(walk.tab.connection, browsingContext, options, walk.selectors, walk.roles === true, walk.labels === true, walk.narrow ?? null), deadline, framePath.length === 0 ? 'the page did not answer the read in time' : 'a frame did not answer the read in time');
   const invalid = Object.entries(answer.invalid)[0];
   if (invalid !== undefined) throw selectorError(invalid[0], invalid[1]);
+  if (answer.unlistedMatch === true) throw new NarrowMiss();
   const { nodes } = answer;
   const ids = [...answer.ids];
   if (!Array.isArray(ids) || ids.length !== nodes.length || nodes.length === 0) throw stale('the page had no document to read');

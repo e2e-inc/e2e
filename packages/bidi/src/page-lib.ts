@@ -257,6 +257,12 @@ export interface ReadAnswer {
   readonly roles?: { readonly hidden: string[]; readonly mixedChecked: string[]; readonly mixedPressed: string[] };
   /** With `labels`, the labels of each element the reader found labelled, by id, in Playwright's label precedence (`in-page/label-precedence.ts`). */
   readonly labels?: Record<string, string[]>;
+  /**
+   * With `narrow`, whether an element a selector matched is not listed. The
+   * whole read lists every one it reaches, so only it can tell one it does
+   * not reach (inside an `<iframe>` element) from one the narrowed walk missed.
+   */
+  readonly unlistedMatch?: boolean;
 }
 
 /** The library as one expression. */
@@ -355,6 +361,7 @@ const LIBRARY = `(() => {
         counts,
         invalid,
       };
+      if (only !== undefined) meta.unlistedMatch = [...keep].some((el) => !listed.has(el[REF_KEY]));
       const registry = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})];
       if (roles) {
         const found = roleStates(read.ids.map((id) => registry?.get(id)?.deref()), read.nodes.map((node) => node.role));

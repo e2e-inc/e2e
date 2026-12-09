@@ -47,6 +47,7 @@ const PAGE = `<!doctype html><html><head><title>narrow</title><meta name="m" dat
 <script>
   document.getElementById('open-host').attachShadow({ mode: 'open' }).innerHTML = '<p class="shadow-open" data-testid="shadow-open">open shadow</p><b>open bold</b>';
   document.getElementById('closed-host').attachShadow({ mode: 'closed' }).innerHTML = '<p class="shadow-closed" data-testid="shadow-closed">closed shadow</p>';
+  document.getElementById('f').appendChild(document.createElement('em')).className = 'iframe-child';
   document.getElementById('slot-host').attachShadow({ mode: 'open' }).innerHTML = '<div style="display:none"><slot name="s"></slot></div>';
 </script>
 </body></html>`;
@@ -153,9 +154,15 @@ const NARROWED: readonly LocatorExpression[] = [
 /**
  * Shapes the narrowed read starts and the whole read answers: a selector
  * searched from a test id's matches reaches elements the narrowed read did
- * not list, since the page runs no test id query.
+ * not list, since the page runs no test id query, and a
+ * match inside an `<iframe>` element, which no read lists, is one only the
+ * whole read can tell apart from one the narrowed walk missed.
  */
-const FALLS_BACK: readonly LocatorExpression[] = [css('b', testId('row-1')), { kind: 'filter', source: css('ul'), has: css('b', testId('row-1')) }];
+const FALLS_BACK: readonly LocatorExpression[] = [
+  css('b', testId('row-1')),
+  { kind: 'filter', source: css('ul'), has: css('b', testId('row-1')) },
+  css('.iframe-child'),
+];
 
 /** Shapes that read the whole page: a role, text, or label query reads the tree around its matches, and a frame reads its document. */
 const WHOLE: readonly LocatorExpression[] = [
