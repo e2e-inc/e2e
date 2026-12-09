@@ -148,9 +148,10 @@ export interface PageLibrary {
    * Reads the document; with `selectors`, also the ids of the elements each
    * one matches, with `roles`, what a role query reads beyond the tree
    * (`ReadAnswer.roles`), and with `labels`, the labels a label query for a
-   * pattern searches (`ReadAnswer.labels`).
+   * pattern searches (`ReadAnswer.labels`). With `narrow`, the read lists
+   * only what a locator can answer with (`Narrow`).
    */
-  read(options: ReadOptions, selectors: readonly string[], roles: boolean, labels: boolean): ReadAnswer;
+  read(options: ReadOptions, selectors: readonly string[], roles: boolean, labels: boolean, narrow: Narrow | null): ReadAnswer;
   /**
    * For each query, the elements its selector matches searched from each
    * element a read stamped with an id in its scopes, as Playwright searches
@@ -215,6 +216,18 @@ export interface ScopedMatches {
   readonly ids: string[];
   readonly unlisted: number;
   readonly invalid?: string;
+}
+
+/**
+ * What a read narrowed to a locator's candidates lists, beside the root:
+ * the elements `selectors` matched, the ones each chain reaches (its first
+ * selector from the document, each next one from the matches before it, as
+ * Playwright runs `a >> b`), and with `testIds` every element with a test
+ * id, each only if the whole read would list it.
+ */
+export interface Narrow {
+  readonly chains: readonly (readonly string[])[];
+  readonly testIds: boolean;
 }
 
 export interface ReadOptions {
@@ -290,7 +303,7 @@ const LIBRARY = `(() => {
   const REF_KEY = Symbol.for('e2e.observation.ref');
   const NO_ROOT = ${JSON.stringify(NO_ROOT_ELEMENT)};
   return {
-    read(options, selectors, roles, labels) {
+    read(options, selectors, roles, labels, narrow) {
       if (document.documentElement === null) throw new Error(NO_ROOT);
       // No prototype: __proto__ is a selector too, and an entry like any other.
       const matched = Object.create(null);
@@ -304,7 +317,25 @@ const LIBRARY = `(() => {
           invalid[selector] = error instanceof Error ? error.message : String(error);
         }
       }
-      const read = readSemantics(document.documentElement, { ...options, registry: ${JSON.stringify(REGISTRY_KEY)}, keep });
+      let only;
+      if (narrow !== null && narrow !== undefined) {
+        const elements = new Set(keep);
+        for (const [first, ...rest] of narrow.chains) {
+          let reached = matched[first];
+          for (const selector of rest) {
+            if (reached === undefined || reached.length === 0) break;
+            try {
+              reached = querySelectorAll(selector, document, reached);
+            } catch {
+              // The scoped query the locate sends next reports the selector the page refused.
+              break;
+            }
+            for (const el of reached) elements.add(el);
+          }
+        }
+        only = { elements, testIds: narrow.testIds };
+      }
+      const read = readSemantics(document.documentElement, { ...options, registry: ${JSON.stringify(REGISTRY_KEY)}, keep, ...(only === undefined ? {} : { only }) });
       const listed = new Set(read.ids);
       const selected = Object.create(null);
       const counts = Object.create(null);
@@ -519,8 +550,8 @@ export async function focusedFrame(connection: BidiConnection, context: string):
 }
 
 /** Reads one document of a browsing context. */
-export async function pageRead(connection: BidiConnection, context: string, options: ReadOptions, selectors: readonly string[], roles = false, labels = false): Promise<ReadAnswer> {
-  const result = await callFunction(connection, context, 'read', [options, selectors, roles, labels]);
+export async function pageRead(connection: BidiConnection, context: string, options: ReadOptions, selectors: readonly string[], roles = false, labels = false, narrow: Narrow | null = null): Promise<ReadAnswer> {
+  const result = await callFunction(connection, context, 'read', [options, selectors, roles, labels, narrow]);
   const items = result.type === 'array' && Array.isArray(result.value) ? (result.value as RemoteValue[]) : [];
   const first = items[0];
   if (first?.type !== 'string' || typeof first.value !== 'string') throw new PageCallError('the page answered the read with no data');

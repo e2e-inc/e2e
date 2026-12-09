@@ -654,6 +654,6 @@ describe('locateInTab', () => {
     const page = fakePage({ top: { nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'button', name: 'Go' })], ids: ['1', '2'], truncated: true } });
     const { nodes, screen } = await locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), button, Date.now() + 5_000);
     expect(nodes.map((found) => found.name)).toEqual(['Go']);
-    expect(screen.truncated).toBe(true);
+    expect(screen?.truncated).toBe(true);
   });
 });

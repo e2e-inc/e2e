@@ -5,7 +5,9 @@
  * `observe` reads the observation projection and enters frames on the app's
  * site; `locate` reads every element with the single-node projection and
  * resolves the expression over that tree with core's resolver, entering a
- * frame only for a `frame` expression.
+ * frame only for a `frame` expression. A locator that reads no node's role,
+ * name, or text first reads only the elements it can answer with
+ * (`narrowFor`), and reads the whole page when that cannot answer exactly.
  */
 
 import {
@@ -24,7 +26,7 @@ import {
 } from '@e2e-dev/core/engine';
 import { frameGone, stale, unsupported } from './errors.ts';
 import { assembleTree, SECURE_FIELD_SELECTOR, type FrameChild } from '@e2e-dev/dom';
-import { pageCall, pageRead, type ReadAnswer, type ReadOptions, type ScopedMatches } from './page-lib.ts';
+import { pageCall, pageRead, type Narrow, type ReadAnswer, type ReadOptions, type ScopedMatches } from './page-lib.ts';
 import { MAX_FRAME_DEPTH, ROOT_ID, type Tab } from './tab.ts';
 import { BidiClosedError, BidiError } from './protocol/connection.ts';
 
@@ -92,6 +94,8 @@ interface Walk {
   readonly roles?: boolean;
   /** Whether the page also reports `Captured.patternLabels`: only a locate with a label query for a regular expression or a substring asks. */
   readonly labels?: boolean;
+  /** Lists only what a locator can answer with (`narrowFor`); a locate only. */
+  readonly narrow?: Narrow;
   readonly deadline: number;
 }
 
@@ -127,7 +131,7 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
         ? { kind: 'tree', maxNodes: budget, idSeed: walk.context.reserveIds(budget), nameLimit: OBSERVED_NAME_LIMIT, textLimit: OBSERVED_TEXT_LIMIT }
         : { kind: 'all', maxNodes: budget, idSeed: walk.context.reserveIds(budget) },
   };
-  const answer = await by(pageRead(walk.tab.connection, browsingContext, options, walk.selectors, walk.roles === true, walk.labels === true), deadline, framePath.length === 0 ? 'the page did not answer the read in time' : 'a frame did not answer the read in time');
+  const answer = await by(pageRead(walk.tab.connection, browsingContext, options, walk.selectors, walk.roles === true, walk.labels === true, walk.narrow ?? null), deadline, framePath.length === 0 ? 'the page did not answer the read in time' : 'a frame did not answer the read in time');
   const invalid = Object.entries(answer.invalid)[0];
   if (invalid !== undefined) throw selectorError(invalid[0], invalid[1]);
   const { nodes } = answer;
@@ -394,7 +398,7 @@ type ScopedSearch = (browsingContext: string, selector: string, scopes: readonly
  * the two calls, and a scope that left the document too: both are stale,
  * and the locate reads again.
  */
-function scopedSearch(tab: Tab): ScopedSearch {
+function scopedSearch(tab: Tab, narrowed: boolean): ScopedSearch {
   interface Pending {
     readonly selector: string;
     readonly scopes: readonly string[];
@@ -417,7 +421,8 @@ function scopedSearch(tab: Tab): ScopedSearch {
       const answer = answers?.[position];
       if (answer === undefined) each.reject(stale('the page answered the scoped selector queries in part'));
       else if (answer.invalid !== undefined) each.reject(selectorError(each.selector, answer.invalid));
-      else if (answer.unlisted > 0) each.reject(stale('the page changed between the read and the scoped selector query'));
+      // A narrowed read leaves unlisted what the whole read would list: only the whole read can tell a change from that.
+      else if (answer.unlisted > 0) each.reject(narrowed ? new NarrowMiss() : stale('the page changed between the read and the scoped selector query'));
       else each.resolve(new Set(answer.ids.map((id) => (top && id === tab.rootPageId ? ROOT_ID : id))));
     });
   };
@@ -557,26 +562,112 @@ function provenAbsent(expression: LocatorExpression, counts: Readonly<Record<str
 const FRAME_MARK = '\u0000frame:';
 
 /**
- * Resolves an expression in the tab. Every element is read once, every
- * selector queried in the same pass, and core's resolver answers over that
- * tree. A `frame` part is resolved first, by finding its iframes and
- * resolving its source among their documents' nodes, and stands in the
- * expression as a selector whose matches are those nodes.
+ * A narrowed read that cannot answer exactly: the page found an element it
+ * did not list, which the whole read may list. The locate reads the whole
+ * page instead.
  */
-export async function locateInTab(tab: Tab, context: ReadContext, expression: LocatorExpression, deadline: number): Promise<{ readonly nodes: readonly SemanticNode[]; readonly screen: EngineSnapshot }> {
+class NarrowMiss extends Error {
+  constructor() {
+    super('the narrowed read left out an element the locator reached');
+    this.name = 'NarrowMiss';
+  }
+}
+
+/**
+ * The selectors of a scoped selector run in turn, as the page runs them
+ * from the document (`Narrow.chains`): a position or a filter on a scope
+ * keeps some of its source's matches, so the chain runs from all of them,
+ * which reaches at least what the scope's matches reach for a plain CSS
+ * selector. Undefined for a scope that is no selector chain.
+ */
+function chainOf(part: LocatorExpression): string[] | undefined {
+  switch (part.kind) {
+    case 'selector':
+      if (part.scope === undefined) return [part.selector];
+      return chainOf(part.scope)?.concat(part.selector);
+    case 'index':
+    case 'filter':
+      return chainOf(part.source);
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * What a locate can read in place of the whole page (`Narrow`), or
+ * undefined when it reads every node: a frame, and a role, text, label,
+ * placeholder, or value query, read the tree around their matches. Every
+ * other part answers with elements a selector or a test id names, so a read
+ * of those alone, in the whole read's order and with its flags, resolves as
+ * the whole read does. A page query that reaches an element the narrowed
+ * read left out (`NarrowMiss`) sends the locate to the whole read.
+ */
+function narrowFor(expression: LocatorExpression): Narrow | undefined {
+  if (anyPart(expression, (part) => part.kind === 'frame' || (part.kind === 'query' && part.query.kind !== 'testId'))) return undefined;
+  const chains: string[][] = [];
+  anyPart(expression, (part) => {
+    const chain = part.kind === 'selector' && part.scope !== undefined ? chainOf(part) : undefined;
+    if (chain !== undefined) chains.push(chain);
+    return false;
+  });
+  return { chains, testIds: anyPart(expression, (part) => part.kind === 'query') };
+}
+
+/** What a locate answers: the nodes it matched, and the screen it read them on when it read the whole page. */
+export interface Located {
+  readonly nodes: readonly SemanticNode[];
+  readonly screen?: EngineSnapshot;
+}
+
+/**
+ * Resolves an expression in the tab: first on a read of only the elements
+ * it can answer with (`narrowFor`), else on the whole page. Each match is
+ * answered as one node, without the nodes under it, as `@e2e-dev/web`
+ * answers one. `whole` skips the narrowed read.
+ */
+export async function locateInTab(tab: Tab, context: ReadContext, expression: LocatorExpression, deadline: number, options: { readonly whole?: boolean } = {}): Promise<Located> {
+  const narrow = options.whole === true ? undefined : narrowFor(expression);
+  if (narrow !== undefined) {
+    try {
+      return { nodes: (await resolveInTab(tab, context, expression, deadline, narrow)).nodes };
+    } catch (cause) {
+      if (!(cause instanceof NarrowMiss)) throw cause;
+    }
+  }
+  return await resolveInTab(tab, context, expression, deadline, undefined);
+}
+
+/**
+ * Resolves an expression on one read of the tab. Every element is read once
+ * (with `narrow`, every element it can answer with), every selector queried
+ * in the same pass, and core's resolver answers over that tree. A `frame`
+ * part is resolved first, by finding its iframes and resolving its source
+ * among their documents' nodes, and stands in the expression as a selector
+ * whose matches are those nodes.
+ */
+async function resolveInTab(tab: Tab, context: ReadContext, expression: LocatorExpression, deadline: number, narrow: Narrow | undefined): Promise<Located> {
   const framed = hasFrame(expression);
   if (framed) framesAlong(expression);
   const selectors = [...readSelectors(expression, new Set())];
   const roles = anyPart(expression, isRoleQuery);
   const labels = anyPart(expression, isLabelPatternQuery);
-  const read = await capture({ tab, context, mode: 'all', enterFrames: framed, selectors, roles, labels, deadline }, tab.context, [], LOCATE_ID_BLOCK);
+  const read = await capture({ tab, context, mode: 'all', enterFrames: framed, selectors, roles, labels, ...(narrow === undefined ? {} : { narrow }), deadline }, tab.context, [], LOCATE_ID_BLOCK);
   const byId = new Map<string, SemanticNode>();
   const index = (node: SemanticNode): void => {
     byId.set(node.ref.id, node);
     for (const child of node.children ?? []) index(child);
   };
   index(read.tree);
-  const queryWithin = scopedSearch(tab);
+  const search = scopedSearch(tab, narrow !== undefined);
+  /** `search`; in a narrowed read, refusing an answer that names an element the read left out, which the whole read may list. */
+  const queryWithin: ScopedSearch =
+    narrow === undefined
+      ? search
+      : async (browsingContext, selector, scopes) => {
+          const found = await search(browsingContext, selector, scopes);
+          for (const id of found) if (!byId.has(id)) throw new NarrowMiss();
+          return found;
+        };
   const offTree = (node: SemanticNode): boolean => read.ariaHidden.has(node.ref.id);
   const answers = new Map<string, ReadonlySet<string>>();
   for (const [selector, ids] of read.selected) answers.set(selector, ids);
@@ -822,6 +913,9 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
   const nodes = resolveExpression(resolved, [read.tree], { textQuery: 'text', offTree, selector: answerIn(documentIn(resolved) ?? tab.context) });
   // A read that left a frame out (one that closed under it, stalled, or sits too deep) can leave the one match out: no match is not proof of absence, so the locator reads again until its deadline, unless the page counted no element its selectors match.
   if (read.truncated && nodes.length === 0 && !provenAbsent(expression, read.answer.counts, read.selected)) throw stale('the page was read only in part (a frame that changed under the read, did not answer, or is nested too deep), so no match does not show the element is absent');
+  const alone = nodes.map(({ children: _children, ...node }) => node);
+  // A narrowed read is no screen: it lists the candidates alone.
+  if (narrow !== undefined) return { nodes: alone };
   const screen: EngineSnapshot = { location: read.answer.href, root: read.tree, viewport: read.answer.viewport, ...(read.truncated ? { truncated: true } : {}) };
-  return { nodes, screen };
+  return { nodes: alone, screen };
 }

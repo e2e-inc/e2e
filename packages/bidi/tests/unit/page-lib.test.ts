@@ -42,7 +42,7 @@ describe('page library', () => {
       expect(declaration.length).toBeGreaterThan(0);
       expect(() => new Function(`return (${declaration});`)).not.toThrow();
     }
-    expect(read.args.map((arg) => arg.value)).toEqual(['read', JSON.stringify([options, ['#a'], false, false])]);
+    expect(read.args.map((arg) => arg.value)).toEqual(['read', JSON.stringify([options, ['#a'], false, false, null])]);
   });
 
   // A page may replace a built-in the library names (`window.Map = 1`); the library reads the copy the preload script took before the page's scripts ran.
