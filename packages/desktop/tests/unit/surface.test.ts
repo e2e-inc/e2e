@@ -1518,6 +1518,25 @@ describe('DesktopSurface: keys', () => {
     expect(last(fake, 'press')).toEqual({ pid: fake.pid, windowId: 'w-mine', combo: 'cmd+a', physical: false, inputId: expect.any(Number), timeoutMs: expect.any(Number) });
   });
 
+  it('keeps the text a background Copy took for the next Paste, never past the attempt', async () => {
+    const paste = (fake: FakeDriver) => (last<{ paste?: string }>(fake, 'press') ?? {}).paste;
+    const { surface, fake } = await launched({ press: [ok({}), ok({ copied: 'hello' }), ok({}), failure('ACTION_FAILED', 'not_delivered', 'no text is selected'), ok({})] });
+    await surface.pressKey('ControlOrMeta+v', operation());
+    expect(paste(fake)).toBeUndefined();
+    await surface.pressKey('ControlOrMeta+c', operation());
+    await surface.pressKey('ControlOrMeta+v', operation());
+    expect(paste(fake)).toBe('hello');
+    // A Copy that failed took nothing: the text copied before it stays.
+    await expect(surface.pressKey('ControlOrMeta+c', operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+    await surface.pressKey('ControlOrMeta+v', operation());
+    expect(paste(fake)).toBe('hello');
+    await surface.endAttempt({ signal, timeoutMs: 5_000 });
+    await startAttempt(surface);
+    await surface.restart(operation());
+    await surface.pressKey('ControlOrMeta+v', operation());
+    expect(paste(fake)).toBeUndefined();
+  });
+
   it('presses keys through the real keyboard with physicalInput', async () => {
     const { surface, fake } = await launched({}, { options: { physicalInput: true } });
     await surface.pressKey('Enter', operation());

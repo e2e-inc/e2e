@@ -9,7 +9,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { crc32, deflateSync } from 'node:zlib';
-import type { DesktopDriver, DriverError, Envelope, Launched, PointerTarget, RawWindow, RunningCopy } from '../../src/driver.ts';
+import type { DesktopDriver, DriverError, Envelope, Launched, PointerTarget, Pressed, RawWindow, RunningCopy } from '../../src/driver.ts';
 import type { RawSnapshot } from '../../src/nodes.ts';
 
 /** One scripted answer: an envelope, with what the fake does before it answers. */
@@ -181,7 +181,7 @@ export class FakeDriver implements DesktopDriver {
     return Promise.resolve({ ok: true, data: {} });
   }
 
-  press(options: Parameters<DesktopDriver['press']>[0]): Promise<Envelope<unknown>> {
+  press(options: Parameters<DesktopDriver['press']>[0]): Promise<Envelope<Pressed>> {
     return this.answer('press', [options], ok({}));
   }
 

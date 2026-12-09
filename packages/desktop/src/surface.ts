@@ -172,6 +172,11 @@ export class DesktopSurface {
   /** The app process the engine launched, its launch record, and the launches and quits of it. */
   private readonly appProcess = new AppProcess({ driver: () => this.driver, requireDriver: () => this.requireDriver(), onGone: () => this.forget() });
   private attempt: Attempt | undefined;
+  /**
+   * The text the attempt last copied or cut from an app in the background, which the driver does through accessibility
+   * and keeps off the system clipboard; a Paste into an app in the background inserts it. Never logged or reported.
+   */
+  private copied: string | undefined;
   /** The window a test made active with `window.activate()`, which every read and command then uses until it closes or the app quits. */
   private chosenWindow: string | undefined;
   /** Where a point is measured, for calls that name no screen and for each window a call named. */
@@ -262,6 +267,7 @@ export class DesktopSurface {
   async startAttempt(context: EngineAttemptContext): Promise<void> {
     if (this.attempt !== undefined) throw invalidState('an attempt is already running on this desktop engine');
     this.attempt = { artifactsDir: context.artifactsDir, screenshots: 0, ...(context.screen === undefined ? {} : { screen: context.screen }) };
+    this.copied = undefined;
     this.forget();
     context.environment({ platform: this.platform, 'desktop-driver': this.driverVersion });
   }
@@ -273,6 +279,7 @@ export class DesktopSurface {
    */
   async endAttempt(context: EngineCleanupContext): Promise<void> {
     this.attempt = undefined;
+    this.copied = undefined;
     this.forget();
     await this.appProcess.quit(context.signal, context.timeoutMs);
   }
@@ -286,6 +293,7 @@ export class DesktopSurface {
       await this.appProcess.close(quit);
       this.driver = undefined;
       this.attempt = undefined;
+      this.copied = undefined;
       this.forget();
     }
   }
@@ -1230,6 +1238,9 @@ export class DesktopSurface {
    * window, so the driver sends it only while the window named is that one.
    * With `physicalInput`, the driver brings the window forward and presses the key
    * on the real keyboard.
+   *
+   * On macOS without `physicalInput`, Select All, Copy, Cut, and Paste into an app in the background are done on its
+   * focused text through accessibility: the text a Copy or Cut takes is kept in `copied`, and a Paste inserts it.
    */
   private async sendKey(combo: string, window: string, label: string, operation: OperationContext, focusedRef?: string): Promise<void> {
     const pid = this.appProcess.pid;
@@ -1237,14 +1248,23 @@ export class DesktopSurface {
     const physical = this.options.physicalInput;
     // As for `tryRef`: a key still unsent once the call is given up is never sent.
     const inputId = this.requireDriver().inputId();
+    const paste = this.copied;
     try {
-      await this.input((driver, timeoutMs) => driver.press({ pid, windowId: window, combo, physical, inputId, timeoutMs, ...((focusedRef === undefined ? {} : { focusedRef }) satisfies Partial<PressOptions>) }), {
-        label,
-        input: true,
-        signal: operation.signal,
-        timeoutMs: operation.timeoutMs,
-        onCutOff: () => this.driver?.cancelInput(inputId),
-      });
+      const pressed = await this.input(
+        (driver, timeoutMs) =>
+          driver.press({
+            pid,
+            windowId: window,
+            combo,
+            physical,
+            inputId,
+            timeoutMs,
+            ...((focusedRef === undefined ? {} : { focusedRef }) satisfies Partial<PressOptions>),
+            ...((paste === undefined ? {} : { paste }) satisfies Partial<PressOptions>),
+          }),
+        { label, input: true, signal: operation.signal, timeoutMs: operation.timeoutMs, onCutOff: () => this.driver?.cancelInput(inputId) },
+      );
+      if (pressed.copied !== undefined) this.copied = pressed.copied;
     } catch (cause) {
       if (cause instanceof DriverFailure && cause.notDelivered && cause.details.cause === 'exact_window_focus_unconfirmed') {
         throw notActionable(`${label}: the window is not the app's key window, so a key sent to the app would land in another; nothing was sent`);

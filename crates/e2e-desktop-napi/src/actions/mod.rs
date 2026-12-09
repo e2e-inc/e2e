@@ -12,6 +12,7 @@ use crate::windows;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+mod edit;
 mod menus;
 mod pointer;
 mod scroll;
@@ -555,24 +556,47 @@ fn run(reference: &str, action: Action, deadline: Instant) -> Outcome<()> {
 /// out once `input_id` was cancelled or `deadline` passed.
 /// With `focused`, the key goes only while the element that ref names holds the app's focus: a window that came forward
 /// can open a sheet that takes it, and a locator's key must reach its own control.
-pub fn press(pid: i32, window: u32, combo: &str, physical: bool, focused: Option<&str>, input_id: Option<u32>, deadline: Instant) -> Outcome<()> {
+///
+/// Without physical input, Select All, Copy, Cut, and Paste into an app in the background are done on its focused text
+/// through accessibility (`edit`), since AppKit disables their menu items there. Paste inserts `paste`, the text the
+/// session copied last. Answers the text a Copy or Cut took that way.
+#[allow(clippy::too_many_arguments)]
+pub fn press(
+    pid: i32,
+    window: u32,
+    combo: &str,
+    physical: bool,
+    focused: Option<&str>,
+    paste: Option<&str>,
+    input_id: Option<u32>,
+    deadline: Instant,
+) -> Outcome<Option<String>> {
     let combo = input::parse_combo(combo)?;
     guarded(input_id, deadline, || {
         let element = windows::find(pid, window)?;
-        let route = if physical {
-            raise(pid, &element)?;
-            Route::Physical
-        } else {
-            // Before the focus checks: the menu scan takes time, in which a sheet can open and take the key.
-            background_shortcut(pid, &combo, deadline)?;
-            key_window(pid, &element)?;
-            Route::Process(pid)
-        };
         let control = match focused {
             Some(reference) => {
                 Some(refs::get(reference).ok_or_else(|| Failure::refused(codes::STALE_REF, format!("{reference} names no element of a recent snapshot")))?)
             }
             None => None,
+        };
+        let route = if physical {
+            raise(pid, &element)?;
+            Route::Physical
+        } else {
+            if let Some(edit) = edit::Edit::of(&combo)
+                && !frontmost(pid)?
+            {
+                // The edit acts on the focused text, which must be in the window the key is for.
+                key_window(pid, &element)?;
+                if let Some(copied) = edit::in_background(pid, edit, control.as_ref().map(|entry| &entry.element), paste, deadline)? {
+                    return Ok(copied);
+                }
+            }
+            // Before the focus checks: the menu scan takes time, in which a sheet can open and take the key.
+            background_shortcut(pid, &combo, deadline)?;
+            key_window(pid, &element)?;
+            Route::Process(pid)
         };
         // A key sent as physical input goes to whatever app is frontmost: the user may have switched apps since the raise,
         // while the app still names its own focused control. The window check waits on the app, so it comes first.
@@ -591,7 +615,8 @@ pub fn press(pid: i32, window: u32, combo: &str, physical: bool, focused: Option
             return Err(Failure::refused(codes::ACTION_FAILED, "another app came forward before the key was sent, so nothing was sent"));
         }
         go("press")?;
-        input::press(&combo, route).map_err(Failure::delivered)
+        input::press(&combo, route).map_err(Failure::delivered)?;
+        Ok(None)
     })
 }
 

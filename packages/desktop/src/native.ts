@@ -1,5 +1,5 @@
 // Written by `node scripts/native/build-native.ts desktop --types` from crates/e2e-desktop-napi. Do not edit.
-import type { Envelope, Launched, RawWindow, RunningCopy } from './driver.ts';
+import type { Envelope, Launched, Pressed, RawWindow, RunningCopy } from './driver.ts';
 import type { RawSnapshot } from './nodes.ts';
 
 /** One action on the element a ref names. */
@@ -87,8 +87,11 @@ export interface PointerTarget {
   content?: boolean
 }
 
-/** Presses a key combo into a window. */
-export declare function press(options: PressOptions): Promise<Envelope<unknown>>
+/**
+ * Presses a key combo into a window. A Copy or Cut done in an app in the background answers the text it took as
+ * `copied`, which is never put on the system clipboard.
+ */
+export declare function press(options: PressOptions): Promise<Envelope<Pressed>>
 
 export interface PressOptions {
   pid: number
@@ -98,6 +101,8 @@ export interface PressOptions {
   physical: boolean
   /** A ref whose element must still hold the app's focus when the key goes: a locator's control. */
   focusedRef?: string
+  /** The text a Paste into an app in the background inserts: what the session copied last. The system clipboard is never read. */
+  paste?: string
   /** Names this press, so `cancelInput` can stop it before it sends the key. */
   inputId?: number
   timeoutMs: number

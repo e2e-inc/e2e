@@ -295,6 +295,8 @@ pub struct PressOptions {
     pub physical: bool,
     /// A ref whose element must still hold the app's focus when the key goes: a locator's control.
     pub focused_ref: Option<String>,
+    /// The text a Paste into an app in the background inserts: what the session copied last. The system clipboard is never read.
+    pub paste: Option<String>,
     /// Names this press, so `cancelInput` can stop it before it sends the key.
     pub input_id: Option<u32>,
     pub timeout_ms: f64,
@@ -311,21 +313,26 @@ pub async fn check_combo(combo: String) -> Value {
     .await
 }
 
-/// Presses a key combo into a window.
-#[napi(ts_return_type = "Promise<Envelope<unknown>>")]
+/// Presses a key combo into a window. A Copy or Cut done in an app in the background answers the text it took as
+/// `copied`, which is never put on the system clipboard.
+#[napi(ts_return_type = "Promise<Envelope<Pressed>>")]
 pub async fn press(options: PressOptions) -> Value {
     let deadline = deadline(options.timeout_ms);
     blocking(move || {
-        actions::press(
+        let copied = actions::press(
             options.pid,
             window_id(&options.window_id)?,
             &options.combo,
             options.physical,
             options.focused_ref.as_deref(),
+            options.paste.as_deref(),
             options.input_id,
             deadline,
         )?;
-        Ok(serde_json::json!({}))
+        Ok(match copied {
+            Some(copied) => serde_json::json!({ "copied": copied }),
+            None => serde_json::json!({}),
+        })
     })
     .await
 }

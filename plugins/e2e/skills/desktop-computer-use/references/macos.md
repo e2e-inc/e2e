@@ -55,10 +55,18 @@ open_session {engine: {package: "@e2e-dev/desktop", options: {attach: true}}, ap
   background, an app disables the items that act on a window's content, such
   as Bold, Close, and Save: `press` fails, names the item, and sends nothing
   (before `@e2e-dev/desktop` 0.2.0, it succeeds and nothing happens). Open
-  the session with `headed: true` for those. Copy, Paste, Select All,
-  and other shortcuts the focused control handles do nothing, and `press`
-  still succeeds. Use `fill` in place of Select All and typing, or turn on
-  `physicalInput` and tell the user first.
+  the session with `headed: true` for those. Other shortcuts the focused
+  control handles, such as a SwiftUI button's, do nothing, and `press` still
+  succeeds; turn on `physicalInput` for those and tell the user first.
+- Select All, Copy, Cut, and Paste (`ControlOrMeta+a`, `+c`, `+x`, `+v`)
+  work in a text field in the background, from `@e2e-dev/desktop` 0.2.0.
+  They never touch the user's clipboard: Copy and Cut keep plain text for
+  this session, and Paste inserts what this session copied last; another
+  session cannot paste it. To paste the user's own text, `type` or `fill`
+  it. With
+  no text selected, nothing copied, or a password field, `press` fails and
+  sends nothing. In a headed session the app is in front, so these keys use
+  the user's clipboard: tell the user first.
 - The arrow keys, alone or with `Shift` or `ControlOrMeta`, move the cursor
   and select text, in the background too.
 - The menu bar is not in the tree. Trigger a menu item by its key shortcut.
