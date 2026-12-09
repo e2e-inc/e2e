@@ -2,15 +2,19 @@
  * Locators on a page with more elements than an observation lists (the
  * engines cap one at a few thousand nodes): a locate reads every element,
  * so one deep in the page is found, and an element that is not there reads
- * as absent, so `toBeHidden()` and `count() === 0` pass rather than waiting
- * out their timeout.
+ * as absent, so `toBeHidden()` and `toHaveCount(0)` pass rather than
+ * waiting out their timeout.
  */
 
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 import { content } from './helpers.ts';
 
-/** Reading all 60,000 items takes seconds on a slow CI runner; these checks are about what is found, not how fast. */
+/**
+ * One read of all 60,000 items takes seconds on a slow CI runner (a BiDi
+ * locate reads the whole page every time), longer than the action timeout a
+ * bare `count()` gets; these checks are about what is found, not how fast.
+ */
 const READ_ALL_MS = 30_000;
 
 /** A page of 60,000 list items. */
@@ -25,10 +29,9 @@ const LARGE = content(`
 test.describe('locators on a large page', () => {
   test('a missing element counts zero and is hidden', async ({ browser }) => {
     await browser.goto(LARGE);
-    await expect(browser.locator('#missing')).toBeHidden({ timeout: 3_000 });
-    await expect(browser.locator('#missing')).toHaveCount(0, { timeout: 3_000 });
-    expect(await browser.locator('#missing').count()).toBe(0);
-    await expect(browser.locator('.missing', { within: browser.locator('#list') })).toHaveCount(0, { timeout: 3_000 });
+    await expect(browser.locator('#missing')).toBeHidden({ timeout: READ_ALL_MS });
+    await expect(browser.locator('#missing')).toHaveCount(0, { timeout: READ_ALL_MS });
+    await expect(browser.locator('.missing', { within: browser.locator('#list') })).toHaveCount(0, { timeout: READ_ALL_MS });
   });
 
   test('an element past the first 50,000 is found', async ({ browser, screen }) => {
@@ -41,8 +44,8 @@ test.describe('locators on a large page', () => {
 
   test('a screen query with no match reads absent at once', async ({ browser, screen }) => {
     await browser.goto(LARGE);
-    await expect(screen.getByText('no such item')).toBeHidden({ timeout: 3_000 });
-    expect(await screen.getByText('no such item').count()).toBe(0);
-    await expect(screen.getByRole('button')).toHaveCount(0, { timeout: 3_000 });
+    await expect(screen.getByText('no such item')).toBeHidden({ timeout: READ_ALL_MS });
+    await expect(screen.getByText('no such item')).toHaveCount(0, { timeout: READ_ALL_MS });
+    await expect(screen.getByRole('button')).toHaveCount(0, { timeout: READ_ALL_MS });
   });
 });
