@@ -26,7 +26,7 @@ import {
 } from '@e2e-dev/core/engine';
 import { frameGone, stale, unsupported } from './errors.ts';
 import { assembleTree, SECURE_FIELD_SELECTOR, type FrameChild } from '@e2e-dev/dom';
-import { pageCall, pageRead, type Narrow, type ReadAnswer, type ReadOptions, type ScopedMatches } from './page-lib.ts';
+import { pageCall, pageRead, type Narrow, type NarrowStep, type ReadAnswer, type ReadOptions, type ScopedMatches } from './page-lib.ts';
 import { MAX_FRAME_DEPTH, ROOT_ID, type Tab } from './tab.ts';
 import { BidiClosedError, BidiError } from './protocol/connection.ts';
 
@@ -575,15 +575,21 @@ class NarrowMiss extends Error {
 }
 
 /**
- * The selectors of a scoped selector run in turn, as the page runs them
- * from the document (`Narrow.chains`); undefined when a scope is no
- * selector. A chain from a position or a filter is left out: run from all
- * of its source's matches, it could cost far more than the locate, so the
- * locate reads the whole page when that chain finds an element.
+ * The selectors and positions of a scoped selector, in the order the page
+ * runs them from the document (`Narrow.chains`); undefined when a scope is
+ * neither. A chain from a filter is left out: run from all of the filter's
+ * source matches, it could cost far more than the locate, so the locate
+ * reads the whole page when that chain finds an element.
  */
-function chainOf(part: LocatorExpression): string[] | undefined {
-  if (part.kind !== 'selector') return undefined;
-  return part.scope === undefined ? [part.selector] : chainOf(part.scope)?.concat(part.selector);
+function chainOf(part: LocatorExpression): NarrowStep[] | undefined {
+  switch (part.kind) {
+    case 'selector':
+      return part.scope === undefined ? [part.selector] : chainOf(part.scope)?.concat(part.selector);
+    case 'index':
+      return chainOf(part.source)?.concat({ index: part.index });
+    default:
+      return undefined;
+  }
 }
 
 /**
@@ -597,7 +603,7 @@ function chainOf(part: LocatorExpression): string[] | undefined {
  */
 function narrowFor(expression: LocatorExpression): Narrow | undefined {
   if (anyPart(expression, (part) => part.kind === 'frame' || (part.kind === 'query' && part.query.kind !== 'testId'))) return undefined;
-  const chains: string[][] = [];
+  const chains: NarrowStep[][] = [];
   anyPart(expression, (part) => {
     const chain = part.kind === 'selector' && part.scope !== undefined ? chainOf(part) : undefined;
     if (chain !== undefined) chains.push(chain);

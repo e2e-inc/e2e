@@ -116,6 +116,9 @@ const NARROWED: readonly LocatorExpression[] = [
   css('span', css('.box')),
   css('b', css('li')),
   css('.missing', css('#list')),
+  css('b', nth(css('li'), 3)),
+  css('b', nth(css('li'), 'last')),
+  css('b', nth(css('b', nth(css('li'), 'first')), 0)),
   css('b >> nth=1', css('li')),
   css('p', css('#open-host')),
   { kind: 'union', left: css('b'), right: css('li') },
@@ -152,7 +155,7 @@ const NARROWED: readonly LocatorExpression[] = [
 
 /**
  * Shapes the narrowed read starts and the whole read answers: a selector
- * searched from a test id's or a position's matches reaches elements the
+ * searched from a test id's or a filter's matches reaches elements the
  * narrowed read did not list, since the page runs no such chain, and a
  * match inside an `<iframe>` element, which no read lists, is one only the
  * whole read can tell apart from one the narrowed walk missed.
@@ -160,7 +163,7 @@ const NARROWED: readonly LocatorExpression[] = [
 const FALLS_BACK: readonly LocatorExpression[] = [
   css('b', testId('row-1')),
   { kind: 'filter', source: css('ul'), has: css('b', testId('row-1')) },
-  css('b', nth(css('li'), 3)),
+  css('b', { kind: 'filter', source: css('li'), hasText: text('four') }),
   css('.iframe-child'),
 ];
 

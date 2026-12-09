@@ -218,15 +218,19 @@ export interface ScopedMatches {
   readonly invalid?: string;
 }
 
+/** One step of a `Narrow` chain: a selector, or a position among the matches before it. */
+export type NarrowStep = string | { readonly index: number | 'first' | 'last' };
+
 /**
  * What a read narrowed to a locator's candidates lists, beside the root:
  * the elements `selectors` matched, the ones each chain reaches (its first
- * selector from the document, each next one from the matches before it, as
- * Playwright runs `a >> b`), and with `testIds` every element with a test
- * id, each only if the whole read would list it.
+ * selector from the document, each next selector from the matches before
+ * it, as Playwright runs `a >> b`, and each position picking one of them),
+ * and with `testIds` every element with a test id, each only if the whole
+ * read would list it.
  */
 export interface Narrow {
-  readonly chains: readonly (readonly string[])[];
+  readonly chains: readonly (readonly NarrowStep[])[];
   readonly testIds: boolean;
 }
 
@@ -330,6 +334,11 @@ const LIBRARY = `(() => {
           let reached = matched[first];
           for (const selector of rest) {
             if (reached === undefined || reached.length === 0) break;
+            if (typeof selector !== 'string') {
+              const at = selector.index === 'first' ? 0 : selector.index === 'last' ? reached.length - 1 : selector.index;
+              reached = at < reached.length ? [reached[at]] : [];
+              continue;
+            }
             try {
               reached = querySelectorAll(selector, document, reached);
             } catch {
