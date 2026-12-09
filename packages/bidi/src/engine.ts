@@ -149,7 +149,7 @@ function validateApp(app: EngineAppDeclaration, { targetName, fileApp }: EngineA
     if (app[key] !== undefined) throw new ConfigurationError('INVALID_CONFIG', `target "${targetName}" declares app.${key}, which describes an installed device app; a bidi() target opens app.url`);
   }
   if (app.url === undefined) throw new ConfigurationError('INVALID_CONFIG', `target "${targetName}" needs app.url: bidi() opens the app at a URL, such as app: { url: 'http://localhost:3000' }`);
-  if (fileApp === true) validateFileApp(targetName, options);
+  if (fileApp === true) validateFileApp(targetName, options, app);
   if (app.permissions !== undefined) validatePermissions(targetName, resolved.browser, app.permissions);
 }
 
@@ -158,9 +158,10 @@ function validateApp(app: EngineAppDeclaration, { targetName, fileApp }: EngineA
  * and the harness checks every file navigation against its own disk, so the
  * browser has to be one this engine launches here: a provider's runs
  * elsewhere, and `connect` attaches to one that may. A file has no origin
- * either, and `headers` and `basicAuth` always go to the app's.
+ * either, and `headers`, `basicAuth`, and `app.permissions` always go to the
+ * app's.
  */
-function validateFileApp(targetName: string, options: BidiOptions): void {
+function validateFileApp(targetName: string, options: BidiOptions, app: EngineAppDeclaration): void {
   const where = `target "${targetName}" opens a file app.url`;
   if (typeof options.browser === 'object' && options.browser !== null) {
     throw new ConfigurationError('INVALID_CONFIG', `${where}, which browser provider "${options.browser.name}" cannot read: its browsers run on another machine; serve the app over http(s), or launch the browser locally`);
@@ -171,6 +172,9 @@ function validateFileApp(targetName: string, options: BidiOptions): void {
   const credential = options.headers !== undefined ? 'headers' : options.basicAuth !== undefined ? 'basicAuth' : undefined;
   if (credential !== undefined) {
     throw new ConfigurationError('INVALID_CONFIG', `${where}, and bidi({ ${credential} }) always goes to the app's origin, which a file does not have; remove the option, or serve the app over http(s)`);
+  }
+  if (app.permissions !== undefined) {
+    throw new ConfigurationError('INVALID_CONFIG', `${where}, and bidi() sets app.permissions for the app's origin, which a file does not have; remove app.permissions, or serve the app over http(s)`);
   }
 }
 

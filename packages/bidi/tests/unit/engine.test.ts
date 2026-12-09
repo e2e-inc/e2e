@@ -9,6 +9,14 @@ describe('bidi()', () => {
   });
 });
 
+describe('bidi() file apps with permissions', () => {
+  it('refuses permissions for a file app, which has no origin to set them for', () => {
+    const engine = bidi();
+    expect(() => engine.validateApp?.({ url: 'file:///srv/site/index.html', permissions: { geolocation: 'grant' } }, { targetName: 'web', fileApp: true })).toThrow(/app\.permissions/);
+    expect(() => engine.validateApp?.({ url: 'http://localhost:3000', permissions: { geolocation: 'grant' } }, { targetName: 'web' })).not.toThrow();
+  });
+});
+
 describe('bidi() file apps on a browser elsewhere', () => {
   it('refuses a file app on a browser it attaches to with connect', () => {
     const engine = bidi({ connect: { cdpEndpoint: () => Promise.resolve('ws://127.0.0.1:9222/devtools/browser/x') } });
