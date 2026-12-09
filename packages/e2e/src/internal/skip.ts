@@ -27,21 +27,10 @@ class RuntimeSkip {
   }
 }
 
-/**
- * The skip cause a runtime skip reports: its own, or `explicit` for one with
- * none, which a copy of this package from before `test.fixme` throws.
- */
-export function runtimeSkipCause(skip: CaughtRuntimeSkip): SelfSkipCause {
-  return skip.cause === 'fixme' ? 'fixme' : 'explicit';
-}
-
-/**
- * A caught runtime skip, which may come from another copy of this package.
- * Its `cause` is not typed, so a reader goes through `runtimeSkipCause`.
- */
+/** A caught runtime skip, which may come from another copy of this package. */
 export interface CaughtRuntimeSkip {
   readonly reason: string;
-  readonly cause?: unknown;
+  readonly cause: SelfSkipCause;
 }
 
 /** Whether `value` is a runtime skip thrown by any copy of this package. */
@@ -50,8 +39,13 @@ export function isRuntimeSkip(value: unknown): value is CaughtRuntimeSkip {
     typeof value === 'object' &&
     value !== null &&
     (value as { [runtimeSkipBrand]?: unknown })[runtimeSkipBrand] === true &&
-    typeof (value as { reason?: unknown }).reason === 'string'
+    typeof (value as { reason?: unknown }).reason === 'string' &&
+    isSelfSkipCause((value as { cause?: unknown }).cause)
   );
+}
+
+function isSelfSkipCause(value: unknown): value is SelfSkipCause {
+  return value === 'explicit' || value === 'fixme';
 }
 
 /**

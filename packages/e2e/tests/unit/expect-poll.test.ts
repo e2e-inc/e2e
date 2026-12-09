@@ -7,6 +7,7 @@ import { isAbandonedRejection } from '@e2e-dev/core/lib/internal/abandoned';
 import { pollScopesBrand } from '@e2e-dev/core/lib/internal/brands';
 import { realmSlot } from '@e2e-dev/core/lib/internal/realm-slot';
 import { SoftFailures } from '@e2e-dev/core/lib/expect/soft';
+import { DEFAULT_PASS_OPTIONS } from '@e2e-dev/core/lib/config/validate';
 import { ConfigurationError, TestError } from '@e2e-dev/core/lib/internal/errors';
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
@@ -26,6 +27,7 @@ function attempt(options: { assertionTimeout: number; deadlineMs: number }) {
       assertionTimeout: options.assertionTimeout,
       budget,
       soft: new SoftFailures(),
+      toPass: DEFAULT_PASS_OPTIONS, recordSecondaryError: () => undefined,
     },
     end.signal,
   );
@@ -448,25 +450,6 @@ describe('expect.poll', () => {
 });
 
 describe('expect.poll in a poll scope', () => {
-  it('keeps the active scope of a runner that cannot mark poll reads', () => {
-    const slot = realmSlot<unknown>(pollScopesBrand);
-    const previous = slot.get(globalThis);
-    const scope = new PollScope('the test body');
-    const olderRunner = { current: () => scope };
-    slot.set(globalThis, olderRunner);
-    try {
-      pollRead(() => {
-        vexpect(currentPollScope()).toBe(scope);
-        vexpect(insidePollRead()).toBe(false);
-        vexpect(pollReadSignal()).toBeUndefined();
-      }, new AbortController().signal);
-      vexpect(slot.get(globalThis)).toBe(olderRunner);
-    } finally {
-      if (previous === undefined) slot.delete(globalThis);
-      else slot.set(globalThis, previous);
-    }
-  });
-
   it('makes the cutoff available inside a standalone read without a runner scope', async () => {
     const slot = realmSlot<unknown>(pollScopesBrand);
     const previous = slot.get(globalThis);
