@@ -1,17 +1,18 @@
 ---
 title: "e2e/runner"
-description: "Referência da API de e2e/runner, que roda uma suíte de testes ou uma exploração a partir do código, lista uma seleção ou hospeda sessões do e2e em outro runner de testes."
+description: "Referência da API de e2e/runner, que roda uma suíte de testes ou uma exploração a partir do código, ou lista uma seleção."
 "og:image": "https://e2e.com/docs/images/og/reference/runner.png?v=a4609b13d7"
 "twitter:image": "https://e2e.com/docs/images/og/reference/runner.png?v=a4609b13d7"
 ---
 
 `e2e/runner` roda uma suíte a partir do código, sem chamar a CLI. `run` roda
 os testes e retorna o relatório deles, `explore` roda uma exploração e
-retorna os achados dela, `list` retorna uma seleção, e `openHost` hospeda
-sessões do e2e em outro runner de testes.
+retorna os achados dela, e `list` retorna uma seleção. `openHost` foi removido
+no `e2e` 0.27.0; para usar os engines e o agente do e2e dentro do Playwright
+Test, do Vitest ou do Jest, use o [`@e2e-dev/core`](/core#use-in-another-test-runner).
 
 <Note>
-`run`, `list`, `explore` e `openHost` precisam do Node.js. No Bun, eles lançam
+`run`, `list` e `explore` precisam do Node.js. No Bun, eles lançam
 `NODE_UNSUPPORTED`; lá, rode os testes com a [CLI](/reference/cli#bun).
 </Note>
 
@@ -98,7 +99,7 @@ o status e os erros no relatório.
 
 | Lança | Quando |
 | --- | --- |
-| `RUNNER_BUSY` | Outra suíte está rodando, ou há um host aberto. Feche todos os hosts antes de rodar uma suíte, e aguarde a suíte antes de abrir um host. |
+| `RUNNER_BUSY` | Outra suíte ou tentativa está rodando. Aguarde o fim dela antes de iniciar outra. |
 
 - Os módulos auxiliares que seus arquivos de teste importam ficam em cache
   entre chamadas de `run` no mesmo processo. Uma edição neles exige um novo
@@ -187,8 +188,8 @@ Depois que a exploração começa, achados, falhas e interrupção resolvem a
 promise, com o status no relatório. Opções ou uma configuração que não
 conseguem iniciar uma exploração rejeitam antes, como fazem as flags
 correspondentes de `e2e explore`. Reconheça esses erros com
-[`isE2EError`](#ise2eerror). Como uma falha de `openHost`, eles
-passam pela ocultação e não trazem um `cause` bruto.
+[`isE2EError`](#ise2eerror). Eles passam pela ocultação e não trazem um
+`cause` bruto.
 
 | Lança | Quando |
 | --- | --- |
@@ -196,7 +197,7 @@ passam pela ocultação e não trazem um `cause` bruto.
 | `UNKNOWN_TARGET` | `target` não nomeia nenhum alvo configurado. |
 | `MODEL_UNAVAILABLE` | O agente não tem modelo. |
 | `INVALID_CHANGED_SINCE` | `changedSince` está vazio, começa com `-` ou nomeia uma ref a partir da qual o git não consegue medir uma mudança. |
-| `RUNNER_BUSY` | Uma suíte ou uma exploração está rodando, ou há um host aberto. |
+| `RUNNER_BUSY` | Uma suíte ou uma exploração está rodando. |
 | Os códigos que `run` registra | A configuração não existe, ou o loader a recusou. |
 
 Cada exploração que retorna um relatório envia um evento anônimo
@@ -294,8 +295,7 @@ deixou de fora. `list` retorna todos os pares `filtered`.
 
 Uma falha é o mesmo erro classificado com que `e2e list` sai. Reconheça o
 erro com [`isE2EError`](#ise2eerror) e escolha o tratamento pelo
-`error.code`. Como uma falha de `openHost`, o erro passa pela
-ocultação e não traz um `cause` bruto: uma configuração que carrega uma chave
+`error.code`. O erro passa pela ocultação e não traz um `cause` bruto: uma configuração que carrega uma chave
 e depois falha pode citar essa chave.
 
 | Lança | Quando |

@@ -1,14 +1,14 @@
 ---
 title: "e2e/runner"
-description: "e2e/runner API 参考：从代码运行测试套件或探索、列出选中的测试，或在其他测试运行器中托管 e2e 会话。"
+description: "e2e/runner API 参考：从代码运行测试套件或探索，或列出选中的测试。"
 "og:image": "https://e2e.com/docs/images/og/reference/runner.png?v=a4609b13d7"
 "twitter:image": "https://e2e.com/docs/images/og/reference/runner.png?v=a4609b13d7"
 ---
 
-`e2e/runner` 从代码运行测试套件，无需调用 CLI。`run` 执行测试并返回报告，`explore` 执行一次探索并返回发现，`list` 返回选中的测试，`openHost` 在其他测试运行器中托管 e2e 会话。
+`e2e/runner` 从代码运行测试套件，无需调用 CLI。`run` 执行测试并返回报告，`explore` 执行一次探索并返回发现，`list` 返回选中的测试。`openHost` 已在 `e2e` 0.27.0 中移除；要在 Playwright Test、Vitest 或 Jest 中驱动 e2e 的引擎和智能体，请使用 [`@e2e-dev/core`](/core#use-in-another-test-runner)。
 
 <Note>
-`run`、`list`、`explore` 和 `openHost` 需要 Node.js。在 Bun 上，它们会抛出 `NODE_UNSUPPORTED`；请使用 [CLI](/reference/cli#bun) 运行测试。
+`run`、`list` 和 `explore` 需要 Node.js。在 Bun 上，它们会抛出 `NODE_UNSUPPORTED`；请使用 [CLI](/reference/cli#bun) 运行测试。
 </Note>
 
 ```ts title="scripts/run-e2e.ts"
@@ -86,7 +86,7 @@ process.exitCode = result.exitCode;
 
 | 抛出错误 | 发生条件 |
 | --- | --- |
-| `RUNNER_BUSY` | 另一个测试套件正在运行，或有宿主处于打开状态。运行测试套件前关闭所有宿主，打开宿主前等待测试套件完成。 |
+| `RUNNER_BUSY` | 另一个测试套件或尝试正在运行。请等待它完成后再启动下一个。 |
 
 - 测试文件导入的辅助模块会在同一进程的多次 `run` 调用之间保持缓存。修改它们后需要启动新进程。
 - 每次返回报告的运行都会发送一个匿名 [`e2e_run_completed`](/telemetry) 事件，停用方式与 CLI 相同。首次调用可能会在 stderr 上输出遥测通知。
@@ -164,7 +164,7 @@ console.log(result.status, result.explore.ended, result.explore.findings.length)
 | `UNKNOWN_TARGET` | `target` 指定的测试目标未配置。 |
 | `MODEL_UNAVAILABLE` | 智能体没有模型。 |
 | `INVALID_CHANGED_SINCE` | `changedSince` 为空、以 `-` 开头，或指定了 git 无法用于计算更改的引用。 |
-| `RUNNER_BUSY` | 测试套件或探索正在运行，或有宿主处于打开状态。 |
+| `RUNNER_BUSY` | 测试套件或探索正在运行。 |
 | `run` 记录的错误码 | 缺少配置，或加载器拒绝了配置。 |
 
 每次返回报告的探索都会像 `run` 一样发送一个匿名 [`e2e_run_completed`](/telemetry) 事件。
@@ -241,7 +241,7 @@ for (const pair of pairs) {
 
 ##### 错误
 
-失败时会产生与 `e2e list` 退出时相同的已分类错误。使用 [`isE2EError`](#ise2eerror) 识别，并根据 `error.code` 分支处理。与 `openHost` 失败一样，该错误经过脱敏且不携带原始 `cause`：加载密钥后失败的配置可能会在错误信息中引用该密钥。
+失败时会产生与 `e2e list` 退出时相同的已分类错误。使用 [`isE2EError`](#ise2eerror) 识别，并根据 `error.code` 分支处理。该错误经过脱敏且不携带原始 `cause`：加载密钥后失败的配置可能会在错误信息中引用该密钥。
 
 | 抛出错误 | 发生条件 |
 | --- | --- |

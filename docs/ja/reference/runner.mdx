@@ -1,14 +1,14 @@
 ---
 title: "e2e/runner"
-description: "コードからテストスイートや探索を実行し、選択したテストを一覧表示し、別のテストランナー内で e2e セッションをホストするための e2e/runner API リファレンスです。"
+description: "コードからテストスイートや探索を実行し、選択したテストを一覧表示するための e2e/runner API リファレンスです。"
 "og:image": "https://e2e.com/docs/images/og/reference/runner.png?v=a4609b13d7"
 "twitter:image": "https://e2e.com/docs/images/og/reference/runner.png?v=a4609b13d7"
 ---
 
-`e2e/runner` は、CLI を呼ばずにコードからスイートを実行します。`run` はテストを実行してレポートを返し、`explore` は 1 回の探索を実行して発見事項を返し、`list` は選択結果を返します。`openHost` は別のテストランナー内で e2e セッションを動かします。
+`e2e/runner` は、CLI を呼ばずにコードからスイートを実行します。`run` はテストを実行してレポートを返し、`explore` は 1 回の探索を実行して発見事項を返し、`list` は選択結果を返します。`openHost` は `e2e` 0.27.0 で削除されました。Playwright Test、Vitest、Jest の中で e2e のエンジンとエージェントを動かすには [`@e2e-dev/core`](/core#use-in-another-test-runner) を使ってください。
 
 <Note>
-`run`、`list`、`explore`、`openHost` には Node.js が必要です。Bun では `NODE_UNSUPPORTED` を投げます。Bun では [CLI](/reference/cli#bun) でテストを実行してください。
+`run`、`list`、`explore` には Node.js が必要です。Bun では `NODE_UNSUPPORTED` を投げます。Bun では [CLI](/reference/cli#bun) でテストを実行してください。
 </Note>
 
 ```ts title="scripts/run-e2e.ts"
@@ -86,7 +86,7 @@ process.exitCode = result.exitCode;
 
 | 投げるエラー | 発生条件 |
 | --- | --- |
-| `RUNNER_BUSY` | 別のスイートが実行中、またはホストが開いている場合。スイートを実行する前にすべてのホストを閉じ、ホストを開く前にスイートを await してください。 |
+| `RUNNER_BUSY` | 別のスイートまたはアテンプトが実行中の場合。次を始める前に await してください。 |
 
 - テストファイルがインポートするヘルパーモジュールは、同じプロセスでの `run` 呼び出し間でキャッシュに残ります。変更を反映するには新しいプロセスが必要です。
 - レポートを返す実行ごとに、匿名の [`e2e_run_completed`](/telemetry) イベントを 1 回送ります。CLI と同じ方法でオプトアウトできます。最初の呼び出しでは、stderr にテレメトリーの通知を表示することがあります。
@@ -164,7 +164,7 @@ console.log(result.status, result.explore.ended, result.explore.findings.length)
 | `UNKNOWN_TARGET` | `target` が設定済みターゲットを指していない場合。 |
 | `MODEL_UNAVAILABLE` | エージェントにモデルがない場合。 |
 | `INVALID_CHANGED_SINCE` | `changedSince` が空、`-` で始まる、または git が変更を計測できない参照を指定した場合。 |
-| `RUNNER_BUSY` | スイートや探索が実行中、またはホストが開いている場合。 |
+| `RUNNER_BUSY` | スイートや探索が実行中の場合。 |
 | `run` が記録するコード | 設定がない、またはローダーが設定を拒否した場合。 |
 
 レポートを返す探索ごとに、`run` と同様に匿名の [`e2e_run_completed`](/telemetry) イベントを 1 回送ります。
@@ -241,7 +241,7 @@ for (const pair of pairs) {
 
 ##### エラー
 
-失敗時には、`e2e list` の終了時と同じ分類済みエラーを返します。[`isE2EError`](#ise2eerror) で判別し、`error.code` で分岐してください。`openHost` の失敗と同様に秘匿され、生の `cause` は含みません（キーを読み込んだ後に失敗した設定がそのキーを引用する可能性があるためです）。
+失敗時には、`e2e list` の終了時と同じ分類済みエラーを返します。[`isE2EError`](#ise2eerror) で判別し、`error.code` で分岐してください。秘匿され、生の `cause` は含みません（キーを読み込んだ後に失敗した設定がそのキーを引用する可能性があるためです）。
 
 | 投げるエラー | 発生条件 |
 | --- | --- |
