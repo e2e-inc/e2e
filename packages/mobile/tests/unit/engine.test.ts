@@ -3454,7 +3454,7 @@ describe('device fixture', () => {
     expect(h.fake.lastArgs('interactions.scroll')).toEqual({ direction: 'down', postGestureStabilization: false });
   });
 
-  it('counts a back, home, remote or hardware button press, shake, lock, unlock, alert, keyboard, rotation, or fold as an action, so a control that arrives with it waits out the transition budget', async () => {
+  it('counts a back, home, remote or hardware button press, shake, lock, unlock, alert, keyboard, rotation, fold, or locale change as an action, so a control that arrives with it waits out the transition budget', async () => {
     autoAdvanceTimers();
     const h = harness({ transition: 120 });
     await openAttempt(h);
@@ -3473,6 +3473,7 @@ describe('device fixture', () => {
       () => device.dismissKeyboard(),
       () => device.setOrientation('landscape-left'),
       () => device.fold('half-open'),
+      () => device.setLocale('fr-FR'),
     ]) {
       h.fake.respond('capture.snapshot', () => SETTINGS_SNAPSHOT);
       await observed(h, 'Back');

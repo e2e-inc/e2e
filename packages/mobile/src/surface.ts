@@ -768,11 +768,12 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * Sets the whole device's language and region through agent-device's
    * `settings locale`. The locale it replaced is kept for `restoreLocale`
    * the first time, inside the tracked request, so a change that lands
-   * after its caller gave up is still put back.
+   * after its caller gave up is still put back. It counts as an action:
+   * Android redraws a running app in the new language at once.
    */
   async setLocale(locale: unknown, signal: AbortSignal): Promise<void> {
     const tag = requireLocale(locale);
-    await this.command(
+    await this.screenCommand(
       'device.setLocale',
       (client) => {
         const change = client.settings.update({ ...this.selection(), setting: 'locale', state: tag }).then((result) => {
