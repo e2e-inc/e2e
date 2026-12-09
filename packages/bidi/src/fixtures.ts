@@ -136,11 +136,11 @@ export interface BidiBrowser extends Expectable<BidiBrowserExpectation> {
    * request of the tab has been in flight for 500ms with `'networkidle'`.
    */
   goto(url: string, options?: { waitUntil?: 'load' | 'domcontentloaded' | 'networkidle'; timeout?: number }): Promise<void>;
-  /** Reloads the current document. */
+  /** Reloads the current document. With no `timeout`, the limit is the test timeout, not the action timeout. */
   reload(options?: ActionOptions): Promise<void>;
-  /** Navigates browser history back once. */
+  /** Navigates browser history back once. With no `timeout`, the limit is the test timeout, not the action timeout. */
   back(options?: ActionOptions): Promise<void>;
-  /** Navigates browser history forward once. */
+  /** Navigates browser history forward once. With no `timeout`, the limit is the test timeout, not the action timeout. */
   forward(options?: ActionOptions): Promise<void>;
   /** Returns the current URL. */
   url(): Promise<string>;
@@ -274,7 +274,9 @@ export interface BidiBrowser extends Expectable<BidiBrowserExpectation> {
   /**
    * The tools the active tab's page registers through WebMCP, listed and
    * called from test code. Needs a browser with WebMCP: `bidi({ webmcp: true })`,
-   * or a browser the engine attaches to started with `--enable-features=WebMCP`.
+   * or a browser the engine attaches to with WebMCP on: Chromium started with
+   * `--enable-features=WebMCP`, Firefox with the preferences
+   * `dom.modelcontext.enabled` and `dom.modelcontext.testing.enabled` set.
    */
   readonly webmcp: WebMcp;
   /** Pointer input from test code, in viewport CSS pixels. */

@@ -114,7 +114,9 @@ DOM is parsed, up to 5 seconds, before the agent looks at the screen again.
 Launches the browser with [WebMCP](https://github.com/webmachinelearning/webmcp),
 so `browser.webmcp` lists and calls the tools the active tab's page
 registers, as on the [web engine](/reference/web#webmcp). A browser the
-engine attaches to must be started with `--enable-features=WebMCP`.
+engine attaches to must have WebMCP on: Chromium started with
+`--enable-features=WebMCP`, Firefox with the preferences
+`dom.modelcontext.enabled` and `dom.modelcontext.testing.enabled` set.
 
 ```ts
 const tools = await browser.webmcp.tools();
