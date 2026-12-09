@@ -8,6 +8,7 @@ import { resolveConfig, type ResolvedRunConfig, type RunCliOverrides } from '../
 import { collect, collectInMemory, collectSetups, type Collection } from '../collect/collect.ts';
 import type { ModuleRegistration } from '../collect/registry.ts';
 import {
+  consumesSession,
   repeatEach,
   select,
   selectTargets,
@@ -34,7 +35,7 @@ import { DebugTrace } from '@e2e-dev/core/lib/internal/debug';
 import { printableUrl } from '@e2e-dev/core/lib/internal/urls';
 import { resultId, timestamp, uuidv7 } from '@e2e-dev/core/lib/internal/ids';
 import type { ExploreProgress } from '../explore/progress.ts';
-import { statusOf, buildReport, projectSource, type Report1Document, type ReportChanges, type ReportExplore, type ReportFilter } from '../report/build.ts';
+import { statusOf, buildReport, projectSource, type Report1Document, type ReportChanges, type ReportExplore, type ReportFilter, type ReportSystemLoad } from '../report/build.ts';
 import type { TargetProvenance } from '@e2e-dev/core/lib/run/provision';
 import { agentStepTable } from '../report/debug-steps.ts';
 import { writeTracePages, type TracePages } from '../report/traces.ts';
@@ -48,6 +49,7 @@ import { allocateAppPorts } from './app-ports.ts';
 import { inProcessSpawner } from './in-process.ts';
 import { cleanupErrorsOf, someSkippedAfterFailure, tracedResultIds, type ResultRecord, type RunError, type SerialGroupRecord } from '@e2e-dev/core/lib/run/records';
 import { runUnits, type TargetFailure } from './scheduler.ts';
+import { applyLoadWarning, ranUnstable, startSystemLoadMonitor } from './system-load.ts';
 import { pauseEvents, type BeforeStep } from './step-hold.ts';
 import { hostReporters } from './reporter-host.ts';
 import { buildWorkPlans, nonRunResult, orderWorkPlans, plannedSlots, withWorkerCap, type TargetWorkPlan, type TimeLimit, type WorkOrder } from './units.ts';
@@ -325,11 +327,6 @@ export interface InMemoryExplore {
   subscribe(listener: (progress: ExploreProgress) => void): void;
 }
 
-/** Whether a test of the registration consumes a session a setup test produces. */
-function consumesSession(registration: ModuleRegistration): boolean {
-  return registration.tests.some((test) => test.options.session !== undefined);
-}
-
 /** How long a reporter's `onRunFinished` may take before the run stops waiting for it. */
 const REPORTER_TIMEOUT_MS = 60_000;
 
@@ -498,6 +495,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
    */
   let startedAt = timestamp();
   let heldMs = 0;
+  let systemLoad: ReportSystemLoad | undefined;
   const debug = new DebugTrace(options.debug === true);
   const aiTrace = options.aiTrace === true ? new AiTraceCollector() : undefined;
   /** The in-process recorder; child-process workers own their own. */
@@ -720,6 +718,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       explore: options.tests?.explore?.snapshot(),
       // Only a shard the config load validated is recorded.
       shard: loaded.config === undefined ? undefined : options.shard,
+      systemLoad,
     });
     const carried = lastRun === undefined ? undefined : carryForward(lastRun, document, rerunCollection);
     return carried === undefined ? document : { ...document, run: { ...document.run, carried } };
@@ -887,6 +886,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       ...(reportPath === undefined ? {} : { reportPath }),
       ...(aiTracePath === undefined ? {} : { aiTracePath }),
       ...(traces.size === 0 ? {} : { traces: Object.fromEntries(traces) }),
+      ...(systemLoad === undefined ? {} : { systemLoad }),
     });
     // The reporters showing the run have printed their summary; a line
     // another reporter left unfinished on `run-finished` reaches them too.
@@ -1298,6 +1298,8 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
 
     const hold = options.hold;
     pendingNonRun = [];
+    // Sampled around the scheduler alone, so setup and app startup do not count as test load.
+    const loadMonitor = startSystemLoadMonitor();
     appExitTargets = await debug.time('scheduler', () =>
       runUnits({
         plans,
@@ -1329,8 +1331,10 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
           },
           onHoldChange: (total, heldSince) => {
             heldMs = total;
+            loadMonitor.setHeld(heldSince !== null);
             emit({ type: 'run-hold', heldMs, heldSince });
           },
+          onActiveWorkers: (active) => loadMonitor.observeWorkers(active),
           onTestStart: (start, targetName) =>
             emit({ type: 'test-started', ...start, target: targetName }),
           onAttemptStarted: (pair, index, targetName) =>
@@ -1345,7 +1349,19 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
           onAiTrace: (snapshot) => aiTrace?.merge(snapshot),
         },
       }),
-    );
+    ).finally(() => {
+      const measured = loadMonitor.stop();
+      systemLoad =
+        measured === undefined
+          ? undefined
+          : applyLoadWarning(
+              measured,
+              ranUnstable(
+                [...results, ...serialGroups],
+                runErrors.map(({ error }) => error),
+              ),
+            );
+    });
   };
 
   // The interrupt bridge is armed for the whole body — app startup, collection,

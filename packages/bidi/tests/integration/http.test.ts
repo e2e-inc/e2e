@@ -267,7 +267,7 @@ describe.each(['chromium', 'firefox'] as const)('%s', (browser) => {
     // The request must have started before the navigation does, as the page's own load would have started it.
     while (!hits.some((hit) => hit.startsWith('/slow '))) await new Promise((resolve) => setTimeout(resolve, 20));
     await new Promise((resolve) => setTimeout(resolve, 100));
-    await gotoNetworkIdle(surface, surface.network, surface.shownTab(), `${origin}/#panel`, operation());
+    await gotoNetworkIdle(surface, `${origin}/#panel`, operation(), 'browser.goto');
     expect(answered).toBeGreaterThan(0);
     expect(Date.now() - answered).toBeGreaterThanOrEqual(450);
     expect(await inPage(surface, 'window.slow')).toBe('late');
@@ -278,7 +278,7 @@ describe.each(['chromium', 'firefox'] as const)('%s', (browser) => {
     await surface.open(`${origin}/`, operation());
     await new Promise((resolve) => setTimeout(resolve, 1_000));
     const begun = Date.now();
-    await gotoNetworkIdle(surface, surface.network, surface.shownTab(), `${origin}/#foo`, { signal, timeoutMs: 300, runId: 'run', attemptId: 'a', origin: 'test' });
+    await gotoNetworkIdle(surface, `${origin}/#foo`, { signal, timeoutMs: 300, runId: 'run', attemptId: 'a', origin: 'test' }, 'browser.goto');
     expect(Date.now() - begun).toBeLessThan(300);
   });
 

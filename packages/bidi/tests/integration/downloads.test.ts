@@ -85,7 +85,7 @@ describe.each(['chromium', 'firefox'] as const)('%s', (browser) => {
     const surface = await started();
     await surface.open(`${origin}/`, operation());
     await expect(surface.open(`${origin}/report.csv`, operation())).rejects.toThrow(`navigation to ${origin}/report.csv failed: Download is starting`);
-    await expect(surface.navigate(surface.shownTab(), `${origin}/report.csv`, 'complete', operation())).rejects.toThrow('Download is starting');
+    await expect(surface.navigate(`${origin}/report.csv`, 'complete', operation(), 'browser.goto')).rejects.toThrow('Download is starting');
   });
 
   it('loads a page that starts a download of its own while it loads, and reports the download', async () => {
@@ -93,7 +93,7 @@ describe.each(['chromium', 'firefox'] as const)('%s', (browser) => {
     await surface.open(`${origin}/`, operation());
     for (const navigate of [
       () => surface.open(`${origin}/export`, operation()),
-      () => surface.navigate(surface.shownTab(), `${origin}/export?again`, 'complete', operation()),
+      () => surface.navigate(`${origin}/export?again`, 'complete', operation(), 'browser.goto'),
     ]) {
       const downloads: BrowserDownload[] = [];
       const stop = surface.downloads.watch((download) => downloads.push(download));

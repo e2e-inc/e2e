@@ -33,18 +33,19 @@ export default {
 } satisfies E2EConfig;
 ```
 
-Import `test` from the package to have `desktop` typed:
+Import `test` from the package to have `desktop`, `context`, and `screen`
+typed:
 
 ```ts title="tests/settings.e2e.ts"
 import { expect } from 'e2e';
 import { test } from '@e2e-dev/desktop';
 
-test('opens settings in its own window', async ({ app, desktop, screen }) => {
+test('opens settings in its own window', async ({ app, context, screen }) => {
   await app.open();
-  const settings = await desktop.waitForWindow(() =>
+  const settings = await context.waitForScreen(() =>
     screen.getByRole('button', 'Settings…').tap(),
   );
-  await expect(screen.getByRole('checkbox', 'Launch at login')).toBeVisible();
+  await expect(settings.getByRole('checkbox', 'Launch at login')).toBeVisible();
   await settings.close();
 });
 ```
@@ -143,7 +144,7 @@ nested deeper.
 
 #### `attach`
 
-Available from `@e2e-dev/desktop` 0.1.2 with `e2e` 0.27.0.
+Available from `@e2e-dev/desktop` 0.2.0 with `e2e` 0.27.0.
 
 ```ts
 readonly attach?: boolean | undefined;
@@ -166,6 +167,7 @@ launching a fresh one.
   to quit it, and no later run's cleanup ends it.
 - When no copy runs, `app.open()` launches one as without `attach`, and the
   session quits that copy when it closes.
+- A copy with no window open opens on an empty screen.
 - When several copies run, it attaches to the one in front, and fails with
   `INVALID_STATE` when none is.
 - For an `appPath` target, only a copy started from that bundle counts. For a
@@ -179,6 +181,7 @@ launching a fresh one.
 | Throws | When |
 | --- | --- |
 | `INVALID_STATE` | `app.open()`: several copies run and none is in front, or a copy runs and the target declares `launchArguments`, which a running copy cannot be given. |
+| `ENGINE_FAILURE` | `app.open()`: the screen is locked, the copy quit while the session waited for its window, or the copy had 10 s to show a window accessibility can read and did not. |
 | `UNSUPPORTED_CAPABILITY` | `desktop.closeApp()` on a copy the session attached to. |
 
 The model reads what the attached copy shows, such as your messages and
@@ -284,10 +287,11 @@ flag also get `-E2EDesktopLaunch=<token>` as their last launch argument.
 
 | Contract member | On a desktop target |
 | --- | --- |
-| `observe` | The active window's accessibility tree, with sheets and open context or pop-up menus. See [Reading a window](#reading-a-window). |
+| `observe` | A window's accessibility tree, with sheets and open context or pop-up menus: the first window for `screen`, the active one for the agent. See [Reading a window](#reading-a-window). |
 | `perform` | `tap`, `secondaryTap`, `fill`, `clear`, `check`, `uncheck`, `focus`, `scrollIntoView`, `selectOption`, `swipe`, and `press`. With [`physicalInput`](#physicalinput), also `doubleTap` and `hover`. `blur`, `longPress`, `dragTo`, `setInputFiles`, and tap `modifiers` are not declared. |
 | `performAt` | With `physicalInput` only: `tap`, `doubleTap`, `secondaryTap`, and `hover` at a point. |
-| `keyboard` | `type` and `press` into whatever has focus. See [Keys](#keys). |
+| `keyboard` | `type` and `press` into whatever has focus. [`screen.keyboard`](/reference/screen#keyboard) makes that screen's window the app's key window first. See [Keys](#keys). |
+| `screens` | Each window is a [screen of the test's `context`](/reference/context): `context.screens()` and `context.waitForScreen()`, and on each screen `title`, `isClosed`, `isActive`, `activate`, and `close`. No `newScreen`, and no `context.create()`: the engine runs one app per test. |
 | `locate` | Every `screen` query except `getByPlaceholder`. |
 | `validateApp` | See [The app under test](#the-app-under-test). |
 | `session` | `restart` only. No `open`: `app.open()` is served with `restart`, a fresh launch. |
@@ -344,6 +348,8 @@ expect(desktop.platform).toBe('macos'); // 'windows' on Windows
 windows(): Promise<readonly DesktopWindow[]>;
 ```
 
+Deprecated from `@e2e-dev/desktop` 0.2.0: use [`context.screens()`](/reference/context#screens). It will be removed no earlier than June 7, 2027.
+
 ```ts
 const windows = await desktop.windows();
 ```
@@ -362,6 +368,8 @@ const windows = await desktop.windows();
 waitForWindow(trigger: () => Promise<void>, options?: { readonly timeout?: number }): Promise<DesktopWindow>;
 ```
 
+Deprecated from `@e2e-dev/desktop` 0.2.0: use [`context.waitForScreen()`](/reference/context#waitforscreen), then `activate()` on the screen when `desktop.keyboard` or the agent must act on it. It will be removed no earlier than June 7, 2027.
+
 ```ts
 const settings = await desktop.waitForWindow(() =>
   screen.getByRole('button', 'Settings…').tap(),
@@ -371,6 +379,9 @@ const settings = await desktop.waitForWindow(() =>
 - It takes the first window that was not open before the trigger ran. A
   dialog macOS puts over the app does not count.
 - The window stays active, whichever window has focus, until it closes.
+  `screen` stays on the first window: read the new one through
+  [`context.waitForScreen()`](/reference/context#waitforscreen) or
+  `context.screens()`.
 - The wait includes the trigger's own time. A trigger that throws fails with
   its own error.
 
@@ -384,6 +395,8 @@ const settings = await desktop.waitForWindow(() =>
 ```ts
 window(which: WindowMatcher, options?: { readonly timeout?: number }): Promise<DesktopWindow>;
 ```
+
+Deprecated from `@e2e-dev/desktop` 0.2.0: use [`context.waitForScreen({ title })`](/reference/context#waitforscreen). It will be removed no earlier than June 7, 2027.
 
 ```ts
 const main = await desktop.window({ title: 'My App' });
@@ -423,7 +436,7 @@ await desktop.keyboard.type('hello');
 | --- | --- |
 | `UNSUPPORTED_CAPABILITY` | `press`: the key is not in the press grammar, has no key on this OS (`Insert` on macOS, `+`, or a character such as `!` or `é`), needs the real keyboard on Windows while the app is in the background, or is a shortcut the engine refuses. |
 | `APP_NOT_OPEN` | `press` or `type`: the app is not running. Open it with `app.open()`. |
-| `ACTION_FAILED` | `press`: the app runs but has no window, or, without `physicalInput`, the active window is not the app's key window. Nothing was sent. |
+| `ACTION_FAILED` | `press`: the app runs but has no window, or, without `physicalInput`, the active window is not the app's key window or (on macOS, from `@e2e-dev/desktop` 0.2.0) the shortcut's menu item is disabled while the app is in the background. Nothing was sent. |
 | `INVALID_ARGUMENT` | `type`: `text` is not a string. |
 | `ACTION_FAILED` | `type`: no field has keyboard focus, the focused control takes no text, or the text holds a NUL character. Nothing was sent. |
 
@@ -450,14 +463,27 @@ trigger Quit from the app's own controls; the engine refuses
 
 #### Windows and the active window
 
-`screen`, `expect`, and the agent act on one active window:
+Available from `@e2e-dev/desktop` 0.2.0 with `e2e` 0.27.0: in earlier
+releases `screen` reads the active window.
+
+`screen` reads the app's first window for the whole test: the one a launch
+showed. Every other window is a screen of the test's
+[`context`](/reference/context), and `context.screens()` lists them with the
+first one first.
+
+The `desktop` fixture and the agent act on one active window:
 
 1. The window a test made active, with `waitForWindow` or `activate()`,
    until it closes or the app quits.
-2. Otherwise the app's focused window, so a dialog that takes focus is read
-   without a step of its own. A window with a sheet open counts as focused.
+2. Otherwise the app's focused window, so the agent reads a dialog that
+   takes focus without a step of its own. A window with a sheet open counts
+   as focused.
 3. Otherwise the app's main window.
 4. Otherwise the first visible window.
+
+The window handle below, `DesktopWindow`, is deprecated from
+`@e2e-dev/desktop` 0.2.0: a window's [screen](/reference/context#which-screen-a-call-goes-to)
+has every method of it. It will be removed no earlier than June 7, 2027.
 
 ```ts
 const main = await desktop.window({ title: 'My App' });
@@ -479,7 +505,7 @@ expect(await main.isActive()).toBe(true);
   window's Close command), so it fails on a window that stays open to ask
   about unsaved changes. Closing a window that already
   closed does nothing.
-- When the active window closes, `screen` reads the focused window again.
+- When the active window closes, the focused window is active again.
 - The Siri dialog macOS 27 can put over an app is read only when a test makes
   it active.
 - Windows on another macOS Space stay readable. On Windows, a window on
@@ -566,9 +592,19 @@ is not the key window gets none.
   punctuation needs a layout that types it without Shift: on AZERTY,
   `ControlOrMeta+2` fails as unsupported.
 - On macOS without `physicalInput`, a `ControlOrMeta` shortcut reaches only
-  the app's menu bar. A menu item's shortcut works, but one that the focused
-  control or the key window handles (Copy, Paste, Select All, a SwiftUI
-  button's `.keyboardShortcut`) does nothing, and `press` still succeeds. Use
+  the app's menu bar. A menu item's shortcut works while the item is enabled.
+  An app in the background disables the items that act on its window's
+  content, such as Bold, Close, and Save, so `press` fails with
+  `ACTION_FAILED`, names the item, and sends nothing. It reads the menu bar
+  for at most 1 second first, and sends the key when it cannot read it whole
+  in that time, or when it has more menus or items than the check reads. This
+  is available from
+  `@e2e-dev/desktop` 0.2.0: earlier releases send the key, and `press`
+  succeeds with no effect. Run `--headed`, which
+  brings the app to the front and leaves your pointer free, or use
+  `physicalInput: true`. A shortcut that the focused control or the key
+  window handles (Copy, Paste, Select All, a SwiftUI button's
+  `.keyboardShortcut`) does nothing, and `press` still succeeds. Use
   `physicalInput: true` for those.
 - On Windows without `physicalInput`, keys and text go into the focused
   control's message queue, so the app stays in the background. A shortcut
@@ -599,7 +635,8 @@ is not the key window gets none.
 
 ## Reading a window
 
-A read is one snapshot of the active window. Sheets and open context or
+A read is one snapshot of one window: the first for `screen`, its own for
+another screen, the active one for the agent. Sheets and open context or
 pop-up menus are included, so `getByRole('menuitem', 'Copy')` finds a menu's
 items. Window chrome (Close, Minimize, Zoom) is left out.
 
@@ -610,10 +647,11 @@ items. Window chrome (Close, Minimize, Zoom) is left out.
   app that is not running.
 - A read goes down [`maxDepth`](#maxdepth) levels and takes at most 8,000
   elements.
-- If the screen is locked, the window tree is deeper than `maxDepth`, or the
-  window holds more than 8,000 elements, locators keep retrying until their
-  timeout instead of returning false negatives, and screenshots of that
-  window are refused.
+- A read that finds the screen locked fails at once with `ENGINE_FAILURE`,
+  never an empty screen. Unlock it and run again.
+- If the window tree is deeper than `maxDepth`, or the window holds more than
+  8,000 elements, locators keep retrying until their timeout instead of
+  returning false negatives, and screenshots of that window are refused.
 - The app's menu bar isn't readable yet. Trigger a menu item with a key
   shortcut (`press`).
 - Browser windows, Electron apps, and web views aren't supported. Use
@@ -699,10 +737,11 @@ fail with a message that says so.
 ## Types
 
 `DesktopEngine`, `DesktopOptions`, `DesktopPlatform`, `Desktop`,
-`DesktopFixtures`, `DesktopWindow`, and `WindowMatcher` are exported from
-`@e2e-dev/desktop`. The runtime exports are `desktop`, also the default
+`DesktopFixtures`, `DesktopContext`, `DesktopWindow`, and `WindowMatcher`
+are exported from `@e2e-dev/desktop`. The runtime exports are `desktop`, also the default
 export, and `test`, `describe`, `beforeEach`, `afterEach`, `beforeAll`, and
-`afterAll`, typed with the `desktop` fixture.
+`afterAll`, typed with the `desktop` fixture and with `context` and `screen`
+as [`WindowContext` and `WindowScreen`](/reference/context#types).
 
 `@e2e-dev/desktop/engine` exports `desktop` and the types without `test`, for
 a program that drives a desktop app with [`@e2e-dev/core`](/reference/core).

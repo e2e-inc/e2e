@@ -24,6 +24,7 @@ import {
 import { createBrowserFixture } from './browser.ts';
 import type { BidiFixtures } from './fixtures.ts';
 import { resolveOptions, type BidiOptions, type ResolvedBidiOptions } from './options.ts';
+import { createScreenMembers } from './page-members.ts';
 import { providerVideo } from './provider-video.ts';
 import { registerSurface } from './live-surface.ts';
 import type { RemoteBrowsers } from './remote.ts';
@@ -112,9 +113,19 @@ export function bidi(options: BidiOptions = {}): BidiEngine {
       // A provider that records its browsers records the attempt in place of the engine.
       ...providerVideo(surface),
     },
+    screens: {
+      list: (operation) => surface.listScreens(operation),
+      activate: (id, operation) => surface.activateScreen(id, operation),
+      close: (id, operation) => surface.closeScreen(id, operation),
+      open: (operation) => surface.openScreen(operation),
+    },
     fixtures: {
       browser: (context) => createBrowserFixture(surface, context),
     },
+    members: {
+      screen: (context) => createScreenMembers(surface, context),
+    },
+    sibling: () => bidi(options),
   });
   registerSurface(handle, surface);
   return handle;

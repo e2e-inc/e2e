@@ -16,6 +16,7 @@ import {
   type EngineFixtureContext,
   type FixtureOperation,
   type FixtureOperations,
+  type OperationContext,
 } from '@e2e-dev/core/engine';
 import type { BidiBrowser, PageResponse, WebRequest } from './fixtures.ts';
 import type { BidiNetwork, RequestRecord, ResponseRecord } from './network.ts';
@@ -269,15 +270,18 @@ function pageResponse(response: ResponseRecord, postData: string | undefined, wa
  * shows after the navigation: a navigation to a fragment keeps the document
  * and the requests it still has open, as Playwright's does.
  */
-export async function gotoNetworkIdle(surface: BidiSurface, network: BidiNetwork, tab: Tab, url: string, operation: ReturnType<EngineFixtureContext['operation']>): Promise<void> {
+export async function gotoNetworkIdle(surface: BidiSurface, url: string, operation: OperationContext, api: string): Promise<void> {
   const started = Date.now();
+  const { network } = surface;
   const since = network.mark();
+  let tab: Tab;
   try {
-    await network.navigating(tab, () => surface.navigate(tab, url, 'complete', operation));
+    tab = await surface.navigate(url, 'complete', operation, api);
   } catch (cause) {
     // The page sent the tab elsewhere while it loaded (a client redirect): the idle wait below covers the document that replaced it.
     if (!(cause instanceof Error && CONCURRENT_NAVIGATION.test(cause.message))) throw cause;
+    tab = surface.tabFor(operation);
   }
   const remaining = Math.max(1, operation.timeoutMs - (Date.now() - started));
-  await network.waitForIdle(tab, network.documentMark(tab, since), new Deadline(remaining), operation.signal, 'browser.goto');
+  await network.waitForIdle(tab, network.documentMark(tab, since), new Deadline(remaining), operation.signal, api);
 }

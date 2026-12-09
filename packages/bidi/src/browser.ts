@@ -18,30 +18,28 @@ import {
   TestError,
   toTextPattern,
   urlMatches,
-  validateJsonValue,
   withTimeout,
   type EngineFixtureContext,
   type Expectable,
   type FixtureOperation,
   type FixtureOperations,
-  type JsonValue,
   type Locator,
   type LocatorExpression,
-  type OperationContext,
 } from '@e2e-dev/core/engine';
 import { clockInstallLabel, clockTicks, clockTicksLabel, clockTime, clockTimeLabel, type ClockCall } from './clock.ts';
 import { cookieMatchesUrl, cookieUrlsLabel, resolveCookieUrl, resolveCookieUrls, validateCookies } from './cookies.ts';
+import type { BrowserCookie } from './cookie-store.ts';
 import type { DialogHandler } from './dialogs.ts';
 import { collectDownloads, downloadName, type DownloadSink } from './downloads.ts';
-import { decodeEvaluation, evaluationDeclaration, localValue, pageFunctionSource } from './evaluation.ts';
 import type { BidiBrowser, BidiBrowserExpectation, BidiBrowserTab, Cookie, CookieFilter, FrameScreen } from './fixtures.ts';
 import { hasKey, parseChord, unknownKey } from './input.ts';
 import { initScriptLabel, testInitScriptSource } from './init-scripts.ts';
 import { MEDIA_KEYS, mediaLabel, mediaProblem } from './media.ts';
 import { unsupported } from './errors.ts';
-import { gotoNetworkIdle, networkMembers } from './network-fixture.ts';
+import { networkMembers } from './network-fixture.ts';
 import { isSize } from './options.ts';
-import type { BidiSurface, BrowserCookie } from './surface.ts';
+import { navigationOperation, PAGE_OPERATIONS, pageMembers, requireSelector } from './page-members.ts';
+import type { BidiSurface } from './surface.ts';
 import type { Tab } from './tab.ts';
 import { urlPattern, describeExpectedUrl } from './url-glob.ts';
 import { createWebMcp } from './webmcp.ts';
@@ -112,10 +110,6 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
 
   /** Relative URLs and URL matching need the configured base; resolving the empty reference yields it, or lets the harness raise `APP_URL_REQUIRED`. */
   const baseHref = (): string => context.app.resolveUrl('');
-
-  /** A navigation's budget: the call's own timeout, else the test timeout, since a document load is not an action. */
-  const navigationOperation = (api: string, options: { readonly timeout?: number } | undefined): OperationContext =>
-    context.operation(stepTimeout(options?.timeout, api) ?? context.timeouts.test);
 
   const currentUrl = (deadline?: Deadline): Promise<string> => surface.currentUrl(surface.shownTab(), context.operation(deadline?.remaining()));
   const currentTitle = (deadline?: Deadline): Promise<string> => surface.titleOf(surface.shownTab(), context.operation(deadline?.remaining()));
@@ -239,31 +233,20 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
     get version() {
       return surface.identity().version;
     },
-    async goto(url, options) {
-      rejectUnknownOptions('browser.goto', options, ['waitUntil', 'timeout']);
-      const waitUntil = options?.waitUntil ?? 'load';
-      if (waitUntil !== 'load' && waitUntil !== 'domcontentloaded' && waitUntil !== 'networkidle') {
-        throw new TestError('INVALID_ARGUMENT', `browser.goto({ waitUntil }) takes 'load', 'domcontentloaded', or 'networkidle', not ${JSON.stringify(waitUntil)}`);
-      }
-      const resolved = context.app.resolveUrl(url);
-      const tab = surface.shownTab();
-      if (waitUntil === 'networkidle') return await gotoNetworkIdle(surface, surface.network, tab, resolved, navigationOperation('browser.goto', options));
-      await surface.network.navigating(tab, () => surface.navigate(tab, resolved, waitUntil === 'load' ? 'complete' : 'interactive', navigationOperation('browser.goto', options)));
-    },
+    ...pageMembers(surface, context, 'browser'),
     async reload(options) {
       rejectUnknownOptions('browser.reload', options, ['timeout']);
       const tab = surface.shownTab();
-      await surface.network.navigating(tab, () => surface.reload(tab, navigationOperation('browser.reload', options)));
+      await surface.network.navigating(tab, () => surface.reload(tab, navigationOperation(context, 'browser.reload', options)));
     },
     async back(options) {
       rejectUnknownOptions('browser.back', options, ['timeout']);
-      await surface.traverse(surface.shownTab(), -1, navigationOperation('browser.back', options));
+      await surface.traverse(surface.shownTab(), -1, navigationOperation(context, 'browser.back', options));
     },
     async forward(options) {
       rejectUnknownOptions('browser.forward', options, ['timeout']);
-      await surface.traverse(surface.shownTab(), 1, navigationOperation('browser.forward', options));
+      await surface.traverse(surface.shownTab(), 1, navigationOperation(context, 'browser.forward', options));
     },
-    url: () => currentUrl(),
     title: () => currentTitle(),
     waitForURL(url, options) {
       rejectUnknownOptions('browser.waitForURL', options, ['timeout']);
@@ -273,23 +256,7 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
         return { matches: matches(current), observed: `URL ${current}` };
       }, options?.timeout);
     },
-    locator: (selector, options) => {
-      const valid = requireSelector('browser.locator', selector);
-      rejectUnknownOptions('browser.locator', options, ['within'], 'INVALID_LOCATOR');
-      const within = options?.within;
-      if (within === undefined) return context.locator({ kind: 'selector', selector: valid });
-      return context.locator({ kind: 'selector', selector: valid, scope: context.expressionOf('browser.locator({ within })', within) });
-    },
     frameLocator: (selector) => frameScreen(context, [requireSelector('browser.frameLocator', selector)]),
-    async evaluate<T extends JsonValue>(fn: string | ((arg?: never) => T | Promise<T>), arg?: JsonValue): Promise<T> {
-      if (typeof fn !== 'string' && typeof fn !== 'function') throw new TestError('INVALID_ARGUMENT', 'browser.evaluate takes a function or a string expression');
-      if (holdsSecret(arg)) throw new ConfigurationError('POLICY_DENIED', 'browser.evaluate cannot take a secret as its argument: fill it into a field with locator.fill');
-      const source = typeof fn === 'string' ? fn : pageFunctionSource(fn);
-      validateJsonValue(arg, 'evaluate argument');
-      const declaration = evaluationDeclaration(source, arg !== undefined);
-      const report = await surface.evaluate(surface.shownTab(), declaration, localValue(arg), context.operation());
-      return decodeEvaluation(report) as T;
-    },
     async addInitScript(script: unknown, ...rest: unknown[]) {
       const source = await testInitScriptSource(script, rest.length === 0 ? undefined : { arg: rest[0] }, (file) => surface.setup.projectPath(file));
       await guarded(() => surface.setup.addInitScript(source, context.operation()));
@@ -444,14 +411,12 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
   };
   return context.fixture('browser', context.expectable(browser, () => context.fixture('expect', expectation(false), matchers)), {
     ...network.operations,
-    goto: { ...navigationCall, label: (url) => String(url) },
+    ...PAGE_OPERATIONS,
     reload: navigationCall,
     back: navigationCall,
     forward: navigationCall,
-    url: action,
     title: action,
     waitForURL: { ...navigationCall, verifies: true, label: (url) => String(url) },
-    evaluate: action,
     addInitScript: { ...action, label: (script) => initScriptLabel(script) },
     cookies: { ...action, label: cookieUrlsLabel },
     setCookies: action,
@@ -481,11 +446,6 @@ export function createBrowserFixture(surface: BidiSurface, context: EngineFixtur
     mouse: { move: action, wheel: action, down: action, up: action },
     webmcp: { tools: action, callTool: { ...action, label: (name) => String(name) } },
   });
-}
-
-function requireSelector(method: string, selector: unknown): string {
-  if (typeof selector !== 'string' || selector.length === 0) throw new TestError('INVALID_LOCATOR', `${method}() requires a nonempty selector`);
-  return selector;
 }
 
 /**
@@ -528,12 +488,4 @@ function urlCookieScope(url: string): { readonly domain: string; readonly path: 
 function cookieFilterMatches(filter: CookieFilter, cookie: BrowserCookie): boolean {
   const field = (wanted: string | RegExp | undefined, value: string): boolean => wanted === undefined || (typeof wanted === 'string' ? wanted === value : new RegExp(wanted.source, wanted.flags.replace(/[gy]/g, '')).test(value));
   return field(filter.name, cookie.name) && field(filter.domain, cookie.domain) && field(filter.path, cookie.path ?? '/');
-}
-
-/** Whether a value is a secret handle or holds one in an array or a plain object, at any depth. */
-function holdsSecret(value: unknown, seen = new Set<unknown>()): boolean {
-  if (isSecret(value)) return true;
-  if (typeof value !== 'object' || value === null || seen.has(value)) return false;
-  seen.add(value);
-  return (Array.isArray(value) ? value : Object.values(value)).some((item) => holdsSecret(item, seen));
 }

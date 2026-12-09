@@ -280,7 +280,8 @@ members below.
 | Input | `keyboard.press`, `down`, `up`, `type`; `mouse.move`, `wheel`, `down`, `up` |
 | Network | `route`, `unroute`, `unrouteAll`, `waitForRequest`, `waitForResponse`, `setNetwork('offline')`, `goto({ waitUntil: 'networkidle' })` |
 | Cookies | `cookies`, `setCookies`, `clearCookies` |
-| Tabs and dialogs | `tabs`, `newTab`, `waitForPopup`, `onDialog` |
+| Dialogs | `onDialog` |
+| Screens | Each tab is a screen of the test's [`context`](/reference/context), as on the web engine: `context.screens()`, `waitForScreen()`, `newScreen()`, and `context.create()` for a second user |
 | Downloads | `waitForDownload`, `waitForDownloads` |
 | Viewport and media | `setViewport`, `emulateMedia` |
 | Time | `clock` |
