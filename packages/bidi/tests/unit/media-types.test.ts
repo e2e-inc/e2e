@@ -10,11 +10,15 @@ describe('mediaTypeOf', () => {
     expect(mediaTypeOf('font.ttf')).toBe('font/ttf');
     expect(mediaTypeOf('site.webmanifest')).toBe('application/manifest+json');
     expect(mediaTypeOf('/srv/index.html')).toBe('text/html');
+    expect(mediaTypeOf('app.js')).toBe('application/javascript');
+    expect(mediaTypeOf('module.mjs')).toBe('application/javascript');
   });
 
   it('falls back to application/octet-stream for an extension it does not know, or none', () => {
     expect(mediaTypeOf('data.bin')).toBe('application/octet-stream');
     expect(mediaTypeOf('archive.unknown')).toBe('application/octet-stream');
     expect(mediaTypeOf('README')).toBe('application/octet-stream');
+    // Playwright's table has no .ico, so @e2e-dev/web serves a fulfilled icon as application/octet-stream.
+    expect(mediaTypeOf('favicon.ico')).toBe('application/octet-stream');
   });
 });
