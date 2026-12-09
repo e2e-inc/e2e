@@ -9,6 +9,7 @@ import { collectFromRegistration, type CollectedTest } from '../../collect/colle
 import { collectFile } from '../../collect/collect-file.ts';
 import type { ModuleRegistration } from '../../collect/registry.ts';
 import type { TestTargetPair } from '../../collect/select.ts';
+import { activeConfigOf, recordResolvedConfig } from '../../config/config-identity.ts';
 import { loadConfigModule } from '../../config/load.ts';
 import { assignPorts, resolveProjectConfig } from '@e2e-dev/core/lib/config/resolve';
 import { setSecretRegistry } from '@e2e-dev/core/lib/secrets';
@@ -176,10 +177,10 @@ async function bootstrap(
   const { config, target } = await configLoad.during(
     async () => {
       const raw = await loadConfigModule(message.configPath);
-      const resolved = assignPorts(
-        resolveProjectConfig(raw, { projectRoot: message.projectRoot, configPath: message.configPath, env: process.env, cli: message.cli }),
-        message.ports,
-      );
+      const base = resolveProjectConfig(raw, { projectRoot: message.projectRoot, configPath: message.configPath, env: process.env, cli: message.cli });
+      const resolved = assignPorts(base, message.ports);
+      const active = activeConfigOf(base);
+      if (active !== undefined) recordResolvedConfig(resolved, active);
       if (resolved.configDigest !== message.configDigest) {
         throw new ConfigurationError(
           'CONFIG_NOT_DETERMINISTIC',
@@ -199,9 +200,10 @@ async function bootstrap(
   );
 
   let collectCounter = 0;
+  const activeConfig = activeConfigOf(config);
   const importUnit = (unit: RunUnitMessage): Promise<ModuleRegistration> => {
     collectCounter += 1;
-    return collectFile(unit.absolutePath, `worker-collect-${collectCounter}`, staticSecretLedger(config.allSecrets).redact);
+    return collectFile(unit.absolutePath, `worker-collect-${collectCounter}`, staticSecretLedger(config.allSecrets).redact, undefined, activeConfig);
   };
   // A registration serves every unit of its file this worker runs, so its tests are collected one time.
   const testsById = new WeakMap<ModuleRegistration, ReadonlyMap<string, CollectedTest>>();
