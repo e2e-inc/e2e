@@ -727,6 +727,10 @@ lists, such as a SwiftUI `List`, which builds a row's content only when it
 is read. Available from `@e2e-dev/desktop` 0.2.0: earlier releases read the
 content of every row.
 
+A row's node id comes from its text, so two rows with the same text and no
+test id can pass one id between them as they scroll in and out of view.
+After a scroll, locate a row again rather than act on an id read before it.
+
 ### Not supported
 
 `getByPlaceholder`, `toBeInViewport`, `toBeEmpty`, `blur`, `longPress`,
