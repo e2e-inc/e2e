@@ -253,6 +253,32 @@ describe('routes', () => {
     expect(bypassed).toEqual([true, false, true]);
   });
 
+  it("releases the routes' cache bypass at the attempt's end when the browser is gone", async () => {
+    const bypassed: boolean[] = [];
+    const browser = fakeBrowser();
+    let gone = false;
+    const tab = new Tab(browser.connection, 'tab1');
+    const network = new BidiNetwork({
+      connection: () => {
+        if (gone) throw new Error('the browser is gone');
+        return browser.connection;
+      },
+      tabOf: (context) => (context === 'tab1' ? tab : undefined),
+      userContext: () => 'uc1',
+      browserName: () => 'chromium',
+      appLog: () => undefined,
+      bypassCache: (bypass) => {
+        bypassed.push(bypass);
+        return Promise.resolve();
+      },
+    });
+    await network.follow(browser.connection);
+    await new RouteTable(network).add(route(network, '**/*', (each) => each.continue()));
+    gone = true;
+    await network.detach();
+    expect(bypassed).toEqual([true, false]);
+  });
+
   it('adds no intercept for an attempt that ended while the cache bypass was pending, so the next attempt keeps its own', async () => {
     let releaseBypass: () => void = () => undefined;
     const bypassed: boolean[] = [];

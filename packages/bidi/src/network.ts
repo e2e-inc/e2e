@@ -262,6 +262,8 @@ export class BidiNetwork {
     try {
       connection = this.host.connection();
     } catch {
+      // A browser that is gone has no intercept to remove, but the routes' hold on the cache is the surface's, and the next browser would start under it.
+      await this.host.bypassCache?.(false).catch(() => undefined);
       return;
     }
     if (intercept !== undefined) await connection.send('network.removeIntercept', { intercept }).catch(() => undefined);
