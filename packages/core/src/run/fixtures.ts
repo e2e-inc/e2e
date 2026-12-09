@@ -826,6 +826,8 @@ export function createApp(
       await restart(engine.operation(lifecycleMs()));
     });
 
+  const { logs, errors } = steps.appLogs.streams(steps, environment.session);
+
   const app: App = {
     baseUrl: target.app.base === undefined ? undefined : baseUrlOf(target.app.base),
     open: (openPath?: string) =>
@@ -864,6 +866,8 @@ export function createApp(
         for (const id of ids) environment.steps.attachArtifact(id);
         return videos;
       }),
+    logs,
+    errors,
   };
   appsOpening.set(app, () => target.app.base !== undefined || launchesPinnedApp(target, engine.session));
   return app;

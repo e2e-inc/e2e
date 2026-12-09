@@ -36,6 +36,8 @@ const HANDLE_MEMBERS: readonly string[] = [
   'screens',
   'storage',
   'artifacts',
+  'logs',
+  'errors',
   'extend',
 ] satisfies readonly (keyof EngineSessionHandle)[];
 
