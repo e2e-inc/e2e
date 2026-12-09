@@ -433,6 +433,10 @@ follow the provider's `scope`:
 A provider's `cdpHeaders` go on the DevTools handshake, its `record`
 records the attempt's video in place of the engine, and its `downloads`
 serves the files `browser.waitForDownload` saves on the browser's machine.
+Without `downloads`, and on a `connect` browser, the engine copies each file
+from the runner's disk, and only from the folder it told the browser to save
+into: a file on another machine, or a path outside that folder, fails with
+`UNSUPPORTED_CAPABILITY`.
 
 | Throws | When |
 | --- | --- |

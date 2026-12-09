@@ -182,6 +182,43 @@ describe('DownloadTracker', () => {
     expect(sink.attached).toEqual([]);
   });
 
+  it("copies an attached browser's download only from the attempt's download folder, never another file of the runner's", async () => {
+    const browser = fakeBrowser();
+    const tracker = new DownloadTracker(() => true);
+    tracker.follow(browser.connection);
+    await tracker.allow(browser.connection, 'mine');
+    const { params } = browser.sent.find((each) => each.method === 'browser.setDownloadBehavior')!;
+    const folder = (params as { downloadBehavior: { destinationFolder: string } }).downloadBehavior.destinationFolder;
+    const elsewhere = path.join(tempDir(), 'private.txt');
+    writeFileSync(elsewhere, 'not a download');
+    writeFileSync(path.join(folder, 'report.txt'), 'downloaded');
+    const sink = { ...sinkFor(tracker, tempDir()), attachedBrowser: true };
+    const outside = collectDownloads(
+      sink,
+      async () => {
+        browser.emit('browsingContext.downloadWillBegin', begin('1'));
+        browser.emit('browsingContext.downloadEnd', { ...begin('1'), status: 'complete', filepath: elsewhere });
+      },
+      1,
+      operation(5_000),
+      'browser.waitForDownload',
+    );
+    await expect(outside).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining("outside the attempt's download folder") });
+    expect(sink.attached).toEqual([]);
+    const inside = await collectDownloads(
+      sink,
+      async () => {
+        browser.emit('browsingContext.downloadWillBegin', begin('2'));
+        browser.emit('browsingContext.downloadEnd', { ...begin('2'), status: 'complete', filepath: path.join(folder, 'report.txt') });
+      },
+      1,
+      operation(5_000),
+      'browser.waitForDownload',
+    );
+    expect(readFileSync(inside[0]!.absolutePath, 'utf8')).toBe('downloaded');
+    tracker.clear();
+  });
+
   it('fails with the browser canceling the download', async () => {
     const browser = fakeBrowser();
     const tracker = new DownloadTracker(() => true);

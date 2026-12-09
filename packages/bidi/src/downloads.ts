@@ -9,8 +9,8 @@
  * directory goes with the attempt.
  */
 
-import { mkdtempSync, rmSync } from 'node:fs';
-import { copyFile, writeFile } from 'node:fs/promises';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFile, realpath, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Deadline, EngineError, TestError, withTimeout, type LeaseDownloads, type OperationContext } from '@e2e-dev/core/engine';
@@ -138,6 +138,23 @@ export class DownloadTracker {
     }
   }
 
+  /**
+   * Whether `file` is in the folder `allow` named to the browser, links
+   * resolved; false when either path cannot be resolved. An attached browser
+   * names the path it saved to, and only that folder is the attempt's to
+   * copy from: a path elsewhere would put an unrelated file of the runner's
+   * machine into the attempt's artifacts.
+   */
+  async holds(file: string): Promise<boolean> {
+    if (this.dir === undefined) return false;
+    try {
+      const relative = path.relative(await realpath(this.dir), await realpath(file));
+      return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
+    } catch {
+      return false;
+    }
+  }
+
   /** Calls `watcher` for every download that starts from now on, until what it returns is called. */
   watch(watcher: (download: BrowserDownload) => void): () => void {
     const refusal = this.eventsRefusal ?? this.attemptRefusal;
@@ -256,13 +273,17 @@ export async function collectDownloads(
           const saved = await Promise.race([download.finished, aborted]);
           if (closed) throw timedOut();
           const { relative, absolute } = sink.artifactPath('downloads', download.suggestedFilename);
-          if (sink.remote === undefined) await copyFile(saved, absolute).catch((cause: unknown) => {
-            if (sink.attachedBrowser && cause instanceof Error && 'code' in cause && cause.code === 'ENOENT') {
-              throw unsupported(`${api}: the browser saved ${JSON.stringify(download.suggestedFilename)} on its own machine, where the runner cannot read it; attach to a browser on this machine, or use a browser provider that serves downloads`);
+          if (sink.remote === undefined) {
+            if (sink.attachedBrowser && existsSync(saved) && !(await sink.tracker.holds(saved))) {
+              throw unsupported(`${api}: the browser named a file outside the attempt's download folder for ${JSON.stringify(download.suggestedFilename)}, which the runner does not copy`);
             }
-            throw cause;
-          });
-          else await writeFile(absolute, await sink.remote.read(saved, operation.signal, download.suggestedFilename));
+            await copyFile(saved, absolute).catch((cause: unknown) => {
+              if (sink.attachedBrowser && cause instanceof Error && 'code' in cause && cause.code === 'ENOENT') {
+                throw unsupported(`${api}: the browser saved ${JSON.stringify(download.suggestedFilename)} on its own machine, where the runner cannot read it; attach to a browser on this machine, or use a browser provider that serves downloads`);
+              }
+              throw cause;
+            });
+          } else await writeFile(absolute, await sink.remote.read(saved, operation.signal, download.suggestedFilename));
           // Late work attaches nothing once the call has failed.
           if (closed) throw timedOut();
           sink.attach(relative);
