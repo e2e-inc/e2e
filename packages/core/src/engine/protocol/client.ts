@@ -148,7 +148,7 @@ interface Link {
  */
 export function connectEngine(options: ConnectEngineOptions): EngineHandle {
   const handle = defineEngine(new EngineClient(checkManifest(options.manifest), options).engine());
-  clients().add(handle);
+  clients.add(handle);
   return handle;
 }
 
@@ -157,31 +157,35 @@ declare const engineClientBrand: unique symbol;
 /** An engine handle the harness drives over the protocol: one `connectEngine` made. The harness holds no other kind. */
 export type EngineClientHandle = EngineHandle & { readonly [engineClientBrand]: true };
 
-const clientSlot = realmSlot<WeakSet<EngineHandle>>('e2e.protocol.clients.v1');
-const loopbackSlot = realmSlot<WeakMap<EngineHandle, EngineClientHandle>>('e2e.protocol.loopbacks.v1');
-
-/** Handles `connectEngine` made, shared across copies of `@e2e-dev/core` in one process. */
-function clients(): WeakSet<EngineHandle> {
-  let set = clientSlot.get(globalThis);
-  if (set === undefined) {
-    set = new WeakSet<EngineHandle>();
-    clientSlot.set(globalThis, set);
-  }
-  return set;
-}
+/** Handles `connectEngine` made, which already speak the protocol. */
+const clients = new WeakSet<EngineHandle>();
 
 function isEngineClient(engine: EngineHandle): engine is EngineClientHandle {
-  return clients().has(engine);
+  return clients.has(engine);
 }
 
-/** The client each in-process engine is served through, shared across copies so engine ownership holds process-wide. */
-function loopbacks(): WeakMap<EngineHandle, EngineClientHandle> {
-  let map = loopbackSlot.get(globalThis);
+/** The client each in-process engine is served through, so every config load gets the same one. */
+const loopbacks = new WeakMap<EngineHandle, EngineClientHandle>();
+
+/**
+ * The engine each loopback client serves. Shared across copies of
+ * `@e2e-dev/core` in one process, as identities only, so ownership of an
+ * engine holds whichever copy wrapped it.
+ */
+const servedSlot = realmSlot<WeakMap<EngineHandle, EngineHandle>>('e2e.protocol.served-engines.v1');
+
+function servedEngines(): WeakMap<EngineHandle, EngineHandle> {
+  let map = servedSlot.get(globalThis);
   if (map === undefined) {
-    map = new WeakMap<EngineHandle, EngineClientHandle>();
-    loopbackSlot.set(globalThis, map);
+    map = new WeakMap<EngineHandle, EngineHandle>();
+    servedSlot.set(globalThis, map);
   }
   return map;
+}
+
+/** The engine instance a handle drives: the in-process engine a loopback client serves, or the handle itself. */
+export function engineInstance(handle: EngineHandle): EngineHandle {
+  return servedEngines().get(handle) ?? handle;
 }
 
 /**
@@ -195,8 +199,7 @@ function loopbacks(): WeakMap<EngineHandle, EngineClientHandle> {
  */
 export function protocolEngine(engine: EngineHandle): EngineClientHandle {
   if (isEngineClient(engine)) return engine;
-  const map = loopbacks();
-  let client = map.get(engine);
+  let client = loopbacks.get(engine);
   if (client === undefined) {
     const connected = connectEngine(
       obj({
@@ -211,7 +214,8 @@ export function protocolEngine(engine: EngineHandle): EngineClientHandle {
     );
     if (!isEngineClient(connected)) throw new Error('connectEngine returned a handle it did not make');
     client = connected;
-    map.set(engine, client);
+    loopbacks.set(engine, client);
+    servedEngines().set(client, engine);
   }
   return client;
 }
@@ -224,9 +228,10 @@ class EngineClient {
   /** One run connection per target: a handle two targets share is prepared and finished once for each. */
   readonly #runs = new Map<string, Promise<Link>>();
   /**
-   * Worker connections, oldest first. A handle one process shares (an MCP
-   * session closing while the next opens) runs `init` again before the
-   * previous `dispose`: calls go to the newest, `dispose` ends the oldest.
+   * Worker connections, oldest first: calls go to the newest, `dispose`
+   * ends the oldest. A standalone host or `e2e mcp` session claims its
+   * engine until teardown settles (`run/standalone.ts`), so it never inits
+   * a second one; the order only keeps a late `dispose` on its own link.
    */
   readonly #workers: Promise<Link>[] = [];
   #attempt: EngineAttemptContext | undefined;

@@ -70,6 +70,8 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     readonly tools?: Record<string, ReturnType<typeof defineTool>>;
     /** Secrets the config declares beside the admin credential. */
     readonly secrets?: Record<string, string>;
+    /** The config's `services`. */
+    readonly services?: Record<string, unknown>;
     /** Told what each `engine` session asked for. */
     readonly onEngineSession?: (session: EngineSession) => void;
   }
@@ -90,6 +92,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
             targets: [{ name: 'kiosk', engine: engine().engine, app: options.app ?? FAKE_APP }],
             credentials: { admin: { username: 'admin', password: 'kiosk-pw' } },
             ...(options.secrets === undefined ? {} : { secrets: options.secrets }),
+            ...(options.services === undefined ? {} : { services: options.services }),
             ...(options.video === undefined ? {} : { video: options.video }),
             ...(options.tools === undefined ? {} : { agents: { default: { tools: options.tools } } }),
           } as never,
@@ -507,15 +510,18 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     expect(fake.stats()).toMatchObject({ inits: 2, disposes: 2 });
   });
 
-  it('refuses a session on an engine instance a launch() host in the process drives, as ENGINE_IN_USE', async () => {
+  it('refuses a session on an engine instance a launch() host in the process drives, as ENGINE_IN_USE, before starting services', async () => {
     const fake = createFakeEngine();
     const { launch } = await import('@e2e-dev/core');
     const owner = await launch(fake.engine, { app: FAKE_APP, cwd: dir, env: {}, handleSignals: false });
+    let started = 0;
+    const services = { db: { async *start() { started += 1; yield {}; } } };
     try {
-      await expect(host(() => fake).open({})).rejects.toMatchObject({
+      await expect(host(() => fake, { services }).open({})).rejects.toMatchObject({
         code: 'ENGINE_IN_USE',
-        message: 'a launch() host from @e2e-dev/core in this process is driving the engine instance of target "kiosk"; close that host first',
+        message: 'the engine instance of target "kiosk" belongs to another e2e host or session in this process, such as a launch() host from @e2e-dev/core; close it first, or create the engine in the config or a file it imports by path',
       });
+      expect(started).toBe(0);
     } finally {
       await owner.close();
     }

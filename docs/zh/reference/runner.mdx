@@ -5,7 +5,7 @@ description: "e2e/runner API 参考：从代码运行测试套件或探索，或
 "twitter:image": "https://e2e.com/docs/images/og/reference/runner.png?v=a4609b13d7"
 ---
 
-`e2e/runner` 从代码运行测试套件，无需调用 CLI。`run` 执行测试并返回报告，`explore` 执行一次探索并返回发现，`list` 返回选中的测试。`openHost` 已在 `e2e` 0.27.0 中移除；要在 Playwright Test、Vitest 或 Jest 中驱动 e2e 的引擎和智能体，请使用 [`@e2e-dev/core`](/core#use-in-another-test-runner)。
+`e2e/runner` 从代码运行测试套件，无需调用 CLI。`run` 执行测试并返回报告，`explore` 执行一次探索并返回发现，`list` 返回选中的测试。`openHost` 已在 `e2e` 0.27.0 中移除；要在 Playwright Test、Vitest 或其他测试运行器中驱动 e2e 的引擎和智能体，请使用 [`@e2e-dev/core`](/core#use-in-another-test-runner)。
 
 <Note>
 `run`、`list` 和 `explore` 需要 Node.js。在 Bun 上，它们会抛出 `NODE_UNSUPPORTED`；请使用 [CLI](/reference/cli#bun) 运行测试。

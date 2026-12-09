@@ -103,12 +103,11 @@ describe('expectedFailureOption', () => {
 });
 
 describe('markRunningTestExpectedToFail', () => {
-  const during = (attempt: { testKind?: 'test' | 'setup'; owner?: 'suite' | 'host'; mark?: (reason: string) => void }, body: () => void): void => {
+  const during = (attempt: { testKind?: 'test' | 'setup'; mark?: (reason: string) => void }, body: () => void): void => {
     const end = new AbortController();
     publishAttempt(
       {
         attemptId: 'a',
-        owner: attempt.owner ?? 'suite',
         testKind: attempt.testKind ?? 'test',
         assertionTimeout: 1000,
         budget: new AttemptBudget(end.signal, new Deadline(1000)),

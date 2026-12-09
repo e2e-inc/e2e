@@ -295,7 +295,6 @@ export function createStandaloneTestRun(env: StandaloneTestEnvironment, test: St
       publishAttempt(
         {
           attemptId,
-          owner: 'host',
           testKind: 'test',
           assertionTimeout: config.assertionTimeout,
           toPass: config.toPass,
@@ -486,7 +485,7 @@ export function createStandaloneTestRun(env: StandaloneTestEnvironment, test: St
         const leaveWorkerFixtures = started.fixtures?.enter();
         try {
           publishAttempt({
-            attemptId, owner: 'host', testKind: 'test', assertionTimeout: config.assertionTimeout, toPass: config.toPass,
+            attemptId, testKind: 'test', assertionTimeout: config.assertionTimeout, toPass: config.toPass,
             budget, soft, setTimeout: () => 'teardown',
             expectFailure: () => { throw lateExpectedFailureError(); },
             step: attemptStep(steps, budget),

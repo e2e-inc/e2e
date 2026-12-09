@@ -4,7 +4,7 @@ import { createAgent } from '@e2e-dev/core/agent';
 import { web, type Browser } from '@e2e-dev/web/engine';
 import { gateway } from 'ai';
 
-let host: Host<{ browser: Browser }>;
+let host: Host<{ browser: Browser }> | undefined;
 
 beforeAll(async () => {
   host = await launch(web(), {
@@ -14,11 +14,11 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await host.close();
+  await host?.close();
 });
 
 test('applies a coupon', async ({ signal, task }) => {
-  await using session = await host.newSession({ signal });
+  await using session = await host!.newSession({ signal });
   const agent = createAgent(session, {
     model: gateway('anthropic/claude-sonnet-5-5'),
     cache: { dir: '.e2e/cache' },

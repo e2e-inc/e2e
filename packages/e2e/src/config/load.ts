@@ -109,9 +109,6 @@ export interface FreshLoad {
   readonly module: Promise<unknown>;
 }
 
-/** How many fresh imports this copy of e2e made on Bun, where no loader counts them for every copy. */
-let bunImports = 0;
-
 /**
  * Imports a TypeScript or JavaScript module through e2e's loader. Every call
  * evaluates the module file afresh: the query carries the caller's key (what
@@ -126,10 +123,10 @@ let bunImports = 0;
  */
 export function loadModule(absolutePath: string, cacheKey: string, graph?: string): FreshLoad {
   registerLoader();
+  if (onBun) return { key: undefined, module: import('./bun-loader.ts').then((loader) => loader.importFreshOnBun(absolutePath, graph)) };
   // An older copy of e2e in the process keys its own loads `<cacheKey>-<n>`, and its cache keys can
   // start with a target's name, so it can write any key that ends in a number; this copy's never do.
-  const key = onBun ? `${cacheKey}-${++bunImports}` : `${cacheKey}-${nextFreshLoadSequence()}-fresh`;
-  if (onBun) return { key: undefined, module: import('./bun-loader.ts').then((loader) => loader.importFreshOnBun(absolutePath, graph)) };
+  const key = `${cacheKey}-${nextFreshLoadSequence()}-fresh`;
   return { key, module: importFreshModule(absolutePath, key, graph) };
 }
 

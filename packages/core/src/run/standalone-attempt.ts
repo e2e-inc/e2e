@@ -55,8 +55,8 @@ export interface StandaloneSessionOptions {
   readonly retainSteps?: number;
   /** A state an earlier session captured, restored at launch. */
   readonly state?: RestoredState | undefined;
-  /** The video this session records; absent records none. */
-  readonly video?: VideoRecording | undefined;
+  /** The video this session records; absent records none. Kept always: a session's close records it as passed. */
+  readonly video?: (VideoRecording & { readonly keep: 'always' }) | undefined;
   /**
    * What the session's fixtures are built from over the attempt's own inputs,
    * given those: a context `context.create()` makes is given its test's
@@ -102,11 +102,11 @@ export interface AttemptPolicy {
 }
 
 /** The prepared worker an attempt runs on. */
-export interface AttemptWorker<Sessions extends EngineSessions = EngineSessions> {
+export interface AttemptWorker {
   readonly config: ResolvedConfig;
   readonly target: ResolvedTarget;
   readonly runId: string;
-  readonly executor: Sessions;
+  readonly executor: EngineSessions;
   readonly resultsDir: string;
   readonly debug: DebugTrace;
   /** Aborts when the host closes or its caller cancels it. */
@@ -138,8 +138,8 @@ export function checkStandaloneOptions(worker: Pick<AttemptWorker, 'signal'>, op
  * rejects when its cleanup failed, so the host can retire a worker whose
  * cleanup failed.
  */
-export async function launchAttempt<Sessions extends EngineSessions>(
-  worker: AttemptWorker<Sessions>,
+export async function launchAttempt(
+  worker: AttemptWorker,
   policy: AttemptPolicy,
   options: StandaloneSessionOptions,
   onClosed: (closed: AttemptClosed) => Promise<void>,
@@ -195,7 +195,8 @@ export async function launchAttempt<Sessions extends EngineSessions>(
   }
   opened.appLog.route((event, at) => steps.recordAppEvent(event, at));
   // Launch was the worker's work; the session's deadline (if bounded) starts once its fixtures exist.
-  const deadline = options.timeoutMs === undefined ? new Deadline(Number.POSITIVE_INFINITY) : new Deadline(options.timeoutMs);
+  const timeoutMs = options.timeoutMs ?? Number.POSITIVE_INFINITY;
+  const deadline = new Deadline(timeoutMs);
   const budget = new AttemptBudget(attemptSignal, deadline);
   const attempt: ExecutorAttempt = { testId: identity.testId, attemptId, titlePath: [], index: 0, signal: end.signal, memory: new Map<string, unknown>() };
   const fixtureBase = {
@@ -216,29 +217,25 @@ export async function launchAttempt<Sessions extends EngineSessions>(
   let timedOut = false;
   /** Fails a bounded session as timed out, once, and cuts whatever is still in flight. */
   const expire = (): void => {
-    if (timedOut || options.timeoutMs === undefined) return;
+    if (timedOut) return;
     timedOut = true;
-    const timeout = new TestTimeoutError(`session timed out after ${options.timeoutMs} ms`);
+    const timeout = new TestTimeoutError(`session timed out after ${timeoutMs} ms`);
     recordFailure(timeout, 'body');
     end.abort(timeout);
   };
-  let expiry: ReturnType<typeof setTimeout> | undefined;
-  if (options.timeoutMs !== undefined) {
-    // An engine that ignores its operation's timeout, or a model call, must not
-    // outlive a bounded session's deadline. One tick after it, so an operation
-    // that honors the deadline reports its own failure first.
-    const remaining = deadline.remaining() + 1;
-    if (remaining <= MAX_TIMER_MS) {
-      expiry = setTimeout(expire, remaining);
-      expiry.unref();
-    }
-  }
+  // An engine that ignores its operation's timeout, or a model call, must not
+  // outlive a bounded session's deadline. One tick after it, so an operation
+  // that honors the deadline reports its own failure first. A session with no
+  // deadline sets no timer.
+  const remaining = deadline.remaining() + 1;
+  const expiry = remaining <= MAX_TIMER_MS ? setTimeout(expire, remaining) : undefined;
+  expiry?.unref();
   let ending: Promise<readonly SerializedError[]> | undefined;
   const close = (): Promise<readonly SerializedError[]> => {
     ending ??= (async () => {
       clearTimeout(expiry);
-      // The deadline decides the outcome for bounded sessions, not whether the timer ran before close.
-      if (options.timeoutMs !== undefined && deadline.expired()) expire();
+      // The deadline decides the outcome, not whether the timer ran before close.
+      if (deadline.expired()) expire();
       let reason: E2EError | undefined;
       let abandonedStep: E2EError | undefined;
       if (options.cancelsOnClose === undefined) {

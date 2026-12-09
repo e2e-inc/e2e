@@ -6,6 +6,8 @@
  */
 
 import type { ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
+import type { EngineHandle } from '../engine/index.ts';
+import { engineInstance } from '../engine/protocol/client.ts';
 import { DebugTrace } from '../internal/debug.ts';
 import { classifyError, InfrastructureError, serializeError, type SerializedError } from '../internal/errors.ts';
 import { realmSlot } from '../internal/realm-slot.ts';
@@ -41,7 +43,9 @@ export interface StandaloneHostOptions {
   readonly holdSecrets?: ((release: () => void) => void) | undefined;
 }
 
-export interface StandaloneHost {
+export interface StandaloneHost<Sessions extends EngineSessions = EngineSessions> {
+  /** The worker's engine sessions, as its policy made them. */
+  readonly sessions: Sessions;
   /** One attempt at a time: the next may open once the previous close settled. */
   openAttempt(options: StandaloneSessionOptions): Promise<StandaloneAttempt>;
   close(): Promise<readonly SerializedError[]>;
@@ -91,6 +95,11 @@ function owners(): WeakSet<object> {
   return set;
 }
 
+/** Whether a worker in this process owns the engine instance `engine` drives, whichever copy of `@e2e-dev/core` opened it. */
+export function isEngineOwned(engine: EngineHandle): boolean {
+  return owners().has(engineInstance(engine));
+}
+
 /** No host may drive an engine instance another host owns. */
 function refuseOwnedEngine(engine: object, inUse: (() => Error) | undefined): void {
   if (!owners().has(engine)) return;
@@ -121,7 +130,7 @@ export function openCoreHost(options: StandaloneHostOptions & { readonly hostId:
 export async function openWorker<Sessions extends EngineSessions>(
   options: StandaloneHostOptions,
   policy: WorkerPolicy<Sessions>,
-): Promise<StandaloneHost> {
+): Promise<StandaloneHost<Sessions>> {
   const { config, target } = options;
   const hostEnd = new AbortController();
   const signal = AbortSignal.any([options.signal, hostEnd.signal]);
@@ -132,8 +141,9 @@ export async function openWorker<Sessions extends EngineSessions>(
   const runId = uuidv7();
   const grade = validateEngine(target);
   for (const message of recordingNotices([{ target, pairs: [] }], new Map([[target.name, grade]]))) notice(target.name, message);
-  refuseOwnedEngine(target.engine, policy.engineInUse);
-  const releaseEngine = claimEngine(target.engine);
+  const instance = engineInstance(target.engine);
+  refuseOwnedEngine(instance, policy.engineInUse);
+  const releaseEngine = claimEngine(instance);
   const engines = new PreparedEngines();
   const layout = outputLayout(config.output);
   const sessionStore = SessionStore.create(runId, layout.sessions);
@@ -260,5 +270,5 @@ export async function openWorker<Sessions extends EngineSessions>(
     state = { phase: 'opening', pending };
     return pending;
   };
-  return { openAttempt, close };
+  return { sessions: executor, openAttempt, close };
 }

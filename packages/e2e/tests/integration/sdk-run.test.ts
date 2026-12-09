@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { realmSlot } from '@e2e-dev/core/lib/internal/realm-slot';
 import type { RunEvent } from '../../src/index.ts';
 import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
@@ -185,31 +184,5 @@ test('waits', async ({ app, screen }) => {
     });
     expect(outcome.exitCode).toBe(0);
     expect(await refusal).toMatchObject({ code: 'RUNNER_BUSY' });
-  });
-
-  it('preserves the v1 runner-ownership slot shape across installed copies', async () => {
-    const slot = realmSlot<{ suite: object | undefined; hosts: Set<object> }>('e2e.public-runner.owners.v1');
-    const previous = slot.get(globalThis);
-    const fake = createFakeEngine({ platform: 'test' });
-    const fixture = project({ 'tests/one.e2e.ts': `import { test } from 'e2e'; test('one', async () => {});` });
-    const config = { targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }] };
-    try {
-      // Load order 1: this runner initializes the v1 slot; an older copy reading `hosts.size` still sees a Set.
-      slot.delete(globalThis);
-      expect((await run({ cwd: fixture.dir, config })).exitCode).toBe(0);
-      expect(slot.get(globalThis)?.hosts).toBeInstanceOf(Set);
-      expect(slot.get(globalThis)?.hosts.size).toBe(0);
-
-      // Load order 2: an older copy holds an open host in `hosts`; this runner refuses to overlap it.
-      const legacyHost = {};
-      const legacyState = { suite: undefined, hosts: new Set<object>([legacyHost]) };
-      slot.set(globalThis, legacyState);
-      await expect(run({ cwd: fixture.dir, config })).rejects.toMatchObject({ code: 'RUNNER_BUSY' });
-      legacyState.hosts.delete(legacyHost);
-      expect((await run({ cwd: fixture.dir, config })).exitCode).toBe(0);
-    } finally {
-      if (previous === undefined) slot.delete(globalThis);
-      else slot.set(globalThis, previous);
-    }
   });
 });

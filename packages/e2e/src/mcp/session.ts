@@ -27,10 +27,11 @@ import { NO_HELD_TEST, type HeldTestAttachment } from '../run/step-attachment-wi
 import { SharedProcesses } from '@e2e-dev/core/lib/run/process-pool';
 import { outputLayout } from '@e2e-dev/core/lib/run/output';
 import { processSecrets, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
-import { openStandaloneAttempt, type OneShotAttempt } from './attempt.ts';
+import { engineInUse, openStandaloneAttempt, type OneShotAttempt } from './attempt.ts';
 import { copyServiceValues, NO_SERVICES, startServices, type RunServices } from '../run/services.ts';
 import type { ResolvedRunConfig } from '../config/resolve-run.ts';
 import type { StandaloneAttempt } from '@e2e-dev/core/lib/run/standalone-attempt';
+import { isEngineOwned } from '@e2e-dev/core/lib/run/standalone';
 import { selectStandaloneTest, testLocation } from '../run/standalone-test.ts';
 import { createSessionCatalog, isGrammarVerb, type SessionCatalog } from '../session-tools/catalog.ts';
 import { sessionFills, sessionSecretLines, sessionSecretParams } from '../session-tools/secrets.ts';
@@ -445,6 +446,8 @@ export class SessionHost {
     const { config, target } = await allocateTargetPorts(loaded, selectSessionTarget(loaded, named));
     usage.resolved(target.platform, target.engine);
     this.sessions.claimEngine(id, target.name, target.engine);
+    // Refused before services start; opening the worker checks again, since another owner can claim the engine meanwhile.
+    if (isEngineOwned(target.engine)) throw engineInUse(target.name);
     // Selected before anything boots: a name that selects no test, or several, costs no engine.
     if (options.path !== undefined && options.test !== undefined) {
       throw new ConfigurationError('INVALID_ARGUMENT', 'open_session: test leaves the session on the screen where the test stopped, so path has nothing to open; pass one or the other');

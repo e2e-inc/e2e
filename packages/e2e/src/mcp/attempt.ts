@@ -12,7 +12,7 @@ import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import { createFixtures } from '@e2e-dev/core/lib/run/fixtures';
 import { WrittenScreenshots } from '@e2e-dev/core/lib/run/screenshots';
 import { targetIdentity } from '@e2e-dev/core/lib/run/sessions';
-import { openWorker, type StandaloneHostOptions } from '@e2e-dev/core/lib/run/standalone';
+import { openWorker, type StandaloneHost, type StandaloneHostOptions } from '@e2e-dev/core/lib/run/standalone';
 import type { StandaloneAttempt, StandaloneSessionOptions } from '@e2e-dev/core/lib/run/standalone-attempt';
 import { holdSecretRegistry } from '@e2e-dev/core/lib/secrets';
 import { TargetExecutor } from '../run/execute.ts';
@@ -33,6 +33,18 @@ export interface OneShotAttempt extends StandaloneAttempt {
 }
 
 /**
+ * The refusal of an engine instance another owner in this process holds,
+ * such as a `launch()` host. `SessionHost` refuses an engine one of its own
+ * open sessions drives first, naming that session.
+ */
+export function engineInUse(target: string): ConfigurationError {
+  return new ConfigurationError(
+    'ENGINE_IN_USE',
+    `the engine instance of target "${target}" belongs to another e2e host or session in this process, such as a launch() host from @e2e-dev/core; close it first, or create the engine in the config or a file it imports by path`,
+  );
+}
+
+/**
  * MCP's one attempt on a worker of its own, closed together. The teardown of a
  * test the attempt ran drives the app, so it runs before the host's close
  * cancels the attempt's operations.
@@ -40,22 +52,14 @@ export interface OneShotAttempt extends StandaloneAttempt {
 export async function openStandaloneAttempt(options: StandaloneAttemptOptions): Promise<OneShotAttempt> {
   const { config, target, test } = options;
   const releaseRegistry = holdSecretRegistry(config);
-  let executor: TargetExecutor | undefined;
-  let host: Awaited<ReturnType<typeof openWorker>>;
+  let host: StandaloneHost<TargetExecutor>;
   try {
     host = await openWorker(options, {
       // A session that runs a collected test first is a test run: the test must not reach what only a live session may.
       liveSession: test === undefined,
       releasesEngineAfterFailedTeardown: true,
-      // `SessionHost` refuses an engine another session drives before this, so only a `launch()` host can own it here.
-      engineInUse: () => new ConfigurationError(
-        'ENGINE_IN_USE',
-        `a launch() host from @e2e-dev/core in this process is driving the engine instance of target "${target.name}"; close that host first`,
-      ),
-      sessions: (sessionOptions) => {
-        executor = new TargetExecutor({ ...sessionOptions, isolated: false });
-        return executor;
-      },
+      engineInUse: () => engineInUse(target.name),
+      sessions: (sessionOptions) => new TargetExecutor({ ...sessionOptions, isolated: false }),
       identity: (attemptId) => ({
         testId: test?.pair.test.id ?? `session:${target.name}`,
         segments: ['mcp', `${target.name}-${attemptId}`],
@@ -89,7 +93,7 @@ export async function openStandaloneAttempt(options: StandaloneAttemptOptions): 
         test: { file: test.pair.test.file, titlePath: test.pair.test.titlePath, writtenScreenshots: new WrittenScreenshots(attempt.artifactsDir) },
       });
       testRun = createStandaloneTestRun({
-        config, target, executor: executor!, runId: attempt.runId, attemptId: attempt.attemptId,
+        config, target, executor: host.sessions, runId: attempt.runId, attemptId: attempt.attemptId,
         session: attempt.session, steps: attempt.steps, budget: testBudget, fixtures,
         artifacts: attempt.artifacts.sink, cache, signal: attempt.signal, redact: attempt.redact,
       }, test);

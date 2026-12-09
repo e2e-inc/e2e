@@ -5,7 +5,7 @@ description: "コードからテストスイートや探索を実行し、選択
 "twitter:image": "https://e2e.com/docs/images/og/reference/runner.png?v=a4609b13d7"
 ---
 
-`e2e/runner` は、CLI を呼ばずにコードからスイートを実行します。`run` はテストを実行してレポートを返し、`explore` は 1 回の探索を実行して発見事項を返し、`list` は選択結果を返します。`openHost` は `e2e` 0.27.0 で削除されました。Playwright Test、Vitest、Jest の中で e2e のエンジンとエージェントを動かすには [`@e2e-dev/core`](/core#use-in-another-test-runner) を使ってください。
+`e2e/runner` は、CLI を呼ばずにコードからスイートを実行します。`run` はテストを実行してレポートを返し、`explore` は 1 回の探索を実行して発見事項を返し、`list` は選択結果を返します。`openHost` は `e2e` 0.27.0 で削除されました。Playwright Test、Vitest、その他のテストランナーの中で e2e のエンジンとエージェントを動かすには [`@e2e-dev/core`](/core#use-in-another-test-runner) を使ってください。
 
 <Note>
 `run`、`list`、`explore` には Node.js が必要です。Bun では `NODE_UNSUPPORTED` を投げます。Bun では [CLI](/reference/cli#bun) でテストを実行してください。

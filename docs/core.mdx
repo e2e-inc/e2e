@@ -23,7 +23,7 @@ test runner: there is no config file, no report, and no `expect`.
 | Write tests and run them locally and in CI, with reports | `e2e`. See the [quickstart](/quickstart). |
 | Give a coding agent a live session on your app | The [MCP server](/coding-agents#let-the-agent-use-the-app) |
 | Drive an app from your own program: a script, a scraper, a bot, test data setup | `@e2e-dev/core` |
-| Drive e2e's engines and agent inside Playwright Test, Vitest, or Jest | `@e2e-dev/core`. See [Use in another test runner](#use-in-another-test-runner). |
+| Drive e2e's engines and agent inside Playwright Test, Vitest, or another test runner | `@e2e-dev/core`. See [Use in another test runner](#use-in-another-test-runner). |
 | Open a second browser or device inside a test | `@e2e-dev/core`. See [Open a host inside a test](#open-a-host-inside-a-test). |
 
 ## Install
@@ -362,7 +362,7 @@ See [Caching](/cache) for how replay and self-healing work.
 
 ## Use in another test runner
 
-Keep Playwright Test, Vitest, or Jest for collection, retries, assertions, and
+Keep Playwright Test, Vitest, or another test runner for collection, retries, assertions, and
 reports, and drive e2e's engines and agent through `@e2e-dev/core`. Open one
 `launch()` host per worker or test file, and one `host.newSession()` per test.
 
@@ -442,7 +442,7 @@ reports, and drive e2e's engines and agent through `@e2e-dev/core`. Open one
     import { web, type Browser } from '@e2e-dev/web/engine';
     import { gateway } from 'ai';
 
-    let host: Host<{ browser: Browser }>;
+    let host: Host<{ browser: Browser }> | undefined;
 
     beforeAll(async () => {
       host = await launch(web(), {
@@ -452,11 +452,11 @@ reports, and drive e2e's engines and agent through `@e2e-dev/core`. Open one
     });
 
     afterAll(async () => {
-      await host.close();
+      await host?.close();
     });
 
     test('applies a coupon', async ({ signal, task }) => {
-      await using session = await host.newSession({ signal });
+      await using session = await host!.newSession({ signal });
       const agent = createAgent(session, {
         model: gateway('anthropic/claude-sonnet-5-5'),
         cache: { dir: '.e2e/cache' },

@@ -11,8 +11,6 @@ import type { SoftFailures } from './soft.ts';
 
 export interface PublishedAttempt {
   readonly attemptId: string;
-  /** `suite` for `e2e run`, `host` for an `e2e mcp` test attempt; kept on the v1 slot for older copies of `e2e`. */
-  readonly owner: 'suite' | 'host';
   /** Setup tests owe their sessions and may not skip themselves. */
   readonly testKind: 'test' | 'setup';
   /** The config default for a poll's `timeout`. */

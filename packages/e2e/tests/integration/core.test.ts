@@ -7,7 +7,7 @@ import type { StepExecutor, StepExecutorContext } from '@e2e-dev/core/lib/agent/
 import { createAgent, defineTool } from '@e2e-dev/core/agent';
 import { z } from 'zod';
 import { launch, SessionState, type Host, type Session, type SessionContext, type WindowContext } from '@e2e-dev/core';
-import { defineEngine, ENGINE_SPI_VERSION, type EngineFixtureContext } from '@e2e-dev/core/engine';
+import { defineEngine, ENGINE_SPI_VERSION, type EngineFixtureContext, type EngineHandle } from '@e2e-dev/core/engine';
 import { publishAttempt } from '@e2e-dev/core/lib/expect/attempt';
 import { SoftFailures } from '@e2e-dev/core/lib/expect/soft';
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
@@ -16,6 +16,7 @@ import { EngineSessions } from '@e2e-dev/core/lib/run/engine-sessions';
 import { openWorker } from '@e2e-dev/core/lib/run/standalone';
 import { resolveProjectConfig } from '@e2e-dev/core/lib/config/resolve';
 import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
+import { gate } from '../helpers/gate.ts';
 import type { ScriptedNode } from '../helpers/scripted-scene.ts';
 
 const PROJECTS = path.join(import.meta.dirname, '..', 'tmp-projects');
@@ -240,6 +241,46 @@ test('needs db', async () => {});
     await expect(host(fake.engine)).rejects.toMatchObject({ code: 'WORKER_PROTOCOL' });
   });
 
+  it.each(['dispose', 'finish'] as const)('keeps the engine claimed after a failed %s, refusing the next launch() before prepare', async (hook) => {
+    const fake = createFakeEngine(hook === 'dispose' ? { onDispose: () => { throw new Error('unsafe worker dispose'); } } : {});
+    let prepares = 0;
+    const engine: EngineHandle = {
+      ...fake.engine,
+      async prepare() { prepares += 1; },
+      ...(hook === 'finish' ? { async finish() { throw new Error('unsafe worker finish'); } } : {}),
+    };
+    const opened = await host(engine);
+    await expect(opened.close()).rejects.toThrow(`unsafe worker ${hook}`);
+    await expect(host(engine)).rejects.toMatchObject({ code: 'WORKER_PROTOCOL' });
+    expect(prepares).toBe(1);
+    expect(fake.stats()).toMatchObject({ inits: 1, disposes: 1 });
+  });
+
+  it.each(['dispose', 'finish'] as const)('keeps the engine claimed until an asynchronous %s settles', async (hook) => {
+    const entered = gate();
+    const release = gate();
+    const hold = async (): Promise<void> => {
+      entered.open();
+      await release.promise;
+    };
+    const fake = createFakeEngine(hook === 'dispose' ? { onDispose: hold } : {});
+    let prepares = 0;
+    const engine: EngineHandle = { ...fake.engine, async prepare() { prepares += 1; }, ...(hook === 'finish' ? { finish: hold } : {}) };
+    const opened = await host(engine);
+    const closing = opened.close();
+    try {
+      await entered.promise;
+      await expect(host(engine)).rejects.toMatchObject({ code: 'WORKER_PROTOCOL' });
+      expect(prepares).toBe(1);
+    } finally {
+      release.open();
+    }
+    await closing;
+    await host(engine);
+    expect(prepares).toBe(2);
+    expect(fake.stats()).toMatchObject({ inits: 2, disposes: 1 });
+  });
+
   it('hands the engine of each host a token of its own and leaves the target named as the program wrote it', async () => {
     const fakes = [createFakeEngine(), createFakeEngine(), createFakeEngine()];
     await Promise.all(fakes.slice(0, 2).map((fake) => host(fake.engine)));
@@ -457,7 +498,7 @@ test('needs db', async () => {});
     const steps = { progress: () => undefined, video: () => Promise.resolve(), verified: () => undefined, placed: () => undefined };
     publishAttempt(
       {
-        attemptId: 'a1', owner: 'suite', testKind: 'test', assertionTimeout: 1_000, budget: new AttemptBudget(ended.signal, new Deadline(1_000)), soft: new SoftFailures(),
+        attemptId: 'a1', testKind: 'test', assertionTimeout: 1_000, budget: new AttemptBudget(ended.signal, new Deadline(1_000)), soft: new SoftFailures(),
         // The first host is taken, with a session nobody takes; the second host is not taken either.
         guests: { video: false, host: () => ((seats += 1) === 1 ? { signal: gaveUp.signal, take: () => true as const } : gaveUp), session: () => gaveUp, visit: () => steps, gaveUp: () => undefined },
       },
