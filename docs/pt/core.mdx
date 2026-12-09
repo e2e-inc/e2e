@@ -24,6 +24,7 @@ sem o runner de testes: não há arquivo de configuração, nem relatório, nem
 | Escrever testes e rodá-los localmente e na CI, com relatórios | `e2e`. Veja o [Início rápido](/quickstart). |
 | Dar a um agente de código uma sessão ao vivo no seu app | O [servidor MCP](/coding-agents#let-the-agent-use-the-app) |
 | Controlar um app a partir do seu próprio programa: um script, um scraper, um bot, a preparação de dados de teste | `@e2e-dev/core` |
+| Controlar as engines e o agente do e2e dentro do Playwright Test, do Vitest ou de outro runner de testes | `@e2e-dev/core`. Veja [Use em outro runner de testes](#use-in-another-test-runner). |
 | Abrir um segundo navegador ou dispositivo dentro de um teste | `@e2e-dev/core`. Veja [Abra um host dentro de um teste](#open-a-host-inside-a-test). |
 
 ## Instale
@@ -289,7 +290,7 @@ try {
 | `ACTION_FAILED` | A ação não terminou. Ela pode ter chegado ao app mesmo assim, então não repita um pagamento. |
 | `APP_UNREACHABLE` | Nada respondeu na URL do app. |
 | `CANCELLED` | Um `signal` abortou a operação, ou a sessão está fechada. |
-| `WORKER_PROTOCOL` | Uma segunda sessão em um host, um segundo host em uma mesma instância de engine ou um host fechado. |
+| `WORKER_PROTOCOL` | Uma segunda sessão em um host, um segundo host em uma mesma instância de engine ou em uma instância que uma sessão do `e2e mcp` controla, ou um host fechado. |
 
 [Erros](/reference/errors) lista todos os códigos.
 
@@ -365,6 +366,131 @@ Veja [Cache](/cache) para entender como o replay e a autocorreção funcionam.
 | `mode` | `read-write` | Defina `read-only` para reproduzir sem escrever. |
 | `strict` | `false` | Falha com gravações desatualizadas ou ausentes em vez de chamar o modelo. Uma gravação ausente falha a partir do `@e2e-dev/core` 0.27.0; versões anteriores rodam o passo ao vivo. |
 | `store` | - | [`CacheStore`](/cache) personalizado em vez de arquivos locais. |
+
+## Use em outro runner de testes
+
+Mantenha o Playwright Test, o Vitest ou outro runner de testes para a coleta, as
+novas tentativas, as asserções e os relatórios, e controle as engines e o
+agente do e2e pelo `@e2e-dev/core`. Abra um host `launch()` por worker ou por
+arquivo de teste, e um `host.newSession()` por teste.
+
+<Tabs>
+  <Tab title="Playwright Test">
+    Defina uma fixture de host com escopo por worker e uma fixture de sessão
+    com escopo por teste. Anexe as capturas de tela de falha com
+    `testInfo.attach()` enquanto o host ainda está aberto.
+
+    ```ts title="tests/fixtures.ts"
+    import { test as base } from '@playwright/test';
+    import { launch, type Host, type Session } from '@e2e-dev/core';
+    import { createAgent, type CachingAgent } from '@e2e-dev/core/agent';
+    import { mobile, type Device } from '@e2e-dev/mobile/engine';
+    import { gateway } from 'ai';
+
+    type MobileFixtures = { device: Device };
+
+    export const test = base.extend<
+      { session: Session<MobileFixtures>; agent: CachingAgent },
+      { e2eHost: Host<MobileFixtures> }
+    >({
+      e2eHost: [async ({}, use) => {
+        const host = await launch(mobile({ platform: 'android' }), {
+          app: { bundleId: 'com.example.shop' },
+          handleSignals: false,
+        });
+        try {
+          await use(host);
+        } finally {
+          await host.close();
+        }
+      }, { scope: 'worker' }],
+
+      session: async ({ e2eHost }, use, testInfo) => {
+        const session = await e2eHost.newSession();
+        try {
+          await use(session);
+          if (testInfo.status !== testInfo.expectedStatus) {
+            const shot = await session.app.screenshot('failure');
+            await testInfo.attach('e2e screenshot', { path: shot, contentType: 'image/png' });
+          }
+        } finally {
+          await session.close();
+        }
+      },
+
+      agent: async ({ session }, use) => {
+        await use(createAgent(session, {
+          model: gateway('anthropic/claude-sonnet-5-5'),
+          cache: { dir: '.e2e/cache' },
+        }));
+      },
+    });
+    ```
+
+    ```ts title="tests/settings.spec.ts"
+    import { test } from './fixtures.ts';
+
+    test('turns on dark mode', async ({ session, agent }, testInfo) => {
+      await session.app.open();
+      await agent.act('open settings and turn on dark mode', {
+        cacheKey: testInfo.titlePath.join(' > '),
+      });
+      await session.screen.getByRole('switch', 'Dark mode', { checked: true }).waitFor();
+    });
+    ```
+  </Tab>
+  <Tab title="Vitest">
+    Abra um host por arquivo com uma fixture de escopo por arquivo, e abra uma
+    sessão por teste com o `signal` do Vitest, para que o tempo limite de um
+    teste cancele as ações em andamento.
+
+    ```ts title="tests/checkout.test.ts"
+    import { expect, test as base } from 'vitest';
+    import { launch, type Host } from '@e2e-dev/core';
+    import { createAgent } from '@e2e-dev/core/agent';
+    import { web, type Browser } from '@e2e-dev/web/engine';
+    import { gateway } from 'ai';
+
+    const test = base.extend<{ host: Host<{ browser: Browser }> }>({
+      host: [async ({}, use) => {
+        const host = await launch(web(), {
+          app: { url: 'http://127.0.0.1:3000' },
+          handleSignals: false,
+        });
+        try {
+          await use(host);
+        } finally {
+          await host.close();
+        }
+      }, { scope: 'file' }],
+    });
+
+    test('applies a coupon', async ({ host, signal, task }) => {
+      await using session = await host.newSession({ signal });
+      const agent = createAgent(session, {
+        model: gateway('anthropic/claude-sonnet-5-5'),
+        cache: { dir: '.e2e/cache' },
+      });
+
+      await session.app.open('/products/A-1001');
+      await agent.act('add the item to the cart and apply SAVE10', {
+        cacheKey: task.name,
+      });
+      await session.screen.getByRole('button', /pay now/i).waitFor();
+      const total = await session.screen.getByTestId('order-total').textContent();
+      expect(total).toContain('$90');
+    });
+    ```
+  </Tab>
+</Tabs>
+
+| Regra | Por quê |
+| --- | --- |
+| Um host por worker ou arquivo | Um host abre uma sessão por vez. Feche a sessão de cada teste na desmontagem antes que o próximo teste abra outra, e rode os testes em paralelo entre workers em vez de em um só host. |
+| Passe `handleSignals: false` | Deixa o seu runner cuidar de `SIGINT`/`SIGTERM` e rodar o próprio `afterAll` ou a desmontagem das fixtures. |
+| Cancelamento e tempos limite | Passe o `AbortSignal` do seu runner (como o `signal` do Vitest) para `newSession({ signal })`. No Playwright Test, omita `signal` para que a desmontagem das fixtures ainda tenha o próprio orçamento para tirar as capturas de tela de falha antes de `session.close()`. `launch({ timeout })` define o padrão por operação. |
+| Confirme os passos em cache | Com `cache`, passe uma `cacheKey` estável para `agent.act()` e siga com uma verificação como `locator.waitFor()` ou `agent.assert()`, para que a gravação seja salva em `session.close()`. |
+| Mantenha os artefatos | Passe `artifactsDir` para `launch()` para manter as capturas de tela e as gravações depois de `host.close()`, ou anexe-as durante a desmontagem do teste enquanto o host ainda está aberto. |
 
 ## Abra um host dentro de um teste
 

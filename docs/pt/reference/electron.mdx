@@ -301,7 +301,7 @@ Todo membro assíncrono é um passo registrado chamado `electron.<method>`. A
   [`actionTimeout`](/reference/config#actiontimeout), ou a própria opção
   `timeout` de cada um.
 - `keyboard.type`: `actionTimeout` mais `delay` para cada caractere.
-- `waitForURL`: [`assertionTimeout`](/reference/config#assertiontimeout), ou a
+- `waitForURL`: [`expect.timeout`](/reference/config#expect-timeout), ou a
   própria opção `timeout`.
 - Todos os outros membros assíncronos: `actionTimeout`.
 - `userDataDir`, `windows`, `activeWindow` e `locator` não são passos.
@@ -682,6 +682,12 @@ await electron.mouse.up();
   as janelas: um toque, um toque longo, um arrasto ou outra ação que clica
   solta o botão que pressiona quando esse botão está segurado, em qualquer
   janela.
+- `wheel` espera o próximo quadro da janela, então a página já recebeu o
+  evento quando a chamada resolve. No Linux, esse quadro pode chegar até um
+  segundo depois de uma edição pelo teclado em uma janela criada com
+  `show: false`. Uma janela cuja página informa que está oculta (minimizada, ou
+  escondida depois de ser mostrada) não desenha quadros, e `wheel` resolve
+  assim que o evento é enviado.
 - `button` é `'left'`, `'right'` ou `'middle'`. Padrão: `'left'`.
 - [`ElectronMouse`](#types) traz a declaração.
 
@@ -700,7 +706,7 @@ await electron.waitForURL(/\/workspace\/[^/]+\/debug$/);
 ```
 
 - Espera a URL da janela ativa, fazendo polling até o `timeout` ou, sem ele,
-  até o [`assertionTimeout`](/reference/config#assertiontimeout).
+  até o [`expect.timeout`](/reference/config#expect-timeout).
 - Uma string é uma URL absoluta e é comparada como tal. Um app Electron não tem
   URL base, então uma string sem esquema é recusada. Uma string nunca é um
   glob: use um `RegExp` para um padrão.
@@ -731,7 +737,7 @@ await expect(electron).not.toHaveTitle('Sign in');
 | `not` | Os mesmos matchers, negados |
 
 - Cada matcher é um passo registrado `expect.<matcher>` que faz polling até o
-  `assertionTimeout` ou até o próprio `timeout`.
+  `expect.timeout` ou até o próprio `timeout`.
 - Em `toHaveClass`, uma string é a lista inteira de classes, com os espaços em
   branco colapsados, e um `RegExp` é testado contra essa lista. Um elemento sem
   atributo `class` não corresponde a nenhuma string, nem mesmo a `''`.

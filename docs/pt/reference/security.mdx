@@ -250,10 +250,10 @@ O runner substitui todo valor de segredo registrado por `<secret:name>`:
   de texto estruturados, mensagens de erro de ferramentas ou da engine, e a
   descrição de uma ferramenta com os textos `description`, `title` e
   `$comment` do schema de entrada dela (na lista de ferramentas do
-  [executor ACP](/subscriptions#use-your-coding-agent), só a descrição da
-  própria ferramenta), e os mesmos três textos em um schema de
-  `agent.extract`, como o modelo e o `answer` de um executor personalizado o
-  leem,
+  [executor ACP](/subscriptions#use-your-coding-agent) antes do
+  `@e2e-dev/acp` 0.1.6, só a descrição da própria ferramenta), e os mesmos
+  três textos em um schema de `agent.extract`, como o modelo e o `answer` de
+  um executor personalizado o leem,
 - nos relatórios e nas páginas de trace, incluindo os motivos para pular testes e os resultados de ferramentas do trace de IA,
 - nos downloads de texto,
 - no que o seu código imprime durante `e2e run`: testes, o código de nível
@@ -298,7 +298,7 @@ resultados de ferramentas, as respostas anteriores do modelo e o texto
 A ocultação de `WINDSURF_API_KEY` e `GEMINI_API_KEY` está disponível a partir
 do `e2e` 0.27.0. A partir do `@e2e-dev/acp` 0.1.6, configurar `acp()` registra
 as duas chaves em instalações mais antigas do `e2e` dentro do intervalo de
-peer suportado (`>=0.25.1 <1`).
+peer suportado (`>=0.26.0 <1`).
 
 | Regra | Detalhe |
 | --- | --- |
@@ -383,9 +383,8 @@ A ocultação compara strings. Passam sem ocultação:
   ferramenta definida pelo provedor. O modelo os repete para chamar a
   ferramenta, ou o provedor os lê, então mascará-los mudaria a ferramenta. O
   [executor ACP](/subscriptions#use-your-coding-agent) monta a lista de
-  ferramentas ele mesmo: ele mascara a descrição própria de cada ferramenta
-  com os valores conhecidos quando o agente de código dele lê a lista, e não
-  as descrições dos campos,
+  ferramentas ele mesmo: ele mascara as descrições de cada ferramenta com os
+  valores conhecidos quando o agente de código dele lê a lista,
 - uma descrição que não é uma string de texto, e uma dentro de uma parte do
   schema de entrada de uma ferramenta que não é um dado simples: uma
   instância de classe, um proxy, ou um objeto ou lista com um método `toJSON`
@@ -533,7 +532,7 @@ Uma execução de teste nunca faz isso.
 
 | Regra | Detalhe |
 | --- | --- |
-| Quem pode se conectar | Só um worker no macOS que atende uma sessão do `e2e mcp` que não roda nenhum teste. Em uma execução de teste (`e2e run`, `openHost`, `open_session {test}`), o worker falha ao iniciar com `INVALID_CONFIG`, então um teste sempre começa de uma cópia que a engine iniciou. |
+| Quem pode se conectar | Só um worker no macOS que atende uma sessão do `e2e mcp` que não roda nenhum teste. Em uma execução de teste (`e2e run`, `open_session {test}`), o worker falha ao iniciar com `INVALID_CONFIG`, então um teste sempre começa de uma cópia que a engine iniciou. |
 | Qual cópia | Só uma que você iniciou. Uma cópia que outra execução ou sessão do e2e iniciou carrega o token de inicialização dessa execução, e a engine nunca se conecta a ela, já que essa execução encerra a cópia no fim. |
 | Encerramento | A engine nunca encerra uma cópia conectada. Fechar a sessão a libera, `desktop.closeApp()` recusa com `UNSUPPORTED_CAPABILITY`, e nenhum registro de inicialização a nomeia, então a limpeza de nenhuma execução posterior a finaliza. |
 | Ambiente | A cópia mantém o ambiente com que você a iniciou. Nada do ambiente da execução chega a ela, então a [regra de ambiente](/reference/desktop#environment) não tem nada para cortar. |
