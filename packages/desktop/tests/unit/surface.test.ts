@@ -825,6 +825,31 @@ describe('DesktopSurface: reading', () => {
     await expect(surface.locate(testId('username'), operation())).resolves.toHaveLength(1);
   });
 
+  it('lists the items of a long list out of view only for a locator, and answers from a read that left some out only with matches on screen', async () => {
+    const window = { name: 'Processes', bounds: { x: 0, y: 0, width: 300, height: 300 } };
+    const row = (name: string, ref: string, y: number) => ({ role: 'row', name, ref_id: ref, bounds: { x: 0, y, width: 300, height: 20 }, ...(y > 300 ? { states: ['offscreen'] } : {}) });
+    const sort = { role: 'button', name: '% CPU', ref_id: '@s:e3', bounds: { x: 0, y: 0, width: 60, height: 10 } };
+    const read = screen('w-mine', { ...window, children: [{ role: 'table', ref_id: '@s:e1', elided: 1_000, children: [row('Finder', '@s:e2', 10), row('Dock', '@s:e4', 900)] }, sort] });
+    const { surface, fake } = await launched({ snapshot: [read] }, { observe: false });
+    const observed = await surface.observe(operation(), undefined);
+    expect(observed).not.toHaveProperty('truncated');
+    expect(observed.root.children?.[0]).toMatchObject({ role: 'table', childrenOutOfView: 1_000 });
+    const role = (value: string, name?: string) =>
+      ({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value, exact: true }, ...(name === undefined ? {} : { name: { kind: 'string', value: name, exact: true } as const }) } }) as const;
+    await expect(surface.locate(role('button', '% CPU'), operation())).resolves.toHaveLength(1);
+    // A role query never matches a node out of view, as on the web, so only the rows on screen answer.
+    await expect(surface.locate(role('row'), operation())).resolves.toHaveLength(1);
+    // A match out of view, or none, could each have a twin among the items the read left out: the locator reads again.
+    const text = (value: string) => ({ kind: 'query', query: { kind: 'text', value: { kind: 'string', value, exact: true } } }) as const;
+    for (const expression of [text('Dock'), role('row', 'Safari')]) {
+      await expect(surface.locate(expression, operation())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true, message: expect.stringMatching(/too long to read whole/) });
+    }
+    const offscreen = fake.of('snapshot').map((call) => (call.args[0] as { offscreenItems: boolean }).offscreenItems);
+    // Opening the app and observing read as the agent sees the window; each of the four locates lists the items out of view.
+    expect(offscreen.slice(0, -4).every((listed) => !listed)).toBe(true);
+    expect(offscreen.slice(-4)).toEqual([true, true, true, true]);
+  });
+
   it('answers a window read the deadline stopped as the timeout it is, so a wait ends on its last whole read', async () => {
     const partial = snapshotAnswer('macos/appkit-form') as { ok: true; data: Record<string, unknown> };
     const stopped = { ...partial, data: { ...partial.data, complete: false, timed_out: true } };
@@ -1867,6 +1892,16 @@ describe('DesktopSurface: pixels', () => {
     expect(observed.pixels).toBeUndefined();
     // Withheld pixels still report the regions masked, none, so the harness reads unproven masking, not a missing screenshot.
     expect(observed.maskedRegionCount).toBe(0);
+  });
+
+  it('captures a window whose long list left out items out of view, which draw nothing, and reads none of them for the mask', async () => {
+    const shot = form();
+    const elided = { ...shot, data: { ...shot.data, tree: { ...shot.data.tree, elided: 1_000 } } };
+    const { surface, fake } = await launched({ snapshot: [elided], screenshot: [capture(shot)] }, { observe: false, options: { snapshot: 'interactive' } });
+    const observed = await surface.observe(operation(), { pixels: true });
+    expect(observed.pixels).toBeDefined();
+    expect(observed.maskedRegionCount).toBe(1);
+    expect(fake.of('snapshot').every((call) => (call.args[0] as { offscreenItems: boolean }).offscreenItems === false)).toBe(true);
   });
 
   it('tries a window with no secure field again when its read ran out of time, and refuses one deeper than maxDepth', async () => {
