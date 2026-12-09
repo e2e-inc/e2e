@@ -252,8 +252,10 @@ pub fn launch(request: LaunchRequest) -> Outcome<Launched> {
                 if let Some(mut pipe) = child.stderr.take() {
                     let _ = pipe.read_to_string(&mut stderr);
                 }
+                // The copies that ran before: an app that always runs, such as Finder, refuses a second copy, and the caller
+                // then says to attach to the one that runs.
                 return Err(Failure::refused(codes::ACTION_FAILED, format!("open could not start {bundle}: {}", stderr.trim()))
-                    .with_details(serde_json::json!({ "kind": "not_started" })));
+                    .with_details(serde_json::json!({ "kind": "not_started", "running_before": before })));
             }
             Ok(None) if started.elapsed() >= request.timeout => {
                 let _ = child.kill();

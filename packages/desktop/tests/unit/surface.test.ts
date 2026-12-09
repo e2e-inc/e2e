@@ -167,6 +167,17 @@ describe('DesktopSurface: launching', () => {
     expect(Date.now() - started).toBeLessThan(1_000);
   });
 
+  it('says to attach when LaunchServices refused a second copy of an app that runs already, such as Finder', async () => {
+    const running = standIn();
+    const { surface } = await initialized({
+      launch: [failure('ACTION_FAILED', 'not_delivered', 'open could not start Finder.app: Launchd job spawn failed', { kind: 'not_started', running_before: [running] })],
+    });
+    await expect(surface.restart(operation())).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: `launch dev.e2e.spike.form: open could not start Finder.app: Launchd job spawn failed; a copy of it is already running (process ${running}), and an app that always runs, such as Finder, starts no second copy. If this app does, work in the running copy from an e2e mcp session with desktop({ attach: true })`,
+    });
+  });
+
   it('reports a launch whose process could not be told apart as one that may have committed, and quits the copy carrying its token', async () => {
     const { surface, fake } = await initialized({ launch: [spawnApp({ answer: failure('TIMEOUT', 'delivered_unverified', 'no new process carries the token', { kind: 'unclaimed' }) })] });
     await expect(surface.restart(operation())).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED', message: expect.stringMatching(/looks for it again/) });

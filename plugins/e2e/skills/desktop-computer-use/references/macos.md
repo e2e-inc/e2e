@@ -99,3 +99,4 @@ open_session {engine: {package: "@e2e-dev/desktop", options: {attach: true}}, ap
   `ControlOrMeta+Shift+Backspace`.
 - An app that runs one copy at a time and is already open makes a fresh
   launch fail, naming that copy. Attach to it, or ask the user to quit it.
+- Finder always runs, so a fresh launch of it fails. Attach to it.

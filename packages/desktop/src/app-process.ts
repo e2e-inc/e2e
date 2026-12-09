@@ -17,7 +17,7 @@ import path from 'node:path';
 import { EngineError, type OperationContext } from '@e2e-dev/core/engine';
 import { call, DriverFailure, translate, type DesktopDriver, type Envelope, type Launched, type LaunchOptions, type RunningCopy } from './driver.ts';
 import { abandon, alive, APP_FILE, killed, OWNER_FILE, STATE_PREFIX } from './launch-ownership.ts';
-import { handOffClause } from './launch-report.ts';
+import { handOffClause, secondCopyClause } from './launch-report.ts';
 import { LAUNCH_READY_MS } from './launch-wait.ts';
 
 /** How long a quit waits for a launch whose outcome was unknown to report the process it started. */
@@ -236,7 +236,7 @@ export class AppProcess {
   private launchFailure(cause: unknown, target: LaunchTarget): Error {
     if (cause instanceof DriverFailure && cause.notDelivered) {
       if (cause.code === 'APP_NOT_FOUND') return new EngineError('ENGINE_FAILURE', `${cause.message}; check the target's app.bundleId or app.appPath`, { retryable: false, cause });
-      if (cause.details.kind === 'not_started') return new EngineError('ENGINE_FAILURE', `launch ${target.label}: ${cause.message}`, { retryable: false, cause });
+      if (cause.details.kind === 'not_started') return new EngineError('ENGINE_FAILURE', `launch ${target.label}: ${cause.message}${secondCopyClause('; ', cause.runningBefore)}`, { retryable: false, cause });
     }
     if (cause instanceof DriverFailure && cause.details.kind === 'unclaimed') {
       return new EngineError('ACTION_MAY_HAVE_COMMITTED', `${cause.message}, so none can be shown to be its own; the end of the attempt looks for it again${handOffClause('; ', cause.runningBefore)}`, { retryable: false, cause });
