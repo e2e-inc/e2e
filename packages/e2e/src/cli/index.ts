@@ -626,6 +626,9 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
     .option('--config <path>', 'config file (default: the nearest e2e.config.ts, .mts, .js, or .mjs)')
     .option('--target <name>', 'target every session opens on (default: the only target, or the one open_session names)')
     .option('--headed', 'show the UI in sessions whose open_session does not set headed, when the engine supports it')
+    // Sessions were headed by default before 0.18 and took --headless. A refused flag would surface in the
+    // MCP client as nothing but a failed connection, so it stays a warned no-op until the removal window.
+    .addOption(new Option('--headless').hideHelp())
     .option(
       '--max-sessions <n>',
       `sessions open at once, each with its own browser or device, ${SESSION_BOUNDS.min} through ${SESSION_BOUNDS.max} (default: ${SESSION_BOUNDS.default}; 1 on Bun)`,
@@ -640,7 +643,10 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
         docsLine('/reference/mcp'),
       ].join('\n'),
     )
-    .action(async (options: { config?: string; target?: string; headed?: boolean; maxSessions?: number }) => {
+    .action(async ({ headless, ...options }: { config?: string; target?: string; headed?: boolean; headless?: boolean; maxSessions?: number }) => {
+      if (headless === true) {
+        process.stderr.write('e2e mcp: --headless is deprecated and does nothing, sessions are headless by default. Remove it; it goes away no earlier than April 1, 2027.\n');
+      }
       const { mcp } = await import('../mcp-command.ts');
       process.exitCode = await mcp(version, options, telemetry);
     });
