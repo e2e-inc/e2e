@@ -178,10 +178,8 @@ A Lightpanda release that closes one of these makes the row above go away
 with no change on the e2e side; the engine sends the same CDP commands it
 sends Chrome.
 
-Use `web()`. The [BiDi engine](/bidi) speaks to a CDP browser through the
-chromium-bidi mapper, which drives Chromium only: on
-`bidi({ browser: lightpanda() })` the first attempt never starts and fails
-with `LAUNCH_TIMEOUT`.
+Use `web()`. The [BiDi engine](/bidi) drives Chromium only: on
+`bidi({ browser: lightpanda() })` the first attempt fails with `LAUNCH_TIMEOUT`.
 
 ## Where it fits
 

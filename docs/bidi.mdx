@@ -37,12 +37,9 @@ bun add --dev e2e @e2e-dev/bidi
 </CodeGroup>
 
 The engine downloads its pinned browser build (Chrome for Testing 158 or
-Firefox 161) the first time a run needs it, checks the download's SHA-256,
-and caches it per user, or in `E2E_BIDI_BROWSERS_PATH` when you set it. Run
-`npx e2e doctor` to see whether it's installed.
-
-To install it as its own step, in CI or a container image, run the
-package's command:
+Firefox 161) the first time a run needs it. Run `npx e2e doctor` to see
+whether it's installed. In CI or a container image, install it as its own
+step:
 
 <CodeGroup>
 ```bash npm
@@ -58,24 +55,9 @@ bunx @e2e-dev/bidi install chromium --with-deps
 ```
 </CodeGroup>
 
-- Name `chromium`, `firefox`, or both. With none named it installs
-  `chromium`: Chrome for Testing and its headless shell, or the headless
-  shell alone with `--only-shell`.
-- `--with-deps` also installs the system libraries the browsers need on
-  Linux, with `apt-get`. When they're missing, `e2e doctor` fails its
-  `browser` check and a launch fails, and both messages name the libraries
-  and this command.
-
-Unless you set `executablePath`, a headless Chromium run uses Chrome for
-Testing's `chrome-headless-shell`, as `@e2e-dev/web` does, and `--headed`
-uses full Chrome. An `executablePath` is launched as given. Full Chrome runs
-its macOS window code even when headless, and on macOS that sometimes
-crashes it a few seconds after launch. If `executablePath` points at full
-Chrome, a headless run there can lose the browser the same way.
-
-Chrome for Testing has no Windows arm64 build, so there the engine can't
-download Chromium, and `e2e doctor` reports a failure. Install Chrome or Edge
-and set `executablePath` to it, or use Firefox.
+Name `firefox` too if you run on it. `--with-deps` adds the system libraries
+the browsers need on Linux. [Installing browsers](/reference/bidi#installing-browsers)
+covers the cache location and Windows arm64, which has no Chromium download.
 
 ## Point at your app
 
@@ -93,86 +75,16 @@ export default {
 } satisfies E2EConfig;
 ```
 
-A `file:` URL opens [one file from disk](/reference/config#a-file-as-the-app),
-with no server, on either browser. The engine must launch that browser
-itself: a hosted browser or `connect` refuses a `file:` app, since the
-browser could read another machine's disk.
+Firefox speaks BiDi natively, and the engine runs the
+[chromium-bidi](https://github.com/GoogleChromeLabs/chromium-bidi) mapper
+for Chromium itself, so you don't need chromedriver, geckodriver, or
+Playwright. There's no WebKit: use [`web({ browser: 'webkit' })`](/web) for
+it.
 
-Chromium speaks BiDi through the
-[chromium-bidi](https://github.com/GoogleChromeLabs/chromium-bidi) mapper,
-which the engine runs in a child process. Firefox speaks it natively. Neither
-needs chromedriver, geckodriver, or Playwright.
-
-| Option | Type | Default |
-| --- | --- | --- |
-| `browser` | `'chromium' \| 'firefox' \| BrowserProvider` | `'chromium'` |
-| `connect` | `{ cdpEndpoint, reconnectEndpoint? }`, see [Attach to a running Chromium](#attach-to-a-running-chromium) | none |
-| `executablePath` | `string`, absolute or from the project root | the pinned build |
-| `args` | `string[]`, extra browser arguments | `[]` |
-| `chromiumSandbox` | whether Chromium runs with its OS sandbox | `true`, `false` on Linux |
-| `viewport` | `{ width, height }` in CSS pixels, or `null` for the window's size | `1280` by `720` |
-| `deviceScaleFactor` | device pixels per CSS pixel; needs a `viewport` size | `1` |
-| `locale` | a BCP 47 tag, such as `'de-DE'` | the browser's |
-| `timezoneId` | an IANA time zone, such as `'Europe/Berlin'` | the machine's |
-| `userAgent` | the `User-Agent` pages send and report | the browser's |
-| `colorScheme` | `'light' \| 'dark' \| 'no-preference'` | the browser's |
-| `reducedMotion` | `'reduce' \| 'no-preference'` | the browser's |
-| `testIdAttribute` | the attribute `getByTestId` reads | `'data-testid'` |
-| `settle` | ms to wait after an agent action for a navigation to start, or `false` | `100` |
-| `webmcp` | launch the browser with [WebMCP](#webmcp) | `false` |
-| `screencast` | `{ size?, quality? }` of the engine's [video](#video) | the viewport's size, quality `90` |
-| `initScripts` | scripts every document runs before its own: source, `{ path }`, or a function | none |
-| `headers` | HTTP headers for requests to the app's origin | none |
-| `basicAuth` | `{ username, password }` for a `401` from the app's origin | none |
-| `credentialOrigins` | more exact origins that get `headers` and `basicAuth` | none |
-
-`args` can't set the profile, the debugging endpoint, or headless mode: the
-engine owns those. Run with `--headed` to see the browser.
-
-When an agent action starts a navigation, during the action or in the
-`settle` window, the engine waits until the new page's DOM is parsed, up to 5
-seconds, before the agent looks at the screen again.
-
-There's no WebKit: WebKit has no WebDriver BiDi endpoint, so
-`bidi({ browser: 'webkit' })` is a config error. Use
-[`web({ browser: 'webkit' })`](/web) for WebKit.
-
-An init script, from `initScripts` or `browser.addInitScript`, runs in every
-tab and frame of the attempt before the page's own scripts, and survives
-`app.clearState()`. The engine runs it inside a function, so a top-level
-`var` stays local to it: assign to `globalThis` to share a value with the
-page.
-
-### Protected previews
-
-`headers` and `basicAuth` work as on the web engine (see
-[protected previews](/web#protected-previews)), with one difference: the
-headers go only on requests to `app.url`'s origin and the origins in
-`credentialOrigins`. A redirect from there to another origin doesn't carry
-them. `basicAuth` answers a challenge from each hop of a redirect that stays
-within those origins. A challenge it doesn't answer, from another origin or
-with no `basicAuth` at all, shows the `401` page, on Firefox too. Only the attempt's own tabs, frames, and workers get
-the headers and the password: a tab that was already open in a browser
-`connect` attaches to gets neither. Pass the password as `secrets.get(name)`
-to keep it out of reports, logs, and model input.
-
-With `headers` set, the browser's HTTP cache is off and pages can't register
-a service worker, as on the web engine, so neither answers a request without
-the headers. The cache setting covers the whole browser, so on a browser
-`connect` attaches to, the user's own tabs lose the cache too.
-
-### Permissions
-
-`app.permissions` sets each permission for the app's origin in every
-attempt, and again after `app.clearState()`. A state can be `'grant'`,
-`'deny'`, or `'reset'`, which makes the page ask again. WebDriver BiDi sets a
-permission per origin, so a page on another origin doesn't get it.
-`permissions: 'all'` grants every name its browser takes:
-
-| Browser | Names |
-| --- | --- |
-| `chromium` | `accelerometer`, `ambient-light-sensor`, `background-sync`, `camera`, `clipboard-read`, `clipboard-write`, `geolocation`, `gyroscope`, `local-fonts`, `local-network-access`, `magnetometer`, `microphone`, `midi`, `notifications`, `payment-handler`, `screen-wake-lock`, `storage-access` |
-| `firefox` | `camera`, `geolocation`, `microphone`, `midi`, `notifications`, `persistent-storage`, `push`, `screen-wake-lock` |
+`bidi()` takes `viewport`, `locale`, `timezoneId`, `colorScheme`,
+`headers`, `basicAuth`, `initScripts`, and more, with the same names as on
+`web()`. [Options](/reference/bidi#options) lists them all and where they
+differ. Run with `--headed` to see the browser.
 
 ## Use a hosted browser
 
@@ -190,64 +102,10 @@ export default {
 };
 ```
 
-The engine attaches to each leased browser over CDP through the
-chromium-bidi mapper. Leases follow the provider's `scope`, as on the web
-engine (see [Hosted browsers](/reference/web#hosted-browsers)):
-
-- `worker` leases one browser per worker before the run, each attempt in a
-  user context of its own, and releases them after it. A worker whose
-  browser drops leases a replacement for its next attempt.
-- `attempt` leases a fresh browser per attempt. The attempt runs in the
-  browser's default user context, on its first tab, so a provider that
-  refuses new contexts works, and so does a profile the service loads into
-  the default one. When the connection drops mid-attempt, the next command
-  reattaches through the lease's `reconnectEndpoint` and carries on in the
-  same tabs. A command that was in flight fails and isn't sent again. A
-  command sent while the engine reattaches waits for the new connection,
-  and is never sent once its operation timed out or was cancelled.
-  `app.clearState()` and saved sessions replace the user context, so they
-  fail with `UNSUPPORTED_CAPABILITY`, as on the web engine.
-
-A provider's `cdpHeaders` go on the DevTools handshake, its `record`
-records the attempt's video in place of the engine, and its `downloads`
-serves the files `browser.waitForDownload` saves on the browser's machine. A provider
-must serve Chromium, so `executablePath`, `args`, and `webmcp` are config
-errors beside one.
-
-[Lightpanda](/integrations/lightpanda) and [Moli](/integrations/moli) speak
-CDP but are not Chromium, and the chromium-bidi mapper doesn't drive them:
-on Lightpanda an attempt never starts, and on Moli a page loads but input
-such as a tap doesn't reach it. Use them with `web()`.
-
-## Attach to a running Chromium
-
-`connect` attaches to a Chromium you started with a DevTools port, here or
-on another machine, instead of launching one. `cdpEndpoint` resolves a
-`ws://`, `wss://`, or `http://` endpoint, alone or as
-`{ endpoint, headers }`:
-
-```ts title="e2e.config.ts"
-bidi({ connect: { cdpEndpoint: async () => process.env.CHROME_CDP_URL! } });
-```
-
-For an `http://` or `https://` endpoint, the engine reads `/json/version`
-and opens the WebSocket path it names on the endpoint's own host and port,
-so the headers go only to the host you configured, even when Chromium names
-another address behind a proxy. It follows no redirect from `/json/version`:
-name the address the endpoint redirects to.
-
-The engine calls `cdpEndpoint` once per worker, and again when an attempt
-finds the browser gone. Add `reconnectEndpoint` to give each attempt a
-fresh browser: `cdpEndpoint` is called at every attempt start, and
-`reconnectEndpoint` names the same browser again after the connection
-drops. As with a provider's `attempt` scope, the attempt then runs in the
-browser's default user context, on its first tab, without
-`app.clearState()` or saved sessions. Detaching never closes the browser;
-whoever started it ends it.
-
-`browser.waitForDownload` copies the file from where the browser saved it,
-so it needs a browser on the runner's machine. On another machine it fails
-with `UNSUPPORTED_CAPABILITY`, since the runner cannot read that disk.
+The provider must serve Chromium, so use Lightpanda and Moli with `web()`.
+To attach to a Chromium you started yourself, use
+[`connect`](/reference/bidi#connect). [Hosted browsers](/reference/bidi#hosted-browsers)
+covers lease scopes and what each one allows.
 
 ## Write a test
 
@@ -288,234 +146,61 @@ members below.
 | Matchers | `expect(browser).toHaveURL`, `toHaveTitle`, `toHaveClass` |
 | WebMCP | `webmcp.tools`, `webmcp.callTool` |
 
-While the attempt has a route, the browser's HTTP cache is off, as on
-`@e2e-dev/web`, so a cached response doesn't skip the route. Once the last
-route is gone, the cache answers again.
-
-`route.fetch()` sends the request's `Accept-Encoding`, or the one your
-`headers` set. It returns a gzip, deflate, or Brotli body decoded, without its
-`content-encoding` and `content-length` headers, so `route.fulfill()` can
-send its status, headers, and body back as they are. A body in a coding the
-runner can't decode comes back as the server sent it, headers included.
-
-`browser.locator` reads Playwright's selector syntax, as on `@e2e-dev/web`:
-CSS, which reaches into open shadow roots but not closed ones, XPath (a
-part that starts with `/` or `(` is XPath too, as in `/html/body/ul/li`,
-where `@e2e-dev/web` needs `//` or `xpath=`), `text=`, `>>` chains, `nth=`, `visible=`, `id=` and `data-testid=`, and the
-`:has-text()`, `:text()`, `:text-is()`, `:text-matches()`, and `:visible`
-pseudo-classes, inside `:has()`, `:is()`, `:not()`, and `:where()` too, as in
-`div:has(p:visible)`. `:scope` is the element a part searches from, inside
-`:is()` and `:where()` too, so `#list >> :is(:scope)` finds `#list`, as
-Playwright reads it. `:is()` and `:where()` drop a selector the browser
-refuses, as CSS does, also when a `:not()` or `:has()` inside it holds the
-refused part: on Chromium, `button:is(.ok, :not(:-moz-focusring))` finds the
-`.ok` button. Anywhere else, a refused selector fails with
-`INVALID_LOCATOR`, and so does a syntax error inside `:is()`, such as the
-empty selector in `:is(.a,,.b)`. A text pseudo-class takes quoted strings only, as in
-Playwright: `p:has-text(/hel+o/i)` fails with `INVALID_LOCATOR`, so write
-`p:text-matches("hel+o", "i")`. The string decodes CSS escapes as a CSS
-string does, so `p:has-text("\68 ello")` finds `<p>hello</p>`. Layout selectors such as `left-of=`, `:nth-match()`, and
-`internal:role=` fail with `UNSUPPORTED_CAPABILITY`: use `getByRole` and the
-other `screen` queries instead. With `within`, the selector runs from each
-element the `within` locator matches, as Playwright's chained locators do:
-XPath starts at that element, every element a CSS selector names must be
-inside it, and `nth=` counts the matches of all of them together.
-
-`screen.getByRole` finds what it finds on `@e2e-dev/web`: an element with no
-size, such as an empty `<div role="button">` or an option of a closed
-`<select>`, is still found, while `display: none`, `aria-hidden="true"`, and
-`visibility: hidden` (except on a `<select>`'s options) leave an element out.
-A mixed checkbox or toggle button matches neither `checked: true` nor
-`checked: false`, and the same for `pressed`. `screen.getByLabel` matches a
-control's labels (its `aria-label`, its `aria-labelledby` targets, and its
-`<label>` elements), not every accessible name, so a button is not found by
-its text. An exact string matches any of them; a regular expression or a
-substring reads them in Playwright's order of precedence, the
-`aria-labelledby` targets, else the `aria-label`, else the `<label>`
-elements, so `getByLabel(/Old/)` does not find a field whose `aria-label`
-is `Old Label` when `aria-labelledby` labels it too. `filter({ hasText })` tests each match's whole text, its text and
-its descendants' joined with nothing between, as Playwright does: a regular
-expression anchored with `^` and `$` must match all of it, not one
-descendant's. `filter({ has })` and `filter({ hasNot })` search the inner
-locator from each match, as Playwright does, so every part of it must be
-inside the match: `filter({ has: browser.locator('section b') })` keeps an
-item with a `<section>` inside it, not an item inside a `<section>`. An inner
-locator built through the same frames as the filtered one starts inside them,
-so `frame.locator('li').filter({ has: frame.locator('b') })`, with `frame` a
-`browser.frameLocator('#f')`, keeps the frame's items that hold a `<b>`. They
-fail with `INVALID_LOCATOR` when the inner locator goes through a frame the
-filtered locator is not in.
-
-A locator reads every element of the page each time it looks, so it finds
-an element however deep in a large page it is, and a `screen` query that
-matches nothing reads as absent at once. On a very large page each look takes
-longer: about a second for 60,000 elements.
-
-The engine's page code reads the JavaScript built-ins (`Map`, `JSON`, `Event`,
-and the DOM classes it tests elements against) as they were before the
-page's own scripts ran, so a page that replaces one, such as
-`window.Map = 1` or `window.JSON = undefined`, still lets locators, actions,
-and `session.save()` work. `@e2e-dev/web` fails there with
-`EVALUATE_FAILED`.
-
-`browser.clock` works as [on the web engine](/reference/web#clock): it
-controls `Date`, `performance`, timers, and animation frames in every tab and
-frame of the attempt, and survives navigation and `app.clearState()`. Web
-workers keep the real time.
-
-When the active tab closes, the tab that opened it becomes active, else the
-open tab that was active most recently, as on `@e2e-dev/web`.
-
-Sessions work too: a setup test's `session.save()` keeps the user context's
-cookies, and the `localStorage` and IndexedDB of every origin the attempt
-loaded, open or not, a cross-site frame's included. Neither browser
-partitions a frame's cookies or storage by the page's site, as on
-`@e2e-dev/web`, so a frame on another site reads the same storage as a tab of
-its own origin. A restore replaces them. Each target restores the
-sessions its own setup tests saved; a state saved by another engine, such as
-`web()`, is `SESSION_MISMATCH`. An IndexedDB database named with the empty
-string is saved too, where `@e2e-dev/web` fails the save. A `Blob` or `File`
-stored in IndexedDB is restored as an empty object `{}`, and an empty slot
-of an array as `undefined`, as on `@e2e-dev/web`. See
-[Authentication](/authentication).
-
-### Uploads
-
-`locator.setInputFiles` takes file paths, in-memory files
-(`{ name, mimeType, buffer }`), or one directory for an
-`<input webkitdirectory>`, on the input itself or on a control that opens a
-file chooser. An `<input webkitdirectory>` takes only a directory: files,
-from disk or in memory, are `INVALID_ARGUMENT`, as on `@e2e-dev/web`.
-
-A hosted browser or `connect` gets the files' bytes, since the browser may
-not see the runner's disk: each file keeps its name and takes the media type
-of its extension. Those files may total 50 MB; more is `INVALID_ARGUMENT`. A
-directory there is `UNSUPPORTED_CAPABILITY`.
-
-### Video
-
-Run with `--video on`, or set `video` in the config, to record every test.
-The video follows the tab `screen` reads and is saved as one `.webm` with the
-test's results. To record part of a test, call `app.startRecording()` and
-`app.stopRecording()`. Chromium sends a frame each time the page paints;
-Firefox's tab is captured about ten times a second.
-
-`screencast` sets the video's frame size and each frame's JPEG quality, as
-on [`web()`](/reference/web#screencast):
-
-```ts title="e2e.config.ts"
-bidi({ screencast: { size: { width: 800, height: 450 }, quality: 60 } });
-```
-
-`size` takes whole pixels, each side at least 1, and defaults to the
-viewport's size, or the window's under `viewport: null`. `quality` is an
-integer from 0 through 100. A provider that records its browsers ignores
-both.
-
-Encoding needs ffmpeg: the engine finds one, or downloads it on the first
-recording. Set `E2E_FFMPEG_PATH` to use your own.
+Sessions, uploads, permissions, and video (`--video on`) work too. Where a
+member differs from the web engine, the [browser fixture reference](/reference/bidi#the-browser-fixture)
+says how. To send your own WebDriver BiDi commands, see
+[`surfaceOf`](/reference/bidi#surfaceof).
 
 ### Not supported yet
 
-- `request.postData` of a navigation POST a route holds on Chromium is
-  `undefined`: the browser doesn't send that body to a route
-  ([puppeteer#15607](https://github.com/puppeteer/puppeteer/issues/15607)),
-  for example a form that uploads a file. `route.fetch()` on such a request
-  fails with `ACTION_FAILED` and sends nothing to the server, since it can't
-  send the body the page sent. Call `route.continue()` or `route.fulfill()`
-  instead.
-- Geolocation
-
-### WebMCP
-
-`browser.webmcp` lists and calls the tools the active tab's page registers
-through [WebMCP](https://github.com/webmachinelearning/webmcp), as on the
-[web engine](/reference/web#webmcp). Set `bidi({ webmcp: true })` to launch the
-browser with it. A browser the engine attaches to must be started with
-`--enable-features=WebMCP`.
-
-```ts
-const tools = await browser.webmcp.tools();
-const result = await browser.webmcp.callTool('add', { a: 2, b: 3 });
-```
+- Geolocation emulation.
+- On Chromium, a route doesn't get the body of a navigation POST, such as a
+  form that uploads a file, so `route.fetch()` on it fails. See
+  [`route`](/reference/bidi#route).
 
 ### On Firefox
 
 Firefox handles input the way it does for a person, so a test written on
 Chromium can see a different result there:
 
-- `<input type="month">` and `type="week"` are plain text fields; `fill`
-  still sets their value with `input` and `change` events, as on Chromium.
+- `<input type="month">` and `type="week"` are plain text fields. `fill`
+  still sets their value with `input` and `change` events.
 - After a tap opens a `<select>`, the next tap closes its list and reaches
   nothing else.
-- A right click the page doesn't cancel opens no context menu: Firefox's
-  own menu would stay open over the page and take a later tap.
+- A right click the page doesn't cancel opens no context menu, since
+  Firefox's own menu would stay open and take a later tap.
 - A key pressed while Alt is held still types its character.
-- `route.continue({ url })` fails with `UNSUPPORTED_CAPABILITY`: Firefox
-  can't send a held request to another URL
-  ([Bugzilla 2014825](https://bugzilla.mozilla.org/show_bug.cgi?id=2014825)).
-- A failed request reports Firefox's own error text: an aborted navigation
-  fails with `NS_ERROR_ABORT`, not `net::ERR_FAILED`, and a refused
-  `fetch()` rejects with `NetworkError when attempting to fetch resource.`
 - An Alt+click on a link follows it, where Chromium downloads its target.
-- Firefox doesn't hand over a text response body in a charset other than
-  UTF-8, such as ISO-8859-1, so `body()`, `text()`, and `json()` of that
-  response fail with `ACTION_FAILED` instead of returning an empty body.
-- `setInputFiles` with a directory fails with `UNSUPPORTED_CAPABILITY`:
-  Firefox's BiDi file upload takes files only.
-- Firefox's BiDi can't emulate `prefers-reduced-motion`, so the engine
-  launches Firefox with `reducedMotion` as a preference for the whole run.
-  `browser.emulateMedia({ reducedMotion })` rejects with
-  `UNSUPPORTED_CAPABILITY` unless it repeats that value.
-- With Shift held, a numpad key presses its navigation key (`Shift+Numpad1`
-  is End), as the WebDriver spec reads it, not its digit.
+- With Shift held, a numpad key presses its navigation key
+  (`Shift+Numpad1` is End), as the WebDriver spec reads it.
 - `CapsLock`, `F13` to `F24`, `ContextMenu`, and the media keys fail with
-  `UNSUPPORTED_CAPABILITY`: WebDriver has no key code for them, and Chromium
-  presses them through its DevTools protocol, which Firefox lacks.
-- On macOS, a chord that runs a text editing command in a person's browser
+  `UNSUPPORTED_CAPABILITY`: WebDriver has no key code for them.
+- On macOS, a chord that runs a text editing command
   (`Shift+Control+Alt+KeyB` selects the word before the caret) reaches the
   page as keys only.
-- An HTML drag (`dragTo`, or a swipe from a `draggable` element) fires its
-  drag events in the page. They aren't trusted, so an app that checks
-  `event.isTrusted` on them ignores the drop. On Chromium the browser fires
-  them, trusted.
-
-## Reach the live browser
-
-`surfaceOf(engine)` returns the live browser behind a `bidi()` handle, for
-agent-side code that sends its own WebDriver BiDi commands, as the web
-engine's [`surfaceOf`](/reference/web#surfaceof) returns its Playwright page.
-
-<Warning>
-  **`surfaceOf` is unstable.** It exposes the protocol the engine drives,
-  which can change in any release. Commands you send aren't steps, and the
-  harness doesn't record them.
-</Warning>
-
-```ts
-import { bidi, surfaceOf } from '@e2e-dev/bidi';
-
-const engine = bidi();
-// Inside an attempt:
-const live = surfaceOf(engine)!;
-await live.send('browsingContext.reload', { context: live.context(), wait: 'complete' });
-```
-
-`context()` is the active tab's browsing context, `userContext()` the
-attempt's user context, and `on(event, handler)` listens to events until
-you call the function it returns or the attempt ends. A surface belongs to
-the attempt that was running when you called `surfaceOf`: once that attempt
-ends, every accessor throws `INVALID_STATE`, also while the next test runs,
-so a surface you kept can't reach the next test's browser. Call `surfaceOf`
-again inside each test. A surface made outside an attempt throws too.
+- An HTML drag (`dragTo`, or a swipe from a `draggable` element) fires
+  untrusted drag events, so an app that checks `event.isTrusted` ignores
+  the drop. Chromium's are trusted.
+- `route.continue({ url })` fails with `UNSUPPORTED_CAPABILITY`
+  ([Bugzilla 2014825](https://bugzilla.mozilla.org/show_bug.cgi?id=2014825)).
+- A failed request reports Firefox's error text: an aborted navigation
+  fails with `NS_ERROR_ABORT`, not `net::ERR_FAILED`, and a refused
+  `fetch()` rejects with `NetworkError when attempting to fetch resource.`
+- `body()`, `text()`, and `json()` of a text response in a charset other
+  than UTF-8, such as ISO-8859-1, fail with `ACTION_FAILED`, since Firefox
+  doesn't hand the body over.
+- `setInputFiles` with a directory fails with `UNSUPPORTED_CAPABILITY`.
+- `reducedMotion` applies to the whole run, and
+  `browser.emulateMedia({ reducedMotion })` fails with
+  `UNSUPPORTED_CAPABILITY` unless it repeats that value.
 
 ## Next
 
 <CardGroup cols={2}>
+  <Card title="BiDi reference" icon="book" href="/reference/bidi">
+    Every option, and where the engine differs from the web engine.
+  </Card>
   <Card title="Web" icon="globe" href="/web">
     The stable browser engine, with the full `browser` fixture.
-  </Card>
-  <Card title="Engines" icon="gears" href="/engines">
-    How engines plug into e2e, and how to write one.
   </Card>
 </CardGroup>

@@ -449,6 +449,8 @@ test.setup('authenticate', { sessions: ['member'] }, async ({ app, screen, sessi
 - `test.setup` must be top-level, not inside `describe`.
 - The [`sessions`](#sessions) option declares the names.
 - A test consumes a saved session with the [`session`](#session) option.
+- In a browser, a `Blob` or `File` stored in IndexedDB comes back from a
+  saved session as an empty object `{}`.
 - The setup body gets one extra fixture, `session`:
 
 ```ts

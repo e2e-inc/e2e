@@ -245,6 +245,7 @@
             "icon": "display",
             "pages": [
               "reference/web",
+              "reference/bidi",
               "reference/mobile",
               "reference/desktop",
               "reference/electron"

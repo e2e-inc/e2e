@@ -122,7 +122,7 @@ export default {
 } satisfies E2EConfig;
 ```
 
-The [BiDi engine](/bidi) takes the same provider, as `bidi({ browser: e2bBrowsers() })` from `@e2e-dev/bidi`, without `@e2e-dev/web` installed. Available from `@e2e-dev/e2b` 0.0.6.
+The [BiDi engine](/bidi) takes it too, as `bidi({ browser: e2bBrowsers() })`, with no `@e2e-dev/web` installed. Available from `@e2e-dev/e2b` 0.0.6.
 
 The browser runs in E2B's cloud, so `app.url` must be reachable from the
 internet, not only from `localhost`.

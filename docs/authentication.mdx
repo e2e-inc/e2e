@@ -89,8 +89,7 @@ If a setup fails, any tests that depend on its session are skipped while
 independent tests keep running.
 
 In browsers, a session captures cookies, localStorage, and IndexedDB (not
-server or database state). A `Blob` or `File` stored in IndexedDB comes back
-as an empty object `{}`. Restoring a session doesn't open a page, so still
+server or database state). Restoring a session doesn't open a page, so still
 call `app.open()` at the start of each test. Sessions last one run, are
 encrypted on disk with a key held only in memory, and are deleted at
 cleanup. See [Sessions](/reference/security#sessions).
