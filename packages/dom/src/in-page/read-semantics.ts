@@ -39,6 +39,15 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     registry?: Registry;
     /** Elements an `all` read lists though the walk does not read them, set by a caller already in the page: the ones a selector matched. */
     keep?: ReadonlySet<Element>;
+    /**
+     * Narrows an `all` read to the elements a locator can answer with, set by
+     * a caller already in the page: of the elements the read would list, it
+     * lists the root, the ones in `elements`, and with `testIds` every one
+     * with a test id. Each is read and flagged as the whole read reads it, in
+     * the same order, under its nearest listed ancestor, so a resolver over
+     * the narrowed tree answers as over the whole one for those elements.
+     */
+    only?: { readonly elements: ReadonlySet<Element>; readonly testIds: boolean };
   },
 ): SemanticResult<Mode, Registry> => {
   const SKIP_TAGS = [
@@ -2045,46 +2054,89 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
   if (options.mode.kind === 'all') {
     const keep = options.keep;
+    const only = options.only;
     /** What an element inherits from the elements above it. */
     interface Above {
       /** Under an element the walk does not read: only an element a locator asks for is listed. */
       readonly unread: boolean;
-      /** Under an element whose subtree renders nothing or takes no input (`hidesSubtree`), which the tree walk drops whole. */
-      readonly dropped: boolean;
-      /** Under `aria-hidden`: out of the accessibility tree though it may paint. */
-      readonly ariaHidden: boolean;
+      /**
+       * Whether it is under an element whose subtree renders nothing or takes no input (`hidesSubtree`), which the tree
+       * walk drops whole, and under `aria-hidden`, out of the accessibility tree though it may paint. Asked only of an
+       * element that is listed or has a listed descendant, so a narrowed read styles no element it skips.
+       */
+      readonly flags: () => { readonly dropped: boolean; readonly ariaHidden: boolean };
     }
+    /** The memo of an element's `Above.flags`, from its parent's and its own style and slot path. */
+    const flagsOf = (el: Element, above: Above, style: () => CSSStyleDeclaration | undefined): Above['flags'] => {
+      let known: { readonly dropped: boolean; readonly ariaHidden: boolean } | undefined;
+      return () => {
+        if (known !== undefined) return known;
+        const up = above.flags();
+        const slotPath = slotPathOf(el);
+        known = {
+          dropped: up.dropped || slotPath.dropped || hidesSubtree(el, style()),
+          ariaHidden: up.ariaHidden || slotPath.ariaHidden || (el.getAttribute('aria-hidden') ?? '').toLowerCase() === 'true',
+        };
+        return known;
+      };
+    };
+    /**
+     * With `only` and no test ids to list, the elements above one it lists, through the shadow roots on the way, as
+     * the walk descends to them: the walk enters no other subtree, so it costs what the matches cost, not the page.
+     */
+    const toward = ((): ReadonlySet<Element> | undefined => {
+      if (only === undefined || only.testIds) return undefined;
+      // The prototype's getters: a form answers `parentNode` with its control of that name, as it does `children`.
+      const parentNode = Object.getOwnPropertyDescriptor(Node.prototype, 'parentNode')?.get;
+      const hostOf = Object.getOwnPropertyDescriptor(ShadowRoot.prototype, 'host')?.get;
+      const above = new Set<Element>();
+      for (const listed of only.elements) {
+        let at: Node | null = listed;
+        while (at !== null) {
+          const up = (parentNode === undefined ? at.parentNode : parentNode.call(at)) as Node | null;
+          const next: Node | null = up instanceof ShadowRoot ? ((hostOf === undefined ? up.host : hostOf.call(up)) as Element) : up;
+          if (!(next instanceof Element) || above.has(next)) break;
+          above.add(next);
+          at = next;
+        }
+      }
+      return above;
+    })();
     // Every element, hidden ones too: a locator finds a hidden element (and `toBeHidden` asks about it); a role query
     // leaves hidden ones out by their state, as the harness's resolver does.
     const walkAll = (el: Element, parent: number, above: Above): void => {
       if (truncated) return;
       const tag = el.tagName.toLowerCase();
       const unread = above.unread || SKIP_TAGS.indexOf(tag) !== -1;
-      const style = styleOf(el);
-      const slotPath = slotPathOf(el);
-      const dropped = above.dropped || slotPath.dropped || hidesSubtree(el, style);
-      const ariaHidden = above.ariaHidden || slotPath.ariaHidden || (el.getAttribute('aria-hidden') ?? '').toLowerCase() === 'true';
+      let style: CSSStyleDeclaration | undefined | null = null;
+      const styled = (): CSSStyleDeclaration | undefined => (style === null ? (style = styleOf(el)) : style);
+      const flags = flagsOf(el, above, styled);
       let index = parent;
       // An element the walk does not read (a `<title>`, a `<col>`, a canvas's fallback content) is still one a CSS
       // selector or a test id names, as a browser's own locator finds it: it is listed when a locator asks for it.
-      if (!unread || keep?.has(el) === true || el.hasAttribute(options.testIdAttribute)) {
+      const testId = el.hasAttribute(options.testIdAttribute);
+      const read = !unread || keep?.has(el) === true || testId;
+      if (read && (only === undefined || only.elements.has(el) || (only.testIds && testId))) {
         if (nodes.length >= maxNodes) {
           truncated = true;
           return;
         }
-        index = include(el, parent, style);
+        index = include(el, parent, styled());
         const node = nodes[index]!;
+        const { dropped, ariaHidden } = flags();
         if (ariaHidden) node.ariaHidden = true;
         // The observation lists such an input as shown, and a role query has to find what the model was shown.
         // It lists none the tree walk drops whole (`display: none`, `aria-hidden`, inert), so those stay hidden here.
-        if (node.states.hidden && !dropped && isDrawnByLabel(el, style)) node.states.hidden = false;
-        if (tag === 'iframe') {
-          markFrame(node, el, style);
-          return;
-        }
+        if (node.states.hidden && !dropped && isDrawnByLabel(el, styled())) node.states.hidden = false;
       }
+      // A frame's document is read on its own; a narrowed read stops where the whole one does, listed or not.
+      if (read && tag === 'iframe') {
+        if (index !== parent) markFrame(nodes[index]!, el, styled());
+        return;
+      }
+      if (toward !== undefined && !toward.has(el)) return;
       // A locator reaches into SVG and MathML (a focusable `<mi>`), whose parts the model's read leaves out.
-      const inner: Above = { unread: unread || (OPAQUE_TAGS.indexOf(tag) !== -1 && tag !== 'svg' && tag !== 'math'), dropped, ariaHidden };
+      const inner: Above = { unread: unread || (OPAQUE_TAGS.indexOf(tag) !== -1 && tag !== 'svg' && tag !== 'math'), flags };
       for (const child of childrenOf(el)) walkAll(child, index, inner);
       const shadow = shadowRootOf(el);
       if (shadow !== null) {
@@ -2093,9 +2145,12 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     };
     const rootStyle = styleOf(element);
     const rootIndex = include(element, -1, rootStyle);
-    const root: Above = { unread: false, dropped: hidesSubtree(element, rootStyle), ariaHidden: (element.getAttribute('aria-hidden') ?? '').toLowerCase() === 'true' };
-    if (root.ariaHidden) nodes[rootIndex]!.ariaHidden = true;
-    for (const child of childrenOf(element)) walkAll(child, rootIndex, root);
+    const rootFlags = { dropped: hidesSubtree(element, rootStyle), ariaHidden: (element.getAttribute('aria-hidden') ?? '').toLowerCase() === 'true' };
+    const root: Above = { unread: false, flags: () => rootFlags };
+    if (rootFlags.ariaHidden) nodes[rootIndex]!.ariaHidden = true;
+    if (toward === undefined || toward.has(element)) {
+      for (const child of childrenOf(element)) walkAll(child, rootIndex, root);
+    }
     return observation() as SemanticResult<Mode, Registry>;
   }
 

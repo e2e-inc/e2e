@@ -874,7 +874,7 @@ export class BidiSurface {
     });
   }
 
-  /** Finds the nodes a locator matches in the operation's tab, handing the trace the screen it read. */
+  /** Finds the nodes a locator matches in the operation's tab, handing the trace the screen it read when it read the whole page. */
   async locate(expression: LocatorExpression, operation: OperationContext): Promise<readonly SemanticNode[]> {
     this.failOnDialog();
     return await withBudget(operation, 'locate', async (budget) => {
@@ -882,7 +882,7 @@ export class BidiSurface {
       if (tab === undefined) return [];
       const { nodes, screen } = await locateInTab(tab, this.readContext(), expression, Date.now() + budget.deadline.remaining());
       const sink = this.attempt?.screen;
-      if (sink !== undefined) {
+      if (sink !== undefined && screen !== undefined) {
         try {
           sink(screen);
         } catch {
