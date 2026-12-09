@@ -21,15 +21,13 @@ describe('ensureFfmpeg', () => {
     async () => {
       let fetchSignal: AbortSignal | undefined;
       let answer: (response: Response) => void = () => undefined;
-      vi.stubGlobal(
-        'fetch',
-        vi.fn((_url: string, init: RequestInit) => {
-          fetchSignal = init.signal ?? undefined;
-          return new Promise<Response>((resolve) => {
-            answer = resolve;
-          });
-        }),
-      );
+      const fetch = vi.fn((_url: string, init: RequestInit) => {
+        fetchSignal = init.signal ?? undefined;
+        return new Promise<Response>((resolve) => {
+          answer = resolve;
+        });
+      });
+      vi.stubGlobal('fetch', fetch);
       const env = { E2E_BIDI_BROWSERS_PATH: cache };
       const first = new AbortController();
       const cancelled = ensureFfmpeg(env, first.signal);
@@ -46,6 +44,7 @@ describe('ensureFfmpeg', () => {
       expect(otherSettled).toBe(false);
       answer(new Response('not the pinned build'));
       await expect(other).rejects.toMatchObject({ code: 'BROWSER_INSTALL_FAILED', message: expect.stringContaining('SHA-256') });
+      expect(fetch).toHaveBeenCalledTimes(1);
     },
   );
 });
