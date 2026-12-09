@@ -278,7 +278,7 @@ describe.each(['chromium', 'firefox'] as const)('%s', (browser) => {
     await surface.open(`${origin}/`, operation());
     await inPage(surface, `(window.slow = fetch('/slow').then((r) => r.text()), 'started')`);
     // The request must have started before the navigation does, as the page's own load would have started it.
-    while (!hits.some((hit) => hit.startsWith('/slow '))) await new Promise((resolve) => setTimeout(resolve, 20));
+    await expect.poll(() => hits.some((hit) => hit.startsWith('/slow ')), { message: 'the server never received /slow', timeout: 5_000 }).toBe(true);
     await new Promise((resolve) => setTimeout(resolve, 100));
     await gotoNetworkIdle(surface, `${origin}/#panel`, operation(), 'browser.goto');
     expect(answered).toBeGreaterThan(0);
