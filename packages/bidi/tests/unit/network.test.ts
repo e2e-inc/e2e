@@ -253,6 +253,31 @@ describe('routes', () => {
     expect(bypassed).toEqual([true, false, true]);
   });
 
+  it('adds no intercept for an attempt that ended while the cache bypass was pending, so the next attempt keeps its own', async () => {
+    let releaseBypass: () => void = () => undefined;
+    const bypassed: boolean[] = [];
+    const bypassCache = (bypass: boolean): Promise<void> => {
+      bypassed.push(bypass);
+      return bypassed.length === 1 ? new Promise((resolve) => { releaseBypass = resolve; }) : Promise.resolve();
+    };
+    const { network, calls, defer } = await setup('chromium', undefined, { bypassCache });
+    const adding = new RouteTable(network).add(route(network, '**/*', (each) => each.continue()));
+    await waitUntil(() => bypassed.length === 1);
+    await network.detach();
+    const releaseIntercept = defer('network.addIntercept');
+    releaseBypass();
+    await settle();
+    const next = new RouteTable(network).add(route(network, '**/*', (each) => each.continue()));
+    await settle();
+    releaseIntercept();
+    await Promise.all([adding, next]);
+    await settle();
+    expect(calls('network.addIntercept')).toHaveLength(1);
+    expect(calls('network.removeIntercept')).toEqual([]);
+    await network.stopIntercepting();
+    expect(calls('network.removeIntercept').map((call) => call.params['intercept'])).toEqual(['i1']);
+  });
+
   it('removes a data collector the browser added after its attempt ended, and the next attempt adds its own', async () => {
     const { network, calls, defer } = await setup();
     const release = defer('network.addDataCollector');

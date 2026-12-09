@@ -278,6 +278,8 @@ export class BidiNetwork {
     await this.ensureCollector();
     if (this.intercept !== undefined || attempt !== this.attempts) return;
     await this.host.bypassCache?.(true);
+    // The attempt ended while the cache answered: an intercept added now would be the next attempt's to reuse, and this call's to remove under it.
+    if (this.intercept !== undefined || attempt !== this.attempts) return;
     const intercepting = (this.intercepting ??= this.host
       .connection()
       .send('network.addIntercept', { phases: ['beforeRequestSent'] })
