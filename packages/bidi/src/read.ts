@@ -350,10 +350,20 @@ const isLabelPatternQuery = (part: LocatorExpression): boolean => part.kind === 
  * Whether a part's matches depend on where the search starts: a selector,
  * whose CSS ancestor walk stops at the element it searches from and whose
  * XPath starts there, a scoped query, whose scope is searched for from there
- * too, and a frame. Inside `filter({ has })` such a part is searched from
+ * too, a frame, and a text filter over a position (`positionThenText`). Inside `filter({ has })` such a part is searched from
  * each match, as Playwright searches it, not from the document.
  */
-const searchesFromRoot = (part: LocatorExpression): boolean => part.kind === 'selector' || part.kind === 'frame' || (part.kind === 'query' && part.scope !== undefined);
+const searchesFromRoot = (part: LocatorExpression): boolean =>
+  part.kind === 'selector' || part.kind === 'frame' || (part.kind === 'query' && part.scope !== undefined) || positionThenText(part);
+
+/**
+ * Whether a part filters by text a source that picks by position
+ * (`first()`, `nth()`): the text filter resolves its source before it asks
+ * the page, so the position counts from where that resolution starts, which
+ * inside a `has` is each match.
+ */
+const positionThenText = (part: LocatorExpression): boolean =>
+  part.kind === 'filter' && (part.hasText !== undefined || part.hasNotText !== undefined) && anyPart(part.source, (inner) => inner.kind === 'index');
 
 /** Whether a filter's `has` or `hasNot` locator holds a part `searchesFromRoot`, so it is searched from each match the filter tests. */
 const hasFromEachMatch = (part: Extract<LocatorExpression, { kind: 'filter' }>): boolean =>

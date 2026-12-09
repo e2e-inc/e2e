@@ -585,6 +585,28 @@ describe('locateInTab', () => {
     expect(await locate({ kind: 'filter', source: divs, hasText: { kind: 'regexp', source: 'a"b>>c', flags: 'u' } })).toEqual(['2']);
   });
 
+  it("counts a position inside a has locator's text filter from each match, as Playwright does", async () => {
+    const page = fakePage({
+      top: {
+        nodes: [
+          node({ parent: -1, role: 'document' }),
+          node({ parent: 0, role: 'group' }),
+          node({ parent: 1, role: 'button', name: 'Save' }),
+          node({ parent: 1, role: 'button', name: 'Edit' }),
+          node({ parent: 0, role: 'group' }),
+          node({ parent: 4, role: 'button', name: 'Save' }),
+          node({ parent: 4, role: 'button', name: 'Edit' }),
+        ],
+        ids: ['1', '2', '3', '4', '5', '6', '7'],
+        selected: { '.row': ['2', '5'] },
+        scoped: { 'internal:has-text="Save"i': (scopes) => ({ ids: scopes.filter((id) => id === '3' || id === '6'), unlisted: 0 }) },
+      },
+    });
+    const firstSave: LocatorExpression = { kind: 'filter', source: { kind: 'index', index: 0, source: button }, hasText: { kind: 'string', value: 'Save', exact: false } };
+    const rows = await locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), { kind: 'filter', source: { kind: 'selector', selector: '.row' }, has: firstSave }, Date.now() + 5_000);
+    expect(rows.nodes.map((found) => found.ref.id)).toEqual(['2', '5']);
+  });
+
   it('reads again when a truncated read found no match', async () => {
     const page = fakePage({ top: { nodes: [node({ parent: -1, role: 'document' })], ids: ['1'], truncated: true, selected: { '#late': [] } } });
     const locate = locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), { kind: 'selector', selector: '#late' }, Date.now() + 5_000);
