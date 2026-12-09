@@ -269,7 +269,7 @@ export interface Device {
    * iPad simulator, the same state `lock()` and `unlock()` wait for. It
    * changes nothing on the device: a display that is off stays off, and
    * reads unlocked when no lock screen is up (an Android screen lock set to
-   * None, or an iOS simulator that was never locked).
+   * None, or an iOS simulator whose display turned off without a lock).
    * `UNSUPPORTED_CAPABILITY` on a device agent-device cannot lock (a
    * physical iPhone or iPad, a TV, a device a provider drives through a
    * backend that has no lock command), and on a daemon older than
