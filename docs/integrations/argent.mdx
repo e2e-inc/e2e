@@ -167,8 +167,9 @@ The provider talks to Argent Cloud through `argent-cloud`, Argent Cloud's client
   `--omit=optional`.
 - agent-device's iOS runner is downloaded from github.com on first use,
   checked against its sha256, and kept in the cache directory above.
-- To use another build, set `ARGENT_CLOUD_BIN` to it. The provider doesn't
-  look for `argent-cloud` on `PATH`.
+- To use another build, set `ARGENT_CLOUD_BIN` to it. Its file name must
+  start with `argent-cloud`: under another name, the client runs older
+  commands. The provider doesn't look for `argent-cloud` on `PATH`.
 </Accordion>
 
 <Accordion title="Machines and cleanup">
