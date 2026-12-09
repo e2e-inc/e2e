@@ -102,16 +102,31 @@ export class PageSetup {
     return path.resolve(this.projectRoot, file);
   }
 
-  /** `browser.addInitScript`: a script every document of the attempt runs from its next one on. */
+  /**
+   * `browser.addInitScript`: a script every document of the attempt runs
+   * from its next one on. The command passes the operation's gate, so one
+   * held back while the browser reconnects is never sent once the step
+   * timed out.
+   */
   async addInitScript(source: string, operation: OperationContext): Promise<void> {
-    await withBudget(operation, 'browser.addInitScript', () => this.addPreload(initScriptPreload(source)));
+    await withBudget(operation, 'browser.addInitScript', (budget) => budget.send(() => this.addPreload(initScriptPreload(source))));
   }
 
-  /** Adds one preload script to the attempt: on its user context now, and on each one that replaces it. */
+  /**
+   * Adds one preload script to the attempt: on its user context now, and on
+   * each one that replaces it. One the browser did not take is not kept for
+   * the next user context either.
+   */
   async addPreload(declaration: string): Promise<void> {
     const userContext = this.host.userContext();
     this.added.push(declaration);
     if (userContext === undefined) return;
-    await this.host.connection().send('script.addPreloadScript', { functionDeclaration: declaration, userContexts: [userContext] });
+    try {
+      await this.host.connection().send('script.addPreloadScript', { functionDeclaration: declaration, userContexts: [userContext] });
+    } catch (cause) {
+      const index = this.added.lastIndexOf(declaration);
+      if (index >= 0) this.added.splice(index, 1);
+      throw cause;
+    }
   }
 }

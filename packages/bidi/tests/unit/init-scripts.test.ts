@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { ConfiguredInitScripts, initScriptLabel, initScriptPreload, testInitScriptSource, validateInitScripts } from '../../src/init-scripts.ts';
 import { resolveOptions } from '../../src/options.ts';
 import { PageSetup } from '../../src/page-setup.ts';
-import type { BidiConnection } from '../../src/protocol/connection.ts';
+import { BidiConnection as Connection, type BidiConnection, type BidiTransport, type SendGate } from '../../src/protocol/connection.ts';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -112,5 +112,34 @@ describe('PageSetup', () => {
     sent.length = 0;
     await setup.install(connection, 'uc3');
     expect(sent).toHaveLength(1);
+  });
+
+  it("sends an added script under the step's gate, and keeps none the browser refused for the next user context", async () => {
+    const gates: (SendGate | undefined)[] = [];
+    let receive: (message: string) => void = () => undefined;
+    const transport: BidiTransport = {
+      send: (message, gate) => {
+        const { id, params } = JSON.parse(message) as { id: number; params: { functionDeclaration: string } };
+        gates.push(gate);
+        const refused = params.functionDeclaration.includes('refused()');
+        queueMicrotask(() => receive(JSON.stringify(refused ? { type: 'error', id, error: 'invalid argument', message: 'no' } : { type: 'success', id, result: { script: 'id' } })));
+      },
+      onMessage: (handler) => {
+        receive = handler;
+      },
+      onClose: () => undefined,
+      close: () => undefined,
+    };
+    const live = new Connection(transport);
+    const setup = new PageSetup(resolveOptions({}), { connection: () => live, userContext: () => 'uc1' });
+    await setup.load(process.cwd());
+    setup.startAttempt();
+    const operation = { origin: 'test', timeoutMs: 1000, signal: new AbortController().signal } as never;
+    await setup.addInitScript('kept()', operation);
+    await expect(setup.addInitScript('refused()', operation)).rejects.toThrow();
+    expect(gates.every((gate) => gate !== undefined)).toBe(true);
+    const { sent, connection } = recorder();
+    await setup.install(connection, 'uc2');
+    expect(sent.map(({ params }) => params['functionDeclaration'])).toEqual([initScriptPreload('kept()')]);
   });
 });
