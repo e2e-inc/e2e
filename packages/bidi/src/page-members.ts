@@ -66,7 +66,7 @@ export function pageMembers(surface: BidiSurface, context: EngineFixtureContext,
       rejectUnknownOptions(api, options, ['within'], 'INVALID_LOCATOR');
       const within = options?.within;
       if (within === undefined) return context.locator({ kind: 'selector', selector: valid });
-      return context.locator({ kind: 'selector', selector: valid, scope: context.expressionOf(`${api}({ within })`, within) });
+      return context.locatorWithin(`${api}({ within })`, within, (scope) => ({ kind: 'selector', selector: valid, scope }));
     },
     async evaluate<T extends JsonValue>(fn: string | ((arg?: never) => T | Promise<T>), arg?: JsonValue): Promise<T> {
       const api = `${owner}.evaluate`;

@@ -8,7 +8,7 @@ import type { BidiSurface } from '../../src/surface.ts';
 function fixtureContext(): EngineFixtureContext {
   const context = {
     locator: (expression: LocatorExpression) => expression,
-    expressionOf: (_api: string, locator: Locator) => locator as unknown as LocatorExpression,
+    locatorWithin: (_api: string, within: Locator, build: (scope: LocatorExpression) => LocatorExpression) => build(within as unknown as LocatorExpression),
     screen: () => ({}),
     expectable: <T>(target: T) => target,
     fixture: <T>(_name: string, target: T) => target,
