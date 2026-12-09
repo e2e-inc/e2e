@@ -200,7 +200,13 @@ export class DownloadTracker {
     const { dir } = this;
     this.dir = undefined;
     this.remoteDir = undefined;
-    if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
+    if (dir === undefined) return;
+    // The browser can still be writing a download into the directory until the user context is removed after this: retry the removal, and leave the directory rather than fail the attempt's teardown.
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch {
+      // A temporary directory left behind is all this costs.
+    }
   }
 }
 

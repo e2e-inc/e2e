@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -73,6 +73,24 @@ describe('DownloadTracker', () => {
     expect(existsSync(folder)).toBe(true);
     tracker.clear();
     expect(existsSync(folder)).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('ends the attempt when its download directory cannot be removed', async () => {
+    const browser = fakeBrowser();
+    const tracker = new DownloadTracker(() => true);
+    await tracker.allow(browser.connection, 'mine');
+    const { params } = browser.sent.find((each) => each.method === 'browser.setDownloadBehavior')!;
+    const folder = (params as { downloadBehavior: { destinationFolder: string } }).downloadBehavior.destinationFolder;
+    scratch.push(folder);
+    const locked = path.join(folder, 'locked');
+    mkdirSync(locked);
+    writeFileSync(path.join(locked, 'report.csv'), 'a,b\n');
+    chmodSync(locked, 0o500);
+    try {
+      expect(() => tracker.clear()).not.toThrow();
+    } finally {
+      chmodSync(locked, 0o700);
+    }
   });
 
   it('saves the downloads a trigger starts as artifacts, in start order, and only the attempt\'s', async () => {
