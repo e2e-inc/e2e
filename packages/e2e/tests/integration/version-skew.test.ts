@@ -57,7 +57,7 @@ it('refuses a skewed @e2e-dev/core/engine loaded after e2e, naming both', () => 
   expect(output).toContain(`INVALID_CONFIG: @e2e-dev/core 0.0.0-other (${skewedRoot})`);
   expect(output).toContain(`@e2e-dev/core ${version} (${coreRoot})`);
   expect(output).toContain('npm ls e2e @e2e-dev/core');
-  expect(output).toContain(`e2e@${version} @e2e-dev/core@${version}`);
+  expect(output).not.toContain('~/.e2e/engines');
 });
 
 it('ignores a manifest whose package name is not @e2e-dev/core', () => {
@@ -98,12 +98,28 @@ it('surfaces INVALID_CONFIG through loadConfigModule, collect, and CLI exit code
   expect(cli.status).toBe(2);
   expect(`${cli.stdout}${cli.stderr}`).toContain('INVALID_CONFIG');
 
-  writeFileSync(path.join(projectRoot, 'tests', 'skewed.e2e.mjs'), `import ${JSON.stringify(skewedEngine)};\n`);
+  writeFileSync(path.join(projectRoot, 'tests', 'good.e2e.mjs'), `import { test } from ${JSON.stringify(e2eEntry)};\ntest('passes', async () => {});\n`);
+  writeFileSync(
+    path.join(projectRoot, 'tests', 'cfgerr.e2e.mjs'),
+    `import { secrets } from ${JSON.stringify(e2eEntry)};\nString(secrets.get('API'));\n`,
+  );
   const config = resolveConfig(
     { targets: [{ name: 'local', engine: stubEngine('local') }], tests: ['tests/**/*.e2e.mjs'] },
     { projectRoot, env: {} as NodeJS.ProcessEnv },
   );
-  await expect(collect(config)).rejects.toMatchObject({
+  // An unrelated file-local configuration error in an unselected file stays skipped on a narrowed run.
+  const narrowed = await collect(config, ['tests/good.e2e.mjs']);
+  expect(narrowed.files.map((file) => file.file)).toEqual(['tests/good.e2e.mjs']);
+  expect(narrowed.uncollected.map((file) => file.file)).toEqual(['tests/cfgerr.e2e.mjs']);
+  // When selected, a file-local configuration error still names the file.
+  await expect(collect(config, ['tests/cfgerr.e2e.mjs'])).rejects.toMatchObject({
+    code: 'COLLECTION_ERROR',
+    message: expect.stringContaining('failed to collect tests/cfgerr.e2e.mjs'),
+  });
+
+  // Version skew still fails fast with INVALID_CONFIG even when narrowed to another file.
+  writeFileSync(path.join(projectRoot, 'tests', 'skewed.e2e.mjs'), `import ${JSON.stringify(skewedEngine)};\n`);
+  await expect(collect(config, ['tests/good.e2e.mjs'])).rejects.toMatchObject({
     code: 'INVALID_CONFIG',
     message: expect.stringContaining(`@e2e-dev/core 0.0.0-cli (${skewedRoot})`),
   });

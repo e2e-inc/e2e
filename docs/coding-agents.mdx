@@ -239,9 +239,8 @@ agent opens the app over `e2e mcp` with no project or config, reads its
 controls as text from the accessibility tree, and acts on them while your
 pointer and keyboard stay free in most apps. Install it with the plugin or
 with `npx skills add e2e-inc/e2e --skill desktop-computer-use`. It runs where the
-[desktop engine](/desktop) does, and the first session gives the agent the
-command to install the engine in `~/.e2e/engines` (and to refresh it when
-you upgrade `e2e`).
+[desktop engine](/desktop) does, and the first session tells the agent to
+install the engine once in `~/.e2e/engines`.
 
 It suits apps made of controls: buttons, lists, forms, and settings screens.
 Content an app draws itself, such as a spreadsheet's cell grid or a design

@@ -48,6 +48,19 @@ interface LoadedCopy {
   readonly root: string;
 }
 
+const versionSkewBrand = Symbol.for('e2e.versionSkew.v1');
+
+/** Whether `value` is the `INVALID_CONFIG` error thrown when two `@e2e-dev/core` versions load in one process. */
+export function isVersionSkewError(value: unknown): value is { readonly code: string; readonly message: string } {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    (value as { [versionSkewBrand]?: unknown })[versionSkewBrand] === true &&
+    typeof (value as { code?: unknown }).code === 'string' &&
+    typeof (value as { message?: unknown }).message === 'string'
+  );
+}
+
 function claimVersion(): void {
   let loaded: LoadedCopy;
   try {
@@ -64,12 +77,13 @@ function claimVersion(): void {
   const first = slot.get(process);
   if (first === undefined) slot.set(process, loaded);
   else if (first.version !== loaded.version) {
-    throw new ConfigurationError(
+    const error = new ConfigurationError(
       'INVALID_CONFIG',
       `@e2e-dev/core ${loaded.version} (${loaded.root}) was loaded into a process that already runs @e2e-dev/core ${first.version} (${first.root}). ` +
-        "Install one version of e2e and @e2e-dev/core for the project and every package it loads (`npm ls e2e @e2e-dev/core` lists them), and run the project's own e2e" +
-        ` (for e2e mcp, refresh ~/.e2e/engines with e2e@${first.version} @e2e-dev/core@${first.version}).`,
+        "Install one version of e2e and @e2e-dev/core for the project and every package it loads (`npm ls e2e @e2e-dev/core` lists them), and run the project's own e2e.",
     );
+    Object.defineProperty(error, versionSkewBrand, { value: true, enumerable: false });
+    throw error;
   }
 }
 

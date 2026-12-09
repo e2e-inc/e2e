@@ -481,7 +481,7 @@ test('needs db', async () => {});
     /** The openings each seat was handed, for the test to wait out: each settles once it has closed what it opened. */
     const waited: Promise<unknown>[] = [];
     const gaveUp = { signal: new AbortController().signal, take: () => undefined, release: () => undefined, wait: (opening: Promise<unknown>) => { waited.push(opening); } };
-    const steps = { progress: () => undefined, video: () => Promise.resolve(), screenshot: () => Promise.resolve(), recording: () => Promise.resolve(), recordingLink: () => Promise.resolve(), verified: () => undefined, placed: () => undefined };
+    const steps = { progress: () => undefined, video: () => Promise.resolve(), screenshot: () => Promise.resolve(), recording: () => Promise.resolve(), download: () => Promise.resolve(), recordingLink: () => Promise.resolve(), verified: () => undefined, placed: () => undefined };
     publishAttempt(
       {
         attemptId: 'a1', testKind: 'test', assertionTimeout: 1_000, budget: new AttemptBudget(ended.signal, new Deadline(1_000)), soft: new SoftFailures(), toPass: DEFAULT_PASS_OPTIONS, recordSecondaryError: () => undefined,
