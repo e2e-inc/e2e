@@ -48,7 +48,8 @@ export async function observeShown(tab: Tab, input: ObservationInput, options: E
  * The fallback: the stable root alone, marked unavailable, with a fresh
  * masked capture. Pixels whose masks did not hold, a capture that did not
  * finish by the deadline, or a page from a file fail with the read's own
- * timeout instead.
+ * timeout instead, and so does a tab whose URL changed during the capture,
+ * as the web engine reads the location after its capture.
  */
 async function pixelsOnly(tab: Tab, input: ObservationInput, fullPage: boolean, cause: EngineError): Promise<EngineSnapshot> {
   const location = await answerWithin(input.location(), input.deadline - Date.now());
@@ -57,6 +58,9 @@ async function pixelsOnly(tab: Tab, input: ObservationInput, fullPage: boolean, 
   const bare: EngineSnapshot = { location, root: { ref: { id: ROOT_ID, revision: '' } }, viewport: input.viewport ?? { width: 0, height: 0 } };
   const captured = await answerWithin(withPixels(tab, bare, fullPage, input.deadline), input.deadline - Date.now());
   if (captured?.pixels === undefined) throw cause;
+  // The tab may have moved on during the capture: pixels that need not show `location`, or that may show a file, never go out under it.
+  const after = await answerWithin(input.location(), input.deadline - Date.now());
+  if (after !== location) throw cause;
   const { pixels } = captured;
   // A window-sized viewport has no size of its own: a viewport capture's CSS size is it.
   const viewport = input.viewport ?? (fullPage ? undefined : { width: Math.round(pixels.width / pixels.scale), height: Math.round(pixels.height / pixels.scale) });

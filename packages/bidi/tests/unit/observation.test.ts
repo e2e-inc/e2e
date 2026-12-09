@@ -71,4 +71,11 @@ describe('observeShown', () => {
     const tab = stalledTab();
     await expect(observeShown(tab, input(tab, 'file:///tmp/app/index.html'), fallback)).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
   });
+
+  it('sends no fallback pixels when the tab moved to another page during the capture', async () => {
+    const tab = stalledTab();
+    const locations = ['http://localhost/slow', 'file:///tmp/app/index.html'];
+    const moving: ObservationInput = { ...input(tab), location: () => Promise.resolve(locations.shift() ?? 'file:///tmp/app/index.html') };
+    await expect(observeShown(tab, moving, fallback)).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+  });
 });
