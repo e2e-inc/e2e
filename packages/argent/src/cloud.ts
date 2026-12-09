@@ -1,10 +1,7 @@
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { promisify } from 'node:util';
-
-const exec = promisify(execFile);
 
 /** One `argent-cloud` session: its own daemon, login and machine, named by `ARGENT_CLOUD_SESSION`. */
 export interface CloudSession {
@@ -23,8 +20,7 @@ export interface Simulator {
 
 export async function argentCloud(session: CloudSession, args: readonly string[], signal?: AbortSignal, timeoutMs = 120_000): Promise<string> {
   try {
-    const { stdout } = await exec(session.bin, [...args], { env: session.env, signal, timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024 });
-    return stdout;
+    return await run(session.bin, args, session.env, signal, timeoutMs);
   } catch (cause) {
     if (signal?.aborted) throw signal.reason;
     const stderr = typeof cause === 'object' && cause !== null && 'stderr' in cause ? String(cause.stderr).trim() : '';
@@ -32,6 +28,23 @@ export async function argentCloud(session: CloudSession, args: readonly string[]
     const detail = stderr || (cause instanceof Error ? cause.message : '');
     throw new Error(`argent-cloud ${args[0]} failed${detail === '' ? '' : `: ${detail}`}`, { cause });
   }
+}
+
+/** Runs the client and returns its stdout; rejects with its stderr when it fails. */
+function run(bin: string, args: readonly string[], env: NodeJS.ProcessEnv, signal: AbortSignal | undefined, timeout: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    // The client picks its commands by argv[0], so a build runs argent-cloud's under any file name. execFile drops argv0.
+    const child = spawn(bin, [...args], { argv0: 'argent-cloud', env, signal, timeout, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk; });
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; });
+    child.on('error', (error) => reject(Object.assign(error, { stderr })));
+    child.on('close', (code, killed) => {
+      if (code === 0) resolve(stdout);
+      else reject(Object.assign(new Error(`exited with ${code ?? killed}`), { stderr }));
+    });
+  });
 }
 
 /** Logs the session in and waits up to `timeoutSeconds` for a machine. Returns the machine's name. */

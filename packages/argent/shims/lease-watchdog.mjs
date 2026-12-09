@@ -95,12 +95,12 @@ if (existsSync(dir)) {
   let loggedOut = false;
   for (let attempt = 1; attempt <= 3 && !loggedOut; attempt++) {
     if (attempt > 1) await sleep(2000);
-    loggedOut = spawnSync(env.ARGENT_CLOUD_BIN, ['logout'], { stdio: 'ignore', timeout: 60_000 }).status === 0;
+    loggedOut = spawnSync(env.ARGENT_CLOUD_BIN, ['logout'], { argv0: 'argent-cloud', stdio: 'ignore', timeout: 60_000 }).status === 0;
   }
   if (!loggedOut && env.ARGENT_SHIM_LOG) {
     try { appendFileSync(env.ARGENT_SHIM_LOG, `${new Date().toISOString()} lease-watchdog: argent-cloud logout failed 3 times; session ${env.ARGENT_CLOUD_SESSION} may still hold a machine; lease directory ${dir} kept\n`); } catch { /* no log */ }
   }
-  spawnSync(env.ARGENT_CLOUD_BIN, ['daemon', 'stop'], { stdio: 'ignore', timeout: 30_000 });
+  spawnSync(env.ARGENT_CLOUD_BIN, ['daemon', 'stop'], { argv0: 'argent-cloud', stdio: 'ignore', timeout: 30_000 });
   rmSync(path.join(env.HOME || '/tmp', `.sim-remote-daemon-${env.ARGENT_CLOUD_SESSION}.sock`), { force: true });
   // As release(): kept when logout failed, as a sign that the session may still hold a machine.
   if (loggedOut) rmSync(dir, { recursive: true, force: true });

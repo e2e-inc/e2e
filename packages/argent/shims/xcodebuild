@@ -108,7 +108,7 @@ function buildFromRelease(args) {
 }
 
 function argentCloud(args, options = {}) {
-  const result = spawnSync(ARGENT_CLOUD, args, { encoding: 'utf8', env: { ...env, ...options.env }, timeout: options.timeoutMs ?? 300_000, maxBuffer: 64 * 1024 * 1024 });
+  const result = spawnSync(ARGENT_CLOUD, args, { argv0: 'argent-cloud', encoding: 'utf8', env: { ...env, ...options.env }, timeout: options.timeoutMs ?? 300_000, maxBuffer: 64 * 1024 * 1024 });
   if (result.status !== 0 && !options.allowFailure) {
     throw new Error(`argent-cloud ${args.join(' ')} failed (${result.status ?? result.signal ?? result.error?.message}): ${(result.stderr || result.stdout || '').trim()}`);
   }
@@ -251,7 +251,7 @@ async function main() {
 
     const streamLog = path.join(work, 'runner.log');
     const out = openSync(streamLog, 'a');
-    const stream = spawn(ARGENT_CLOUD, ['spawn', udid, '--', 'log', 'stream', '--level', 'info', '--style', 'compact', '--predicate', `process == "${runnerProcess}" AND eventMessage CONTAINS "AGENT_DEVICE_RUNNER_"`], { stdio: ['ignore', out, out], env });
+    const stream = spawn(ARGENT_CLOUD, ['spawn', udid, '--', 'log', 'stream', '--level', 'info', '--style', 'compact', '--predicate', `process == "${runnerProcess}" AND eventMessage CONTAINS "AGENT_DEVICE_RUNNER_"`], { argv0: 'argent-cloud', stdio: ['ignore', out, out], env });
     closeSync(out);
     state.stream = stream.pid;
     saveState();

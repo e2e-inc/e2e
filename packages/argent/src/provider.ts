@@ -116,10 +116,6 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
       if (!await access(bin, constants.X_OK).then(() => true, () => false)) {
         throw new ConfigurationError('INVALID_CONFIG', `argent() cannot run argent-cloud: ${bin} is not an executable${configured?.includes('/') === false ? ' (a bare name is a file in the project root; PATH is not searched)' : ''}. Fix ARGENT_CLOUD_BIN or the argentCloud option, or unset both to use the client installed with @e2e-dev/argent`);
       }
-      if (!path.basename(bin).startsWith('argent-cloud')) {
-        // The client picks its commands by its name: under another it runs sim-remote's, whose `login` also leases a machine.
-        throw new ConfigurationError('INVALID_CONFIG', `argent() needs the Argent Cloud client under a name that starts with \`argent-cloud\`, not ${bin}: under another name the client runs sim-remote's older commands`);
-      }
       // Before leasing: a machine that can't reach GitHub holds no cloud machine.
       const runnerApp = await releaseRunner(installed, cache, request.signal);
       request.signal.throwIfAborted();

@@ -123,13 +123,6 @@ it('runs an ARGENT_CLOUD_BIN path relative to the project root', async () => {
   expect((await recorded())[0]).toBe('login');
 });
 
-it('refuses a client named so that it runs sim-remote\'s commands, before leasing', async () => {
-  const renamed = path.join(root, 'bin', 'sim-remote');
-  await writeFile(renamed, FAKE, { mode: 0o755 });
-  await expect(argent().acquire(request({}, { ARGENT_CLOUD_BIN: renamed }))).rejects.toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringMatching(/starts with `argent-cloud`/) });
-  expect(await recorded()).toEqual([]);
-});
-
 const cache = () => path.join(root, ...(process.platform === 'darwin' ? ['Library', 'Caches'] : ['.cache']), 'e2e-argent');
 /** Installs the fake as the argent-cloud package's binary for this machine. */
 const packageClient = () => {
