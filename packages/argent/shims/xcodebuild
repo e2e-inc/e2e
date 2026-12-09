@@ -31,7 +31,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const env = process.env;
-const SIM_REMOTE = env.SIM_REMOTE_BIN || 'sim-remote';
+const ARGENT_CLOUD = env.ARGENT_CLOUD_BIN || 'argent-cloud';
 const HOST_PATH = env.ARGENT_HOST_PATH || env.PATH;
 // Xcode's iPhoneSimulator platform on the runner host, for the XCTest runtime.
 const REMOTE_SIM_DEV = env.ARGENT_REMOTE_XCODE_SIM_DEV || '/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer';
@@ -107,16 +107,16 @@ function buildFromRelease(args) {
   process.exit(0);
 }
 
-function simRemote(args, options = {}) {
-  const result = spawnSync(SIM_REMOTE, args, { encoding: 'utf8', env: { ...env, ...options.env }, timeout: options.timeoutMs ?? 300_000, maxBuffer: 64 * 1024 * 1024 });
+function argentCloud(args, options = {}) {
+  const result = spawnSync(ARGENT_CLOUD, args, { encoding: 'utf8', env: { ...env, ...options.env }, timeout: options.timeoutMs ?? 300_000, maxBuffer: 64 * 1024 * 1024 });
   if (result.status !== 0 && !options.allowFailure) {
-    throw new Error(`sim-remote ${args.join(' ')} failed (${result.status ?? result.signal ?? result.error?.message}): ${(result.stderr || result.stdout || '').trim()}`);
+    throw new Error(`argent-cloud ${args.join(' ')} failed (${result.status ?? result.signal ?? result.error?.message}): ${(result.stderr || result.stdout || '').trim()}`);
   }
   return result;
 }
 
 function plistJson(file) {
-  // The plutil shim on PATH: the Mac's own, or sim-remote's elsewhere.
+  // The plutil shim on PATH: the Mac's own, or argent-cloud's elsewhere.
   const result = spawnSync('plutil', ['-convert', 'json', '-o', '-', file], { encoding: 'utf8' });
   if (result.status !== 0) throw new Error(`cannot read ${file}: ${result.stderr.trim()}`);
   return JSON.parse(result.stdout);
@@ -136,7 +136,7 @@ function runnerTarget(xctestrun) {
 }
 
 /**
- * Whether the lease is being released: then its session is logging out, and a sim-remote call
+ * Whether the lease is being released: then its session is logging out, and an argent-cloud call
  * would start another daemon for it. Its machine is erased, and the tunnel goes with the daemon.
  */
 function released() {
@@ -150,8 +150,8 @@ function cleanup(statePath) {
   const current = JSON.parse(readFileSync(statePath, 'utf8'));
   // Every step tolerates its target being gone, and the state goes last with the work directory,
   // so a janitor that finds the shim killed mid-teardown redoes all of it.
-  if (current.tunnel && !released()) simRemote(['forward', 'stop', String(current.tunnel)], { allowFailure: true, timeoutMs: 20_000 });
-  if (current.launched && !released()) simRemote(['simctl', 'terminate', current.udid, current.runnerBundleId], { allowFailure: true, timeoutMs: 20_000 });
+  if (current.tunnel && !released()) argentCloud(['forward', 'stop', String(current.tunnel)], { allowFailure: true, timeoutMs: 20_000 });
+  if (current.launched && !released()) argentCloud(['simctl', 'terminate', current.udid, current.runnerBundleId], { allowFailure: true, timeoutMs: 20_000 });
   if (current.stream) try { process.kill(current.stream, 'SIGTERM'); } catch { /* already gone */ }
   rmSync(current.work, { recursive: true, force: true });
 }
@@ -197,7 +197,7 @@ async function main() {
 
   // In the lease directory, which release removes even if this shim and its janitor are killed first.
   const work = mkdtempSync(path.join(env.ARGENT_LEASE_DIR || tmpdir(), 'argent-xcodebuild-'));
-  // pid and janitor: release waits for these before it stops the session's sim-remote daemon.
+  // pid and janitor: release waits for these before it stops the session's argent-cloud daemon.
   const state = { pid: process.pid, janitor: undefined, work, udid, runnerBundleId, tunnel: undefined, stream: undefined, staged: undefined, launched: false };
   const statePath = path.join(work, 'state.json');
   // Written aside and renamed over: a shim killed mid-write never leaves a truncated state for its readers.
@@ -229,9 +229,9 @@ async function main() {
   async function run() {
     for (const app of new Set([targetApp, runnerApp].filter(Boolean))) {
       log(`installing ${path.basename(app)} on ${udid}`);
-      simRemote(['simctl', 'install', udid, app]);
+      argentCloud(['simctl', 'install', udid, app]);
     }
-    const apps = JSON.parse(spawnSync('plutil', ['-convert', 'json', '-o', '-', '-'], { input: simRemote(['simctl', 'listapps', udid]).stdout, encoding: 'utf8' }).stdout);
+    const apps = JSON.parse(spawnSync('plutil', ['-convert', 'json', '-o', '-', '-'], { input: argentCloud(['simctl', 'listapps', udid]).stdout, encoding: 'utf8' }).stdout);
     const remoteRunner = apps[runnerBundleId]?.Path;
     const remoteTarget = apps[targetBundleId]?.Path;
     if (!remoteRunner || !remoteTarget) throw new Error(`the runner apps are not on ${udid} after install`);
@@ -246,12 +246,12 @@ async function main() {
       targetBundleId,
       module: target.ProductModuleName ?? path.basename(testBundle, '.xctest'),
     }));
-    simRemote(['dylib', 'add', udid, configFile]);
+    argentCloud(['dylib', 'add', udid, configFile]);
     const remoteConfig = `${home}/.radon-orchestrator/spawn/${udid}/dylibs/${configName}`;
 
     const streamLog = path.join(work, 'runner.log');
     const out = openSync(streamLog, 'a');
-    const stream = spawn(SIM_REMOTE, ['spawn', udid, '--', 'log', 'stream', '--level', 'info', '--style', 'compact', '--predicate', `process == "${runnerProcess}" AND eventMessage CONTAINS "AGENT_DEVICE_RUNNER_"`], { stdio: ['ignore', out, out], env });
+    const stream = spawn(ARGENT_CLOUD, ['spawn', udid, '--', 'log', 'stream', '--level', 'info', '--style', 'compact', '--predicate', `process == "${runnerProcess}" AND eventMessage CONTAINS "AGENT_DEVICE_RUNNER_"`], { stdio: ['ignore', out, out], env });
     closeSync(out);
     state.stream = stream.pid;
     saveState();
@@ -281,7 +281,7 @@ async function main() {
       log(`launching ${runnerBundleId} on remote port ${port}`);
       state.launched = true;
       saveState();
-      simRemote(['simctl', 'launch', '--terminate-running-process', udid, runnerBundleId], {
+      argentCloud(['simctl', 'launch', '--terminate-running-process', udid, runnerBundleId], {
         env: {
           ...childEnv,
           SIMCTL_CHILD_AGENT_DEVICE_RUNNER_PORT: String(port),
@@ -308,7 +308,7 @@ async function main() {
     state.tunnel = localPort;
     saveState();
     for (let attempt = 0; ; attempt++) {
-      const forwarded = simRemote(['forward', 'start', udid, `${localPort}:${remotePort}`], { allowFailure: true, timeoutMs: 30_000 });
+      const forwarded = argentCloud(['forward', 'start', udid, `${localPort}:${remotePort}`], { allowFailure: true, timeoutMs: 30_000 });
       if (forwarded.status === 0) break;
       if (attempt === 9) throw new Error(`cannot forward 127.0.0.1:${localPort}: ${forwarded.stderr.trim()}`);
       await sleep(1000);

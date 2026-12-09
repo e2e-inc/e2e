@@ -6,11 +6,11 @@ import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
 
-/** One `sim-remote` session: its own daemon, login and machine, named by `SIM_REMOTE_SESSION`. */
+/** One `argent-cloud` session: its own daemon, login and machine, named by `ARGENT_CLOUD_SESSION`. */
 export interface CloudSession {
-  /** The `sim-remote` executable. */
+  /** The `argent-cloud` executable. */
   readonly bin: string;
-  /** Environment every `sim-remote` call of this session runs with. */
+  /** Environment every `argent-cloud` call of this session runs with. */
   readonly env: NodeJS.ProcessEnv;
 }
 
@@ -21,36 +21,39 @@ export interface Simulator {
   readonly runtime: string;
 }
 
-export async function simRemote(session: CloudSession, args: readonly string[], signal?: AbortSignal, timeoutMs = 120_000): Promise<string> {
+export async function argentCloud(session: CloudSession, args: readonly string[], signal?: AbortSignal, timeoutMs = 120_000): Promise<string> {
   try {
     const { stdout } = await exec(session.bin, [...args], { env: session.env, signal, timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024 });
     return stdout;
   } catch (cause) {
     if (signal?.aborted) throw signal.reason;
     const stderr = typeof cause === 'object' && cause !== null && 'stderr' in cause ? String(cause.stderr).trim() : '';
-    // A sim-remote that cannot be started (ENOENT, EACCES) prints nothing; its cause is in the message.
+    // An argent-cloud that cannot be started (ENOENT, EACCES) prints nothing; its cause is in the message.
     const detail = stderr || (cause instanceof Error ? cause.message : '');
-    throw new Error(`sim-remote ${args[0]} failed${detail === '' ? '' : `: ${detail}`}`, { cause });
+    throw new Error(`argent-cloud ${args[0]} failed${detail === '' ? '' : `: ${detail}`}`, { cause });
   }
 }
 
 /** Logs the session in and waits up to `timeoutSeconds` for a machine. Returns the machine's name. */
 export async function login(session: CloudSession, timeoutSeconds: number, signal: AbortSignal): Promise<string> {
-  // The API key travels in SIM_ROUTER_API_KEY, not in argv where `ps` would show it.
-  const out = await simRemote(session, ['login', '--timeout', String(timeoutSeconds)], signal, (timeoutSeconds + 60) * 1000);
-  return /Acquired machine (\S+?)\.?$/m.exec(out)?.[1] ?? 'a machine';
+  // The API key travels in ARGENT_CLOUD_API_KEY, not in argv where `ps` would show it.
+  await argentCloud(session, ['login'], signal);
+  const out = await argentCloud(session, ['acquire', '--timeout', String(timeoutSeconds), '--json'], signal, (timeoutSeconds + 60) * 1000);
+  let lease: unknown;
+  try { lease = JSON.parse(out); } catch { /* named below without it */ }
+  return isRecord(lease) && typeof lease['machine_id'] === 'string' ? lease['machine_id'] : 'a machine';
 }
 
 /** Releases the machine, then stops the session's daemon, which `logout` leaves running. */
 export async function logout(session: CloudSession, signal: AbortSignal): Promise<void> {
-  await simRemote(session, ['logout'], signal, 60_000);
-  await simRemote(session, ['daemon', 'stop'], signal, 30_000);
-  // sim-remote leaves the stopped daemon's socket behind; one per lease piles up in HOME (else /tmp, as sim-remote does).
-  await rm(path.join(session.env['HOME'] || '/tmp', `.sim-remote-daemon-${session.env['SIM_REMOTE_SESSION']}.sock`), { force: true }).catch(() => {});
+  await argentCloud(session, ['logout'], signal, 60_000);
+  await argentCloud(session, ['daemon', 'stop'], signal, 30_000);
+  // argent-cloud leaves the stopped daemon's socket behind; one per lease piles up in HOME (else /tmp, as argent-cloud does).
+  await rm(path.join(session.env['HOME'] || '/tmp', `.sim-remote-daemon-${session.env['ARGENT_CLOUD_SESSION']}.sock`), { force: true }).catch(() => {});
 }
 
 export async function simulators(session: CloudSession, signal: AbortSignal): Promise<Simulator[]> {
-  const list: unknown = JSON.parse(await simRemote(session, ['simctl', 'list', 'devices', 'available', '-j'], signal));
+  const list: unknown = JSON.parse(await argentCloud(session, ['simctl', 'list', 'devices', 'available', '-j'], signal));
   const runtimes = isRecord(list) && isRecord(list['devices']) ? list['devices'] : {};
   return Object.entries(runtimes)
     .filter(([runtime]) => runtime.includes('SimRuntime.iOS'))
@@ -82,19 +85,19 @@ function runtimeVersion(runtime: string): number {
 }
 
 export async function boot(session: CloudSession, udid: string, signal: AbortSignal): Promise<void> {
-  await simRemote(session, ['simctl', 'bootstatus', udid, '-b'], signal, 300_000);
+  await argentCloud(session, ['simctl', 'bootstatus', udid, '-b'], signal, 300_000);
 }
 
-/** Writes sim-remote's own shims into `directory`: its xcrun forwards simctl. */
+/** Writes argent-cloud's own shims into `directory`: its xcrun forwards simctl. */
 export async function installShims(session: CloudSession, directory: string, signal: AbortSignal): Promise<void> {
-  await simRemote(session, ['install-shims', '--dir', directory, '--shell', 'posix'], signal);
+  await argentCloud(session, ['install-shims', '--dir', directory, '--shell', 'posix'], signal);
 }
 
-/** Opens `sim-remote reverse` so the simulator reaches `port` on this machine (a dev server). */
+/** Opens `argent-cloud reverse` so the simulator reaches `port` on this machine (a dev server). */
 export async function reverse(session: CloudSession, udid: string, port: number, signal: AbortSignal): Promise<void> {
   for (let attempt = 1; ; attempt++) {
     try {
-      await simRemote(session, ['reverse', 'start', udid, String(port)], signal);
+      await argentCloud(session, ['reverse', 'start', udid, String(port)], signal);
       return;
     } catch (error) {
       const verdict = reverseFailure(error instanceof Error ? error.message : String(error));

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { pickSimulator, reverseFailure, type Simulator, simRemote } from '../../src/cloud.ts';
+import { argentCloud, pickSimulator, reverseFailure, type Simulator } from '../../src/cloud.ts';
 
 const ios = (version: string) => `com.apple.CoreSimulator.SimRuntime.iOS-${version}`;
 const device = (name: string, state: string, runtime: string): Simulator => ({ udid: `${name}-${runtime}`, name, state, runtime });
@@ -28,14 +28,14 @@ describe('pickSimulator', () => {
 
 describe('reverseFailure', () => {
   it('retries the port forwarder\'s gateway timeout, and takes a tunnel a late success opened as done', () => {
-    expect(reverseFailure('sim-remote reverse failed: error: port forwarder: POST /rules answered HTTP 504 Gateway Timeout')).toBe('retry');
-    expect(reverseFailure('sim-remote reverse failed: error: tunnel already active for ABC port 8081')).toBe('done');
-    expect(reverseFailure('sim-remote reverse failed: error: not logged in')).toBe('fatal');
+    expect(reverseFailure('argent-cloud reverse failed: error: port forwarder: POST /rules answered HTTP 504 Gateway Timeout')).toBe('retry');
+    expect(reverseFailure('argent-cloud reverse failed: error: tunnel already active for ABC port 8081')).toBe('done');
+    expect(reverseFailure('argent-cloud reverse failed: error: not logged in')).toBe('fatal');
   });
 });
 
-describe('simRemote', () => {
-  it('names the cause when sim-remote cannot be started', async () => {
-    await expect(simRemote({ bin: '/nonexistent/sim-remote', env: {} }, ['login'])).rejects.toThrow(/sim-remote login failed: .*ENOENT/);
+describe('argentCloud', () => {
+  it('names the cause when argent-cloud cannot be started', async () => {
+    await expect(argentCloud({ bin: '/nonexistent/argent-cloud', env: {} }, ['login'])).rejects.toThrow(/argent-cloud login failed: .*ENOENT/);
   });
 });

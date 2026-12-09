@@ -295,7 +295,7 @@ the way a user would.
 - `packages/limrun` — the Limrun hosted mobile device provider. Each worker
   leases one remote device, installs its app, and releases the device at exit.
 - `packages/argent` — the Argent Cloud hosted iOS simulator provider. Each
-  worker leases one cloud machine and simulator through `sim-remote`, installs
+  worker leases one cloud machine and simulator through `argent-cloud`, installs
   its app, and releases the machine at exit.
 - `packages/decision` — the published `@e2e-dev/decision` package: a
   `StepExecutor` (`decisionExecutor()`) that drives `agent.act` and
@@ -436,8 +436,8 @@ the way a user would.
 - `apps/argent-testbed` (`@e2e-dev/argent-testbed`, private) - the
   `with-swiftui` example's locator tests on an Argent Cloud simulator through
   `@e2e-dev/argent`. Hand-run: build the app on a Mac (`pnpm build:app`), then
-  `pnpm test` with `ARGENT_CLOUD_API_KEY` set (the provider downloads
-  `sim-remote`); no CI job runs it.
+  `pnpm test` with `ARGENT_CLOUD_API_KEY` set (the client comes from the
+  `argent-cloud` npm package); no CI job runs it.
 - `apps/dom-conformance` (`@e2e-dev/dom-conformance`, private) - the golden
   observations: the fixture pages read through `@e2e-dev/web`'s,
   `@e2e-dev/bidi`'s, and `@e2e-dev/electron`'s readers and compared (see

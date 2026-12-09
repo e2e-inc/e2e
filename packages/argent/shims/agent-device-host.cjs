@@ -1,5 +1,5 @@
 // Preloaded through NODE_OPTIONS into the agent-device daemon of an Argent
-// lease, the way `sim-remote install-shims` preloads Appium on Linux.
+// lease, the way `argent-cloud install-shims` preloads Appium on Linux.
 //
 // agent-device refuses iOS simulators unless `process.platform` is 'darwin',
 // on the assumption that only a Mac has simctl and xcodebuild. In a lease the

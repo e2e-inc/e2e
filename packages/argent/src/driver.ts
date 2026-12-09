@@ -1,6 +1,6 @@
 import { createAgentDeviceClient } from 'agent-device';
 
-/** Starts the daemon in `stateDir` from this process, so it inherits this process's environment: the shims on PATH and the sim-remote session. */
+/** Starts the daemon in `stateDir` from this process, so it inherits this process's environment: the shims on PATH and the argent-cloud session. */
 export interface DriverRequest {
   readonly stateDir: string;
   readonly udid: string;

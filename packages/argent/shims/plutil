@@ -1,5 +1,5 @@
 #!/bin/sh
-# plutil shim: the Mac's own plutil when there is one. Elsewhere, sim-remote's
+# plutil shim: the Mac's own plutil when there is one. Elsewhere, argent-cloud's
 # plutil shim (conversions to and from json, xml1 and binary1, from files or
 # stdin), plus the `-extract KEY raw` form agent-device reads app executables
 # with.
@@ -10,7 +10,7 @@ if [ "${1:-}" = -extract ] && [ "${3:-}" = raw ]; then
     key=$2
     shift 3
     [ "${1:-}" = -o ] && shift 2
-    "$ARGENT_SIM_REMOTE_SHIMS/plutil" -convert json -o - "$1" | node -e '
+    "$ARGENT_CLOUD_SHIMS/plutil" -convert json -o - "$1" | node -e '
         let text = "";
         process.stdin.on("data", (chunk) => { text += chunk; }).on("end", () => {
             const value = process.argv[1].split(".").reduce((node, part) => (node === null || typeof node !== "object" ? undefined : node[part]), JSON.parse(text));
@@ -22,4 +22,4 @@ if [ "${1:-}" = -extract ] && [ "${3:-}" = raw ]; then
         });' "$key"
     exit
 fi
-exec "$ARGENT_SIM_REMOTE_SHIMS/plutil" "$@"
+exec "$ARGENT_CLOUD_SHIMS/plutil" "$@"

@@ -11,11 +11,11 @@ import { argent } from '../../src/provider.ts';
 
 // The argent-cloud package's binary for this machine, which a test points at the fake below.
 const noClient = (): string => { throw new Error('There is no argent-cloud build for this test'); };
-const client = vi.hoisted(() => ({ binaryPath: (): string => { throw new Error('unset'); } }));
-vi.mock('argent-cloud', () => ({ binaryPath: () => client.binaryPath() }));
+const clientModule = vi.hoisted(() => ({ binaryPath: (): string => { throw new Error('unset'); } }));
+vi.mock('argent-cloud', () => ({ binaryPath: () => clientModule.binaryPath() }));
 
 // The lease's agent-device daemon, which a successful acquire starts and release stops: stand-ins
-// that note the stop in sim-remote's calls, to show its order against the logout.
+// that note the stop in argent-cloud's calls, to show its order against the logout.
 vi.mock('../../src/daemon.ts', async (importActual) => ({
   ...await importActual<typeof import('../../src/daemon.ts')>(),
   startDaemon: vi.fn(async () => {}),
@@ -23,17 +23,17 @@ vi.mock('../../src/daemon.ts', async (importActual) => ({
 }));
 
 let root: string;
-let simRemote: string;
+let client: string;
 let calls: string;
 
-// A sim-remote that records its arguments and answers like one whose machine has a booted iPhone.
+// An argent-cloud that records its arguments and answers like one whose machine has a booted iPhone.
 const FAKE = `#!/bin/sh
 echo "$*" >>"$FAKE_CALLS"
-# The session and key sim-remote 1.2.0 would use: the ARGENT_CLOUD_ names first.
-echo "\${ARGENT_CLOUD_SESSION:-$SIM_REMOTE_SESSION} \${ARGENT_CLOUD_API_KEY:-$SIM_ROUTER_API_KEY}" >>"$FAKE_CALLS.env"
+echo "$ARGENT_CLOUD_SESSION $ARGENT_CLOUD_API_KEY" >>"$FAKE_CALLS.env"
 echo "$ARGENT_CLOUD_CLIENT" >>"$FAKE_CALLS.client"
 case "$1 $2" in
-  "login "*) echo "Acquired machine m1." ;;
+  "login ") echo "Logged in." ;;
+  "acquire "*) echo '{"lease_id":"l1","platform":"ios","machine_id":"m1","held_here":true}' ;;
   "install-shims --dir") echo "install-shims ran" >>"\${3%/*}/shims.log"
     # Its plutil, which the lease's plutil runs off macOS: plists here are JSON already.
     mkdir -p "$3" && printf '#!/bin/sh\nexec cat "$5"\n' >"$3/plutil" && chmod +x "$3/plutil" ;;
@@ -45,13 +45,13 @@ esac
 
 beforeEach(async () => {
   root = await mkdtemp(path.join(tmpdir(), 'argent-provider-'));
-  simRemote = path.join(root, 'bin', 'sim-remote');
+  client = path.join(root, 'bin', 'argent-cloud');
   calls = path.join(root, 'calls');
-  await mkdir(path.dirname(simRemote));
-  await writeFile(simRemote, FAKE);
-  await chmod(simRemote, 0o755);
+  await mkdir(path.dirname(client));
+  await writeFile(client, FAKE);
+  await chmod(client, 0o755);
   await writeFile(calls, '');
-  // Lease directories, the cache and sim-remote's socket all land under `root`.
+  // Lease directories, the cache and argent-cloud's socket all land under `root`.
   vi.stubEnv('TMPDIR', root);
   vi.stubEnv('HOME', root);
   vi.stubEnv('XDG_CACHE_HOME', '');
@@ -68,7 +68,7 @@ afterEach(async () => {
 const request = (overrides: Partial<DeviceRequest> = {}, env: DeviceRequest['env'] = {}): DeviceRequest => ({
   platform: 'ios', runId: 'run-a', targetName: 'ios', slot: 0, slots: 1, agentDeviceVersion: agentDevice().version,
   projectRoot: root, signal: new AbortController().signal, log: vi.fn(),
-  env: { ARGENT_CLOUD_API_KEY: 'key', PATH: process.env['PATH'], SIM_REMOTE_BIN: simRemote, FAKE_CALLS: calls, FAKE_SIMULATOR: 'iPhone 17', ...env },
+  env: { ARGENT_CLOUD_API_KEY: 'key', PATH: process.env['PATH'], ARGENT_CLOUD_BIN: client, FAKE_CALLS: calls, FAKE_SIMULATOR: 'iPhone 17', ...env },
   ...overrides,
 });
 
@@ -80,9 +80,9 @@ it.each<[string, Partial<DeviceRequest>, DeviceRequest['env']]>([
   ['an Android target', { platform: 'android' }, {}],
   ['another agent-device version', { agentDeviceVersion: '0.0.1' }, {}],
   ['a missing build', { appPath: '/nonexistent/App.app' }, {}],
-  ['no sim-remote', {}, { SIM_REMOTE_BIN: '/nonexistent/sim-remote' }],
+  ['no argent-cloud', {}, { ARGENT_CLOUD_BIN: '/nonexistent/argent-cloud' }],
   ['a DEVELOPER_DIR without Xcode', {}, { DEVELOPER_DIR: '/nonexistent/Developer' }],
-])('refuses %s as a configuration error before calling sim-remote', async (_, overrides, env) => {
+])('refuses %s as a configuration error before calling argent-cloud', async (_, overrides, env) => {
   await expect(argent().acquire(request(overrides, env))).rejects.toMatchObject({ name: 'ConfigurationError', code: 'INVALID_CONFIG' });
   expect(await recorded()).toEqual([]);
   expect(await leaseDirs()).toEqual([]);
@@ -90,7 +90,7 @@ it.each<[string, Partial<DeviceRequest>, DeviceRequest['env']]>([
 
 it.each([
   { acquireTimeout: 0 }, { acquireTimeout: Number.NaN }, { reversePorts: [70_000] }, { reversePorts: '8081' as unknown as number[] },
-  { device: 123 as unknown as string }, { device: ' ' }, { simRemote: true as unknown as string },
+  { device: 123 as unknown as string }, { device: ' ' }, { argentCloud: true as unknown as string },
 ])('refuses option %o as a configuration error', (options) => {
   expect(() => argent(options)).toThrow(expect.objectContaining({ name: 'ConfigurationError', code: 'INVALID_CONFIG' }));
 });
@@ -101,7 +101,7 @@ it('logs out, stops the session daemon and removes the lease when acquire fails 
   const log = vi.fn();
   await expect(argent({ device: 'iPhone 99' }).acquire(request({ log }))).rejects.toThrow(/no simulator named "iPhone 99"/);
   const made = await recorded();
-  expect(made[0]).toMatch(/^login /);
+  expect(made.slice(0, 2)).toEqual(['login', 'acquire --timeout 600 --json']);
   expect(made.slice(-2)).toEqual(['logout', 'daemon stop']);
   expect(await leaseDirs()).toEqual([]);
   expect(keptLogs(log)).toBeUndefined();
@@ -118,56 +118,35 @@ it('names itself to Argent Cloud with its package version', async () => {
   expect(new Set((await readFile(`${calls}.client`, 'utf8')).split('\n').filter(Boolean))).toEqual(new Set([`e2e-argent/${version}`]));
 });
 
-it('runs a SIM_REMOTE_BIN path relative to the project root', async () => {
-  await expect(argent({ device: 'iPhone 99' }).acquire(request({}, { SIM_REMOTE_BIN: 'bin/sim-remote' }))).rejects.toThrow(/no simulator/);
-  expect((await recorded())[0]).toMatch(/^login /);
+it('runs an ARGENT_CLOUD_BIN path relative to the project root', async () => {
+  await expect(argent({ device: 'iPhone 99' }).acquire(request({}, { ARGENT_CLOUD_BIN: 'bin/argent-cloud' }))).rejects.toThrow(/no simulator/);
+  expect((await recorded())[0]).toBe('login');
+});
+
+it('refuses a client named so that it runs sim-remote\'s commands, before leasing', async () => {
+  const renamed = path.join(root, 'bin', 'sim-remote');
+  await writeFile(renamed, FAKE, { mode: 0o755 });
+  await expect(argent().acquire(request({}, { ARGENT_CLOUD_BIN: renamed }))).rejects.toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringMatching(/starts with `argent-cloud`/) });
+  expect(await recorded()).toEqual([]);
 });
 
 const cache = () => path.join(root, ...(process.platform === 'darwin' ? ['Library', 'Caches'] : ['.cache']), 'e2e-argent');
-/** Installs the fake as the argent-cloud binary of a platform package at `version`; returns its path. */
-const packageClient = async (version = '9.9.9') => {
-  const pkg = path.join(root, 'node_modules', '@swmansion', 'argent-cloud-test');
-  await mkdir(path.join(pkg, 'bin'), { recursive: true });
-  await writeFile(path.join(pkg, 'package.json'), JSON.stringify({ version }));
-  const bin = path.join(pkg, 'bin', 'argent-cloud');
-  await writeFile(bin, FAKE, { mode: 0o755 });
-  client.binaryPath = () => bin;
-  onTestFinished(() => { client.binaryPath = noClient; });
-  return bin;
+/** Installs the fake as the argent-cloud package's binary for this machine. */
+const packageClient = () => {
+  clientModule.binaryPath = () => client;
+  onTestFinished(() => { clientModule.binaryPath = noClient; });
 };
 
-it('runs the argent-cloud package\'s client from the cache as sim-remote when SIM_REMOTE_BIN is blank, and copies it only once', async () => {
-  const source = await packageClient();
-  // No sim-remote on PATH counts: only the packaged client can run the fake.
-  await expect(argent({ device: 'iPhone 99' }).acquire(request({}, { SIM_REMOTE_BIN: ' ', PATH: '/usr/bin:/bin' }))).rejects.toThrow(/no simulator/);
-  await appendFile(source, 'exit 3\n');
-  await expect(argent({ device: 'iPhone 99' }).acquire(request({}, { SIM_REMOTE_BIN: ' ', PATH: '/usr/bin:/bin' }))).rejects.toThrow(/no simulator/);
-  expect((await recorded()).filter((call) => call.startsWith('login '))).toHaveLength(2);
-  const bin = path.join(cache(), 'sim-remote-9.9.9');
-  expect(await readdir(bin)).toEqual(['sim-remote']);
-  expect(await readFile(path.join(bin, 'sim-remote'), 'utf8')).toBe(FAKE);
-  expect((await stat(path.join(bin, 'sim-remote'))).mode & 0o777).toBe(0o755);
-});
-
-it('shares one copy of the client between acquires in parallel', async () => {
-  await packageClient();
-  // Each copy looks the client up once: a second lookup is a second copy.
-  const lookup = vi.fn(client.binaryPath);
-  client.binaryPath = lookup;
-  const acquire = () => argent({ device: 'iPhone 99' }).acquire(request({}, { SIM_REMOTE_BIN: undefined, PATH: '/usr/bin:/bin' }));
-  const results = await Promise.allSettled([acquire(), acquire()]);
-  expect(results).toEqual([
-    { status: 'rejected', reason: expect.objectContaining({ message: expect.stringMatching(/no simulator/) }) },
-    { status: 'rejected', reason: expect.objectContaining({ message: expect.stringMatching(/no simulator/) }) },
-  ]);
-  expect((await recorded()).filter((call) => call.startsWith('login '))).toHaveLength(2);
-  expect(await readdir(path.join(cache(), 'sim-remote-9.9.9'))).toEqual(['sim-remote']);
-  expect(lookup).toHaveBeenCalledTimes(1);
+it('runs the argent-cloud package\'s client in place when ARGENT_CLOUD_BIN is blank', async () => {
+  packageClient();
+  // No argent-cloud on PATH counts: only the packaged client can run the fake.
+  await expect(argent({ device: 'iPhone 99' }).acquire(request({}, { ARGENT_CLOUD_BIN: ' ', PATH: '/usr/bin:/bin' }))).rejects.toThrow(/no simulator/);
+  expect((await recorded())[0]).toBe('login');
 });
 
 it('refuses a machine the argent-cloud package has no client for as a configuration error, before leasing', async () => {
-  client.binaryPath = noClient;
-  await expect(argent().acquire(request({}, { SIM_REMOTE_BIN: undefined }))).rejects.toMatchObject({ name: 'ConfigurationError', code: 'INVALID_CONFIG', message: expect.stringMatching(/no argent-cloud build/) });
+  clientModule.binaryPath = noClient;
+  await expect(argent().acquire(request({}, { ARGENT_CLOUD_BIN: undefined }))).rejects.toMatchObject({ name: 'ConfigurationError', code: 'INVALID_CONFIG', message: expect.stringMatching(/no argent-cloud build/) });
   expect(await recorded()).toEqual([]);
   expect(await leaseDirs()).toEqual([]);
 });
@@ -180,7 +159,7 @@ it('says how to get past a first run that cannot reach github.com, before leasin
   expect(await leaseDirs()).toEqual([]);
 });
 
-it('runs sim-remote in the lease session with the resolved key, over ARGENT_CLOUD_ names in the run environment', async () => {
+it('runs argent-cloud in the lease session with the resolved key, over ARGENT_CLOUD_ names in the run environment', async () => {
   await expect(argent({ device: 'iPhone 99' }).acquire(request({}, { ARGENT_CLOUD_SESSION: 'shared', ARGENT_CLOUD_API_KEY: ' key ' }))).rejects.toThrow(/no simulator/);
   const used = new Set((await readFile(`${calls}.env`, 'utf8')).split('\n').filter(Boolean));
   expect([...used]).toEqual([expect.stringMatching(/^e2e-[0-9a-f]{12} key$/)]);
@@ -199,7 +178,7 @@ it('rejects a runner archive that does not match the release sha256 before leasi
   expect((await readdir(cache())).filter((entry) => entry.includes('runner-'))).toEqual([]);
 });
 
-it('downloads the runner into a cache that does not exist yet, with SIM_REMOTE_BIN set', async () => {
+it('downloads the runner into a cache that does not exist yet, with ARGENT_CLOUD_BIN set', async () => {
   const version = agentDevice().version;
   await rm(cache(), { recursive: true });
   const staged = path.join(root, 'staged');
@@ -231,7 +210,7 @@ it('installs the build on the leased simulator, opens the reverse ports, and on 
   const [dir] = await leaseDirs();
   expect(lease).toEqual({ id: expect.stringMatching(/^e2e-/), client: { stateDir: path.join(root, dir!, 'state') }, deviceId: 'U1', installedApp: 'dev.e2e.hello' });
   expect(await recorded()).toEqual(expect.arrayContaining(['reverse start U1 8081', `simctl install U1 ${app}`]));
-  expect(vi.mocked(startDaemon)).toHaveBeenCalledWith({ stateDir: path.join(root, dir!, 'state'), udid: 'U1' }, expect.objectContaining({ SIM_REMOTE_BIN: simRemote }), expect.anything());
+  expect(vi.mocked(startDaemon)).toHaveBeenCalledWith({ stateDir: path.join(root, dir!, 'state'), udid: 'U1' }, expect.objectContaining({ ARGENT_CLOUD_BIN: client }), expect.anything());
 
   await provider.release(lease, { runId: 'run-a', targetName: 'ios', env: {}, signal: new AbortController().signal, log: vi.fn() });
   expect(vi.mocked(stopDaemon)).toHaveBeenCalledWith(path.join(root, dir!, 'state'), expect.anything(), expect.anything());
@@ -258,10 +237,9 @@ it('creates its cache private to this user under a umask that lets the group wri
 
 // On a Mac the cache is in ~/Library/Caches, whatever XDG_CACHE_HOME says.
 it.runIf(process.platform === 'linux')('keeps its downloads in the run environment\'s XDG_CACHE_HOME', async () => {
-  await packageClient();
   vi.stubEnv('XDG_CACHE_HOME', path.join(root, 'not-the-run'));
   const xdg = path.join(root, 'xdg');
-  await mkdir(path.join(xdg, 'e2e-argent', `runner-${agentDevice().version}`, 'Runner.app'), { recursive: true });
-  await expect(argent({ device: 'iPhone 99' }).acquire(request({}, { SIM_REMOTE_BIN: undefined, XDG_CACHE_HOME: xdg }))).rejects.toThrow(/no simulator/);
-  expect((await stat(path.join(xdg, 'e2e-argent', 'sim-remote-9.9.9', 'sim-remote'))).isFile()).toBe(true);
+  vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('fetch failed'); }));
+  // The runner is fetched into the run's cache, and the error says which one to copy.
+  await expect(argent().acquire(request({}, { XDG_CACHE_HOME: xdg }))).rejects.toThrow(`copy ${path.join(xdg, 'e2e-argent')} from`);
 });

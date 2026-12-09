@@ -33,9 +33,9 @@ it.runIf(process.platform === 'linux')('stops the lease\'s agent-device daemon a
   roots.push(root);
   const lease = path.join(root, 'lease');
   await mkdir(path.join(lease, 'state'), { recursive: true });
-  const simRemote = path.join(root, 'sim-remote');
-  await writeFile(simRemote, '#!/bin/sh\nexit 0\n');
-  await chmod(simRemote, 0o755);
+  const client = path.join(root, 'argent-cloud');
+  await writeFile(client, '#!/bin/sh\nexit 0\n');
+  await chmod(client, 0o755);
   // Named like the daemon, leading its own process group as agent-device's does.
   const daemon = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', 'agent-device'], { detached: true, stdio: 'ignore' });
   const daemonExit = new Promise((resolve) => daemon.once('exit', resolve));
@@ -45,7 +45,7 @@ it.runIf(process.platform === 'linux')('stops the lease\'s agent-device daemon a
     const watchdog = spawn(process.execPath, [path.join(shims, 'lease-watchdog.mjs')], {
       stdio: 'ignore',
       // No `ps` on PATH, as in a slim container.
-      env: { PATH: root, HOME: root, ARGENT_LEASE_DIR: lease, ARGENT_LEASE_OWNER: String(owner), SIM_REMOTE_BIN: simRemote, SIM_REMOTE_SESSION: 'test' },
+      env: { PATH: root, HOME: root, ARGENT_LEASE_DIR: lease, ARGENT_LEASE_OWNER: String(owner), ARGENT_CLOUD_BIN: client, ARGENT_CLOUD_SESSION: 'test' },
     });
     await new Promise((resolve) => watchdog.once('exit', resolve));
     expect(await Promise.race([daemonExit.then(() => 'stopped'), new Promise((resolve) => setTimeout(resolve, 1000, 'running'))])).toBe('stopped');
@@ -62,14 +62,14 @@ it.runIf(process.platform === 'linux')('stops the lease\'s agent-device daemon a
 async function runWatchdog(root: string, pid?: number, env: Record<string, string> = {}, logout = 'exit 0'): Promise<string> {
   const lease = path.join(root, 'lease');
   await mkdir(path.join(lease, 'state'), { recursive: true });
-  const simRemote = path.join(root, 'sim-remote');
-  await writeFile(simRemote, `#!/bin/sh\n[ "$1" = logout ] && ${logout}\nexit 0\n`);
-  await chmod(simRemote, 0o755);
+  const client = path.join(root, 'argent-cloud');
+  await writeFile(client, `#!/bin/sh\n[ "$1" = logout ] && ${logout}\nexit 0\n`);
+  await chmod(client, 0o755);
   if (pid !== undefined) await writeFile(path.join(lease, 'state', 'daemon.json'), JSON.stringify({ pid }));
   const owner = spawnSync(process.execPath, ['-e', '']).pid;
   const child = spawn(process.execPath, [path.join(shims, 'lease-watchdog.mjs')], {
     stdio: 'ignore',
-    env: { PATH: process.env.PATH, HOME: root, ARGENT_LEASE_DIR: lease, ARGENT_LEASE_OWNER: String(owner), SIM_REMOTE_BIN: simRemote, SIM_REMOTE_SESSION: 'test', ...env },
+    env: { PATH: process.env.PATH, HOME: root, ARGENT_LEASE_DIR: lease, ARGENT_LEASE_OWNER: String(owner), ARGENT_CLOUD_BIN: client, ARGENT_CLOUD_SESSION: 'test', ...env },
   });
   const exited = new Promise((resolve) => child.once('exit', resolve));
   let timer: NodeJS.Timeout | undefined;
@@ -150,7 +150,7 @@ async function until(what: string, check: () => boolean): Promise<void> {
   }
 }
 
-// A sim-remote for the runner shim: its log stream prints a line of noise at once and its banner
+// An argent-cloud for the runner shim: its log stream prints a line of noise at once and its banner
 // after FAKE_BANNER_MS, then reports each runner launched after that: the first fails to listen
 // when FAKE_FIRST_LISTEN_FAILS is set, the others listen. A launch before the banner goes unseen.
 const FAKE_RUNNER_HOST = `#!/usr/bin/env node
@@ -202,9 +202,9 @@ async function startRunner(env: Record<string, string>) {
   await mkdir(path.join(products, 'Runner.app'), { recursive: true });
   await writeFile(path.join(root, 'calls'), '');
   await writeFile(path.join(root, 'launches'), '');
-  await writeFile(path.join(bin, 'sim-remote'), FAKE_RUNNER_HOST);
+  await writeFile(path.join(bin, 'argent-cloud'), FAKE_RUNNER_HOST);
   await writeFile(path.join(bin, 'plutil'), '#!/bin/sh\n[ "$5" = - ] && exec cat\nexec cat "$5"\n');
-  await chmod(path.join(bin, 'sim-remote'), 0o755);
+  await chmod(path.join(bin, 'argent-cloud'), 0o755);
   await chmod(path.join(bin, 'plutil'), 0o755);
   await writeFile(path.join(products, 'Runner.app', 'Info.plist'), JSON.stringify({ CFBundleIdentifier: 'dev.runner', CFBundleExecutable: 'Runner' }));
   const xctestrun = path.join(products, 'Runner.xctestrun');
@@ -219,7 +219,7 @@ async function startRunner(env: Record<string, string>) {
   const shim = spawn(process.execPath, [path.join(shims, 'xcodebuild'), 'test-without-building', '-xctestrun', xctestrun, '-destination', 'platform=iOS Simulator,id=U1'], {
     stdio: 'ignore',
     detached: true,
-    env: { PATH: `${bin}:${process.env.PATH}`, SIM_REMOTE_BIN: path.join(bin, 'sim-remote'), ARGENT_LEASE_DIR: lease, FAKE_DIR: root, FAKE_BANNER_MS: '0', ...env },
+    env: { PATH: `${bin}:${process.env.PATH}`, ARGENT_CLOUD_BIN: path.join(bin, 'argent-cloud'), ARGENT_LEASE_DIR: lease, FAKE_DIR: root, FAKE_BANNER_MS: '0', ...env },
   });
   const exited = new Promise((resolve) => shim.once('exit', resolve));
   onTestFinished(() => stopGroup(shim.pid!));
@@ -263,7 +263,7 @@ it('stops the tunnel after the runner shim\'s group is SIGKILLed while the forwa
   expect(calls()).toContain('forward stop 41234');
 });
 
-it('makes no sim-remote call in the teardown of a released lease, whose session is logging out', async () => {
+it('makes no argent-cloud call in the teardown of a released lease, whose session is logging out', async () => {
   const { shim, exited, lease, calls, work } = await startRunner({});
   await writeFile(path.join(lease, 'released'), '');
   shim.kill('SIGKILL');
@@ -296,8 +296,8 @@ it('lays the release runner out where agent-device looks for its build-for-testi
   }
 });
 
-// A sim-remote recorder: it reports "Recording started" after FAKE_START_MS, ignoring SIGINT until
-// then as sim-remote does under a shell; on SIGINT it writes the movie to its last argument and exits.
+// An argent-cloud recorder: it reports "Recording started" after FAKE_START_MS, ignoring SIGINT until
+// then as argent-cloud does under a shell; on SIGINT it writes the movie to its last argument and exits.
 const FAKE_RECORDER = `#!/usr/bin/env node
 const fs = require('node:fs');
 const out = process.argv[process.argv.length - 1];
@@ -316,7 +316,7 @@ setInterval(() => {}, 1000);
 async function startRecording(startMs: number) {
   const root = await mkdtemp(path.join(tmpdir(), 'argent-xcrun-'));
   roots.push(root);
-  const recorder = path.join(root, 'sim-remote');
+  const recorder = path.join(root, 'argent-cloud');
   await writeFile(recorder, FAKE_RECORDER);
   await chmod(recorder, 0o755);
   await writeFile(path.join(root, 'calls'), '');
@@ -324,14 +324,14 @@ async function startRecording(startMs: number) {
   const shim = spawn(path.join(shims, 'xcrun'), ['simctl', 'io', 'U1', 'recordVideo', '--codec=h264', '--force', movie], {
     stdio: 'ignore',
     detached: true,
-    env: { PATH: process.env.PATH, SIM_REMOTE_BIN: recorder, ARGENT_LEASE_DIR: root, FAKE_CALLS: path.join(root, 'calls'), FAKE_START_MS: String(startMs) },
+    env: { PATH: process.env.PATH, ARGENT_CLOUD_BIN: recorder, ARGENT_LEASE_DIR: root, FAKE_CALLS: path.join(root, 'calls'), FAKE_START_MS: String(startMs) },
   });
   const exited = new Promise<number | null>((resolve) => shim.once('exit', resolve));
   onTestFinished(() => stopGroup(shim.pid!));
   return { shim, exited, movie, calls: () => readFileSync(path.join(root, 'calls'), 'utf8').split('\n').filter(Boolean) };
 }
 
-it('creates the recording file once sim-remote records, and on SIGINT stops sim-remote and waits for it to write the movie', async () => {
+it('creates the recording file once argent-cloud records, and on SIGINT stops argent-cloud and waits for it to write the movie', async () => {
   const { shim, exited, movie, calls } = await startRecording(200);
   // agent-device waits for the file to appear before it takes the recording as started.
   await until('the recording file', () => existsSync(movie));
@@ -341,10 +341,10 @@ it('creates the recording file once sim-remote records, and on SIGINT stops sim-
   expect(calls()).toEqual(['running', 'SIGINT']);
 });
 
-it('stops a recording that was stopped before sim-remote reported it started', async () => {
+it('stops a recording that was stopped before argent-cloud reported it started', async () => {
   const { shim, exited, movie, calls } = await startRecording(1000);
-  // The shell has set its trap and started sim-remote, which has not started recording yet.
-  await until('sim-remote', () => calls().length > 0);
+  // The shell has set its trap and started argent-cloud, which has not started recording yet.
+  await until('argent-cloud', () => calls().length > 0);
   shim.kill('SIGINT');
   expect(await exited).toBe(0);
   expect(readFileSync(movie, 'utf8')).toBe('movie');

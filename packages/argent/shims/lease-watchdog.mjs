@@ -1,11 +1,11 @@
 // Lease watchdog: started detached, in its own process group, for every Argent
 // lease. All of a lease's teardown runs in the e2e process, so a SIGKILL or
-// crash of that process would leave the cloud machine held, the sim-remote and
+// crash of that process would leave the cloud machine held, the argent-cloud and
 // agent-device daemons running and the lease directory behind (or let a pending
-// `sim-remote login` take a machine for a dead run). When the owner dies before
+// `argent-cloud acquire` take a machine for a dead run). When the owner dies before
 // releasing, this does what release() does. A released lease has no directory,
 // and then this exits without doing anything. The API key comes in the
-// environment, as for every sim-remote call.
+// environment, as for every argent-cloud call.
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -80,7 +80,7 @@ if (existsSync(dir)) {
       if (alive(-daemon) && ours()) try { process.kill(-daemon, 'SIGKILL'); } catch { /* gone */ }
     }
   }
-  // The runner's xcodebuild shim tears its tunnel down through the session's daemon, and a sim-remote
+  // The runner's xcodebuild shim tears its tunnel down through the session's daemon, and an argent-cloud
   // call after `daemon stop` would start another one: wait while the shim or its janitor still runs.
   const shimRunning = () => (existsSync(dir) ? readdirSync(dir) : []).filter((entry) => entry.startsWith('argent-xcodebuild-')).some((entry) => {
     try {
@@ -89,19 +89,19 @@ if (existsSync(dir)) {
     } catch { return false; }
   });
   for (let waited = 0; waited < 10_000 && shimRunning(); waited += 250) await sleep(250);
-  // As release(): from here on the shim's teardown makes no sim-remote call.
+  // As release(): from here on the shim's teardown makes no argent-cloud call.
   try { writeFileSync(path.join(dir, 'released'), ''); } catch { /* removed meanwhile */ }
   // Releases the machine, and makes a `login` still waiting for one fail.
   let loggedOut = false;
   for (let attempt = 1; attempt <= 3 && !loggedOut; attempt++) {
     if (attempt > 1) await sleep(2000);
-    loggedOut = spawnSync(env.SIM_REMOTE_BIN, ['logout'], { stdio: 'ignore', timeout: 60_000 }).status === 0;
+    loggedOut = spawnSync(env.ARGENT_CLOUD_BIN, ['logout'], { stdio: 'ignore', timeout: 60_000 }).status === 0;
   }
   if (!loggedOut && env.ARGENT_SHIM_LOG) {
-    try { appendFileSync(env.ARGENT_SHIM_LOG, `${new Date().toISOString()} lease-watchdog: sim-remote logout failed 3 times; session ${env.SIM_REMOTE_SESSION} may still hold a machine; lease directory ${dir} kept\n`); } catch { /* no log */ }
+    try { appendFileSync(env.ARGENT_SHIM_LOG, `${new Date().toISOString()} lease-watchdog: argent-cloud logout failed 3 times; session ${env.ARGENT_CLOUD_SESSION} may still hold a machine; lease directory ${dir} kept\n`); } catch { /* no log */ }
   }
-  spawnSync(env.SIM_REMOTE_BIN, ['daemon', 'stop'], { stdio: 'ignore', timeout: 30_000 });
-  rmSync(path.join(env.HOME || '/tmp', `.sim-remote-daemon-${env.SIM_REMOTE_SESSION}.sock`), { force: true });
+  spawnSync(env.ARGENT_CLOUD_BIN, ['daemon', 'stop'], { stdio: 'ignore', timeout: 30_000 });
+  rmSync(path.join(env.HOME || '/tmp', `.sim-remote-daemon-${env.ARGENT_CLOUD_SESSION}.sock`), { force: true });
   // As release(): kept when logout failed, as a sign that the session may still hold a machine.
   if (loggedOut) rmSync(dir, { recursive: true, force: true });
 }

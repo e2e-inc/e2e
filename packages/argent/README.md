@@ -10,16 +10,16 @@ import { argent } from '@e2e-dev/argent';
 const engine = mobile({ platform: 'ios', device: argent() });
 ```
 
-Set `ARGENT_CLOUD_API_KEY` in the run environment. On first use the provider downloads the
-[`sim-remote`](https://github.com/software-mansion/sim-remote-releases) version it pins, checks
-its sha256, and caches it; set `SIM_REMOTE_BIN` to use another `sim-remote` instead. The provider
-runs on Apple silicon Macs and on Linux (x86_64 or arm64) and needs no Xcode.
+Set `ARGENT_CLOUD_API_KEY` in the run environment. The provider drives Argent Cloud through
+[`argent-cloud`](https://www.npmjs.com/package/argent-cloud), a dependency pinned to the version
+it is tested with; set `ARGENT_CLOUD_BIN` to use another `argent-cloud` instead. The provider
+runs on Apple silicon Macs and on Linux (x86_64 or arm64, glibc 2.35 or later) and needs no Xcode.
 
 See the [integration guide](https://e2e.com/docs/integrations/argent) for setup and options.
 
 ## How it works
 
-Each worker logs in its own `sim-remote` session, which acquires a machine, and starts a
+Each worker logs in its own `argent-cloud` session, acquires a machine, and starts a
 local agent-device daemon whose `xcrun`, `xcodebuild` and `plutil` are shims that run
 simulator commands on that machine, the way Argent Cloud runs Maestro and Appium. The
 daemon runs agent-device's prebuilt iOS runner from its GitHub release, checked against

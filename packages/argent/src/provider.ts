@@ -8,11 +8,11 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { DeviceProvider, DeviceRequest } from '@e2e-dev/mobile';
 import { ConfigurationError, rejectUnknownKeys } from 'e2e/engine';
-import { boot, type CloudSession, installShims, login, logout, pickSimulator, reverse, simRemote, simulators } from './cloud.ts';
+import { argentCloud, boot, type CloudSession, installShims, login, logout, pickSimulator, reverse, simulators } from './cloud.ts';
 import { agentDevice, identify, startDaemon, stopDaemon } from './daemon.ts';
 import { binaryPath } from 'argent-cloud';
 
-/** How this package names itself to Argent Cloud, as `@e2e-dev/e2b` does to E2B: sim-remote sends it with its own version. */
+/** How this package names itself to Argent Cloud, as `@e2e-dev/e2b` does to E2B: argent-cloud sends it with its own version. */
 const CLIENT = `e2e-argent/${(createRequire(import.meta.url)('../package.json') as { version: string }).version}`;
 
 const exec = promisify(execFile);
@@ -24,8 +24,8 @@ export interface ArgentOptions {
   readonly acquireTimeout?: number;
   /** Local ports the simulator reaches on this machine, such as a Metro dev server's `8081`. */
   readonly reversePorts?: readonly number[];
-  /** Path to the `sim-remote` executable. Defaults to `SIM_REMOTE_BIN` in the run environment, then the Argent Cloud client installed with this package. */
-  readonly simRemote?: string;
+  /** Path to an `argent-cloud` executable. Defaults to `ARGENT_CLOUD_BIN` in the run environment, then the one installed with this package. */
+  readonly argentCloud?: string;
 }
 
 /** What `acquire` holds for one lease until `release`. */
@@ -48,15 +48,15 @@ const SHIMS = fileURLToPath(new URL('../shims/', import.meta.url));
 /**
  * One Argent Cloud machine and simulator per worker slot, driven by a local
  * agent-device daemon whose `xcrun simctl` and runner launch go to the cloud
- * through `sim-remote`, the same way Argent Cloud runs Maestro.
+ * through `argent-cloud`, the same way Argent Cloud runs Maestro.
  */
 export function argent(options: ArgentOptions = {}): DeviceProvider {
-  rejectUnknownKeys('argent()', options, ['device', 'acquireTimeout', 'reversePorts', 'simRemote']);
+  rejectUnknownKeys('argent()', options, ['device', 'acquireTimeout', 'reversePorts', 'argentCloud']);
   if (options.device !== undefined && !(typeof options.device === 'string' && options.device.trim() !== '')) {
     throw new ConfigurationError('INVALID_CONFIG', `argent(): device must be a simulator name, such as 'iPhone 17 Pro', not ${JSON.stringify(options.device)}`);
   }
-  if (options.simRemote !== undefined && typeof options.simRemote !== 'string') {
-    throw new ConfigurationError('INVALID_CONFIG', `argent(): simRemote must be the path to a sim-remote executable, not ${JSON.stringify(options.simRemote)}`);
+  if (options.argentCloud !== undefined && typeof options.argentCloud !== 'string') {
+    throw new ConfigurationError('INVALID_CONFIG', `argent(): argentCloud must be the path to an argent-cloud executable, not ${JSON.stringify(options.argentCloud)}`);
   }
   if (options.acquireTimeout !== undefined && !(Number.isInteger(options.acquireTimeout) && options.acquireTimeout > 0)) {
     throw new ConfigurationError('INVALID_CONFIG', `argent(): acquireTimeout must be a positive whole number of seconds, not ${String(options.acquireTimeout)}`);
@@ -73,12 +73,12 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
     await resource.keepaliveCall;
     const errors: unknown[] = [];
     if (resource.daemonStarted) await stopDaemon(resource.stateDir, resource.daemonEnv, signal).catch((error: unknown) => errors.push(error));
-    // The runner's xcodebuild shim tears its tunnel down through the session's daemon, and a sim-remote
+    // The runner's xcodebuild shim tears its tunnel down through the session's daemon, and an argent-cloud
     // call after `daemon stop` would start another one: wait while the shim or its janitor still runs.
     for (const deadline = Date.now() + 10_000; Date.now() < deadline && !signal.aborted && await shimRunning(resource.dir);) {
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
-    // From here on the shim's teardown makes no sim-remote call; the tunnel goes with the session's daemon.
+    // From here on the shim's teardown makes no argent-cloud call; the tunnel goes with the session's daemon.
     await writeFile(path.join(resource.dir, 'released'), '').catch(() => {});
     // Logging out releases the machine; the orchestrator erases its simulators for the next tenant.
     const loggedOut = await logout(resource.session, signal).then(() => true, (error: unknown) => { errors.push(error); return false; });
@@ -110,16 +110,15 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
       // Private whatever the umask: agent-device refuses the stand-in Xcode in it if others could change it.
       await mkdir(cache, { recursive: true, mode: 0o700 });
       await chmod(cache, 0o700);
-      const configured = options.simRemote ?? request.env['SIM_REMOTE_BIN']?.trim();
+      const configured = options.argentCloud ?? request.env['ARGENT_CLOUD_BIN']?.trim();
       // A path is relative to the project, not to this process's directory; every later process gets it absolute.
-      // Worker slots acquire in parallel: they share one copy in flight; later calls find it cached.
-      const bin = configured ? path.resolve(request.projectRoot, configured) : await packagedSimRemoteOnce(cache);
+      const bin = configured ? path.resolve(request.projectRoot, configured) : packagedClient();
       if (!await access(bin, constants.X_OK).then(() => true, () => false)) {
-        throw new ConfigurationError('INVALID_CONFIG', `argent() cannot run sim-remote: ${bin} is not an executable${configured?.includes('/') === false ? ' (a bare name is a file in the project root; PATH is not searched)' : ''}. Fix SIM_REMOTE_BIN or the simRemote option, or unset both to use the client installed with @e2e-dev/argent`);
+        throw new ConfigurationError('INVALID_CONFIG', `argent() cannot run argent-cloud: ${bin} is not an executable${configured?.includes('/') === false ? ' (a bare name is a file in the project root; PATH is not searched)' : ''}. Fix ARGENT_CLOUD_BIN or the argentCloud option, or unset both to use the client installed with @e2e-dev/argent`);
       }
-      if (path.basename(bin) !== 'sim-remote') {
-        // sim-remote starts its daemon by that name: under another it runs whichever `sim-remote` is on PATH.
-        throw new ConfigurationError('INVALID_CONFIG', `sim-remote must be installed under the name \`sim-remote\` (rename a downloaded sim-remote-<target> file), not ${bin}: sim-remote starts its daemon by that name`);
+      if (!path.basename(bin).startsWith('argent-cloud')) {
+        // The client picks its commands by its name: under another it runs sim-remote's, whose `login` also leases a machine.
+        throw new ConfigurationError('INVALID_CONFIG', `argent() needs the Argent Cloud client under a name that starts with \`argent-cloud\`, not ${bin}: under another name the client runs sim-remote's older commands`);
       }
       // Before leasing: a machine that can't reach GitHub holds no cloud machine.
       const runnerApp = await releaseRunner(installed, cache, request.signal);
@@ -132,18 +131,14 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
         bin,
         env: {
           ...definedEnv(request.env),
-          // sim-remote 1.2.0 reads the ARGENT_CLOUD_ names first, 1.0.1 only the others: an ARGENT_CLOUD_SESSION
-          // left in the run's environment would put every lease in one session.
-          SIM_REMOTE_SESSION: name,
+          // An ARGENT_CLOUD_SESSION left in the run's environment would put every lease in one session.
           ARGENT_CLOUD_SESSION: name,
-          SIM_ROUTER_API_KEY: apiKey,
           ARGENT_CLOUD_API_KEY: apiKey,
           ARGENT_CLOUD_CLIENT: CLIENT,
-          ...(request.env['ARGENT_CLOUD_URL'] ? { SIM_ROUTER_URL: request.env['ARGENT_CLOUD_URL'] } : {}),
         },
       };
       const binDir = path.join(dir, 'bin');
-      const simRemoteShims = path.join(dir, 'sim-remote-shims');
+      const clientShims = path.join(dir, 'argent-cloud-shims');
       const resource: Held = {
         dir,
         cache,
@@ -154,8 +149,8 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
           ...withoutAgentDeviceSettings(session.env),
           PATH: `${binDir}:${hostPath}`,
           ARGENT_HOST_PATH: hostPath,
-          ARGENT_SIM_REMOTE_SHIMS: simRemoteShims,
-          SIM_REMOTE_BIN: bin,
+          ARGENT_CLOUD_SHIMS: clientShims,
+          ARGENT_CLOUD_BIN: bin,
           ARGENT_LEASE_DIR: dir,
           AGENT_DEVICE_HOME: path.join(dir, 'home'),
           // Copied out by release for a lease that went wrong.
@@ -174,13 +169,13 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
       spawn(process.execPath, [path.join(SHIMS, 'lease-watchdog.mjs')], {
         detached: true,
         stdio: 'ignore',
-        env: { ...session.env, NODE_OPTIONS: undefined, ARGENT_LEASE_DIR: dir, ARGENT_LEASE_OWNER: String(process.pid), ARGENT_LEASE_OWNER_START: ownerStart, SIM_REMOTE_BIN: bin, ARGENT_SHIM_LOG: path.join(logs, `${name}.watchdog.log`) },
+        env: { ...session.env, NODE_OPTIONS: undefined, ARGENT_LEASE_DIR: dir, ARGENT_LEASE_OWNER: String(process.pid), ARGENT_LEASE_OWNER_START: ownerStart, ARGENT_CLOUD_BIN: bin, ARGENT_SHIM_LOG: path.join(logs, `${name}.watchdog.log`) },
       }).on('error', () => {}).unref();
       try {
         const machine = await login(session, options.acquireTimeout ?? 600, request.signal);
         request.log(`${name}: acquired ${machine}`);
         resource.keepalive = setInterval(() => {
-          resource.keepaliveCall ??= simRemote(session, ['keepalive'], resource.keepaliveAbort.signal).then(() => {}, () => {}).finally(() => { resource.keepaliveCall = undefined; });
+          resource.keepaliveCall ??= argentCloud(session, ['keepalive'], resource.keepaliveAbort.signal).then(() => {}, () => {}).finally(() => { resource.keepaliveCall = undefined; });
         }, 60_000);
         resource.keepalive.unref();
 
@@ -195,7 +190,7 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
           await chmod(path.join(binDir, shim), 0o755);
         }
         await copyFile(path.join(SHIMS, 'xctestconfiguration.plist'), path.join(binDir, 'xctestconfiguration.plist'));
-        await installShims(session, simRemoteShims, request.signal);
+        await installShims(session, clientShims, request.signal);
         resource.daemonEnv['ARGENT_RUNNER_APP'] = runnerApp;
         if (process.platform !== 'darwin' || !await xcodeReadable(session.env['DEVELOPER_DIR'])) resource.daemonEnv['DEVELOPER_DIR'] = await standInXcode(cache);
         for (const port of options.reversePorts ?? []) await reverse(session, simulator.udid, port, request.signal);
@@ -206,7 +201,7 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
         const lease = { id: name, client: { stateDir: resource.stateDir }, deviceId: simulator.udid };
         if (request.appPath === undefined) return lease;
         // Install the build here, as hosted providers do, so the suite needs no install fixture.
-        await simRemote(session, ['simctl', 'install', simulator.udid, request.appPath], request.signal, 600_000);
+        await argentCloud(session, ['simctl', 'install', simulator.udid, request.appPath], request.signal, 600_000);
         const installedApp = await bundleId(request.appPath, resource.daemonEnv).catch((error: unknown) => {
           if (request.app === undefined) throw error;
           return request.app;
@@ -317,45 +312,14 @@ async function releaseRunner(version: string, cache: string, signal: AbortSignal
   }
 }
 
-/**
- * The Argent Cloud client of the `argent-cloud` package, copied into the cache as `sim-remote`: it
- * starts its daemon, and picks its commands, by that name. The copy is written whole under a
- * temporary name and renamed into place, so parallel workers never run a partial file.
- */
-const simRemoteCopies = new Map<string, Promise<string>>();
-
-/** The packaged sim-remote in `cache`, by the one copy in flight there, if any. */
-function packagedSimRemoteOnce(cache: string): Promise<string> {
-  let pending = simRemoteCopies.get(cache);
-  if (pending === undefined) {
-    pending = packagedSimRemote(cache).finally(() => simRemoteCopies.delete(cache));
-    simRemoteCopies.set(cache, pending);
-  }
-  return pending;
-}
-
-async function packagedSimRemote(cache: string): Promise<string> {
-  let source: string;
+/** The `argent-cloud` binary of the package this one depends on, for this machine. */
+function packagedClient(): string {
   try {
-    source = binaryPath();
+    return binaryPath();
   } catch (cause) {
     // No build for this platform, or the platform package was left out of the install.
     throw new ConfigurationError('INVALID_CONFIG', `argent() has no Argent Cloud client: ${messageOf(cause)}`);
   }
-  const manifest: unknown = JSON.parse(await readFile(path.join(path.dirname(source), '..', 'package.json'), 'utf8'));
-  const version = isRecord(manifest) && typeof manifest['version'] === 'string' ? manifest['version'] : 'unknown';
-  const bin = path.join(cache, `sim-remote-${version}`, 'sim-remote');
-  if (await access(bin, constants.X_OK).then(() => true, () => false)) return bin;
-  await mkdir(path.dirname(bin), { recursive: true });
-  const temp = `${bin}.${process.pid}-${Math.random().toString(36).slice(2)}`;
-  try {
-    await copyFile(source, temp);
-    await chmod(temp, 0o755);
-    await rename(temp, bin);
-  } finally {
-    await rm(temp, { force: true });
-  }
-  return bin;
 }
 
 /**
@@ -405,7 +369,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** The app's bundle id, through the lease's plutil shim: the Mac's plutil or sim-remote's. */
+/** The app's bundle id, through the lease's plutil shim: the Mac's plutil or argent-cloud's. */
 async function bundleId(app: string, env: NodeJS.ProcessEnv): Promise<string> {
   const { stdout } = await exec('plutil', ['-extract', 'CFBundleIdentifier', 'raw', path.join(app, 'Info.plist')], { env });
   return stdout.trim();

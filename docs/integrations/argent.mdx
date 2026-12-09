@@ -130,7 +130,7 @@ test('greets the name you type', async ({ app, screen }) => {
 | `device` | A booted iPhone, else the first iPhone on the newest iOS | Simulator to lease by name, such as `'iPhone 17 Pro'`. |
 | `acquireTimeout` | `600` | Seconds to wait for a free machine. |
 | `reversePorts` | None | Local ports the simulator reaches, such as Metro's `8081`. |
-| `simRemote` | `SIM_REMOTE_BIN`, then the installed client | Path to a `sim-remote` executable. |
+| `argentCloud` | `ARGENT_CLOUD_BIN`, then the installed client | Path to an `argent-cloud` executable. |
 
 ## Run in CI
 
@@ -159,20 +159,20 @@ To fix it, do one of these:
 ## How it works
 
 <Accordion title="The Argent Cloud client">
-The provider talks to Argent Cloud through `sim-remote`, Argent Cloud's client.
+The provider talks to Argent Cloud through `argent-cloud`, Argent Cloud's client.
 
 - The client comes from the `argent-cloud` npm package, which installs with
-  `@e2e-dev/argent` at the version it's tested with. It is an optional
-  dependency for your platform, so don't install with `--omit=optional`.
-- On first use, the provider copies the client into the cache directory
-  above, next to agent-device's iOS runner, which it downloads from
-  github.com and checks against its sha256.
-- To use another build, set `SIM_REMOTE_BIN` to it. The provider doesn't look
-  for `sim-remote` on `PATH`.
+  `@e2e-dev/argent` at the version it's tested with. Its binary for your
+  platform is an optional dependency, so don't install with
+  `--omit=optional`.
+- agent-device's iOS runner is downloaded from github.com on first use,
+  checked against its sha256, and kept in the cache directory above.
+- To use another build, set `ARGENT_CLOUD_BIN` to it. The provider doesn't
+  look for `argent-cloud` on `PATH`.
 </Accordion>
 
 <Accordion title="Machines and cleanup">
-- Each worker that runs tests gets its own `sim-remote` session, one Argent
+- Each worker that runs tests gets its own `argent-cloud` session, one Argent
   Cloud machine, and its own agent-device daemon on the test runner.
 - The provider uses the same agent-device version as the mobile engine, and
   checks it before leasing a machine.
