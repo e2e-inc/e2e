@@ -62,6 +62,7 @@ describe('the app log through the act path', () => {
       agentContext: undefined,
       saveSession: undefined,
       models: new WorkerModels(() => {}),
+      contextOwner: { kind: 'none' },
     });
 
     // Recorded before the value is known, so the recorder kept it as the app wrote it.

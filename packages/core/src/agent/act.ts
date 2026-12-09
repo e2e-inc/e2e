@@ -614,6 +614,7 @@ class ActDispatch {
     const context = {
       observe: this.bindings.observe,
       read: this.bindings.read,
+      appLog: () => this.appLog(),
       attachScreenshot: (pixels: ExecutorPixels, label: string) => this.attachScreenshot(pixels, label),
     };
     const output = await this.bindings.budgets.runTool({ name: call.name, mutates: false }, async () =>
