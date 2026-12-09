@@ -952,7 +952,7 @@ describe('DesktopSurface: reading', () => {
     expect(idOf(final.root, 'Send')).not.toBe(idOf(first.root, 'Send'));
   });
 
-  it('keeps the ids under a long list a read left items of out, and retires a control that went outside it', async () => {
+  it('retires the ids a read that left items of a long list out did not see, inside the list and out', async () => {
     const row = (name: string, ref: string) => ({ role: 'row', name, ref_id: ref, bounds: { x: 0, y: 10, width: 300, height: 20 } });
     const send = { role: 'button', name: 'Send', ref_id: '@s:e9', bounds: { x: 10, y: 250, width: 60, height: 20 } };
     const table = (elided: number, ...rows: readonly unknown[]) => ({ role: 'table', ref_id: '@s:e1', ...(elided > 0 ? { elided } : {}), children: rows });
@@ -962,12 +962,13 @@ describe('DesktopSurface: reading', () => {
     const rowId = (root: SemanticNode, name: string) => root.children?.[0]?.children?.find((node) => node.name === name)?.ref.id;
     const idOf = (root: SemanticNode, name: string) => root.children?.find((node) => node.name === name)?.ref.id;
     const first = await surface.observe(operation(), undefined);
-    // The rows of a list that left items out may have a twin it did not list, so none takes an id; their earlier ones are kept for a read that lists them.
+    // The rows of a list that left items out may have a twin it did not list, so none takes an id; nor do they keep their earlier ones, which a row that went
+    // could otherwise pass on to a new row named the same.
     const middle = await surface.observe(operation(), undefined);
     expect(middle.root.children?.[0]).toMatchObject({ childrenOutOfView: 1 });
     const final = await surface.observe(operation(), undefined);
-    expect(rowId(final.root, 'Finder')).toBe(rowId(first.root, 'Finder'));
-    expect(rowId(final.root, 'Dock')).toBe(rowId(first.root, 'Dock'));
+    expect(rowId(final.root, 'Finder')).not.toBe(rowId(first.root, 'Finder'));
+    expect(rowId(final.root, 'Dock')).not.toBe(rowId(first.root, 'Dock'));
     // The button went while the list left items out, a read whole for everything else: it never passes its id on.
     expect(idOf(final.root, 'Send')).not.toBe(idOf(first.root, 'Send'));
   });

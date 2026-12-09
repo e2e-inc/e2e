@@ -107,8 +107,8 @@ export interface ProjectedScreen {
   /** Rects of the secure fields, in the viewport's points, for masking. Undefined when a secure field has no bounds to mask. */
   readonly secureRects: readonly Rect[] | undefined;
   readonly truncated: boolean;
-  /** The ids of the long lists that list only some of their items: the rest lie out of view, so the read still holds everything the window shows. */
-  readonly elidedLists: readonly string[];
+  /** A long list in the window lists only some of its items: the rest lie out of view, so the read still holds everything the window shows. */
+  readonly elided: boolean;
   /** The read was cut short by its deadline, a stall, or the node budget (`complete: false`, `truncated`), which the next read may not be; a tree cut only at its depth limit is cut the same way every time. */
   readonly cutShort: boolean;
   /** The deadline stopped the read: the caller's time ran out before the window was read whole. */
@@ -317,13 +317,11 @@ export function projectSnapshot(
   const bindings = new Map<string, NodeBinding>();
   const secureRects: Rect[] = [];
   let unmaskable = false;
-  const elidedLists: string[] = [];
   const scrollTargets: { vertical?: string; horizontal?: string } = {};
 
   // `hiddenAbove`: an ancestor is hidden, a wrapper left out included, so nothing under it is on screen; the resolver reads each node's own state only. `scrolled` when a scroll area is all that hides it, which a scroll into view of the node can undo, else `other`.
   // `prior`: the id the node held before, which a cut gave it a fresh one in place of; look-alikes under it are reported against that id, which their identities are kept under.
   const project = (node: RawNode, id: string, stable: boolean, likeness: string, hiddenAbove: false | 'scrolled' | 'other', prior: string | undefined): SemanticNode => {
-    if ((node.elided ?? 0) > 0) elidedLists.push(id);
     const rawStates = new Set(node.states ?? []);
     const role = ROLE_MAP[node.role] ?? (node.role === 'unknown' ? undefined : node.role);
     const secure = rawStates.has('secure');
@@ -458,7 +456,7 @@ export function projectSnapshot(
     viewport: { width: window.width, height: window.height },
     secureRects: unmaskable ? undefined : secureRects,
     truncated: raw.complete === false || raw.truncated === true || hasTruncatedSubtree(raw.tree),
-    elidedLists,
+    elided: hasElided(raw.tree),
     cutShort: raw.complete === false || raw.truncated === true,
     timedOut: raw.timed_out === true,
     rootUnread: raw.root_unread === true,
@@ -493,4 +491,9 @@ function cutOff(node: RawNode): boolean {
 /** Whether the read cut off part of the tree, which can hold what the window shows. Items left out of view are not a cut. */
 function hasTruncatedSubtree(node: RawNode): boolean {
   return cutOff(node) || (node.children ?? []).some(hasTruncatedSubtree);
+}
+
+/** Whether the read left out items of a long list out of view anywhere in the tree. */
+function hasElided(node: RawNode): boolean {
+  return (node.elided ?? 0) > 0 || (node.children ?? []).some(hasElided);
 }

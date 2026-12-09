@@ -521,9 +521,9 @@ export class DesktopSurface {
    * passes its id on to another. A snapshot cut short retires only the
    * identities it saw a look-alike take. Another window's identities stay, so
    * its controls keep their ids when it is read again. A snapshot that left
-   * out items of a long list out of view keeps the identities under that
-   * list, which a later read may list again, and retires the rest as a
-   * complete one does.
+   * out items of a long list out of view retires as a complete one does: it
+   * cannot tell an item that went from one out of view, and an item's id
+   * kept for a later read could pass on to a new item named the same.
    */
   private projectWindow(raw: RawSnapshot, minimized: boolean, interactive: boolean, offscreenItems: boolean): ProjectedScreen {
     // An interactive read prunes the tree, a whole one does not: each keeps its own identities, so one never retires the other's ids.
@@ -542,34 +542,8 @@ export class DesktopSurface {
     );
     // A read that ran out of time saw only part of the window: what it did not reach may still be there, so only an identity it saw a twin take retires.
     const partial = raw.complete === false || raw.truncated === true;
-    const unlisted = partial ? new Set<string>() : this.underLists(scope, screen.elidedLists, used);
-    for (const identity of this.ids.keys()) {
-      if (identity.startsWith(scope) && !used.has(identity) && (partial || unlisted.has(identity) ? shared.has(identity) : true)) this.ids.delete(identity);
-    }
+    for (const identity of this.ids.keys()) if (identity.startsWith(scope) && !used.has(identity) && (!partial || shared.has(identity))) this.ids.delete(identity);
     return screen;
-  }
-
-  /**
-   * The identities of a window, held from an earlier read, that sit under one
-   * of `lists` (the long lists a read left items of out) and that read did not
-   * use: its items' identities, and those under them, whose parent is each
-   * time a node an earlier identity names.
-   */
-  private underLists(scope: string, lists: readonly string[], used: ReadonlySet<string>): Set<string> {
-    const under = new Set<string>();
-    const parents = new Set(lists);
-    for (let grew = parents.size > 0; grew; ) {
-      grew = false;
-      for (const [identity, id] of this.ids) {
-        if (!identity.startsWith(scope) || used.has(identity) || under.has(identity)) continue;
-        const rest = identity.slice(scope.length);
-        if (!parents.has(rest.slice(0, rest.indexOf('/')))) continue;
-        under.add(identity);
-        parents.add(id);
-        grew = true;
-      }
-    }
-    return under;
   }
 
   // --- reading the screen ---
@@ -782,7 +756,7 @@ export class DesktopSurface {
     }
     const matches = resolveExpression(expression, [screen.root]);
     // A read that left out items of a long list out of view holds everything the window shows, but an item left out is one more hidden node: only an expression that never matches one is answered from it. Any other reads again.
-    if (screen.elidedLists.length > 0 && !wholeInReadWithItemsOutOfView(expression, screen.root)) {
+    if (screen.elided && !wholeInReadWithItemsOutOfView(expression, screen.root)) {
       throw new EngineError(
         'NODE_STALE',
         `the window holds a list too long to read whole (more than the ${MAX_SNAPSHOT_NODES} elements a snapshot reads), and the locator can match items of it out of view, so its matches cannot be counted; find the item with getByRole, narrow the list with the app's search field, a filter, or a sort, or scroll it into view`,
