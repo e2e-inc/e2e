@@ -46,7 +46,8 @@ npx e2e explore --changed-since origin/main   # explore what the branch changed
    is a finding too. What it holds
    depends on the engine: the web engine records console errors and warnings,
    uncaught exceptions, failed requests, and error responses; BiDi records no
-   network lines. It is refused for a `file:` app.
+   network lines; the mobile and desktop engines record no app log, so there
+   it always comes back empty. It is refused for a `file:` app.
 4. Repeats until the planner finishes, the step limit, the clock, or three
    failed or blocked steps in a row that reported nothing; then asks for a
    closing assessment.

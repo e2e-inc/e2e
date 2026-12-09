@@ -67,12 +67,20 @@ describe('the app log tool', () => {
     expect(await read()).toContain('- uncaught error: TypeError: total is undefined');
   });
 
+  it('names no kind of line on an empty read, since an engine may record no network lines or no log at all', async () => {
+    // A mobile or desktop attempt's log stays empty whatever the app did, a 500 on save included.
+    const read = reader([]);
+    const empty = await read();
+    expect(empty).toBe('Nothing new in the app log since your last read.');
+    expect(empty).not.toMatch(/failed requests|error responses|uncaught exceptions/);
+  });
+
   it('says the log is full once it stopped recording, so an empty read never claims there were no errors', async () => {
     // A polling 404 fills the attempt's cap of errors and warnings; info lines do not count toward it.
     const log = [line('info', 'booted'), ...Array.from({ length: APP_LOG_LIMITS.errorsAndWarnings - 1 }, () => line('warning', 'GET /api/poll 404', 'network'))];
     const read = reader(log);
     expect(await read()).not.toContain('full');
-    expect(await read()).toMatch(/: no console errors or warnings/);
+    expect(await read()).toBe('Nothing new in the app log since your last read.');
     log.push(line('error', 'GET /api/poll 404', 'network'));
     const last = await read();
     expect(last).toContain('- network error: GET /api/poll 404');
