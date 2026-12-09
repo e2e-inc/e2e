@@ -231,6 +231,10 @@ pub struct SnapshotOptions {
     pub window_id: String,
     pub max_depth: u32,
     pub interactive: bool,
+    /// Read the items of a long list that are out of view too, after the rest of the window, as far as the node budget
+    /// and the deadline go; without it they are left out and counted (`elided`). The Windows backend reads every item
+    /// it reaches in order, either way.
+    pub offscreen_items: bool,
     pub timeout_ms: f64,
 }
 
@@ -250,6 +254,8 @@ pub async fn snapshot(options: SnapshotOptions) -> Value {
             window: window_id(&options.window_id)?,
             max_depth: options.max_depth as usize,
             interactive: options.interactive,
+            #[cfg(target_os = "macos")]
+            offscreen_items: options.offscreen_items,
             deadline,
         };
         serde_json::to_string(&snapshot::snapshot(request)?).map(Value::String).map_err(|error| Failure::refused(codes::INTERNAL, error.to_string()))

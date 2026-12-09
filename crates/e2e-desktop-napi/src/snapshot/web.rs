@@ -112,6 +112,8 @@ mod tests {
             bounds: None,
             subtree_truncated: false,
             children_count: None,
+            elided: 0,
+            deferred: None,
             children: Vec::new(),
         }
     }
