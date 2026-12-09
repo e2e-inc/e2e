@@ -241,6 +241,8 @@ export async function collectDownloads(
   });
   let triggerMs: number | undefined;
   let closed = false;
+  // Ends with the call: the operation's signal outlives it, and a provider read still running then has nothing to give.
+  const ended = new AbortController();
   const timedOut = (): TestError =>
     new TestError(
       'ACTION_FAILED',
@@ -283,7 +285,12 @@ export async function collectDownloads(
               }
               throw cause;
             });
-          } else await writeFile(absolute, await sink.remote.read(saved, operation.signal, download.suggestedFilename));
+          } else {
+            const bytes = await sink.remote.read(saved, AbortSignal.any([operation.signal, ended.signal]), download.suggestedFilename);
+            // A read that finished after the call failed writes nothing into the attempt's folder.
+            if (closed) throw timedOut();
+            await writeFile(absolute, bytes);
+          }
           // Late work attaches nothing once the call has failed.
           if (closed) throw timedOut();
           sink.attach(relative);
@@ -296,6 +303,7 @@ export async function collectDownloads(
     );
   } finally {
     closed = true;
+    ended.abort();
     stop();
   }
 }

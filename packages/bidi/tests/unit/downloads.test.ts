@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -160,6 +160,45 @@ describe('DownloadTracker', () => {
     );
     expect(reads).toEqual([path.join('/remote/downloads', 'report.txt')]);
     expect(readFileSync(files[0]!.absolutePath, 'utf8')).toBe('from the provider');
+    tracker.clear();
+  });
+
+  it('writes nothing from a provider read that finished after the wait timed out, and ends the read', async () => {
+    const browser = fakeBrowser();
+    const tracker = new DownloadTracker(() => true);
+    tracker.follow(browser.connection);
+    let finish: (bytes: Uint8Array) => void = () => undefined;
+    let readSignal: AbortSignal | undefined;
+    const remote = {
+      provider: 'browser provider "test"',
+      dir: '/remote/downloads',
+      read: (_file: string, signal: AbortSignal) => {
+        readSignal = signal;
+        return new Promise<Uint8Array>((resolve) => {
+          finish = resolve;
+        });
+      },
+    };
+    await tracker.allow(browser.connection, 'mine', remote);
+    const dir = tempDir();
+    const sink = { ...sinkFor(tracker, dir), remote };
+    const waiting = collectDownloads(
+      sink,
+      async () => {
+        browser.emit('browsingContext.downloadWillBegin', begin('1'));
+        browser.emit('browsingContext.downloadEnd', { ...begin('1'), status: 'complete' });
+      },
+      1,
+      operation(100),
+      'browser.waitForDownload',
+    );
+    await expect(waiting).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    expect(readSignal?.aborted).toBe(true);
+    finish(new TextEncoder().encode('late'));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(existsSync(path.join(dir, 'downloads'))).toBe(true);
+    expect(readdirSync(path.join(dir, 'downloads'))).toEqual([]);
+    expect(sink.attached).toEqual([]);
     tracker.clear();
   });
 
