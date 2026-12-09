@@ -182,14 +182,13 @@ describe.each(['chromium', 'firefox'] as const)('%s', (browser) => {
   });
 
   it('shows the 401 page of a redirect out of scope, without sending the credentials there', async () => {
-    paths.set('/r', (_request, response) => {
-      response.writeHead(302, { location: `${otherOrigin()}/private` });
-      response.end();
-    });
+    // The first hop challenges, so the credentials are in hand when the redirect leaves the scope.
+    paths.set('/r', protectedPage(() => `${otherOrigin()}/private`));
     paths.set('/private', protectedPage());
     const surface = await started({ basicAuth: { username: 'preview', password: 'pw' } });
     await surface.open(`${origin}/r`, operation());
     expect(await inPage(surface, 'document.body.innerText')).toBe('unauthorized');
+    expect(hits.filter((hit) => hit.startsWith('/r '))).toContainEqual(expect.stringContaining(PREVIEW_CREDENTIALS));
     expect(hits.filter((hit) => hit.startsWith('/private '))).not.toContainEqual(expect.stringContaining(PREVIEW_CREDENTIALS));
   });
 
