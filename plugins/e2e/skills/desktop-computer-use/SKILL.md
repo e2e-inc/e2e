@@ -121,8 +121,8 @@ reference.
    Text typed key by key passes through the app's autocorrect, which can
    change it; `fill` sets the text as written. Read it back either way.
 7. A long list or table, such as every process or every file in a big
-   folder, shows only the rows on screen when it has more than 100, and its
-   line counts the rest: `#n3 tree (1125 more out of view)`. Never rank or
+   folder, can show only the rows on screen, and its line then counts the
+   rest: `#n3 tree (1125 more out of view)`. Never rank or
    count the rows of one screen as if they were the whole list. Sort the
    list by its column header, or narrow it with the app's search field or a
    filter, then read the rows on screen, and scroll for more. A snapshot

@@ -45,3 +45,6 @@ session, not as a service.
 - `ControlOrMeta` is Control and `Meta` the Windows key.
 - Refused shortcuts: every shortcut with `Meta`, `Alt+F4`, `Alt+Tab`,
   `Alt+Escape`, `Control+Alt+Delete`, and `Control+Shift+Escape`.
+- A long list is read item by item, off-screen rows too, and its line
+  carries no `more out of view` count. A window with a very long list can
+  then be read only in part: sort or filter the list in the app first.
