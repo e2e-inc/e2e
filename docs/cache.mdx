@@ -242,8 +242,8 @@ a string longer than 4,096 characters (or a registered secret directly), or
 interacted with a control that had no usable description.
 
 Some actions can't be replayed safely and are marked as a `gap`. Recording stops
-at the first gap. Nothing after it is stored, replay hands the step to the live
-agent there, and reports count fewer recorded actions. A gap is:
+at the first gap. e2e stores nothing after it, and replay hands the step to the
+live agent there. A gap is:
 
 - a mutating [project tool](/tools), a read-only project tool whose call can't
   replay ([Cached runs](/tools#cached-runs), available from `e2e` 0.27.0), or

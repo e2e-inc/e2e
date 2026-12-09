@@ -112,28 +112,28 @@ changes, the tool throws, or the output can't be cached, replay hands the rest
 of the step to the agent, or fails with `REPLAY_MISSING` under
 [`cache.strict`](/cache#fail-on-a-stale-recording). If a recorded tool was
 renamed, removed, changed to `mutates: true`, or its schema rejects the
-recorded input, replay stops as stale (`action-failed`) and the next passing
-`read-write` run records it again.
+recorded input, replay stops as stale (`action-failed`). A `read-write` run
+replaces the recording once the run passes and the step is confirmed.
 
 On a hand-off, the agent gets the output of each read-only tool that already
 ran, including a changed output. The agent never gets a tool output that holds
 a secret, even if that value becomes a secret later in the replay. If a tool's
 output holds a configured secret when it returns, replay stops at that call.
-In `read-write` mode, a passing run after a changed output updates the cache
-entry. If a recorded tool throws during replay, e2e keeps the existing entry
-when the step fails, or when it passes without the agent calling that tool
-again. If the agent calls that tool itself after the hand-off and the step
-passes, the new recording replaces the entry. If a tool throws while
-recording, or returns output that can't be cached, e2e records up to that
-call.
+In `read-write` mode, a changed output replaces the recording once the run
+passes and the step is confirmed. If a recorded tool throws during replay, e2e
+keeps the existing entry when the step fails, or when it passes without the
+agent calling that tool again. If the agent calls that tool itself after the
+hand-off, the new recording replaces the entry in `read-write` mode once the
+run passes and the step is confirmed. If a tool throws while recording, or
+returns output that can't be cached, e2e records up to that call.
 
 Keep read-only tools side-effect free (no cursor, "mark as read", or state that
 moves forward) and dependent only on their input. Replay passes an empty
 `messages` array to `execute` and calls the tool right after the previous
 action finishes, so a tool that reads another system must wait for the data
 that action triggered. A tool that returns a new value on every run (such as a
-one-time code) hands off to the agent on every run and rewrites the cache in
-`read-write` mode.
+one-time code) hands off to the agent on every run and replaces the recording
+in `read-write` mode once the run passes and the step is confirmed.
 
 <Accordion title="Example: waiting for a one-time code">
 ```ts
@@ -175,24 +175,15 @@ To keep a read-only tool replayable:
 - **Avoid options and patterns that force a gap.** e2e records a call as a gap
   and stops recording there for a tool with `needsApproval` or `toModelOutput`,
   no `inputSchema`, a `jsonSchema()` schema without `validate`, a call that ran
-  at the same time as an action or a mutating tool, a read-only call still
-  running when a custom executor finishes the step, or a tool a
+  at the same time as an action or a mutating tool, or a tool a
   [custom executor](/executors#replay-cache) brings itself.
 
 <Accordion title="Input, output, and schema edge cases">
-- **Screen-value checks on inputs.** Only input values are checked for screen
-  data, not object keys, and whole numbers between `-999` and `999` don't count
-  as screen values. Object keys are still checked for secrets.
-- **JSON output comparison.** e2e compares tool output as JSON, the same form the
-  model sees. Returning `undefined` records as `null`, not a gap. A `Date` is
-  compared as its ISO text, a `Map` becomes `{}`, `NaN` becomes `null`, and any
-  `toJSON` method is used.
-- **Schema errors and concurrent calls.** If `inputSchema` throws while e2e
-  checks the input, the call still runs and replay stops there. Read-only tool
-  calls that run at the same time as each other record in the order they
-  started, and replay runs them one at a time in that order. A read-only call
-  that runs at the same time as an action or a mutating tool ends the recording
-  as a gap, and replay hands the step to the agent there.
+- **Plain JSON only.** Pass and return plain JSON so e2e can store the call.
+  Returning `undefined` stores as `null`.
+- **Calls that can't be stored.** If `inputSchema` throws while checking the
+  input, the call still runs, and e2e stops recording there. Any call e2e can't
+  store ends the recording as a gap and hands the step to the model there.
 </Accordion>
 
 ## Use a service from a tool

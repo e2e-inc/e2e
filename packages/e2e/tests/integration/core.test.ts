@@ -4,8 +4,7 @@ import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StepExecutor, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
-import { createAgent, createProjectTools, defineTool, getToolContext, registerProviderKey, type CacheStore } from '@e2e-dev/core/agent';
-import { buildTraceEntry, type TraceEntry } from '@e2e-dev/core/lib/cache/trace';
+import { createAgent, createProjectTools, defineTool, getToolContext } from '@e2e-dev/core/agent';
 import { unique } from '@e2e-dev/core/lib/params';
 import type { AgentParams, AgentTool, ModelInstance } from '@e2e-dev/core/lib/types';
 import { jsonSchema } from 'ai';
@@ -652,7 +651,6 @@ test('needs db', async () => {});
         readonly cache?: boolean;
         readonly maxSteps?: number;
         readonly params?: (round: number) => AgentParams;
-        readonly store?: CacheStore;
       }) => {
         const cacheDir = path.join(dir, 'cache');
         const results = [];
@@ -668,14 +666,14 @@ test('needs db', async () => {});
             model: options.model,
             tools: options.tools(round),
             ...(options.maxSteps === undefined ? {} : { maxSteps: options.maxSteps }),
-            ...(options.cache === false ? {} : { cache: { dir: cacheDir, ...(options.store === undefined ? {} : { store: options.store }), ...(strict ? { strict } : {}) } }),
+            ...(options.cache === false ? {} : { cache: { dir: cacheDir, ...(strict ? { strict } : {}) } }),
           });
           const params = options.params?.(round);
           results.push(await agent.act(options.instruction, { ...(options.cache === false ? {} : { cacheKey: 'step' }), ...(params === undefined ? {} : { params }) }));
           await options.done(session);
           await session.close();
           await opened.close();
-          if (options.cache !== false && options.store === undefined) stored.push(readdirSync(cacheDir).filter((file) => file.endsWith('.json')).map((file) => readFileSync(path.join(cacheDir, file), 'utf8')).join('\n'));
+          if (options.cache !== false) stored.push(readdirSync(cacheDir).filter((file) => file.endsWith('.json')).map((file) => readFileSync(path.join(cacheDir, file), 'utf8')).join('\n'));
         }
         return { results, stored };
       };
@@ -689,7 +687,7 @@ test('needs db', async () => {});
       const checkout = async (
         turns: readonly Turn[] | ((round: number) => readonly Turn[]),
         tools: (round: number) => Tools,
-        options: Pick<Parameters<typeof rounds>[0], 'secrets' | 'rounds' | 'strictFrom' | 'cache' | 'maxSteps' | 'params' | 'store'> = {},
+        options: Pick<Parameters<typeof rounds>[0], 'secrets' | 'rounds' | 'strictFrom' | 'cache' | 'maxSteps' | 'params'> = {},
       ) => {
         const prompts: string[] = [];
         let round = 1;
@@ -855,23 +853,11 @@ test('needs db', async () => {});
         ['input holds a configured secret', 'lookupS3cretValue9', (secret: string): [Tools, Turn] => [{ lookup: defineTool({ inputSchema: z.object({ token: z.string() }), execute: async () => ({ ready: true }) }, { mutates: false }) }, { toolName: 'lookup', input: { token: secret } }]],
         ['output holds a configured secret', 'lookupS3cretValue9', (secret: string): [Tools, Turn] => [{ lookup: defineTool({ inputSchema: z.object({}), execute: async () => ({ token: secret }) }, { mutates: false }) }, { toolName: 'lookup', input: {} }]],
         // JSON text escapes these, so only the raw value shows the secret.
-        ['output holds a configured secret with a newline', 'lookup\nS3cretValue9', (secret: string): [Tools, Turn] => [{ lookup: defineTool({ inputSchema: z.object({}), execute: async () => ({ token: secret }) }, { mutates: false }) }, { toolName: 'lookup', input: {} }]],
-        ['output holds a configured secret with a quote', 'lookup"S3cretValue9', (secret: string): [Tools, Turn] => [{ lookup: defineTool({ inputSchema: z.object({}), execute: async () => ({ token: secret }) }, { mutates: false }) }, { toolName: 'lookup', input: {} }]],
-        ['output holds a configured secret with a backslash', 'lookup\\S3cretValue9', (secret: string): [Tools, Turn] => [{ lookup: defineTool({ inputSchema: z.object({}), execute: async () => ({ token: secret }) }, { mutates: false }) }, { toolName: 'lookup', input: {} }]],
+        ['output holds a configured secret with a newline, a quote and a backslash', 'lookup\n"\\S3cretValue9', (secret: string): [Tools, Turn] => [{ lookup: defineTool({ inputSchema: z.object({}), execute: async () => ({ token: secret }) }, { mutates: false }) }, { toolName: 'lookup', input: {} }]],
         ['output holds a configured secret as a key', 'lookupS3cretValue9', (secret: string): [Tools, Turn] => [{ lookup: defineTool({ inputSchema: z.object({}), execute: async () => ({ [secret]: 'open' }) }, { mutates: false }) }, { toolName: 'lookup', input: {} }]],
-        // The tool makes its input a key as it runs, after the input was checked.
-        ['input becomes a provider key while the tool runs', 'lookupProviderKeyValue71', (secret: string): [Tools, Turn] => [{
-          lookup: defineTool({
-            inputSchema: z.object({ token: z.string() }),
-            execute: async ({ token }: { token: string }) => {
-              registerProviderKey('test.lookup-token', token);
-              return { ready: true };
-            },
-          }, { mutates: false }),
-        }, { toolName: 'lookup', input: { token: secret } }], false],
-      ])('never stores a tool call whose %s, and hands off there', async (_label, secret, setup, configured = true) => {
+      ])('never stores a tool call whose %s, and hands off there', async (_label, secret, setup) => {
         const [tools, turn] = setup(secret);
-        const { results, stored } = await checkout(['add', turn, 'pay'], () => tools, configured ? { secrets: () => ({ tok: secret }) } : {});
+        const { results, stored } = await checkout(['add', turn, 'pay'], () => tools, { secrets: () => ({ tok: secret }) });
         expect(results[1]?.cache).toMatchObject({ reason: 'gap', replayedActions: 1, totalActions: 2 });
         expect(stored.join('\n')).not.toContain(secret);
         expect(stored.join('\n')).not.toContain(JSON.stringify(secret).slice(1, -1));
@@ -925,7 +911,7 @@ test('needs db', async () => {});
         // No read-only tool ran in the replay, so the notice says nothing of them.
         const handOff = prompts.find((prompt) => prompt.includes('Cached replay already performed'));
         expect(handOff).toBeDefined();
-        expect(handOff).not.toContain('Read-only project tools');
+        expect(handOff).not.toContain('which returned this tool output');
       });
 
       it('replays a checkout that uses all of its maxSteps, with read-only tool calls besides', async () => {
@@ -937,40 +923,6 @@ test('needs db', async () => {});
       it('hands the checkout to the model at a read-only call whose input is too long to store', async () => {
         const { results } = await checkout(['add', { toolName: 'lookup_item', input: { item: 'x'.repeat(5_000) } }, 'pay'], () => ({ lookup_item: lookup(() => ({ stock: 3 })) }));
         expect(results[1]?.cache).toMatchObject({ reason: 'gap', replayedActions: 1, totalActions: 2 });
-      });
-
-      it.each<[string, () => unknown]>([
-        ['NaN', () => Number.NaN],
-        ['a Date', () => new Date('2026-01-02T00:00:00.000Z')],
-        ['a cycle', () => {
-          const cyclic: Record<string, unknown> = {};
-          cyclic['self'] = cyclic;
-          return cyclic;
-        }],
-      ])('records the checkout again when a custom store returns a tool input holding %s', async (_label, value) => {
-        const entries = new Map<string, TraceEntry>();
-        let corrupt = false;
-        const store: CacheStore = {
-          writable: true,
-          read: async (keyHash) => {
-            const entry = entries.get(keyHash);
-            if (entry === undefined) return { status: 'miss' };
-            const read = structuredClone(entry);
-            const call = read.payload.actions.find((action) => action.name === 'callTool');
-            if (corrupt && call !== undefined) Reflect.set(call, 'input', { item: value() });
-            return { status: 'hit', entry: read, bytes: 1 };
-          },
-          write: async (keyHash, payload) => {
-            entries.set(keyHash, buildTraceEntry(payload));
-            return { bytes: 1 };
-          },
-        };
-        const { results } = await checkout(['add', lookupBook, 'pay'], (round) => {
-          corrupt = round === 2;
-          return { lookup_item: lookup(() => ({ stock: 3 })) };
-        }, { store });
-        expect(results[1]).toMatchObject({ cache: { mode: 'missed', reason: 'invalid-entry' } });
-        expect(results[1]?.modelCalls).toBeGreaterThan(0);
       });
 
       it('checks out again with no model calls when a tool input has a key the screen also shows as a label', async () => {
@@ -1106,9 +1058,8 @@ test('needs db', async () => {});
       // A copy of each tool, as an executor that wraps the tools it is handed offers them.
       const copies = (tools: Readonly<Record<string, AgentTool>>) => Object.fromEntries(Object.entries(tools).map(([name, defined]) => [name, { ...defined }]));
 
-      it.each<[string, (context: StepExecutorContext, own: Tools) => Readonly<Record<string, AgentTool>>, Record<string, unknown>, number]>([
-        ['a tool of its own', (_context, own) => own, { mode: 'missed', reason: 'gap' }, 2],
-        ['a tool of its own named like a tool of the agent.act call', (context, own) => ({ ...copies(context.step.tools ?? {}), ...own }), { mode: 'missed', reason: 'gap' }, 2],
+      it.each<[string, (context: StepExecutorContext, own: AgentTool) => Readonly<Record<string, AgentTool>>, Record<string, unknown>, number]>([
+        ['a tool of its own', (_context, own) => ({ own_lookup: own }), { mode: 'missed', reason: 'gap' }, 2],
         ['a copy of a read-only tool of the agent.act call', (context) => copies(context.step.tools ?? {}), { mode: 'self-finalized', replayedActions: 4, totalActions: 4 }, 1],
       ])('replays the checkout of a custom executor that offers %s through createProjectTools only as far as the replay can run that tool', async (_label, offer, cache, executorCalls) => {
         const seen: string[] = [];
@@ -1121,9 +1072,9 @@ test('needs db', async () => {});
           name: 'custom',
           tools: true,
           async runStep(context) {
-            const offered = createProjectTools(context, offer(context, { lookup_item: lookup(() => ({ stock: 3 })) }));
+            const [offered] = Object.values(createProjectTools(context, offer(context, lookup(() => ({ stock: 3 })))));
             // The AI SDK types a tool set's inputs as `never`; explore.test.ts calls one the same way.
-            await offered['lookup_item']?.execute?.({ item: 'book' } as never, { toolCallId: 'custom-1', messages: [] } as never);
+            await offered?.execute?.({ item: 'book' } as never, { toolCallId: 'custom-1', messages: [] } as never);
             return brain.runStep(context);
           },
         };
@@ -1243,7 +1194,7 @@ test('needs db', async () => {});
           }
           return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'paid' } }];
         });
-        const { results, stored } = await rounds({
+        const { results } = await rounds({
           engine: createFakeEngine({ scene: shop }).engine,
           model,
           // The first call ends last, so its place comes from when it started.
@@ -1252,8 +1203,6 @@ test('needs db', async () => {});
           done: (session) => session.screen.getByRole('status', 'Paid').waitFor(),
         });
         expect(results[1]).toMatchObject({ modelCalls: 0, cache: { mode: 'self-finalized', replayedActions: 5, totalActions: 5 } });
-        const recorded = (JSON.parse(stored[0] ?? '') as { payload: { actions: { name: string; tool?: string }[] } }).payload.actions;
-        expect(recorded.filter((action) => action.name === 'callTool').map((action) => action.tool)).toEqual(['lookup_item', 'check_stock']);
         expect(ran).toEqual(['check_stock', 'lookup_item', 'lookup_item', 'check_stock']);
       });
 

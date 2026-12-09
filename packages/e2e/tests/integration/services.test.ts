@@ -10,8 +10,8 @@
  * agent tool built from the services by a factory calls them the same ways,
  * a factory that fails stops the services before any app command starts, and
  * a cached replay runs each recorded read-only tool call again and hands the
- * step to the model when one returns anything new, and a run that then
- * passes stores its own recording.
+ * step to the model when one returns anything new, and a `read-write` run
+ * that then passes and is confirmed stores its own recording.
  */
 
 import { spawn } from 'node:child_process';
@@ -2040,7 +2040,9 @@ test('enters the PIN', async ({ app, agent, screen }) => {
       const turn = call.prompt.includes('Cached replay already performed') ? call.toolResults.length + 2 : call.toolResults.length;
       if (turn === 0) return [{ toolName: 'tap', input: { target: nodeIdFor(screen, /button "Send code"/) } }];
       if (turn === 1) return [{ toolName: 'read_code', input: { address: 'ada@test' } }];
-      if (turn === 2) return [{ toolName: 'type', input: { target: nodeIdFor(screen, /textbox "Code"/), value: code } }];
+      // The code comes from the tool's result, or from the hand-off notice when the replay ran the tool.
+      const read = /"code":\s*"(\d+)"/u.exec(screen)?.[1] ?? 'no code';
+      if (turn === 2) return [{ toolName: 'type', input: { target: nodeIdFor(screen, /textbox "Code"/), value: read } }];
       if (turn === 3) return [{ toolName: 'tap', input: { target: nodeIdFor(screen, /button "Verify"/) } }];
 
       return [{ toolName: 'complete_step', input: { status: 'passed', summary: `signed in with ${code}` } }];

@@ -183,9 +183,15 @@ describe('trace-1 callTool entry', () => {
     outputDigest: 'a'.repeat(64),
   };
 
-  it.each([
+  const cyclic: Record<string, unknown> = {};
+  cyclic['self'] = cyclic;
+
+  it.each<[string, Record<string, unknown>]>([
     ['no output digest', { outputDigest: undefined }],
     ['an input past the size cap', { input: { body: 'x'.repeat(17_000) } }],
+    ['an input holding NaN', { input: { item: Number.NaN } }],
+    ['an input holding a Date', { input: { item: new Date('2026-01-02T00:00:00.000Z') } }],
+    ['an input holding a cycle', { input: { item: cyclic } }],
   ])('reads a stored tool call with %s as an invalid entry', (_label, change) => {
     const raw = roundTrip(trace({ actions: [call, tap] })) as { payload: { actions: Record<string, unknown>[] } };
     Object.assign(raw.payload.actions[0] ?? {}, change);

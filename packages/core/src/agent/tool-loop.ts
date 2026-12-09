@@ -330,10 +330,6 @@ class LoopRun {
           const result = await doGenerate();
           this.sentCalls = result.content.flatMap((part) =>
             part.type === 'tool-call' && part.providerExecuted !== true ? [{ toolCallId: part.toolCallId, toolName: part.toolName }] : []);
-          // A tool the provider ran returns this run's data that no replay can run again: a gap, before any action of this turn.
-          for (const part of result.content) {
-            if (part.type === 'tool-call' && part.providerExecuted === true) toolGaps.get(context.budgets)?.(part.toolName);
-          }
           // The SDK logs exactly the warnings returned here, so a downgrade the
           // loop handles is taken out before it prints; every other warning,
           // and every call a custom tool makes, reaches the logger as before.

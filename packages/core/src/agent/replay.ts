@@ -94,20 +94,22 @@ export interface ReplayHost {
   observe(mode: SettleMode): Promise<ObservedScreen>;
   /**
    * Waits for the screen to settle as `mode` asks before a project tool
-   * runs, with `observe` when absent. Not one of the screens the replay saw
-   * on its way to the end state: the end check measures its evidence from
-   * those.
+   * runs. Not one of the screens the replay saw on its way to the end
+   * state: the end check measures its evidence from those.
    */
-  readonly settle?: (mode: SettleMode) => Promise<void>;
+  readonly settle: (mode: SettleMode) => Promise<void>;
   /** The step's policed action grammar; targets are fresh-observation ids. */
   readonly actions: ExecutorActions;
-  /** Runs a recorded project tool again, when the agent exposes project tools. */
-  readonly callTool?: (call: ReplayToolCall) => Promise<ReplayToolResult>;
+  /** Runs a recorded project tool again. */
+  readonly callTool: (call: ReplayToolCall) => Promise<ReplayToolResult>;
   /** Records a project-tool call the replay ran and whose output has a digest, whether or not it matched the recording. */
-  readonly commitReplayedTool?: (call: CompletedToolCall) => void;
+  readonly commitReplayedTool: (call: CompletedToolCall) => void;
   readonly signal: AbortSignal;
   remainingMs(): number;
 }
+
+/** What the end-state checks read of a host: its screen, and whether the step may still replay. */
+type ScreenHost = Pick<ReplayHost, 'traceEligible' | 'observe' | 'signal' | 'remainingMs'>;
 
 export interface ReplayOutcome {
   /** True when every recorded action executed; the step self-finalizes. */
@@ -345,14 +347,12 @@ export async function replayTrace(
     current = { index: position + 1, summary: action.summary };
     if (!host.traceEligible) return stop('action-failed');
     if (action.name === 'callTool') {
-      const { callTool } = host;
-      if (callTool === undefined) return stop('gap');
       // A tool reads no screen, but what the action before it set off (a
       // code "Send code" mailed) must land before the tool looks for it.
       if (previous !== undefined && previous === trace.actions[position - 1]) {
         try {
           const mode = SETTLE_AFTER[previous.name].look;
-          await (host.settle === undefined ? host.observe(mode) : host.settle(mode));
+          await host.settle(mode);
         } catch (cause) {
           if (isReplayFatal(cause, host.signal)) throw cause;
           return stop('action-failed', undefined, firstLine(cause));
@@ -362,7 +362,7 @@ export async function replayTrace(
       initial = undefined;
       let result: ReplayToolResult;
       try {
-        result = await callTool({ name: action.tool, input: action.input });
+        result = await host.callTool({ name: action.tool, input: action.input });
       } catch (cause) {
         if (isReplayFatal(cause, host.signal)) throw cause;
         // A tool that throws may work on the next run: a gap, never stale.
@@ -378,7 +378,7 @@ export async function replayTrace(
       const outputDigest = toolOutputDigest(result.output, options.templates ?? []);
       if (outputDigest === undefined) return { ...stop('gap', undefined, 'tool output cannot be cached'), toolStop: { tool: action.tool, kind: 'uncacheable' } };
       // The call ran either way: it is recorded, and the executor is handed what it returned.
-      host.commitReplayedTool?.({ tool: action.tool, input: action.input, output: result.output });
+      host.commitReplayedTool({ tool: action.tool, input: action.input, output: result.output });
       toolOutputs.set(position, result.output);
       // A changed output is this run's data, as a fresh code is: a gap.
       if (outputDigest !== action.outputDigest) return { ...stop('gap', action.summary, 'tool output changed'), toolStop: { tool: action.tool, kind: 'changed' } };
@@ -502,7 +502,7 @@ export async function replayTrace(
  * the live state; only runtime hard stops propagate.
  */
 export async function verifyEndState(
-  host: ReplayHost,
+  host: ScreenHost,
   holds: (screen: SemanticScreen) => boolean,
   options: { readonly waitMs?: number; readonly initial?: SemanticScreen } = {},
 ): Promise<boolean> {
@@ -979,7 +979,7 @@ type Look =
 /** A fresh look that proves the screen holds still: the first look of a replay without a start capture, and the look after an action that moved the screen. */
 const HELD_STILL: Look = { kind: 'capture', settle: 'held-still' };
 
-function firstLook(host: ReplayHost, look: Look): Promise<ObservedScreen> {
+function firstLook(host: ScreenHost, look: Look): Promise<ObservedScreen> {
   switch (look.kind) {
     case 'in-hand':
       return Promise.resolve(look.screen);
@@ -1000,7 +1000,7 @@ function firstLook(host: ReplayHost, look: Look): Promise<ObservedScreen> {
  * (the step's start capture) is read as it is.
  */
 async function pollSettled<T>(
-  host: ReplayHost,
+  host: ScreenHost,
   probe: (screen: SemanticScreen) => T | undefined,
   look: Look,
 ): Promise<T | undefined> {

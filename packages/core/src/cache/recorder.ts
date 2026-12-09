@@ -42,7 +42,6 @@ import {
 import { readRecordedModel } from './trace-fields.ts';
 import { sha256Hex } from '../internal/ids.ts';
 import { toolOutputDigest, type ParamTemplate } from './template.ts';
-import { holdsSecret } from './tool-call.ts';
 import { bound, boundIsAmbiguous } from '../internal/text.ts';
 
 /** The summary a run-time value gap records; the prose a project-tool gap would carry for a tool of that name. */
@@ -72,8 +71,6 @@ export class TraceRecorder {
   private readonly redactCut: (text: string) => string;
   private readonly maxActions: number;
   private readonly templates: readonly ParamTemplate[];
-  /** The calls of each project tool recorded, gaps included, by name; see `callsOf`. */
-  private readonly toolCalls = new Map<string, number>();
 
   constructor(options: TraceRecorderOptions) {
     this.redact = options.redact;
@@ -117,18 +114,8 @@ export class TraceRecorder {
    * and a replay that silently dropped it would prove nothing.
    */
   recordGap(toolName: string, derived?: DerivedReason): void {
-    this.countCall(toolName);
     this.push({ name: 'tool', summary: toolSummary(toolName, this.redact), ...(derived === undefined ? {} : { derived }) });
     this.lastActionAt = Date.now();
-  }
-
-  /** How many calls of this project tool were recorded, gaps included, even past an earlier gap. */
-  callsOf(toolName: string): number {
-    return this.toolCalls.get(toolName) ?? 0;
-  }
-
-  private countCall(toolName: string): void {
-    this.toolCalls.set(toolName, this.callsOf(toolName) + 1);
   }
 
   /**
@@ -137,14 +124,11 @@ export class TraceRecorder {
    * (`toolOutputDigest`), else a gap.
    */
   recordToolCall(toolName: string, completed?: CompletedToolCall, derived?: DerivedReason): void {
-    // Checked again as the call ends: the tool may have made its input, or its own name, a secret.
-    const secret = completed !== undefined && (holdsSecret(completed.input, this.redact) || this.redact(completed.tool) !== completed.tool);
-    const outputDigest = completed === undefined || secret ? undefined : toolOutputDigest(completed.output, this.templates);
+    const outputDigest = completed === undefined ? undefined : toolOutputDigest(completed.output, this.templates);
     if (completed === undefined || outputDigest === undefined) {
       this.recordGap(toolName, derived);
       return;
     }
-    this.countCall(toolName);
     this.push({ name: 'callTool', summary: toolSummary(toolName, this.redact), tool: completed.tool, input: completed.input, outputDigest });
     this.lastActionAt = Date.now();
   }
@@ -202,8 +186,8 @@ export class TraceRecorder {
     const source = conclusion.recordedBy;
     const recordedBy = source === undefined ? undefined : readRecordedModel({ provider: this.redact(source.provider), model: this.redact(source.model) }, MAX_TRACE_DESCRIPTOR_CHARS);
     // A verdict can quote what a project tool returned, which may differ on
-    // the run that replays it: that replay reports the generic one instead.
-    // A trace with a gap never replays whole, so it never reports its summary.
+    // the run that replays it, so a trace that called one stores the generic
+    // summary. A gap needs no check: a trace with one never replays whole.
     const calledTool = this.actions.some((action) => action.name === 'callTool');
     const summary = bound(this.redact(calledTool ? '' : conclusion.summary), MAX_TRACE_SUMMARY_CHARS);
     // Locations are replay preconditions, so they follow the input rule: a

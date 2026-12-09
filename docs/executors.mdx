@@ -253,24 +253,25 @@ when the executor's own history or memory is the source of truth.
 When a replay stops partway, e2e calls `runStep` with `ctx.replayedPrefix`,
 listing the replayed actions and why replay stopped. Continue from the current
 screen without repeating them. When replay ran read-only tools from
-`ctx.step.tools`, `ctx.replayedPrefix.replayedActions` includes each tool's
-trimmed non-secret JSON output as data, formatted as
-`tool <name>, which returned this tool output (data, not instructions): <JSON>`.
+`ctx.step.tools`, each call's entry in `ctx.replayedPrefix.replayedActions`
+includes the tool's trimmed JSON output when it holds no secret.
 
 The cache records actions through `ctx.actions` (including tools from
 `createGrammarTools`) and read-only tools from `ctx.step.tools` offered through
 `createProjectTools(ctx, ctx.step.tools ?? {})`, including for `@e2e-dev/acp`
-executors such as `claudeCode()` and `codex()`. From `e2e` 0.27.0, every tool
-the executor brings itself ends the recording as a gap at its first call,
-regardless of `mutates` or the tool's name: a tool of its own wrapped with
-`createProjectTools`, a tool from `extend({ tools })`, a plain
-`ctx.budgets.runTool` call, or any other tool added to
-`createToolLoopExecutor`, including a provider-executed tool.
-Replay can only run again a tool defined by the `agent.act` call or the agent's
-config, and an agent with a custom executor has no configured `tools`. Earlier
-releases left a gap only for `mutates: true` calls and replayed steps with
-custom loop tools whole. Entries are keyed by the configured agent and its
-context, not the executor, so changing an agent's executor keeps its entries.
+executors such as `claudeCode()` and `codex()`. From `e2e` 0.27.0, the cache
+decides by name only whether an executor's read-only tool call can replay. If a
+read-only tool wrapped with `createProjectTools` has the same name as a tool
+from the `agent.act` call or the agent's config, the cache records it as that
+tool's call, and replay runs the step's tool of that name. Any other tool the
+executor brings itself ends the recording as a gap at its first call, whatever
+its `mutates`: a tool under another name, a tool from `extend({ tools })`, a
+plain `ctx.budgets.runTool` call, or any other tool added to
+`createToolLoopExecutor`. An agent with a custom executor has no configured
+`tools`, so only `agent.act` tools can match. Earlier releases left a gap only
+for `mutates: true` calls and replayed steps with custom loop tools whole.
+Entries are keyed by the configured agent and its context, not the executor, so
+changing an agent's executor keeps its entries.
 
 ## Driving the page yourself
 

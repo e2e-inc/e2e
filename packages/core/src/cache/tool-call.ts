@@ -1,7 +1,6 @@
 /** Read-only project-tool calls in a recording: their input and output as plain JSON. */
 
 import { isDeepStrictEqual } from 'node:util';
-import { canonicalJson } from '../internal/ids.ts';
 import type { JsonValue } from '../types.ts';
 import { MAX_TRACE_INPUT_CHARS } from './trace.ts';
 
@@ -11,21 +10,6 @@ const MAX_TRACE_TOOL_INPUT_BYTES = 16 * 1024;
 /** Types what `JSON.parse` returned, which is always a JSON value. */
 function isParsedJson(value: unknown): value is JsonValue {
   return value !== undefined;
-}
-
-/**
- * Whether JSON keeps `value` as it is: written and read back, it is
- * deep-equal to itself. A NaN, a `Date`, a `Map`, an array hole, `-0`, an
- * `undefined` property, or a cycle is not.
- */
-function keptByJson(value: unknown): value is JsonValue {
-  let text: string | undefined;
-  try {
-    text = JSON.stringify(value);
-  } catch {
-    return false;
-  }
-  return text !== undefined && isDeepStrictEqual(value, JSON.parse(text));
 }
 
 /**
@@ -78,18 +62,21 @@ export function holdsSecret(value: JsonValue, redact: (text: string) => string):
 }
 
 /**
- * Whether a recording admits `input`: JSON keeps it as it is (`keptByJson`),
- * its canonical text is within the byte cap, and each string within the
- * trace input cap. Replay hands `execute` the stored input, so a `Date`
- * stored as its string, or a dropped `undefined` property, would reach the
- * tool as a value the recorded call never had.
+ * `input` as a recording stores it, or undefined when the recording does not
+ * admit it: JSON must keep it as it is (written and read back, it is
+ * deep-equal to itself), its JSON text must be within the byte cap, and each
+ * string within the trace input cap. Replay hands `execute` the stored
+ * input, so a `Date` stored as its string, a NaN, `-0`, or a dropped
+ * `undefined` property would reach the tool as a value the recorded call
+ * never had.
  */
-function storableInput(input: unknown): input is JsonValue {
-  if (!keptByJson(input) || Buffer.byteLength(canonicalJson(input), 'utf8') > MAX_TRACE_TOOL_INPUT_BYTES) return false;
-  for (const word of jsonWords(input, { keys: false })) {
-    if (typeof word === 'string' && word.length > MAX_TRACE_INPUT_CHARS) return false;
+function storableInput(input: unknown): JsonValue | undefined {
+  const json = jsonSnapshot(input);
+  if (json === undefined || !isDeepStrictEqual(input, json) || Buffer.byteLength(JSON.stringify(json), 'utf8') > MAX_TRACE_TOOL_INPUT_BYTES) return undefined;
+  for (const word of jsonWords(json, { keys: false })) {
+    if (typeof word === 'string' && word.length > MAX_TRACE_INPUT_CHARS) return undefined;
   }
-  return true;
+  return json;
 }
 
 /** A tool's output as plain JSON (`jsonSnapshot`), or undefined when JSON cannot hold it or it holds a configured secret. */
@@ -100,11 +87,11 @@ export function plainToolOutput(value: unknown, redact: (text: string) => string
 
 /** A copy of a tool's input as stored, or undefined when a recording does not admit it (`storableInput`) or it holds a configured secret. */
 export function sanitizeToolInput(value: unknown, redact: (text: string) => string): JsonValue | undefined {
-  const input = value === undefined ? {} : value;
-  return storableInput(input) && !holdsSecret(input, redact) ? structuredClone(input) : undefined;
+  const input = storableInput(value === undefined ? {} : value);
+  return input === undefined || holdsSecret(input, redact) ? undefined : input;
 }
 
 /** A recorded `callTool` input, as read from disk, or undefined when it is not one (`storableInput`). */
 export function readToolInputJson(document: unknown): JsonValue | undefined {
-  return storableInput(document) ? document : undefined;
+  return storableInput(document);
 }

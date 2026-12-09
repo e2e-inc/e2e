@@ -273,12 +273,7 @@ class ActDispatch {
         trace: () => this.stepCache,
         onAction: spec.onAction,
         onBeforeAction: spec.onBeforeAction,
-        // The annotations are the object `defineTool` made, which a copy of the tool keeps (ACP wraps each tool it is handed):
-        // an executor's own tool of the same name is not the one a replay would run.
-        replaysTool: (name, defined) => {
-          const tools = this.stepTools();
-          return Object.hasOwn(tools, name) && tools[name]?.annotations === defined.annotations;
-        },
+        replaysTool: (name) => Object.hasOwn(this.stepTools(), name),
       },
     });
     this.accounting = accounting;

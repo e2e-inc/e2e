@@ -255,7 +255,7 @@ export function createProjectTools(
     const execute = async (input: unknown, executionOptions: ToolExecutionOptions<unknown>) => {
       const run = async () => executeProjectTool(defined, input, executionOptions, context);
       // Checked before the call, so a call no replay could run is recorded as a gap, never as a call that fails every replay.
-      const replay = check === undefined ? undefined : { input, replayable: check, defined };
+      const replay = check === undefined ? undefined : { input, replayable: check };
       const result = await runProjectTool(context.budgets, { name, mutates, ...(replay === undefined ? {} : { replay }) }, run);
       // Redact before cutting text so the cut cannot retain a secret prefix,
       // numbers included. A tool with its own `toModelOutput` decides what

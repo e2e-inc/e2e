@@ -98,6 +98,7 @@ function makeHost(
   return {
     observe: nextScreen,
     actions: { navigate: async () => undefined } as unknown as ExecutorActions,
+    callTool: async () => ({ status: 'failed', why: 'no project tools' }),
     signal: new AbortController().signal,
     // Short enough that a missing anchor is not waited for across the backoff.
     remainingMs: () => 50,
@@ -586,6 +587,7 @@ describe('StepTraceSession', () => {
           remainingMs: () => 600_000,
           traceEligible: true,
           replaying: () => undefined,
+          callTool: async () => ({ status: 'failed', why: 'no project tools' }),
         };
         session = makeSession(context, host);
         await session.begin();
@@ -644,6 +646,7 @@ describe('StepTraceSession', () => {
       remainingMs: () => 600_000,
       traceEligible: true,
       replaying: () => undefined,
+      callTool: async () => ({ status: 'failed', why: 'no project tools' }),
     };
     session = makeSession(context, host);
     await session.begin();
@@ -1598,32 +1601,3 @@ describe('a replay that runs a tool after its last action', () => {
   });
 });
 
-describe('writing a recording', () => {
-  /** A step of `testId` that passed after `record` recorded into it, settled at attempt end with the run's ledger, and the recordings the store wrote. */
-  const settled = async (ledger: SecretLedger, record: (session: StepTraceSession) => void, overrides: Partial<StepCacheOptions> = {}, testId: string = exampleStep.testId) => {
-    const writes: ActionTrace[] = [];
-    const context: AgentCacheContext = {
-      ...fakeContext(async () => ({ status: 'miss' })),
-      claimKey: () => ({ ...claimedKey('a'.repeat(64)), step: { ...exampleStep, testId } }),
-      store: { writable: true, read: async () => ({ status: 'miss' }), write: async (_keyHash, trace) => { writes.push(trace); return { bytes: 1 }; } },
-    };
-    const status: SemanticNode = { ref: { id: 's', revision: 'r1' }, role: 'status', name: 'Status' };
-    const session = makeSession(context, makeHost(['/form', '/form'], [[{ ...status, text: 'Waiting' }], [{ ...status, text: 'Done' }]]), {
-      redact: ledger.redact,
-      redactCut: ledger.redactCut,
-      ...overrides,
-    });
-    await session.begin();
-    record(session);
-    await session.conclude('passed', 'done');
-    return { settle: () => settleStagedTraces(context, { lastVerifiedStepIndex: 2, implicatesUnconfirmed: true }), writes };
-  };
-
-  it('stores no recording when a unique() placeholder makes a tool input too long to keep', async () => {
-    const { settle, writes } = await settled(new SecretLedger(), (session) => {
-      session.recordToolCall('search', { tool: 'search', input: { q: `ab${'x'.repeat(4094)}` }, output: { hits: 1 } });
-    }, { params: { term: 'ab' }, templates: [{ pointer: '/term', value: 'ab' }] });
-    await settle();
-    expect(writes).toEqual([]);
-  });
-});

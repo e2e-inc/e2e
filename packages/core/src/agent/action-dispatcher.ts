@@ -17,7 +17,7 @@ import { requireKey } from '../internal/keys.ts';
 import { sleep } from '../internal/time.ts';
 import { clampToViewport, requireFinitePoint, requireViewportSize, viewportShare } from '../internal/geometry.ts';
 import { resolveNavigationUrl } from '../internal/urls.ts';
-import type { ActionEvent, ActionHook, AgentTool, BeforeActionHook, ClickOptions, JsonValue, Momentum, ScrollDirection, Secret } from '../types.ts';
+import type { ActionEvent, ActionHook, BeforeActionHook, ClickOptions, JsonValue, Momentum, ScrollDirection, Secret } from '../types.ts';
 import { PROJECT_TOOL_EVENT_PREFIX, READ_ONLY_GRAMMAR, type GrammarActionName } from './action-names.ts';
 import { actionEvent, containerKey, describeAction, type PlacedPoint, type Placement, type RecordableAction } from './actions.ts';
 import { describePosition, hasTwinsWithoutTestId } from '../cache/relocate.ts';
@@ -60,8 +60,6 @@ const ASSERTION_ACTIONS = new Set<string>(Object.values(READ_ONLY_GRAMMAR).flat(
 export type ToolReplay = {
   readonly input: unknown;
   readonly replayable: (stored: JsonValue) => Promise<boolean>;
-  /** The tool as `defineTool` made it, which names it to `replaysTool` beyond its name. */
-  readonly defined: AgentTool;
 };
 
 /** Bare integers in a tool's input below this are never this run's data; see `derivedInput`. */
@@ -173,15 +171,8 @@ export interface ActionDispatcherOptions {
    * is recorded to replay only then, so a tool an executor brought itself,
    * which no replay can find, is a gap, whatever its name.
    */
-  readonly replaysTool?: (name: string, defined: AgentTool) => boolean;
+  readonly replaysTool?: (name: string) => boolean;
 }
-
-/**
- * One grammar action or tool call running, and whether another ran beside
- * it. Read-only tool calls running beside each other do not count: none
- * changes what another reads.
- */
-type Flight = { overlapped: boolean; readonly readOnlyTool: boolean };
 
 /**
  * A read-only tool call waiting for its place in the recording, which is the
@@ -194,9 +185,6 @@ type QueuedToolCall = {
   ended?: { readonly completed: CompletedToolCall | undefined };
 };
 
-/** What `inFlight` ran returned, and whether another action or tool call ran beside it. */
-type Landed<T> = { readonly value: T; readonly overlapped: boolean };
-
 export class ActionDispatcher {
   /**
    * The action grammar, shared verbatim by the executor context and the
@@ -207,8 +195,8 @@ export class ActionDispatcher {
    * rather than a guess.
    */
   readonly actions: ExecutorActions;
-  /** The grammar actions and tool calls running now; see `inFlight`. */
-  private readonly flights = new Set<Flight>();
+  /** The grammar actions and mutating tool calls running now; see `inFlight`. */
+  private actionsRunning = 0;
 
   /** Read-only tool calls not yet recorded, in the order they started; see `recordToolCalls`. */
   private toolCalls: QueuedToolCall[] = [];
@@ -487,7 +475,7 @@ export class ActionDispatcher {
         this.cutToolCalls();
         trace?.recordGap(call.name);
       }
-      const replay = !call.mutates && trace?.recording === true && call.replay !== undefined && this.options.replaysTool?.(call.name, call.replay.defined) === true ? call.replay : undefined;
+      const replay = !call.mutates && trace?.recording === true && call.replay !== undefined && this.options.replaysTool?.(call.name) === true ? call.replay : undefined;
       const name = `${PROJECT_TOOL_EVENT_PREFIX}${call.name}`;
       let completed: CompletedToolCall | undefined;
       try {
@@ -500,11 +488,11 @@ export class ActionDispatcher {
           // The schema checks the input as stored, which the replay feeds it.
           if (snapshot !== undefined && derived === undefined && (await replay.replayable(snapshot))) input = snapshot;
         }
-        const { value, overlapped } = await this.inFlight(
-          () => instrumentPhase(this.runtime, { api: this.accounting.api, kind: 'engine', phase: 'agent.action', name }, body),
-          !call.mutates,
-        );
-        // A call that ran beside an action says nothing of their order: a gap.
+        // A read that starts beside an action says nothing of their order: a gap. An action that starts
+        // beside a read records the read as a gap when it starts (`cutToolCalls`).
+        const overlapped = this.actionsRunning > 0;
+        const timed = () => instrumentPhase(this.runtime, { api: this.accounting.api, kind: 'engine', phase: 'agent.action', name }, body);
+        const value = call.mutates ? await this.inFlight(timed) : await timed();
         const output = input === undefined || overlapped ? undefined : plainToolOutput(value, redact);
         if (input !== undefined && output !== undefined) completed = { tool: call.name, input, output };
         if (call.mutates) {
@@ -548,24 +536,14 @@ export class ActionDispatcher {
     for (const call of cut) call.trace?.recordToolCall(call.name, undefined, call.derived);
   }
 
-  /**
-   * Runs one grammar action or tool call, marking every other one running
-   * beside it, and it beside them, as overlapped.
-   */
-  private async inFlight<T>(body: () => Promise<T>, readOnlyTool = false): Promise<Landed<T>> {
-    if (!readOnlyTool) this.cutToolCalls();
-    const flight: Flight = { overlapped: false, readOnlyTool };
-    for (const other of this.flights) {
-      if (readOnlyTool && other.readOnlyTool) continue;
-      other.overlapped = true;
-      flight.overlapped = true;
-    }
-    this.flights.add(flight);
+  /** Runs one grammar action or mutating tool call, which settles the read-only calls running beside it first. */
+  private async inFlight<T>(body: () => Promise<T>): Promise<T> {
+    this.cutToolCalls();
+    this.actionsRunning += 1;
     try {
-      const value = await body();
-      return { value, overlapped: flight.overlapped };
+      return await body();
     } finally {
-      this.flights.delete(flight);
+      this.actionsRunning -= 1;
     }
   }
 
@@ -931,14 +909,14 @@ export class ActionDispatcher {
     const redaction = { redact: this.runtime.redact, redactCut: this.runtime.redactCut };
     let action: RecordableAction;
     try {
-      ({ value: action } = await this.inFlight(() =>
+      action = await this.inFlight(() =>
         instrumentPhase(
           this.runtime,
           { api: this.accounting.api, kind: 'engine', phase: 'agent.action', name },
           body,
           (committed) => ({ detail: describeAction(committed, redaction).summary }),
         ),
-      ));
+      );
     } catch (cause) {
       this.accounting.checkpoint(cause);
       throw cause;
