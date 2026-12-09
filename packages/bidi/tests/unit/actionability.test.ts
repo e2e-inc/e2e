@@ -110,6 +110,16 @@ describe('actionPoint', () => {
     expect(await actionPoint(animatedNode(true, true), true, 'if-needed', settled)).toEqual({ ok: true, x: 5, y: 5 });
   });
 
+  it('checks the node is enabled again after the frames it waits, as Playwright checks it once the node is stable', async () => {
+    let checks = 0;
+    const disabledInAFrame = ((_node: unknown, name: string) => {
+      if (name !== 'checkEnabled') return name === 'hitTest' ? { ok: true } : true;
+      checks += 1;
+      return checks === 1 ? { ok: true } : { ok: false, reason: 'it is disabled' };
+    }) as Parameters<typeof actionPoint>[3];
+    expect(await actionPoint(animatedNode(false, true), true, 'if-needed', disabledInAFrame)).toEqual({ ok: false, reason: 'it is disabled' });
+  });
+
   it('takes a node no animation moves for stable without a frame', async () => {
     expect(await actionPoint(animatedNode(false), true, 'if-needed', settled)).toEqual({ ok: true, x: 5, y: 5 });
   });

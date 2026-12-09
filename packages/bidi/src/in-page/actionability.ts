@@ -61,6 +61,9 @@ export async function actionPoint(node: Node, enabled: boolean, scroll: ScrollMo
     const after = first();
     const same = (one: DOMRect | undefined, other: DOMRect | undefined): boolean => one !== undefined && other !== undefined && one.x === other.x && one.y === other.y && one.width === other.width && one.height === other.height;
     if (animated(owner, framed && framedAgain) || !same(before, between) || !same(between, after)) return { ok: false, reason: 'it is not stable: it is still moving' };
+    // Checked again after the frames, as Playwright checks the other states once the node is stable: a frame callback can disable it meanwhile.
+    const settled = run(node, 'checkEnabled', [enabled]) as Readiness;
+    if (!settled.ok) return settled;
   }
   if (before !== undefined) {
     const target = scrollTarget(owner);
