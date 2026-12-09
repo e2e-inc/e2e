@@ -451,6 +451,7 @@ test('offline banner', { platforms: ['android'] }, async ({ app, device, screen 
 | [`shake`](#shake) | `Promise<void>` |
 | [`lock`](#lock) | `Promise<void>` |
 | [`unlock`](#unlock) | `Promise<void>` |
+| [`isLocked`](#islocked) | `Promise<boolean>` |
 | [`alert`](#alert) | `Promise<void>` |
 | [`dismissKeyboard`](#dismisskeyboard) | `Promise<void>` |
 | [`isKeyboardShown`](#iskeyboardshown) | `Promise<boolean>` |
@@ -1038,6 +1039,42 @@ await device.unlock();
 | `UNSUPPORTED_CAPABILITY` | The device is not one agent-device can lock: a physical iPhone or iPad, an Android TV or Apple TV, or a device a provider drives through its own backend with no lock command. An Android device whose screen lock is set to None is not refused: `unlock()` wakes it. |
 | `ENGINE_FAILURE` | The device still reported the screen locked after the unlock. |
 | `ENGINE_FAILURE` | Android 10 or older, on a locked screen: agent-device cannot read the lock type (`Unable to read the screen lock type`), and no key is sent. |
+
+#### `isLocked`
+
+Available from `@e2e-dev/mobile` 0.14.0.
+
+```ts
+isLocked(): Promise<boolean>;
+```
+
+```ts
+await device.lock();
+try {
+  expect(await device.isLocked()).toBe(true);
+} finally {
+  await device.unlock();
+}
+expect(await device.isLocked()).toBe(false);
+```
+
+- It returns what the device reports: the keyguard (`isKeyguardShowing` in
+  `dumpsys window`) on an Android phone or tablet, SpringBoard's lock state
+  on an iPhone or iPad simulator. That is the state [`lock`](#lock) and
+  [`unlock`](#unlock) wait for, so `isLocked()` agrees with them as soon as
+  either resolves.
+- It changes nothing on the device. A display that is off stays off, and
+  reads `false` when no lock screen is up: an Android screen lock set to
+  None, or an iOS simulator whose display turned off without a lock.
+- It runs on the app session, like `lock` and `unlock`: after
+  [`closeApp`](#closeapp) it fails with `APP_NOT_OPEN` until `openApp` opens
+  an app.
+
+| Throws | When |
+| --- | --- |
+| `UNSUPPORTED_CAPABILITY` | The device is not one agent-device can lock: a physical iPhone or iPad, an Android TV or Apple TV, or a device a provider drives through its own backend with no lock command. |
+| `UNSUPPORTED_CAPABILITY` | The agent-device daemon is older than 0.21.47, which first reads the lock state. A provider can run its own daemon; the message names the version it needs. |
+| `ENGINE_FAILURE` | The device did not report the state, such as an Android device whose window manager prints no keyguard state while it boots. |
 
 #### `alert`
 

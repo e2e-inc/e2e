@@ -59,6 +59,9 @@ void (true satisfies Exact<EntryDevice['unlock'], () => Promise<void>>);
 void (true satisfies Exact<MobileFixtures['device']['lock'], () => Promise<void>>);
 // @ts-expect-error lock takes no duration, unlike Appium's lock(seconds): wait between lock() and unlock().
 void device.lock(5);
+void (true satisfies Exact<Device['isLocked'], () => Promise<boolean>>);
+void (true satisfies Exact<EntryDevice['isLocked'], () => Promise<boolean>>);
+void (true satisfies Exact<MobileFixtures['device']['isLocked'], () => Promise<boolean>>);
 
 void (fixtures.context.screen satisfies MobileFixtures['screen']);
 // @ts-expect-error a mobile target hosts one context per test, so its context has no create().
