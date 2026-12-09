@@ -15,6 +15,12 @@ describe('bidi() file apps with permissions', () => {
     expect(() => engine.validateApp?.({ url: 'file:///srv/site/index.html', permissions: { geolocation: 'grant' } }, { targetName: 'web', fileApp: true })).toThrow(/app\.permissions/);
     expect(() => engine.validateApp?.({ url: 'http://localhost:3000', permissions: { geolocation: 'grant' } }, { targetName: 'web' })).not.toThrow();
   });
+
+  it("refuses app.permissions: 'all' for a file app, which reaches the engine as allPermissions", () => {
+    const engine = bidi();
+    expect(() => engine.validateApp?.({ url: 'file:///srv/site/index.html', allPermissions: true }, { targetName: 'web', fileApp: true })).toThrow(/app\.permissions/);
+    expect(() => engine.validateApp?.({ url: 'http://localhost:3000', allPermissions: true }, { targetName: 'web' })).not.toThrow();
+  });
 });
 
 describe('bidi() file apps on a browser elsewhere', () => {

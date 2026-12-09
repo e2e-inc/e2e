@@ -173,7 +173,7 @@ function validateFileApp(targetName: string, options: BidiOptions, app: EngineAp
   if (credential !== undefined) {
     throw new ConfigurationError('INVALID_CONFIG', `${where}, and bidi({ ${credential} }) always goes to the app's origin, which a file does not have; remove the option, or serve the app over http(s)`);
   }
-  if (app.permissions !== undefined) {
+  if (app.permissions !== undefined || app.allPermissions === true) {
     throw new ConfigurationError('INVALID_CONFIG', `${where}, and bidi() sets app.permissions for the app's origin, which a file does not have; remove app.permissions, or serve the app over http(s)`);
   }
 }
