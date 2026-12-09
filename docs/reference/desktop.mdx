@@ -167,7 +167,10 @@ launching a fresh one.
   to quit it, and no later run's cleanup ends it.
 - When no copy runs, `app.open()` launches one as without `attach`, and the
   session quits that copy when it closes.
-- A copy with no window open opens on an empty screen.
+- A copy with no window open, such as Finder, gets the reopen event that a
+  click on its Dock icon sends. The app stays in the background, and the
+  session opens on the window it shows. A copy that opens no window, such as
+  a menu bar app, opens on an empty screen.
 - When several copies run, it attaches to the one in front, and fails with
   `INVALID_STATE` when none is.
 - For an `appPath` target, only a copy started from that bundle counts. For a

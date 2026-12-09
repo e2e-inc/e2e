@@ -475,12 +475,37 @@ describe('DesktopSurface: attaching to a running copy', () => {
     });
   }, 30_000);
 
-  it('opens an attached copy with no window open on an empty screen, without waiting for one', async () => {
-    const { surface } = await initialized({ runningCopies: [runningCopy()], listWindows: [ok([])] }, attach);
+  it('opens an attached copy that opens no window on the reopen event on an empty screen, without waiting for one', async () => {
+    const { surface, fake, logs } = await initialized({ runningCopies: [runningCopy()], reopen: [ok({ sent: true, window: false })], listWindows: [ok([])] }, attach);
     const started = Date.now();
     await surface.restart(operation());
     expect(Date.now() - started).toBeLessThan(5_000);
+    expect(last(fake, 'reopen')).toBe(fake.pid);
+    expect(logs.at(-1)).toBe('SpikeForm showed no window and opened none on the reopen event a click on its Dock icon sends; the session opens on an empty screen');
     expect((await surface.observe(operation(), undefined)).root.children ?? []).toEqual([]);
+  });
+
+  it('sends an attached copy with no window the reopen event, and opens on the window it shows', async () => {
+    const { surface, fake, logs } = await initialized({ runningCopies: [runningCopy()], reopen: [ok({ sent: true, window: true })] }, attach);
+    await surface.restart(operation());
+    expect(fake.of('reopen')).toHaveLength(1);
+    expect(logs.at(-1)).toBe('SpikeForm showed no window, so the session sent it the reopen event a click on its Dock icon sends, and it opened one in the background');
+    expect((await surface.observe(operation(), undefined)).root.children ?? []).not.toEqual([]);
+  });
+
+  it('opens on an empty screen and says why when the reopen event could not be sent', async () => {
+    const refused = failure('ACTION_NOT_SUPPORTED', 'not_delivered', '2 copies of dev.e2e.spike.form run, and the reopen event names the app by its bundle id, so it could reach another copy');
+    const { surface, logs } = await initialized({ runningCopies: [runningCopy()], reopen: [refused], listWindows: [ok([])] }, attach);
+    await surface.restart(operation());
+    expect(logs.at(-1)).toBe(
+      'SpikeForm shows no window, and the session could not send it the reopen event that opens one (2 copies of dev.e2e.spike.form run, and the reopen event names the app by its bundle id, so it could reach another copy); it opens on an empty screen',
+    );
+    expect((await surface.observe(operation(), undefined)).root.children ?? []).toEqual([]);
+  });
+
+  it('never sends the reopen event to a copy it launched', async () => {
+    const { fake } = await launched({}, attach);
+    expect(fake.of('reopen')).toEqual([]);
   });
 
   it('says which app is missing when the bundle id names none', async () => {

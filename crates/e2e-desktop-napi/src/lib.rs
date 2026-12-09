@@ -189,6 +189,14 @@ pub async fn running_copies(options: RunningOptions) -> Value {
     blocking(move || data(launch::running(options.path.as_deref(), options.bundle_id.as_deref())?)).await
 }
 
+/// Sends a running app that shows no window the reopen event, as a click on its Dock icon does, without bringing it
+/// forward, and waits a moment for the window it opens.
+#[napi(ts_return_type = "Promise<Envelope<Reopened>>")]
+pub async fn reopen(pid: i32, timeout_ms: f64) -> Value {
+    let deadline = deadline(timeout_ms);
+    blocking(move || data(launch::reopen(pid, deadline)?)).await
+}
+
 /// The windows of a process.
 #[napi(ts_return_type = "Promise<Envelope<readonly RawWindow[]>>")]
 pub async fn list_windows(pid: i32) -> Value {
