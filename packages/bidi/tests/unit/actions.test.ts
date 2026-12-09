@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { performAtPoint, performOnNode, typeText } from '../../src/actions.ts';
@@ -140,7 +141,7 @@ describe('setInputFiles on an attached browser', () => {
     expect(methods).not.toContain('input.setFiles');
     expect(payloads).toEqual([
       expect.objectContaining({
-        value: [expect.objectContaining({ value: [['name', { type: 'string', value: 'package.json' }], ['mimeType', { type: 'string', value: 'application/json' }], ['data', expect.anything()]] })],
+        value: [expect.objectContaining({ value: [['name', { type: 'string', value: 'package.json' }], ['mimeType', { type: 'string', value: 'application/json' }], ['data', { type: 'string', value: readFileSync(path.join(context.projectRoot, 'package.json')).toString('base64') }]] })],
       }),
     ]);
   });
