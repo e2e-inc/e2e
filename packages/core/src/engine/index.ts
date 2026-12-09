@@ -21,7 +21,8 @@
  * of silently demoting itself to a lower tier.
  */
 
-import { engineBrand, engineFixtures } from '../internal/brands.ts';
+import { engineBrand } from '../internal/brands.ts';
+import type { engineFixtures } from '../internal/brands.ts';
 import type { ComputedStyleProperty, ComputedStyleValues } from './computed-style.ts';
 import type { EngineFinishInfo, EnginePrepareInfo, EnginePrepareResult } from './lifecycle.ts';
 
@@ -275,12 +276,14 @@ export interface EngineFixtureContext {
   /** Mints a public locator from a raw expression (a platform selector, say). */
   locator(expression: LocatorExpression): Locator;
   /**
-   * The expression behind a test's locator, to build a new one on (a
-   * platform selector scoped inside it, say). Throws `INVALID_LOCATOR`
-   * naming `api` for a value that is not an e2e locator, or one made by
-   * another target's screen or another engine session.
+   * Mints a locator from an expression `build` makes on a test's locator
+   * (a platform selector scoped inside it, say). The new locator reads the
+   * screen `within` reads: a locator from a screen the test holds keeps that
+   * screen, even from a fixture that acts on the active one. Throws
+   * `INVALID_LOCATOR` naming `api` for a value that is not an e2e locator, or
+   * one made by another target's screen or another engine session.
    */
-  expressionOf(api: string, locator: Locator): LocatorExpression;
+  locatorWithin(api: string, within: Locator, build: (scope: LocatorExpression) => LocatorExpression): Locator;
   /** Mints a screen scope whose every query is wrapped by `scope` (a nested document, say). */
   screen(scope: (expression: LocatorExpression) => LocatorExpression): Screen;
   /**
@@ -514,7 +517,7 @@ export interface EngineInitInfo extends EngineHostIdentity {
   readonly headed: boolean;
   /**
    * True when the worker serves a live session that a coding agent drives
-   * (`e2e mcp`), and never for a test run (`e2e run`, `openHost`, a
+   * (`e2e mcp`), and never for a test run (`e2e run`, a
    * `launch()` host, or an `e2e mcp` session that runs a test first,
    * `open_session {test}`). An engine can offer a session what a test must not
    * do, such as driving an app the user already has open. Absent from a
@@ -935,7 +938,11 @@ export interface Engine {
    * every file navigation against that disk, so an engine whose surface
    * may read another one must not declare this, or must refuse such a
    * target in `validateApp` (`EngineAppCheckInfo.fileApp`). Without it the
-   * harness refuses a file `app.url` at config load.
+   * harness refuses a file `app.url` at config load. The harness checks
+   * only `EngineSnapshot.location`, so `observe` must report the location of
+   * the top-level document it read, and leave out a child document unless
+   * both the document read and the browser's URL for it after the read are
+   * the app's. A URL taken before the read decides nothing.
    */
   readonly fileApps?: boolean;
   /**

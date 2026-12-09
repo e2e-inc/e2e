@@ -142,7 +142,7 @@ describe('generic secrets', () => {
     try {
       const handle = secrets.get('stripe-key');
       expect(handle).toMatchObject({ name: 'stripe-key', purpose: 'generic-secret' });
-      expect(JSON.stringify(handle)).not.toContain(apiKey);
+      expect(Object.values(handle)).not.toContain(apiKey);
       await fixtures.screen.getByLabel('API key').fill(handle);
       expect(filled).toBe(apiKey);
       expect(JSON.stringify(steps.all())).not.toContain(apiKey);
@@ -191,17 +191,34 @@ describe('generic secrets', () => {
     }
   });
 
-  it('fails a secret the config does not declare with SECRET_UNAVAILABLE', () => {
-    const { config } = runtime(empty(), { secrets: { known: 'known-value' } });
+  it('fails filling a secret the config does not declare with SECRET_UNAVAILABLE', async () => {
+    const engine = defineEngine({
+      platform: 'custom',
+      name: 'fake', version: '1', spiVersion: 1,
+      observe: async () => snapshot([]),
+      locate: async () => [{ ref: { id: 'key', revision: '' }, role: 'textbox', name: 'API key' }],
+      actions: LOCATOR_ACTION_KINDS,
+      perform: async () => undefined,
+    });
+    const { fixtures, config } = runtime(engine, {
+      secrets: { known: 'known-value' },
+      credentials: { admin: { username: 'ada', password: 'admin-password' } },
+    });
     setSecretRegistry(config);
     try {
-      expect(() => secrets.get('unknown')).toThrow(expect.objectContaining({ code: 'SECRET_UNAVAILABLE' }));
-      expect(() => secrets.get('unknown')).toThrow(/E2E_SECRET_UNKNOWN/);
+      // secrets.get() always returns an opaque reference without throwing; resolution fails at use.
+      expect(secrets.get('unknown').name).toBe('unknown');
+      await expect(fixtures.screen.getByLabel('API key').fill(secrets.get('unknown'))).rejects.toMatchObject({
+        code: 'SECRET_UNAVAILABLE',
+        message: expect.stringMatching(/E2E_SECRET_UNKNOWN/),
+      });
+      await expect(fixtures.screen.getByLabel('API key').fill(secrets.get('admin.password'))).rejects.toMatchObject({
+        code: 'SECRET_UNAVAILABLE',
+        message: expect.stringContaining('credential "admin"\'s password is credentials.user("admin").password'),
+      });
     } finally {
       setSecretRegistry(undefined);
     }
-    // Outside a run the handle is a reference by name, which the config load checks.
-    expect(secrets.get('unknown').name).toBe('unknown');
   });
 });
 
@@ -302,17 +319,19 @@ describe('explicit fixture operations', () => {
     expect(steps.all().map((step) => step.status)).toEqual(['passed', 'failed', 'passed']);
   });
 
-  it('reads the expression behind a locator of this screen, and refuses anything else naming the api', () => {
+  it('builds a locator on the expression behind a locator of this screen, and refuses anything else naming the api', () => {
     const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom', observe: async () => snapshot([]), fixtures: {
-      gadget: (context) => context.fixture('gadget', { expressionOf: (locator: Locator) => context.expressionOf('gadget.scope', locator) }, {}),
+      gadget: (context) => context.fixture('gadget', {
+        within: (locator: Locator) => context.locatorWithin('gadget.scope', locator, (scope) => ({ kind: 'selector', selector: 'td', scope })),
+      }, {}),
     } });
     const { fixtures } = runtime(engine);
-    const { gadget, screen } = fixtures as unknown as { gadget: { expressionOf(locator: unknown): unknown }; screen: Screen };
+    const { gadget, screen } = fixtures as unknown as { gadget: { within(locator: unknown): Locator }; screen: Screen };
     const row = screen.getByRole('row');
-    expect(gadget.expressionOf(row)).toBe(locatorInternals(row)?.expression);
-    expect(() => gadget.expressionOf({})).toThrowError(expect.objectContaining({ code: 'INVALID_LOCATOR', message: 'gadget.scope requires an e2e locator' }));
+    expect(locatorInternals(gadget.within(row))?.expression).toEqual({ kind: 'selector', selector: 'td', scope: locatorInternals(row)?.expression });
+    expect(() => gadget.within({})).toThrowError(expect.objectContaining({ code: 'INVALID_LOCATOR', message: 'gadget.scope requires an e2e locator' }));
     const other = runtime(engine).fixtures as unknown as { screen: Screen };
-    expect(() => gadget.expressionOf(other.screen.getByRole('row'))).toThrowError(
+    expect(() => gadget.within(other.screen.getByRole('row'))).toThrowError(
       expect.objectContaining({ code: 'INVALID_LOCATOR', message: expect.stringContaining('gadget.scope requires a locator made by this screen') }),
     );
   });

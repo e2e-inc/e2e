@@ -50,7 +50,7 @@ export interface OperationContext {
   /**
    * Remaining operation budget when the call starts. A waiting call's last
    * locate or read can get more than its deadline leaves: as long as the
-   * slowest one it has seen.
+   * slowest one it has seen. Always finite, at most 2147483647 ms.
    */
   readonly timeoutMs: number;
   /** The run id. */
@@ -286,6 +286,14 @@ export interface SemanticNode {
    * outermost first. Absent for nodes in the main document.
    */
   readonly framePath?: readonly string[];
+  /**
+   * How many children the engine left out of `children` because they lie
+   * wholly out of view, such as the rows of a long list scrolled away: a
+   * scroll brings them into a later observation. Absent when the engine
+   * listed every child it read. The harness shows the count on the node's
+   * line, so a reader knows the list goes on.
+   */
+  readonly childrenOutOfView?: number;
   /** Child nodes. */
   readonly children?: readonly SemanticNode[];
 }

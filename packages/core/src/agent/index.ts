@@ -152,14 +152,12 @@ export function createAgentFixture(runtime: AgentContext): Agent {
     params: AgentParams | undefined,
     api: string,
   ): Readonly<Record<string, JsonValue>> | undefined => {
-    const { projected, templates } = validateParams(params, api);
+    const { projected, templates } = validateParams(params, api, runtime.config);
     return projected === undefined ? undefined : redactParams(projected, templates, runtime.redact, api).params;
   };
 
   const agent: Agent = {
-    // The rest parameter exists only to catch the pre-0.8 three-argument call.
-    act: (instruction, options, ...legacy: readonly unknown[]) =>
-      runActStep(runtime, instruction, options, legacy.length),
+    act: (instruction, options) => runActStep(runtime, instruction, options),
     waitFor(condition, options) {
       rejectUnknownOptions('agent.waitFor', options, WAIT_FOR_KEYS);
       const params = judgmentParams(options?.params, 'agent.waitFor');

@@ -683,8 +683,13 @@ await expect(browser.locator('td.price', { within: row })).toHaveText('$12');
   the first price of all rows, one element, as in Playwright.
 - A leading `//`, `:scope`, and `xpath=..` start at that element, as in
   Playwright.
-- `within` is any locator from `screen` or `browser`, filtered or not. One
-  from `frameLocator` keeps its frame, so the result is inside that frame.
+- The locator reads the screen `within` reads. A `within` from `screen`, or
+  from a screen that `context.screens()` or `context.waitForScreen()` gave
+  you, keeps that screen while another tab is active. One from `browser`
+  reads the active tab.
+- `within` is any locator from a screen of this test or from `browser`,
+  filtered or not. One from `frameLocator` keeps its frame, so the result is
+  inside that frame.
 - Under a `within` inside a closed shadow root, a `:scope` combinator
   (`:scope > li`) on the root's direct child matches nothing. Use `li` or
   `xpath=./li` there.
@@ -692,7 +697,7 @@ await expect(browser.locator('td.price', { within: row })).toHaveText('$12');
 | Throws | When |
 | --- | --- |
 | `INVALID_LOCATOR` | An empty selector, or a `*` capture before the last part (`*css=article >> text=Hello`). |
-| `INVALID_LOCATOR` | `within` is not an e2e locator from this test's `screen` or `browser`, or the options have another key. |
+| `INVALID_LOCATOR` | `within` is not an e2e locator from a screen of this test or from `browser`, comes from another screen than the one whose `locator` you call (`browser.locator` takes any), or the options have another key. |
 | `INVALID_LOCATOR` | The second argument is not an options object, as in `selectors.map(browser.locator)`, which passes the index. |
 | `UNSUPPORTED_CAPABILITY` | `within` is a `getByDisplayValue` query, when the locator resolves. |
 
@@ -1590,6 +1595,11 @@ export interface BrowserLease {
 attempt id for a per-attempt lease, the run's environment, an abort signal,
 and a `log` that reaches the reporter. Read tokens from `request.env`, not
 `process.env`.
+
+From `@e2e-dev/smol` 0.1.5, calling `smol().acquire()` directly for a per-attempt
+lease without `request.attemptId` fails before the provider starts a machine.
+Earlier versions use a timestamp when the ID is missing. The web engine supplies
+the ID when it requests a per-attempt lease.
 
 A lease is JSON data. `release` gets back the object `acquire` returned, so
 a provider can keep its own fields on it. Only `id`, `cdpEndpoint`, and

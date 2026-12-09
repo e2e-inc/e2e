@@ -23,7 +23,7 @@ import { SoftFailures } from '@e2e-dev/core/lib/expect/soft';
 import {
   classifyError, ConfigurationError, E2EError, InfrastructureError, serializeError, TestError, TestTimeoutError, type ErrorPhase, type SerializedError,
 } from '@e2e-dev/core/lib/internal/errors';
-import type { ExpectedFailureInfo } from '@e2e-dev/core/lib/internal/expected-failure';
+import { lateExpectedFailureError, type ExpectedFailureInfo } from '@e2e-dev/core/lib/internal/expected-failure';
 import { attemptStep, isRuntimeSkip, type CaughtRuntimeSkip } from '../internal/skip.ts';
 import { settleExpectedFailure } from './expected-failure.ts';
 import { withAbort, withTimeout } from '@e2e-dev/core/lib/internal/time';
@@ -111,8 +111,8 @@ export async function selectStandaloneTest(
     const agents = [pair, ...otherAgents].map((each) => `"${each.agent}"`).join(', ');
     throw unsupported(`${named} runs as agents ${agents}; a session runs one, so run it with npx e2e run`);
   }
-  const file = collection.files.find((candidate) => candidate.file === pair.test.file);
-  if (file === undefined) throw new ConfigurationError('NO_TESTS', `the file of ${named} was not collected`);
+  // Selection pairs only the tests of collected files.
+  const file = collection.files.find((candidate) => candidate.file === pair.test.file)!;
   return { pair, file };
 }
 
@@ -160,7 +160,6 @@ export interface StandaloneTestOutcome {
 }
 
 export interface StandaloneTestRun {
-  readonly test: StandaloneTest;
   /** Runs the test's hooks and body, once; the attempt stays where the body stopped. */
   run(): Promise<StandaloneTestOutcome>;
   /**
@@ -239,12 +238,12 @@ export function createStandaloneTestRun(env: StandaloneTestEnvironment, test: St
   };
   const operation = (signal: AbortSignal, timeoutMs: number): OperationContext => ({ signal, timeoutMs, runId: env.runId, attemptId, origin: 'test' });
 
-  const execute = async (): Promise<{ started: Started | undefined; outcome: StandaloneTestOutcome }> => {
+  const execute = async (): Promise<{ started: Started; outcome: StandaloneTestOutcome }> => {
     const startedMs = Date.now();
     const { pair } = test;
     const realm = executor.realms.adopt(test.file.registration, test.file);
-    const registered = findRegistered(realm, pair.test);
-    if (registered === undefined) throw new ConfigurationError('COLLECTION_ERROR', `test ${pair.test.id} is no longer registered by ${pair.test.file}`);
+    // The realm adopts the registration collection made the test from.
+    const registered = findRegistered(realm, pair.test)!;
     const secondaryErrors: SerializedError[] = [];
     let failure: E2EError | undefined;
     let failurePhase: RunPhase = 'beforeAll';
@@ -295,7 +294,6 @@ export function createStandaloneTestRun(env: StandaloneTestEnvironment, test: St
       publishAttempt(
         {
           attemptId,
-          owner: 'host',
           testKind: 'test',
           assertionTimeout: config.assertionTimeout,
           toPass: config.toPass,
@@ -303,7 +301,6 @@ export function createStandaloneTestRun(env: StandaloneTestEnvironment, test: St
           step: attemptStep(steps, budget),
           budget,
           soft,
-          polls,
           expectFailure: (reason) => (expectedFailure ??= reason),
           setTimeout: (update) => {
             if (phase !== 'beforeEach' && phase !== 'body') return 'teardown';
@@ -408,7 +405,7 @@ export function createStandaloneTestRun(env: StandaloneTestEnvironment, test: St
       evidence = await captureFailureEvidence({
         session: env.session,
         error: failure,
-        // A hosted attempt takes in no session beside its own.
+        // An e2e mcp test attempt takes in no session beside its own.
         ownStep: true,
         ledger: sessionLedger(env.session, config.allSecrets),
         config,
@@ -453,7 +450,6 @@ export function createStandaloneTestRun(env: StandaloneTestEnvironment, test: St
   };
 
   const run = (): Promise<StandaloneTestOutcome> => {
-    if (ran !== undefined) return Promise.reject(new ConfigurationError('WORKER_PROTOCOL', 'the session already ran its test'));
     const executed = takeTurn(async () => {
       // A session closed or cancelled while it waited for its turn runs none of the test's code.
       if (tearingDown !== undefined || env.signal.aborted) throw new InfrastructureError('CANCELLED', 'the session ended before its test ran');
@@ -461,7 +457,7 @@ export function createStandaloneTestRun(env: StandaloneTestEnvironment, test: St
       lastTest = test.pair.test.titlePath.join(' › ');
       try {
         const result = await inLoadOf(test.file.registration, execute);
-        if (result.started !== undefined) liveRuns.push(self);
+        liveRuns.push(self);
         return result;
       } finally {
         strayInTurn = undefined;
@@ -487,8 +483,9 @@ export function createStandaloneTestRun(env: StandaloneTestEnvironment, test: St
         const leaveWorkerFixtures = started.fixtures?.enter();
         try {
           publishAttempt({
-            attemptId, owner: 'host', testKind: 'test', assertionTimeout: config.assertionTimeout, toPass: config.toPass,
-            budget, soft, polls: new PollScope('the test teardown'), setTimeout: () => 'teardown',
+            attemptId, testKind: 'test', assertionTimeout: config.assertionTimeout, toPass: config.toPass,
+            budget, soft, setTimeout: () => 'teardown',
+            expectFailure: () => { throw lateExpectedFailureError(); },
             step: attemptStep(steps, budget),
             recordSecondaryError: (error) => { retryErrors.push(serialize(error, 'afterEach')); },
           }, publication.signal);
@@ -520,5 +517,5 @@ export function createStandaloneTestRun(env: StandaloneTestEnvironment, test: St
     return tearingDown;
   };
 
-  return { test, run, teardown };
+  return { run, teardown };
 }

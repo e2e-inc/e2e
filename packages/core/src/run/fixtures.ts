@@ -28,7 +28,7 @@ import type { AttemptBudget } from './budget.ts';
 import { LocatorEngine } from '../locator/engine.ts';
 import {
   createLocator,
-  ownedLocator,
+  joinedLocator,
   createScopedScreen,
   type ScreenContext,
   type SecretResolver,
@@ -49,7 +49,19 @@ export interface ArtifactSink {
     options?: ArtifactRegistration,
   ): string;
   /** Registers a video a hosted service keeps, by URL, and returns its report artifact ID; nothing is read or stored. */
-  link(url: string, options: { readonly mediaType: string; readonly startedAt: string; readonly actor?: string | undefined }): string;
+  link(url: string, options: ArtifactLink): string;
+}
+
+/** What a video a hosted service keeps is, beside its URL. */
+export interface ArtifactLink {
+  readonly mediaType: string;
+  readonly startedAt: string;
+  /** The session that produced it when it is not the test's own; see `StepRecord.actor`. */
+  readonly actor?: string | undefined;
+  /** The step that produced it, when not the recorder's currently running own step. */
+  readonly stepId?: string | undefined;
+  /** A video `app.startRecording` recorded, which the sink tells its owner of (`onRecordingLink`). */
+  readonly recording?: boolean;
 }
 
 /** Facts about a produced artifact its file does not carry. */
@@ -109,7 +121,7 @@ export interface AttemptEnvironment {
  *   (`made-contexts.ts`), and it closes with the test.
  * - `made`: a context `context.create()` made, with the key its files are
  *   named after (`MadeContexts`) and what closes it.
- * - `none`: a suite hook, an `e2e mcp` session, an `openHost` host. No test
+ * - `none`: a suite hook or an `e2e mcp` session. No test
  *   attempt could own a made context, so `create()` refuses.
  * - `session`: a session a `launch()` host opens. Its `context` is a
  *   `SessionContext`, without `agent`, `create`, and `close`: an agent there
@@ -186,7 +198,7 @@ export function createScreenContext(wiring: ScreenWiring): ScreenContext {
 export function createFixtures(environment: AttemptEnvironment): AttemptFixtures {
   const ledger = sessionLedger(environment.session, environment.config.allSecrets);
   const secrets: SecretResolver = {
-    resolve: (secret) => resolveSecretValue(secret, environment.config.allSecrets, ledger),
+    resolve: (secret) => resolveSecretValue(secret, environment.config, ledger),
   };
 
   const screenContext = createScreenContext({
@@ -245,10 +257,13 @@ export function createFixtures(environment: AttemptEnvironment): AttemptFixtures
       );
     }
     environment.models.preflight(resolved, name);
+    // One object for both, so `resolveAgentTools` resolves the tools once for the model loop and replay.
+    const services = environment.services ?? {};
+    const tools = () => resolveAgentTools(resolved.tools, services, `agents.${name}`);
     const selection: AgentSelection = {
       name,
       config: resolved,
-      executor: resolved.executor ?? lazyBuiltInAgent(resolved, () => resolveAgentTools(resolved.tools, environment.services ?? {}, `agents.${name}`)),
+      executor: resolved.executor ?? lazyBuiltInAgent(resolved, tools),
       // The built-in agent's assertions go to the judgment tier, so a
       // configured `judge` judges them. Only a custom executor judges its
       // own assertions through `runStep`.
@@ -259,6 +274,7 @@ export function createFixtures(environment: AttemptEnvironment): AttemptFixtures
       // on its first call, unless the executor answers judgments itself.
       judge: lazily(() => environment.models.judge(resolved, name, environment.attempt)),
       agentContext: joinAgentContext(resolved.context, environment.agentContext),
+      ...(resolved.executor === undefined ? { tools } : {}),
     };
     selections.set(name, selection);
     return selection;
@@ -365,8 +381,8 @@ type CoreFixture<Value> = {
   readonly scope: CoreFixtureScope;
   /**
    * Whether a session a `launch()` host opens holds it. Not what belongs to
-   * a test, or to what only `e2e run`, `e2e explore`, `e2e mcp`, and
-   * `openHost` start; `context` is test-scoped and held all the same, since
+   * a test, or to what only `e2e run`, `e2e explore`, and `e2e mcp` start;
+   * `context` is test-scoped and held all the same, since
    * `screen` stays on the first screen and the others are reached through
    * it, without its `agent`, `create`, and `close`.
    */
@@ -591,7 +607,7 @@ export function createEngineFixtures(environment: EngineFixtureEnvironment): Rea
     attemptId: environment.attemptId,
     config,
     steps: environment.steps,
-    secrets: { resolve: (secret) => resolveSecretValue(secret, config.allSecrets, ledger) },
+    secrets: { resolve: (secret) => resolveSecretValue(secret, config, ledger) },
     artifacts: environment.artifacts,
     redaction: ledger,
     appOrigin: target.app.base?.origin,
@@ -660,7 +676,10 @@ function fixtureContext(
       steps.attachArtifact(environment.artifacts.register(kind, relativePath)),
     attachViewport: (viewport) => steps.attachViewport(viewport),
     locator: (expression) => createLocator(screenContext, expression),
-    expressionOf: (api, locator) => ownedLocator(screenContext, locator, api).expression,
+    locatorWithin: (api, within, build) => {
+      const scope = joinedLocator(screenContext, within, api);
+      return createLocator(scope.context, build(scope.expression));
+    },
     screen: (wrap) => createScopedScreen(screenContext, wrap),
     expectable<T extends object, E extends object>(target: T, factory: () => E): T & Expectable<E> {
       let surface: E | undefined;
