@@ -59,6 +59,14 @@ export interface WorkerPolicy<Sessions extends EngineSessions = EngineSessions> 
   readonly liveSession?: boolean;
   /** The worker's engine sessions, given where its results go. */
   sessions(options: EngineSessionsOptions & { readonly artifactsRoot: string }): Sessions;
+  /**
+   * Whether a failed teardown still gives the engine instance back. A core
+   * host keeps it: its isolation is uncertain, so no later host may reuse
+   * it. `e2e mcp` gives it back, since its next `open_session` is the retry.
+   */
+  readonly releasesEngineAfterFailedTeardown?: boolean;
+  /** The error when another worker owns the engine instance; `WORKER_PROTOCOL` by default. */
+  engineInUse?(): Error;
 }
 
 /**
@@ -84,8 +92,9 @@ function owners(): WeakSet<object> {
 }
 
 /** No host may drive an engine instance another host owns. */
-function refuseOwnedEngine(engine: object): void {
-  if (owners().has(engine)) throw new InfrastructureError('WORKER_PROTOCOL', 'the engine instance already belongs to an e2e host');
+function refuseOwnedEngine(engine: object, inUse: (() => Error) | undefined): void {
+  if (!owners().has(engine)) return;
+  throw inUse?.() ?? new InfrastructureError('WORKER_PROTOCOL', 'the engine instance already belongs to an e2e host');
 }
 
 /** A standalone worker owns its engine from before prepare until its teardown settles cleanly. */
@@ -123,7 +132,7 @@ export async function openWorker<Sessions extends EngineSessions>(
   const runId = uuidv7();
   const grade = validateEngine(target);
   for (const message of recordingNotices([{ target, pairs: [] }], new Map([[target.name, grade]]))) notice(target.name, message);
-  refuseOwnedEngine(target.engine);
+  refuseOwnedEngine(target.engine, policy.engineInUse);
   const releaseEngine = claimEngine(target.engine);
   const engines = new PreparedEngines();
   const layout = outputLayout(config.output);
@@ -158,8 +167,7 @@ export async function openWorker<Sessions extends EngineSessions>(
       } catch (cause) { teardownFailure(cause); }
       try { await processes?.stop(teardownFailure); } catch (cause) { teardownFailure(cause); }
       try { sessionStore.cleanup(); } catch (cause) { teardownFailure(cause); }
-      // Failed worker teardown cannot prove this same engine is safe to reuse.
-      if (!teardownFailed) releaseEngine();
+      if (!teardownFailed || policy.releasesEngineAfterFailedTeardown === true) releaseEngine();
     })();
     return tearingDown;
   };

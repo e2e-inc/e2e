@@ -6,7 +6,7 @@
 
 import { createAgentCacheContext } from '@e2e-dev/core/lib/cache/context';
 import { storedRecordingsFor } from '@e2e-dev/core/lib/cache/rekeyed';
-import type { SerializedError } from '@e2e-dev/core/lib/internal/errors';
+import { ConfigurationError, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import { createFixtures } from '@e2e-dev/core/lib/run/fixtures';
@@ -46,6 +46,12 @@ export async function openStandaloneAttempt(options: StandaloneAttemptOptions): 
     host = await openWorker(options, {
       // A session that runs a collected test first is a test run: the test must not reach what only a live session may.
       liveSession: test === undefined,
+      releasesEngineAfterFailedTeardown: true,
+      // `SessionHost` refuses an engine another session drives before this, so only a `launch()` host can own it here.
+      engineInUse: () => new ConfigurationError(
+        'ENGINE_IN_USE',
+        `a launch() host from @e2e-dev/core in this process is driving the engine instance of target "${target.name}"; close that host first`,
+      ),
       sessions: (sessionOptions) => {
         executor = new TargetExecutor({ ...sessionOptions, isolated: false });
         return executor;

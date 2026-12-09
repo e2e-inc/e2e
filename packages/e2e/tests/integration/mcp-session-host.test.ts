@@ -492,6 +492,35 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     expect(fake.stats()).toMatchObject({ attemptsStarted: 2, attemptsEnded: 2, disposes: 2 });
   });
 
+  it('opens the next session on a shared engine whose last teardown failed', async () => {
+    let disposes = 0;
+    const fake = createFakeEngine({
+      onDispose: () => {
+        if (disposes++ === 0) throw new Error('dispose failed');
+      },
+    });
+    const shared = host(() => fake);
+    await shared.open({});
+    expect(await shared.close('done')).toContain('dispose failed');
+    expect(await shared.open({})).toContain('\n\nScreen: revision ');
+    await shared.close('done');
+    expect(fake.stats()).toMatchObject({ inits: 2, disposes: 2 });
+  });
+
+  it('refuses a session on an engine instance a launch() host in the process drives, as ENGINE_IN_USE', async () => {
+    const fake = createFakeEngine();
+    const { launch } = await import('@e2e-dev/core');
+    const owner = await launch(fake.engine, { app: FAKE_APP, cwd: dir, env: {}, handleSignals: false });
+    try {
+      await expect(host(() => fake).open({})).rejects.toMatchObject({
+        code: 'ENGINE_IN_USE',
+        message: 'a launch() host from @e2e-dev/core in this process is driving the engine instance of target "kiosk"; close that host first',
+      });
+    } finally {
+      await owner.close();
+    }
+  });
+
   it('redacts a secret an engine error carries from the cleanup line of close_session and the shutdown summary', async () => {
     const fake = createFakeEngine({
       onEndAttempt: () => {
