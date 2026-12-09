@@ -23,8 +23,9 @@ class ProviderVideo {
     const attempt = this.surface.attemptContext();
     const record = attempt === undefined ? undefined : this.surface.remote?.recorder(attempt.attemptId);
     if (attempt === undefined || record === undefined) throw new EngineError('INVALID_STATE', 'video starts inside an attempt on a browser its provider records', { retryable: false });
-    // A recording an earlier attempt left running is ended first: two never overlap.
-    await this.stop(operation).catch(() => undefined);
+    // A recording an earlier attempt left running is ended first: two never overlap. A stop that fails fails the start
+    // and keeps that recording's handle, which a new one would otherwise replace with nothing left to stop it.
+    await this.stop(operation);
     const stopLate = (late: LeaseRecording): Promise<unknown> => this.end(late, attempt.artifactsDir, AbortSignal.timeout(LATE_STOP_MS)).catch(() => undefined);
     let starting: Promise<LeaseRecording> | undefined;
     let recording: LeaseRecording;
