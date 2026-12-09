@@ -225,10 +225,17 @@ matches, as Playwright's chained locators do: XPath starts at that element,
 every element a CSS selector names must be inside it, and `nth=` counts the
 matches of all of them together.
 
-A locator reads every element of the page each time it looks, so it finds
-an element however deep in a large page it is, and a `screen` query that
-matches nothing reads as absent at once. On a very large page each look
-takes longer: about a second for 60,000 elements.
+A locator built from selectors, `nth()`, `or()`, `filter()`, and
+`getByTestId()` reads only the elements its selectors and test ids name, so
+`toHaveCount(0)` for a missing element answers at once on any page. The
+trace keeps no screen for an assertion step whose locator read only those;
+the screen an action leaves is kept.
+
+A locator with a role, text, label, placeholder, or value query, or a
+frame, reads every element of the page each time it looks, so it finds an
+element however deep in a large page it is, and a `screen` query that
+matches nothing reads as absent at once. On a very large page each such
+look takes longer: about a second for 60,000 elements.
 
 The engine's page code reads the JavaScript built-ins (`Map`, `JSON`,
 `Event`, and the DOM classes it tests elements against) as they were before
