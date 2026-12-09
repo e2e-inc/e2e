@@ -70,7 +70,7 @@ test.describe('page keyboard', { platforms: ['web'], tags: ['playwright'] }, () 
   });
 
   test('should not type text with Alt modifier', async ({ browser }) => {
-    test.fail(onBidiFirefox, 'a key pressed while Alt is held still types its character on Firefox');
+    test.fail(onBidiFirefox && isMac, 'on macOS, a key pressed while Alt is held still types its character on Firefox');
     await browser.goto(content('<input><textarea></textarea><div contenteditable></div>'));
     for (const locator of [browser.locator('input'), browser.locator('textarea'), browser.locator('div')]) {
       await locator.focus();
@@ -113,7 +113,7 @@ test.describe('page keyboard', { platforms: ['web'], tags: ['playwright'] }, () 
   });
 
   test('should report shiftKey', async ({ browser }) => {
-    test.fail(onBidiFirefox, 'a key pressed while Alt is held still types its character on Firefox, so a keypress follows the keydown');
+    test.fail(onBidiFirefox && isMac, 'on macOS, a key pressed while Alt is held still types its character on Firefox, so a keypress follows the keydown');
     await browser.goto('/input/keyboard.html');
     const keyboard = browser.keyboard;
     const codeForKey = { 'Shift': 16, 'Alt': 18, 'Control': 17 };
