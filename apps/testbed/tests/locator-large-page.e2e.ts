@@ -10,6 +10,9 @@ import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 import { content } from './helpers.ts';
 
+/** Reading all 60,000 items takes seconds on a slow CI runner; these checks are about what is found, not how fast. */
+const READ_ALL_MS = 30_000;
+
 /** A page of 60,000 list items. */
 const LARGE = content(`
   <ul id="list"></ul>
@@ -30,10 +33,10 @@ test.describe('locators on a large page', () => {
 
   test('an element past the first 50,000 is found', async ({ browser, screen }) => {
     await browser.goto(LARGE);
-    await expect(browser.locator('li')).toHaveCount(60_000, { timeout: 5_000 });
-    await expect(browser.locator('li').nth(55_000)).toHaveText('item 55000', { timeout: 5_000 });
-    await expect(screen.getByText('item 59999', { exact: true })).toBeVisible({ timeout: 5_000 });
-    await expect(screen.getByRole('listitem').last()).toHaveText('item 59999', { timeout: 5_000 });
+    await expect(browser.locator('li')).toHaveCount(60_000, { timeout: READ_ALL_MS });
+    await expect(browser.locator('li').nth(55_000)).toHaveText('item 55000', { timeout: READ_ALL_MS });
+    await expect(screen.getByText('item 59999', { exact: true })).toBeVisible({ timeout: READ_ALL_MS });
+    await expect(screen.getByRole('listitem').last()).toHaveText('item 59999', { timeout: READ_ALL_MS });
   });
 
   test('a screen query with no match reads absent at once', async ({ browser, screen }) => {
