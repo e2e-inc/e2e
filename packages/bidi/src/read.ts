@@ -576,22 +576,14 @@ class NarrowMiss extends Error {
 
 /**
  * The selectors of a scoped selector run in turn, as the page runs them
- * from the document (`Narrow.chains`): a position or a filter on a scope
- * keeps some of its source's matches, so the chain runs from all of them,
- * which reaches at least what the scope's matches reach for a plain CSS
- * selector. Undefined for a scope that is no selector chain.
+ * from the document (`Narrow.chains`); undefined when a scope is no
+ * selector. A chain from a position or a filter is left out: run from all
+ * of its source's matches, it could cost far more than the locate, so the
+ * locate reads the whole page when that chain finds an element.
  */
 function chainOf(part: LocatorExpression): string[] | undefined {
-  switch (part.kind) {
-    case 'selector':
-      if (part.scope === undefined) return [part.selector];
-      return chainOf(part.scope)?.concat(part.selector);
-    case 'index':
-    case 'filter':
-      return chainOf(part.source);
-    default:
-      return undefined;
-  }
+  if (part.kind !== 'selector') return undefined;
+  return part.scope === undefined ? [part.selector] : chainOf(part.scope)?.concat(part.selector);
 }
 
 /**
