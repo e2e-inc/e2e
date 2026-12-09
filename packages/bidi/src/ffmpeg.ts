@@ -13,7 +13,7 @@ import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } f
 import os from 'node:os';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
-import { InfrastructureError } from '@e2e-dev/core/engine';
+import { InfrastructureError, raceAbort } from '@e2e-dev/core/engine';
 import { unsupported } from './errors.ts';
 import { cacheRoot } from './install/builds.ts';
 
@@ -60,19 +60,23 @@ export async function ensureFfmpeg(env: Env, signal: AbortSignal): Promise<strin
   const platform = process.platform === 'win32' ? 'win32-x64' : `${process.platform}-${process.arch}`;
   const sha256 = SHA256[platform];
   if (sha256 === undefined) throw unsupported(`recording video needs an ffmpeg with libvpx-vp9, and none is pinned for ${platform}: set E2E_FFMPEG_PATH`);
-  downloading ??= download(platform, sha256, cached, signal).finally(() => {
+  // The download is every waiting caller's, so no one caller's signal ends it: each stops waiting on its own.
+  downloading ??= download(platform, sha256, cached).finally(() => {
     downloading = undefined;
   });
-  return await downloading;
+  return await raceAbort(downloading, signal, 'downloading ffmpeg');
 }
 
-async function download(platform: string, sha256: string, target: string, signal: AbortSignal): Promise<string> {
+/** How long the shared download may take, since no caller's signal bounds it. */
+const DOWNLOAD_MS = 10 * 60_000;
+
+async function download(platform: string, sha256: string, target: string): Promise<string> {
   const url = `https://github.com/eugeneware/ffmpeg-static/releases/download/${BUILD}/ffmpeg-${platform}.gz`;
   const failed = (why: string, cause?: unknown): InfrastructureError =>
     new InfrastructureError('BROWSER_INSTALL_FAILED', `downloading ffmpeg for video recording from ${url} failed: ${why}; set E2E_FFMPEG_PATH to an ffmpeg with libvpx-vp9`, cause === undefined ? {} : { cause });
   let archive: Buffer;
   try {
-    const response = await fetch(url, { signal, redirect: 'follow' });
+    const response = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_MS), redirect: 'follow' });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     archive = Buffer.from(await response.arrayBuffer());
   } catch (cause) {
