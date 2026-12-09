@@ -49,15 +49,14 @@ const routingSlot = realmSlot<OutputRouting>('e2e.process-output.routing.v1');
 /** One process dispatcher preserves redaction for asynchronous work that outlives a suite. */
 function routing(): OutputRouting {
   const streams = { stdout: process.stdout, stderr: process.stderr } as const;
-  let state = routingSlot.get(process);
-  if (state === undefined) {
-    const bound = (): Record<OutputStream, TerminalWrite> => ({
-      stdout: streams.stdout.write.bind(streams.stdout),
-      stderr: streams.stderr.write.bind(streams.stderr),
-    });
-    state = { scope: new AsyncLocalStorage(), terminal: bound(), direct: bound(), dispatchers: {}, process: undefined };
-    routingSlot.set(process, state);
-  }
+  const existing = routingSlot.get(process);
+  const state: OutputRouting = existing ?? {
+    scope: new AsyncLocalStorage(),
+    terminal: {} as Record<OutputStream, TerminalWrite>,
+    direct: {} as Record<OutputStream, TerminalWrite>,
+    dispatchers: {},
+    process: undefined,
+  };
   const { direct } = state;
 
   for (const name of ['stdout', 'stderr'] as const) {
@@ -101,6 +100,7 @@ function routing(): OutputRouting {
     streams[name].write = dispatch;
   }
 
+  if (existing === undefined) routingSlot.set(process, state);
   return state;
 }
 

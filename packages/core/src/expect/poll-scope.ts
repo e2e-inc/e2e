@@ -95,7 +95,7 @@ interface PollOwner {
   /** Set inside one `expect.poll` read or `toPass` block: the steps it calls are part of the poll or block, which `e2e run --step` never holds. */
   readonly reading?: true;
   /** Signal for cancelling steps when a poll read or `toPass` try is cut short. */
-  readonly readSignal?: AbortSignal | undefined;
+  readonly readSignal?: AbortSignal;
   /** Set for work that outlives the test it started in, a worker fixture: what it opens is its own to end. */
   readonly outlives?: true;
 }
@@ -103,7 +103,7 @@ interface PollOwner {
 /** The runner's async context, shared through `globalThis` so a test module's copy of `expect` reads it. */
 interface PollScopes {
   current(): PollScope | undefined;
-  read<T>(run: () => T, signal?: AbortSignal): T;
+  read<T>(run: () => T, signal: AbortSignal): T;
   reading(): boolean;
   readSignal(): AbortSignal | undefined;
   outlives(): boolean;

@@ -467,15 +467,6 @@ describe('expect.poll in a poll scope', () => {
     }
   });
 
-  it('marks a read from an older expect copy that supplies no signal', () => {
-    const slot = realmSlot<{ read<T>(run: () => T): T }>(pollScopesBrand);
-    runInPollScope(new PollScope('the test body'), () => {
-      const runner = slot.get(globalThis);
-      if (runner === undefined) throw new Error('expected the running scope');
-      runner.read(() => vexpect(insidePollRead()).toBe(true));
-    });
-  });
-
   it('keeps the same cancellation signal inside a read until the phase changes', () => {
     const phase = new AbortController();
     const read = new AbortController();

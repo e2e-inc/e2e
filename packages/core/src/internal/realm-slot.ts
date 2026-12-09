@@ -53,19 +53,22 @@ function claimVersion(): void {
   try {
     const require = createRequire(import.meta.url);
     const manifest = require.resolve('../../package.json');
-    loaded = { version: (require(manifest) as { version: string }).version, root: path.dirname(manifest) };
+    const read = require(manifest) as { name?: unknown; version?: unknown };
+    if (read.name !== '@e2e-dev/core' || typeof read.version !== 'string') return;
+    loaded = { version: read.version, root: path.dirname(manifest) };
   } catch {
     // A bundle has no manifest beside it to read.
     return;
   }
   const slot = realmSlot<LoadedCopy>('e2e.loadedVersion.v1');
-  const first = slot.get(globalThis);
-  if (first === undefined) slot.set(globalThis, loaded);
+  const first = slot.get(process);
+  if (first === undefined) slot.set(process, loaded);
   else if (first.version !== loaded.version) {
     throw new ConfigurationError(
       'INVALID_CONFIG',
       `@e2e-dev/core ${loaded.version} (${loaded.root}) was loaded into a process that already runs @e2e-dev/core ${first.version} (${first.root}). ` +
-        "Install one version of e2e and @e2e-dev/core for the project and every package it loads (`npm ls e2e @e2e-dev/core` lists them), and run the project's own e2e.",
+        "Install one version of e2e and @e2e-dev/core for the project and every package it loads (`npm ls e2e @e2e-dev/core` lists them), and run the project's own e2e" +
+        ` (for e2e mcp, refresh ~/.e2e/engines with e2e@${first.version} @e2e-dev/core@${first.version}).`,
     );
   }
 }
