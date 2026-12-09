@@ -108,6 +108,8 @@ export class NavigationWatch {
 
 /** Resolves when `pending` does or after `ms`, whichever comes first; rejects when `signal` aborts. */
 async function raced(pending: Promise<void>, ms: number, signal: AbortSignal): Promise<void> {
+  // An abort before the wait fires no listener: it fails at once, as one during the wait does.
+  if (signal.aborted) await sleep(0, signal);
   const stop = new AbortController();
   const onAbort = (): void => { stop.abort(signal.reason); };
   signal.addEventListener('abort', onAbort, { once: true });

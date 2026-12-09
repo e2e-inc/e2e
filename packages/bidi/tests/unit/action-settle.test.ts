@@ -40,6 +40,17 @@ describe('the wait after an agent action', () => {
     expect(Date.now() - began).toBeLessThan(1_000);
   });
 
+  it('fails at once when the step was cancelled before the wait for a navigation started', async () => {
+    const { watch, emit } = await watched();
+    const since = watch.mark();
+    emit('browsingContext.navigationStarted', navigation('tab', 'n1'));
+    const cancelled = new AbortController();
+    cancelled.abort();
+    const began = Date.now();
+    await expect(watch.settle('tab', since, 10, 5_000, cancelled.signal)).rejects.toThrow();
+    expect(Date.now() - began).toBeLessThan(1_000);
+  });
+
   it("waits for the DOM of a navigation the action started, past the grace", async () => {
     const { watch, emit } = await watched();
     const since = watch.mark();
