@@ -87,7 +87,10 @@ export function sameRects(a: readonly Rect[] | undefined, b: readonly Rect[]): b
  * out of view (`childrenOutOfView`) are all it would match in the whole
  * window. Every item left out is hidden, so an expression whose matches are
  * never hidden (a role query, or one asked to be `visible`) misses none of
- * them; nor does an index or a union of such expressions. A filter on what a
+ * them, when its scope, if any, is whole too: a scope's missed match could
+ * change which nodes the query searches (the first match of a text scope
+ * could be an item left out). Nor does an index or a union of such
+ * expressions miss one. A filter on what a
  * node holds is whole only when none of its candidates holds a list with
  * items left out. Any other expression (a text or test id query, which match
  * hidden nodes, or a selector) could miss one.
@@ -95,7 +98,10 @@ export function sameRects(a: readonly Rect[] | undefined, b: readonly Rect[]): b
 export function wholeInReadWithItemsOutOfView(expression: LocatorExpression, root: SemanticNode): boolean {
   switch (expression.kind) {
     case 'query':
-      return expression.query.kind === 'role' || expression.query.visible === true;
+      return (
+        (expression.query.kind === 'role' || expression.query.visible === true) &&
+        (expression.scope === undefined || wholeInReadWithItemsOutOfView(expression.scope, root))
+      );
     case 'index':
       return wholeInReadWithItemsOutOfView(expression.source, root);
     case 'union':

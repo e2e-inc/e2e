@@ -842,15 +842,18 @@ describe('DesktopSurface: reading', () => {
     await expect(surface.locate(role('row'), operation())).resolves.toHaveLength(1);
     await expect(surface.locate(role('row', 'Safari'), operation())).resolves.toHaveLength(0);
     await expect(surface.locate({ kind: 'filter', source: role('row'), hasText: { kind: 'string', value: 'Finder', exact: false } }, operation())).resolves.toHaveLength(1);
-    // A text query matches hidden nodes, so an item left out could be one more match, even beside one on screen; so could a filter on what the table holds.
+    await expect(surface.locate({ ...role('row'), scope: role('table') }, operation())).resolves.toHaveLength(1);
+    // A text query matches hidden nodes, so an item left out could be one more match, even beside one on screen; so could a filter on what the table holds,
+    // and the first match of a text scope could be an item left out, whose rows a role query would then not reach.
     const table = { kind: 'filter', source: role('table'), hasText: { kind: 'string', value: 'Safari', exact: false } } as const;
-    for (const expression of [text('Finder'), text('Dock'), table]) {
+    const scoped = { ...role('row'), scope: { kind: 'index', source: text('Finder'), index: 'first' } } as const;
+    for (const expression of [text('Finder'), text('Dock'), table, scoped]) {
       await expect(surface.locate(expression, operation())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true, message: expect.stringMatching(/too long to read whole/) });
     }
     const offscreen = fake.of('snapshot').map((call) => (call.args[0] as { offscreenItems: boolean }).offscreenItems);
-    // Opening the app and observing read as the agent sees the window; each of the seven locates lists the items out of view.
-    expect(offscreen.slice(0, -7).every((listed) => !listed)).toBe(true);
-    expect(offscreen.slice(-7)).toEqual(Array.from({ length: 7 }, () => true));
+    // Opening the app and observing read as the agent sees the window; each of the nine locates lists the items out of view.
+    expect(offscreen.slice(0, -9).every((listed) => !listed)).toBe(true);
+    expect(offscreen.slice(-9)).toEqual(Array.from({ length: 9 }, () => true));
   });
 
   it('answers a window read the deadline stopped as the timeout it is, so a wait ends on its last whole read', async () => {
