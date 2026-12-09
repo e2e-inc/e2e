@@ -499,7 +499,8 @@ export function grammarTools(
         acting(
           {
             done: pressed(key, count ?? 1, id === undefined ? 'on the focused field' : `on #${id}`),
-            attempt: `press ${key} ${id === undefined ? 'on the focused field' : `on #${id}`}`,
+            // A key with no target goes to whatever has focus, which may be a window with no field, or no window at all.
+            attempt: id === undefined ? `press ${key}` : `press ${key} on #${id}`,
           },
           () => pressing(key, id, count ?? 1),
           { expectChange: !movesFocusOnly(key) },
