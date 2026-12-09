@@ -23,8 +23,9 @@ import { checkDeclaredFixtures, describeFixture, describeUser } from './fixture-
 import { evaluatingModule } from './evaluating-module.ts';
 import { fixtureIdentities } from './fixture-identity.ts';
 import { checkParallel, checkParallelNesting, configuredParallel } from './parallel.ts';
+import type { EngineHandle } from '@e2e-dev/core/lib/engine/index';
 import type { FixtureScope } from '@e2e-dev/core/lib/types';
-import type { FixtureFn } from '../types/fixtures.ts';
+import type { ConfigBase, ConfigFixtures, FixtureFn, InferredConfig, WorkerFixtures } from '../types/fixtures.ts';
 import type {
   DescribeAPI,
   DescribeConfigureOptions,
@@ -35,6 +36,7 @@ import type {
   SetupOptions,
   TestAPI,
   TestCase,
+  TestFixtures,
   TestHookFn,
   TestOptions,
   TestRegistrar,
@@ -1045,6 +1047,25 @@ function createTestAPI(chain: readonly FixtureDefinition[]): TestAPI {
 }
 
 export const test: TestAPI = createTestAPI([]);
+
+/**
+ * Returns the same runtime `test`, typed with the test and worker fixtures of
+ * every target and service in `config`. Write the config with `defineConfig`
+ * or `as const satisfies E2EConfig` so its target types are inferred; a
+ * fixture that only some targets provide is typed as `undefined` on the rest
+ * until narrowed by `platform`, a fixture check, or the test's `platforms`
+ * option. Chain `.extend(...)` on the result to add custom fixtures.
+ */
+export function createTest<
+  const Config extends { readonly targets: readonly { readonly engine: EngineHandle }[] } & InferredConfig<Config>,
+>(
+  _config: Config,
+): TestAPI<
+  ConfigBase<TestFixtures, Config> & ConfigFixtures<Config, 'test'>,
+  ConfigBase<WorkerFixtures, Config> & ConfigFixtures<Config, 'worker'>
+> {
+  return test.extend<{}, {}, Config>();
+}
 
 /**
  * `test.describe` and the hooks as top-level imports. The per-test hooks
