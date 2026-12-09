@@ -124,6 +124,29 @@ describe('BidiSurface attempts', () => {
   });
 });
 
+describe('BidiSurface navigation and downloads', () => {
+  it('does not take a download of another URL for the navigation that finished', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    fake.answers.set('browsingContext.navigate', () => {
+      // The departing page's own download, which starts as the navigation runs.
+      fake.emit('browsingContext.downloadWillBegin', { context: 'tab2', navigation: null, timestamp: 0, url: 'http://localhost/export.csv', download: 'd1', suggestedFilename: 'export.csv', userContext: 'uc1' });
+      return { result: { navigation: null, url: 'http://localhost/next' } };
+    });
+    await expect(surface.open('http://localhost/next', operation())).resolves.toBeUndefined();
+  });
+
+  it('still says a navigation that turned into a download of its URL is starting one', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    fake.answers.set('browsingContext.navigate', () => {
+      fake.emit('browsingContext.downloadWillBegin', { context: 'tab2', navigation: null, timestamp: 0, url: 'http://localhost/report.pdf', download: 'd1', suggestedFilename: 'report.pdf', userContext: 'uc1' });
+      return { result: { navigation: null, url: 'http://localhost/report.pdf' } };
+    });
+    await expect(surface.open('http://localhost/report.pdf', operation())).rejects.toThrow(/Download is starting/);
+  });
+});
+
 describe('BidiSurface tabs', () => {
   /** Ends the attempt right after `newTab` made its last check, before its caller resumes. */
   function endAfterNewTab(surface: BidiSurface): Promise<void>[] {

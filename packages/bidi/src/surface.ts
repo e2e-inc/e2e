@@ -1253,7 +1253,7 @@ export class BidiSurface {
         throw unreachable(cause);
       }
       if (navigation !== null && committed.has(navigation)) return;
-      if (await this.downloads.turnedIntoDownload(tab.context, since, undefined, { waitMs: 0, navigation: navigation ?? undefined })) throw downloadStarting(url, undefined);
+      if (await this.downloads.turnedIntoDownload(tab.context, since, undefined, { waitMs: 0, navigation: navigation ?? undefined, urls: hops })) throw downloadStarting(url, undefined);
     } finally {
       for (const each of stop) each();
     }
