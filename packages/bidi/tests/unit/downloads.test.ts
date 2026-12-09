@@ -72,10 +72,13 @@ describe('DownloadTracker', () => {
     expect(params).toMatchObject({ downloadBehavior: { type: 'allowed' }, userContexts: ['mine'] });
     expect(existsSync(folder)).toBe(true);
     tracker.clear();
+    // The browser can save into it until the surface removed the user context.
+    expect(existsSync(folder)).toBe(true);
+    tracker.sweep();
     expect(existsSync(folder)).toBe(false);
   });
 
-  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('ends the attempt when its download directory cannot be removed', async () => {
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('keeps a download directory it cannot remove for the next sweep', async () => {
     const browser = fakeBrowser();
     const tracker = new DownloadTracker(() => true);
     await tracker.allow(browser.connection, 'mine');
@@ -86,11 +89,15 @@ describe('DownloadTracker', () => {
     mkdirSync(locked);
     writeFileSync(path.join(locked, 'report.csv'), 'a,b\n');
     chmodSync(locked, 0o500);
+    tracker.clear();
     try {
-      expect(() => tracker.clear()).not.toThrow();
+      expect(() => tracker.sweep()).not.toThrow();
+      expect(existsSync(folder)).toBe(true);
     } finally {
       chmodSync(locked, 0o700);
     }
+    tracker.sweep();
+    expect(existsSync(folder)).toBe(false);
   });
 
   it('saves the downloads a trigger starts as artifacts, in start order, and only the attempt\'s', async () => {

@@ -417,6 +417,8 @@ export class BidiSurface {
     try {
       await browser?.close();
     } finally {
+      // The browser that could still write into an ended attempt's download directory is gone.
+      this.downloads.sweep();
       await this.remote?.dispose(context);
     }
   }
@@ -564,8 +566,21 @@ export class BidiSurface {
     if (this.browser !== undefined) context.environment({ browser: `${this.browser.name} ${this.browser.version}` });
   }
 
-  /** Removes the attempt's user context with its tabs, and asks again for every one an earlier removal left. */
+  /**
+   * Removes the attempt's user context with its tabs, and asks again for
+   * every one an earlier removal left; then the download directories of the
+   * attempts whose user contexts are gone.
+   */
   async endAttempt(context: EngineCleanupContext): Promise<void> {
+    try {
+      await this.endAttemptContexts(context);
+    } finally {
+      this.downloads.sweep();
+    }
+  }
+
+  /** `endAttempt` up to its download directories: the attempt's state, its recording, and its user context. */
+  private async endAttemptContexts(context: EngineCleanupContext): Promise<void> {
     this.generation += 1;
     this.inAttempt = false;
     // A recording the attempt never collected: its file goes, within the teardown's budget.

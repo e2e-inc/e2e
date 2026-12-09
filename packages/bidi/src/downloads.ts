@@ -71,6 +71,8 @@ export class DownloadTracker {
   private dir: string | undefined;
   /** The folder on a leased browser's machine its downloads go to, when its provider serves them. */
   private remoteDir: string | undefined;
+  /** Directories of ended attempts still to remove: the browser can write into one until its user context is gone. */
+  private readonly ended = new Set<string>();
   private readonly pending = new Map<string, Pending>();
   private readonly watchers = new Set<(download: BrowserDownload) => void>();
   /** Why the browser cannot report downloads, once it refused the events: it holds for the browser. */
@@ -190,22 +192,35 @@ export class DownloadTracker {
     return false;
   }
 
-  /** Ends the attempt's downloads: those in flight fail, the directory goes with what it holds, and the next attempt asks the browser again. */
+  /**
+   * Ends the attempt's downloads: those in flight fail, and the next attempt
+   * asks the browser again. The directory goes with what it holds at the
+   * next `sweep`, once the surface removed the user context that saves into it.
+   */
   clear(): void {
     this.attemptRefusal = undefined;
     for (const { settle } of this.pending.values()) settle({ failure: new EngineError('ENGINE_FAILURE', 'download failed: the attempt ended first', { retryable: false }) });
     this.pending.clear();
     this.watchers.clear();
     this.startedIn.clear();
-    const { dir } = this;
+    if (this.dir !== undefined) this.ended.add(this.dir);
     this.dir = undefined;
     this.remoteDir = undefined;
-    if (dir === undefined) return;
-    // The browser can still be writing a download into the directory until the user context is removed after this: retry the removal, and leave the directory rather than fail the attempt's teardown.
-    try {
-      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-    } catch {
-      // A temporary directory left behind is all this costs.
+  }
+
+  /**
+   * Removes the directories of ended attempts. One a browser still writes
+   * into (its user context outlived the teardown) stays for the next sweep
+   * rather than fail the teardown.
+   */
+  sweep(): void {
+    for (const dir of this.ended) {
+      try {
+        rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+        this.ended.delete(dir);
+      } catch {
+        // Asked again at the next attempt's end, and at dispose.
+      }
     }
   }
 }
