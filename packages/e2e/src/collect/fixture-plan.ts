@@ -68,7 +68,7 @@ function isHeld(name: string): name is (typeof HELD_FIXTURES)[number] {
   return (HELD_FIXTURES as readonly string[]).includes(name);
 }
 
-const SCOPE_RULE ='beforeAll, afterAll, and worker fixtures see worker fixtures only, since a test fixture is set up for one test. Use it in beforeEach, or save the state it builds with test.setup()';
+const SCOPE_RULE = 'beforeAll, afterAll, and worker fixtures see worker fixtures only, since a test fixture is set up for one test. Use it in beforeEach, or save the state it builds with test.setup()';
 
 /** A scope the planner may not know yet: before a target is, a fixture that follows the engine is `unresolved`. */
 type PlannedScope = FixtureScope | 'unresolved';
