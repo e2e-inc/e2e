@@ -168,7 +168,8 @@ Chromium can see a different result there:
 - After a tap opens a `<select>`, the next tap closes its list and reaches
   nothing else.
 - A right click the page doesn't cancel opens no context menu, since
-  Firefox's own menu would stay open and take a later tap.
+  Firefox's own menu would stay open and take a later tap. A listener that
+  stops the event's propagation without cancelling it lets the menu open.
 - On macOS, a key pressed while Alt is held still types its character.
 - An Alt+click on a link follows it, where Chromium downloads its target.
 - With Shift held, a numpad key presses its navigation key
