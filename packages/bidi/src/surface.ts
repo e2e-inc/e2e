@@ -187,6 +187,8 @@ export class BidiSurface {
   readonly credentials: HttpCredentials;
   /** `browser.clock`: the attempt's page clock. */
   readonly clock: AttemptClock;
+  /** The relaunch `ensureRunning` started, while it runs. */
+  private relaunching: Promise<void> | undefined;
   /** The browser's HTTP cache: bypassed under configured `headers`, and while the attempt has routes. */
   private readonly cache = new CacheBypass(() => this.connection());
 
@@ -368,9 +370,20 @@ export class BidiSurface {
    * A browser that went away (it crashed, or its connection closed) is
    * launched again for the next attempt; the attempt it took down failed with
    * it. A relaunch that failed left no browser, and the next attempt tries
-   * again.
+   * again. An attempt that starts while an earlier one's relaunch still runs
+   * (the harness gave up on that attempt) waits for it rather than launching
+   * a second browser, or leasing a second one a provider would never get
+   * back.
    */
-  private async ensureRunning(): Promise<void> {
+  private ensureRunning(): Promise<void> {
+    this.relaunching ??= this.relaunchIfGone().finally(() => {
+      this.relaunching = undefined;
+    });
+    return this.relaunching;
+  }
+
+  /** `ensureRunning`'s work, one at a time. */
+  private async relaunchIfGone(): Promise<void> {
     const browser = this.browser;
     if (browser?.running === true || this.relaunch === undefined) return;
     for (const stop of this.stopListening) stop();

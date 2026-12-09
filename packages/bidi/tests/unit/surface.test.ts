@@ -147,6 +147,27 @@ describe('BidiSurface tabs', () => {
     expect((surface as unknown as { recorder: unknown }).recorder).toBeUndefined();
   });
 
+  it('launches one browser again for an attempt that starts while the previous attempt is still relaunching it', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    await surface.endAttempt(cleanup);
+    (fake.browser as { running: boolean }).running = false;
+    const relaunched = fakeBrowser();
+    const launch = deferred<typeof relaunched.browser>();
+    vi.mocked(launchBrowser).mockReset().mockReturnValue(launch.promise);
+    const aborted = new AbortController();
+    const first = surface.startAttempt({ ...attempt, signal: aborted.signal });
+    await vi.waitFor(() => expect(launchBrowser).toHaveBeenCalledTimes(1));
+    aborted.abort();
+    await surface.endAttempt(cleanup);
+    const second = surface.startAttempt(attempt);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    launch.resolve(relaunched.browser);
+    await expect(first).rejects.toThrow();
+    await second;
+    expect(launchBrowser).toHaveBeenCalledTimes(1);
+  });
+
   it('numbers a missing tab from 1 in its message, as the web engine does', async () => {
     const fake = fakeBrowser();
     const surface = await started(fake);
