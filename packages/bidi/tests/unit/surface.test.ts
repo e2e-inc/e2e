@@ -9,6 +9,16 @@ import { BidiSurface } from '../../src/surface.ts';
 import { attempt, cleanup, deferred, fakeBrowser, initInfo, operation, signal, started, type Answer } from './support/fake-browser.ts';
 
 vi.mock('../../src/launch/launch.ts', async (importOriginal) => ({ ...(await importOriginal<typeof import('../../src/launch/launch.ts')>()), launchBrowser: vi.fn() }));
+vi.mock('../../src/ffmpeg.ts', async (importOriginal) => ({ ...(await importOriginal<typeof import('../../src/ffmpeg.ts')>()), ensureFfmpeg: vi.fn(() => Promise.resolve('/fake/ffmpeg')) }));
+vi.mock('../../src/video.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/video.ts')>()),
+  Recorder: class {
+    start(): void {}
+    stop(): Promise<never[]> {
+      return Promise.resolve([]);
+    }
+  },
+}));
 
 afterEach(() => {
   vi.mocked(launchBrowser).mockReset();
@@ -122,6 +132,19 @@ describe('BidiSurface tabs', () => {
     await expect(surface.restart(operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
     await Promise.all(endings);
     expect(() => surface.shownTab()).toThrow(/no app page is open/);
+  });
+
+  it('starts no video for an attempt that ended while the window was measured', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake, { viewport: null });
+    const measured = deferred<Answer>();
+    fake.answers.set('script.evaluate', () => measured.promise);
+    const starting = surface.startVideo(operation());
+    await vi.waitFor(() => expect(fake.calls('script.evaluate')).toHaveLength(1));
+    await surface.endAttempt(cleanup);
+    measured.resolve({ result: { type: 'success', realm: 'r', result: { type: 'array', value: [{ type: 'number', value: 800 }, { type: 'number', value: 600 }] } } });
+    await expect(starting).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    expect((surface as unknown as { recorder: unknown }).recorder).toBeUndefined();
   });
 
   it('numbers a missing tab from 1 in its message, as the web engine does', async () => {

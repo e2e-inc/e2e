@@ -1335,13 +1335,14 @@ export class BidiSurface {
     if (attempt === undefined) throw invalidState('a video is recorded inside a test');
     if (this.recorder !== undefined) throw invalidState('a video is already recording');
     const ffmpeg = await ensureFfmpeg(this.env, operation.signal);
-    const connection = this.connection();
-    // A teardown while ffmpeg was found: the attempt it was for has ended.
+    const { size, quality } = this.options.screencast ?? {};
+    const frame = size ?? this.viewport ?? (await this.windowViewport());
+    // A teardown while ffmpeg was found or the window measured: the attempt it was for has ended, or another start won.
     if (this.attempt !== attempt || this.recorder !== undefined) throw invalidState('the attempt ended while its video started');
+    const connection = this.connection();
     this.recordings += 1;
     const relative = `video/video${this.recordings === 1 ? '' : `-${String(this.recordings)}`}.webm`;
-    const { size, quality } = this.options.screencast ?? {};
-    const recorder = new Recorder(ffmpeg, { connection, shown: () => this.tabs.shown, screencast: this.options.browser === 'chromium' }, attempt.artifactsDir, relative, size ?? this.viewport ?? (await this.windowViewport()), quality);
+    const recorder = new Recorder(ffmpeg, { connection, shown: () => this.tabs.shown, screencast: this.options.browser === 'chromium' }, attempt.artifactsDir, relative, frame, quality);
     this.recorder = recorder;
     recorder.start();
   }
