@@ -182,7 +182,7 @@ test('two users', { sessions: ['reviewer'] }, async ({ context }) => {
 | --- | --- |
 | `INVALID_ARGUMENT` | Um `name` que quebra as regras acima ou que um contexto aberto já usa, uma opção desconhecida, ou uma `session` que não é um nome. |
 | `INVALID_CONFIG` | `session` nomeia uma sessão que o teste não lista nem em `sessions` nem em `session`. |
-| `UNSUPPORTED_CAPABILITY` | A engine hospeda um contexto por teste: desktop, mobile e um alvo web em `connect.reconnectEndpoint` ou com um provedor de navegadores com `scope: 'attempt'` ou que roda o app ao lado de cada navegador, como o [smol](/integrations/smol) com `app`. Também em um hook `beforeAll` ou `afterAll` e em uma sessão de `e2e mcp`, onde nenhum teste fecharia o contexto. |
+| `UNSUPPORTED_CAPABILITY` | A engine hospeda só um contexto por teste: desktop, mobile e um alvo web em `connect.reconnectEndpoint` ou com um provedor de navegadores com `scope: 'attempt'` ou que roda o app ao lado de cada navegador, como o [smol](/integrations/smol) com `app`. Também em um hook `beforeAll` ou `afterAll` e em uma sessão de `e2e mcp`, onde nenhum teste fecharia o contexto. |
 
 #### `close`
 

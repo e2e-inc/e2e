@@ -436,3 +436,5 @@ translation moves or goes with it in the same change.
 | frame (a window's next frame) | quadro |
 | system load | carga do sistema |
 | outline (macOS list control) | lista hierárquica (outline) |
+| cached run (a step replayed with its read-only tool calls) | execução em cache |
+| read-only (a tool) | somente leitura |
