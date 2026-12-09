@@ -257,10 +257,15 @@ Then each test, one at a time:
   `timeout` when a locator names that state or the config has no model.
   Never port the duration.
 - A per-platform branch becomes `{ platforms: [...] }` on a test, or an `if`
-  on the `platform` fixture inside one. For same-platform targets (such as
-  Playwright's `projects[].testMatch` splitting desktop, mobile viewport, or
-  timezone targets), tag each group (`{ tags: [...] }`) and run each target
-  with `--target <name> --tag <tag>`. Never route targets by calling
+  on the `platform` fixture inside one. Playwright's `projects[].testMatch`
+  and `testDir` become `tests` globs on each target, and each `testIgnore`
+  entry becomes a `!` entry in the same list, as in
+  `tests: ['tests/**/*.e2e.ts', '!tests/wip/**']`, so a target runs only
+  its own files. `tests` takes glob strings only, so rewrite a RegExp
+  `testMatch` or `testIgnore` as globs. `projects[].grep` and `grepInvert`
+  become `grep` and `grepInvert` on the target. They match the title path
+  only, so a project `grep: /@smoke/` that picked tests by tag becomes
+  `tags` on the tests and `--target <name> --tag smoke`. Never route targets by calling
   `test.skip(...)` on a sniffed viewport width or timezone inside
   `beforeEach`: that launches every test on every target, still runs
   `test.extend` fixture teardowns on skipped attempts, and turns a

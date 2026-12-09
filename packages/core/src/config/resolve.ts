@@ -11,14 +11,16 @@ import type { ImageTolerance } from '../internal/image.ts';
 import { didYouMean } from '../internal/suggest.ts';
 import { isRecordingMode, legacyTraceSpelling, RECORDING_MODES, type RecordingKind, type ResolvedRecording } from '../internal/recording-modes.ts';
 import { isStepExecutor } from '../agent/executor.ts';
-import { compileGlob, compileGlobList, literalPrefix } from '../internal/globs.ts';
+import { compileGlob, literalPrefix } from '../internal/globs.ts';
 import { isRecord } from '../internal/objects.ts';
 import { resolveExpectConfig } from './expect-group.ts';
-import { boundedInt, describeValue, optionalBoolean, timerMs } from './validate.ts';
+import { boundedInt, describeType, describeValue, optionalBoolean, timerMs } from './validate.ts';
 import type { ArtifactStore, ArtifactsConfig, CacheMode, ModelInstance, PassOptions, SecretProvider, SecretPurpose, RecordingMode, CacheStore, ProjectConfig } from '../types.ts';
 import { isModelInstance, resolveAgentConfig, runLimits, type ResolvedAgentConfig, type ResolvedLimits } from './agent.ts';
 import { bindTargets, digestTargets, resolveTargets, TARGET_NAME_PATTERN, type PortAssignments, type ResolvedTarget } from './targets.ts';
-import { credentialNamed, credentialSecretName, envName, isSecretValue, secretValueProblem } from './secrets.ts';
+import { credentialNamed, credentialSecretName, declaredSecrets, envName, isSecretValue, secretValueProblem } from './secrets.ts';
+import { registerProviderKeys, staticOutputLedger } from '../run/secrecy.ts';
+import { normalizeTests, titlePatterns } from './test-globs.ts';
 import { resolveSnapshotPathTemplate } from './snapshot-path.ts';
 
 export type { ResolvedAgentConfig, ResolvedLimits } from './agent.ts';
@@ -242,6 +244,60 @@ export function resolveProjectConfig(
     cli?: CliOverrides;
   },
 ): ResolvedConfig {
+  try {
+    return resolveUnredacted(raw, options);
+  } catch (cause) {
+    throw redactedConfigError(cause, raw, options.env ?? process.env);
+  }
+}
+
+/**
+ * A config error with the config's own secret values and the provider keys
+ * of the process and of `env` taken out. These errors quote config text (a glob, a path, an
+ * output directory) and come before the run registers the config's secrets,
+ * so nothing else would redact them for a caller that is not the CLI. The
+ * secret values are those the config makes available; when even those cannot
+ * be read, the error about the secrets themselves stands in for it, with every
+ * secret value and password the declarations hold taken out.
+ */
+function redactedConfigError(cause: unknown, raw: ProjectConfig, env: NodeJS.ProcessEnv): unknown {
+  // A config that is not an object declares no secrets, and its error quotes nothing of it.
+  if (!(cause instanceof ConfigurationError) || !isRecord(raw)) return cause;
+  let secrets: ResolvedConfig['allSecrets'];
+  try {
+    secrets = resolveAvailableSecrets(raw, env);
+  } catch (secretError) {
+    // Without the secrets nothing says which text is safe: report the declaration to fix first, which comes redacted.
+    return secretError instanceof ConfigurationError
+      ? secretError
+      : new ConfigurationError(cause.code, 'the config is invalid, and its secrets could not be read to make the message safe to print; fix secrets and credentials first');
+  }
+  return redacted(cause, secrets, env);
+}
+
+/** The error about an invalid declaration, with every secret value and password the declarations hold taken out (a username stays readable): its names and keys are config text a secret may have been written as. */
+function redactedDeclarationError(cause: unknown, raw: SecretConfig, env: NodeJS.ProcessEnv): unknown {
+  return cause instanceof ConfigurationError ? redacted(cause, declaredSecrets(raw, env), env) : cause;
+}
+
+/** `error` with the static values of `secrets` and the provider keys of the process and of `env` taken out of its message. */
+function redacted(error: ConfigurationError, secrets: ResolvedConfig['allSecrets'], env: NodeJS.ProcessEnv): ConfigurationError {
+  // A key only the supplied environment holds, as a host's own `env` does: the ledger redacts the keys the process knows.
+  registerProviderKeys(env);
+  const message = staticOutputLedger(secrets).redact(error.message);
+  return message === error.message ? error : new ConfigurationError(error.code, message);
+}
+
+/** `resolveProjectConfig` without the redaction of its errors. */
+function resolveUnredacted(
+  raw: ProjectConfig,
+  options: {
+    projectRoot: string;
+    configPath?: string;
+    env?: NodeJS.ProcessEnv;
+    cli?: CliOverrides;
+  },
+): ResolvedConfig {
   const env = options.env ?? process.env;
   const cli = options.cli ?? {};
   const ci = isCiMode(env);
@@ -264,6 +320,7 @@ export function resolveProjectConfig(
 
   const recordings = runRecordings(raw, cli);
   const fullyParallel = optionalBoolean(raw.fullyParallel, 'fullyParallel');
+  const tests = normalizeTests(raw.tests, options.projectRoot);
   const targets = resolveTargets(raw.targets, options.projectRoot, (target, where) => {
     // Read before the flag is consulted, so a broken value fails with or without it.
     const own = optionalBoolean(target.fullyParallel, `${where} fullyParallel`);
@@ -271,9 +328,12 @@ export function resolveProjectConfig(
       trace: targetRecording(recordings.trace, target.trace, `${where} trace`, 'trace'),
       video: targetRecording(recordings.video, target.video, `${where} video`, 'video'),
       fullyParallel: cli.fullyParallel ?? own ?? fullyParallel ?? false,
+      tests: target.tests === undefined ? tests : normalizeTests(target.tests, options.projectRoot, `${where} tests`),
+      ownTests: target.tests !== undefined,
+      grep: titlePatterns(target.grep, `${where} grep`),
+      grepInvert: titlePatterns(target.grepInvert, `${where} grepInvert`),
     };
   });
-  const tests = normalizeTests(raw.tests, options.projectRoot);
 
   const timeout = timerMs(raw.timeout, 'timeout') ?? 120_000;
   const launchTimeout = timerMs(raw.launchTimeout, 'launchTimeout') ?? 60_000;
@@ -313,7 +373,7 @@ export function resolveProjectConfig(
   const { agents, agentNames, agent } = resolveAgents(raw.agents, cli.agents);
   const limits = runLimits(agents.values());
   const { cache, source: cacheSource } = resolveCacheConfig(raw, ci, options.projectRoot, cli, env);
-  const output = resolveOutput(raw.output, cli.output, options.projectRoot, cache.dir, cacheSource, tests);
+  const output = resolveOutput(raw.output, cli.output, options.projectRoot, cache.dir, cacheSource, [...new Set([...(raw.tests === undefined ? [] : tests), ...targets.flatMap((target) => target.tests)])]);
 
   const resolved: ResolvedConfig = {
     projectId,
@@ -347,7 +407,7 @@ export function resolveProjectConfig(
     credentials,
     secrets,
     allSecrets,
-    configDigest: computeConfigDigest(raw, projectId, targets),
+    configDigest: computeConfigDigest(raw, projectId, targets, tests),
   };
   return resolved;
 }
@@ -729,63 +789,6 @@ function isCacheStore(value: unknown): value is CacheStore {
 }
 
 
-/**
- * The `tests` globs, checked and compiled when the config resolves. A wrong
- * type used to be a raw TypeError reported as a test failure (at config load
- * for `tests: 5`, at collection for `tests: [1]`), and a malformed glob was
- * `INVALID_GLOB` only once a run or `e2e list` collected, so `explore`,
- * `mcp`, and `cache` accepted a config no run could use.
- */
-function normalizeTests(tests: unknown, projectRoot: string): readonly string[] {
-  const list = tests === undefined ? ['tests/**/*.e2e.ts'] : typeof tests === 'string' ? [tests] : tests;
-  if (!Array.isArray(list)) {
-    throw new ConfigurationError(
-      'INVALID_CONFIG',
-      `tests must be a glob or a list of globs relative to the project root, got ${describeValue(list)}`,
-    );
-  }
-  if (list.length === 0) {
-    throw new ConfigurationError('INVALID_CONFIG', 'tests must not be empty');
-  }
-  for (const glob of list) {
-    if (typeof glob !== 'string' || glob === '') {
-      throw new ConfigurationError(
-        'INVALID_CONFIG',
-        `tests must be a glob or a list of globs relative to the project root, got ${describeValue(glob)} in the list`,
-      );
-    }
-  }
-  if (compileGlobList(list).include.length === 0) {
-    throw new ConfigurationError(
-      'INVALID_CONFIG',
-      `tests has only "!" exclusions, which select nothing; add a glob that selects files, such as ["tests/**/*.e2e.ts", ${list.map((glob) => JSON.stringify(glob)).join(', ')}]`,
-    );
-  }
-  for (const entry of list as readonly string[]) rejectDirectoryEntry(entry, projectRoot);
-  return [...new Set(list)];
-}
-
-/**
- * Refuses a `tests` entry with no wildcard that names an existing directory,
- * with the `INVALID_GLOB` a trailing `/` gets. A glob names files, so `tests/wip` matches a file called `wip` and nothing
- * under the directory: as an exclusion it would take out nothing, and as an
- * inclusion select nothing, each without a word.
- */
-function rejectDirectoryEntry(entry: string, projectRoot: string): void {
-  const excluding = entry.startsWith('!');
-  const glob = compileGlob(excluding ? entry.slice(1) : entry);
-  const names = literalPrefix(glob);
-  if (names.length !== glob.segments.length) return;
-  if (statSync(path.join(projectRoot, ...names), { throwIfNoEntry: false })?.isDirectory() !== true) return;
-  const dir = names.join('/');
-  throw new ConfigurationError(
-    'INVALID_GLOB',
-    excluding
-      ? `tests entry ${JSON.stringify(entry)} names a directory, and a glob names files, so it excludes nothing; write "!${dir}/**" to exclude everything under it`
-      : `tests entry ${JSON.stringify(entry)} names a directory, and a glob names files, so it selects nothing; write "${dir}/**/*.e2e.ts" to select the test files under it`,
-  );
-}
-
 function resolveProjectId(explicit: string | undefined, projectRoot: string): string {
   if (explicit !== undefined) {
     if (explicit.length === 0 || explicit.length > 256) {
@@ -819,7 +822,7 @@ function resolveSecrets(raw: SecretConfig, env: NodeJS.ProcessEnv): ResolvedSecr
 /** Publisher jobs can redact each available value, including passwords without usernames. */
 export function resolveAvailableSecrets(raw: SecretConfig, env: NodeJS.ProcessEnv): ResolvedSecrets['allSecrets'] {
   const { values, invalid } = collectSecrets(raw, env);
-  if (invalid !== undefined) throw invalid.cause;
+  if (invalid !== undefined) throw redactedDeclarationError(invalid.cause, raw, env);
   return values.allSecrets;
 }
 
@@ -902,14 +905,16 @@ function checkCredentialShape(name: string, credential: unknown): void {
   if (!isRecord(credential)) {
     throw new ConfigurationError(
       'INVALID_CONFIG',
-      `credential "${name}" must be an object of { username, password }, got ${describeValue(credential)}`,
+      // A string here is most likely the password itself: name its type, never the value.
+      `credential "${name}" must be an object of { username, password }, got ${describeType(credential)}`,
     );
   }
   for (const key of Object.keys(credential)) {
     if (!CREDENTIAL_KEYS.has(key)) {
       throw new ConfigurationError(
         'INVALID_CONFIG',
-        `unknown key "${key}" in credential "${name}"; a credential has username and password${didYouMean(key, [...CREDENTIAL_KEYS])}`,
+        // The key is config text a secret may have been written as: name the credential, never the key.
+        `credential "${name}" has a key other than username and password${didYouMean(key, [...CREDENTIAL_KEYS])}`,
       );
     }
   }
@@ -917,7 +922,7 @@ function checkCredentialShape(name: string, credential: unknown): void {
   if (username !== undefined && typeof username !== 'string') {
     throw new ConfigurationError(
       'INVALID_CONFIG',
-      `credential "${name}" username must be a string, got ${describeValue(username)}; only password may be a provider function`,
+      `credential "${name}" username must be a string, got ${describeType(username)}; only password may be a provider function`,
     );
   }
 }
@@ -1043,6 +1048,7 @@ function computeConfigDigest(
   raw: ProjectConfig & { readonly reporters?: unknown; readonly filters?: unknown; readonly services?: unknown; readonly telemetry?: unknown },
   projectId: string,
   targets: readonly ResolvedTarget[],
+  tests: readonly string[],
 ): string {
   // Only plain data is JSON-cloned. Every live value is reduced to its
   // identity before any clone sees it, since its object graph may not
@@ -1121,7 +1127,7 @@ function computeConfigDigest(
     );
   }
   // Targets enter as resolved: see `digestTargets`.
-  sanitized['targets'] = digestTargets(targets);
+  sanitized['targets'] = digestTargets(targets, tests);
   return canonicalDigest(sanitized);
 }
 

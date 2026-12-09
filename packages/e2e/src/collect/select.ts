@@ -5,11 +5,13 @@ import { ConfigurationError, CollectionError, sanitizeRecordedText, truncateUtf8
 import { resultId } from '@e2e-dev/core/lib/internal/ids';
 import { expectedFailureOption } from '@e2e-dev/core/lib/internal/expected-failure';
 import { didYouMean, suggestionNote } from '@e2e-dev/core/lib/internal/suggest';
+import { sameTests } from '@e2e-dev/core/lib/config/targets';
 import type { ResolvedConfig, ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
 import { attemptKeep, attemptVideo, pairRecording, type AttemptRecordings } from '@e2e-dev/core/lib/internal/recording-modes';
 import type { RecordingMode, TestOptions } from '@e2e-dev/core/lib/types';
-import { excludingEntry, type Collection, type CollectedTest, type UncollectedFile } from './collect.ts';
+import { excludingEntry, targetGlobLists, targetsOfFiles, type Collection, type CollectedTest, type UncollectedFile } from './collect.ts';
 import { assertFixtureUse } from './fixture-use.ts';
+import { describeOffTarget, describeTargetTests, exampleTestFile, grepText, javascriptGlobs, letsOnto, nameFiles, optionKeepingOff, runnableOn, takesOwn, testsTargetRuns, withSerialBringers } from './target-tests.ts';
 import { groupChain, type ModuleRegistration } from './registry.ts';
 import { isOffTarget, type SkipInfo } from '@e2e-dev/core/lib/run/records';
 
@@ -300,15 +302,6 @@ function matchesTags(declared: readonly string[], tags: readonly string[] | unde
   return tagMode === 'all' ? tags.every(has) : tags.some(has);
 }
 
-/**
- * The text `--grep` and `--grep-invert` match: the describe titles and the
- * test title joined by one space (`checkout pays`). The file is not part of
- * it, positionals select files; nor are tags, `--tag` selects those.
- */
-function grepText(test: Pick<CollectedTest, 'titlePath'>): string {
-  return test.titlePath.join(' ');
-}
-
 /** Whether any of the patterns matches the text; none given matches nothing, so callers guard for the filter being absent. */
 function matchesAny(patterns: readonly RegExp[], text: string): boolean {
   // A global or sticky pattern remembers where its last match ended; every test is matched from the start.
@@ -359,20 +352,28 @@ export function select(
   const tagMode = filters.tagMode ?? 'any';
   const targets = selectTargets(config.targets, filters.targetIds);
 
-  // Focus is decided among the tests positionals selected: a `.only` left in
-  // a file the run did not name neither runs nor silences the named files.
-  const focused = collection.tests.filter((test) => test.focused && test.selected);
-  if (focused.length > 0 && config.ci) {
-    throw new ConfigurationError(
-      'ONLY_IN_CI',
-      `.only is rejected in CI: ${focused.map((test) => test.id).join(', ')}`,
-    );
-  }
-
+  // Focus is decided among the tests positionals selected that a selected
+  // target runs: a `.only` left in a file the run did not name, or on a test
+  // only another target runs (its globs, grep, `targets`, or `platforms`),
+  // neither runs nor silences the rest.
+  const targetsOfFile = targetsOfFiles(collection);
   const optionsByTest = new Map<string, ResolvedTestOptions>();
   for (const test of collection.tests) {
     optionsByTest.set(test.id, resolveOptions(test, config));
   }
+  const runsOn = new Map(
+    targets.map((target) => [target.name, testsTargetRuns(target, collection.tests, targetsOfFile, (test) => runnableOn(target, optionsByTest.get(test.id)!))] as const),
+  );
+  const takenBySelected = (test: CollectedTest): boolean =>
+    targets.some((target) => takesOwn(target, test, targetsOfFile) && letsOnto(target, optionsByTest.get(test.id)!));
+  const focused = focusedTests(collection.tests, (test) => test.selected && takenBySelected(test));
+  if (focused.size > 0 && config.ci) {
+    throw new ConfigurationError(
+      'ONLY_IN_CI',
+      `.only is rejected in CI: ${[...focused].map((test) => test.id).join(', ')}`,
+    );
+  }
+
   const selectedFiles = new Set(collection.files.filter((file) => file.selected).map((file) => file.file));
 
   assertSerialAgentsAgree(collection.tests, optionsByTest);
@@ -380,16 +381,39 @@ export function select(
   const pairFilters =
     filters.lastFailed === undefined
       ? filters
-      : { ...filters, lastFailed: withSetupConsumers(filters.lastFailed, collection.tests, targets, optionsByTest, sessionProducers) };
+      : {
+          ...filters,
+          lastFailed: withSerialBringers(
+            withSetupConsumers(filters.lastFailed, collection.tests, targets, optionsByTest, sessionProducers),
+            collection.tests,
+            targets,
+            (target, test) => runsOn.get(target.name)!.has(test.id) && !takesOwn(target, test, targetsOfFile) && runnableOn(target, optionsByTest.get(test.id)!),
+            (target, test) => takesOwn(target, test, targetsOfFile) && runnableOn(target, optionsByTest.get(test.id)!),
+            optionsByTest,
+          ),
+        };
 
   // One pair per target, test, and agent the test runs as, in that order,
-  // so a persona sweep reports its variants side by side.
+  // so a persona sweep reports its variants side by side. A test whose file
+  // the target's `tests` globs did not find, or whose title its `grep` or
+  // `grepInvert` keeps off it, has no pair on it.
   const pairs: TestTargetPair[] = [];
+  // A serial sibling only the group brings onto a target never selects the group itself: like one
+  // --grep leaves out, it runs when a member the target takes runs, and has no pair otherwise.
+  const siblingsOnly = new Set<string>();
   for (const target of targets) {
     for (const test of collection.tests) {
+      if (!runsOn.get(target.name)!.has(test.id)) continue;
       const options = optionsByTest.get(test.id)!;
+      const own = takesOwn(target, test, targetsOfFile);
       for (const agent of options.agents) {
-        pairs.push(classifyPair(test, target, agent, options, focused, selectedFiles, pairFilters, tagMode));
+        const pair = classifyPair(test, target, agent, options, focused, selectedFiles, pairFilters, tagMode);
+        if (own) {
+          pairs.push(pair);
+          continue;
+        }
+        siblingsOnly.add(pairKey(pair));
+        pairs.push(pair.disposition === 'run' ? { ...pair, disposition: 'filtered', skip: { cause: 'filtered', reason: FILTERED_REASON.grep } } : pair);
       }
     }
   }
@@ -402,7 +426,10 @@ export function select(
   // shard machines agree on the cut whatever a filter answers.
   const withExclusions =
     filters.excluded === undefined ? withShard : applySerialClosure(applyExclusions(withShard, filters.excluded));
-  const withSessions = applySessionSelection(withExclusions, sessionProducers, collection.uncollected);
+  const withSiblings = applySessionSelection(withExclusions, sessionProducers, collection.uncollected);
+  // Read before the shard cut, so every shard keeps or drops the same siblings and their reports merge.
+  const runningUnits = new Set(withClosure.filter((pair) => pair.disposition === 'run' && pair.test.serialId !== undefined).map(serialUnitKey));
+  const withSessions = withSiblings.filter((pair) => !siblingsOnly.has(pairKey(pair)) || runningUnits.has(serialUnitKey(pair)));
   assertFixtureUse(withSessions, collection, config.projectRoot);
 
   const runnableOrdinary = withSessions.filter(
@@ -411,7 +438,7 @@ export function select(
   if (runnableOrdinary.length === 0 && flags.passWithNoTests !== true) {
     throw new ConfigurationError(
       'NO_TESTS',
-      `${describeNoTests(collection, config, filters, withSessions)}; ${flags.noTestsHint ?? 'pass --pass-with-no-tests to allow this'}`,
+      `${describeNoTests(collection, config, targets, filters, withSessions, (target, test) => runsOn.get(target.name)!.has(test.id) && takesOwn(target, test, targetsOfFile))}; ${flags.noTestsHint ?? 'pass --pass-with-no-tests to allow this'}`,
     );
   }
 
@@ -443,15 +470,6 @@ export function repeatEach(selection: Selection, times: number): Selection {
   };
 }
 
-/** At most this many file names are spelled out in a `NO_TESTS` message. */
-const MAX_NAMED_FILES = 3;
-
-function nameFiles(files: readonly string[]): string {
-  const shown = files.slice(0, MAX_NAMED_FILES).join(', ');
-  const rest = files.length - MAX_NAMED_FILES;
-  return rest > 0 ? `${shown} and ${rest} more` : shown;
-}
-
 /**
  * Why nothing is runnable, told from the most upstream cause: a `!` entry
  * excluding the file a positional names, the globs matched no file (naming
@@ -462,13 +480,21 @@ function nameFiles(files: readonly string[]): string {
 function describeNoTests(
   collection: Collection,
   config: ResolvedConfig,
+  targets: readonly ResolvedTarget[],
   filters: SelectionFilters,
   pairs: readonly TestTargetPair[],
+  takes: (target: ResolvedTarget, test: CollectedTest) => boolean,
 ): string {
   const { files, nearMisses, unmatchedPositionals, tests } = collection;
   const discovered = files.map((file) => file.file);
+  // Discovery walks every target's globs, whichever targets the run selects.
+  const lists = targetGlobLists(config.targets);
+  const configGlobs = lists.length === 1 && sameTests(lists[0]!.tests, config.tests) ? 'the config globs' : "the targets' tests globs";
   const exclusions = new Map(
-    unmatchedPositionals.map((positional) => [positional, excludingEntry(config.projectRoot, config.tests, positional)]),
+    unmatchedPositionals.map((positional) => [
+      positional,
+      lists.map((list) => excludingEntry(config.projectRoot, list.tests, positional)).find((entry) => entry !== undefined),
+    ]),
   );
   const excludedNote = (positional: string): string => {
     const entry = exclusions.get(positional);
@@ -476,19 +502,39 @@ function describeNoTests(
   };
   const excluded = unmatchedPositionals.filter((positional) => exclusions.get(positional) !== undefined);
   if (discovered.length === 0 && excluded.length > 0) {
-    return `no test file matched ${excluded.map((positional) => `${positional}${excludedNote(positional)}`).join(', ')}; the config globs discovered no file`;
+    return `no test file matched ${excluded.map((positional) => `${positional}${excludedNote(positional)}`).join(', ')}; ${configGlobs} discovered no file`;
   }
   if (discovered.length === 0) {
-    const globs = config.tests.map((glob) => `"${glob}"`).join(', ');
+    const quoted = (globs: readonly string[]): string => globs.map((glob) => `"${glob}"`).join(', ');
+    // One list is the common case: every target runs the config's globs.
+    const globs =
+      lists.length === 1
+        ? quoted(lists[0]!.tests)
+        : lists.map((list) => `${quoted(list.tests)} (target${list.targets.length === 1 ? '' : 's'} ${list.targets.map((name) => `"${name}"`).join(', ')})`).join('; ');
     const where = `no test file matched ${globs} under ${config.projectRoot}`;
+    // Where the globs that matched nothing are set: on a target that declares
+    // its own (even the config's globs again), or in the config.
+    const ownGlobs = config.targets.filter((target) => target.ownTests).map((target) => target.name);
+    const onConfig = config.targets.some((target) => !target.ownTests);
+    const setting = [
+      ...(ownGlobs.length === 0 ? [] : [`tests on target${ownGlobs.length === 1 ? '' : 's'} ${ownGlobs.map((name) => `"${name}"`).join(', ')}`]),
+      ...(onConfig ? ['tests in the config'] : []),
+    ].join(' and ');
     const javascript = ['.e2e.js', '.e2e.mjs'].find((suffix) => nearMisses.length > 0 && nearMisses.every((file) => file.endsWith(suffix)));
     if (javascript !== undefined) {
-      return `${where}; found ${nameFiles(nearMisses)}, which the pattern does not match: set tests in the config to a glob such as "tests/**/*${javascript}"`;
+      // Each list keeps its own directories, so targets on different globs are not all pointed at one.
+      const swapped = lists.map((list) => javascriptGlobs(list.tests, nearMisses, javascript));
+      const suggestion =
+        lists.length === 1
+          ? `${setting} to ${swapped[0]!.length === 1 ? 'a glob' : 'globs'} such as ${quoted(swapped[0]!)}`
+          : `the tests globs to ones such as ${swapped.map((list, index) => `${quoted(list)} (target${lists[index]!.targets.length === 1 ? '' : 's'} ${lists[index]!.targets.map((name) => `"${name}"`).join(', ')})`).join('; ')}`;
+      return `${where}; found ${nameFiles(nearMisses)}, which the pattern does not match: set ${suggestion}`;
     }
     if (nearMisses.length > 0) {
-      return `${where}; found ${nameFiles(nearMisses)}, which the pattern does not match: rename to *.e2e.ts, or set tests in the config to a glob that matches`;
+      return `${where}; found ${nameFiles(nearMisses)}, which the pattern does not match: rename to *.e2e.ts, or set ${setting} to a glob that matches`;
     }
-    return `${where}; create a test file such as tests/example.e2e.ts, or set tests in the config`;
+    const example = exampleTestFile(lists.map((list) => list.tests));
+    return `${where}; create a test file ${example === undefined ? 'that matches' : `such as ${example}`}, or set ${setting}`;
   }
   if (!files.some((file) => file.selected) && unmatchedPositionals.length > 0) {
     // A positional may be a whole path or just a file name, so a near miss is looked for as either.
@@ -496,8 +542,10 @@ function describeNoTests(
     const named = unmatchedPositionals
       .map((positional) => `${positional}${excludedNote(positional) || suggestionNote(positional, discovered) || suggestionNote(positional, baseNames)}`)
       .join(', ');
-    return `no test file matched ${named}; the config globs discovered ${nameFiles(discovered)}`;
+    return `no test file matched ${named}; ${configGlobs} discovered ${nameFiles(discovered)}`;
   }
+  const offTarget = describeOffTarget(collection, config.projectRoot, targets) ?? describeTargetTests(collection, targets, takes);
+  if (offTarget !== undefined) return offTarget;
   if (tests.length === 0) {
     const named = nameFiles(discovered);
     return `${named} registered no tests; import { test } from 'e2e' (or from the engine package) and call test() at the top level of the module`;
@@ -557,6 +605,15 @@ function describeNoTests(
       default:
         count('unselected', pair.test);
     }
+  }
+  // A test no selected target runs has no pair to count above: say which setting of the targets leaves it out.
+  const paired = new Set(pairs.map((pair) => pair.test.id));
+  const which = `target${targets.length === 1 ? '' : 's'} ${targets.map((target) => `"${target.name}"`).join(', ')}`;
+  const targetsOfFile = targetsOfFiles(collection);
+  for (const test of tests) {
+    if (paired.has(test.id)) continue;
+    const onFile = targets.some((target) => targetsOfFile.get(test.file)?.has(target.name) !== false);
+    count(onFile ? `left out by the grep or grepInvert of ${which}` : `in files outside the tests globs of ${which}`, test);
   }
   const summary = [...reasons].map(([reason, ids]) => `${ids.size} ${reason}`).join(', ');
   return `${tests.length} tests were collected but none is runnable: ${summary}`;
@@ -620,7 +677,7 @@ function collectSessionProducers(
       const existing = producers.get(session);
       if (existing !== undefined) {
         throw new CollectionError(
-          `session "${session}" has duplicate producers: ${existing.id} and ${test.id}`,
+          `session "${session}" has duplicate producers: ${existing.id} and ${test.id}; a session name is one setup test's in the whole config, also across targets with their own tests, so name the two apart`,
         );
       }
       producers.set(session, test);
@@ -655,6 +712,30 @@ function withSetupConsumers(
   return widened;
 }
 
+/**
+ * The tests `.only` focuses, by Playwright's rule: a test marked `only` is
+ * focused, and so is a test inside a focused group unless something inside
+ * that group (its innermost focused one) is marked `only` too, which narrows
+ * the focus to it. A skipped test stays focused, so it reports its own skip
+ * and CI still rejects the `.only`. Focus is decided among the tests
+ * `eligible` keeps, the ones the positionals' files and lines select that a
+ * selected target runs: like a test `--grep` or the lines leave out in
+ * Playwright, one it leaves out neither is focused nor narrows a group
+ * around it.
+ */
+function focusedTests(tests: readonly CollectedTest[], eligible: (test: CollectedTest) => boolean): ReadonlySet<CollectedTest> {
+  const markers = tests.map((test) => eligible(test) ? [
+    ...groupChain(test.group).filter((group) => group.options.only === true),
+    ...(test.options.only === true ? [test] : []),
+  ] : []);
+  // A focused group with a marker below it on some test's path keeps only that marker's tests.
+  const narrowed = new Set(markers.flatMap((onPath) => onPath.slice(0, -1)));
+  return new Set(tests.filter((test, index) => {
+    const innermost = markers[index]!.at(-1);
+    return innermost === test || (innermost !== undefined && !narrowed.has(innermost));
+  }));
+}
+
 /** Why a `platforms` or `targets` list keeps a test off a target, inside the report's limit on a skip reason. */
 function offTargetReason(option: 'platforms' | 'targets', names: readonly string[]): string {
   return truncateUtf8(`test declares ${option} [${names.join(', ')}]`, 8192);
@@ -665,7 +746,7 @@ function classifyPair(
   target: ResolvedTarget,
   agent: string,
   options: ResolvedTestOptions,
-  focused: readonly CollectedTest[],
+  focused: ReadonlySet<CollectedTest>,
   selectedFiles: ReadonlySet<string>,
   filters: SelectionFilters,
   tagMode: TagMode,
@@ -683,7 +764,7 @@ function classifyPair(
         skip: { cause: 'filtered', reason: selectedFiles.has(test.file) ? FILTERED_REASON.line : FILTERED_REASON.file },
       };
     }
-    if (focused.length > 0 && !test.focused) {
+    if (focused.size > 0 && !focused.has(test)) {
       return {
         ...base,
         disposition: 'filtered',
@@ -728,24 +809,14 @@ function classifyPair(
     }
   }
 
-  if (options.platforms !== undefined && !options.platforms.includes(target.platform)) {
+  const keptOffBy = optionKeepingOff(target, options);
+  if (keptOffBy !== undefined) {
     return {
       ...base,
       disposition: 'filtered',
       skip: {
-        cause: 'platform-unavailable',
-        reason: offTargetReason('platforms', options.platforms),
-      },
-    };
-  }
-
-  if (options.targets !== undefined && !options.targets.includes(target.name)) {
-    return {
-      ...base,
-      disposition: 'filtered',
-      skip: {
-        cause: 'target-unavailable',
-        reason: offTargetReason('targets', options.targets),
+        cause: keptOffBy === 'platforms' ? 'platform-unavailable' : 'target-unavailable',
+        reason: offTargetReason(keptOffBy, options[keptOffBy]!),
       },
     };
   }
@@ -778,19 +849,28 @@ function applyExclusions(pairs: readonly TestTargetPair[], excluded: ReadonlyMap
   });
 }
 
+/** A pair's identity in one selection: its target, agent, and test. */
+function pairKey(pair: TestTargetPair): string {
+  return `${pair.target.name}::${pair.agent}::${pair.test.id}`;
+}
+
+/** The serial unit of a pair, one per target and agent; a pair outside a serial group is its own unit. */
+function serialUnitKey(pair: TestTargetPair): string {
+  return `${pair.target.name}::${pair.agent}::${pair.test.serialId ?? pair.test.id}`;
+}
+
 function applySerialClosure(pairs: readonly TestTargetPair[]): TestTargetPair[] {
   // A serial group is one unit per target and agent; members of one variant
   // are selected together and never pull another variant in.
   const selectedSerialUnits = new Set<string>();
   for (const pair of pairs) {
     if (pair.disposition === 'run' && pair.test.serialId !== undefined) {
-      selectedSerialUnits.add(`${pair.target.name}::${pair.agent}::${pair.test.serialId}`);
+      selectedSerialUnits.add(serialUnitKey(pair));
     }
   }
   return pairs.map((pair) => {
     if (pair.test.serialId === undefined) return pair;
-    const key = `${pair.target.name}::${pair.agent}::${pair.test.serialId}`;
-    if (!selectedSerialUnits.has(key)) return pair;
+    if (!selectedSerialUnits.has(serialUnitKey(pair))) return pair;
     if (pair.disposition === 'run') return pair;
     if (pair.disposition === 'filtered' && pair.skip?.cause === 'filtered') {
       return { ...pair, disposition: 'run' as const, skip: undefined };
@@ -866,6 +946,7 @@ function applySessionSelection(
 ): TestTargetPair[] {
   /** Each needed setup, by target and producer, with the sessions a selected test consumes from it. */
   const neededSetups = new Map<string, Set<string>>();
+  const setupPairs = new Set(pairs.filter((pair) => pair.test.kind === 'setup').map((pair) => `${pair.target.name}::${pair.test.id}`));
   for (const pair of pairs) {
     if (pair.disposition !== 'run') continue;
     for (const session of consumedSessions(pair.options)) needs(pair, session);
@@ -883,11 +964,22 @@ function applySessionSelection(
         declared.length === 0
           ? '; no collected setup test declares a session'
           : `; setup tests declare ${declared.map((name) => `"${name}"`).join(', ')}${didYouMean(session, declared)}`;
+      // A target with its own globs collects a setup only from a file they match.
+      const own = !pair.target.ownTests
+        ? ''
+        : `; target "${pair.target.name}" runs its own tests globs (${pair.target.tests.map((glob) => JSON.stringify(glob)).join(', ')}), so a setup test is collected for it only from a file they match`;
       throw new CollectionError(
-        `test "${pair.test.titlePath.join(' > ')}" in ${pair.test.file} consumes session "${session}" but no setup test produces it${known}${cause}`,
+        `test "${pair.test.titlePath.join(' > ')}" in ${pair.test.file} consumes session "${session}" but no setup test produces it${known}${cause}${own}`,
       );
     }
     const key = `${pair.target.name}::${producer.id}`;
+    // A setup in a file the target's own `tests` globs leave out has no pair
+    // on the target to promote; the consumer would start without its session.
+    if (!setupPairs.has(key)) {
+      throw new CollectionError(
+        `test "${pair.test.titlePath.join(' > ')}" in ${pair.test.file} consumes session "${session}" on target "${pair.target.name}", but its setup test "${producer.titlePath.join(' > ')}" is in ${producer.file}, which the target's tests globs do not match; add ${producer.file} to target "${pair.target.name}" tests`,
+      );
+    }
     const sessions = neededSetups.get(key) ?? new Set<string>();
     sessions.add(session);
     neededSetups.set(key, sessions);

@@ -5,13 +5,15 @@ import path from 'node:path';
 import { discoverConfig, loadConfigModule, missingConfigError } from '../config/load.ts';
 import { isCiMode, type ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
 import { resolveConfig, type ResolvedRunConfig, type RunCliOverrides } from '../config/resolve-run.ts';
-import { collect, collectInMemory, collectSetups, type Collection } from '../collect/collect.ts';
+import { collect, collectInMemory, collectSetups, targetsOfFiles, type Collection } from '../collect/collect.ts';
 import type { ModuleRegistration } from '../collect/registry.ts';
+import { emptyTargetNotices, runsOnPairs } from '../collect/target-tests.ts';
 import {
   consumesSession,
   repeatEach,
   select,
   selectTargets,
+  resolveOptions,
   type Selection,
   type SelectionFilters,
   type Shard,
@@ -61,7 +63,7 @@ import { processSecrets, redactProviderKeys, registerProviderKeys, registerStati
 import { warnOfNodeDebug } from './node-debug.ts';
 import { nextRerunDir, pruneArtifacts } from '@e2e-dev/core/lib/run/artifacts';
 import { failedSkipIds, recordSinceLastRun, type SinceLastRun } from './since-last-run.ts';
-import { carryForward, fileDurationKey, lastFailedIds, readLastRun, readWithReruns, reportArtifactPaths, retainCollectedHistory, type RerunCollection } from './last-run.ts';
+import { carryForward, fileDurationKey, lastFailedIds, readLastRun, readWithReruns, reportArtifactPaths, rerunPairKey, retainCollectedHistory, type RerunCollection } from './last-run.ts';
 import { loadTimings, writeTimings } from './timings.ts';
 import { childProcessSpawner } from './worker/handle.ts';
 import { copyServiceValues, NO_SERVICES, startServices, type RunServices } from './services.ts';
@@ -1015,6 +1017,8 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
           rerunCollection = {
             testIds: new Set(collection.tests.map((test) => test.id)),
             uncollectedFiles: new Set(collection.uncollected.map((skipped) => skipped.file)),
+            // Only a --last-failed run reads history, so only it pays for every pair.
+            ...(lastRun === undefined ? {} : { targetsOf: targetsOfFiles(collection), runsOn: rerunPairKeys(config, collection) }),
           };
           if (lastRun !== undefined) {
             const history = (await readWithReruns(outputLayout(config.output).withReruns, lastRun)) ?? lastRun;
@@ -1084,6 +1088,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     }
     for (const message of options.tests?.notices ?? []) notice('run', message);
     for (const message of recordingNotices(selection.perTarget, grades, { explore: options.tests?.explore !== undefined })) notice('run', message);
+    for (const message of emptyTargetNotices(selection)) notice('run', staticOutputLedger(config.allSecrets).redact(message));
 
     // Workers re-load the config module themselves, so a file-backed config
     // runs across processes. A supplied `rawConfig` cannot cross a process
@@ -1419,6 +1424,11 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   } finally {
     for (const release of bridges) release();
   }
+}
+
+/** Every test and target pair the config can run (`runsOnPairs`), as the `rerunPairKey` keys `--last-failed` history is kept on. */
+function rerunPairKeys(config: ResolvedRunConfig, collection: Collection): ReadonlySet<string> {
+  return new Set(runsOnPairs(config.targets, collection, (test) => resolveOptions(test, config)).map(({ testId, target }) => rerunPairKey(testId, target)));
 }
 
 /**

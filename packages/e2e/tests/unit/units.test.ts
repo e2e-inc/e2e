@@ -59,6 +59,10 @@ const target: ResolvedTarget = {
   trace: { mode: 'off', source: 'default' },
   video: { mode: 'off', source: 'default' },
   fullyParallel: false,
+  tests: ['tests/**/*.e2e.ts'],
+  ownTests: false,
+  grep: undefined,
+  grepInvert: undefined,
   fixtureScopes: new Map(),
 };
 
@@ -88,7 +92,6 @@ function makeTest(
     parallel: { declared: false, ordered: undefined, suiteHooks: false },
     serialId: undefined,
     selected: true,
-    focused: false,
     ...overrides,
   };
 }
