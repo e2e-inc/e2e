@@ -194,6 +194,12 @@ export class ReconnectingTransport implements BidiTransport {
     const link = this.link;
     this.link = undefined;
     link?.close();
+    // A reconnect sending the state again stops at its next step, and its new link goes with the transport.
+    const replay = this.replaying;
+    this.replaying = undefined;
+    replay?.link.close();
+    for (const waiter of this.ownWaiters.values()) waiter.reject(new Error('the browser connection is closed'));
+    this.ownWaiters.clear();
   }
 
   /** Makes `link` the current one: its messages reach the connection, and its drop starts the wait for the next command. */
@@ -244,8 +250,9 @@ export class ReconnectingTransport implements BidiTransport {
       for (const entry of this.state.slice()) {
         if (lost !== undefined) throw new Error(lost);
         signal.throwIfAborted();
+        if (this.closing) throw new Error('the browser connection is closed');
         const result = await this.ownCommand(opened, entry.method, entry.params, signal).catch((cause: unknown) => {
-          if (lost !== undefined || signal.aborted) throw cause;
+          if (lost !== undefined || signal.aborted || this.closing) throw cause;
           // A piece of state the browser no longer takes (a context that closed meanwhile) is left behind; the rest still holds.
           return undefined;
         });
@@ -256,6 +263,7 @@ export class ReconnectingTransport implements BidiTransport {
         }
       }
       if (lost !== undefined) throw new Error(lost);
+      if (this.closing) throw new Error('the browser connection is closed');
       this.renamed = new Map(this.state.flatMap((entry) => (entry.knownId !== undefined && entry.currentId !== undefined && entry.currentId !== entry.knownId ? [[entry.currentId, entry.knownId] as const] : [])));
       this.link = undefined;
       this.adopt(opened);

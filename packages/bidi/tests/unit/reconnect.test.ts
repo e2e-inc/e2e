@@ -216,6 +216,23 @@ describe('ReconnectingTransport', () => {
     expect(reopened).toBe(0);
   });
 
+  it('stops sending the state again and closes the new link when the engine closes it during a reconnect', async () => {
+    const first = fakeLink('one');
+    const second = fakeLink('two', new Set(['session.subscribe']));
+    const { connection, transport } = connect(first, async () => second.link);
+    await connection.send('session.subscribe', { events: ['browsingContext.load'] });
+    await connection.send('script.addPreloadScript', { functionDeclaration: '() => {}' });
+    first.drop('the mapper exited');
+    const queued = connection.send('browsingContext.getTree', {});
+    await expect.poll(() => second.methods()).toEqual(['session.subscribe']);
+    connection.close();
+    await expect(queued).rejects.toThrow();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(second.closed).toBe(true);
+    expect(second.methods()).toEqual(['session.subscribe']);
+    expect((transport as unknown as { link: unknown }).link).toBeUndefined();
+  });
+
   it('drops a command queued while the link is down once its operation timed out, and reports no input sent', async () => {
     const first = fakeLink('one');
     const second = fakeLink('two');
