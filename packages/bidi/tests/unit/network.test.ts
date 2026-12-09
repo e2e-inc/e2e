@@ -253,6 +253,22 @@ describe('routes', () => {
     expect(bypassed).toEqual([true, false, true]);
   });
 
+  it('keeps the cache bypassed for a route added while the last route was being removed', async () => {
+    const bypassed: boolean[] = [];
+    const { network, calls, defer } = await setup('chromium', undefined, { bypassCache: (bypass) => { bypassed.push(bypass); return Promise.resolve(); } });
+    const table = new RouteTable(network);
+    await table.add(route(network, '**/*', (each) => each.continue()));
+    const release = defer('network.removeIntercept');
+    const removing = table.remove(() => true);
+    await waitUntil(() => calls('network.removeIntercept').length === 1);
+    const adding = table.add(route(network, '**/*', (each) => each.continue()));
+    await waitUntil(() => calls('network.addIntercept').length === 2);
+    release();
+    await Promise.all([removing, adding]);
+    await settle();
+    expect(bypassed.at(-1)).toBe(true);
+  });
+
   it("releases the routes' cache bypass at the attempt's end when the browser is gone", async () => {
     const bypassed: boolean[] = [];
     const browser = fakeBrowser();

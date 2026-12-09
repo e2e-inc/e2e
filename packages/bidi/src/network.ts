@@ -313,7 +313,8 @@ export class BidiNetwork {
     if (intercept === undefined) return;
     this.removed.add(intercept);
     await this.host.connection().send('network.removeIntercept', { intercept });
-    await this.host.bypassCache?.(false);
+    // A route added while the browser removed the intercept started its own, under the same cache hold: it is that route's to release.
+    if (this.dispatcher === undefined && this.intercept === undefined) await this.host.bypassCache?.(false);
   }
 
   /** Calls `listener` with every request a page of the attempt sends, until the returned function is called. */
