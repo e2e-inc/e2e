@@ -6,8 +6,8 @@
 //! of it is drawn: leaving it out of a read (`elided`) hides nothing a screenshot shows. The rows that are on screen are
 //! read in their place, as before.
 
-use super::{RawNode, Walk, outside};
-use crate::ax::{self, Element};
+use super::{RawNode, Walk, floats, outside};
+use crate::ax::{self, Element, Value};
 use crate::roles;
 use crate::windows::Rect;
 
@@ -42,7 +42,8 @@ impl Walk {
     /// Which of a list's children are out of view, by index; empty for a list read in order: a short one, one whose
     /// part of the screen is unknown, or one whose scan the deadline or the app stalling stopped, so the walk reads it
     /// in order and stops where it always did. A child whose frame the app did not give is read in its place: nothing
-    /// proves it out of view.
+    /// proves it out of view. So is an open menu or a popover, which floats above the window and is not hidden by the
+    /// list's frame, as the walk never marks one out of view: its role comes in the same call as its frame.
     pub(super) fn out_of_view(&self, role: &str, children: &[Element], clip: Option<Rect>) -> Vec<bool> {
         let Some(clip) = clip else { return Vec::new() };
         if !roles::large(role) || children.len() <= LONG_LIST {
@@ -53,10 +54,14 @@ impl Walk {
             if self.expired() {
                 return Vec::new();
             }
-            out.push(match child.read_frame() {
-                Ok(Some((x, y, width, height))) => outside(Rect { x, y, width, height }, clip),
+            out.push(match child.attributes(&["AXPosition", "AXSize", "AXRole"]) {
+                Ok(values) => match (&values[0], &values[1], values[2].as_ref().and_then(Value::text)) {
+                    (_, _, Some(role)) if floats(roles::role(role, None)) => false,
+                    (Some(Value::Point(x, y)), Some(Value::Size(width, height)), _) => outside(Rect { x: *x, y: *y, width: *width, height: *height }, clip),
+                    _ => false,
+                },
                 Err(ax::AX_CANNOT_COMPLETE) => return Vec::new(),
-                _ => false,
+                Err(_) => false,
             });
         }
         out
