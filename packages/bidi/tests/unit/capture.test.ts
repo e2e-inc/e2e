@@ -245,6 +245,31 @@ describe('a capture a navigation spoiled', () => {
     await expect(shoot(tab, Date.now() + 300)).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
   });
 
+  it('takes no capture again of a tab that closed under it', async () => {
+    let receive: (message: string) => void = () => undefined;
+    let tab: Tab | undefined;
+    const transport: BidiTransport = {
+      send: (message) => {
+        const command = JSON.parse(message) as { id: number; method: string };
+        const payload =
+          command.method === 'browsingContext.getTree'
+            ? { type: 'success', id: command.id, result: { contexts: [{ context: 'top', children: [] }] } }
+            : { type: 'error', id: command.id, error: 'no such frame', message: 'Browsing context with id top not found' };
+        if (payload.type === 'error') tab!.closed = true;
+        queueMicrotask(() => receive(JSON.stringify(payload)));
+      },
+      onMessage: (handler) => {
+        receive = handler;
+      },
+      onClose: () => undefined,
+      close: () => undefined,
+    };
+    tab = new Tab(new BidiConnection(transport), 'top');
+    const started = Date.now();
+    await expect(shoot(tab, Date.now() + 2_000)).rejects.toMatchObject({ error: 'no such frame' });
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
   it('withholds a spoiled capture without a deadline to take it again by', async () => {
     const { tab } = navigatingTab(1);
     await expect(shoot(tab)).rejects.toMatchObject({ code: 'POLICY_DENIED' });

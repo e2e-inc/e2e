@@ -117,8 +117,8 @@ async function capture(tab: Tab, region: EngineScreenshotOptions | undefined, un
       if (!taken.replaced && !watch.replaced()) return taken;
       if (Date.now() >= until) return { replacedUntil: until };
     } catch (cause) {
-      // A call a navigation overtook (the page's metrics, the screenshot) throws instead of withholding.
-      if (until === undefined || cause instanceof TestError || !(frameGone(cause) || watch.replaced())) throw cause;
+      // A call a navigation overtook (the page's metrics, the screenshot) throws instead of withholding; a tab that closed has nothing to take again.
+      if (until === undefined || cause instanceof TestError || tab.closed || !(frameGone(cause) || watch.replaced())) throw cause;
       if (Date.now() >= until) return { replacedUntil: until };
     } finally {
       watch.stop();
