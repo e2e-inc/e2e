@@ -122,6 +122,25 @@ describe('BidiSurface attempts', () => {
     // The closed opener's own opener, not the tab shown most recently before the popup.
     await vi.waitFor(() => expect(surface.shownTab().context).toBe('tab2'));
   });
+
+  it('keeps the opener of a popup opened by another popup while the engine opened a tab', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    const popup = (context: string, opener: string): Record<string, unknown> => ({ context, parent: null, url: 'about:blank', userContext: 'uc1', children: null, clientWindow: 'w', originalOpener: opener });
+    const tabOf = (context: string) => surface.openTabs().find((tab) => tab.context === context)!;
+    const created = deferred<Answer>();
+    fake.answers.set('browsingContext.create', () => created.promise);
+    const opening = surface.openTab(operation());
+    await vi.waitFor(() => expect(fake.calls('browsingContext.create')).toHaveLength(2));
+    fake.emit('browsingContext.contextCreated', popup('first', 'tab2'));
+    fake.emit('browsingContext.contextCreated', popup('second', 'first'));
+    created.resolve({ result: { context: 'mine' } });
+    await opening;
+    await surface.showTab(tabOf('second'), operation());
+    fake.emit('browsingContext.contextDestroyed', popup('second', 'first'));
+    // The popup that opened it, which was still held when the nested one was created.
+    await vi.waitFor(() => expect(surface.shownTab().context).toBe('first'));
+  });
 });
 
 describe('BidiSurface navigation and downloads', () => {

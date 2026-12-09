@@ -112,6 +112,8 @@ interface CreatedContext {
   readonly url: string;
   readonly userContext: string | undefined;
   readonly opener: Tab | undefined;
+  /** The opener's browsing context, for an opener that was not a tab yet when the browser created this one: a popup held with it. */
+  readonly openerContext: string | undefined;
 }
 
 export class BidiSurface {
@@ -437,8 +439,9 @@ export class BidiSurface {
           return;
         }
         // The opener is looked up now: one that closes while the creation is held still leads its popup back up the chain.
-        const opener = info.originalOpener === null || info.originalOpener === undefined ? undefined : this.topLevelOf(info.originalOpener);
-        const created = { context: info.context, url: info.url, userContext: info.userContext, opener };
+        const openerContext = info.originalOpener ?? undefined;
+        const opener = openerContext === undefined ? undefined : this.topLevelOf(openerContext);
+        const created = { context: info.context, url: info.url, userContext: info.userContext, opener, openerContext };
         if (this.creating > 0) this.heldCreations.push(created);
         else this.adoptPopup(created);
       }),
@@ -491,7 +494,9 @@ export class BidiSurface {
     if (info.userContext !== this.userContext || this.ownContexts.has(info.context)) return;
     if (this.tabs.open.some((tab) => tab.context === info.context)) return;
     const tab = new Tab(this.connection(), info.context);
-    this.tabs.add(tab, 'app', info.opener);
+    // A popup held with its opener was created before the opener was a tab; held popups are adopted in order, so the opener is one now.
+    const opener = info.opener ?? (info.openerContext === undefined ? undefined : this.topLevelOf(info.openerContext));
+    this.tabs.add(tab, 'app', opener);
     void this.sizeTab(tab).catch(() => undefined);
     this.attempt?.navigation(`the app opened a new tab${info.url === '' || info.url === 'about:blank' ? '' : ` at ${info.url}`}`);
   }
