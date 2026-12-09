@@ -6,7 +6,7 @@
  * `video` directory or a link to the recording the service keeps.
  */
 
-import { EngineError, raceAbort, stopProviderRecording, withTimeout, type EngineArtifacts, type LeaseRecording, type OperationContext, type VideoSegment } from '@e2e-dev/core/engine';
+import { EngineError, raceAbort, stopProviderRecording, withTimeout, type EngineArtifacts, type EngineCleanupContext, type LeaseRecording, type OperationContext, type VideoSegment } from '@e2e-dev/core/engine';
 import type { BidiSurface } from './surface.ts';
 
 /** How long a recording that started after its step gave up gets to stop. */
@@ -25,7 +25,7 @@ class ProviderVideo {
     if (attempt === undefined || record === undefined) throw new EngineError('INVALID_STATE', 'video starts inside an attempt on a browser its provider records', { retryable: false });
     const stopLate = (late: LeaseRecording): Promise<unknown> => this.end(late, attempt.artifactsDir, AbortSignal.timeout(LATE_STOP_MS)).catch(() => undefined);
     await bounded(operation, async (signal) => {
-      // A recording an earlier attempt left running is ended first: two never overlap. A stop that fails fails the start
+      // A recording this attempt started before is ended first: two never overlap. A stop that fails fails the start
       // and keeps that recording's handle, which a new one would otherwise replace with nothing left to stop it.
       await this.stopWithin(signal);
       let starting: Promise<LeaseRecording> | undefined;
@@ -48,6 +48,21 @@ class ProviderVideo {
   /** Stops the recording as the attempt's one segment; nothing when none was started. A stop that failed keeps the recording, so a second stop tries again. */
   stop(operation: OperationContext): Promise<readonly VideoSegment[]> {
     return bounded(operation, (signal) => this.stopWithin(signal));
+  }
+
+  /**
+   * Ends the attempt's part, as `@e2e-dev/web` drops its recording with the
+   * attempt: a recording the attempt never collected gets one more stop
+   * within the cleanup budget, and is forgotten whether it stopped or not, so
+   * the next attempt neither stops it on a lease that may be gone nor writes
+   * it into this attempt's directory.
+   */
+  async endAttempt(context: EngineCleanupContext): Promise<void> {
+    const started = this.started;
+    this.started = undefined;
+    if (started === undefined) return;
+    const signal = AbortSignal.any([context.signal, AbortSignal.timeout(Math.max(1, context.timeoutMs))]);
+    await this.end(started.recording, started.artifactsDir, signal).catch(() => undefined);
   }
 
   private async stopWithin(signal: AbortSignal): Promise<readonly VideoSegment[]> {
@@ -80,14 +95,16 @@ async function bounded<T>(operation: OperationContext, work: (signal: AbortSigna
 
 /**
  * The video calls of an engine whose browser provider records its browsers
- * (`BrowserProvider.record`); none otherwise, so the engine records the way
- * it does without a provider.
+ * (`BrowserProvider.record`), and the end of an attempt's recording, which
+ * the engine's `endAttempt` runs before the surface's; none otherwise, so the
+ * engine records the way it does without a provider.
  */
-export function providerVideo(surface: BidiSurface): Pick<EngineArtifacts, 'startVideo' | 'stopVideo'> {
+export function providerVideo(surface: BidiSurface): Pick<EngineArtifacts, 'startVideo' | 'stopVideo'> & { readonly endAttempt?: (context: EngineCleanupContext) => Promise<void> } {
   if (surface.remote?.records !== true) return {};
   const video = new ProviderVideo(surface);
   return {
     startVideo: (operation) => video.start(operation),
     stopVideo: (operation) => video.stop(operation),
+    endAttempt: (context) => video.endAttempt(context),
   };
 }

@@ -39,15 +39,25 @@ function recordingSurface(stops: ('ok' | 'fail')[]): { readonly surface: BidiSur
 }
 
 describe('providerVideo', () => {
-  it('keeps a recording whose stop failed when the next start cannot stop it either, so a later stop still ends it', async () => {
+  it('tries a recording whose stop failed once more when its attempt ends, then forgets it, so the next attempt starts its own', async () => {
     const state = recordingSurface(['fail', 'fail', 'ok']);
     const video = providerVideo(state.surface);
     await video.startVideo!(operation());
     await expect(video.stopVideo!(operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
-    await expect(video.startVideo!(operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
-    expect(state.started).toBe(1);
+    await video.endAttempt!({ signal: new AbortController().signal, timeoutMs: 5_000 });
+    await video.startVideo!(operation());
+    expect(state.started).toBe(2);
+    await expect(video.stopVideo!(operation())).resolves.toEqual([expect.objectContaining({ url: 'https://videos.example/lease-2' })]);
+    expect(state.stopped).toEqual(['lease-1', 'lease-1', 'lease-2']);
+  });
+
+  it('keeps a recording whose stop failed within its attempt, so a later stop still ends it', async () => {
+    const state = recordingSurface(['fail', 'ok']);
+    const video = providerVideo(state.surface);
+    await video.startVideo!(operation());
+    await expect(video.stopVideo!(operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     await expect(video.stopVideo!(operation())).resolves.toEqual([expect.objectContaining({ url: 'https://videos.example/lease-1' })]);
-    expect(state.stopped).toEqual(['lease-1', 'lease-1', 'lease-1']);
+    expect(state.stopped).toEqual(['lease-1', 'lease-1']);
   });
 
   it('ends a start the provider does not answer at the operation timeout, and stops the recording that arrives late', async () => {

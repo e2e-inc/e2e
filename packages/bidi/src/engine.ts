@@ -54,6 +54,7 @@ export function bidi(options: BidiOptions = {}): BidiEngine {
   const surface = new BidiSurface(resolved);
   // A browser per attempt runs the attempt in its default user context, which nothing replaces.
   const ownBrowser = surface.remote?.perAttempt === true ? surface.remote : undefined;
+  const video = providerVideo(surface);
   const handle = defineEngine<BidiFixtures, 'web', 'attempt'>({
     name: 'bidi',
     version: ownVersion(),
@@ -67,7 +68,11 @@ export function bidi(options: BidiOptions = {}): BidiEngine {
     init: (info) => surface.init(info),
     startAttempt: (context) => surface.startAttempt(context),
     settleAttempt: (context) => surface.settleAttempt(context),
-    endAttempt: (context) => surface.endAttempt(context),
+    endAttempt: async (context) => {
+      // Before the surface's end, which releases a browser leased for the attempt.
+      await video.endAttempt?.(context);
+      await surface.endAttempt(context);
+    },
     dispose: (context) => surface.dispose(context),
     observe: (operation, observeOptions) => surface.observe(operation, observeOptions),
     locate: (expression, operation) => surface.locate(expression, operation),
@@ -111,7 +116,7 @@ export function bidi(options: BidiOptions = {}): BidiEngine {
       startVideo: (operation) => surface.startVideo(operation),
       stopVideo: (operation) => surface.stopVideo(operation),
       // A provider that records its browsers records the attempt in place of the engine.
-      ...providerVideo(surface),
+      ...(video.startVideo === undefined || video.stopVideo === undefined ? {} : { startVideo: video.startVideo, stopVideo: video.stopVideo }),
     },
     screens: {
       list: (operation) => surface.listScreens(operation),
