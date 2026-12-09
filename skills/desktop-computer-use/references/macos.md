@@ -62,6 +62,9 @@ open_session {engine: {package: "@e2e-dev/desktop", options: {attach: true}}, ap
 - The arrow keys, alone or with `Shift` or `ControlOrMeta`, move the cursor
   and select text, in the background too.
 - The menu bar is not in the tree. Trigger a menu item by its key shortcut.
+- A row scrolled out of its list reads as hidden and empty: `getByText` and
+  `getByTestId` don't find text or a control inside it until it is on
+  screen. Scroll it into view, or sort or search the list, to read it.
 - Document apps such as TextEdit, Pages, and Numbers autosave a new
   document, often to iCloud Drive (`~/Library/Mobile Documents/`), while it
   is open. To discard a document you made, close its window, found by the
