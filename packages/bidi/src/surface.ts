@@ -1109,9 +1109,12 @@ export class BidiSurface {
     try {
       // A tab whose page is busy does not say its title, and holds back no listing of the others: its title is empty, as a window's of `@e2e-dev/electron` is.
       const said = this.readTitle(tab).catch((cause: unknown) => (isGone(cause) ? '' : Promise.reject(cause)));
-      const [location, title] = await Promise.all([this.urlOf(tab), answerOr(said, Math.min(TITLE_MS, operation.timeoutMs), '')]);
+      const window = Math.min(TITLE_MS, operation.timeoutMs);
+      const [location, title] = await Promise.all([this.urlOf(tab), answerOr<string | undefined>(said, window, undefined)]);
       if (tab.closed) return undefined;
-      return { id, title, location, active: this.tabs.shown === tab, first: this.tabs.isFirst(tab) };
+      // Cut by the listing's own end, not by `TITLE_MS`: the tab is not known to be busy, so this listing is unread, as when the budget ends first. A poll keeps the last one it read.
+      if (title === undefined && window < TITLE_MS) throw new EngineError('OPERATION_TIMEOUT', `screens timed out after ${String(operation.timeoutMs)}ms before a tab said its title`, { retryable: false });
+      return { id, title: title ?? '', location, active: this.tabs.shown === tab, first: this.tabs.isFirst(tab) };
     } catch (cause) {
       if (tab.closed || closedTab(cause)) return undefined;
       throw cause;

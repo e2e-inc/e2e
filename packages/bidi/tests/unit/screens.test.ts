@@ -121,6 +121,14 @@ describe('BidiSurface screens', () => {
     expect((await surface.listScreens(operation(3_000))).map((screen) => screen.title)).toEqual([`title of ${first}`, '']);
   });
 
+  it('reads a listing whose own time ran out before a title came as unread, not as an empty title', async () => {
+    const { fake, surface, other } = await withTwoTabs();
+    const titles = fake.answers.get('script.evaluate')!;
+    fake.answers.set('script.evaluate', (params) => (contextOf(params) === other ? deferred<Answer>().promise : titles(params)));
+    // A poll's last listing, with almost none of its deadline left: an empty title there would be reported as what the tab is called.
+    await expect(surface.listScreens(operation(50))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+  });
+
   it('opens a blank tab behind the others that is neither shown nor first', async () => {
     const { fake, surface, second, first, other } = await withTwoTabs();
     expect(second).toEqual({ id: 'tab-2', title: '', location: 'about:blank', active: false, first: false });
