@@ -28,7 +28,7 @@ import type { AttemptBudget } from './budget.ts';
 import { LocatorEngine } from '../locator/engine.ts';
 import {
   createLocator,
-  ownedLocator,
+  joinedLocator,
   createScopedScreen,
   type ScreenContext,
   type SecretResolver,
@@ -49,7 +49,19 @@ export interface ArtifactSink {
     options?: ArtifactRegistration,
   ): string;
   /** Registers a video a hosted service keeps, by URL, and returns its report artifact ID; nothing is read or stored. */
-  link(url: string, options: { readonly mediaType: string; readonly startedAt: string; readonly actor?: string | undefined }): string;
+  link(url: string, options: ArtifactLink): string;
+}
+
+/** What a video a hosted service keeps is, beside its URL. */
+export interface ArtifactLink {
+  readonly mediaType: string;
+  readonly startedAt: string;
+  /** The session that produced it when it is not the test's own; see `StepRecord.actor`. */
+  readonly actor?: string | undefined;
+  /** The step that produced it, when not the recorder's currently running own step. */
+  readonly stepId?: string | undefined;
+  /** A video `app.startRecording` recorded, which the sink tells its owner of (`onRecordingLink`). */
+  readonly recording?: boolean;
 }
 
 /** Facts about a produced artifact its file does not carry. */
@@ -660,7 +672,10 @@ function fixtureContext(
       steps.attachArtifact(environment.artifacts.register(kind, relativePath)),
     attachViewport: (viewport) => steps.attachViewport(viewport),
     locator: (expression) => createLocator(screenContext, expression),
-    expressionOf: (api, locator) => ownedLocator(screenContext, locator, api).expression,
+    locatorWithin: (api, within, build) => {
+      const scope = joinedLocator(screenContext, within, api);
+      return createLocator(scope.context, build(scope.expression));
+    },
     screen: (wrap) => createScopedScreen(screenContext, wrap),
     expectable<T extends object, E extends object>(target: T, factory: () => E): T & Expectable<E> {
       let surface: E | undefined;
