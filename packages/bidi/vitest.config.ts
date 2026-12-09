@@ -2,8 +2,8 @@ import { defineConfig } from 'vitest/config';
 
 /**
  * Unit tests run offline and fully in parallel. Integration tests launch the
- * engine's pinned Chromium (downloading it once into the engine's cache), so
- * their concurrency is bounded, as the web engine's is. The testbed runs the
+ * engine's pinned Chromium and Firefox builds (downloading each once into the
+ * engine's cache), so their concurrency is bounded, as the web engine's is. The testbed runs the
  * rest on real browsers: `pnpm --filter @e2e-dev/testbed test:bidi`.
  */
 export default defineConfig({
