@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { access, chmod, constants, copyFile, cp, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { access, chmod, constants, copyFile, cp, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
@@ -135,6 +135,8 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
       };
       const binDir = path.join(dir, 'bin');
       const clientShims = path.join(dir, 'argent-cloud-shims');
+      // For the shell shims, which start the client by this path: named argent-cloud, it runs argent-cloud's commands.
+      const clientLink = path.join(dir, 'argent-cloud');
       const resource: Held = {
         dir,
         cache,
@@ -146,7 +148,7 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
           PATH: `${binDir}:${hostPath}`,
           ARGENT_HOST_PATH: hostPath,
           ARGENT_CLOUD_SHIMS: clientShims,
-          ARGENT_CLOUD_BIN: bin,
+          ARGENT_CLOUD_BIN: clientLink,
           ARGENT_LEASE_DIR: dir,
           AGENT_DEVICE_HOME: path.join(dir, 'home'),
           // Copied out by release for a lease that went wrong.
@@ -186,6 +188,7 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
           await chmod(path.join(binDir, shim), 0o755);
         }
         await copyFile(path.join(SHIMS, 'xctestconfiguration.plist'), path.join(binDir, 'xctestconfiguration.plist'));
+        await symlink(bin, clientLink);
         await installShims(session, clientShims, request.signal);
         resource.daemonEnv['ARGENT_RUNNER_APP'] = runnerApp;
         if (process.platform !== 'darwin' || !await xcodeReadable(session.env['DEVELOPER_DIR'])) resource.daemonEnv['DEVELOPER_DIR'] = await standInXcode(cache);

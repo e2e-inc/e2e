@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFile, chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -203,7 +203,10 @@ it('installs the build on the leased simulator, opens the reverse ports, and on 
   const [dir] = await leaseDirs();
   expect(lease).toEqual({ id: expect.stringMatching(/^e2e-/), client: { stateDir: path.join(root, dir!, 'state') }, deviceId: 'U1', installedApp: 'dev.e2e.hello' });
   expect(await recorded()).toEqual(expect.arrayContaining(['reverse start U1 8081', `simctl install U1 ${app}`]));
-  expect(vi.mocked(startDaemon)).toHaveBeenCalledWith({ stateDir: path.join(root, dir!, 'state'), udid: 'U1' }, expect.objectContaining({ ARGENT_CLOUD_BIN: client }), expect.anything());
+  // The shell shims start the client by this path, so it must be named argent-cloud whatever ARGENT_CLOUD_BIN is called.
+  const clientLink = path.join(root, dir!, 'argent-cloud');
+  expect(vi.mocked(startDaemon)).toHaveBeenCalledWith({ stateDir: path.join(root, dir!, 'state'), udid: 'U1' }, expect.objectContaining({ ARGENT_CLOUD_BIN: clientLink }), expect.anything());
+  expect(await realpath(clientLink)).toBe(await realpath(client));
 
   await provider.release(lease, { runId: 'run-a', targetName: 'ios', env: {}, signal: new AbortController().signal, log: vi.fn() });
   expect(vi.mocked(stopDaemon)).toHaveBeenCalledWith(path.join(root, dir!, 'state'), expect.anything(), expect.anything());
