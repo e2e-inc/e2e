@@ -26,6 +26,7 @@ import { checkParallel, checkParallelNesting, configuredParallel } from './paral
 import type { EngineHandle } from '@e2e-dev/core/lib/engine/index';
 import type { FixtureScope } from '@e2e-dev/core/lib/types';
 import type { ConfigBase, ConfigFixtures, FixtureFn, InferredConfig, WorkerFixtures } from '../types/fixtures.ts';
+import { callerFileOutside, configSourceOf, type ActiveConfigContext } from '../config/config-identity.ts';
 import type {
   DescribeAPI,
   DescribeConfigureOptions,
@@ -173,6 +174,7 @@ class Collector {
     moduleFile: string | undefined,
     /** Rewrites a registered secret value in a title to its marker. */
     private readonly redactTitle: (title: string) => string,
+    readonly activeConfig?: ActiveConfigContext,
   ) {
     this.moduleFile = moduleFile === undefined ? undefined : realPath(moduleFile);
   }
@@ -669,11 +671,12 @@ export async function collectModule(
   load: () => Promise<unknown>,
   moduleFile?: string,
   redactTitle: (title: string) => string = (title) => title,
+  activeConfig?: ActiveConfigContext,
 ): Promise<ModuleRegistration> {
   if (collectorSlot.get(globalThis) !== undefined) {
     throw new CollectionError('collection is already in progress');
   }
-  const collector = new Collector(moduleFile, redactTitle);
+  const collector = new Collector(moduleFile, redactTitle, activeConfig);
   collectorSlot.set(globalThis, collector);
   try {
     await load();
@@ -1059,11 +1062,26 @@ export const test: TestAPI = createTestAPI([]);
 export function createTest<
   const Config extends { readonly targets: readonly { readonly engine: EngineHandle }[] } & InferredConfig<Config>,
 >(
-  _config: Config,
+  config: Config,
 ): TestAPI<
   ConfigBase<TestFixtures, Config> & ConfigFixtures<Config, 'test'>,
   ConfigBase<WorkerFixtures, Config> & ConfigFixtures<Config, 'worker'>
 > {
+  const active = collectorSlot.get(globalThis)?.activeConfig;
+  if (active !== undefined && (config as unknown) !== active.raw) {
+    const label = (file: string): string => {
+      const rel = path.relative(active.projectRoot, file).split(path.sep).join('/');
+      return rel === '' || rel.startsWith('..') || path.isAbsolute(rel) ? file : rel;
+    };
+    const passedPath = configSourceOf(config);
+    const fixtureFile = callerFileOutside(createTest);
+    const where = fixtureFile === undefined ? 'createTest(config)' : `createTest(config) in ${label(fixtureFile)}`;
+    const received = passedPath === undefined ? 'a different config' : label(passedPath);
+    const loaded = active.configPath === undefined ? 'the active run config' : label(active.configPath);
+    throw new CollectionError(
+      `${where} received ${received}, but this run loaded ${loaded}; a fixture created with createTest() is tied to its config`,
+    );
+  }
   return test.extend<{}, {}, Config>();
 }
 
