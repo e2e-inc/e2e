@@ -19,7 +19,6 @@ import { InfrastructureError } from '../../internal/errors.ts';
 import { obj } from '../../internal/objects.ts';
 import { packageVersion } from '../../internal/package-version.ts';
 import { joinInside } from '../../internal/paths.ts';
-import { realmSlot } from '../../internal/realm-slot.ts';
 import { abortError, cancelledError, NEVER_ABORTS, withAbort, withinCleanupBudget } from '../../internal/time.ts';
 import { secretHandle } from '../../secrets.ts';
 import { EngineError } from '../contract.ts';
@@ -168,27 +167,6 @@ function isEngineClient(engine: EngineHandle): engine is EngineClientHandle {
 const loopbacks = new WeakMap<EngineHandle, EngineClientHandle>();
 
 /**
- * The engine each loopback client serves. Shared across copies of
- * `@e2e-dev/core` in one process, as identities only, so ownership of an
- * engine holds whichever copy wrapped it.
- */
-const servedSlot = realmSlot<WeakMap<EngineHandle, EngineHandle>>('e2e.protocol.served-engines.v1');
-
-function servedEngines(): WeakMap<EngineHandle, EngineHandle> {
-  let map = servedSlot.get(globalThis);
-  if (map === undefined) {
-    map = new WeakMap<EngineHandle, EngineHandle>();
-    servedSlot.set(globalThis, map);
-  }
-  return map;
-}
-
-/** The engine instance a handle drives: the in-process engine a loopback client serves, or the handle itself. */
-export function engineInstance(handle: EngineHandle): EngineHandle {
-  return servedEngines().get(handle) ?? handle;
-}
-
-/**
  * The engine as the harness drives it: over the protocol. A `connectEngine`
  * handle already is; an engine in this process is served over
  * `loopbackTransport`, so every call crosses the wire format a remote engine
@@ -215,7 +193,6 @@ export function protocolEngine(engine: EngineHandle): EngineClientHandle {
     if (!isEngineClient(connected)) throw new Error('connectEngine returned a handle it did not make');
     client = connected;
     loopbacks.set(engine, client);
-    servedEngines().set(client, engine);
   }
   return client;
 }

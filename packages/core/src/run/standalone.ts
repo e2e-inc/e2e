@@ -7,7 +7,6 @@
 
 import type { ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
 import type { EngineHandle } from '../engine/index.ts';
-import { engineInstance } from '../engine/protocol/client.ts';
 import { DebugTrace } from '../internal/debug.ts';
 import { classifyError, InfrastructureError, serializeError, type SerializedError } from '../internal/errors.ts';
 import { realmSlot } from '../internal/realm-slot.ts';
@@ -95,9 +94,9 @@ function owners(): WeakSet<object> {
   return set;
 }
 
-/** Whether a worker in this process owns the engine instance `engine` drives, whichever copy of `@e2e-dev/core` opened it. */
+/** Whether a standalone worker in this process owns `engine`. */
 export function isEngineOwned(engine: EngineHandle): boolean {
-  return owners().has(engineInstance(engine));
+  return owners().has(engine);
 }
 
 /** No host may drive an engine instance another host owns. */
@@ -141,9 +140,8 @@ export async function openWorker<Sessions extends EngineSessions>(
   const runId = uuidv7();
   const grade = validateEngine(target);
   for (const message of recordingNotices([{ target, pairs: [] }], new Map([[target.name, grade]]))) notice(target.name, message);
-  const instance = engineInstance(target.engine);
-  refuseOwnedEngine(instance, policy.engineInUse);
-  const releaseEngine = claimEngine(instance);
+  refuseOwnedEngine(target.engine, policy.engineInUse);
+  const releaseEngine = claimEngine(target.engine);
   const engines = new PreparedEngines();
   const layout = outputLayout(config.output);
   const sessionStore = SessionStore.create(runId, layout.sessions);

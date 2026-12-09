@@ -432,31 +432,32 @@ reports, and drive e2e's engines and agent through `@e2e-dev/core`. Open one
     ```
   </Tab>
   <Tab title="Vitest">
-    Open one host per file in `beforeAll`, and open one session per test with
-    Vitest's `signal` so a test timeout cancels running actions.
+    Open one host per file with a file-scoped fixture, and open one session per
+    test with Vitest's `signal` so a test timeout cancels running actions.
 
     ```ts title="tests/checkout.test.ts"
-    import { afterAll, beforeAll, expect, test } from 'vitest';
+    import { expect, test as base } from 'vitest';
     import { launch, type Host } from '@e2e-dev/core';
     import { createAgent } from '@e2e-dev/core/agent';
     import { web, type Browser } from '@e2e-dev/web/engine';
     import { gateway } from 'ai';
 
-    let host: Host<{ browser: Browser }> | undefined;
-
-    beforeAll(async () => {
-      host = await launch(web(), {
-        app: { url: 'http://127.0.0.1:3000' },
-        handleSignals: false,
-      });
+    const test = base.extend<{ host: Host<{ browser: Browser }> }>({
+      host: [async ({}, use) => {
+        const host = await launch(web(), {
+          app: { url: 'http://127.0.0.1:3000' },
+          handleSignals: false,
+        });
+        try {
+          await use(host);
+        } finally {
+          await host.close();
+        }
+      }, { scope: 'file' }],
     });
 
-    afterAll(async () => {
-      await host?.close();
-    });
-
-    test('applies a coupon', async ({ signal, task }) => {
-      await using session = await host!.newSession({ signal });
+    test('applies a coupon', async ({ host, signal, task }) => {
+      await using session = await host.newSession({ signal });
       const agent = createAgent(session, {
         model: gateway('anthropic/claude-sonnet-5-5'),
         cache: { dir: '.e2e/cache' },
