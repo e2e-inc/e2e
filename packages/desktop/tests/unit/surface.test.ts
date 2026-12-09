@@ -951,6 +951,26 @@ describe('DesktopSurface: reading', () => {
     expect(idOf(final.root, 'To')).toBe(idOf(first.root, 'To'));
     expect(idOf(final.root, 'Send')).not.toBe(idOf(first.root, 'Send'));
   });
+
+  it('keeps the ids under a long list a read left items of out, and retires a control that went outside it', async () => {
+    const row = (name: string, ref: string) => ({ role: 'row', name, ref_id: ref, bounds: { x: 0, y: 10, width: 300, height: 20 } });
+    const send = { role: 'button', name: 'Send', ref_id: '@s:e9', bounds: { x: 10, y: 250, width: 60, height: 20 } };
+    const table = (elided: number, ...rows: readonly unknown[]) => ({ role: 'table', ref_id: '@s:e1', ...(elided > 0 ? { elided } : {}), children: rows });
+    const read = (nodes: readonly unknown[]) => screen('w-mine', { name: 'Processes', bounds: { x: 0, y: 0, width: 300, height: 300 }, children: nodes });
+    const whole = read([table(0, row('Finder', '@s:e2'), row('Dock', '@s:e3')), send]);
+    const { surface } = await launched({ snapshot: [whole, whole, read([table(1, row('Finder', '@s:e2'))]), whole] }, { observe: false });
+    const rowId = (root: SemanticNode, name: string) => root.children?.[0]?.children?.find((node) => node.name === name)?.ref.id;
+    const idOf = (root: SemanticNode, name: string) => root.children?.find((node) => node.name === name)?.ref.id;
+    const first = await surface.observe(operation(), undefined);
+    // The rows of a list that left items out may have a twin it did not list, so none takes an id; their earlier ones are kept for a read that lists them.
+    const middle = await surface.observe(operation(), undefined);
+    expect(middle.root.children?.[0]).toMatchObject({ childrenOutOfView: 1 });
+    const final = await surface.observe(operation(), undefined);
+    expect(rowId(final.root, 'Finder')).toBe(rowId(first.root, 'Finder'));
+    expect(rowId(final.root, 'Dock')).toBe(rowId(first.root, 'Dock'));
+    // The button went while the list left items out, a read whole for everything else: it never passes its id on.
+    expect(idOf(final.root, 'Send')).not.toBe(idOf(first.root, 'Send'));
+  });
 });
 
 describe('DesktopSurface: windows', () => {
