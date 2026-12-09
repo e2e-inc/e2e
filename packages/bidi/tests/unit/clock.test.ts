@@ -231,6 +231,29 @@ describe('AttemptClock', () => {
     ]);
   });
 
+  it('adds nothing to the log once its step ended, even when the next attempt has started', async () => {
+    const { connection } = browser();
+    const preloads: string[] = [];
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const clock = new AttemptClock('chromium', {
+      connection: () => connection,
+      userContext: () => 'mine',
+      addPreload: async (declaration) => {
+        preloads.push(declaration);
+        if (preloads.length === 1) await held;
+      },
+    });
+    await expect(clock.call({ method: 'install', ms: T }, { ...operation, timeoutMs: 20 })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    clock.startAttempt();
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(preloads).toHaveLength(1);
+    expect(await clock.now()).toBeUndefined();
+  });
+
   it('starts each attempt with an empty log', async () => {
     const { connection } = browser();
     const preloads: string[] = [];

@@ -104,7 +104,11 @@ export class AttemptClock {
       const entry: ClockEntry = { method: call.method, ms: 'ms' in call ? call.ms : 0, at: Date.now(), seq: this.entries.length };
       // The preload scripts first, so a document that starts while the call runs gets the entry from them.
       await budget.send(async () => {
-        if (this.entries.length === 0) await this.host.addPreload(clockPreload(this.browser));
+        if (this.entries.length === 0) {
+          await this.host.addPreload(clockPreload(this.browser));
+          // The step may have ended while the browser took the clock, and the next attempt started: its log is not this call's.
+          budget.check();
+        }
         this.entries.push(entry);
         await this.host.addPreload(entryPreload(entry));
       });
