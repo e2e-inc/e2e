@@ -746,7 +746,9 @@ impl Walk {
             // A scroll bar's arrows and page areas are its parts, not controls of their own.
         } else if undrawn_row(&read.ax_role, node.states.contains(&"offscreen"), || element.count("AXVisibleChildren")) {
             // Its content is left out, as a list that adds rows as they scroll into view would show it: whole, not a
-            // hole in the read. The row itself stays, hidden, so a scroll can bring it into view.
+            // hole in the read. The row itself stays, hidden, so a scroll can bring it into view; `unread` says its
+            // name, which a row takes from that content, is missing too, so it cannot stand for the row.
+            node.states.push("unread");
         } else if level >= self.max_depth {
             let count = match element.count("AXChildren") {
                 Ok(count) => count,
