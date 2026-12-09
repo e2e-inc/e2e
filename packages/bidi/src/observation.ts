@@ -67,7 +67,14 @@ async function pixelsOnly(tab: Tab, input: ObservationInput, fullPage: boolean, 
   const after = await answerWithin(input.location(), input.deadline - Date.now());
   if (after !== location) throw cause;
   const { pixels } = captured;
-  // A window-sized viewport has no size of its own: a viewport capture's CSS size is it.
-  const viewport = input.viewport ?? (fullPage ? undefined : { width: Math.round(pixels.width / pixels.scale), height: Math.round(pixels.height / pixels.scale) });
-  return { ...captured, ...(viewport === undefined ? {} : { viewport }), truncated: true, treeUnavailable: true };
+  // A window-sized viewport has no size of its own: a viewport capture's CSS size is it, and a full-page capture's window is measured.
+  const viewport = input.viewport ?? (fullPage ? await windowViewport(tab, input.deadline) : { width: Math.round(pixels.width / pixels.scale), height: Math.round(pixels.height / pixels.scale) });
+  if (viewport === undefined) throw cause;
+  return { ...captured, viewport, truncated: true, treeUnavailable: true };
+}
+
+/** The CSS size of the tab's window, as its page measures it; undefined when the page does not answer by `deadline`. */
+async function windowViewport(tab: Tab, deadline: number): Promise<ViewportSize | undefined> {
+  const metrics = await answerWithin(tab.call('metrics'), deadline - Date.now());
+  return metrics === undefined ? undefined : { width: Math.round(metrics.width), height: Math.round(metrics.height) };
 }

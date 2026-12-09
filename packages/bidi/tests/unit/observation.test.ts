@@ -63,6 +63,12 @@ describe('observeShown', () => {
     expect(snapshot).toMatchObject({ treeUnavailable: true, tabs: { count: 2, active: 1 } });
   });
 
+  it('measures a window-sized viewport for a full-page pixels-only answer', async () => {
+    const tab = stalledTab();
+    const snapshot = await observeShown(tab, { ...input(tab), viewport: null }, { ...fallback, fullPage: true });
+    expect(snapshot).toMatchObject({ treeUnavailable: true, viewport: { width: 1, height: 1 } });
+  });
+
   it('fails with the timeout when the caller does not allow pixels in place of the tree', async () => {
     const tab = stalledTab();
     await expect(observeShown(tab, input(tab), { pixels: true })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
