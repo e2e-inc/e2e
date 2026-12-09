@@ -936,7 +936,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     // worker's run error once the session is closed.
     let restoreFailure: { readonly cause: unknown } | undefined;
     if (this.localeToRestore !== undefined || this.localeChanges.size > 0) {
-      const half = AbortSignal.any([context.signal, AbortSignal.timeout(Math.max(0, context.timeoutMs / 2))]);
+      const half = AbortSignal.any([context.signal, AbortSignal.timeout(Math.max(0, Math.floor(context.timeoutMs / 2)))]);
       await this.restoreLocale(half).catch((cause: unknown) => {
         restoreFailure = { cause };
       });

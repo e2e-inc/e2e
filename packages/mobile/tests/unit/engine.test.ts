@@ -4202,7 +4202,8 @@ describe('device fixture', () => {
     const before = h.fake.calls.length;
     await fixture(h).setLocale('fr-FR');
     await expect(h.engine.endAttempt!(cleanup())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
-    await h.engine.dispose!(cleanup());
+    // An odd budget halves to a fraction, which AbortSignal.timeout refuses.
+    await h.engine.dispose!({ ...cleanup(), timeoutMs: 5_001 });
     expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
       ['settings.update', { platform: 'ios', setting: 'locale', state: 'fr-FR' }],
       ['settings.update', { platform: 'ios', setting: 'locale', state: 'en-GB' }],
