@@ -51,6 +51,35 @@ describe('providerVideo', () => {
     expect(state.stopped).toEqual(['lease-1', 'lease-1', 'lease-2']);
   });
 
+  it('waits for a stop that timed out but still runs, at the attempt\'s end, instead of stopping the recording twice', async () => {
+    let answer: () => void = () => undefined;
+    let stops = 0;
+    const record = (): Promise<LeaseRecording> =>
+      Promise.resolve({
+        provider: 'browser provider "test"',
+        leaseId: 'slow',
+        recording: {
+          startedAt: new Date().toISOString(),
+          stop: () => {
+            stops += 1;
+            return new Promise((resolve) => {
+              answer = () => resolve({ url: 'https://videos.example/slow', mediaType: 'video/mp4' });
+            });
+          },
+        },
+      });
+    const surface = { remote: { records: true, recorder: () => record }, attemptContext: () => ({ attemptId: 'a', artifactsDir }) } as unknown as BidiSurface;
+    const video = providerVideo(surface);
+    await video.startVideo!(operation());
+    await expect(video.stopVideo!(operation(50))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    const ended = video.endAttempt!({ signal: new AbortController().signal, timeoutMs: 5_000 });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(stops).toBe(1);
+    answer();
+    await ended;
+    expect(stops).toBe(1);
+  });
+
   it('keeps a recording whose stop failed within its attempt, so a later stop still ends it', async () => {
     const state = recordingSurface(['fail', 'ok']);
     const video = providerVideo(state.surface);
@@ -103,7 +132,10 @@ describe('providerVideo', () => {
           startedAt: new Date().toISOString(),
           stop: ({ signal }: { readonly signal: AbortSignal }) => {
             stopSignal = signal;
-            return hang ? new Promise<never>(() => undefined) : Promise.resolve({ url: 'https://videos.example/slow', mediaType: 'video/mp4' });
+            // A provider that honors the abort: its stop ends when the budget does, and the next stop starts its own.
+            return hang
+              ? new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }))
+              : Promise.resolve({ url: 'https://videos.example/slow', mediaType: 'video/mp4' });
           },
         },
       });

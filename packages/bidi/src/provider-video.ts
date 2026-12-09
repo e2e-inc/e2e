@@ -15,6 +15,8 @@ const LATE_STOP_MS = 10_000;
 /** One attempt's recording at the provider, started and stopped by the harness's video calls. */
 class ProviderVideo {
   private started: { readonly recording: LeaseRecording; readonly artifactsDir: string } | undefined;
+  /** The stop in flight, shared, as `@e2e-dev/web` shares it: a stop that retries while a timed-out one still runs waits for it instead of stopping twice. */
+  private stopping: Promise<readonly VideoSegment[]> | undefined;
 
   constructor(private readonly surface: BidiSurface) {}
 
@@ -58,19 +60,26 @@ class ProviderVideo {
    * it into this attempt's directory.
    */
   async endAttempt(context: EngineCleanupContext): Promise<void> {
-    const started = this.started;
+    if (this.started === undefined) return;
+    const timeoutMs = Math.max(1, context.timeoutMs);
+    const signal = AbortSignal.any([context.signal, AbortSignal.timeout(timeoutMs)]);
+    await withTimeout(this.stopWithin(signal), timeoutMs, () => new Error('the recording did not stop in time')).catch(() => undefined);
     this.started = undefined;
-    if (started === undefined) return;
-    const signal = AbortSignal.any([context.signal, AbortSignal.timeout(Math.max(1, context.timeoutMs))]);
-    await this.end(started.recording, started.artifactsDir, signal).catch(() => undefined);
   }
 
-  private async stopWithin(signal: AbortSignal): Promise<readonly VideoSegment[]> {
+  /** Stops the recording, or joins the stop already in flight. */
+  private stopWithin(signal: AbortSignal): Promise<readonly VideoSegment[]> {
     const started = this.started;
-    if (started === undefined) return [];
-    const segment = await this.end(started.recording, started.artifactsDir, signal);
-    if (this.started === started) this.started = undefined;
-    return [segment];
+    if (started === undefined) return Promise.resolve([]);
+    this.stopping ??= this.end(started.recording, started.artifactsDir, signal)
+      .then((segment) => {
+        if (this.started === started) this.started = undefined;
+        return [segment];
+      })
+      .finally(() => {
+        this.stopping = undefined;
+      });
+    return this.stopping;
   }
 
   private end(started: LeaseRecording, artifactsDir: string, signal: AbortSignal): Promise<VideoSegment> {
