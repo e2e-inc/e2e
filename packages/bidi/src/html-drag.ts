@@ -86,7 +86,15 @@ export class DragIntercept {
     }
     let subscribing = subscribed.get(connection);
     if (subscribing === undefined) {
-      subscribing = connection.send('session.subscribe', { events: [INTERCEPTED] }).then(() => undefined);
+      const attempt: Promise<void> = connection.send('session.subscribe', { events: [INTERCEPTED] }).then(
+        () => undefined,
+        (cause: unknown) => {
+          // A subscription that failed (a reconnect dropped its reply) is asked for again by the next drag.
+          if (subscribed.get(connection) === attempt) subscribed.delete(connection);
+          throw cause;
+        },
+      );
+      subscribing = attempt;
       subscribed.set(connection, subscribing);
     }
     const intercept = new DragIntercept(connection, context, session);
