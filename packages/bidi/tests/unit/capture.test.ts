@@ -270,6 +270,11 @@ describe('a capture a navigation spoiled', () => {
     expect(Date.now() - started).toBeLessThan(1_000);
   });
 
+  it('starts no capture again once the pause before it spent the time left', async () => {
+    const { tab } = navigatingTab(1, 'throws');
+    await expect(shoot(tab, Date.now() + 15)).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+  });
+
   it('withholds a spoiled capture without a deadline to take it again by', async () => {
     const { tab } = navigatingTab(1);
     await expect(shoot(tab)).rejects.toMatchObject({ code: 'POLICY_DENIED' });

@@ -124,6 +124,8 @@ async function capture(tab: Tab, region: EngineScreenshotOptions | undefined, un
       watch.stop();
     }
     await sleep(Math.max(0, Math.min(RETRY_PAUSE_MS, until - Date.now())));
+    // The pause may have spent what was left: a capture started now would finish after the time it was given.
+    if (Date.now() >= until) return { replacedUntil: until };
   }
 }
 
