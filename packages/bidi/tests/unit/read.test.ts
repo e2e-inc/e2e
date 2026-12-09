@@ -446,6 +446,20 @@ describe('locateInTab', () => {
     await expect(locate('p[')).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
   });
 
+  it('refuses an invalid scoped selector when its scope matches nothing, and finds nothing for a valid one', async () => {
+    const page = fakePage({
+      top: {
+        nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'group' })],
+        ids: ['1', '2'],
+        selected: { '#missing': [] },
+        scoped: { 'p[': () => ({ ids: [], unlisted: 0, invalid: 'invalid: "p[" is not a valid selector' }) },
+      },
+    });
+    const locate = async (selector: string): Promise<readonly unknown[]> => (await locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), { kind: 'selector', selector, scope: { kind: 'selector', selector: '#missing' } }, Date.now() + 5_000)).nodes;
+    await expect(locate('p[')).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
+    await expect(locate('p')).resolves.toEqual([]);
+  });
+
   it('searches a filter\'s has locator from every match in one page call per document', async () => {
     const rows = 750;
     const nodes = [node({ parent: -1, role: 'document' })];

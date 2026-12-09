@@ -411,9 +411,9 @@ function scopedSearch(tab: Tab): ScopedSearch {
       else each.resolve(new Set(answer.ids.map((id) => (top && id === tab.rootPageId ? ROOT_ID : id))));
     });
   };
-  return (browsingContext, selector, scopes) => {
-    if (scopes.length === 0) return Promise.resolve(new Set());
-    return new Promise((resolve, reject) => {
+  // A query with no scopes still goes to the page, which matches nothing but parses the selector: an invalid one is refused whether or not its scope matched, as Playwright parses the whole chain first.
+  return (browsingContext, selector, scopes) =>
+    new Promise((resolve, reject) => {
       let batch = waiting.get(browsingContext);
       if (batch === undefined) {
         const made: Pending[] = [];
@@ -427,7 +427,6 @@ function scopedSearch(tab: Tab): ScopedSearch {
       }
       batch.push({ selector, scopes, resolve, reject });
     });
-  };
 }
 
 /**
