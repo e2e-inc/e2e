@@ -654,7 +654,8 @@ await app.open();
   it's the first locale of the system list.
 - A restore that fails is a cleanup failure of the test. e2e tries it again
   before the next test on that device starts, and that test fails to start
-  if it fails again. When the worker stops instead, e2e tries once more.
+  if it fails again. When the worker stops instead, e2e tries once more,
+  and a failure there is a run error.
 - An app shows only the languages it ships. For any other locale it falls
   back to its development language.
 

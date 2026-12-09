@@ -931,10 +931,15 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   async dispose(context: EngineCleanupContext & { readonly reuseSignal?: AbortSignal }): Promise<void> {
     // The last chance to put back a locale a failed restore left set: the
     // next worker on this slot would start in it. Half the budget, so the
-    // session still gets time to close.
+    // session still gets time to close. A replacement worker cannot take the
+    // restore over, so a failure keeps no session for one and is the
+    // worker's run error once the session is closed.
+    let restoreFailure: { readonly cause: unknown } | undefined;
     if (this.localeToRestore !== undefined || this.localeChanges.size > 0) {
       const half = AbortSignal.any([context.signal, AbortSignal.timeout(Math.max(0, context.timeoutMs / 2))]);
-      await this.restoreLocale(half).catch(() => undefined);
+      await this.restoreLocale(half).catch((cause: unknown) => {
+        restoreFailure = { cause };
+      });
     }
     const client = this.client;
     const recording = this.recording;
@@ -947,7 +952,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.appIdentity = undefined;
     this.installedApp = undefined;
     this.knownViewport = undefined;
-    // A restore that failed above was reported at the attempt's end; the next init may bind another device.
+    // A restore that failed above is thrown below; the next init may bind another device.
     this.localeToRestore = undefined;
     let closing: Promise<void> | undefined;
     const close = (): void => {
@@ -958,7 +963,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     };
     const reuse = context.reuseSignal;
     reuse?.addEventListener('abort', close, { once: true });
-    const canKeepSession = this.device?.leaseId !== undefined && recording?.kind !== 'screen' && reuse !== undefined && !reuse.aborted;
+    const canKeepSession = restoreFailure === undefined && this.device?.leaseId !== undefined && recording?.kind !== 'screen' && reuse !== undefined && !reuse.aborted;
     if (!canKeepSession) close();
     try {
       const stopping = recording?.kind === 'lease' ? this.stopLeaseRecording(recording, context.signal).catch(() => undefined) : undefined;
@@ -969,6 +974,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     } finally {
       reuse?.removeEventListener('abort', close);
     }
+    if (restoreFailure !== undefined) throw restoreFailure.cause;
   }
 
   /**
