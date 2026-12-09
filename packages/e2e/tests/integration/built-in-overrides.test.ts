@@ -330,11 +330,16 @@ export const test = base.extend({
   },
 });
 
-// An override of app that names context: the context it gets holds the app it extends.
+// An override of app that names context: the context it gets holds the app it extends,
+// and no other override, so the agent override naming app closes no cycle through it.
 export const extending = base.extend({
   app: async ({ app, context }, use) => {
     log('extends:' + (context.app === app));
     await use(app);
+  },
+  agent: async ({ app }, use) => {
+    log('agent:' + (typeof app.open));
+    await use(undefined);
   },
 });
 `;
@@ -381,6 +386,8 @@ extending('extends app through context', ({ app, context }) => log('body:' + (co
           'setup:app',
           'made:false:false',
           'extends:true',
+          // The test names context, so the agent override is set up, on the app override.
+          'agent:function',
           'body:true',
         ]);
       } finally {

@@ -34,7 +34,8 @@ export function describeFixture(name: string, scope: FixtureScope | undefined): 
  * What one function receives: each fixture it names, and what the name
  * stands for, a `test.extend()` fixture or, when undefined, a built-in. A
  * function that names the built-in `context` also receives the overrides of
- * the fixtures that context holds (`HELD_FIXTURES`), named or not.
+ * the fixtures that context holds (`HELD_FIXTURES`), named or not, unless
+ * it is itself an override of one of them.
  */
 export type FixtureInputs = ReadonlyMap<string, FixtureDefinition | undefined>;
 
@@ -62,7 +63,12 @@ export interface FixturePlan {
   readonly usesEngine: boolean;
 }
 
-const SCOPE_RULE = 'beforeAll, afterAll, and worker fixtures see worker fixtures only, since a test fixture is set up for one test. Use it in beforeEach, or save the state it builds with test.setup()';
+/** Whether `name` is one of the fixtures the test's own context holds. */
+function isHeld(name: string): name is (typeof HELD_FIXTURES)[number] {
+  return (HELD_FIXTURES as readonly string[]).includes(name);
+}
+
+const SCOPE_RULE ='beforeAll, afterAll, and worker fixtures see worker fixtures only, since a test fixture is set up for one test. Use it in beforeEach, or save the state it builds with test.setup()';
 
 /** A scope the planner may not know yet: before a target is, a fixture that follows the engine is `unresolved`. */
 type PlannedScope = FixtureScope | 'unresolved';
@@ -141,10 +147,14 @@ class Planner {
    * `context` is among them, adds the overrides of the fixtures it holds
    * (`HELD_FIXTURES`) that the code does not name itself: the test's own
    * context holds what code naming `app`, `screen`, or `agent` would get.
+   * An override of one of those fixtures that names `context` gets the
+   * built-in context: it holds none of the overrides, so an override of
+   * `app` naming `context` and one of `agent` naming `app` are no cycle.
    */
   resolveAll(names: readonly string[], what: string, source: SourceLocation | undefined, scope: PlannedScope, from?: FixtureDefinition): FixtureInputs {
     const inputs = new Map(names.map((name) => [name, this.resolve(name, what, source, scope, from)] as const));
     if (!inputs.has('context') || inputs.get('context') !== undefined) return inputs;
+    if (from !== undefined && isHeld(from.name)) return inputs;
     const held = new Set<FixtureDefinition>();
     for (const name of HELD_FIXTURES) {
       if (inputs.has(name) || this.declared(name, from) === undefined) continue;

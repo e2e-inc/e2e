@@ -312,6 +312,10 @@ describe('planning', () => {
     // An override that names context gets the context of the fixture it extends: no cycle.
     const extending = [logged([], 'app', 'APP', { uses: ['app', 'context'] })];
     expect(plannedNames(planAttempt(toyTarget(), testNaming(extending, ['context']), []))).toEqual(['app']);
+    // Nor does it get the other overrides, so an agent override that names app closes no cycle through it.
+    const paired = [logged([], 'app', 'APP', { uses: ['app', 'context'] }), logged([], 'agent', 'AGENT', { uses: ['agent', 'app'] })];
+    expect(plannedNames(planAttempt(toyTarget(), testNaming(paired, ['app']), []))).toEqual(['app']);
+    expect(plannedNames(planAttempt(toyTarget(), testNaming(paired, ['context']), [])).toSorted()).toEqual(['agent', 'app']);
   });
 
   it('refuses a name the target has no fixture for, with the nearest name or the e2e way', () => {

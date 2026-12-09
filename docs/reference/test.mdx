@@ -1326,7 +1326,8 @@ export const test = base.extend({
 - An override of `app`, `screen`, or `agent` is also what the test's own
   [`context`](/reference/context#app-screen-agent) holds, and code that names
   `context` sets it up. When one of these overrides names `context` itself,
-  that context holds the fixture the override extends, not the override.
+  that context holds the built-in `app`, `screen`, and `agent`, not their
+  overrides.
 - Its scope and `auto` come from its options, like any other fixture. Without
   options, it's a test fixture that's set up for code that names it, even if
   the fixture it extends is a worker fixture or `auto`.
