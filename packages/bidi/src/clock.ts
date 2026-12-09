@@ -72,6 +72,8 @@ const RUNS_TIMERS: ReadonlySet<ClockCall['method']> = new Set(['runFor', 'fastFo
 /** The attempt's clock: its log, and the calls that run an entry in every document of the attempt. */
 export class AttemptClock {
   private entries: ClockEntry[] = [];
+  /** The call running now, if any: calls run one at a time, so each takes the next sequence number and every document runs them in call order. */
+  private running: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly browser: string,
@@ -84,11 +86,18 @@ export class AttemptClock {
   }
 
   /**
-   * Runs one checked clock call as the step's operation. `pauseAt` is
-   * compared with the page clock first, so a time before it is refused
-   * before anything moves.
+   * Runs one checked clock call as the step's operation, after any call of
+   * the attempt still running. `pauseAt` is compared with the page clock
+   * first, so a time before it is refused before anything moves.
    */
   async call(call: ClockCall, operation: OperationContext): Promise<void> {
+    const turn = this.running.then(() => this.callNow(call, operation));
+    this.running = turn.catch(() => undefined);
+    await turn;
+  }
+
+  /** Runs `call` now: the log entry, its preload, and the entry in every document of the attempt. */
+  private async callNow(call: ClockCall, operation: OperationContext): Promise<void> {
     const label = `browser.clock.${call.method}`;
     await withBudget(operation, label, async (budget) => {
       if (call.method === 'pauseAt' && call.ms < ((await this.now()) ?? -Infinity)) throw pausedInThePast(label);

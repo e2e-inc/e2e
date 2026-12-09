@@ -220,6 +220,17 @@ describe('AttemptClock', () => {
     expect(runs).toEqual(['tab', 'frame', 'tab', 'frame']);
   });
 
+  it('gives calls made together their own sequence numbers, in call order', async () => {
+    const { connection } = browser();
+    const preloads: string[] = [];
+    const clock = new AttemptClock('chromium', { connection: () => connection, userContext: () => 'mine', addPreload: async (declaration) => { preloads.push(declaration); } });
+    await Promise.all([clock.call({ method: 'install', ms: T }, operation), clock.call({ method: 'runFor', ms: 1000 }, operation)]);
+    expect(preloads.slice(1).map((declaration) => /"method":"(\w+)".*"seq":(\d+)/.exec(declaration)?.slice(1))).toEqual([
+      ['install', '0'],
+      ['runFor', '1'],
+    ]);
+  });
+
   it('starts each attempt with an empty log', async () => {
     const { connection } = browser();
     const preloads: string[] = [];
