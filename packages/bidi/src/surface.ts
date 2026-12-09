@@ -106,6 +106,14 @@ const EVENTS: [string, ...string[]] = [
   'log.entryAdded',
 ];
 
+/** A top-level context the browser created, with the attempt's tab it was opened from when there was one. */
+interface CreatedContext {
+  readonly context: string;
+  readonly url: string;
+  readonly userContext: string | undefined;
+  readonly opener: Tab | undefined;
+}
+
 export class BidiSurface {
   private projectRoot = process.cwd();
   private appInfo: EngineAppInfo = {};
@@ -124,7 +132,7 @@ export class BidiSurface {
    * events wait in `heldCreations` and are judged once it answered.
    */
   private creating = 0;
-  private heldCreations: { readonly context: string; readonly url: string; readonly userContext: string | undefined; readonly originalOpener?: string | null }[] = [];
+  private heldCreations: CreatedContext[] = [];
   /** The tab being opened for a navigation that had none to go to, shared by the calls that wait for it. */
   private pendingTab: Promise<Tab> | undefined;
   /** Tabs the engine opened for itself (a restore's storage seeding): never the attempt's. */
@@ -428,7 +436,9 @@ export class BidiSurface {
           this.topLevelOf(info.parent)?.addFrame(info.context);
           return;
         }
-        const created = { context: info.context, url: info.url, userContext: info.userContext, originalOpener: info.originalOpener };
+        // The opener is looked up now: one that closes while the creation is held still leads its popup back up the chain.
+        const opener = info.originalOpener === null || info.originalOpener === undefined ? undefined : this.topLevelOf(info.originalOpener);
+        const created = { context: info.context, url: info.url, userContext: info.userContext, opener };
         if (this.creating > 0) this.heldCreations.push(created);
         else this.adoptPopup(created);
       }),
@@ -477,11 +487,11 @@ export class BidiSurface {
   }
 
   /** A top-level context nothing of the engine's created: a tab the app opened (window.open, a link with a target), the attempt's, shown only when asked. */
-  private adoptPopup(info: { readonly context: string; readonly url: string; readonly userContext: string | undefined; readonly originalOpener?: string | null }): void {
+  private adoptPopup(info: CreatedContext): void {
     if (info.userContext !== this.userContext || this.ownContexts.has(info.context)) return;
     if (this.tabs.open.some((tab) => tab.context === info.context)) return;
     const tab = new Tab(this.connection(), info.context);
-    this.tabs.add(tab, 'app', info.originalOpener === null || info.originalOpener === undefined ? undefined : this.topLevelOf(info.originalOpener));
+    this.tabs.add(tab, 'app', info.opener);
     void this.sizeTab(tab).catch(() => undefined);
     this.attempt?.navigation(`the app opened a new tab${info.url === '' || info.url === 'about:blank' ? '' : ` at ${info.url}`}`);
   }

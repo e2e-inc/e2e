@@ -100,6 +100,28 @@ describe('BidiSurface attempts', () => {
     await opening;
     expect(surface.openTabs().map((tab) => tab.context)).toEqual(['tab2', 'mine']);
   });
+
+  it('keeps the opener chain of a popup whose opener closed while the engine opened a tab', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    const popup = (context: string, opener: string): Record<string, unknown> => ({ context, parent: null, url: 'about:blank', userContext: 'uc1', children: null, clientWindow: 'w', originalOpener: opener });
+    fake.emit('browsingContext.contextCreated', popup('first', 'tab2'));
+    const tabOf = (context: string) => surface.openTabs().find((tab) => tab.context === context)!;
+    await vi.waitFor(() => expect(surface.openTabs().map((tab) => tab.context)).toContain('first'));
+    await surface.showTab(tabOf('first'), operation());
+    const created = deferred<Answer>();
+    fake.answers.set('browsingContext.create', () => created.promise);
+    const opening = surface.openTab(operation());
+    await vi.waitFor(() => expect(fake.calls('browsingContext.create')).toHaveLength(2));
+    fake.emit('browsingContext.contextCreated', popup('second', 'first'));
+    fake.emit('browsingContext.contextDestroyed', popup('first', 'tab2'));
+    created.resolve({ result: { context: 'mine' } });
+    await opening;
+    await surface.showTab(tabOf('second'), operation());
+    fake.emit('browsingContext.contextDestroyed', popup('second', 'first'));
+    // The closed opener's own opener, not the tab shown most recently before the popup.
+    await vi.waitFor(() => expect(surface.shownTab().context).toBe('tab2'));
+  });
 });
 
 describe('BidiSurface tabs', () => {
