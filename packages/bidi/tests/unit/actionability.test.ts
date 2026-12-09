@@ -111,13 +111,19 @@ describe('actionPoint', () => {
   });
 
   it('checks the node is enabled again after the frames it waits, as Playwright checks it once the node is stable', async () => {
-    let checks = 0;
+    let disabled = false;
+    const node = animatedNode(false, true) as unknown as { ownerDocument: { defaultView: { requestAnimationFrame: (callback: () => void) => number } } };
+    const view = node.ownerDocument.defaultView;
+    const frame = view.requestAnimationFrame;
+    view.requestAnimationFrame = (callback) => {
+      disabled = true;
+      return frame(callback);
+    };
     const disabledInAFrame = ((_node: unknown, name: string) => {
       if (name !== 'checkEnabled') return name === 'hitTest' ? { ok: true } : true;
-      checks += 1;
-      return checks === 1 ? { ok: true } : { ok: false, reason: 'it is disabled' };
+      return disabled ? { ok: false, reason: 'it is disabled' } : { ok: true };
     }) as Parameters<typeof actionPoint>[3];
-    expect(await actionPoint(animatedNode(false, true), true, 'if-needed', disabledInAFrame)).toEqual({ ok: false, reason: 'it is disabled' });
+    expect(await actionPoint(node as unknown as Element, true, 'if-needed', disabledInAFrame)).toEqual({ ok: false, reason: 'it is disabled' });
   });
 
   it('takes a node no animation moves for stable without a frame', async () => {
