@@ -299,6 +299,8 @@ export class BidiNetwork {
     }
     // The attempt ended before the browser answered: its end removed no intercept, so this one goes now, or the next attempt's first route would take it and keep the cache.
     if (attempt !== this.attempts) await this.removeStale((connection) => connection.send('network.removeIntercept', { intercept }));
+    // The last route went (`unrouteAll`) while the browser added the intercept, and found none to remove: it goes now, so requests go out without a stop and the cache answers again.
+    else if (this.dispatcher === undefined && this.intercept === intercept) await this.stopIntercepting();
   }
 
   /** Lets requests go out again without a stop at the intercept. */

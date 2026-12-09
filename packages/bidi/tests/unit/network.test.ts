@@ -411,6 +411,20 @@ describe('routes', () => {
     }
   });
 
+  it('removes the intercept a route was adding when the last route went meanwhile, and the cache answers again', async () => {
+    const bypassed: boolean[] = [];
+    const { network, calls, defer } = await setup('chromium', undefined, { bypassCache: (bypass) => { bypassed.push(bypass); return Promise.resolve(); } });
+    const table = new RouteTable(network);
+    const release = defer('network.addIntercept');
+    const adding = table.add(route(network, '**/*', (each) => each.continue()));
+    await waitUntil(() => calls('network.addIntercept').length === 1);
+    await table.remove(() => true);
+    release();
+    await adding;
+    expect(calls('network.removeIntercept').map((call) => call.params['intercept'])).toEqual(['i1']);
+    expect(bypassed).toEqual([true, false]);
+  });
+
   it('stops the intercept once the last route is gone', async () => {
     const { network, calls } = await setup();
     const table = new RouteTable(network);
