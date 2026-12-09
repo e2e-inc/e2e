@@ -59,8 +59,10 @@ Do not use it for:
    `npm install --prefix ~/.e2e/engines @e2e-dev/desktop e2e@<version> @e2e-dev/core@<version>`.
    Ask the user to run it if your sandbox blocks it. Then open again.
    If an import from `~/.e2e/engines` fails, run the refresh command from
-   the error and restart the MCP server before opening again. To update
-   the engine, use `@e2e-dev/desktop@latest` in the same command.
+   the error (or rerun the pinned install command with the server's `e2e`
+   version if the error omits one) and restart the MCP server before
+   opening again. To update the engine, use `@e2e-dev/desktop@latest` in
+   the same command.
 3. **The OS.** Read the reference for this OS for its permissions and limits.
    When `open_session` fails with `ENGINE_FAILURE`, its message names what is
    missing. In an e2e project whose config has a desktop target,
