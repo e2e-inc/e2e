@@ -331,8 +331,9 @@ expect(await app.errors.snapshot()).toEqual([]);
 - Keeps up to 500 errors, and drops the oldest past that.
 - e2e redacts `name`, `message`, and `stack`. `name` and `stack` are `''`
   when the engine reports none.
-- An uncaught error doesn't fail a test. To fail on one, assert that
-  `app.errors.snapshot()` is empty.
+- An uncaught error doesn't fail a test unless
+  [`failOnAppError`](/reference/config#failonapperror) is on. To fail one test
+  on it, assert that `app.errors.snapshot()` is empty.
 
 `logs` and `errors` throw:
 
