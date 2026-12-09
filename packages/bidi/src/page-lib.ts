@@ -49,7 +49,7 @@ const CLOSED_SHADOW_PRELOAD = `() => {
  */
 export const NO_ROOT_ELEMENT = 'the document has no root element: it is between two documents';
 
-/** Where the preload script keeps the page's built-ins as they were before its own scripts ran. */
+/** Where the preload script keeps the page's built-ins as they were before its own scripts ran: a string key, so finding the copy needs none of the built-ins a page can replace (`Symbol` among them). */
 const PRISTINE_KEY = 'e2e.pristine';
 
 /**
@@ -58,7 +58,7 @@ const PRISTINE_KEY = 'e2e.pristine';
  * sent outside the library destructures what it uses from it, so a page
  * that replaces a built-in does not break that code either.
  */
-export const PRISTINE = `(globalThis[Symbol.for(${JSON.stringify(PRISTINE_KEY)})] ?? globalThis)`;
+export const PRISTINE = `(globalThis[${JSON.stringify(PRISTINE_KEY)}] ?? globalThis)`;
 
 /**
  * The globals the library names, which a page can replace (`window.Map = 1`,
@@ -78,7 +78,7 @@ const PRISTINE_GLOBALS = [
  * scripts run, onto a property the page cannot enumerate.
  */
 const PRISTINE_PRELOAD = `() => {
-  const key = Symbol.for(${JSON.stringify(PRISTINE_KEY)});
+  const key = ${JSON.stringify(PRISTINE_KEY)};
   if (Object.prototype.hasOwnProperty.call(globalThis, key)) return;
   const pristine = Object.create(null);
   for (const name of ${JSON.stringify(PRISTINE_GLOBALS)}) pristine[name] = globalThis[name];

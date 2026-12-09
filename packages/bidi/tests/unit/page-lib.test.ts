@@ -66,7 +66,7 @@ describe('page library', () => {
     // The closed-shadow preload wraps `Element.prototype.attachShadow`.
     const page = vm.createContext({ document: { readyState: 'complete' }, Element: { prototype: {} } });
     for (const preload of preloads) vm.runInContext(`(${preload})()`, page);
-    vm.runInContext('globalThis.JSON = null; globalThis.Map = 1; globalThis.Event = null;', page);
+    vm.runInContext('globalThis.JSON = null; globalThis.Map = 1; globalThis.Event = null; globalThis.Symbol = undefined;', page);
     const call = vm.runInContext(`(${declaration})`, page) as (name: string, json: string) => Promise<unknown>;
     await expect(call('readyState', '[]')).resolves.toBe('"complete"');
     // Without the preload's copy, the page's replacements are what the library reads.
