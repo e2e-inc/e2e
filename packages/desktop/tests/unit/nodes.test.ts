@@ -180,6 +180,16 @@ describe('projectSnapshot', () => {
     expect(rows(projectSnapshot(list(false, false), mint)).map((node) => node.ref.id)).toEqual([shownA?.ref.id, shownB?.ref.id]);
   });
 
+  it('keeps a row read without its content among its look-alikes, so a sibling never takes over their shared id', () => {
+    const mint = minter();
+    const row = (ref: string, unread: boolean) => ({ role: 'row', ref_id: `@s:${ref}`, native_id: { kind: 'ax_identifier', value: 'item' }, states: unread ? ['offscreen', 'unread'] : [] });
+    const list = (...rows: ReturnType<typeof row>[]): RawSnapshot => ({ snapshot_id: 's', tree: { role: 'window', name: 'List', children: [{ role: 'table', name: 'Items', children: rows }] } });
+    const ids = (screen: ReturnType<typeof projectSnapshot>) => (screen.root.children?.[0]?.children ?? []).map((node) => node.ref.id);
+    const [alone] = ids(projectSnapshot(list(row('a', false)), mint));
+    const [, shown] = ids(projectSnapshot(list(row('a', true), row('b', false)), mint));
+    expect(shown).not.toBe(alone);
+  });
+
   it('keeps an unnamed field its id while it is typed into', () => {
     const mint = minter();
     const field = (value: string): RawSnapshot => ({ snapshot_id: 's', tree: { role: 'window', name: 'Form', children: [{ role: 'textfield', ref_id: '@s:e1', value }] } });

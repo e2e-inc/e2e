@@ -396,11 +396,12 @@ export function projectSnapshot(
     };
     for (const child of node.children ?? []) collect(child, false);
     // A row read without its content (`unread`) has lost the name its content gives it, so it could take the identity
-    // another row held while that one was the scrolled-out row: it gets none, and counts toward no sibling's look-alikes.
+    // another row held while that one was the scrolled-out row: it gets none. It still counts toward its siblings'
+    // look-alikes, so a sibling it shares an identity with does not take that identity over while it is unread.
     const unread = (child: RawNode): boolean => child.states?.includes('unread') === true;
     const tally = (named: boolean): Map<string, number> => {
       const counts = new Map<string, number>();
-      for (const child of kept) if (!unread(child)) counts.set(identityOf(child, named), (counts.get(identityOf(child, named)) ?? 0) + 1);
+      for (const child of kept) counts.set(identityOf(child, named), (counts.get(identityOf(child, named)) ?? 0) + 1);
       return counts;
     };
     const plain = tally(false);
