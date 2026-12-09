@@ -465,10 +465,10 @@ the way a user would.
   `npm`, `pnpm`, and `bun` blocks, which the site syncs site-wide, enforced
   by `scripts/check-docs-package-managers.ts`).
   `docs/ja/`, `docs/zh/`, `docs/cs/`, `docs/es/`, `docs/pt/`, `docs/hi/`,
-  `docs/fr/`, `docs/pl/`, `docs/id/`, `docs/uk/`, and `docs/ko/` hold the Japanese,
+  `docs/fr/`, `docs/pl/`, `docs/id/`, `docs/uk/`, `docs/ko/`, and `docs/tr/` hold the Japanese,
   Simplified Chinese, Czech, Spanish, Brazilian Portuguese, Hindi, French,
-  Polish, Indonesian, Ukrainian, and Korean translations, one page per English
-  page at the same path, with the tab and group labels in
+  Polish, Indonesian, Ukrainian, Korean, and Turkish translations, one page per
+  English page at the same path, with the tab and group labels in
   `docs/<language>/navigation.json`. Translations are best
   effort: keep the English pages current in every change, and leave the
   translations to lag behind, since no contributor is expected to update a
@@ -1003,8 +1003,8 @@ trees, on both platforms, without a device.
     a gap to close with taint or text-matching heuristics. A tool's
     definition goes out with every request of the tool loop: its description
     and each `description`, `title` and `$comment` in its input schema are
-    masked there (`agent/tool-definitions.ts`), and the ACP executor masks a
-    tool's own description when its coding agent reads the list. The same
+    masked there (`agent/tool-definitions.ts`), and the ACP executor masks
+    the same texts when its coding agent reads the list. The same
     walk masks a judgment's response schema (`agent.extract`'s) in
     `Invocation.ask`, before either the model or an executor's `answer`
     sees it. A schema too deep for the walk is `POLICY_DENIED`, never
