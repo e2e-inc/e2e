@@ -355,7 +355,7 @@ async function download(url: string, cache: string, signal: AbortSignal): Promis
 /** A first run's download that failed, with what to do on a machine that can't reach GitHub. */
 function unreachable(url: string, cache: string, cause: unknown): Error {
   return new Error(
-    `argent() could not download ${url}: ${messageOf(cause)}. A machine's first run downloads agent-device's iOS runner from github.com. ` +
+    `argent() could not download ${url}: ${messageOf(cause)}. A machine's first run downloads agent-device's iOS runner, which agent-device publishes only on github.com. ` +
       `Allow github.com and release-assets.githubusercontent.com, or copy ${cache} from a machine that has run the tests: https://e2e.com/docs/integrations/argent#troubleshooting`,
     { cause },
   );

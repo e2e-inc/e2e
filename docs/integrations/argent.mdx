@@ -143,8 +143,10 @@ test('greets the name you type', async ({ app, screen }) => {
 
 <Accordion title="The first run can't download from github.com">
 The first run on a machine downloads agent-device's iOS runner from GitHub.
-Behind a firewall the run stops before leasing a machine, with an error that
-starts `argent() could not download`.
+The runner comes from [agent-device](https://github.com/callstack/agent-device),
+which publishes it only as a GitHub release, not with its npm package; the
+Argent Cloud client comes from npm. Behind a firewall the run stops before
+leasing a machine, with an error that starts `argent() could not download`.
 
 To fix it, do one of these:
 
