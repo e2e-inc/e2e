@@ -41,7 +41,7 @@ import { checkAppPath, inheritedEnv, sleep, sweepStateDirectories } from './laun
 import { launchArgumentList } from './launch-arguments.ts';
 import type { WindowsRead } from './launch-report.ts';
 import { QUIT, windowReadable } from './launch-wait.ts';
-import { ancestors, bounded, holds, pressable, sameNode, sameRects } from './node-checks.ts';
+import { ancestors, bounded, holds, pressable, sameNode, sameRects, wholeInReadWithItemsOutOfView } from './node-checks.ts';
 import { ROOT_ID, projectSnapshot, type NodeBinding, type ProjectedScreen, type RawSnapshot, type Rect } from './nodes.ts';
 import type { DesktopPlatform, ResolvedDesktopOptions } from './options.ts';
 import { describeCapture, encodePng, windowImage } from './png.ts';
@@ -754,11 +754,11 @@ export class DesktopSurface {
       );
     }
     const matches = resolveExpression(expression, [screen.root]);
-    // A read that left out items of a long list holds everything the window shows: an item left out is out of view, so it could only be one more hidden match. Matches all on screen are the answer; none, or one out of view, cannot be counted, and the locator reads again.
-    if (screen.elided && (matches.length === 0 || matches.some((match) => match.states?.hidden === true))) {
+    // A read that left out items of a long list out of view holds everything the window shows, but an item left out is one more hidden node: only an expression that never matches one is answered from it. Any other reads again.
+    if (screen.elided && !wholeInReadWithItemsOutOfView(expression, screen.root)) {
       throw new EngineError(
         'NODE_STALE',
-        `the window holds a list too long to read whole (more than the ${MAX_SNAPSHOT_NODES} elements a snapshot reads), and the locator matched ${matches.length === 0 ? 'nothing on screen' : 'a node out of view'}, so the matches cannot be counted; narrow the list with the app's search field, a filter, or a sort, or scroll the match into view`,
+        `the window holds a list too long to read whole (more than the ${MAX_SNAPSHOT_NODES} elements a snapshot reads), and the locator can match items of it out of view, so its matches cannot be counted; find the item with getByRole, narrow the list with the app's search field, a filter, or a sort, or scroll it into view`,
         { retryable: true },
       );
     }

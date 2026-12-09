@@ -658,10 +658,11 @@ items. Window chrome (Close, Minimize, Zoom) is left out.
   reads, leaves them out and counts them on the list's line, `(1125 more out
   of view)`, so the toolbar, column headers, search field, and the rows on
   screen always fit. A locator reads them while the 8,000-element
-  budget lasts. When some are still left out, a locator answers only when
-  all its matches are on screen; with no match, or one out of view, it keeps
-  retrying. A role query never matches an item out of view anyway. Sort or
-  filter the list in the app, or scroll, to read more of it. Available from
+  budget lasts. When some are still left out, `getByRole` answers as usual,
+  since it never matches an item out of view. Other locators, such as
+  `getByText` and `getByTestId`, keep retrying until their timeout, since an
+  item left out could be one more match. Sort or filter the list in the app,
+  or scroll, to read more of it. Available from
   `@e2e-dev/desktop` 0.2.0 on macOS: earlier releases read the items in
   order and stop at 8,000 elements, so a window with a very long table is
   read only in part.

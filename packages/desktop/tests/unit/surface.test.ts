@@ -825,7 +825,7 @@ describe('DesktopSurface: reading', () => {
     await expect(surface.locate(testId('username'), operation())).resolves.toHaveLength(1);
   });
 
-  it('lists the items of a long list out of view only for a locator, and answers from a read that left some out only with matches on screen', async () => {
+  it('lists the items of a long list out of view only for a locator, and answers from a read that left some out only what never matches one', async () => {
     const window = { name: 'Processes', bounds: { x: 0, y: 0, width: 300, height: 300 } };
     const row = (name: string, ref: string, y: number) => ({ role: 'row', name, ref_id: ref, bounds: { x: 0, y, width: 300, height: 20 }, ...(y > 300 ? { states: ['offscreen'] } : {}) });
     const sort = { role: 'button', name: '% CPU', ref_id: '@s:e3', bounds: { x: 0, y: 0, width: 60, height: 10 } };
@@ -836,18 +836,21 @@ describe('DesktopSurface: reading', () => {
     expect(observed.root.children?.[0]).toMatchObject({ role: 'table', childrenOutOfView: 1_000 });
     const role = (value: string, name?: string) =>
       ({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value, exact: true }, ...(name === undefined ? {} : { name: { kind: 'string', value: name, exact: true } as const }) } }) as const;
-    await expect(surface.locate(role('button', '% CPU'), operation())).resolves.toHaveLength(1);
-    // A role query never matches a node out of view, as on the web, so only the rows on screen answer.
-    await expect(surface.locate(role('row'), operation())).resolves.toHaveLength(1);
-    // A match out of view, or none, could each have a twin among the items the read left out: the locator reads again.
     const text = (value: string) => ({ kind: 'query', query: { kind: 'text', value: { kind: 'string', value, exact: true } } }) as const;
-    for (const expression of [text('Dock'), role('row', 'Safari')]) {
+    // A role query never matches a node out of view, as on the web, so the items left out change none of its answers: none for a row out of view too.
+    await expect(surface.locate(role('button', '% CPU'), operation())).resolves.toHaveLength(1);
+    await expect(surface.locate(role('row'), operation())).resolves.toHaveLength(1);
+    await expect(surface.locate(role('row', 'Safari'), operation())).resolves.toHaveLength(0);
+    await expect(surface.locate({ kind: 'filter', source: role('row'), hasText: { kind: 'string', value: 'Finder', exact: false } }, operation())).resolves.toHaveLength(1);
+    // A text query matches hidden nodes, so an item left out could be one more match, even beside one on screen; so could a filter on what the table holds.
+    const table = { kind: 'filter', source: role('table'), hasText: { kind: 'string', value: 'Safari', exact: false } } as const;
+    for (const expression of [text('Finder'), text('Dock'), table]) {
       await expect(surface.locate(expression, operation())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true, message: expect.stringMatching(/too long to read whole/) });
     }
     const offscreen = fake.of('snapshot').map((call) => (call.args[0] as { offscreenItems: boolean }).offscreenItems);
-    // Opening the app and observing read as the agent sees the window; each of the four locates lists the items out of view.
-    expect(offscreen.slice(0, -4).every((listed) => !listed)).toBe(true);
-    expect(offscreen.slice(-4)).toEqual([true, true, true, true]);
+    // Opening the app and observing read as the agent sees the window; each of the seven locates lists the items out of view.
+    expect(offscreen.slice(0, -7).every((listed) => !listed)).toBe(true);
+    expect(offscreen.slice(-7)).toEqual(Array.from({ length: 7 }, () => true));
   });
 
   it('answers a window read the deadline stopped as the timeout it is, so a wait ends on its last whole read', async () => {

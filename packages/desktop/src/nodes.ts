@@ -493,6 +493,7 @@ function hasTruncatedSubtree(node: RawNode): boolean {
   return cutOff(node) || (node.children ?? []).some(hasTruncatedSubtree);
 }
 
+/** Whether the read left out items of a long list out of view anywhere in the tree. */
 function hasElided(node: RawNode): boolean {
   return (node.elided ?? 0) > 0 || (node.children ?? []).some(hasElided);
 }
