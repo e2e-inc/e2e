@@ -131,4 +131,22 @@ describe('app.restart() and app.clearState() in their time', () => {
     expect(budgets).toHaveLength(1);
     expect(budgets[0]!.deadline.remaining()).toBeLessThan(850);
   });
+
+  it('leaves the app data of a disposed handle deleted', async () => {
+    const { surface } = surfaceWith(0);
+    const directory = surface.dataDirectory();
+    await surface.dispose({ signal: new AbortController().signal });
+    await expect(surface.reset(operation(1000))).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    expect(existsSync(directory)).toBe(false);
+  });
+
+  it('leaves the app data deleted when clearState waited behind the dispose\'s quit', async () => {
+    const { surface, quit } = surfaceWith(50);
+    const directory = surface.dataDirectory();
+    const disposing = surface.dispose({ signal: new AbortController().signal });
+    await vi.waitFor(() => expect(quit).toHaveBeenCalled());
+    await expect(surface.reset(operation(1000))).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await disposing;
+    expect(existsSync(directory)).toBe(false);
+  });
 });
