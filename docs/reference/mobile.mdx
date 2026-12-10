@@ -1174,7 +1174,7 @@ await device.keyboard.press('Enter');
 
 `locator.press` takes the same keys on a listed field. It taps the field
 first when the field has no focus, for any field `fill` types into except a
-picker `combobox`. A tap gives a disabled field no focus, so `press` with a
+picker `combobox`. A tap gives such a field no focus when it is disabled, so `press` with a
 character, `Space`, or `Enter` on one that has none fails with
 `ACTION_FAILED` and sends nothing: the key would land in whichever field
 kept focus. For the same reason it refuses `Backspace` on a control that is
