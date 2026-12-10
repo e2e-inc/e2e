@@ -323,23 +323,27 @@ describe('projectSnapshot', () => {
   });
 
   it("swipes a status item's popover on an axis the window has nothing to scroll on, and the window's node on the other", () => {
+    // One minter for both reads, as the surface hands out ids: the window's and the status items' nodes never share one.
+    const mint = minter();
     const window = projectSnapshot(
       {
         snapshot_id: 's',
         window: { id: 'w-1', title: 'Store' },
         tree: { role: 'window', name: 'Store', children: [{ role: 'scrollarea', name: 'Carousel', ref_id: '@s:e1', available_actions: ['Scroll'], scroll_axes: ['horizontal'] }] },
       },
-      minter(),
+      mint,
     );
     const popover = { role: 'scrollarea', name: 'Timers', ref_id: '@t:e2', available_actions: ['Scroll'], scroll_axes: ['vertical', 'horizontal'] };
     const items = projectSnapshot(
       { snapshot_id: 't', tree: { role: 'application', children: [{ role: 'menubar', children: [{ ref_id: '@t:e1', role: 'menuitem', name: 'Focus', states: ['expanded'], children: [popover] }] }] } },
-      minter(),
+      mint,
     );
     const merged = withStatusItems(window, items);
     expect(merged.scrollTargets).toEqual({ vertical: items.scrollTargets?.vertical, horizontal: window.scrollTargets?.horizontal });
-    expect(merged.scrollTargets?.vertical).toBeDefined();
+    expect(merged.scrollTargets?.vertical).not.toBe(merged.scrollTargets?.horizontal);
+    expect(merged.bindings.get(merged.scrollTargets!.vertical!)).toMatchObject({ ref: '@t:e2', name: 'Timers' });
     expect(merged.bindings.get(merged.scrollTargets!.vertical!)?.windowId).toBeUndefined();
+    expect(merged.bindings.get(merged.scrollTargets!.horizontal!)).toMatchObject({ ref: '@s:e1', name: 'Carousel', windowId: 'w-1' });
   });
 
   it("keeps a status popover's list with items left out of view as a screen that left some out, beside a window that left none out", () => {
