@@ -322,18 +322,18 @@ pub async fn press(options: PressOptions) -> Value {
     let deadline = deadline(options.timeout_ms);
     blocking(move || {
         let window = window_id(&options.window_id)?;
-        // Saved before the press, whose checks can refuse it: a refused key wrote nothing, and nothing is put back for it.
         #[cfg(target_os = "macos")]
-        let kept =
-            options.clipboard_holder.filter(|_| input::parse_combo(&options.combo).is_ok_and(|combo| combo.writes_clipboard())).map(clipboard::before_key);
-        let pressed = actions::press(options.pid, window, &options.combo, options.physical, options.focused_ref.as_deref(), options.input_id, deadline);
-        #[cfg(target_os = "macos")]
-        if let Some(before) = kept
-            && pressed.as_ref().err().is_none_or(|failure| failure.delivery != failure::Delivery::NotDelivered)
         {
-            clipboard::after_key(before, deadline);
+            let send = |before_send: &mut dyn FnMut()| {
+                actions::press(options.pid, window, &options.combo, options.physical, options.focused_ref.as_deref(), options.input_id, deadline, before_send)
+            };
+            match options.clipboard_holder.filter(|_| input::parse_combo(&options.combo).is_ok_and(|combo| combo.writes_clipboard())) {
+                Some(holder) => clipboard::around_press(holder, deadline, send)?,
+                None => send(&mut || {})?,
+            }
         }
-        pressed?;
+        #[cfg(windows)]
+        actions::press(options.pid, window, &options.combo, options.physical, options.focused_ref.as_deref(), options.input_id, deadline)?;
         Ok(serde_json::json!({}))
     })
     .await

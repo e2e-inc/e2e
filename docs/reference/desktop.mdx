@@ -637,7 +637,9 @@ clipboard.
   later stays on the clipboard, and a copy you make within that second is
   replaced at the end.
 - Sessions in one process, like those of one `e2e mcp` server, share what
-  was saved. It goes back when the last session that copied ends.
+  was saved. It goes back when the last session that copied ends. They copy
+  one at a time: a Copy or Cut waits until another session's has its app's
+  copy.
 - Only the shortcut is covered. A Copy menu item, a context menu, or a
   button in the app that copies still replaces your clipboard.
 - A clipboard manager can still record what the session copied. Putting

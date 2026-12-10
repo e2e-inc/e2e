@@ -555,7 +555,18 @@ fn run(reference: &str, action: Action, deadline: Instant) -> Outcome<()> {
 /// out once `input_id` was cancelled or `deadline` passed.
 /// With `focused`, the key goes only while the element that ref names holds the app's focus: a window that came forward
 /// can open a sheet that takes it, and a locator's key must reach its own control.
-pub fn press(pid: i32, window: u32, combo: &str, physical: bool, focused: Option<&str>, input_id: Option<u32>, deadline: Instant) -> Outcome<()> {
+/// `before_send` runs once every check passed, just before the key goes.
+#[expect(clippy::too_many_arguments, reason = "the fields of the napi `PressOptions`, and the clipboard keeper's hook")]
+pub fn press(
+    pid: i32,
+    window: u32,
+    combo: &str,
+    physical: bool,
+    focused: Option<&str>,
+    input_id: Option<u32>,
+    deadline: Instant,
+    before_send: &mut dyn FnMut(),
+) -> Outcome<()> {
     let combo = input::parse_combo(combo)?;
     guarded(input_id, deadline, || {
         let element = windows::find(pid, window)?;
@@ -591,6 +602,7 @@ pub fn press(pid: i32, window: u32, combo: &str, physical: bool, focused: Option
             return Err(Failure::refused(codes::ACTION_FAILED, "another app came forward before the key was sent, so nothing was sent"));
         }
         go("press")?;
+        before_send();
         input::press(&combo, route).map_err(Failure::delivered)
     })
 }
