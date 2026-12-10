@@ -5,7 +5,6 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppError } from 'agent-device';
 import type { EngineCall } from '@e2e-dev/core/engine';
-import type { RawNode } from '../../src/nodes.ts';
 import { decodePng, encodePng } from '../helpers/png.ts';
 import { SETTINGS_NODES, SETTINGS_SNAPSHOT } from '../helpers/fake-client.ts';
 import { cleanup, harness, openHandle, operation, type Harness } from '../helpers/harness.ts';
