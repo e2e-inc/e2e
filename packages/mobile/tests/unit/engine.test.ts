@@ -1993,6 +1993,128 @@ describe('a screen agent-device cannot read yet', () => {
     }
   });
 
+  it.each<[string, Record<string, unknown>]>([
+    ['502', { reason: 'provider-unconfirmed', providerStatus: 502 }],
+    ['503', { reason: 'provider-unconfirmed', providerStatus: 503 }],
+    ['504', { reason: 'provider-unconfirmed', providerStatus: 504 }],
+    ['nothing, being unreachable', { reason: 'provider-unreachable' }],
+  ])('reads the screen again while the device provider answers %s, and finds what it then shows', async (_, details) => {
+    const h = harness();
+    await openAttempt(h);
+    vi.useFakeTimers();
+    try {
+      let reads = 0;
+      h.fake.respond('capture.snapshot', () => {
+        reads += 1;
+        if (reads < 3) throw new AppError('COMMAND_FAILED', 'Revyl request GET /hierarchy failed', details);
+        return SETTINGS_SNAPSHOT;
+      });
+      const located = h.engine.locate!(ABOUT, { ...operation(), timeoutMs: 10_000 });
+      await vi.advanceTimersByTimeAsync(2_000);
+      await expect(located).resolves.toHaveLength(1);
+      expect(reads).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fails a locate with the provider status once a busy provider outlasts the budget, never reading it as an empty screen', async () => {
+    const h = harness();
+    await openAttempt(h);
+    vi.useFakeTimers();
+    try {
+      let reads = 0;
+      h.fake.respond('capture.snapshot', () => {
+        reads += 1;
+        throw new AppError('COMMAND_FAILED', 'Revyl request GET /hierarchy failed with HTTP 503', { reason: 'provider-unconfirmed', providerStatus: 503 });
+      });
+      const located = h.engine.locate!(ABOUT, { ...operation(), timeoutMs: 3_000 });
+      const settled = expect(located).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('HTTP 503') });
+      await vi.advanceTimersByTimeAsync(3_000);
+      await settled;
+      expect(reads).toBeGreaterThan(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fails a slow busy read with the provider status without a retry the budget cannot fit, wait and take together', async () => {
+    const h = harness();
+    await openAttempt(h);
+    vi.useFakeTimers();
+    try {
+      let reads = 0;
+      h.fake.respond('capture.snapshot', () => {
+        reads += 1;
+        return new Promise((_, reject) => setTimeout(() => reject(new AppError('COMMAND_FAILED', 'Revyl request GET /hierarchy failed with HTTP 503', { reason: 'provider-unconfirmed', providerStatus: 503 })), 600));
+      });
+      const located = h.engine.locate!(ABOUT, { ...operation(), timeoutMs: 2_000 });
+      const settled = expect(located).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('HTTP 503') });
+      await vi.advanceTimersByTimeAsync(2_000);
+      await settled;
+      expect(reads).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fails with the provider status when a fast 503 is followed by a retry the budget cuts off', async () => {
+    const h = harness();
+    await openAttempt(h);
+    vi.useFakeTimers();
+    try {
+      let reads = 0;
+      h.fake.respond('capture.snapshot', () => {
+        reads += 1;
+        if (reads === 1) throw new AppError('COMMAND_FAILED', 'Revyl request GET /hierarchy failed with HTTP 503', { reason: 'provider-unconfirmed', providerStatus: 503 });
+        return new Promise(() => {});
+      });
+      const located = h.engine.locate!(ABOUT, { ...operation(), timeoutMs: 1_500 });
+      const settled = expect(located).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('HTTP 503') });
+      await vi.advanceTimersByTimeAsync(2_000);
+      await settled;
+      expect(reads).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ends a busy-provider wait cancelled by a teardown with CANCELLED, before reading through the disposed client', async () => {
+    const h = harness();
+    await openAttempt(h);
+    vi.useFakeTimers();
+    try {
+      let reads = 0;
+      h.fake.respond('capture.snapshot', () => {
+        reads += 1;
+        throw new AppError('COMMAND_FAILED', 'Revyl request GET /hierarchy failed with HTTP 503', { reason: 'provider-unconfirmed', providerStatus: 503 });
+      });
+      const controller = new AbortController();
+      const located = h.engine.locate!(ABOUT, { ...operation(), signal: controller.signal, timeoutMs: 10_000 });
+      const settled = expect(located).rejects.toMatchObject({ code: 'CANCELLED' });
+      await vi.advanceTimersByTimeAsync(200);
+      controller.abort();
+      await h.engine.dispose!(cleanup());
+      await vi.advanceTimersByTimeAsync(2_000);
+      await settled;
+      expect(reads).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fails a read at once on a provider 500', async () => {
+    const h = harness();
+    await openAttempt(h);
+    let reads = 0;
+    h.fake.respond('capture.snapshot', () => {
+      reads += 1;
+      throw new AppError('COMMAND_FAILED', 'Revyl request GET /hierarchy failed with HTTP 500', { reason: 'provider-unconfirmed', providerStatus: 500 });
+    });
+    await expect(h.engine.locate!(ABOUT, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('HTTP 500') });
+    expect(reads).toBe(1);
+  });
+
   it('locates nothing on an iOS app not running yet after a launch, and fails on one that exits later', async () => {
     const h = harness();
     await openAttempt(h);

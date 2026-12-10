@@ -160,7 +160,7 @@ web({ deviceScaleFactor: 2 }); // default: 1
 
 | Throws | When |
 | --- | --- |
-| `INVALID_CONFIG` | A value that is not a number above 0, or one beside `viewport: null`. |
+| `INVALID_CONFIG` | A value that is not a number above 0, or one beside `viewport: null` or a browser provider with [`fixedViewport`](#write-a-provider). |
 
 #### `screencast`
 
@@ -1563,6 +1563,7 @@ A provider implements this interface:
 export interface BrowserProvider {
   readonly name: string;
   readonly scope?: 'worker' | 'attempt';
+  readonly fixedViewport?: boolean;
   acquire(request: BrowserRequest): Promise<BrowserLease>;
   release(lease: BrowserLease, context: BrowserReleaseContext): Promise<void>;
   cdpHeaders?(lease: BrowserLease, context: BrowserRequest): Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>;
@@ -1586,6 +1587,7 @@ export interface BrowserLease {
 | Field | Description |
 | --- | --- |
 | `BrowserProvider.name` | The label in progress lines and error messages. |
+| `BrowserProvider.fixedViewport` | `true` when the leased browser keeps its session's size and refuses a resize. The page then keeps that size when `viewport` is unset. A `viewport` other than `null`, or a `deviceScaleFactor`, fails config load. Available from `@e2e-dev/web` 0.18.0. |
 | `BrowserProvider.sweep` | Resolves to the ids of the leases it released. |
 | `BrowserProviderDownloads.dir` | An absolute directory on the browser's machine. |
 | `BrowserLease.cdpEndpoint` | A `ws://`, `wss://`, or `http://` DevTools endpoint. |
