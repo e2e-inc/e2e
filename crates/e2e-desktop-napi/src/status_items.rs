@@ -31,9 +31,12 @@ pub fn snapshot(request: Request) -> Outcome<Option<RawSnapshot>> {
     let menus_open = windows::open_menus(request.pid) > 0;
     let mut walk = Walk::begin(&request, Home::StatusItems);
     let mut nodes = Vec::new();
+    let holes = walk.holes();
+    let mut cut = false;
     for item in &items {
         // Each read of an item waits on the app: past the deadline the rest are left unread, and the read says so.
         if walk.out_of_time() {
+            cut = true;
             break;
         }
         let open = match item_menu(item, menus_open) {
@@ -65,7 +68,9 @@ pub fn snapshot(request: Request) -> Outcome<Option<RawSnapshot>> {
         }
         nodes.push(node);
     }
-    let menubar = RawNode { role: "menubar", children: nodes, ..RawNode::default() };
+    // A menubar that lists only some of the items: one that looks unique may have a twin left unread, so it takes no
+    // item's id, as a window's node whose children a hole or the deadline cut does.
+    let menubar = RawNode { role: "menubar", children: nodes, subtree_truncated: cut || walk.holes() > holes, ..RawNode::default() };
     let mut tree = RawNode { role: "application", children: vec![menubar], ..RawNode::default() };
     // The items of a long list out of view, when the request asks for them, as a window's read takes them last.
     walk.fill(&mut tree);

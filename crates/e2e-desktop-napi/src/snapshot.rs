@@ -487,6 +487,11 @@ impl Walk {
         self.lost += 1;
     }
 
+    /// How many holes the read has so far: a read that adds one under a node lists only some of its children.
+    pub(crate) fn holes(&self) -> usize {
+        self.lost
+    }
+
     /// Whether an attribute can be set. A stall leaves a hole in the read: a field the app did not answer about is not
     /// read-only.
     fn settable(&mut self, element: &Element, name: &str) -> bool {
