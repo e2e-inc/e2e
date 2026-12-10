@@ -45,10 +45,12 @@ pub fn snapshot(request: Request) -> Outcome<Option<RawSnapshot>> {
             Ok(Some((_, true))) => Some(true),
             Ok(None) => None,
             // A menu the app did not answer about is not a closed one: the read has a hole.
-            Err(_) => {
+            Err(ax::AX_CANNOT_COMPLETE) => {
                 walk.lose();
                 continue;
             }
+            // An item or menu gone during the read is no hole, as `Walk::node` skips a gone element.
+            Err(_) => continue,
         };
         // Nothing clips a status item: it sits in the menu bar, outside every window.
         let Some(mut node) = walk.node(item, ITEM_LEVEL, false, None) else { continue };
