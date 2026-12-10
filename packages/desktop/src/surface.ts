@@ -407,7 +407,15 @@ export class DesktopSurface {
     const app = this.appProcess.appName ?? 'the app';
     let reopened: Reopened;
     try {
-      reopened = await this.input((driver, timeoutMs) => driver.reopen(pid, timeoutMs), { label: `reopen ${app}`, input: true, signal: operation.signal, timeoutMs: operation.timeoutMs });
+      const inputId = this.requireDriver().inputId();
+      reopened = await this.input((driver, timeoutMs) => driver.reopen(pid, inputId, timeoutMs), {
+        label: `reopen ${app}`,
+        input: true,
+        signal: operation.signal,
+        timeoutMs: operation.timeoutMs,
+        // A cut-off reopen whose `open` has not run yet sends the app nothing.
+        onCutOff: () => this.driver?.cancelInput(inputId),
+      });
     } catch (cause) {
       if (!(cause instanceof DriverFailure)) throw cause;
       this.log(`${app} shows no window, and the session could not send it the reopen event that opens one (${cause.message}); it opens on an empty screen`);

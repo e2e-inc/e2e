@@ -310,8 +310,10 @@ fn has_window(pid: i32) -> Outcome<bool> {
 /// app in front, and which needs no Automation permission, as an Apple Event this process sent itself would. LaunchServices
 /// takes the app by bundle id, so the event is sent only while `pid` is the one copy of its bundle that runs: with two it
 /// could reach the other. An app with a window already gets nothing. A menu bar app may open no window, which is no
-/// failure: `window` says what the app did.
-pub fn reopen(pid: i32, deadline: Instant) -> Outcome<Reopened> {
+/// failure: `window` says what the app did. A call cancelled through `input_id`, or past `deadline`, before the event goes
+/// sends none.
+pub fn reopen(pid: i32, input_id: Option<u32>, deadline: Instant) -> Outcome<Reopened> {
+    let run = crate::input::TypingRun::start(input_id);
     let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
         .filter(|app| !app.isTerminated())
         .ok_or_else(|| Failure::refused(codes::APP_NOT_FOUND, format!("no app runs as process {pid}")))?;
@@ -333,6 +335,10 @@ pub fn reopen(pid: i32, deadline: Instant) -> Outcome<Reopened> {
             codes::ACTION_NOT_SUPPORTED,
             format!("{} copies of {bundle_id} run, and the reopen event names the app by its bundle id, so it could reach another copy", copies.len()),
         ));
+    }
+    // The window read and the lookups above take time: an open the caller gave up on sends the app nothing.
+    if run.cancelled() || Instant::now() >= deadline {
+        return Err(Failure::refused(codes::TIMEOUT, format!("the reopen of {bundle_id} was given up before open ran")));
     }
     // With no environment of this process: should the app quit before the event goes, `open` starts it again, and that copy
     // must not get the run's variables.

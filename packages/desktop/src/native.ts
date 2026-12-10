@@ -19,7 +19,7 @@ export interface ActOptions {
   timeoutMs: number
 }
 
-/** Stops the call (`act`, `press`, `pointer`, `launch`, `focusWindow`, `closeWindow`) that was given `inputId`: it sends no input from then on, though what it sent stays sent. */
+/** Stops the call (`act`, `press`, `pointer`, `launch`, `reopen`, `focusWindow`, `closeWindow`) that was given `inputId`: it sends no input from then on, though what it sent stays sent. */
 export declare function cancelInput(inputId: number): void
 
 /**
@@ -38,7 +38,7 @@ export declare function focusWindow(pid: number, windowIdText: string, inputId?:
 export declare function forgetProcess(pid: number): void
 
 /**
- * A fresh id for one call's input (`act`, `press`, `pointer`, `launch`, `focusWindow`, `closeWindow`), unique in the process: every Node worker
+ * A fresh id for one call's input (`act`, `press`, `pointer`, `launch`, `reopen`, `focusWindow`, `closeWindow`), unique in the process: every Node worker
  * thread shares the addon, and with it the ids `cancelInput` reaches.
  */
 export declare function inputId(): number
@@ -126,9 +126,9 @@ export declare function releaseClipboard(holder: number): Promise<Envelope<{ rea
 
 /**
  * Sends a running app that shows no window the reopen event, as a click on its Dock icon does, without bringing it
- * forward, and waits a moment for the window it opens.
+ * forward, and waits a moment for the window it opens. `inputId` names it, so `cancelInput` stops it before the event goes.
  */
-export declare function reopen(pid: number, timeoutMs: number): Promise<Envelope<Reopened>>
+export declare function reopen(pid: number, inputId: number | undefined | null, timeoutMs: number): Promise<Envelope<Reopened>>
 
 /** The copies of an app that run now, for a session that attaches to one rather than launching its own. */
 export declare function runningCopies(options: RunningOptions): Promise<Envelope<readonly RunningCopy[]>>

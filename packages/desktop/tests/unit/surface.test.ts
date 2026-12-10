@@ -492,6 +492,7 @@ describe('DesktopSurface: attaching to a running copy', () => {
     await surface.restart(operation());
     expect(Date.now() - started).toBeLessThan(5_000);
     expect(last(fake, 'reopen')).toBe(fake.pid);
+    expect(typeof fake.of('reopen').at(-1)?.args[1]).toBe('number');
     expect(logs.at(-1)).toBe('SpikeForm showed no window and opened none on the reopen event a click on its Dock icon sends; the session opens on an empty screen');
     expect((await surface.observe(operation(), undefined)).root.children ?? []).toEqual([]);
   });
@@ -512,6 +513,15 @@ describe('DesktopSurface: attaching to a running copy', () => {
       'SpikeForm shows no window, and the session could not send it the reopen event that opens one (2 copies of dev.e2e.spike.form run, and the reopen event names the app by its bundle id, so it could reach another copy); it opens on an empty screen',
     );
     expect((await surface.observe(operation(), undefined)).root.children ?? []).toEqual([]);
+  });
+
+  it('cancels a reopen the open gave up on, so the driver sends no event after the session moved on', async () => {
+    const { surface, fake } = await initialized({ runningCopies: [runningCopy()], reopen: [{ ...ok({ sent: true, window: true }), sleepMs: 2_000 }] }, attach);
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 100);
+    await expect(surface.restart({ ...operation(), signal: controller.signal })).rejects.toMatchObject({ code: 'CANCELLED' });
+    const [, inputId] = fake.of('reopen').at(-1)?.args ?? [];
+    expect(fake.of('cancelInput').map((entry) => entry.args)).toEqual([[inputId]]);
   });
 
   it('never sends the reopen event to a copy it launched', async () => {
