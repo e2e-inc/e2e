@@ -8,6 +8,7 @@
 import net from 'node:net';
 import { assignPorts, type ResolvedConfig, type ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
 import { ConfigurationError, errorMessage } from '@e2e-dev/core/lib/internal/errors';
+import { cancelledError, NEVER_ABORTS, withAbort } from '@e2e-dev/core/lib/internal/time';
 import { portOf } from '@e2e-dev/core/lib/internal/urls';
 import type { PortReservation } from '@e2e-dev/core/lib/run/managed-process';
 
@@ -62,26 +63,32 @@ async function allocatePorts<Config extends ResolvedConfig>(config: Config, amon
       if (port !== 0) unavailable.add(port);
     }
   }
+  if (pending.length > 0) signal?.addEventListener('abort', release, { once: true });
   try {
     for (const { name, app } of pending) {
+      if (signal?.aborted) break;
       const host = app.portRequest!.host;
       let reservation: PortReservation;
       try {
-        reservation = await reserveAvailable(host, unavailable);
+        reservation = await reserveAvailable(host, unavailable, signal ?? NEVER_ABORTS);
       } catch (cause) {
+        if (signal?.aborted) break;
         throw new ConfigurationError(
           'INVALID_APP_URL',
           `target "${name}" asks for a free port on ${host}, which this machine cannot bind: ${errorMessage(cause)}`,
           { cause },
         );
       }
+      if (signal?.aborted) {
+        reservation.release();
+        break;
+      }
       reservations.set(name, reservation);
       ports[name] = reservation.port;
       unavailable.add(reservation.port);
     }
-    const assigned = pending.length === 0 ? config : assignPorts(config, ports);
+    const assigned = pending.length === 0 || signal?.aborted ? config : assignPorts(config, ports);
     if (signal?.aborted === true) release();
-    else if (reservations.size > 0) signal?.addEventListener('abort', release, { once: true });
     return { config: assigned, reservations, release, [Symbol.dispose]: release };
   } catch (cause) {
     release();
@@ -90,11 +97,11 @@ async function allocatePorts<Config extends ResolvedConfig>(config: Config, amon
 }
 
 /** Keeps rejected ports bound during the retry so the OS returns a different port each time. */
-async function reserveAvailable(host: string, unavailable: ReadonlySet<number>): Promise<PortReservation> {
+async function reserveAvailable(host: string, unavailable: ReadonlySet<number>, signal: AbortSignal): Promise<PortReservation> {
   const rejected: PortReservation[] = [];
   try {
     for (;;) {
-      const reservation = await reserve(host);
+      const reservation = await reserve(host, signal);
       if (!unavailable.has(reservation.port)) return reservation;
       rejected.push(reservation);
     }
@@ -104,16 +111,25 @@ async function reserveAvailable(host: string, unavailable: ReadonlySet<number>):
 }
 
 /** Holds an ephemeral port on `host` and resets incoming connections to avoid TIME_WAIT on release. */
-async function reserve(host: string): Promise<PortReservation> {
+async function reserve(host: string, signal: AbortSignal): Promise<PortReservation> {
   const server = net.createServer((socket) => {
     if (typeof socket.resetAndDestroy === 'function') socket.resetAndDestroy();
     else socket.destroy();
   }).unref();
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    // A URL spells an IPv6 host in brackets; the socket API wants it bare.
-    server.listen({ port: 0, host: host.startsWith('[') ? host.slice(1, -1) : host, exclusive: true }, resolve);
-  });
+  try {
+    await withAbort(
+      () => new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        // A URL spells an IPv6 host in brackets; the socket API wants it bare.
+        server.listen({ port: 0, host: host.startsWith('[') ? host.slice(1, -1) : host, exclusive: true }, resolve);
+      }),
+      signal,
+      cancelledError,
+    );
+  } catch (cause) {
+    if (signal.aborted) server.close();
+    throw cause;
+  }
   const address = server.address();
   if (address === null || typeof address === 'string') {
     server.close();

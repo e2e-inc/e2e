@@ -156,6 +156,8 @@ describe('app port allocation', () => {
       project = createProject(FILES);
       const names = ['first', 'second'];
       const engine = web();
+      const prepare = engine.prepare;
+      if (prepare === undefined) throw new Error('web engine is expected to prepare its worker');
       let secondPortResult: string | undefined;
       const competingEngine: typeof engine = {
         ...engine,
@@ -163,7 +165,7 @@ describe('app port allocation', () => {
         async prepare(info) {
           const port = Number(new URL(info.app.origin!).port);
           secondPortResult = bindResult(port);
-          return engine.prepare?.(info);
+          return prepare(info);
         },
       };
       const configured = [
@@ -191,9 +193,10 @@ describe('app port allocation', () => {
           onEvent(event) {
             if (event.type !== 'run-started') return;
             const reservations = new Set(listen.mock.contexts.filter((_server, index) => {
-              const [options] = listen.mock.calls[index]!;
-              return typeof options === 'object' && options !== null &&
-                'port' in options && options.port === 0 && options.exclusive === true;
+              const [options, host]: readonly unknown[] = listen.mock.calls[index]!;
+              return (options === 0 && host === '127.0.0.1') ||
+                (typeof options === 'object' && options !== null && 'port' in options && 'host' in options &&
+                  options.port === 0 && options.host === '127.0.0.1');
             }));
             for (const [index, result] of address.mock.results.entries()) {
               const observed = result.value;

@@ -203,6 +203,34 @@ describe('allocateAppPorts', () => {
     await bind(port);
   });
 
+  it('releases reservations and stops allocating when a bind is cancelled', async () => {
+    const app = { url: 'http://127.0.0.1:0', command: { executable: 'pnpm' } };
+    const config = configOf({ first: app, second: app, third: app });
+    const controller = new AbortController();
+    const first = net.createServer();
+    const second = net.createServer();
+    const firstClose = vi.spyOn(first, 'close');
+    const secondClose = vi.spyOn(second, 'close');
+    vi.spyOn(second, 'listen').mockImplementationOnce(() => {
+      queueMicrotask(() => {
+        controller.abort();
+        second.emit('error', new Error('bind failed after cancellation'));
+      });
+      return second;
+    });
+    const createServer = vi.spyOn(net, 'createServer').mockReturnValueOnce(first).mockReturnValueOnce(second);
+    try {
+      using allocation = await allocateAppPorts(config, controller.signal);
+      expect(allocation.config).toBe(config);
+      expect(allocation.reservations.size).toBe(0);
+      expect(createServer).toHaveBeenCalledTimes(2);
+      expect(firstClose).toHaveBeenCalledTimes(1);
+      expect(secondClose).toHaveBeenCalledTimes(1);
+    } finally {
+      createServer.mockRestore();
+    }
+  });
+
   it('releases earlier reservations when a later bind fails', async () => {
     const app = { url: 'http://127.0.0.1:0', command: { executable: 'pnpm' } };
     const first = net.createServer();
