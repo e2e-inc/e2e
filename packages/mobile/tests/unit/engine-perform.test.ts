@@ -4,7 +4,7 @@ import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppError } from 'agent-device';
-import type { EngineCall } from '@e2e-dev/core/engine';
+import { EngineError, type EngineCall } from '@e2e-dev/core/engine';
 import { decodePng, encodePng } from '../helpers/png.ts';
 import { SETTINGS_NODES, SETTINGS_SNAPSHOT } from '../helpers/fake-client.ts';
 import { cleanup, harness, openHandle, operation, type Harness } from '../helpers/harness.ts';
@@ -542,6 +542,27 @@ describe('perform', () => {
       message: expect.stringContaining('its checked state did not change'),
       cause: expect.objectContaining({ code: 'ACTION_MAY_HAVE_COMMITTED' }),
     });
+  });
+
+  it('fails as an unchanged toggle when the call signal aborts with OPERATION_TIMEOUT first', async () => {
+    const h = harness({ transition: 0 });
+    let pressed = false;
+    h.fake.respond('capture.snapshot', () => {
+      if (!pressed) return SETTINGS_SNAPSHOT;
+      return new Promise((resolve) => setTimeout(() => resolve(SETTINGS_SNAPSHOT), 500));
+    });
+    h.fake.respond('interactions.press', () => {
+      pressed = true;
+    });
+    await openHandle(h);
+    const toggle = await observed(h, 'Airplane Mode');
+    const timer = new AbortController();
+    const handle = setTimeout(() => timer.abort(new EngineError('OPERATION_TIMEOUT', 'timed out after 400ms', { retryable: false })), 400);
+    await expect(h.handle.perform!(toggle.ref, { kind: 'check' }, { signal: timer.signal, origin: 'test', timeoutMs: 400 })).rejects.toMatchObject({
+      code: 'NOT_ACTIONABLE',
+      message: expect.stringContaining('its checked state did not change'),
+    });
+    clearTimeout(handle);
   });
 
   it('passes a tapped switch the tap removed while another one with its name stays', async () => {

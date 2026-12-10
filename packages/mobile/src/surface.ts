@@ -1910,7 +1910,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         truncated = isTruncated(raw);
         found = findTapped(entry, index, this.screenBeforeAction?.index ?? []);
       } catch (cause) {
-        if (operation.signal.aborted) throw cause;
+        // The call's signal aborts with OPERATION_TIMEOUT when its budget ends and can beat the
+        // read's own deadline: that is still a toggle that did not change in time, unlike a caller's cancel.
+        const ranOut = operation.signal.aborted && operation.signal.reason instanceof EngineError && operation.signal.reason.code === 'OPERATION_TIMEOUT';
+        if (operation.signal.aborted && !ranOut) throw cause;
+        if (ranOut) throw unchanged(' before the device answered the last read', cause);
         // A read the deadline cut off is a toggle that did not change in time.
         if (cause instanceof EngineError && (cause.code === 'ACTION_MAY_HAVE_COMMITTED' || cause.code === 'OPERATION_TIMEOUT')) {
           throw unchanged(' before the device answered the last read', cause);
