@@ -75,7 +75,11 @@ export interface ClosingRecord {
  * whether it keeps a trace, which decides whether screens are taken at all.
  */
 export interface SessionPlan {
-  /** The attempt's id in the report, handed to `worker.open()` (`EngineOpenOptions.attemptId`). */
+  /**
+   * Handed to `worker.open()` (`EngineOpenOptions.attemptId`): the attempt's
+   * `id` in `report.json` for a test or serial group, a fresh id for a
+   * `context.create()` or `launch()` handle.
+   */
   readonly attemptId: string;
   /** A saved session to restore: its name in the run's store, or a state an `@e2e-dev/core` session holds. */
   readonly session: string | RestoredState | undefined;
