@@ -127,6 +127,9 @@ export function electronHandle(surface: ElectronSurface): EngineSessionHandle<El
     actions: ACTIONS,
     performAt: (point, action, call) => surface.performAt(point, action, call),
     pointerActions: { kinds: POINTER_ACTION_KINDS },
+    // Each window's console calls and uncaught errors, and the main process's console.
+    logs: true,
+    errors: true,
     readStyle: (ref, properties, call) => surface.readStyle(ref, properties, call),
     measureViewportIntersection: (ref, call) => surface.measureViewportIntersection(ref, call),
     info: () => Promise.resolve(surface.info()),
