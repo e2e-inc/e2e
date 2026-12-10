@@ -716,6 +716,11 @@ await screen.getByRole('menuitem', '50 minutes').tap();
   since it sets the value through accessibility.
 - A screenshot is of a window: it shows no status item, and fails for an app
   with no window.
+- While the window is minimized, its root is hidden, and the `menubar` is
+  under it. A folded [`e2e mcp` observation](/reference/mcp#observe) counts
+  the status items with the window's hidden nodes and does not list them.
+  Locators read each node's own state, so `getByRole` and `toBeVisible`
+  still find the status items.
 - An app with a Dock icon still has to open a window for `app.open()` to
   pass.
 - A checkmark on a menu item isn't read as `checked` yet.
