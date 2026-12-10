@@ -1278,6 +1278,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     }
   }
 
+  /** The screen title; with the window origin unknown, frames are window-local and no heading is read off them. */
+  private titleOf(projected: ProjectedScreen, viewport: ViewportSize): string | undefined {
+    return screenTitle({ ...projected, viewport: projected.originUnknown ? undefined : viewport }, this.options.platform);
+  }
+
   /**
    * Projects a snapshot and learns its viewport when it is plainly the
    * screen's: the first one the session reads, the one it knows, or that one
@@ -1361,7 +1366,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const projected = this.project(raw);
     this.generation = new Map(projected.index.map((entry) => [entry.id, this.bind(entry, projected)]));
     const viewport = await this.viewportFor(projected.viewport, operation.signal, budget);
-    const location = screenLocation(raw.appBundleId ?? raw.appName ?? this.appIdentity, screenTitle({ ...projected, viewport: projected.originUnknown ? undefined : viewport }, this.options.platform));
+    const location = screenLocation(raw.appBundleId ?? raw.appName ?? this.appIdentity, this.titleOf(projected, viewport));
     const capture = options?.pixels === true ? await this.capturePixels(operation, projected, viewport, { normalizeStatusBar: options.comparable === true }, budget) : undefined;
     const keyboardVisible = measuredKeyboard(raw);
     return {
@@ -1399,7 +1404,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const sink = this.screenSink;
     const viewport = this.knownViewport;
     if (sink === undefined || viewport === undefined) return;
-    const location = screenLocation(raw.appBundleId ?? raw.appName ?? this.appIdentity, screenTitle({ ...projected, viewport: projected.originUnknown ? undefined : viewport }, this.options.platform));
+    const location = screenLocation(raw.appBundleId ?? raw.appName ?? this.appIdentity, this.titleOf(projected, viewport));
     tellHarness(() =>
       sink({
         root: screenRoot(projected.roots, viewport),
