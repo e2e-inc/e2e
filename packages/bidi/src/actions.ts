@@ -591,14 +591,16 @@ async function hover(budget: Budget, tab: Tab, at: ViewportPoint): Promise<void>
 
 /** Presses at a point (a finger with `touch`) and holds for `durationMs`, never past the operation's end, and releases whatever happens. */
 async function longPress(budget: Budget, tab: Tab, at: ViewportPoint, durationMs = LONG_PRESS_MS, touch: boolean): Promise<void> {
-  if (touch) {
-    await budget.send(() => tab.touchscreen.down(at.x, at.y));
-  } else {
+  if (!touch) {
     await budget.send(() => tab.mouse.move(at.x, at.y));
     await budget.send(() => tab.mouse.down());
   }
-  const held = Math.min(durationMs, Math.max(0, budget.deadline.remaining() - RELEASE_MARGIN_MS));
+  let held = 0;
   try {
+    if (touch) {
+      await budget.send(() => tab.touchscreen.down(at.x, at.y));
+    }
+    held = Math.min(durationMs, Math.max(0, budget.deadline.remaining() - RELEASE_MARGIN_MS));
     await sleep(held, budget.call.signal);
   } finally {
     await (touch ? tab.touchscreen.up() : tab.mouse.up());
@@ -656,8 +658,8 @@ async function drag(budget: Budget, tab: Tab, from: ViewportPoint, target: () =>
 async function touchDrag(budget: Budget, tab: Tab, from: ViewportPoint, target: () => Promise<ViewportPoint>, options: { readonly durationMs?: number; readonly settleMs?: number }): Promise<void> {
   const { touchscreen } = tab;
   const { durationMs, settleMs } = options;
-  await budget.send(() => touchscreen.down(from.x, from.y));
   try {
+    await budget.send(() => touchscreen.down(from.x, from.y));
     // Measured again: an app may rearrange on the touch (a list lifting the item).
     const to = await target();
     const steps = durationMs === undefined ? TOUCH_STEPS : Math.max(2, Math.round(durationMs / FRAME_MS));

@@ -29,9 +29,10 @@ type PageAnswer = { readonly value: unknown } | { readonly exception: string };
 /**
  * A tab whose page answers each library call through `answer`, by the call's
  * name and arguments (a node op as `op` with the op's name first), and every
- * other script with `script`. Input goes through and is recorded in `inputs`.
+ * other script with `script`. Input is recorded in `inputs`, and goes through
+ * unless `fails` says the browser fails the input call at that index.
  */
-function scriptedTab(answer: (name: string, args: unknown[]) => PageAnswer, script: () => unknown): { tab: Tab; inputs: unknown[] } {
+function scriptedTab(answer: (name: string, args: unknown[]) => PageAnswer, script: () => unknown, fails: (index: number) => boolean = () => false): { tab: Tab; inputs: unknown[] } {
   let receive: (message: string) => void = () => undefined;
   const inputs: unknown[] = [];
   const reply = (id: number, result: unknown): void => queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result })));
@@ -40,6 +41,9 @@ function scriptedTab(answer: (name: string, args: unknown[]) => PageAnswer, scri
       const { id, method, params } = JSON.parse(message) as { id: number; method: string; params: { functionDeclaration?: string; arguments?: { value: string }[] } };
       if (method === 'input.performActions') {
         inputs.push(params);
+        if (fails(inputs.length - 1)) {
+          return queueMicrotask(() => receive(JSON.stringify({ type: 'error', id, error: 'unknown error', message: 'the connection dropped' })));
+        }
         return reply(id, {});
       }
       // A library call sends its name and its arguments as JSON; a node op's are the page id, the op, and the op's.
@@ -270,11 +274,11 @@ describe('with a touchscreen', () => {
     return { value: answers[name] ?? null };
   };
 
-  /** Each input call as one line per input source: its pointer type (or `key`), then its actions. */
+  /** Each input call as one line per input source: its pointer type (or `key`), then its actions, a press and a release with the button's code. */
   const sources = (inputs: unknown[]): string[] =>
-    (inputs as { actions: { type: string; parameters?: { pointerType: string }; actions: { type: string; x?: number; y?: number; value?: string }[] }[] }[]).flatMap((input) =>
+    (inputs as { actions: { type: string; parameters?: { pointerType: string }; actions: { type: string; x?: number; y?: number; button?: number; value?: string }[] }[] }[]).flatMap((input) =>
       input.actions.map((source) => {
-        const steps = source.actions.map((each) => (each.type === 'pointerMove' ? `move ${each.x},${each.y}` : each.value === undefined ? each.type : `${each.type} ${each.value}`));
+        const steps = source.actions.map((each) => (each.type === 'pointerMove' ? `move ${each.x},${each.y}` : each.button !== undefined ? `${each.type} ${each.button}` : each.value === undefined ? each.type : `${each.type} ${each.value}`));
         return `${source.parameters?.pointerType ?? source.type}: ${steps.join(', ')}`;
       }),
     );
@@ -299,24 +303,24 @@ describe('with a touchscreen', () => {
   }
 
   it('taps a node with a touch at its centre', async () => {
-    expect(await onNode({ kind: 'tap' })).toEqual(['touch: move 60,40, pointerDown, pointerUp']);
+    expect(await onNode({ kind: 'tap' })).toEqual(['touch: move 60,40, pointerDown 0, pointerUp 0']);
   });
 
   it('holds modifiers for a touch tap', async () => {
     // U+E008 is the protocol's Shift key.
-    expect(await onNode({ kind: 'tap', modifiers: ['Shift'] })).toEqual(['key: keyDown ', 'touch: move 60,40, pointerDown, pointerUp', 'key: keyUp ']);
+    expect(await onNode({ kind: 'tap', modifiers: ['Shift'] })).toEqual(['key: keyDown ', 'touch: move 60,40, pointerDown 0, pointerUp 0', 'key: keyUp ']);
   });
 
   it('taps a double and a multi-tap in one call at one point', async () => {
-    expect(await onNode({ kind: 'doubleTap' })).toEqual(['touch: move 60,40, pointerDown, pointerUp, pointerDown, pointerUp']);
-    expect(await onNode({ kind: 'multiTap', count: 3 })).toEqual(['touch: move 60,40, pointerDown, pointerUp, pointerDown, pointerUp, pointerDown, pointerUp']);
+    expect(await onNode({ kind: 'doubleTap' })).toEqual(['touch: move 60,40, pointerDown 0, pointerUp 0, pointerDown 0, pointerUp 0']);
+    expect(await onNode({ kind: 'multiTap', count: 3 })).toEqual(['touch: move 60,40, pointerDown 0, pointerUp 0, pointerDown 0, pointerUp 0, pointerDown 0, pointerUp 0']);
   });
 
   it('clicks with the mouse for click(), dblclick(), click({ count }), and a secondary tap', async () => {
-    expect(await onNode({ kind: 'tap', pointer: 'mouse' })).toEqual(['mouse: move 60,40, pointerDown, pointerUp']);
-    expect(await onNode({ kind: 'doubleTap', pointer: 'mouse' })).toEqual(['mouse: move 60,40, pointerDown, pointerUp, pointerDown, pointerUp']);
-    expect(await onNode({ kind: 'multiTap', count: 3, pointer: 'mouse' })).toEqual(['mouse: move 60,40, pointerDown, pointerUp, pointerDown, pointerUp, pointerDown, pointerUp']);
-    expect(await onNode({ kind: 'secondaryTap' })).toEqual(['mouse: move 60,40, pointerDown, pointerUp']);
+    expect(await onNode({ kind: 'tap', pointer: 'mouse' })).toEqual(['mouse: move 60,40, pointerDown 0, pointerUp 0']);
+    expect(await onNode({ kind: 'doubleTap', pointer: 'mouse' })).toEqual(['mouse: move 60,40, pointerDown 0, pointerUp 0, pointerDown 0, pointerUp 0']);
+    expect(await onNode({ kind: 'multiTap', count: 3, pointer: 'mouse' })).toEqual(['mouse: move 60,40, pointerDown 0, pointerUp 0, pointerDown 0, pointerUp 0, pointerDown 0, pointerUp 0']);
+    expect(await onNode({ kind: 'secondaryTap' })).toEqual(['mouse: move 60,40, pointerDown 2, pointerUp 2']);
   });
 
   it('hovers with the mouse', async () => {
@@ -333,18 +337,18 @@ describe('with a touchscreen', () => {
       }
       return readyNode(name);
     });
-    expect(sent).toEqual(['touch: move 60,40, pointerDown, pointerUp']);
+    expect(sent).toEqual(['touch: move 60,40, pointerDown 0, pointerUp 0']);
   });
 
   it('holds a long press with the finger down', async () => {
-    expect(await onNode({ kind: 'longPress', durationMs: 10 })).toEqual(['touch: move 60,40, pointerDown', 'touch: pointerUp']);
+    expect(await onNode({ kind: 'longPress', durationMs: 10 })).toEqual(['touch: move 60,40, pointerDown 0', 'touch: pointerUp 0']);
   });
 
   it('swipes a node with a finger across the middle of its box, against the direction', async () => {
     const sent = await onNode({ kind: 'swipe', direction: 'down', momentum: 'fast' });
     // 85% of the box's 40 pixels for fast momentum, centred on the box, with no rest before the finger lifts.
-    expect(sent[0]).toBe('touch: move 60,57, pointerDown');
-    expect(sent.slice(-2)).toEqual(['touch: move 60,23', 'touch: pointerUp']);
+    expect(sent[0]).toBe('touch: move 60,57, pointerDown 0');
+    expect(sent.slice(-2)).toEqual(['touch: move 60,23', 'touch: pointerUp 0']);
     expect(sent).toHaveLength(10);
   });
 
@@ -354,23 +358,35 @@ describe('with a touchscreen', () => {
   });
 
   it('taps and double-taps a point with a touch, and clicks it for click({ position })', async () => {
-    expect((await atPoint({ kind: 'tap' })).sent).toEqual(['touch: move 400,300, pointerDown, pointerUp']);
-    expect((await atPoint({ kind: 'doubleTap' })).sent).toEqual(['touch: move 400,300, pointerDown, pointerUp, pointerDown, pointerUp']);
-    expect((await atPoint({ kind: 'tap', pointer: 'mouse' })).sent).toEqual(['mouse: move 400,300, pointerDown, pointerUp']);
+    expect((await atPoint({ kind: 'tap' })).sent).toEqual(['touch: move 400,300, pointerDown 0, pointerUp 0']);
+    expect((await atPoint({ kind: 'doubleTap' })).sent).toEqual(['touch: move 400,300, pointerDown 0, pointerUp 0, pointerDown 0, pointerUp 0']);
+    expect((await atPoint({ kind: 'tap', pointer: 'mouse' })).sent).toEqual(['mouse: move 400,300, pointerDown 0, pointerUp 0']);
   });
 
   it('drags a finger between two points with no HTML drag', async () => {
     const { sent, calls } = await atPoint({ kind: 'dragTo', target: { x: 480, y: 300 } });
     expect(calls).not.toContain('htmlDrag');
-    expect(sent[0]).toBe('touch: move 400,300, pointerDown');
+    expect(sent[0]).toBe('touch: move 400,300, pointerDown 0');
     expect(sent.slice(1, -1)).toEqual([410, 420, 430, 440, 450, 460, 470, 480].map((x) => `touch: move ${x},300`));
-    expect(sent.at(-1)).toBe('touch: pointerUp');
+    expect(sent.at(-1)).toBe('touch: pointerUp 0');
+  });
+
+  it('lifts the finger when the browser fails the call that put it down', async () => {
+    const { tab, inputs } = scriptedTab(readyNode, () => ({ type: 'null' }), (index) => index === 0);
+    await expect(performAtPoint(tab, { x: 400, y: 300 }, { kind: 'dragTo', target: { x: 480, y: 300 } }, budgetFor('dragTo'), true)).rejects.toThrow(/the connection dropped/);
+    expect(sources(inputs)).toEqual(['touch: move 400,300, pointerDown 0', 'touch: pointerUp 0']);
+  });
+
+  it('lifts the finger when the browser fails the call that put it down for a long press', async () => {
+    const { tab, inputs } = scriptedTab(readyNode, () => ({ type: 'null' }), (index) => index === 0);
+    await expect(performAtPoint(tab, { x: 400, y: 300 }, { kind: 'longPress', durationMs: 10 }, budgetFor('longPress'), true)).rejects.toThrow(/the connection dropped/);
+    expect(sources(inputs)).toEqual(['touch: move 400,300, pointerDown 0', 'touch: pointerUp 0']);
   });
 
   it('swipes from a point, resting at the end before the finger lifts', async () => {
     const { sent } = await atPoint({ kind: 'swipe', direction: 'up' });
     // 60% of the viewport's 600 pixels, from the point down, kept a pixel inside the viewport.
-    expect(sent[0]).toBe('touch: move 400,300, pointerDown');
-    expect(sent.slice(-3)).toEqual(['touch: move 400,599', 'touch: move 400,599', 'touch: pointerUp']);
+    expect(sent[0]).toBe('touch: move 400,300, pointerDown 0');
+    expect(sent.slice(-3)).toEqual(['touch: move 400,599', 'touch: move 400,599', 'touch: pointerUp 0']);
   });
 });

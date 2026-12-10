@@ -316,13 +316,17 @@ export class Touchscreen {
     await this.pointer(steps);
   }
 
-  /** Puts the finger down at the point. */
+  /**
+   * Puts the finger down at the point. The finger counts as down before the
+   * call goes out: a call that times out or loses the connection after the
+   * browser took it still leaves the finger down, and `up()` must lift it.
+   */
   async down(x: number, y: number): Promise<void> {
+    this.pressed = true;
     await this.pointer([
       { type: 'pointerMove', x: Math.round(x), y: Math.round(y), origin: 'viewport' },
       { type: 'pointerDown', button: 0 },
     ]);
-    this.pressed = true;
   }
 
   async move(x: number, y: number): Promise<void> {
