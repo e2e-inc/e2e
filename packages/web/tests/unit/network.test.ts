@@ -176,4 +176,62 @@ describe('installNetworkTrace', () => {
     expect(bodyReadCalls).toBe(1);
     expect(events[0]).toMatchObject({ url: 'https://app.test/api/in-flight', status: 200, responseBody: '{"ok":true}' });
   });
+
+  it('allows a non-cancellation transport failure after an early SSE or attachment header row, while ignoring cancellation', async () => {
+    const emitter = new EventEmitter();
+    const events: Extract<EngineEvent, { type: 'network' }>[] = [];
+    installNetworkTrace(emitter as unknown as BrowserContext, (event) => {
+      if (event.type === 'network') events.push(event);
+    }, { traced: true });
+
+    const sseReq = fakeRequest({ url: 'https://app.test/api/events', resourceType: 'eventsource', responseStart: 4 });
+    const sseRes = fakeResponse(sseReq, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    emitter.emit('response', sseRes);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ url: 'https://app.test/api/events', status: 200 });
+
+    sseReq.setFailure('net::ERR_INCOMPLETE_CHUNKED_ENCODING');
+    sseReq.setResponseEnd(120);
+    emitter.emit('requestfailed', sseReq);
+    expect(events).toHaveLength(2);
+    expect(events[1]).toMatchObject({ url: 'https://app.test/api/events', error: 'net::ERR_INCOMPLETE_CHUNKED_ENCODING', durationMs: 120 });
+
+    const dlReq = fakeRequest({ url: 'https://app.test/api/export.csv', resourceType: 'fetch', responseStart: 5 });
+    const dlRes = fakeResponse(dlReq, { status: 200, headers: { 'content-disposition': 'attachment; filename="export.csv"' } });
+    emitter.emit('response', dlRes);
+    dlReq.setFailure('net::ERR_ABORTED');
+    emitter.emit('requestfailed', dlReq);
+    expect(events.filter((event) => event.url.endsWith('/export.csv'))).toEqual([
+      expect.objectContaining({ status: 200 }),
+    ]);
+  });
+
+  it('drains open held responses during flush() without duplicating a later requestfinished', async () => {
+    const emitter = new EventEmitter();
+    const events: Extract<EngineEvent, { type: 'network' }>[] = [];
+    const handle = installNetworkTrace(emitter as unknown as BrowserContext, (event) => {
+      if (event.type === 'network') events.push(event);
+    }, { traced: true });
+
+    const req = fakeRequest({ url: 'https://app.test/api/stalled-503', responseStart: 25 });
+    const res = fakeResponse(req, { status: 503, headers: { 'content-type': 'application/json', 'content-length': '64' } });
+    emitter.emit('response', res);
+    expect(events).toEqual([]);
+
+    // No in-flight body reads exist yet; flush() must still emit the held 503 status row.
+    await handle.flush(new AbortController().signal);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      url: 'https://app.test/api/stalled-503',
+      status: 503,
+      contentType: 'application/json',
+      responseBytes: 64,
+      durationMs: 25,
+    });
+    expect(events[0]!.responseBody).toBeUndefined();
+
+    // A later requestfinished on the same request must not duplicate the status row.
+    emitter.emit('requestfinished', req);
+    expect(events).toHaveLength(1);
+  });
 });

@@ -4,8 +4,8 @@
  * the handle is traced also reports completed API/document requests with
  * timing and bounded response bodies.
  *
- * Rides Playwright's `response` and `requestfailed` subscriptions directly
- * (no extra CDP `Network.enable` session). Designed as a shared module so
+ * Rides Playwright's `response`, `requestfinished`, and `requestfailed` subscriptions
+ * directly (no extra CDP `Network.enable` session). Designed as a shared module so
  * future request trackers can reuse the same cancellation/favicon rules.
  */
 
@@ -187,18 +187,26 @@ export function installNetworkTrace(
   options: { readonly traced: boolean },
 ): NetworkTraceHandle {
   const inFlight = new Set<Promise<void>>();
-  /** Ensures each Playwright `Request` emits at most one terminal network event. */
-  const reported = new WeakSet<Request>();
-  /** Traced responses waiting on `requestfinished` or `requestfailed` before publishing. */
-  const pendingResponses = new WeakMap<Request, PendingResponse>();
+  /**
+   * Tracks what has been emitted per Playwright `Request`:
+   * - `'headers'`: early status-only row (stream, attachment, untraced error, or flushed while still open).
+   *   A later non-cancellation `requestfailed` (e.g. `ERR_INCOMPLETE_CHUNKED_ENCODING`) still emits;
+   *   a later `requestfinished` does not duplicate the status row.
+   * - `'terminal'`: completed `requestfinished` response or `requestfailed` outcome.
+   */
+  const reported = new WeakMap<Request, 'headers' | 'terminal'>();
+  /** Traced responses waiting on `requestfinished` or `requestfailed`; drained on `flush()` if still open. */
+  const pendingResponses = new Map<Request, PendingResponse>();
   /** True while `flush()` is draining so overlapping background requests cannot extend teardown. */
   let flushing = false;
   // Preserves completion order when concurrent bounded body reads finish out of order.
   let order: Promise<void> = Promise.resolve();
 
-  const emitOnce = (request: Request, event: EngineEvent): void => {
-    if (reported.has(request)) return;
-    reported.add(request);
+  const emitOnce = (request: Request, event: EngineEvent, kind: 'headers' | 'terminal'): void => {
+    const prior = reported.get(request);
+    if (prior === 'terminal') return;
+    if (kind === 'headers' && prior !== undefined) return;
+    reported.set(request, kind);
     report(event);
   };
 
@@ -217,6 +225,7 @@ export function installNetworkTrace(
     responseBytes: number | undefined,
     responseBody: string | undefined,
     finalDurationMs: number,
+    kind: 'headers' | 'terminal',
   ): void => {
     emitOnce(
       request,
@@ -232,23 +241,24 @@ export function installNetworkTrace(
         responseBytes,
         responseBody,
       }),
+      kind,
     );
   };
 
   context.on('requestfailed', (request) => {
     const entry = pendingResponses.get(request);
     pendingResponses.delete(request);
-    if (reported.has(request)) return;
+    if (reported.get(request) === 'terminal') return;
     const failure = request.failure()?.errorText ?? 'failed';
     if (isCancelled(failure)) {
       // Resource loaders (e.g. <script>) cancel body reads on 4xx/5xx; keep the HTTP error status.
       if (entry?.isError === true) {
         const settled = timingOf(request);
         const durationMs = Math.max(entry.timing.durationMs, settled.durationMs);
-        if (inFlight.size === 0) emitResponse(request, entry, entry.declaredBytes, undefined, durationMs);
-        else enqueue(() => emitResponse(request, entry, entry.declaredBytes, undefined, durationMs));
+        if (inFlight.size === 0) emitResponse(request, entry, entry.declaredBytes, undefined, durationMs, 'terminal');
+        else enqueue(() => emitResponse(request, entry, entry.declaredBytes, undefined, durationMs, 'terminal'));
       } else {
-        reported.add(request);
+        reported.set(request, 'terminal');
       }
       return;
     }
@@ -264,8 +274,8 @@ export function installNetworkTrace(
       startedAt: entry?.timing.startedAt ?? settled.startedAt,
       durationMs: Math.max(entry?.timing.durationMs ?? 0, settled.durationMs),
     };
-    if (inFlight.size === 0) emitOnce(request, event);
-    else enqueue(() => emitOnce(request, event));
+    if (inFlight.size === 0) emitOnce(request, event, 'terminal');
+    else enqueue(() => emitOnce(request, event, 'terminal'));
   });
 
   context.on('requestfinished', (request) => {
@@ -276,8 +286,8 @@ export function installNetworkTrace(
     const durationMs = Math.max(entry.timing.durationMs, settled.durationMs);
 
     if (!entry.bodyEligible || flushing) {
-      if (inFlight.size === 0) emitResponse(request, entry, entry.declaredBytes, undefined, durationMs);
-      else enqueue(() => emitResponse(request, entry, entry.declaredBytes, undefined, durationMs));
+      if (inFlight.size === 0) emitResponse(request, entry, entry.declaredBytes, undefined, durationMs, 'terminal');
+      else enqueue(() => emitResponse(request, entry, entry.declaredBytes, undefined, durationMs, 'terminal'));
       return;
     }
 
@@ -291,7 +301,7 @@ export function installNetworkTrace(
         const looksBinary = entry.contentType === undefined && bytes.includes(0);
         if (!looksBinary) body = new TextDecoder().decode(bytes);
       }
-      emitResponse(request, entry, wireBytes ?? entry.declaredBytes, body, durationMs);
+      emitResponse(request, entry, wireBytes ?? entry.declaredBytes, body, durationMs, 'terminal');
     });
   });
 
@@ -347,36 +357,48 @@ export function installNetworkTrace(
       timing,
     };
 
-    if (!options.traced || flushing || isAttachment || isStream) {
-      if (inFlight.size === 0) emitResponse(request, entry, declaredBytes, undefined, timing.durationMs);
-      else enqueue(() => emitResponse(request, entry, declaredBytes, undefined, timing.durationMs));
+    if (!options.traced || isAttachment || isStream) {
+      if (inFlight.size === 0) emitResponse(request, entry, declaredBytes, undefined, timing.durationMs, 'headers');
+      else enqueue(() => emitResponse(request, entry, declaredBytes, undefined, timing.durationMs, 'headers'));
       return;
     }
 
-    // Hold until `requestfinished` or `requestfailed` so every request produces one terminal outcome.
+    // Hold until `requestfinished`, `requestfailed`, or `flush()` so every request produces one terminal outcome.
     pendingResponses.set(request, entry);
   });
 
   return {
     async flush(signal: AbortSignal): Promise<void> {
-      if (inFlight.size === 0 || signal.aborted) return;
       flushing = true;
-      const pending = [...inFlight];
-      const deadline = AbortSignal.any([signal, AbortSignal.timeout(FLUSH_TIMEOUT_MS)]);
-      let onAbort: (() => void) | undefined;
-      const aborted = new Promise<void>((resolve) => {
-        if (deadline.aborted) {
-          resolve();
-          return;
-        }
-        onAbort = () => resolve();
-        deadline.addEventListener('abort', onAbort, { once: true });
-      });
       try {
-        await Promise.race([Promise.allSettled(pending).then(() => undefined), aborted]);
+        if (inFlight.size > 0 && !signal.aborted) {
+          const pending = [...inFlight];
+          const deadline = AbortSignal.any([signal, AbortSignal.timeout(FLUSH_TIMEOUT_MS)]);
+          let onAbort: (() => void) | undefined;
+          const aborted = new Promise<void>((resolve) => {
+            if (deadline.aborted) {
+              resolve();
+              return;
+            }
+            onAbort = () => resolve();
+            deadline.addEventListener('abort', onAbort, { once: true });
+          });
+          try {
+            await Promise.race([Promise.allSettled(pending).then(() => undefined), aborted]);
+          } finally {
+            if (onAbort !== undefined) deadline.removeEventListener('abort', onAbort);
+          }
+        }
+        // Emit status-only rows for responses whose transfer is still open at flush time,
+        // so stalled 5xx responses or open streaming fetches never vanish from trace/appLog.
+        for (const [request, entry] of pendingResponses) {
+          pendingResponses.delete(request);
+          const settled = timingOf(request);
+          const durationMs = Math.max(entry.timing.durationMs, settled.durationMs);
+          emitResponse(request, entry, entry.declaredBytes, undefined, durationMs, 'headers');
+        }
       } finally {
         flushing = false;
-        if (onAbort !== undefined) deadline.removeEventListener('abort', onAbort);
       }
     },
   };
