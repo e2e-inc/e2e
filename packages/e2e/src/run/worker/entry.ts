@@ -176,8 +176,10 @@ async function bootstrap(
   const { config, target } = await configLoad.during(
     async () => {
       const raw = await loadConfigModule(message.configPath);
-      const base = resolveProjectConfig(raw, { projectRoot: message.projectRoot, configPath: message.configPath, env: process.env, cli: message.cli });
-      const resolved = assignPorts(base, message.ports);
+      const resolved = assignPorts(
+        resolveProjectConfig(raw, { projectRoot: message.projectRoot, configPath: message.configPath, env: process.env, cli: message.cli }),
+        message.ports,
+      );
       if (resolved.configDigest !== message.configDigest) {
         throw new ConfigurationError(
           'CONFIG_NOT_DETERMINISTIC',
