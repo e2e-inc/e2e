@@ -6,11 +6,14 @@
 
 import type { Deadline } from '@e2e-dev/core/engine';
 import type { Session } from './cdp/connection.ts';
-import { Keyboard, Mouse, type InputTarget } from './cdp/input.ts';
+import { HeldInput, Keyboard, Mouse, type InputTarget } from './cdp/input.ts';
 import { callForPlainData } from './evaluate.ts';
 
 /** How long past its operation's end a gesture may still hold the page's input, to release what it pressed. */
 const RELEASE_MS = 1_000;
+
+/** Node's longest timer delay; a longer one fires at once. An operation's budget reaches it for `timeout: 0`. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /** The isolated world the engine's own page-side reads run in, apart from the app's globals. */
 export const WORLD_NAME = '__e2e_electron__';
@@ -25,6 +28,7 @@ export function thrown(details: { readonly text: string; readonly exception?: { 
 export class PageTarget implements InputTarget {
   readonly keyboard: Keyboard;
   readonly mouse: Mouse;
+  readonly held: HeldInput;
   private address: string;
   private closed = false;
   private isolated: Promise<number> | undefined;
@@ -42,10 +46,12 @@ export class PageTarget implements InputTarget {
     url: string,
     /** The window whose page opened this one with `window.open` or a link, when one did. */
     readonly opener?: PageTarget,
+    held: HeldInput = opener?.held ?? new HeldInput(),
   ) {
     this.address = url;
-    this.keyboard = new Keyboard(this);
-    this.mouse = new Mouse(this, this.keyboard);
+    this.held = held;
+    this.keyboard = new Keyboard(this, held);
+    this.mouse = new Mouse(this, this.keyboard, held);
   }
 
   url(): string {
@@ -84,6 +90,8 @@ export class PageTarget implements InputTarget {
     if (event === 'close') {
       if (this.closed) return;
       this.closed = true;
+      this.keyboard.reset();
+      this.mouse.reset();
     }
     for (const handler of this.handlers.get(event) ?? []) handler();
   }
@@ -99,12 +107,21 @@ export class PageTarget implements InputTarget {
   }
 
   /**
-   * How many documents the page has left behind. A node id carries it: the
-   * renderer a navigation or a crash starts numbers its nodes from the start
-   * again, so a number alone could name another node in the next document.
+   * How many documents the page has left behind. A node id carries it, so a
+   * node of a document the window no longer shows is told from one that left
+   * the document it is in.
    */
   get generation(): number {
     return this.documents;
+  }
+
+  private nextNodeId = 1;
+
+  /** Reserves `count` ids for one read's new nodes and returns the first: a read that was abandoned never shares one with a later read. */
+  reserveIds(count: number): number {
+    const first = this.nextNodeId;
+    this.nextNodeId += count;
+    return first;
   }
 
   /** How many times the page went to another history entry of the same document (a fragment, pushState, back to one). */
@@ -174,7 +191,7 @@ export class PageTarget implements InputTarget {
     this.gestures = before.then(
       () =>
         new Promise<void>((resolve) => {
-          const lapsed = setTimeout(resolve, Math.max(0, deadline.remaining()) + RELEASE_MS);
+          const lapsed = setTimeout(resolve, Math.min(Math.max(0, deadline.remaining()) + RELEASE_MS, MAX_TIMER_MS));
           lapsed.unref();
           void settled.then(() => {
             clearTimeout(lapsed);

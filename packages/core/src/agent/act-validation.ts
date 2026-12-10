@@ -7,7 +7,7 @@
 import { ConfigurationError, TestError } from '../internal/errors.ts';
 import { validateJsonValue } from '../internal/json-value.ts';
 import { paramPointer, type ParamTemplate } from '../cache/template.ts';
-import { isSecret } from '../secrets.ts';
+import { isSecret, requireSecret, type SecretStore } from '../secrets.ts';
 import { isUnique } from '../params.ts';
 import type { ActOptions, AgentParams, JsonValue, Secret } from '../types.ts';
 import { AgentError, isAgentErrorCode } from './error.ts';
@@ -22,11 +22,16 @@ const MAX_INSTRUCTION_BYTES = 8_192;
 export const MAX_PARAMS_BYTES = 65_536;
 const MAX_PARAMS_DEPTH = 32;
 
-/** Normalizes and bounds the instruction per spec 02. */
-export function validateInstruction(instruction: string, api: string): string {
+/** Rejects an instruction that is not a string or holds only whitespace. */
+export function requireInstruction(instruction: unknown, api: string): asserts instruction is string {
   if (typeof instruction !== 'string' || instruction.trim() === '') {
     throw new TestError('INVALID_ARGUMENT', `${api} requires a non-empty instruction`);
   }
+}
+
+/** Normalizes and bounds the instruction per spec 02. */
+export function validateInstruction(instruction: string, api: string): string {
+  requireInstruction(instruction, api);
   const normalized = instruction.normalize('NFC');
   const bytes = new TextEncoder().encode(normalized).byteLength;
   if (bytes > MAX_INSTRUCTION_BYTES) {
@@ -38,22 +43,14 @@ export function validateInstruction(instruction: string, api: string): string {
   return normalized;
 }
 
-const ACT_OPTION_KEYS: ReadonlySet<string> = new Set(['params', 'timeout', 'maxSteps', 'maxModelCalls', 'agent', 'onAction', 'onBeforeAction']);
+const ACT_OPTION_KEYS: ReadonlySet<string> = new Set(['params', 'timeout', 'maxSteps', 'maxModelCalls', 'agent', 'tools', 'onAction', 'onBeforeAction']);
 
 /**
  * The `act` type has no `schema` and no `vision`, and no key outside
  * `ActOptions`; a caller outside the type checker who passes one still fails
- * loudly instead of being silently ignored. The pre-0.8 shapes land here too: `act(instruction,
- * params)` arrives as an options bag of the caller's own keys, and
- * `act(instruction, params, options)` as a third argument.
+ * loudly instead of being silently ignored.
  */
-export function validateActOptions(options: ActOptions | undefined, extraArguments: number): void {
-  if (extraArguments > 0) {
-    throw new TestError(
-      'INVALID_ARGUMENT',
-      'agent.act takes two arguments: act(instruction, { params, timeout, maxSteps, maxModelCalls })',
-    );
-  }
+export function validateActOptions(options: ActOptions | undefined): void {
   if (options === undefined) return;
   if (typeof options !== 'object' || options === null || Array.isArray(options)) {
     throw new TestError('INVALID_ARGUMENT', 'agent.act options must be a plain object');
@@ -62,7 +59,7 @@ export function validateActOptions(options: ActOptions | undefined, extraArgumen
   if (loose.schema !== undefined) {
     throw new ConfigurationError(
       'UNSUPPORTED_CAPABILITY',
-      'agent.act structured output (options.schema) is not part of this milestone',
+      'agent.act takes no schema option: use agent.extract for structured output',
     );
   }
   if (loose.vision !== undefined) {
@@ -101,7 +98,7 @@ export function validateActOptions(options: ActOptions | undefined, extraArgumen
  * executor sees, so a getter or proxy cannot change values — or run code —
  * during later serialization. `api` names the call in error messages.
  */
-export function validateParams(params: AgentParams | undefined, api: string): {
+export function validateParams(params: AgentParams | undefined, api: string, store?: SecretStore): {
   projected: Readonly<Record<string, JsonValue>> | undefined;
   secrets: ReadonlyMap<string, Secret>;
   templates: readonly ParamTemplate[];
@@ -110,7 +107,7 @@ export function validateParams(params: AgentParams | undefined, api: string): {
   if (typeof params !== 'object' || params === null || Array.isArray(params)) {
     throw new TestError('INVALID_ARGUMENT', `${api} params must be a plain object`);
   }
-  const found: FoundParams = { secrets: new Map(), templates: [] };
+  const found: FoundParams = { secrets: new Map(), secretOccurrences: [], templates: [], minBytes: 0 };
   const projectedRaw = projectParams(params, '', found, new Set(), api);
   validateJsonValue(projectedRaw, `${api} params`, { maxDepth: MAX_PARAMS_DEPTH });
   const canonical = JSON.stringify(projectedRaw);
@@ -120,6 +117,9 @@ export function validateParams(params: AgentParams | undefined, api: string): {
       'INVALID_ARGUMENT',
       `${api} params are ${bytes} canonical bytes; the maximum is ${MAX_PARAMS_BYTES}`,
     );
+  }
+  if (store !== undefined) {
+    for (const secret of found.secretOccurrences) requireSecret(secret, store);
   }
   return {
     // oxlint-disable-next-line e2e/no-unchecked-json -- canonical is this function's own JSON.stringify of a plain object validateJsonValue just checked
@@ -194,15 +194,54 @@ function redactJson(
   return out;
 }
 
-/** The marked leaves one walk of the params found. */
+/** The marked leaves one walk of the params found, and the fewest canonical bytes what it visited takes. */
 interface FoundParams {
   readonly secrets: Map<string, Secret>;
+  /** Every Secret leaf encountered before name-based deduplication, so mixed-namespace collisions are still validated. */
+  readonly secretOccurrences: Secret[];
   readonly templates: ParamTemplate[];
+  minBytes: number;
 }
 
-/** Replaces every Secret leaf with its placeholder and every Unique leaf with its value, collecting both. */
-function projectParams(value: unknown, pointer: string, found: FoundParams, seen: Set<unknown>, api: string): unknown {
+/**
+ * The fewest canonical bytes JSON writes for `value` itself, before what it
+ * holds: a string's characters and quotes, a secret's whole placeholder, an
+ * object's braces, an array's brackets and the comma between each pair of
+ * slots, holes included, which `map` never visits. A character counts once,
+ * a floor under the UTF-8 bytes the exact check measures. A value JSON drops
+ * (`undefined`, a function) costs nothing, so it still fails as a value JSON
+ * cannot hold.
+ */
+function minJsonBytes(value: unknown): number {
+  if (value === undefined || typeof value === 'function' || typeof value === 'symbol') return 0;
+  if (typeof value === 'string') return value.length + 2;
+  if (isUnique(value)) return value.value.length + 2;
+  // `{"kind":"secret","name":"","purpose":""}` is 40 characters.
+  if (isSecret(value)) return value.name.length + value.purpose.length + 40;
+  if (typeof value !== 'object' || value === null) return 1;
+  return Array.isArray(value) ? 1 + Math.max(1, value.length) : 2;
+}
+
+/**
+ * Replaces every Secret leaf with its placeholder and every Unique leaf with
+ * its value, collecting both. `ancestors` holds the objects on the path to
+ * `value` only: an object reached twice by different paths is an ordinary
+ * DAG, which JSON writes twice. Every value adds `minJsonBytes`, and the key
+ * it sits under (`keyBytes`, its characters, quotes, and colon) when JSON
+ * writes it, so the walk stops once that floor passes `MAX_PARAMS_BYTES`,
+ * before a shared or sparse value is copied or written out past what memory
+ * holds.
+ */
+function projectParams(value: unknown, pointer: string, found: FoundParams, ancestors: Set<unknown>, api: string, keyBytes = 0): unknown {
+  const bytes = minJsonBytes(value);
+  if (bytes > 0) {
+    found.minBytes += bytes + keyBytes;
+    if (found.minBytes > MAX_PARAMS_BYTES) {
+      throw new TestError('INVALID_ARGUMENT', `${api} params exceed ${MAX_PARAMS_BYTES} canonical bytes`);
+    }
+  }
   if (isSecret(value)) {
+    found.secretOccurrences.push(value);
     found.secrets.set(value.name, value);
     return { kind: 'secret', name: value.name, purpose: value.purpose };
   }
@@ -211,16 +250,17 @@ function projectParams(value: unknown, pointer: string, found: FoundParams, seen
     return value.value;
   }
   if (typeof value !== 'object' || value === null) return value;
-  if (seen.has(value)) {
+  if (ancestors.has(value)) {
     throw new TestError('INVALID_ARGUMENT', `${api} params contains a cycle`);
   }
-  seen.add(value);
-  if (Array.isArray(value)) {
-    return value.map((entry, index) => projectParams(entry, paramPointer(pointer, index), found, seen, api));
-  }
-  return Object.fromEntries(
-    Object.entries(value).map(([key, entry]) => [key, projectParams(entry, paramPointer(pointer, key), found, seen, api)]),
-  );
+  ancestors.add(value);
+  const projected = Array.isArray(value)
+    ? value.map((entry, index) => projectParams(entry, paramPointer(pointer, index), found, ancestors, api))
+    : Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [key, projectParams(entry, paramPointer(pointer, key), found, ancestors, api, key.length + 3)]),
+    );
+  ancestors.delete(value);
+  return projected;
 }
 
 /** Closes the verdict grammar: the executor cannot invent statuses or codes. The summary is redacted here, before it is cut to its limit. */

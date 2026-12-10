@@ -148,6 +148,16 @@ function probeEndpoint(readyUrl: string): { hostname: string; port: number } | u
   return { hostname: url.hostname, port: url.port === '' ? (url.protocol === 'https:' ? 443 : 80) : Number(url.port) };
 }
 
+/** Whether the readiness hostname can name the literal address we reserved. */
+function mayShareLoopbackListener(address: string, hostname: string): boolean {
+  const host = hostname.replace(/\.$/, '');
+  if (address === host) return true;
+  if (host === 'localhost') return address === '127.0.0.1' || address === '[::1]';
+  // URL normalizes IPv4-mapped IPv6 literals to hexadecimal.
+  return host.startsWith('[::ffff:') && address.startsWith('127.') &&
+    new URL(`http://[::ffff:${address}]`).hostname === host;
+}
+
 /** A readiness probe at the reserved host and port would hit our own listener. */
 function holdsEndpoint(readyUrl: string, reservations: readonly PortReservation[]): boolean {
   const endpoint = probeEndpoint(readyUrl);
@@ -249,10 +259,14 @@ export class ManagedProcess {
       if (this.command.reuseExisting === true && !reuse) {
         this.hooks.notice?.(`${this.label}: reuseExisting is ignored in CI, starting the command`);
       }
-      // Another name for the held port (`localhost`, another loopback address)
-      // must reach whatever else serves it, not be accepted and reset by ours.
-      const probePort = probeEndpoint(readyUrl)?.port;
-      for (const reservation of reservations) if (reservation.port === probePort) reservation.release();
+      // A loopback alias can reach our own listener. Leave reservations on
+      // distinct endpoints in place until spawn.
+      const endpoint = probeEndpoint(readyUrl);
+      if (endpoint !== undefined) {
+        for (const reservation of reservations) {
+          if (reservation.port === endpoint.port && mayShareLoopbackListener(reservation.host, endpoint.hostname)) reservation.release();
+        }
+      }
       if (await answers(readyUrl, Math.min(READY_PROBE_TIMEOUT_MS, startupTimeout), signal)) {
         if (reuse) {
           this.reusedExisting = true;
@@ -262,7 +276,7 @@ export class ManagedProcess {
         throw new InfrastructureError(
           'APP_ALREADY_RUNNING',
           assignedPort !== undefined
-            ? `${readyUrl} answered before ${this.label} started. Another process or a service of this run is serving it. e2e picked app port ${assignedPort} for this target.`
+            ? `${readyUrl} answered before ${this.label} started. Another process or a service of this run is serving it. e2e picked app port ${assignedPort} for this target. Check that readyUrl points to the intended app.`
             : `${readyUrl} already answered before ${this.label} started; ${
                 this.hooks.ci === true
                   ? 'stop that process (reuseExisting is ignored in CI)'

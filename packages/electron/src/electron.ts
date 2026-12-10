@@ -8,10 +8,11 @@ import { types } from 'node:util';
 import { ConfigurationError, isSecret, stepTimeout, TestError, type EngineFixtureContext, type Expectable, type FixtureOperation } from '@e2e-dev/core/engine';
 import { EXPECTATION_OPERATIONS, WindowConditions } from './expectation.ts';
 import type { Electron, ElectronExpectation, ElectronMainModule, ElectronWindow } from './fixtures.ts';
-import { typeKeys } from './actions.ts';
+import { sendWheel, typeKeys } from './actions.ts';
 import { hasKey, type MouseButton } from './cdp/input.ts';
 import { unsupported } from './errors.ts';
 import { checkLaunchOptions } from './options.ts';
+import { holdsSecret, selectorLocator } from './fixture-arguments.ts';
 import type { ElectronSurface } from './surface.ts';
 import type { AppWindow } from './windows.ts';
 
@@ -100,7 +101,7 @@ export function createElectronFixture(surface: ElectronSurface, context: EngineF
       },
       async wheel(deltaX, deltaY) {
         numbers('wheel(deltaX, deltaY)', deltaX, deltaY);
-        await surface.input('mouse.wheel', (window, budget) => budget.send(() => window.page.mouse.wheel(deltaX, deltaY)), context.operation());
+        await surface.input('mouse.wheel', (window, budget) => sendWheel(budget, window, deltaX, deltaY), context.operation());
       },
     },
     async evaluate<R, A>(fn: (electron: ElectronMainModule, arg: A) => R | Promise<R>, arg?: A): Promise<R> {
@@ -138,10 +139,7 @@ export function createElectronFixture(surface: ElectronSurface, context: EngineF
         return Promise.resolve();
       };
     },
-    locator(selector) {
-      if (typeof selector !== 'string' || selector.trim() === '') throw new TestError('INVALID_ARGUMENT', 'electron.locator() takes a CSS selector string');
-      return context.locator({ kind: 'selector', selector });
-    },
+    locator: (selector) => selectorLocator(context, selector, 'electron.locator()'),
   };
   const input: FixtureOperation = { kind: 'resource' };
   return context.fixture('electron', context.expectable(electron, () => context.fixture('expect', conditions.expectation(), EXPECTATION_OPERATIONS)), {
@@ -175,12 +173,4 @@ function isPattern(value: unknown): value is string | RegExp {
 /** A pattern as a step's label shows it; nothing for a value that is none, which `electron.window()` then refuses. */
 function patternText(value: unknown): string | undefined {
   return isPattern(value) ? String(value) : undefined;
-}
-
-/** Whether a value is a secret handle or holds one in an array or a plain object, at any depth. */
-function holdsSecret(value: unknown, seen = new Set<unknown>()): boolean {
-  if (isSecret(value)) return true;
-  if (typeof value !== 'object' || value === null || seen.has(value)) return false;
-  seen.add(value);
-  return (Array.isArray(value) ? value : Object.values(value)).some((item) => holdsSecret(item, seen));
 }

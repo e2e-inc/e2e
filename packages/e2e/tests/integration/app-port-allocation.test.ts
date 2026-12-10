@@ -180,7 +180,8 @@ describe('app port allocation', () => {
   it('frees the excluded target port as soon as --target has selected the run targets', async () => {
     project = createProject(FILES);
     const address = vi.spyOn(net.Server.prototype, 'address');
-    let excludedPortResult: string | undefined;
+    const listen = vi.spyOn(net.Server.prototype, 'listen');
+    const bindResults = new Map<number, string>();
     try {
       const outcome = await runExisting(project, {
         appUrl: DECLARATION.url,
@@ -189,17 +190,31 @@ describe('app port allocation', () => {
           targetIds: ['selected'],
           onEvent(event) {
             if (event.type !== 'run-started') return;
-            const excluded = address.mock.results[1]?.value;
-            if (excluded !== null && typeof excluded === 'object') excludedPortResult = bindResult(excluded.port);
+            const reservations = new Set(listen.mock.contexts.filter((_server, index) => {
+              const [options] = listen.mock.calls[index]!;
+              return typeof options === 'object' && options !== null &&
+                'port' in options && options.port === 0 && options.exclusive === true;
+            }));
+            for (const [index, result] of address.mock.results.entries()) {
+              const observed = result.value;
+              if (reservations.has(address.mock.contexts[index]) && observed !== null && typeof observed === 'object') {
+                bindResults.set(observed.port, bindResult(observed.port));
+              }
+            }
           },
         },
       });
-      expect(excludedPortResult).toBe('');
-      // The report lists every configured target, so check the run itself rather than expectAllocatedRun's target list.
+      const selected = outcome.report.run.targets.find((target) => target.id === 'selected');
+      const selectedPort = Number(new URL(selected!.baseOrigin!).port);
+      expect(bindResults.size).toBe(2);
+      expect(bindResults.get(selectedPort)).toBe('EADDRINUSE');
+      bindResults.delete(selectedPort);
+      expect([...bindResults.values()]).toEqual(['']);
       expect(outcome.report.run.errors).toEqual([]);
       expect(outcome.exitCode).toBe(0);
       expect(outcome.results.filter((result) => result.test.title === TITLE).map((result) => [result.target.name, result.status])).toEqual([['selected', 'passed']]);
     } finally {
+      listen.mockRestore();
       address.mockRestore();
     }
   }, 120_000);

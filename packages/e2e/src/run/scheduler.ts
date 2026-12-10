@@ -8,7 +8,7 @@
  * execution.
  */
 
-import type { TestTargetPair } from '../collect/select.ts';
+import { consumedSessions, type TestTargetPair } from '../collect/select.ts';
 import type { SkipInfo } from '@e2e-dev/core/lib/run/records';
 import type { ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
 import type { AiTraceSnapshot } from '@e2e-dev/core/lib/internal/ai-trace';
@@ -61,6 +61,13 @@ type PendingHoldReply = {
   readonly resolve: (reply: HoldReply | undefined) => void;
 };
 
+/** One pair: its test id, agent, and repeat. */
+interface PairIdentity {
+  readonly testId: string;
+  readonly agent: string;
+  readonly repeat: number;
+}
+
 export interface SchedulerEvents {
   onResult(result: ResultRecord): void;
   onSerialGroup(group: SerialGroupRecord): void;
@@ -83,8 +90,12 @@ export interface SchedulerEvents {
   onHoldChange?(heldMs: number, heldSince: number | null): void;
   /** A worker began executing one test-target pair. */
   onTestStart?(start: PairStart, targetName: string): void;
-  /** Live step progress of one running pair, identified by test id, agent, and repeat. */
-  onProgress?(pair: { testId: string; agent: string; repeat: number }, targetName: string, progress: StepProgress): void;
+  /** An attempt of an ordinary or setup pair began, counted from 0. */
+  onAttemptStarted?(pair: PairIdentity, index: number, targetName: string): void;
+  /** An attempt of an ordinary or setup pair ended; its result still carries it. */
+  onAttemptFinished?(pair: PairIdentity, attempt: AttemptRecord, targetName: string): void;
+  /** Live step progress of one running pair. */
+  onProgress?(pair: PairIdentity, targetName: string, progress: StepProgress): void;
   /** Text a worker's process wrote to stdout or stderr, attributed to the pair executing when one was. */
   onOutput?(output: Omit<OutputMessage, 'type'>, targetName: string): void;
   /** One line a worker's engine `init` reported. */
@@ -93,6 +104,8 @@ export interface SchedulerEvents {
   onDebug?(snapshot: DebugSnapshot): void;
   /** Model calls a child-process worker drained after one unit. */
   onAiTrace?(snapshot: AiTraceSnapshot): void;
+  /** Count of workers currently executing a unit, fired whenever a worker starts or finishes one. */
+  onActiveWorkers?(active: number): void;
 }
 
 export interface RunUnitsOptions {
@@ -811,9 +824,15 @@ class Scheduler {
       }
       if (worker.state === 'idle') {
         worker.dispatch(unit, this.answersFailures);
+        this.reportActiveWorkers();
         this.updateHeldTime();
       } else worker.queued = unit;
     }
+  }
+
+  /** Reports how many workers are currently executing a unit. */
+  private reportActiveWorkers(): void {
+    this.options.events.onActiveWorkers?.(this.workers.filter((candidate) => candidate.unit !== undefined).length);
   }
 
   /** The first target that has a dispatchable unit and could accept a worker. */
@@ -884,11 +903,11 @@ class Scheduler {
     state: TargetState,
     pair: TestTargetPair,
   ): ReturnType<typeof setupFailedSkip> | undefined {
-    const session = pair.options.session;
-    if (session === undefined) return undefined;
-    const failedSetup = state.failedSessions.get(session);
-    if (failedSetup === undefined) return undefined;
-    return setupFailedSkip(session, failedSetup);
+    for (const session of consumedSessions(pair.options)) {
+      const failedSetup = state.failedSessions.get(session);
+      if (failedSetup !== undefined) return setupFailedSkip(session, failedSetup);
+    }
+    return undefined;
   }
 
   // --- workers ---
@@ -1009,6 +1028,7 @@ class Scheduler {
         worker.queued = undefined;
         if (queued !== undefined) {
           worker.dispatch(queued, this.answersFailures);
+          this.reportActiveWorkers();
           this.updateHeldTime();
         }
         this.wakeUp();
@@ -1094,12 +1114,14 @@ class Scheduler {
       }
       case 'attempt-start': {
         worker.pairAttempts(pairKey(message.testId, message.agent, message.repeat)).running = message.index;
+        this.options.events.onAttemptStarted?.({ testId: message.testId, agent: message.agent, repeat: message.repeat }, message.index, worker.targetName);
         break;
       }
       case 'attempt': {
         const attempts = worker.pairAttempts(pairKey(message.testId, message.agent, message.repeat));
         attempts.finished.push(message.attempt);
         attempts.running = undefined;
+        this.options.events.onAttemptFinished?.({ testId: message.testId, agent: message.agent, repeat: message.repeat }, message.attempt, worker.targetName);
         break;
       }
       case 'serial-member': {
@@ -1118,6 +1140,7 @@ class Scheduler {
         worker.unit = undefined;
         worker.inFlightPair = undefined;
         worker.endUnitGrace();
+        this.reportActiveWorkers();
         this.updateHeldTime();
         if (unit !== undefined && unit.id !== message.unitId) {
           this.options.events.onRunError({
@@ -1179,6 +1202,7 @@ class Scheduler {
     const state = this.targetState(worker);
     const unit = worker.unit;
     worker.unit = undefined;
+    if (unit !== undefined) this.reportActiveWorkers();
 
     // A queued unit never reached the worker. Requeue it before any handling
     // below, so that failing the target drains it along with the rest.

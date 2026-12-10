@@ -96,7 +96,10 @@ export function derivedReason(
   }
   if (isLiteral(needle, instruction, params)) return undefined;
   if (evidence.pixels === true) return 'pixels';
-  return shownReason(needle, evidence.shown ?? []) ?? (DATE_OR_TIME.test(value) ? 'date' : undefined);
+  return (
+    shownReason(needle, evidence.shown ?? []) ??
+    (DATE_OR_TIME.test(value) ? 'date' : undefined)
+  );
 }
 
 /**
@@ -106,17 +109,17 @@ export function derivedReason(
  * three) reads whole. No piece of such a code is a word the screen showed,
  * so every piece passes `derivedReason`, which already applied the date,
  * pixel, and field-purpose rules to each. The join meets only the screen
- * rules, and a join the instruction or the params spell out is literal.
+ * rule, and a join the instruction or the params spell out is literal.
  */
 export function derivedJoinReason(
   joined: string,
   instruction: string,
   params: Readonly<Record<string, JsonValue>> | undefined,
-  shown: Iterable<string>,
+  evidence: Pick<StepEvidence, 'shown'> = {},
 ): 'whole-node' | 'minted-token' | undefined {
   const needle = normalize(joined);
   if (needle === '' || isLiteral(needle, instruction, params)) return undefined;
-  return shownReason(needle, shown);
+  return shownReason(needle, evidence.shown ?? []);
 }
 
 /**

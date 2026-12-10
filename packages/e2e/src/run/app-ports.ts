@@ -10,7 +10,7 @@ import { assignPorts, type ResolvedConfig, type ResolvedTarget } from '@e2e-dev/
 import { ConfigurationError, errorMessage } from '@e2e-dev/core/lib/internal/errors';
 import type { PortReservation } from '@e2e-dev/core/lib/run/managed-process';
 
-interface AllocatedPorts<Config> extends Disposable {
+export interface AllocatedPorts<Config> extends Disposable {
   readonly config: Config;
   readonly reservations: ReadonlyMap<string, PortReservation>;
   /** Releases every port still held by this allocation. */

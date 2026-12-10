@@ -2,7 +2,7 @@ import { tmpdir } from 'node:os';
 import type { Browser, Page } from 'playwright-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OperationContext } from '@e2e-dev/core/engine';
-import type { RawObservedNode } from '../../src/read-node.ts';
+import type { RawObservedNode } from '@e2e-dev/dom';
 import { PlaywrightSurface } from '../../src/surface.ts';
 import { BrowserConnection } from '../../src/browser-connection.ts';
 import { ignoreTrace, noSecrets } from '../helpers/secrets.ts';
@@ -42,9 +42,10 @@ function document(stalled?: ReadStage) {
   };
   const captured = {
     dispose: vi.fn(async () => undefined),
-    evaluate: vi.fn(async () => {
+    // Runs the engine's page function on the read's result, as the page would.
+    evaluate: vi.fn(async (read: (observation: unknown) => unknown) => {
       await checkpoint('metadata');
-      return JSON.stringify({ nodes: [{ ...raw, ...(stalled === 'frame' || stalled === 'element' ? { frameSelector: '#child' } : {}) }], ids: ['n1'], truncated: false });
+      return read({ nodes: [{ ...raw, ...(stalled === 'frame' || stalled === 'element' ? { frameSelector: '#child', frameInset: { x: 0, y: 0, width: 100, height: 80 } } : {}) }], ids: ['n1'], truncated: false, href: 'https://app.test' });
     }),
     getProperty: vi.fn(async () => { await checkpoint('elements'); return elements; }),
   };

@@ -17,7 +17,7 @@ import { createGrammarTools, createVerdictTool, grammarTools } from '@e2e-dev/co
 import { createBuiltInAgent, createProjectTools } from '@e2e-dev/core/lib/agent/default-agent';
 import { createToolLoopExecutor } from '@e2e-dev/core/lib/agent/tool-loop';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
-import { fakeExecutorContext } from '../helpers/fake-executor-context.ts';
+import { fakeExecutorContext, wholeVocabularyContexts } from '../helpers/fake-executor-context.ts';
 import { installFakeLoopModel, loopCalls } from '../helpers/fake-loop-model.ts';
 
 it('does not repeat a static assertion opening to request pixels it cannot use', async () => {
@@ -59,6 +59,7 @@ const ACCEPTED: Readonly<Record<string, Record<string, unknown>>> = {
   tap_at: { x: 10, y: 20 },
   hover_at: { x: 10, y: 20 },
   drag_at: { x: 10, y: 20, to_x: 30, to_y: 40 },
+  swipe_at: { x: 10, y: 20, to_x: 30, to_y: 40 },
   type_at: { x: 10, y: 20, value: 'ada', replace: true },
   press_at: { x: 10, y: 20, key: 'Enter' },
   select_at: { x: 10, y: 20, value: 'Pro' },
@@ -86,7 +87,8 @@ function expectClosed(schema: z.ZodType, accepted: Record<string, unknown>, name
 
 describe('the grammar tools have closed schemas', () => {
   it('offers the whole vocabulary over the full grammar; a tool with fields refuses one it does not declare, and a tool with none drops it', () => {
-    const tools = createGrammarTools(fakeExecutorContext().context);
+    const tools = Object.assign({}, ...wholeVocabularyContexts().map((context) => createGrammarTools(context))) as ToolSet;
+    expect(Object.keys(createGrammarTools(fakeExecutorContext().context))).not.toContain('swipe_at');
     expect(Object.keys(tools).toSorted()).toEqual([...GRAMMAR_TOOL_NAMES].toSorted());
     for (const name of Object.keys(tools)) {
       const schema = schemaOf(tools, name);
@@ -312,6 +314,34 @@ describe('type_secret leaves the act tool set the same across steps', () => {
     expect(loopCalls[1]!.toolNames).toEqual(loopCalls[0]!.toolNames);
     expect(loopCalls[0]!.prompt).not.toContain('Secrets to fill');
     expect(loopCalls[1]!.prompt).toContain('Secrets to fill with type_secret, by name: "admin" (password).');
+  });
+});
+
+describe('a press with no target names only what it pressed', () => {
+  it('claims no focused field when a key sent with no target goes through', async () => {
+    const { context } = fakeExecutorContext({ verbs: ['pressKey'] });
+    const pressKey = vi.fn(async () => {});
+    const observe = async () => ({ revision: '1', text: '', truncated: false, viewport: { width: 800, height: 600 } });
+    const tool = grammarTools({ ...context, observe, actions: { ...context.actions, pressKey } })['press'];
+    const once = await tool!.execute!({ key: 'Escape' }, { toolCallId: 'press', messages: [], context: undefined });
+    const twice = await tool!.execute!({ key: 'Tab', times: 2 }, { toolCallId: 'press-2', messages: [], context: undefined });
+    expect(typeof once === 'string' ? once : once.text).toMatch(/^Pressed Escape\./u);
+    expect(typeof twice === 'string' ? twice : twice.text).toMatch(/^Pressed Tab 2 times\./u);
+  });
+
+
+  it('claims no focused field for a key sent with no target, since focus may sit on no field or no window', async () => {
+    const { context } = fakeExecutorContext({ verbs: ['pressKey'] });
+    const pressKey = vi.fn(async () => {
+      throw new AgentError('APP_NOT_OPEN', 'the app shows no window');
+    });
+    const observe = async () => ({ revision: '1', text: '', truncated: false, viewport: { width: 800, height: 600 } });
+    const tool = grammarTools({ ...context, observe, actions: { ...context.actions, pressKey } })['press'];
+    const result = await tool!.execute!({ key: 'Enter' }, { toolCallId: 'press', messages: [], context: undefined });
+    const text = typeof result === 'string' ? result : result.text;
+    expect(pressKey).toHaveBeenCalledExactlyOnceWith('Enter');
+    expect(text).toMatch(/^press Enter failed: APP_NOT_OPEN: the app shows no window/u);
+    expect(isFailedResult('press', text)).toBe(true);
   });
 });
 
