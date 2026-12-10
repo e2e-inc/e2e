@@ -60,6 +60,17 @@ pub enum Released {
     Replaced,
 }
 
+/// What `wrote` made of a change after a key.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Wrote {
+    /// The change is recorded as the session's write.
+    Recorded,
+    /// Another session's watch recorded this same change first: this key's write may still come after it.
+    Shared,
+    /// Nothing is recorded: something else wrote the pasteboard since, or nothing was saved.
+    Lost,
+}
+
 #[derive(Default)]
 pub struct Keeper(Option<Kept>);
 
@@ -83,13 +94,16 @@ impl Keeper {
         now
     }
 
-    /// The app wrote the pasteboard after the key: `after` is its change count then.
-    pub fn wrote(&mut self, before: isize, after: isize) {
-        if let Some(kept) = &mut self.0
-            && kept.count == before
-        {
-            kept.count = after;
-            kept.written = true;
+    /// The pasteboard changed after a key from change count `before` to `after`.
+    pub fn wrote(&mut self, before: isize, after: isize) -> Wrote {
+        match &mut self.0 {
+            Some(kept) if kept.count == before => {
+                kept.count = after;
+                kept.written = true;
+                Wrote::Recorded
+            }
+            Some(kept) if kept.count == after => Wrote::Shared,
+            _ => Wrote::Lost,
         }
     }
 
@@ -173,14 +187,17 @@ pub fn before_key(holder: u32) -> isize {
 /// Waits, up to `WRITE_WAIT`, for the app to write the pasteboard after the key, and records the write. A key that
 /// copied nothing (no selection) writes nothing, and the pasteboard keeps the user's items. The wait ends in time for
 /// the press's answer to reach the caller before `deadline`: one cut off there reads as a key that may not have landed.
-pub fn after_key(before: isize, deadline: Instant) {
+pub fn after_key(mut before: isize, deadline: Instant) {
     let board = General::new();
     let until = (Instant::now() + WRITE_WAIT).min(deadline.checked_sub(ANSWER_MARGIN).unwrap_or(deadline));
     loop {
         let now = board.change_count();
         if now != before {
-            keeper().wrote(before, now);
-            return;
+            match keeper().wrote(before, now) {
+                // Another session's Copy, pressed at the same time, wrote first: this one's write is still to come.
+                Wrote::Shared => before = now,
+                Wrote::Recorded | Wrote::Lost => return,
+            }
         }
         if Instant::now() >= until {
             return;
@@ -196,7 +213,7 @@ pub fn release(holder: u32) -> Outcome<Released> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Board, Contents, Keeper, Released};
+    use super::{Board, Contents, Keeper, Released, Wrote};
     use std::cell::RefCell;
 
     /// A pasteboard in memory: a change count and what it holds.
@@ -248,7 +265,7 @@ mod tests {
     fn copy(keeper: &mut Keeper, board: &Fake, holder: u32, text: &str) {
         let before = keeper.before(board, holder);
         board.write(text);
-        keeper.wrote(before, board.change_count());
+        assert_eq!(keeper.wrote(before, board.change_count()), Wrote::Recorded);
     }
 
     #[test]
@@ -304,6 +321,24 @@ mod tests {
         copy(&mut keeper, &board, 2, "second session");
         assert_eq!(keeper.release(&board, 1).ok(), Some(Released::Kept));
         assert_eq!(board.text(), "second session");
+        assert_eq!(keeper.release(&board, 2).ok(), Some(Released::Restored));
+        assert_eq!(board.text(), "mine");
+    }
+
+    #[test]
+    fn records_both_of_two_copies_pressed_at_the_same_time() {
+        let board = Fake::holding("mine");
+        let mut keeper = Keeper::default();
+        let first = keeper.before(&board, 1);
+        let second = keeper.before(&board, 2);
+        board.write("first session");
+        let after_first = board.change_count();
+        assert_eq!(keeper.wrote(first, after_first), Wrote::Recorded);
+        // The second session's watch sees the first one's write, and keeps watching from there.
+        assert_eq!(keeper.wrote(second, after_first), Wrote::Shared);
+        board.write("second session");
+        assert_eq!(keeper.wrote(after_first, board.change_count()), Wrote::Recorded);
+        assert_eq!(keeper.release(&board, 1).ok(), Some(Released::Kept));
         assert_eq!(keeper.release(&board, 2).ok(), Some(Released::Restored));
         assert_eq!(board.text(), "mine");
     }
