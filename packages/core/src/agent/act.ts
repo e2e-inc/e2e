@@ -22,7 +22,8 @@ import { isFileApp } from '../config/app.ts';
 import { plainToolOutput } from '../cache/tool-call.ts';
 import { executorRedactors } from './redaction.ts';
 import { executeProjectTool, replayCheck, toolAppliesTo } from './tool.ts';
-import type { StepTurn } from '../run/steps.ts';
+import type { AppLogRecord, StepTurn } from '../run/steps.ts';
+import { redactClipped } from '../run/redact-app-log.ts';
 import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -308,6 +309,21 @@ class ActDispatch {
           });
   }
 
+  /**
+   * The attempt's app log as model input. Refused for a file app: a page
+   * outside the app's directory can log text whose screen the harness
+   * withholds, and a line does not say which document logged it. Each line
+   * is redacted again with the ledger as it is now, cut-aware, since it was
+   * clipped when recorded: a value registered since then may have left only
+   * its head before the cut, which no whole-value match finds.
+   */
+  private appLog(): readonly AppLogRecord[] {
+    if (isFileApp(this.runtime.app)) {
+      throw new AgentError('POLICY_DENIED', 'the app log is withheld for a file app, as its screens outside the app directory are');
+    }
+    return this.runtime.steps.appLog().map((record) => ({ ...record, text: redactClipped(record.text, this.runtime) }));
+  }
+
   /** Builds the executor-facing context. */
   context(): StepExecutorContext {
     // The `model` getter below runs with the context object as `this`.
@@ -349,6 +365,7 @@ class ActDispatch {
       budgets,
       observe,
       read,
+      appLog: () => this.appLog(),
       attachTranscript: (text) => {
         // Debug detail only: transcripts are model prose and can be large.
         if (this.runtime.debug?.enabled === true && typeof text === 'string' && text !== '') {
@@ -597,6 +614,7 @@ class ActDispatch {
     const context = {
       observe: this.bindings.observe,
       read: this.bindings.read,
+      appLog: () => this.appLog(),
       attachScreenshot: (pixels: ExecutorPixels, label: string) => this.attachScreenshot(pixels, label),
     };
     const output = await this.bindings.budgets.runTool({ name: call.name, mutates: false }, async () =>

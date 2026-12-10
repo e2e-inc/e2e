@@ -101,6 +101,10 @@ export function fakeExecutorContext(options: FakeExecutorContextOptions = {}): F
     attachTurns: () => undefined,
     attachScreenshot: async () => 'screenshot',
     read: refuse('read'),
+    appLog: () => {
+      dispatched.push('appLog');
+      throw new Error('appLog must not run in this test');
+    },
   };
   return { context, dispatched };
 }

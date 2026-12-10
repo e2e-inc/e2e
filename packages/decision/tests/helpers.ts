@@ -169,6 +169,7 @@ export function context(options: {
     budgets: { maxActions: 25, maxModelCalls: options.maxModelCalls ?? 25, remainingMs: () => 60000, actionsUsed: () => 0, recordModelCall: (call) => { usage.push(call ?? {}); }, runTool: (_call, body) => body() },
     ...(options.replayedPrefix === undefined ? {} : { replayedPrefix: options.replayedPrefix }),
     read: async () => { throw new Error('unexpected style read'); },
+    appLog: () => [],
   };
   return { ctx, usage, observe, actions, turns, transcripts };
 }

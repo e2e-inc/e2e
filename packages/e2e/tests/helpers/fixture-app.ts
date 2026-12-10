@@ -75,7 +75,7 @@ function basicAuthUser(request: IncomingMessage, response: ServerResponse): { us
   return { username: decoded.slice(0, separator), password: decoded.slice(separator + 1) };
 }
 
-/** Everything that is not a page: the todo API, a download, a JSON endpoint, a basic-auth echo, and a request that never answers. */
+/** Everything that is not a page: the todo API, a download, JSON endpoints (one that always fails), a basic-auth echo, and a request that never answers. */
 const RESPONDERS: Record<string, Responder> = {
   '/api/todos': (request, response, state) => {
     if (request.method !== 'POST') {
@@ -126,6 +126,10 @@ const RESPONDERS: Record<string, Responder> = {
     const key = new URL(request.url ?? '/', 'http://localhost').searchParams.get('key') ?? '';
     response.writeHead(state.movesReleased.has(key) ? 200 : 204);
     response.end();
+  },
+  '/api/profile': (_request, response) => {
+    response.writeHead(500, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ error: 'database unavailable' }));
   },
   '/api/flags': (_request, response) => {
     response.writeHead(200, { 'content-type': 'application/json' });

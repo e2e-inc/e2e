@@ -14,7 +14,7 @@ import { defineTool } from '@e2e-dev/core/lib/agent/public';
 import type { ExecutorExtension, StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import { createProjectTools } from '@e2e-dev/core/lib/agent/default-agent';
 import { explore, type ExploreOptions, type ExploreOutcome } from '../../src/explore/index.ts';
-import { FINDING_TOOL_NAME } from '../../src/explore/executor.ts';
+import { APP_LOG_TOOL_NAME, FINDING_TOOL_NAME } from '../../src/explore/executor.ts';
 import { defineService, type RunEvent } from '../../src/index.ts';
 import type { ModelInstance } from '@e2e-dev/core/lib/types';
 import { installFakeLoopModel, loopCalls, nodeIdFor, type LoopCall, type LoopToolCall } from '../helpers/fake-loop-model.ts';
@@ -133,6 +133,39 @@ describe('e2e explore', () => {
     expect(new Set(paths).size).toBe(2);
     expect(paths.map((entry) => entry!.split('/').at(-1)).toSorted()).toEqual(['finding-1.png', 'finding-2.png']);
   });
+
+  it('lets the explorer read the app log: a save the screen calls done, whose request failed, becomes a finding', async () => {
+    const reads: string[] = [];
+    const model = installExploreModel({
+      plan: (call) =>
+        call.instruction.includes('1. [')
+          ? { decision: 'finish', summary: 'The profile save fails behind a success message.' }
+          : { decision: 'step', title: 'Profile', instruction: 'Save the profile and check it was kept' },
+      loop: (call) => {
+        if (call.turn === 1) return [{ toolName: 'navigate', input: { url: `${app.url}/profile` } }];
+        if (call.turn === 2) return [{ toolName: 'tap', input: { target: nodeIdFor(call.lastToolResult, /button "Save"/) } }];
+        if (call.turn === 3 || call.turn === 4) return [{ toolName: APP_LOG_TOOL_NAME, input: {} }];
+        if (call.turn === 5) {
+          reads.push(call.toolResults.at(-2)!, call.lastToolResult);
+          return [{ toolName: FINDING_TOOL_NAME, input: { ...COUNTER_FINDING, title: 'Profile save reports Saved while the request fails', actual: 'POST /api/profile 500' } }];
+        }
+        return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'Save shows Saved, but the request failed' } }];
+      },
+    });
+    const outcome = await runExplore(project, app, model);
+
+    expect(outcome.report.run.errors).toEqual([]);
+    assertValidReport(outcome.report);
+    expect(loopCalls[0]!.toolNames).toContain(APP_LOG_TOOL_NAME);
+    expect(loopCalls[0]!.system).toContain(`call ${APP_LOG_TOOL_NAME} after a submit, a save`);
+    // The first read quotes the failed request and the console error, which the screen never showed; info lines stay out.
+    expect(reads[0]).toContain('App log since your last read');
+    expect(reads[0]).toContain(`network error: POST ${app.url}/api/profile 500 Internal Server Error`);
+    expect(reads[0]).toMatch(/console error: profile save failed with status 500/);
+    // The second read has nothing new to say.
+    expect(reads[1]).toContain('Nothing new in the app log since your last read');
+    expect(outcome.report.run.explore!.findings.map((finding) => finding.title)).toEqual(['Profile save reports Saved while the request fails']);
+  }, 120_000);
 
   it('keeps its own timeout and ignores the config\'s maxDuration', async () => {
     const model = installExploreModel({
@@ -639,12 +672,14 @@ describe('e2e explore', () => {
     const questions: string[] = [];
     const extensions: ExecutorExtension[] = [];
     const steps: string[] = [];
+    const logReads: string[] = [];
     const brain = (extension: ExecutorExtension | undefined): StepExecutor => ({
       name: 'house-brain',
       runStep: async (context) => {
         steps.push(context.step.instruction);
-        const report = createProjectTools(context, extension?.tools ?? {})[FINDING_TOOL_NAME]!;
-        await report.execute!(COUNTER_FINDING as never, { toolCallId: 'call-1', messages: [] } as never);
+        const tools = createProjectTools(context, extension?.tools ?? {});
+        await tools[FINDING_TOOL_NAME]!.execute!(COUNTER_FINDING as never, { toolCallId: 'call-1', messages: [] } as never);
+        logReads.push((await tools[APP_LOG_TOOL_NAME]!.execute!({} as never, { toolCallId: 'call-2', messages: [] } as never)) as string);
         return { status: 'passed', summary: 'Looked at the counter' };
       },
       answer: async (question) => {
@@ -670,7 +705,10 @@ describe('e2e explore', () => {
     expect(steps).toEqual(['Look at the counter']);
     expect(extensions).toHaveLength(1);
     expect(extensions[0]!.system).toContain('Exploration mode');
-    expect(Object.keys(extensions[0]!.tools ?? {})).toEqual([FINDING_TOOL_NAME]);
+    expect(Object.keys(extensions[0]!.tools ?? {})).toEqual([FINDING_TOOL_NAME, APP_LOG_TOOL_NAME]);
+    // The extended executor reads the app log through the same project-tool path: the home page's missing image.
+    expect(logReads).toHaveLength(1);
+    expect(logReads[0]).toContain(`- network warning: GET ${app.url}/fixture.png 404 Not Found`);
     // The planner's grammar travels in the question, since no provider enforces it.
     expect(questions[0]).toContain('Response schema (JSON Schema):');
     expect(outcome.report.run.explore).toMatchObject({ ended: 'finished', findings: [{ title: COUNTER_FINDING.title, step: 1 }] });
