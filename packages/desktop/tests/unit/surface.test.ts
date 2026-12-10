@@ -866,7 +866,11 @@ describe('DesktopSurface: reading', () => {
     };
     const { surface, fake } = await launched({ statusItems: [(_fake, args) => ok(popover((args[0] as { offscreenItems?: boolean }).offscreenItems === true))] }, { observe: false });
     await expect(surface.locate(testId('timer-90'), operation())).resolves.toHaveLength(1);
-    await surface.observe(operation(), undefined);
+    const observed = await surface.observe(operation(), undefined);
+    const find = (node: SemanticNode): SemanticNode | undefined => (node.role === 'table' ? node : (node.children ?? []).map(find).find((found) => found !== undefined));
+    const table = find(observed.root);
+    expect(table).toMatchObject({ name: 'Timers', childrenOutOfView: 120 });
+    expect(table?.children?.map((child) => child.testId)).toEqual(['timer-1']);
     expect(fake.of('statusItems').map((call) => (call.args[0] as { offscreenItems?: boolean }).offscreenItems).slice(-2)).toEqual([true, false]);
   });
 
