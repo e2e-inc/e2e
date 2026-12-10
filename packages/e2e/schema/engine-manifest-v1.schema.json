@@ -9,6 +9,7 @@
     "name",
     "version",
     "spiVersion",
+    "platform",
     "methods"
   ],
   "properties": {
@@ -48,6 +49,10 @@
           "keyboard/type",
           "keyboard/press",
           "keyboard/dismiss",
+          "screens/list",
+          "screens/activate",
+          "screens/close",
+          "screens/open",
           "state/capture",
           "state/restore",
           "artifacts/screenshot",
@@ -137,6 +142,10 @@
       "description": "The engine opens an app whose url is a file: URL, read from the disk of the machine the harness runs on; without it the harness refuses a file app.url at config load.",
       "type": "boolean"
     },
+    "fullPageScreenshots": {
+      "description": "The engine captures the whole scrollable page: artifacts/screenshot honors options.fullPage and engine/observe honors fullPage beside pixels; without it the harness refuses a full-page capture before it reaches the engine.",
+      "type": "boolean"
+    },
     "isolation": {
       "description": "What one attempt leaves for the next: present only as worker, when the engine's fixtures, app, and screen outlive an attempt.",
       "const": "worker"
@@ -170,6 +179,27 @@
           "methods": {
             "contains": {
               "const": "engine/perform"
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "fullPageScreenshots": {
+            "const": true
+          }
+        },
+        "required": [
+          "fullPageScreenshots"
+        ]
+      },
+      "then": {
+        "properties": {
+          "methods": {
+            "contains": {
+              "const": "artifacts/screenshot"
             }
           }
         }
@@ -241,7 +271,11 @@
                 "engine/performAt",
                 "keyboard/type",
                 "keyboard/press",
-                "keyboard/dismiss"
+                "keyboard/dismiss",
+                "screens/list",
+                "screens/activate",
+                "screens/close",
+                "screens/open"
               ]
             }
           }
@@ -253,6 +287,45 @@
             "contains": {
               "const": "engine/observe"
             }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "methods": {
+            "contains": {
+              "enum": [
+                "screens/list",
+                "screens/activate",
+                "screens/close",
+                "screens/open"
+              ]
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "methods": {
+            "allOf": [
+              {
+                "contains": {
+                  "const": "screens/list"
+                }
+              },
+              {
+                "contains": {
+                  "const": "screens/activate"
+                }
+              },
+              {
+                "contains": {
+                  "const": "screens/close"
+                }
+              }
+            ]
           }
         }
       }

@@ -145,16 +145,16 @@ describe('prepareObservation', () => {
     expect(unavailable.pixels?.maskedRegionCount).toBe(3);
   });
 
-  it('passes on pixels the session withheld for masking and keeps the tree', () => {
+  it('passes on pixels the session withheld for masking and keeps the tree', async () => {
     const withheld: Observation = { ...observation(node('root')), pixelsWithheld: 'MASKING_UNPROVEN' };
     const prepared = prepareObservation(withheld, { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 4_096 });
     assert(prepared.kind === 'semantic');
     expect(prepared.pixels).toBeUndefined();
     expect(prepared.pixelsWithheld).toBe('MASKING_UNPROVEN');
     expect(prepared.text).toBe('#root');
-    expect(pixelsForModel(prepared)).toEqual({ withheld: 'MASKING_UNPROVEN' });
+    expect(await pixelsForModel(prepared)).toEqual({ withheld: 'MASKING_UNPROVEN' });
     const untaken = prepareObservation(observation(node('root')), { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 4_096 });
-    expect(pixelsForModel(untaken)).toEqual({ withheld: 'UNSUPPORTED_CAPABILITY' });
+    expect(await pixelsForModel(untaken)).toEqual({ withheld: 'UNSUPPORTED_CAPABILITY' });
   });
 
   it('serializes the tree with node references and indentation', () => {
@@ -202,6 +202,15 @@ describe('prepareObservation', () => {
     expect(prepared.text).toContain('value=<secure>');
     expect(prepared.text).toContain('purpose=password');
     expect(prepared.text).not.toContain('should-not-appear');
+  });
+
+  it('counts the children a node left out of view on its line, and hands the count to an executor', () => {
+    const rows = [node('n3', { role: 'row', name: 'Finder' }), node('n4', { role: 'row', name: 'Dock' })];
+    const tree = node('n1', { children: [node('n2', { role: 'table', childrenOutOfView: 1_125, states: { focused: true }, children: rows })] });
+    const prepared = prepareObservation(observation(tree), { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 4_096 });
+    expect(prepared.text).toContain('#n2 table (1125 more out of view) [focused]');
+    expect(prepared.text).not.toContain('#n3 row "Finder" (');
+    expect(projectTree(redactNode(tree, { redact: NO_REDACT, redactCut: NO_REDACT })).children?.[0]?.childrenOutOfView).toBe(1_125);
   });
 
   it('replaces every exact registered secret value with its stable name', () => {

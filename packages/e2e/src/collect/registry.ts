@@ -63,8 +63,8 @@ export type TestBody = TestHookFn<object>;
 
 /**
  * One fixture a `test.extend()` call defined: its name, its setup/teardown
- * function, and how long one instance lives. The object is the fixture's
- * identity: a worker keeps one instance per definition. The fixtures it
+ * function, and how long one instance lives. A worker keeps one instance per
+ * `identity` and the instances of the worker fixtures it names. The fixtures it
  * depends on are the ones its function names (`fixtureNames`). One named
  * like a built-in fixture, or like an earlier fixture of its chain, extends
  * it: inside its function its own name is the fixture it extends.
@@ -92,7 +92,7 @@ export interface FixtureDefinition {
   readonly layer: number;
   /** Where its `test.extend()` call is. */
   readonly source?: SourceLocation | undefined;
-  /** What every evaluation of its module calls it (`fixture-identity.ts`); a worker keeps one instance per identity. */
+  /** What every evaluation of its module calls it (`fixture-identity.ts`); a worker keys instances by identity and the instances of the worker fixtures it names. */
   readonly identity?: string | undefined;
 }
 
@@ -406,7 +406,9 @@ const TEST_OPTION_KEYS: readonly string[] = Object.keys({
   fail: true,
   only: true,
   platforms: true,
+  targets: true,
   session: true,
+  sessions: true,
   agentContext: true,
   agent: true,
   trace: true,
@@ -419,6 +421,7 @@ const SETUP_OPTION_KEYS: readonly string[] = Object.keys({
   retries: true,
   tags: true,
   platforms: true,
+  targets: true,
   agentContext: true,
   agent: true,
   trace: true,
@@ -433,7 +436,9 @@ const DESCRIBE_OPTION_KEYS: readonly string[] = Object.keys({
   skip: true,
   fail: true,
   platforms: true,
+  targets: true,
   session: true,
+  sessions: true,
   agentContext: true,
   agent: true,
   trace: true,
@@ -475,6 +480,8 @@ function validateCommonOptions(options: TestOptions | DescribeOptions, label: st
   }
   if (options.agent !== undefined) validateAgentOption(options.agent, label);
   if (options.tags !== undefined) validateTagsOption(options.tags, label);
+  if (options.targets !== undefined) validateTargetsOption(options.targets, label);
+  if ('sessions' in options && options.sessions !== undefined) validateSessionsOption(options.sessions, label);
   for (const kind of ['trace', 'video'] as const) {
     const mode = options[kind];
     if (mode !== undefined && !isRecordingMode(mode)) {
@@ -509,6 +516,45 @@ function validateTagsOption(tags: unknown, label: string): void {
     }
     if (seen.has(tag)) throw new CollectionError(`${label}: tags lists ${JSON.stringify(tag)} twice`);
     seen.add(tag);
+  }
+}
+
+/**
+ * `targets` lists target names. An empty list would keep the test off every
+ * target, so it is refused; `skip` says that. Whether the config declares
+ * each name is checked at selection, where the config is known.
+ */
+function validateTargetsOption(targets: unknown, label: string): void {
+  if (!Array.isArray(targets) || targets.length === 0) {
+    throw new CollectionError(
+      `${label}: targets must be a non-empty list of target names, e.g. targets: ['chromium'], got ${describeValue(targets)}`,
+    );
+  }
+  for (const name of targets) {
+    if (typeof name !== 'string' || name === '') {
+      throw new CollectionError(`${label}: every entry of targets must be the name of a configured target, got ${describeValue(name)}`);
+    }
+  }
+  if (new Set(targets).size !== targets.length) {
+    throw new CollectionError(`${label}: targets lists each name once`);
+  }
+}
+
+/**
+ * `sessions` lists the saved sessions the test starts more contexts from
+ * (`context.create({ session })`), by the names setup tests declare.
+ */
+function validateSessionsOption(sessions: unknown, label: string): void {
+  if (!Array.isArray(sessions)) {
+    throw new CollectionError(`${label}: sessions must be a list of session names, e.g. sessions: ['reviewer'], got ${describeValue(sessions)}`);
+  }
+  for (const name of sessions) {
+    if (typeof name !== 'string' || !SESSION_NAME_PATTERN.test(name)) {
+      throw new CollectionError(`${label}: every entry of sessions must be the name of a session a setup test saves (1 through 128 ASCII letters, numbers, "_", "-", or "."), got ${describeValue(name)}`);
+    }
+  }
+  if (new Set(sessions).size !== sessions.length) {
+    throw new CollectionError(`${label}: sessions lists each name once`);
   }
 }
 
@@ -551,16 +597,7 @@ function validateTestOptions(options: TestOptions, group: GroupNode | undefined,
   else validateCommonOptions(options, 'test options', TEST_OPTION_KEYS);
   validateFailOption(options.fail, 'test options');
   if (insideSerial(group)) {
-    const forbidden: (keyof TestOptions)[] = [
-      'retries',
-      'trace',
-      'video',
-      'session',
-      'platforms',
-      'skip',
-      'fail',
-      'only',
-    ];
+    const forbidden: (keyof TestOptions)[] = ['retries', 'trace', 'video', 'session', 'sessions', 'platforms', 'targets', 'skip', 'fail', 'only'];
     for (const key of forbidden) {
       if (options[key] !== undefined) {
         throw new CollectionError(
@@ -593,6 +630,14 @@ function validateDescribeOptions(options: DescribeOptions, parent: GroupNode | u
   }
   if (options.serial === true && groupChain(parent).some((group) => expectedFailureOption(group.options.fail) !== undefined)) {
     throw new CollectionError('a serial group cannot sit inside a group marked fail; its members cannot be expected to fail');
+  }
+  // A describe scoped to other targets would leave the unit with a hole on the rest.
+  if (options.targets !== undefined && insideSerial(parent)) {
+    throw new CollectionError('describe option "targets" cannot be set inside a serial group, which runs as one unit; set it on the serial group or a group around it');
+  }
+  // A session whose setup failed skips the tests that use it, which would leave the unit with a hole.
+  if (options.sessions !== undefined && insideSerial(parent)) {
+    throw new CollectionError('describe option "sessions" cannot be set inside a serial group, which runs as one unit; set it on the serial group or a group around it');
   }
   // The serial group records as one unit, so a describe inside it cannot choose its own recordings.
   for (const kind of ['trace', 'video'] as const) {

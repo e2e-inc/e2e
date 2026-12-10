@@ -93,8 +93,9 @@ export interface ReportFile {
  *   previous run rarely sits beside this run's `report.json`.
  * - `onRunFinished` runs once `report.json` and every report file are
  *   written; it is awaited within a fixed budget. Its `signal` aborts when
- *   that budget runs out or the run is forced to stop, so a reporter hands
- *   it to its requests and leaves nothing running behind.
+ *   that budget runs out or, unless the reporter is interactive, a few
+ *   seconds after the run is forced to stop, so a reporter hands it to its
+ *   requests and leaves nothing running behind.
  * - `onSummary` runs last, with the rows of every report file and every
  *   `onRunFinished`, the built-ins' first.
  *
@@ -126,7 +127,7 @@ export interface Reporter {
   onEvent?(event: RunEvent): void;
   /** The files to write for the finished run; awaited one minute, or a few seconds once the run is forced to stop. */
   reportFiles?(run: FinishedRun, signal: AbortSignal): readonly ReportFile[] | Promise<readonly ReportFile[]>;
-  /** Runs once the report and the report files are written; awaited one minute. Returned rows reach `onSummary`. */
+  /** Runs once the report and the report files are written; awaited one minute, or a few seconds once the run is forced to stop. Returned rows reach `onSummary`. */
   onRunFinished?(run: FinishedRun, signal: AbortSignal): Promise<ReporterSummary | void>;
   /**
    * Runs last, even after a forced stop, with every report file's and every
@@ -171,6 +172,12 @@ export interface TestFilterCandidate {
   readonly tags: readonly string[];
   /** Project-relative POSIX path of the setup test file that saves the test's session; absent when the test uses none. */
   readonly setupFile?: string;
+  /**
+   * Project-relative POSIX paths of the setup test files that save the
+   * sessions the test starts contexts from: the one of `session` first, then
+   * those of `sessions`. Absent when the test uses none.
+   */
+  readonly setupFiles?: readonly string[];
 }
 
 /** What a run's test filters judge: every file that differs from the base commit. */
@@ -251,10 +258,16 @@ export interface E2EConfig<Services = Readonly<Record<string, unknown>>> extends
    * Dependencies of the app under test, keyed by name and defined with
    * `defineService`. Services start in key order before the app commands and
    * stop in reverse order after the app commands. `e2e run` and `e2e explore`
-   * share one instance of each across all workers, `e2e mcp` shares one
-   * across sessions open on one config file, and each `openHost` host starts
-   * its own. Tests read their values through the `services` fixture, and an
+   * share one instance of each across all workers, and `e2e mcp` shares one
+   * across sessions open on one config file. Tests read their values through
+   * the `services` fixture, and an
    * `app.command.env` function receives them through its argument.
    */
   services?: ServiceMap;
+  /**
+   * `false` turns anonymous usage telemetry off for every command that loads
+   * this config, on every machine and in CI; default `true`, which leaves the
+   * choice to `e2e telemetry` and the environment.
+   */
+  telemetry?: boolean;
 }

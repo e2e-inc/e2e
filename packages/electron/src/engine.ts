@@ -20,6 +20,7 @@ import {
 } from '@e2e-dev/core/engine';
 import { createElectronFixture } from './electron.ts';
 import type { ElectronFixtures } from './fixtures.ts';
+import { createScreenMembers } from './screen-members.ts';
 import { ownedArgument, resolveOptions, type ElectronOptions } from './options.ts';
 import { ElectronSurface } from './surface.ts';
 
@@ -28,19 +29,20 @@ import { ElectronSurface } from './surface.ts';
  * names this package: a project sees `@e2e-dev/core` only through its
  * dependencies, and TypeScript cannot write that path in a declaration.
  */
-export interface ElectronEngine extends EngineHandle<ElectronFixtures> {}
+export interface ElectronEngine extends EngineHandle<ElectronFixtures, 'electron', 'attempt'> {}
 
 /**
  * Creates one Electron engine. A test launches the app with `app.open()`, on
  * an empty user-data directory of its attempt's own; `app.restart()`
  * relaunches it on the same data, `app.clearState()` on empty data, and every
  * test ends with the app quit. Its windows are the tabs the agent and
- * a window's `activate()` switch between.
+ * a window's `activate()` switch between, and the screens of a test's
+ * `context`: `screen` stays on the first, whichever one is active.
  */
 export function electron(options: ElectronOptions = {}): ElectronEngine {
   const resolved = resolveOptions(options);
   const surface = new ElectronSurface(resolved);
-  return defineEngine<ElectronFixtures>({
+  return defineEngine<ElectronFixtures, 'electron', 'attempt'>({
     name: 'electron',
     version: ownVersion(),
     spiVersion: 1,
@@ -59,6 +61,8 @@ export function electron(options: ElectronOptions = {}): ElectronEngine {
     perform: (ref, action, operation) => surface.perform(ref, action, operation),
     actions: [...LOCATOR_ACTION_KINDS, 'blur', 'multiTap', 'setInputFilePayloads'],
     tapModifiers: true,
+    // Chromium paints the whole page past the viewport, and the masks with it.
+    fullPageScreenshots: true,
     performAt: (point, action, operation) => surface.performAt(point, action, operation),
     pointerActions: POINTER_ACTION_KINDS,
     keyboard: {
@@ -75,13 +79,24 @@ export function electron(options: ElectronOptions = {}): ElectronEngine {
       closeTab: (index, operation) => surface.closeTab(index, operation),
     },
     artifacts: {
-      screenshot: (label, operation) => surface.screenshot(label, operation),
+      screenshot: (label, operation, screenshotOptions) => surface.screenshot(label, operation, screenshotOptions),
       startVideo: (operation) => surface.startVideo(operation),
       stopVideo: () => surface.stopVideo(),
+    },
+    // No `open`: only the app opens a window.
+    screens: {
+      list: (operation) => surface.screens(operation),
+      activate: async (id, operation) => surface.activateWindow(surface.screenWindow(id), operation),
+      close: async (id, operation) => surface.closeWindow(surface.screenWindow(id), operation),
     },
     fixtures: {
       electron: (context) => createElectronFixture(surface, context),
     },
+    members: {
+      screen: (context) => createScreenMembers(surface, context),
+    },
+    // Each launch gets a user-data directory of its attempt's own, so a second app process shares nothing with the first.
+    sibling: () => electron(options),
   });
 }
 
@@ -100,7 +115,7 @@ function validateApp(app: EngineAppDeclaration, { targetName }: EngineAppCheckIn
   }
   if (app.bundleId !== undefined) throw new ConfigurationError('INVALID_CONFIG', `${where} declares app.bundleId, which an electron() target cannot launch; name the app with app.appPath`);
   if (app.permissions !== undefined) throw new ConfigurationError('INVALID_CONFIG', `${where} declares app.permissions, which an electron() target cannot set`);
-  const owned = app.launchArguments?.map(ownedArgument).find((reason) => reason !== undefined);
+  const owned = app.launchArguments?.map((argument) => ownedArgument(argument)).find((reason) => reason !== undefined);
   if (owned !== undefined) throw new ConfigurationError('INVALID_CONFIG', `${where} app.launchArguments ${owned}`);
   if (app.appPath === undefined && executablePath === undefined) {
     throw new ConfigurationError(

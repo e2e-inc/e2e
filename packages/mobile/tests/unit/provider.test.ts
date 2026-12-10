@@ -9,7 +9,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { OperationContext, ProviderRecordContext, ProviderRecording, ProviderRecordingResult, ProviderRecordingStopContext } from '@e2e-dev/core/engine';
+import { AppError } from 'agent-device';
+import { ConfigurationError, type OperationContext, type ProviderRecordContext, type ProviderRecording, type ProviderRecordingResult, type ProviderRecordingStopContext } from '@e2e-dev/core/engine';
 import type { DeviceLease, DeviceProvider, DeviceReleaseContext, DeviceRequest } from '../../src/provider.ts';
 import { installedPackage } from '../../src/lease/package.ts';
 import { boot, harness, poolVariableIn, PROJECT_ROOT, type Harness } from '../helpers/harness.ts';
@@ -48,6 +49,10 @@ function provider(options: { failSlot?: number; installedApp?: string; failRelea
   };
   return { impl, acquired, released, releaseContexts };
 }
+
+/** What a provider package with its own copy of `@e2e-dev/core` throws: marked as an e2e error, but failing `instanceof`. */
+const foreignError = (category: string, code: string, text: string) =>
+  Object.assign(new Error(text), { [Symbol.for('e2e.error.v1')]: true, category, code, retryable: false });
 
 const prepareInfo = (env: NodeJS.ProcessEnv, slots: number, log: (line: string) => void = () => undefined) => ({
   runId: 'run-1',
@@ -211,6 +216,33 @@ describe('device provider', () => {
     expect(cloud.releaseContexts.map((releaseContext) => releaseContext.timeoutMs)).toEqual([5_000]);
   });
 
+  it('closes a leased session it was allowed to keep, and fails the dispose, when a device locale cannot be put back', async () => {
+    const cloud = provider();
+    const runner = harness({ device: cloud.impl });
+    const prepared = await runner.prepare(prepareInfo({}, 1));
+    const worker = harness({ device: cloud.impl });
+    worker.fake.respond('settings.update', (args) => {
+      const { state } = args as { state: string };
+      if (state === 'en-GB') throw new AppError('COMMAND_FAILED', 'simctl spawn failed');
+      return { locale: state, previousLocale: 'en-GB' };
+    });
+    await boot(worker, 'ios', 0, prepared?.env ?? {});
+    await worker.surface.setLocale('fr-FR', new AbortController().signal);
+    await expect(worker.engine.endAttempt!({ signal: new AbortController().signal, timeoutMs: 5_000 })).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    await expect(
+      worker.engine.dispose!({ signal: new AbortController().signal, timeoutMs: 5_000, reuseSignal: new AbortController().signal }),
+    ).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    // The replacement cannot take the restore over, so it gets no session that looks clean.
+    expect(worker.fake.calls.map((call) => [call.method, (call.args as { state?: string } | undefined)?.state])).toEqual([
+      ['devices.boot', undefined],
+      ['settings.update', 'fr-FR'],
+      ['settings.update', 'en-GB'],
+      ['settings.update', 'en-GB'],
+      ['sessions.close', undefined],
+    ]);
+    await runner.engine.finish!(finishInfo());
+  });
+
   it.each(['missing', 'revoked'] as const)('closes a leased session when reuse permission is %s', async (permission) => {
     const cloud = provider();
     const runner = harness({ device: cloud.impl });
@@ -331,6 +363,37 @@ describe('device provider', () => {
     expect(worker.connections.map((connection) => connection?.client)).toEqual([scope]);
   });
 
+  it.each([
+    ['android', 'browserstack', [] as unknown[][]],
+    ['android', 'testmu', [] as unknown[][]],
+    ['android', 'revyl', [] as unknown[][]],
+    ['ios', 'browserstack', [['interactions.type', { text: '\b' }]]],
+    ['android', 'limrun', [['interactions.type', { text: '\b' }]]],
+  ] as const)('on %s, Backspace on a device %s leases through agent-device sends %j', async (platform, leaseProvider, sent) => {
+    const cloud: DeviceProvider = {
+      name: 'cloud',
+      async acquire() {
+        return { id: 'l-0', client: { leaseProvider, leaseBackend: platform === 'ios' ? 'ios-instance' : 'android-instance' } };
+      },
+      async release() {},
+    };
+    const h = harness({ platform, device: cloud });
+    await h.prepare({ ...prepareInfo({}, 1), targetName: platform });
+    await boot(h, platform, 0);
+    await h.engine.startAttempt!({ attemptId: 'a1', artifactsDir: '', signal: new AbortController().signal, resolveSecret: noSecrets, ...ignoreTrace });
+    const operation: OperationContext = { signal: new AbortController().signal, timeoutMs: 30_000, runId: 'run-1', attemptId: 'a1', origin: 'test' };
+    const before = h.fake.calls.length;
+    const pressed = h.engine.keyboard!.press('Backspace', operation);
+    // A WebDriver session types the \b as text, so Android refuses it there;
+    // Limrun reaches its Android instances over adb, where \b deletes.
+    if (sent.length === 0) {
+      await expect(pressed).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining(`leased from ${leaseProvider}`) });
+    } else {
+      await pressed;
+    }
+    expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual(sent);
+  });
+
   it('refuses a lease that names neither a daemon nor client configuration, or a client with reserved keys, and still releases it', async () => {
     for (const lease of [
       { id: 'bare' },
@@ -442,6 +505,79 @@ describe('device provider', () => {
       code: 'ENGINE_FAILURE',
       message: expect.stringContaining('could not lease a device: token missing'),
     });
+  });
+
+  it('keeps a provider\'s configuration error as one, so the run exits INVALID_CONFIG instead of ENGINE_FAILURE', async () => {
+    const unconfigured: DeviceProvider = {
+      name: 'unconfigured',
+      async acquire() {
+        throw new ConfigurationError('INVALID_CONFIG', 'TOY_API_KEY is not set');
+      },
+      async release() {},
+    };
+    const h = harness({ device: unconfigured });
+    const rejection = h.prepare(prepareInfo({}, 1));
+    await expect(rejection).rejects.toBeInstanceOf(ConfigurationError);
+    await expect(rejection).rejects.toMatchObject({
+      code: 'INVALID_CONFIG',
+      message: 'device provider "unconfigured" could not lease a device: TOY_API_KEY is not set',
+    });
+  });
+
+  it('keeps a configuration error from another copy of @e2e-dev/core, with its own code', async () => {
+    const foreign = foreignError('configuration', 'MISSING_KEY', 'LIMRUN_API_KEY is not set');
+    const unconfigured: DeviceProvider = {
+      name: 'unconfigured',
+      async acquire() {
+        throw foreign;
+      },
+      async release() {},
+    };
+    const h = harness({ device: unconfigured });
+    const rejection = h.prepare(prepareInfo({}, 1));
+    await expect(rejection).rejects.toBeInstanceOf(ConfigurationError);
+    await expect(rejection).rejects.toMatchObject({
+      code: 'MISSING_KEY',
+      message: 'device provider "unconfigured" could not lease a device: LIMRUN_API_KEY is not set',
+      cause: foreign,
+    });
+  });
+
+  it('keeps only a marked configuration error: another category, or an unmarked look-alike, is ENGINE_FAILURE', async () => {
+    const lookAlike = Object.assign(new Error('not from e2e'), { category: 'configuration', code: 'INVALID_CONFIG' });
+    for (const thrown of [foreignError('infrastructure', 'QUOTA_EXCEEDED', 'no devices left'), lookAlike]) {
+      const failing: DeviceProvider = {
+        name: 'failing',
+        async acquire() {
+          throw thrown;
+        },
+        async release() {},
+      };
+      const rejection = harness({ device: failing }).prepare(prepareInfo({}, 1));
+      await expect(rejection).rejects.not.toBeInstanceOf(ConfigurationError);
+      await expect(rejection).rejects.toMatchObject({
+        code: 'ENGINE_FAILURE',
+        message: `device provider "failing" could not lease a device: ${thrown.message}`,
+      });
+    }
+  });
+
+  it('keeps a configuration error from release as one, once every lease was tried', async () => {
+    const cloud = provider();
+    const release = cloud.impl.release;
+    cloud.impl.release = async (lease, context) => {
+      await release(lease, context);
+      throw new ConfigurationError('INVALID_CONFIG', 'TOY_API_KEY was revoked');
+    };
+    const h = harness({ device: cloud.impl });
+    await h.prepare(prepareInfo({}, 2));
+    const rejection = h.engine.finish!(finishInfo());
+    await expect(rejection).rejects.toBeInstanceOf(ConfigurationError);
+    await expect(rejection).rejects.toMatchObject({
+      code: 'INVALID_CONFIG',
+      message: 'device provider "toy-cloud" could not release a device: TOY_API_KEY was revoked',
+    });
+    expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0', 'lease-1']);
   });
 
   it('reports a release failure once every lease was tried, and a slot outside the leases as an engine defect', async () => {
@@ -572,7 +708,7 @@ describe('device provider recording', () => {
   it('keeps the agent-device recording for a provider without record', async () => {
     const worker = await leasedWorker(provider().impl);
     await worker.engine.artifacts!.startVideo!(operation());
-    expect(worker.fake.lastArgs('recording.record')).toEqual({ platform: 'ios', device: 'sim-0', action: 'start', path: path.join(artifactsDir, 'video', 'video.mp4'), quality: 'medium', recordingScope: 'device' });
+    expect(worker.fake.lastArgs('recording.record')).toEqual({ platform: 'ios', device: 'sim-0', action: 'start', path: path.join(artifactsDir, 'video', 'video.mp4'), quality: 'medium', recordingScope: 'device', hideTouches: true });
     await worker.engine.artifacts!.stopVideo!(operation());
     expect(records(worker)).toHaveLength(2);
   });

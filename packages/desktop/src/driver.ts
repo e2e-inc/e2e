@@ -10,7 +10,8 @@
  * | `STALE_REF`, `ELEMENT_NOT_FOUND`, sent nothing                | NODE_STALE (retryable)    |
  * | `APP_UNRESPONSIVE` that `details.retryable` says is safe to retry | NODE_STALE (retryable) |
  * | `ACTION_NOT_SUPPORTED`, `POLICY_DENIED`                       | UNSUPPORTED_CAPABILITY    |
- * | `APP_NOT_FOUND`, `WINDOW_NOT_FOUND`                           | INVALID_STATE             |
+ * | `APP_NOT_FOUND`                                               | INVALID_STATE             |
+ * | `WINDOW_NOT_FOUND`: the app runs, the window is gone          | NOT_ACTIONABLE            |
  * | `ACTION_FAILED`, `TIMEOUT`, sent nothing                      | NOT_ACTIONABLE            |
  * | `TIMEOUT` of a read                                           | OPERATION_TIMEOUT         |
  * | any failure of an input that may have been delivered          | ACTION_MAY_HAVE_COMMITTED |
@@ -87,6 +88,25 @@ export interface Launched {
   readonly running_before: readonly number[];
 }
 
+/** A copy of an app that runs now, as `runningCopies` answers: one a session may attach to. */
+export interface RunningCopy {
+  readonly pid: number;
+  readonly app: string;
+  readonly bundle_id: string;
+  /** When the process started, in microseconds since the epoch. */
+  readonly started?: number;
+  /** The app is the active one, in front of every other. */
+  readonly active: boolean;
+}
+
+/** What `reopen` came to. */
+export interface Reopened {
+  /** Whether the reopen event was sent: not when the app had a window already. */
+  readonly sent: boolean;
+  /** Whether the app shows a window now. */
+  readonly window: boolean;
+}
+
 /**
  * What the driver can do: one function per native call, as the Rust code declares them. `native.ts` is written from
  * the crate by `pnpm build:native`, and CI fails when it is behind, so a call or an option the crate no longer takes
@@ -102,6 +122,7 @@ export type DesktopDriver = Native & {
 const PLATFORM_PACKAGES: Readonly<Record<string, string>> = {
   'darwin-arm64': '@e2e-dev/desktop-darwin-arm64',
   'darwin-x64': '@e2e-dev/desktop-darwin-x64',
+  'win32-x64': '@e2e-dev/desktop-win32-x64',
 };
 
 const ownRequire = createRequire(import.meta.url);
@@ -117,7 +138,7 @@ export function loadNativeDriver(): DesktopDriver {
   const platform = `${process.platform}-${process.arch}`;
   const packageName = PLATFORM_PACKAGES[platform];
   if (packageName === undefined) {
-    throw new EngineError('UNSUPPORTED_CAPABILITY', `@e2e-dev/desktop has no native driver for ${process.platform} on ${process.arch}: it drives macOS apps only`, { retryable: false });
+    throw new EngineError('UNSUPPORTED_CAPABILITY', `@e2e-dev/desktop has no native driver for ${process.platform} on ${process.arch}: it drives macOS apps, and Windows apps on x64`, { retryable: false });
   }
   const failures: string[] = [];
   // A build in the package directory exists only in a checkout (the package ships `dist` alone), and is the one just built there:
@@ -214,7 +235,7 @@ export async function call<T>(start: () => Promise<Envelope<T>>, options: Driver
 
 const STALE_CODES = new Set(['STALE_REF', 'ELEMENT_NOT_FOUND']);
 const UNSUPPORTED_CODES = new Set(['ACTION_NOT_SUPPORTED', 'POLICY_DENIED']);
-const GONE_CODES = new Set(['APP_NOT_FOUND', 'WINDOW_NOT_FOUND']);
+const GONE_CODES = new Set(['APP_NOT_FOUND']);
 const REFUSED_CODES = new Set(['ACTION_FAILED', 'TIMEOUT']);
 
 /**
@@ -224,13 +245,16 @@ const REFUSED_CODES = new Set(['ACTION_FAILED', 'TIMEOUT']);
  */
 export function translate(cause: unknown, label: string, input: boolean): Error {
   if (!(cause instanceof DriverFailure)) return cause instanceof Error ? cause : new EngineError('ENGINE_FAILURE', `${label}: ${String(cause)}`, { retryable: false });
-  const text = `${label}: ${cause.message}`;
+  // A driver message that already names the operation (`type: the control lost the keyboard focus`) is not named twice.
+  const text = cause.message.startsWith(`${label}: `) ? cause.message : `${label}: ${cause.message}`;
   if (input && !cause.notDelivered) return new EngineError('ACTION_MAY_HAVE_COMMITTED', `${text} (the input may have reached the app)`, { retryable: false, cause });
   if (STALE_CODES.has(cause.code)) return new EngineError('NODE_STALE', text, { retryable: true, cause });
   // A read the driver says is safe to try again (the app was busy): read again, as a stale one.
   if (cause.code === 'APP_UNRESPONSIVE' && cause.details.retryable === true) return new EngineError('NODE_STALE', text, { retryable: true, cause });
   if (UNSUPPORTED_CODES.has(cause.code)) return new EngineError('UNSUPPORTED_CAPABILITY', text, { retryable: false, cause });
   if (GONE_CODES.has(cause.code)) return new EngineError('INVALID_STATE', `${text}; open the app with app.open()`, { retryable: false, cause });
+  // The app still runs; only the window the command went to closed, or accessibility has no element for it.
+  if (cause.code === 'WINDOW_NOT_FOUND') return new EngineError('NOT_ACTIONABLE', text, { retryable: false, cause });
   // A read that ran out of time is a timeout; only an input that could not be delivered in time is not actionable.
   if (cause.code === 'TIMEOUT' && !input) return new EngineError('OPERATION_TIMEOUT', text, { retryable: false, cause });
   if (REFUSED_CODES.has(cause.code)) return new EngineError('NOT_ACTIONABLE', text, { retryable: false, cause });

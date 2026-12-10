@@ -45,8 +45,8 @@ essa linha você mesmo, ou imprima a skill com `npx e2e guide [topic]`. O
 pacote também inclui esta documentação offline, em `node_modules/e2e/docs/`.
 
 O Claude Code, o Codex e o Cursor também podem instalar as três skills do e2e
-como um [plugin](/reference/cli), e o pnpm pode
-[criar o link da skill](/reference/cli) em vez de manter
+como um [plugin](/reference/cli#plugins-and-skill-registries), e o pnpm pode
+[criar o link da skill](/reference/cli#skills-linked-by-pnpm) em vez de manter
 uma cópia.
 
 ## Deixe o agente usar o app
@@ -64,12 +64,14 @@ próprio trabalho.
 | Mostrar uma mudança em um PR | Descreve a mudança | Grava um vídeo |
 
 O servidor não precisa de um modelo. Você só precisa de um se o agente rodar
-um teste com um passo do agente sem cache.
+um teste com um passo do agente sem cache. Para rodar esses passos com o login
+do seu próprio agente de código, veja
+[Use seu agente de código](/subscriptions#use-your-coding-agent).
 
 ### Registre o servidor
 
 O `e2e init` se oferece para escrever o registro para o Claude Code, o Cursor
-e o Codex, e os plugins do Codex e do Cursor incluem o servidor. Para
+e o Codex, e o plugin do e2e para cada um deles inclui o servidor. Para
 adicioná-lo manualmente, instale as suas dependências e inicie o cliente no
 diretório do projeto:
 

@@ -14,6 +14,7 @@ import { classifyError, redactErrorDetails, serializeError, TestError, withHint,
 import { timestamp } from '../internal/ids.ts';
 import { abortError, cancelledError, withAbort } from '../internal/time.ts';
 import { sourceLocation, type SourceLocation } from '../internal/source.ts';
+import type { PhaseTimeout } from './budget.ts';
 import type { GuestRecord } from './guest-steps.ts';
 import type { AppLogEntry, AppLogSource } from '../engine/index.ts';
 import { APP_LOG_LIMITS } from '../engine/session.ts';
@@ -118,7 +119,9 @@ export interface StepModelInfo {
  * How the trace cache participated in one agent step. `self-finalized` means
  * the full trace replayed and the step passed with zero model calls;
  * `agent-concluded` means a replayed prefix handed the step to the executor;
- * `missed` means the executor ran the step from the top.
+ * `missed` means the executor ran the step from the top, or under
+ * `cache.strict` that the step failed without reaching the executor
+ * (`replayedActions` says how far a replay got).
  */
 export interface StepCacheInfo {
   mode: 'self-finalized' | 'agent-concluded' | 'missed';
@@ -577,6 +580,8 @@ export class StepRecorder {
    * of the attempt, and after the body ends.
    */
   holdable = false;
+  /** What times the running phase out, while a race does. */
+  private phaseTimeout: PhaseTimeout | undefined;
   /** Step calls waiting at their hold, in call order. */
   private readonly held = new Set<HeldCall>();
   /** Pauses waiting at `hold`, ordered by when they were called. */
@@ -622,6 +627,14 @@ export class StepRecorder {
     this.redactThrown = options.redactThrown === true;
     this.retainSteps = options.retainSteps;
     this.hold = options.hold;
+  }
+
+  /** Names what times the running phase out, until the returned function is called. One at a time: a phase has one timeout. */
+  timedBy(timeout: PhaseTimeout): () => void {
+    this.phaseTimeout = timeout;
+    return () => {
+      if (this.phaseTimeout === timeout) this.phaseTimeout = undefined;
+    };
   }
 
   /** Replaces secret values in text the way every record is redacted; identity without a redactor. */
@@ -956,10 +969,13 @@ export class StepRecorder {
         throw rejection;
       }
       record.durationMs = Date.now() - startedMs;
-      const error = classifyError(cause);
+      const failed = classifyError(cause);
+      // A step that fails as its phase's deadline arrives lost to the deadline: it is cut, as the timeout cuts a step still running.
+      const cut = failed.code !== 'CANCELLED' && this.phaseTimeout?.timeOutIfDue() === true ? cancelledError(failure ?? cause) : undefined;
+      const error = cut ?? failed;
       record.status = failedStatus(error, cause);
       record.error = serializeError(error, { projectRoot: this.projectRoot, redact: this.redact });
-      const onward = failure ?? (this.redactThrown ? error : cause);
+      const onward = cut ?? failure ?? (this.redactThrown ? error : cause);
       if (reading?.aborted === true && (error.code === 'CANCELLED' || thrown === reading.reason)) {
         markAbandonedRejection(onward);
       }
@@ -1233,16 +1249,27 @@ export class StepRecorder {
    * Files a step another session runs (`run/guest-steps.ts`) and tells
    * reporters it started. The step takes the next index, so the report tells
    * both sessions' steps in the order they began. It is the other session's
-   * in every other way: never the running step here, so it is not held and
-   * it verifies nothing.
+   * in every other way: never the running step here, so it is not held, and
+   * it verifies nothing unless the session says it did (`GuestRecord.verified`).
    */
   guest(step: Pick<StepRecord, 'kind' | 'api' | 'label' | 'actor'> & { readonly source: SourceLocation | undefined }): GuestRecord {
     const group = this.enclosingGroup();
+    // The test's own call the session's step began inside, such as an `agent.act` whose `onAction` drives the session.
+    const enclosing = this.current();
     const record = this.file({ ...step, label: this.redactText(step.label), parent: group?.record.index });
     let ended = (): void => undefined;
     this.runsInside(group, new Promise<void>((resolve) => { ended = resolve; }));
     this.publishStart(record);
     return {
+      id: record.id,
+      index: record.index,
+      verified: () => {
+        // As a check nested in one of the test's own calls: it confirms what came before that call, never the call.
+        this.lastVerified = Math.max(this.lastVerified, enclosing !== undefined && enclosing.kind !== 'step' ? enclosing.index : record.index);
+      },
+      attachArtifact: (artifactId) => {
+        record.artifacts.push(artifactId);
+      },
       tell: (progress) => {
         if (progress.phase === 'event') this.push(record, progress.event);
         else this.publish(record, progress);

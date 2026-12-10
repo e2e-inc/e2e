@@ -14,6 +14,10 @@
     "keyboard/type",
     "keyboard/press",
     "keyboard/dismiss",
+    "screens/list",
+    "screens/activate",
+    "screens/close",
+    "screens/open",
     "artifacts/screenshot",
     "session/back",
     "session/switchTab",
@@ -32,5 +36,6 @@
   "grantsAllPermissions": true,
   "launchArgumentValues": true,
   "fileApps": true,
+  "fullPageScreenshots": true,
   "isolation": "worker"
 }

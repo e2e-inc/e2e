@@ -4,6 +4,7 @@
  */
 
 import type { EngineHandle, EngineIsolation } from '../engine/index.ts';
+import type { targetAnnotation } from '../internal/brands.ts';
 import type { TestFixtures } from '../types.ts';
 import type { ServiceValues } from './services.ts';
 
@@ -27,9 +28,9 @@ export interface WorkerFixtures {
   /** The target's platform label: `web`, `ios`, `android`, or an engine's own string. */
   readonly platform: string;
   /**
-   * Values yielded by the config's `services`, keyed by name. Each worker, each
-   * `e2e mcp` session, and each `openHost` host receives a copy of the data
-   * (sessions on one host share the same copy). Each function becomes an async
+   * Values yielded by the config's `services`, keyed by name. Each worker and
+   * each `e2e mcp` session receives a copy of the data. Each function becomes
+   * an async
    * function called in the process that started the services.
    */
   readonly services: Readonly<Record<string, unknown>>;
@@ -150,7 +151,9 @@ export type PickEach<Worker, Names extends PropertyKey> = Worker extends unknown
  * is typed as `undefined`, like its runtime value.
  *
  * Engine fixtures, `app`, and `screen` are worker fixtures on a target
- * whose engine has `isolation: 'worker'`, and test fixtures otherwise.
+ * whose engine has `isolation: 'worker'`, and test fixtures otherwise. A
+ * core test fixture an engine types more narrowly (`context` on a device)
+ * stays in the test half on every target.
  * The test half has them on every target, so a test still gets `app` and
  * `screen` from a pair of members that a `string` platform keeps.
  * `platform` is in both halves, so an intersection of members with
@@ -162,9 +165,18 @@ export type ConfigFixtures<Config, Half extends FixtureScope, Handle = ConfigEng
   : Handle extends EngineHandle<infer Fixtures, infer Platform, infer Isolation>
     ? { readonly platform: Platform }
       & (Half extends 'worker' ? { readonly services: ConfigServices<Config> } : {})
-      & (Half extends ([Isolation] extends ['worker'] ? FixtureScope : 'test') ? Pick<TestFixtures, 'app' | 'screen'> & Fixtures : {})
+      & (Half extends ([Isolation] extends ['worker'] ? FixtureScope : 'test')
+        ? Pick<TestFixtures, 'app' | 'screen'> & (Half extends 'test' ? Fixtures : OmitEach<Fixtures, CoreTestFixtureNames>)
+        : {})
       & { readonly [Name in Exclude<ConfigFixtureNames<ConfigEngines<Config>>, keyof Fixtures>]?: undefined }
     : never;
+
+/**
+ * The core fixtures that are test fixtures on every engine (`agent`,
+ * `context`, `request`): an engine's isolation moves `app` and `screen` to
+ * the worker, never these.
+ */
+type CoreTestFixtureNames = Exclude<keyof TestFixtures, keyof WorkerFixtures | 'app' | 'screen'>;
 
 /**
  * `Base` without the fixtures that `ConfigFixtures` types per target. Without
@@ -193,14 +205,19 @@ type InferredTargets<Targets> = Targets extends readonly (infer Each)[]
     : "The config's targets don't have inferred types because of a type annotation. Write the config with `as const satisfies E2EConfig` or `defineConfig` instead."
   : Targets;
 
-/** Targets whose `engine` is optional and can hold an engine, or `never`. */
+/**
+ * Targets typed by an annotation, or `never`: they carry the key only the
+ * `Target` type declares, and their engine is still the `EngineHandle` it
+ * declares. A target spread from an annotated one that sets an inferred
+ * engine of its own keeps the key but has engine types again.
+ */
 type UninferredTarget<Each> = Each extends unknown
-  ? 'engine' extends keyof Each
-    ? undefined extends Each['engine']
-      ? [Exclude<Each['engine'], undefined>] extends [never]
-        ? never
-        : Each
-      : never
+  ? typeof targetAnnotation extends keyof Each
+    ? Each extends { readonly engine: infer Engine }
+      ? [EngineHandle] extends [Engine]
+        ? Each
+        : never
+      : Each
     : never
   : never;
 
@@ -217,19 +234,12 @@ export type SelectedFixtures<Fixtures, Platform> = Fixtures extends unknown
     : Fixtures
   : never;
 
-/**
- * The engine handle of each target in `Config`. A target without an engine
- * has a plain `EngineHandle`. If the engine's platform type is `string`, the
- * target's `platform` is used instead.
- */
+/** The engine handle of each target in `Config`. */
 type ConfigEngines<Config> = Config extends { readonly targets: readonly (infer Each)[] }
   ? Each extends { readonly engine: EngineHandle<infer Fixtures extends object, infer Platform extends string, infer Isolation extends EngineIsolation> }
-    ? EngineHandle<Fixtures, string extends Platform ? TargetPlatform<Each> : Platform, Isolation>
-    : EngineHandle<{}, TargetPlatform<Each>>
+    ? EngineHandle<Fixtures, Platform, Isolation>
+    : never
   : never;
-
-/** The `platform` a target declares, else `string`. */
-type TargetPlatform<Target> = Target extends { readonly platform: infer Platform extends string } ? Platform : string;
 
 /**
  * Engine fixture names from `Handle`, excluding core fixtures. Core
