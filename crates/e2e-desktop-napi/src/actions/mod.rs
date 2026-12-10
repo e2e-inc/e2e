@@ -588,6 +588,8 @@ pub fn press(
         };
         // After the menu scan, which can take a second, and before the window, focus, and frontmost reads, so the last
         // check on the app still comes right before the key: the hook can take a while. It runs again after those reads.
+        // A press cancelled or out of time by now, as one that waited for another Copy's turn, reads no clipboard.
+        go("press")?;
         before_send()?;
         // A key sent as physical input goes to whatever app is frontmost: the user may have switched apps since the raise,
         // while the app still names its own focused control. The window check waits on the app, so it comes first.
