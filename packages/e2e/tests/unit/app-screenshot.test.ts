@@ -177,7 +177,7 @@ describe('cutting a screenshot', () => {
     const original = pngOf(screenImage(2, { x: 10, y: 10, width: 20, height: 10 }));
     writeFileSync(file, original);
     const controller = new AbortController();
-    const cut = cutScreenshotFile(file, VIEWPORT.width, { x: 10, y: 10, width: 20, height: 10 }, 'app.screenshot()', controller.signal);
+    const cut = cutScreenshotFile(file, VIEWPORT, { x: 10, y: 10, width: 20, height: 10 }, 'app.screenshot()', controller.signal);
     controller.abort(new Error('cancelled'));
     await expect(cut).rejects.toThrow('cancelled');
     expect(Buffer.compare(readFileSync(file), original)).toBe(0);

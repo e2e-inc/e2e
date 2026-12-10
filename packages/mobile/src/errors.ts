@@ -89,6 +89,35 @@ const NO_SESSION_REASON = 'session_or_device_selector_required';
  */
 const RUNTIME_MISSING_REASON = 'generic-route-runtime-missing';
 
+/** Why a point can't go to an Android device in dp: it reported no display density to convert with. */
+const DENSITY_UNKNOWN =
+  "this Android device reports no display density, so its coordinates can't be converted to density-independent pixels (dp). Use physical pixels on it with mobile({ platform: 'android', coordinates: 'px' })";
+
+/**
+ * Refuses, with nothing sent, a point the engine took from a capture that
+ * agent-device left in physical pixels because it read no display density,
+ * while the session sends dp: if a later density read succeeds, agent-device
+ * scales the point a second time.
+ */
+export function densityUnknown(operation: string): EngineError {
+  return new EngineError('UNSUPPORTED_CAPABILITY', `${operation} failed: ${DENSITY_UNKNOWN}. Nothing was sent.`, { retryable: false });
+}
+
+/**
+ * Why agent-device refused a command in density-independent pixels on
+ * Android, before sending any input: the device reported no display density
+ * to convert with, or the daemon is older than 0.21.47 and doesn't convert.
+ * Its own hint names client settings e2e sets for the user, so the message
+ * names the `mobile()` option instead.
+ */
+const DP_REFUSALS: ReadonlyMap<unknown, string> = new Map([
+  ['coordinate_unit_density_unknown', DENSITY_UNKNOWN],
+  [
+    'dp_coordinates_unsupported',
+    "the agent-device daemon doesn't convert Android coordinates to density-independent pixels (dp). Upgrade the daemon to agent-device 0.21.47 or newer, or use physical pixels with mobile({ platform: 'android', coordinates: 'px' })",
+  ],
+]);
+
 /**
  * The `details.reason` values agent-device refuses an `@ref` with: the ref
  * names no node of the session's tree, or belongs to a capture the session
@@ -251,6 +280,10 @@ export function translateError(cause: unknown, operation: string, where?: string
   if (isNoSession(cause)) {
     return new EngineError('INVALID_STATE', text, options);
   }
+  const dpRefusal = DP_REFUSALS.get(details(cause).reason);
+  if (dpRefusal !== undefined) {
+    return new EngineError('UNSUPPORTED_CAPABILITY', `${operation} failed: ${dpRefusal}`, options);
+  }
   if (UNSUPPORTED_CODES.has(normalized.code) || UNSUPPORTED_PATTERN.test(normalized.message) || details(cause).reason === RUNTIME_MISSING_REASON) {
     return new EngineError('UNSUPPORTED_CAPABILITY', text, options);
   }
@@ -369,6 +402,11 @@ export async function runCommand<T>(label: string, work: () => Promise<T>, signa
  */
 const OUT_OF_BOUNDS_REASON = 'GESTURE_TRAJECTORY_OUT_OF_BOUNDS';
 
+/** A number as agent-device writes it in a refusal: to two decimal places. */
+function hundredths(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
 function rectIn(value: unknown): { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
   const { x, y, width, height } = value as Record<string, unknown>;
@@ -386,28 +424,43 @@ function rectIn(value: unknown): { readonly x: number; readonly y: number; reado
  * bottom edge, the only point a timed pan would take. Any other refusal keeps
  * agent-device's own hint (an edge point, screenshot pixels), and an error
  * with another reason is returned unchanged.
+ *
+ * Under dp on Android, agent-device converts the refusal's viewport and
+ * point to dp, but its message keeps the physical pixels it checked and its
+ * hint names its own `coordinateUnit` setting, so the message is written
+ * again from the dp values.
+ *
+ * The keyboard cut is iOS only, so `screen` is undefined on Android, where a
+ * swipe and a timed pan are checked against the same viewport.
  */
 export async function refusedSwipePath(
   cause: unknown,
   operation: string,
   swipe: { readonly timed: boolean; readonly origin: 'test' | 'agent' },
-  screen: () => Promise<ViewportSize>,
+  screen: (() => Promise<ViewportSize>) | undefined,
 ): Promise<unknown> {
   const { timed, origin } = swipe;
-  const { reason, viewport, sample } = details(cause);
+  const { reason, viewport, sample, coordinates } = details(cause);
   if (reason !== OUT_OF_BOUNDS_REASON) return cause;
   const checked = rectIn(viewport);
   const point = typeof sample === 'object' && sample !== null ? (sample as Record<string, unknown>).point : undefined;
   const at = typeof point === 'object' && point !== null ? (point as Record<string, unknown>) : {};
   const { x, y } = at;
-  const belowCut = !timed && checked !== undefined && typeof x === 'number' && typeof y === 'number' &&
+  const belowCut = screen !== undefined && !timed && checked !== undefined && typeof x === 'number' && typeof y === 'number' &&
     x >= checked.x + 1 && x <= checked.x + checked.width && y > checked.y + checked.height;
   const size = belowCut ? await screen().catch(() => undefined) : undefined;
   const keyboardCut = size !== undefined && checked !== undefined && typeof y === 'number' &&
     checked.width === size.width && checked.height < size.height && y <= size.height - 1;
-  const text = keyboardCut
-    ? `${message(cause)} Hint: Nothing was sent. The open soft keyboard cuts the ${size.height}-point screen to that viewport for a swipe with no duration; ${origin === 'agent' ? 'dismiss the keyboard first, or end the swipe above it' : 'pass duration to send the path as given, across the keyboard'}.`
-    : withHint(cause, message(cause));
+  const inDp = typeof coordinates === 'object' && coordinates !== null && (coordinates as Record<string, unknown>).unit === 'dp';
+  let text: string;
+  if (keyboardCut) {
+    text = `${message(cause)} Hint: Nothing was sent. The open soft keyboard cuts the ${size.height}-point screen to that viewport for a swipe with no duration; ${origin === 'agent' ? 'dismiss the keyboard first, or end the swipe above it' : 'pass duration to send the path as given, across the keyboard'}.`;
+  } else if (inDp && checked !== undefined && typeof x === 'number' && typeof y === 'number') {
+    const offset = checked.x === 0 && checked.y === 0 ? '' : ` at (${hundredths(checked.x)}, ${hundredths(checked.y)})`;
+    text = `Gesture point (${hundredths(x)}, ${hundredths(y)}) is outside the usable area of the ${hundredths(checked.width)}x${hundredths(checked.height)} dp viewport${offset}. Hint: Nothing was sent. Use the density-independent pixels (dp) the screen reports, not screenshot pixels, and move the gesture away from the edge.`;
+  } else {
+    text = withHint(cause, message(cause));
+  }
   return new EngineError('NOT_ACTIONABLE', `${operation} failed: ${text}`, { retryable: false, cause });
 }
 

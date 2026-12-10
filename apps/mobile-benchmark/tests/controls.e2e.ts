@@ -385,9 +385,9 @@ test.describe('control inventory', () => {
     const box = await pad.boundingBox();
     if (box === null) throw new Error('pad has no box');
     if (platform === 'android') {
-      // The engine rounds the viewport to whole dp (1080 px at density 2.625
-      // is 411 dp), so a box is within 0.2% of its dp size: the 240 by 100
-      // dp pad reads 239.75 by 100.16.
+      // An Android box is whole physical pixels divided by density, so it
+      // can differ from its layout dp value by a fraction of a dp. At
+      // density 2.625, the 240 by 100 dp pad reads 240 by 100.19.
       expect(box.width).toBeCloseTo(240, 0);
       expect(box.height).toBeCloseTo(100, 0);
     } else {

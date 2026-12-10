@@ -182,6 +182,18 @@ describe('context device members', () => {
       expect(h.fake.methods().filter((method) => method === 'capture.screenshot')).toHaveLength(screenshotsBeforeRotation);
     });
 
+    it('returns the Android viewport in whole dp', async () => {
+      const h = harness({ platform: 'android' });
+      h.fake.respond('capture.snapshot', () => ({
+        nodes: [{ ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 1080 / 2.625, height: 2400 / 2.625 } }],
+        viewport: { width: 1080 / 2.625, height: 2400 / 2.625 },
+        coordinates: { unit: 'dp' as const, pixelDensity: 2.625 },
+      }));
+      await openHandle(h);
+
+      expect(await deviceFor(h).viewport()).toEqual({ width: 411, height: 914 });
+    });
+
     it.each([
       { logicalWidth: 390, logicalHeight: 844, width: 1170, height: 2532, pixelDensity: 3 },
       { width: 1170, height: 2532, pixelDensity: 3 },

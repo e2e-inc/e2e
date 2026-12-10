@@ -153,11 +153,13 @@ const header = await app.screenshot({ clip: { x: 0, y: 0, width: 1280, height: 8
 - `fullPage` captures the whole scrollable page. It needs an engine that
   can capture beyond the viewport: the web and Electron engines can, the
   mobile and desktop engines can't.
-- `clip` keeps one rectangle in CSS pixels, measured from the viewport's
-  top-left corner, or from the page's with `fullPage`. The part outside the
-  screenshot is left out. A clip of the viewport needs no flag: e2e cuts it
-  from the engine's screenshot at the screenshot's own density, on any engine
-  that observes and writes PNG screenshots.
+- `clip` keeps one rectangle in the viewport's logical unit (CSS pixels on the
+  web, points on iOS and macOS, dp on Android by default or physical pixels
+  with [`coordinates: 'px'`](/reference/mobile#coordinates)), measured from
+  the viewport's top-left corner, or from the page's with `fullPage`. The part
+  outside the screenshot is left out. A clip of the viewport needs no flag:
+  e2e cuts it from the engine's screenshot at the screenshot's own density, on
+  any engine that observes and writes PNG screenshots.
 
 - The file is an attempt artifact under `screenshots/`. The returned path is
   absolute. The report records the path relative to the artifact root.

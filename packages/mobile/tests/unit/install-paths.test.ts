@@ -35,7 +35,7 @@ it.each([
       return;
     }
     if (request.url !== '/rpc') {
-      response.end(JSON.stringify({ ok: true }));
+      response.end(JSON.stringify({ ok: true, capabilities: ['android-dp-coordinates'] }));
       return;
     }
     const { id, params }: { id: string; params: (typeof installs)[number] } = JSON.parse(body.toString());

@@ -37,3 +37,26 @@ it.each([false, true])('keeps an explicit provider binding when ambient daemon s
   });
   expect(process.env.AGENT_DEVICE_DAEMON_BASE_URL).toBe('http://127.0.0.1:1');
 });
+
+it.each([
+  { options: { platform: 'ios', coordinates: undefined }, unit: undefined, asks: 'native units' },
+  { options: { platform: 'android', coordinates: undefined }, unit: 'dp', asks: 'dp' },
+  { options: { platform: 'android', coordinates: 'dp' }, unit: 'dp', asks: 'dp' },
+  { options: { platform: 'android', coordinates: 'px' }, unit: undefined, asks: 'native units' },
+] as const)('asks agent-device for $asks on $options.platform with coordinates: $options.coordinates', async ({ options, unit }) => {
+  const engine = mobile({ ...options, device: 'device' });
+  const worker = await engine.start({
+    app: { declared: obj({}) },
+    projectRoot: '/project',
+    worker: { binding: { device: 'device' }, session: 'e2e-session', runId: 'run', targetName: options.platform },
+    headed: false,
+    onEvent() {},
+    signal: new AbortController().signal,
+  });
+  await worker.dispose({ signal: new AbortController().signal });
+
+  expect(created).toHaveBeenCalled();
+  for (const [config] of created.mock.calls) {
+    expect(config).toEqual(unit === undefined ? expect.not.objectContaining({ coordinateUnit: expect.anything() }) : expect.objectContaining({ coordinateUnit: unit }));
+  }
+});

@@ -405,6 +405,7 @@ describe('device provider', () => {
       { id: 'session', client: { session: 'mine', leaseId: 'x' } },
       { id: 'daemon-keys', client: { daemonBaseUrl: 'https://d.example' } },
       { id: 'transport', client: { leaseId: 'x', daemonTransport: 'http' } },
+      { id: 'coordinate-unit', client: { leaseId: 'x', coordinateUnit: 'native' } },
       { id: 'not-json', client: { leaseId: 'x', onReady: () => undefined } },
       { id: 'nan', client: { leaseId: 'x', leaseTtlMs: Number.NaN } },
       { id: 'infinity', client: { leaseId: 'x', leaseTtlMs: Number.POSITIVE_INFINITY } },
@@ -420,7 +421,9 @@ describe('device provider', () => {
       };
       const h = harness({ device: odd });
       await expect(prepare(h, 1)).rejects.toMatchObject({
-        message: expect.stringContaining('returned a lease without an id and a daemon baseUrl or JSON client configuration'),
+        message: expect.stringContaining(
+          'returned a lease without an id and a daemon baseUrl or JSON client configuration (no `session`, daemon keys, or `coordinateUnit`, which the engine sets from `mobile({ coordinates })`)',
+        ),
       });
       // The provider allocated a device for it, so it is billed until released: the failed prepare hands back the very object.
       expect(released).toHaveLength(1);

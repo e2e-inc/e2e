@@ -56,7 +56,30 @@ export type LaunchPermissions = Readonly<Partial<Record<DevicePermission, Permis
  * `undefined`, so values read straight from `process.env` need no
  * conditional spread.
  */
-export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform> {
+export type MobileOptions<Platform extends MobilePlatform = MobilePlatform> = SharedOptions<Platform> & (AndroidOptions | IosOptions);
+
+/** `MobileOptions` on Android, where `coordinates` picks the unit. */
+type AndroidOptions = {
+  readonly platform: 'android';
+  /**
+   * The unit of element boxes, the viewport, and points on Android. `dp`
+   * (default) uses density-independent pixels, like points on iOS. `px`
+   * keeps the screen's physical pixels, for a device that reports no display
+   * density, an agent-device daemon older than 0.21.47, or a suite written
+   * in physical pixels. Android only: iOS always uses points.
+   */
+  readonly coordinates?: 'dp' | 'px' | undefined;
+};
+
+/** `MobileOptions` on iOS, which always uses points. */
+type IosOptions = {
+  readonly platform: 'ios';
+  /** Android only: iOS always uses points, so leave it out. */
+  readonly coordinates?: undefined;
+};
+
+/** The options both platforms take. */
+type SharedOptions<Platform extends MobilePlatform> = {
   /** Platform the target's device runs. */
   readonly platform: Platform;
   /**
@@ -137,4 +160,4 @@ export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform>
    * own recording ignores this option.
    */
   readonly videoTouches?: boolean | undefined;
-}
+};

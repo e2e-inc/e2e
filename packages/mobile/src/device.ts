@@ -456,7 +456,6 @@ export function createDevice(held: RevocableHandle<AgentDeviceSurface>, step: En
     }, (locale) => (typeof locale === 'string' ? locale : typeof locale)),
     setOrientation: resource('setOrientation', async (call, orientation: DeviceOrientation) => {
       await held.value.screenCommand('context.setOrientation', (client) => client.command.orientation({ ...held.value.selection(), orientation }), call.signal);
-      held.value.forgetPixelScale();
     }, (orientation) => orientation),
     viewport: resource('viewport', (call) => held.value.viewport(call, held.value.inputBudget('context.viewport', call))),
     fold: resource('fold', async (call, pose: FoldPose) => {

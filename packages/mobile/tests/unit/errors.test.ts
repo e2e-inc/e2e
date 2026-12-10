@@ -57,6 +57,28 @@ describe('error translation', () => {
     ).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('lock-screen has no runtime execution') });
   });
 
+  it.each([
+    {
+      reason: 'coordinate_unit_density_unknown',
+      text: 'No display density could be read for this request, so its dp coordinates cannot be converted.',
+      hint: 'This device answered no density read. Send coordinateDensity with the pixelDensity of an earlier coordinates label, or send this request with coordinateUnit native and physical pixels.',
+      advice: /reports no display density.*mobile\(\{ platform: 'android', coordinates: 'px' \}\)/,
+    },
+    {
+      reason: 'dp_coordinates_unsupported',
+      text: 'The daemon does not convert coordinates to dp.',
+      hint: 'Upgrade the daemon, or send coordinateUnit native and convert with androidSnapshot.pixelDensity.',
+      advice: /Upgrade the daemon to agent-device 0\.21\.47 or newer, or use physical pixels with mobile\(\{ platform: 'android', coordinates: 'px' \}\)/,
+    },
+  ])('fails an Android action agent-device refuses in dp ($reason) as UNSUPPORTED_CAPABILITY that names coordinates: px', ({ reason, text, hint, advice }) => {
+    const translated = translateError(new AppError('UNSUPPORTED_OPERATION', text, { reason, dispatched: 'no', hint }), 'tap at point');
+
+    expect(translated).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', retryable: false });
+    expect(translated.message).toMatch(/^tap at point failed: /);
+    expect(translated.message).toMatch(advice);
+    expect(translated.message).not.toMatch(/coordinateUnit|coordinateDensity/);
+  });
+
   it('keeps a timeout the device reports under ENGINE_FAILURE with its text and hint, never OPERATION_TIMEOUT', () => {
     const hint = 'Retry simulator boot and inspect simctl bootstatus logs; in CI reduce parallel jobs or use a larger runner.';
     const bootTimeout = translateError(

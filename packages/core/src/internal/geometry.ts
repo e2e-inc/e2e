@@ -72,15 +72,15 @@ export function isPixelPoint(point: ScreenPoint): point is ViewportPoint {
 }
 
 /**
- * Resolves a point a test names to CSS pixels: a percentage is that share of
- * the viewport's width (x) or height (y), rounded to a whole pixel and kept on
- * the last one, so `'100%'` stays inside the viewport. Pixels pass through.
+ * Resolves a point a test names to the viewport's unit: a percentage is that
+ * share of the viewport's width (x) or height (y), rounded to a whole unit and
+ * kept on the last one, so `'100%'` stays inside the viewport. Numbers pass through.
  */
 export function resolveScreenPoint(point: ScreenPoint, viewport: ViewportSize): ViewportPoint {
   return { x: resolveCoordinate(point.x, viewport.width), y: resolveCoordinate(point.y, viewport.height) };
 }
 
-/** One coordinate of `resolveScreenPoint` along a viewport side of `size` CSS pixels. */
+/** One coordinate of `resolveScreenPoint` along a viewport side of `size` units. */
 function resolveCoordinate(value: ScreenCoordinate, size: number): number {
   if (typeof value === 'number') return value;
   return clamp(Math.round((Number.parseFloat(value) / 100) * size), 0, Math.max(0, size - 1));

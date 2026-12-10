@@ -86,6 +86,7 @@ The app under test is the target's `app`, not an engine option; see
 | [`device`](#device-option) | `string \| readonly string[] \| DeviceProvider` | every booted device |
 | [`session`](#session) | `string` | `'e2e'` |
 | [`snapshot`](#snapshot) | `'full' \| 'interactive'` | `'full'` |
+| [`coordinates`](#coordinates) | `'dp' \| 'px'` | `'dp'` on Android |
 | [`settle`](#settle) | `number \| false` | `150` |
 | [`transition`](#transition) | `number` | `500` |
 | [`videoTouches`](#videotouches) | `boolean` | `false` |
@@ -99,6 +100,7 @@ Every optional value also accepts `undefined`, so values read straight from
 | `INVALID_CONFIG` | A `device` value that is neither a string, a list, nor a valid provider: a provider without a non-empty `name`, without `acquire()` or `release()`, or with a `record` that is not a function. |
 | `INVALID_CONFIG` | `platform` is missing or not `'ios'` or `'android'`; the match is case-sensitive. |
 | `INVALID_CONFIG` | A provided `snapshot` value is not `'full'` or `'interactive'`, or a provided `videoTouches` value is not a boolean. |
+| `INVALID_CONFIG` | A provided `coordinates` value is set on `platform: 'ios'`, or is not `'dp'` or `'px'` on Android. |
 | `INVALID_CONFIG` | An option `mobile()` does not take, such as `mobile({ app })` and the other old app options. The message names the nearest known option for a likely typo, or lists every option. |
 | `INVALID_CONFIG` | `settle` or `transition` is not a non-negative integer of milliseconds (`settle` may also be `false`). |
 
@@ -192,6 +194,39 @@ mobile({ platform: 'android', snapshot: 'interactive' }); // default: 'full'
 What an observation captures. `'full'` includes static text, so judgments
 can read values. `'interactive'` keeps only actionable nodes and is cheaper
 on screens with long lists.
+
+#### `coordinates`
+
+Available from `@e2e-dev/mobile` 0.14.0.
+
+The coordinate unit for Android element boxes, `context.viewport()`, points,
+`context.unstable_raw`, and `unstable_deviceSession()`. Android only: iOS
+always uses points, so passing `'dp'` or `'px'` on `platform: 'ios'` throws
+`INVALID_CONFIG`.
+
+```ts
+readonly coordinates?: 'dp' | 'px' | undefined;
+```
+
+```ts
+mobile({ platform: 'android', coordinates: 'px' }); // default: 'dp'
+```
+
+- `'dp'` is the default: density-independent pixels, matching points on iOS.
+  agent-device converts coordinates using the device's display density, which
+  needs agent-device 0.21.47 or newer. Earlier `@e2e-dev/mobile` releases used
+  physical pixels.
+- `'px'` keeps element boxes, `context.viewport()`, points,
+  `context.unstable_raw`, and `unstable_deviceSession()` in physical pixels.
+  Use it for Android devices or providers that report no display density, such
+  as Revyl Android, for remote or provider daemons older than agent-device
+  0.21.47, or while migrating an existing pixel-based suite.
+- Under `'dp'`, an Android device that reports no display density leaves
+  `boundingBox()` and `context.viewport()` in physical pixels and fails with
+  `UNSUPPORTED_CAPABILITY` before sending input on `tapAt`, `doubleTapAt`,
+  `swipe({ from, to })`, `locator.tap({ position })`, `locator.swipe()`,
+  `scrollTo`, and keyboard-dismissing drags. Set `coordinates: 'px'` to run
+  those actions in physical pixels instead.
 
 #### `settle`
 
@@ -402,9 +437,9 @@ timeout; the next attempt waits for them to finish.
 
 | Contract member | On a device |
 | --- | --- |
-| `observe` | The accessibility tree with rects. Element types map onto roles as listed under [Roles](#roles); a `Switch` or `CheckBox`, and an Android `RadioButton`, carry the `checked` state the device reports, and a `SecureTextField` or an Android field flagged as `password` is a secure `textbox`. An iOS field keeps a value equal to its label (an unlabeled field is named by its text); Android's echo of a text view's label as its value is dropped. The accessibility identifier (iOS) or resource id (Android) is the node's `testId`. An Android node is named by the content description its app set (React Native's `accessibilityLabel`), or by its text, and its `text` is what it shows, so a labeled text view or a filled field answers `getByLabel` by its label and `getByText` by its text. Nodes also carry `label`, `resource-id`, `class`, and Android `content-desc` attributes (see [`getAttribute`](/reference/screen#getattribute)). A field's hint is its `placeholder` attribute, showing or not. Compose Multiplatform reports no placeholder on iOS: an empty field appends the text it draws to its label (`Name, Ada Lovelace`) over one `StaticText` child, so that text is the field's `placeholder` and the child is left out. An empty field has no value: an iOS field whose value equals its placeholder (trimmed) reads empty, text typed to match the placeholder exactly included. On Android, `rect`, the viewport, and every point are in density-independent pixels (dp), like iOS points. They stay in physical pixels if agent-device doesn't report a display density (its older Android snapshot helper). Android's status bar and navigation bar are left out; the notification shade, system dialogs, and a heads-up notification or other popup inset from the sides stay. Pixels on request, with every secure node's bounds painted black. |
+| `observe` | The accessibility tree with rects. Element types map onto roles as listed under [Roles](#roles); a `Switch` or `CheckBox`, and an Android `RadioButton`, carry the `checked` state the device reports, and a `SecureTextField` or an Android field flagged as `password` is a secure `textbox`. An iOS field keeps a value equal to its label (an unlabeled field is named by its text); Android's echo of a text view's label as its value is dropped. The accessibility identifier (iOS) or resource id (Android) is the node's `testId`. An Android node is named by the content description its app set (React Native's `accessibilityLabel`), or by its text, and its `text` is what it shows, so a labeled text view or a filled field answers `getByLabel` by its label and `getByText` by its text. Nodes also carry `label`, `resource-id`, `class`, and Android `content-desc` attributes (see [`getAttribute`](/reference/screen#getattribute)). A field's hint is its `placeholder` attribute, showing or not. Compose Multiplatform reports no placeholder on iOS: an empty field appends the text it draws to its label (`Name, Ada Lovelace`) over one `StaticText` child, so that text is the field's `placeholder` and the child is left out. An empty field has no value: an iOS field whose value equals its placeholder (trimmed) reads empty, text typed to match the placeholder exactly included. On Android, `rect`, the viewport, and points default to density-independent pixels (dp), matching points on iOS. From `@e2e-dev/mobile` 0.14.0; earlier releases used physical pixels. Set [`coordinates: 'px'`](#coordinates) to keep physical pixels. Under `'dp'`, if the device reports no display density, `rect` and the viewport stay in physical pixels. Android's status bar and navigation bar are left out; the notification shade, system dialogs, and a heads-up notification or other popup inset from the sides stay. Pixels on request, with every secure node's bounds painted black. On Android, when a screenshot has a secure field and its image size does not match the screen, the engine withholds the image because it cannot place the mask. `app.screenshot()` then fails with `ENGINE_FAILURE`, and an observation has no pixels. |
 | `perform` | `tap`, `doubleTap`, `multiTap`, `longPress`, `fill`, `clear`, `hover`, `check`, `uncheck`, `press` (`Enter`, `Space`, `Backspace`, or one character), `swipe`, `scrollTo`, `dragTo`, and `focus` on editable fields. `scrollTo` drags the node, or the screen on the root, until the content stops changing. A tap on a `switch` or `checkbox` lands on its innermost control. `check` and `uncheck` need a `checked` state. Switches report one on both platforms, and so does a native Android `CheckBox`; a React Native checkbox or radio reports one only when the app sets `accessibilityState.checked`. A control with no state is `UNSUPPORTED_CAPABILITY`, so tap it instead. `doubleTap` is two presses, 284 to 285 ms apart on iOS. A detector with a window of 300 ms or less can read the pair as two single taps. `multiTap` is `count` presses at the same cadence as `doubleTap`, so the same short-window caveat applies; a `count` above 200 is `UNSUPPORTED_CAPABILITY` before any press. At about 285 ms a press on iOS, 200 presses take about a minute, past the default action timeout of 30 s, so pass a longer `timeout` for a large `count`. `longPress` holds for one second unless the test passes `duration`. `blur`, `selectOption`, `setInputFiles`, `scrollIntoView`, and `secondaryTap` are not declared, and nor `actions.modifiers`, so `tap`, `doubleTap`, or `multiTap` with `modifiers` is `UNSUPPORTED_CAPABILITY`. |
-| `performAt` | `tap`, `doubleTap`, `longPress`, and `swipeTo` at a bare screen point, so `screen.tapAt`, `screen.doubleTapAt`, `tap({ position })`, `screen.swipe({ from, to })`, and the agent's `tap_at` reach a control the tree does not list, and the agent's `swipe_at` runs between two bare points. On Android, a point is converted with the display density. The screen is captured for the density before each test point action, and before an agent point action if the density hasn't been read or after a rotation or fold. If the screen can't be read in time, the action fails with `OPERATION_TIMEOUT` and no input is sent. On iOS, while the soft keyboard is open, a `screen.swipe({ from, to })` with no `duration` has to stay above it, and fails with `ACTION_FAILED` before anything is sent when it doesn't. With `duration` the path goes out as given, across the keyboard, as a test of interactive keyboard dismissal needs. No `hover`, `secondaryTap`, or `dragTo` at a point, so `hover_at` needs a listed control. |
+| `performAt` | `tap`, `doubleTap`, `longPress`, and `swipeTo` at a bare screen point, so `screen.tapAt`, `screen.doubleTapAt`, `tap({ position })`, `screen.swipe({ from, to })`, and the agent's `tap_at` reach a control the tree does not list, and the agent's `swipe_at` runs between two bare points. On Android, agent-device converts points from dp to physical pixels using the display density unless [`coordinates: 'px'`](#coordinates) is set. In `'dp'` mode, a device that reports no density fails with `UNSUPPORTED_CAPABILITY` before sending input. The same holds for `locator.swipe()`, `scrollTo`, and dismissing the keyboard with a drag. On iOS, a `screen.swipe({ from, to })` without `duration` must stay above the soft keyboard while the keyboard is open. Otherwise, the swipe fails with `ACTION_FAILED` without sending input. With `duration` the path goes out as given, across the keyboard, as a test of interactive keyboard dismissal needs. No `hover`, `secondaryTap`, or `dragTo` at a point, so `hover_at` needs a listed control. |
 | `keyboard` | `type` and `press` into the focused field, the agent's `type` and `press` without a target and the fallback of `type_at` and `press_at`, and `dismiss`, the agent's `dismiss_keyboard`. |
 | `locate` | Every `screen` query. Text and label queries answer with the innermost match. On Android a test id query, a string or a RegExp, also matches a resource id without its `<package>:id/` prefix, for any package but the framework's `android`, when nothing on the screen matches the full id. `context.locator('id=…')` is agent-device's selector and takes the full id. |
 | `validate` | Requires `app.bundleId` or `app.appPath` and refuses `app.url` for now, with a note on reaching this machine from the platform's device. |
@@ -494,12 +529,14 @@ await client.apps.list(selection);
 ```
 
 `client` is typed as `DeviceSessionClient`, exported from `@e2e-dev/mobile`.
-On Android, rects and points on `client` are in physical pixels, and
-`boundingBox()` and `device.viewport()` are in dp. To pass a `boundingBox()`
-point to `client`, multiply each axis by the physical `viewport` from
-`client.capture.snapshot()` divided by `device.viewport()`.
-After the worker disposes the session, reading `unstable_raw` or `client`
-throws `INVALID_STATE`.
+On Android, `client` follows the engine's [`coordinates`](#coordinates)
+setting, so its rects and points use dp by default or physical pixels with
+`coordinates: 'px'`, matching `boundingBox()` and `context.viewport()`.
+Under the default Android `'dp'` mode, each snapshot carries `coordinates`
+(`{ unit: 'dp', pixelDensity }`, or `{ unit: 'px' }` when no density was
+read); with `coordinates: 'px'` and on iOS, `coordinates` is omitted. After
+the worker disposes the session, reading `unstable_raw` or `client` throws
+`INVALID_STATE`.
 
 - Use it for what the methods here do not cover.
 - Calls through `client` bypass e2e. They are not steps, so the report and
@@ -938,7 +975,15 @@ opened even after `home()`. Android reads the device's foreground activity.
 viewport(): Promise<ViewportSize>;
 ```
 
-Returns `{ width, height }` in the coordinate space of screen taps, read fresh on each call. `ViewportSize` is exported from `@e2e-dev/mobile`.
+Returns `{ width, height }`, read fresh on each call. On iOS, the viewport,
+element boxes, and point actions use points. On Android, they default to
+density-independent pixels (dp), or stay in physical pixels with
+[`coordinates: 'px'`](#coordinates). From `@e2e-dev/mobile` 0.14.0; earlier
+releases used physical pixels. Under `'dp'`, a device that reports no
+display density keeps the viewport and element boxes in physical pixels and
+refuses point actions. `context.viewport()` returns exact points on iOS and
+whole units on Android, as rounded dp by default or physical pixels with
+`coordinates: 'px'`. `ViewportSize` is exported from `@e2e-dev/mobile`.
 
 ```ts
 const { width, height } = await context.viewport();
@@ -1361,7 +1406,8 @@ tools: { ...mobileTools(iphone, pixel), mobileData },
 - Client calls are not steps: the report shows the tool call, not what the
   client did, and a cache replay runs a `mutates: true` tool live.
 - Client calls skip e2e's guards, as with `unstable_raw`. On Android, they
-  take physical pixels. A snapshot or
+  follow the engine's [`coordinates`](#coordinates) setting, using dp by
+  default or physical pixels with `coordinates: 'px'`. A snapshot or
   screenshot a tool returns is not redacted or masked, even after a secret
   fill, nothing waits for the screen to settle after a call, and a tool
   whose calls change the device must declare `mutates: true`.

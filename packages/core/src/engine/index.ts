@@ -196,8 +196,8 @@ export interface EngineSessionHandle<Extension extends AnyEngineExtension = AnyE
   /** What `perform` honors. Required with it. */
   readonly actions?: EngineActions;
   /**
-   * Requires `observe`. One pointer action at a viewport point, in the CSS
-   * pixels of `SemanticNode.rect`, with no node behind it. Throw
+   * Requires `observe`. One pointer action at a viewport point, in the
+   * logical unit of `SemanticNode.rect`, with no node behind it. Throw
    * `UNSUPPORTED_CAPABILITY` for a declared kind the surface cannot deliver
    * at this particular point.
    */

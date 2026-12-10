@@ -4,7 +4,7 @@
  * point, where the model aimed, and the trace keeps it inside the node under
  * it; an engine that taps listed nodes only gets the enabled control
  * containing the point, tapped by its id. Coordinates read off a screenshot
- * are scaled into the observation's CSS pixels first.
+ * are scaled into the observation's viewport unit first.
  */
 
 import type { PointActionName } from '../cache/trace.ts';
@@ -14,8 +14,8 @@ import type { ExecutorPixels } from './executor.ts';
 import { INTERACTIVE_ROLES, type AgentObservation, type RedactedNode, type SemanticAgentObservation } from './observation.ts';
 
 /**
- * Scales a point read off a screenshot into the observation's CSS pixels and
- * clamps it to the viewport. `pixels.scale` is image pixels per CSS pixel
+ * Scales a point read off a screenshot into the observation's viewport unit
+ * and clamps it to the viewport. `pixels.scale` is image pixels per unit
  * (3 on a device screenshot, 1 on a CSS-scale capture); the observation's
  * own `viewport.scale` is not consulted, because a device engine reports its
  * geometry in logical points regardless of the image.
@@ -61,7 +61,7 @@ export function hitTest(observation: AgentObservation, point: ViewportPoint): Hi
  * The innermost listed node whose box contains the point, among those
  * `accept` admits: deepest in the tree, then the smallest box. Hidden nodes
  * and nodes without a box are skipped. Every box is in the top-level
- * viewport's CSS pixels, nested documents included (`RedactedNode.rect`), so
+ * viewport's unit, nested documents included (`RedactedNode.rect`), so
  * a node inside an iframe is found like any other.
  */
 function innermostAt(

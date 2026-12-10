@@ -1,4 +1,5 @@
 /** Compile-time assertions for the device engine's options and the hosted device provider seam. */
+import { mobile } from '../../src/index.ts';
 import type { DeviceLease, DeviceProvider, DeviceRequest, DeviceSession, MobileOptions, OpenAppOptions } from '../../src/index.ts';
 
 ({ platform: 'ios', device: 'iPhone 16' }) satisfies MobileOptions;
@@ -21,6 +22,18 @@ const farm = {
 
 // @ts-expect-error the platform is ios or android.
 ({ platform: 'web' }) satisfies MobileOptions;
+({ platform: 'android', coordinates: 'px' }) satisfies MobileOptions;
+({ platform: 'android', coordinates: process.env['E2E_COORDINATES'] === 'px' ? 'px' : undefined }) satisfies MobileOptions<'android'>;
+// @ts-expect-error coordinates is Android only: iOS always uses points.
+({ platform: 'ios', coordinates: 'px' }) satisfies MobileOptions;
+// @ts-expect-error coordinates is Android only, also on a value typed as the options.
+const iosInPixels: MobileOptions = { platform: 'ios', coordinates: 'px' };
+void iosInPixels;
+// @ts-expect-error the unit is dp or px.
+({ platform: 'android', coordinates: 'pt' }) satisfies MobileOptions;
+mobile({ platform: 'android', coordinates: 'dp' });
+// @ts-expect-error mobile() takes coordinates on Android only.
+mobile({ platform: 'ios', coordinates: 'px' });
 // @ts-expect-error the snapshot mode is full or interactive.
 ({ platform: 'ios', snapshot: 'all' }) satisfies MobileOptions;
 // @ts-expect-error settle is milliseconds or false; true names no window.
