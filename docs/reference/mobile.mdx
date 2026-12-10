@@ -1174,9 +1174,10 @@ await device.keyboard.press('Enter');
 
 `locator.press` takes the same keys on a listed field. It taps the field
 first when the field has no focus, for any field `fill` types into except a
-picker `combobox`. A tap gives a disabled text field no focus, so `press` on
-one that has none fails with `ACTION_FAILED` and sends nothing: the key would
-land in whichever field kept focus. For the same reason it refuses
+picker `combobox`. A tap gives a disabled field no focus, so `press` with a
+character, `Space`, or `Enter` on one that has none fails with
+`ACTION_FAILED` and sends nothing: the key would land in whichever field kept
+focus. For the same reason it refuses
 `Backspace` on a control that is not an enabled, editable `textbox`,
 `searchbox`, or `combobox`. That includes an unclassified iOS element (role
 `other`, as Compose Multiplatform and Flutter fields read), which may be a
@@ -1185,7 +1186,7 @@ container of text, not a field: use `fill` or `clear` on it.
 | Throws | When |
 | --- | --- |
 | `INVALID_ARGUMENT` | `type` gets anything but a string, or `press` gets a string outside the [key grammar](/reference/engine#keys). |
-| `ACTION_FAILED` | `locator.press` targets a disabled text field that has no focus. Nothing is tapped or sent. |
+| `ACTION_FAILED` | `locator.press` with a character, `Space`, or `Enter` targets a disabled field `fill` types into that has no focus. Nothing is tapped or sent. `Backspace` there stays `UNSUPPORTED_CAPABILITY`. |
 | `UNSUPPORTED_CAPABILITY` | `press` gets a modifier or a named key other than `Enter`, `Space`, and `Backspace`, such as `Tab`, `Escape`, or an arrow. Or `press` gets `Backspace` on an Android device a cloud provider leases through agent-device (BrowserStack, TestMu AI, Revyl), where agent-device sends no delete key. Nothing is sent. Or `locator.press` gets `Backspace` on a control that is not an enabled, editable field; nothing is tapped or sent. On a Revyl iOS device, `type`, and `press` with a character, `Space`, or `Backspace`, fail too, because Revyl enters text only at a point; `locator.press` has then already tapped the field to focus it. |
 
 #### `clipboard`
