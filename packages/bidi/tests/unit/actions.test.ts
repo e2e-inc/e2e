@@ -203,3 +203,36 @@ describe('type with replace', () => {
     ]);
   });
 });
+
+describe('a wait whose page call waits for the library', () => {
+  // The first call into a document waits for the page library's install; a reply after the wait ended must send no scroll.
+  it('sends no scroll of scrollIntoView once its wait ended during the install', async () => {
+    let receive: (message: string) => void = () => undefined;
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const calls: string[] = [];
+    const transport: BidiTransport = {
+      send: (message) => {
+        const { id, params } = JSON.parse(message) as { id: number; params: { arguments?: { value: string }[] } };
+        const reply = (result: unknown): void => queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result: { type: 'success', realm: 'r', result } })));
+        if (params.arguments === undefined) return void held.then(() => reply({ type: 'object', handle: 'library' }));
+        calls.push(String((JSON.parse(params.arguments[1]!.value) as unknown[])[1]));
+        reply({ type: 'string', value: 'true' });
+      },
+      onMessage: (handler) => {
+        receive = handler;
+      },
+      onClose: () => undefined,
+      close: () => undefined,
+    };
+    const tab = new Tab(new BidiConnection(transport), 'top');
+    const budget = new Budget({ signal: new AbortController().signal, timeoutMs: 50, runId: 'run', attemptId: 'attempt', origin: 'test' }, 'locator.scrollIntoView');
+    const home = { tab, context: 'top', pageId: 'n1' };
+    await expect(budget.run(() => performOnNode({ projectRoot: '.', home: () => home }, home, { kind: 'scrollIntoView' }, budget))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(calls).toEqual([]);
+  });
+});

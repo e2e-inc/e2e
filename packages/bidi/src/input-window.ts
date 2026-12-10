@@ -28,6 +28,11 @@ export function withInputWindow<T>(window: InputWindow, work: () => T): T {
   return windows.run(window, work);
 }
 
+/** A window that only closes: for a wait's own page calls, such as a scroll, which no budget counts. */
+export function closingWindow(open: () => boolean): InputWindow {
+  return { open, hold: () => () => undefined };
+}
+
 /** True when the current async context sends for an input whose operation has ended; false outside any input. */
 export function inputWindowClosed(): boolean {
   const window = windows.getStore();
