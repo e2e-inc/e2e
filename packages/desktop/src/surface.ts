@@ -311,6 +311,9 @@ export class DesktopSurface {
       await call(() => driver.releaseClipboard(holder), { label: 'restore the clipboard', input: false, signal: context.signal, timeoutMs: context.timeoutMs });
     } catch (cause) {
       this.log(`the clipboard from before the session's Copy or Cut could not be put back: ${(cause as Error).message}`);
+    } finally {
+      // The next attempt holds under a new name: a release cut off here may still run, and must not end that one's hold.
+      this.clipboardHolder = driver.inputId();
     }
   }
 
