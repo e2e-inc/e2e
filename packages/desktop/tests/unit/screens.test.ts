@@ -315,6 +315,26 @@ describe('DesktopSurface: screens', () => {
     expect(await observed()).toBeUndefined();
   });
 
+  it('places the observed window by the listing that found it when a window closes while its pixels are captured', async () => {
+    const OTHER: Window = { id: '103', title: 'Other' };
+    const { surface, fake, app, scenario } = await launched([MAIN, PANEL, OTHER]);
+    const form = (windowId: string) => JSON.parse(JSON.stringify(snapshotAnswer('macos/sign-in-form')).replaceAll('w-8321', windowId).replaceAll('"secure"', '"required"')) as { ok: true; data: { tree: { bounds: { width: number; height: number } } } };
+    const { width, height } = form('102').data.tree.bounds;
+    fake.rescript({
+      ...scenario,
+      snapshot: [(_fake, args) => form((args[0] as { windowId: string }).windowId)],
+      screenshot: [
+        () => {
+          app.open = [PANEL, OTHER];
+          return { ok: true, writePng: { width, height }, data: { scale_factor: 1 } };
+        },
+      ],
+    });
+    const snapshot = await surface.observe(operation('102'), { pixels: true });
+    expect(snapshot.pixels).toBeDefined();
+    expect(snapshot.screens).toEqual({ count: 3, active: 1 });
+  });
+
   it('orders windows one listing shows for the first time by their window server ids', async () => {
     const { surface } = await launched([MAIN, { id: '300', title: 'C' }, { id: '200', title: 'B' }]);
     expect((await surface.screens(operation())).map((screen) => screen.id)).toEqual(['101', '200', '300']);

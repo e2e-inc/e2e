@@ -287,7 +287,7 @@ function declaredVerbs(engine: EngineSessionHandle): ReadonlySet<GrammarVerb> {
 
 /** The tabs an observation reports: two or more screens, the observed one among them; undefined otherwise. */
 function observedTabs(screens: EngineSnapshot['screens']): { readonly count: number; readonly active: number } | undefined {
-  if (screens === undefined) return undefined;
+  if (typeof screens !== 'object' || screens === null) return undefined;
   const { count, active } = screens;
   return Number.isSafeInteger(count) && count >= 2 && Number.isSafeInteger(active) && active >= 0 && active < count ? { count, active } : undefined;
 }

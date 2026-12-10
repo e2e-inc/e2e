@@ -862,7 +862,10 @@ byte budget. A valid empty tree may have a childless root and include
 screens are open: `count`, and `active`, the zero-based place of the screen
 `root` reads in the order [`screens.list`](#screens) gives them. Leave it out
 with one screen open; a single-screen engine, such as mobile, never sets it.
-The harness never lists screens to fill it in.
+The harness never lists screens to fill it in, so an engine that declares
+the `screens` group and leaves this out still gives the model `switch_tab`
+and `close_tab`, but no `tab N of M` line and no note that a tab opened.
+Available from `e2e` 0.27.0.
 
 `maskedRegionCount` is the number of regions masked in the screenshot; the
 harness checks that it covers every secure node. An engine asked for pixels

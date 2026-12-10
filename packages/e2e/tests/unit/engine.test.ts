@@ -403,6 +403,9 @@ describe('createHandleSession', () => {
       screens = malformed;
       expect((await session.observe(OP)).tabs).toBeUndefined();
     }
+    // A JavaScript engine can send null, which the type does not allow.
+    screens = null as unknown as EngineSnapshot['screens'];
+    expect((await session.observe(OP)).tabs).toBeUndefined();
     expect(listed).toBe(0);
   });
 
