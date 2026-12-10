@@ -75,6 +75,8 @@ export interface ClosingRecord {
  * whether it keeps a trace, which decides whether screens are taken at all.
  */
 export interface SessionPlan {
+  /** The attempt's id in the report, handed to `worker.open()` (`EngineOpenOptions.attemptId`). */
+  readonly attemptId: string;
   /** A saved session to restore: its name in the run's store, or a state an `@e2e-dev/core` session holds. */
   readonly session: string | RestoredState | undefined;
   readonly recordings: AttemptRecordings;
@@ -271,7 +273,7 @@ export class WorkerEngine {
         : await launch('resolving app.basicAuth', (launchSignal) => withAbort(this.resolveBasicAuth(session), launchSignal, cancelledError));
       await this.debug.time('session.launch', () =>
         launch(`opening a handle on engine ${engine.name}`, (launchSignal) =>
-          open(worker, { ...(basicAuth === undefined ? {} : { basicAuth }), signal: launchSignal }),
+          open(worker, { attemptId: plan.attemptId, ...(basicAuth === undefined ? {} : { basicAuth }), signal: launchSignal }),
         ),
       );
       if (sessionName !== undefined) {

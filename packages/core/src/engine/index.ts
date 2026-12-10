@@ -493,6 +493,13 @@ export interface EngineWorker<Extension extends AnyEngineExtension = AnyEngineEx
 /** Handed to `EngineWorker.open`. */
 export interface EngineOpenOptions {
   /**
+   * The id of the attempt the handle serves, the attempt's `id` in
+   * `report.json`. Name what the handle leases or records outside the
+   * machine by it, so the report finds it. Core passes it on every open;
+   * an engine opened another way generates its own when it is absent.
+   */
+  readonly attemptId?: string;
+  /**
    * Resolved HTTP Basic credentials for `app.origin`, when the target's app
    * declares `basicAuth`. The harness has already registered the password
    * and the base64 forms of `username:password` for redaction.
