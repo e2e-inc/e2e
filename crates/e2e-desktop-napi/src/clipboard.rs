@@ -113,7 +113,7 @@ impl Keeper {
         if !kept.holders.remove(&holder) || !kept.holders.is_empty() {
             return Ok(Released::Kept);
         }
-        let Some(kept) = self.0.take() else { return Ok(Released::Kept) };
+        let Some(mut kept) = self.0.take() else { return Ok(Released::Kept) };
         if !kept.written {
             return Ok(Released::Unchanged);
         }
@@ -121,6 +121,10 @@ impl Keeper {
             return Ok(Released::Replaced);
         }
         if !board.restore(&kept.contents) {
+            // Kept, so the holder's next release tries again: the failed restore's own clear is not a write to keep.
+            kept.count = board.change_count();
+            kept.holders.insert(holder);
+            self.0 = Some(kept);
             return Err(Failure::refused(codes::ACTION_FAILED, "the clipboard held before the session's Copy or Cut could not be put back"));
         }
         Ok(Released::Restored)
@@ -214,13 +218,13 @@ pub fn release(holder: u32) -> Outcome<Released> {
 #[cfg(test)]
 mod tests {
     use super::{Board, Contents, Keeper, Released, Wrote};
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     /// A pasteboard in memory: a change count and what it holds.
     #[derive(Default)]
     struct Fake {
         state: RefCell<(isize, Contents)>,
-        refuse: bool,
+        refuse: Cell<bool>,
     }
 
     impl Fake {
@@ -250,14 +254,12 @@ mod tests {
             self.state.borrow().1.clone()
         }
 
+        /// Clears, then writes `contents` unless it refuses, as the general pasteboard does.
         fn restore(&self, contents: &Contents) -> bool {
-            if self.refuse {
-                return false;
-            }
             let mut state = self.state.borrow_mut();
             state.0 += 1;
-            state.1 = contents.clone();
-            true
+            state.1 = if self.refuse.get() { Contents::default() } else { contents.clone() };
+            !self.refuse.get()
         }
     }
 
@@ -354,12 +356,16 @@ mod tests {
 
     #[test]
     fn says_so_when_the_pasteboard_takes_nothing_back() {
-        let board = Fake { refuse: true, ..Fake::holding("mine") };
+        let board = Fake::holding("mine");
         let mut keeper = Keeper::default();
         copy(&mut keeper, &board, 1, "session");
+        board.refuse.set(true);
         let failure = keeper.release(&board, 1).expect_err("refused");
         // The message names no content.
         assert!(!failure.message.contains("mine"));
-        assert_eq!(keeper.release(&board, 1).ok(), Some(Released::Kept));
+        // The holder's next release, at dispose, tries again.
+        board.refuse.set(false);
+        assert_eq!(keeper.release(&board, 1).ok(), Some(Released::Restored));
+        assert_eq!(board.text(), "mine");
     }
 }
