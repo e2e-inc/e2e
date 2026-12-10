@@ -420,7 +420,7 @@ web({ touchscreen: true }); // default: false
 
 | Throws | When |
 | --- | --- |
-| `INVALID_CONFIG` | A value that is not a boolean. |
+| `INVALID_CONFIG` | A value that is not a boolean, or `touchscreen: true` on a persistent context (`connect.reconnectEndpoint`, or a `scope: 'attempt'` provider). |
 
 #### `userAgent`
 
