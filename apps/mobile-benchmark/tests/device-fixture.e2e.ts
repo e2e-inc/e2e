@@ -60,6 +60,33 @@ test.describe('device fixture', () => {
     expect(await context.clipboard()).toBe(text);
   });
 
+  // An iOS app reads its locale when it launches, so the app is closed and
+  // opened again after setLocale. The Device section prints the locale the
+  // app launched in. The app ships English only, so iOS keeps its language
+  // and takes the region: fr-FR reaches it as en-FR. iOS only for now.
+  test('setLocale relaunches the app in the new locale', { platforms: ['ios'] }, async ({ context, screen }) => {
+    const locale = screen.getByTestId('locale');
+    await screen.getByTestId('tab-device').tap();
+    await expect(locale).toHaveText(/^locale: [a-z]{2,3}(-[A-Za-z0-9]+)*$/);
+    await expect(locale).not.toHaveText('locale: en-FR');
+    await context.setLocale('fr-FR');
+    await context.closeApp();
+    await openScenario(context, 'Control Inventory');
+    await screen.getByTestId('tab-device').tap();
+    await expect(locale).toHaveText('locale: en-FR');
+  });
+
+  // A file's tests run in order on one worker, so this one starts on the
+  // device the test above left in fr-FR, once e2e has restored its locale.
+  // It checks only that fr-FR is gone, and run alone (--grep, a rerun of
+  // failed tests) it proves nothing: one test can't hold two device handles.
+  test('the next test no longer runs in the locale setLocale set', { platforms: ['ios'] }, async ({ screen }) => {
+    const locale = screen.getByTestId('locale');
+    await screen.getByTestId('tab-device').tap();
+    await expect(locale).toHaveText(/^locale: [a-z]{2,3}(-[A-Za-z0-9]+)*$/);
+    await expect(locale).not.toHaveText('locale: en-FR');
+  });
+
   test('home leaves the app, openApp brings it back where it was', async ({ context, screen }) => {
     expect((await context.foregroundApp()).bundleId).toBe(APP_ID);
     await context.home();
