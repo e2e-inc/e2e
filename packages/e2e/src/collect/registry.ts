@@ -24,7 +24,7 @@ import { evaluatingModule } from './evaluating-module.ts';
 import { fixtureIdentities } from './fixture-identity.ts';
 import { checkParallel, checkParallelNesting, configuredParallel } from './parallel.ts';
 import type { EngineHandle } from '@e2e-dev/core/lib/engine/index';
-import type { FixtureScope } from '@e2e-dev/core/lib/types';
+import type { FixtureScope, TestFixtures } from '@e2e-dev/core/lib/types';
 import type { ConfigBase, ConfigFixtures, FixtureFn, InferredConfig, WorkerFixtures } from '../types/fixtures.ts';
 import { displayPath } from '@e2e-dev/core/lib/internal/paths';
 import { configSourceOf, type ActiveConfigContext } from '../config/config-identity.ts';
@@ -38,7 +38,6 @@ import type {
   SetupOptions,
   TestAPI,
   TestCase,
-  TestFixtures,
   TestHookFn,
   TestOptions,
   TestRegistrar,
@@ -1061,13 +1060,12 @@ function createTestAPI(
 export const test: TestAPI = createTestAPI([]);
 
 /**
- * Returns a `test` API tied to `config`, typed with the test and worker
- * fixtures of every target and service in `config`. Write the config with
+ * Returns a `test` API tied to `config`, typed with each target's `context`,
+ * `screen`, `app`, and configured `services`. Write the config with
  * `defineConfig` or `as const satisfies E2EConfig` so its target types are
- * inferred; a fixture that only some targets provide is typed as `undefined`
- * on the rest until narrowed by `platform`, a fixture check, or the test's
- * `platforms` option. Chain `.extend(...)` on the result to add custom
- * fixtures.
+ * inferred; engine-specific members live on `context` and narrow via
+ * `context.platform`, `platform`, or the test's `platforms` option. Chain
+ * `.extend(...)` on the result to add custom fixtures.
  */
 export function createTest<
   const Config extends { readonly targets: readonly { readonly engine: EngineHandle }[] } & InferredConfig<Config>,
@@ -1084,7 +1082,7 @@ export function createTest<
     if (passedPath !== undefined && realPath(passedPath) === realPath(active.configPath)) return;
     const loaded = displayPath(active.projectRoot, active.configPath);
     throw new CollectionError(
-      `a fixture created with createTest(config) does not match ${loaded}; run with the config file it imports, or keep variants in one config`,
+      `a fixture created with createTest(config) does not match ${loaded}; run with the config file it imports, import it with a plain path, and restart a process that already hit this error (or keep variants in one config)`,
     );
   };
   return createTestAPI([], checkConfig).extend<{}, {}, Config>();
