@@ -136,9 +136,9 @@ the review text only, so a human still owns GitHub approval:
 Because a `COMMENT` review does not clear a standing `CHANGES_REQUESTED` on
 GitHub, re-review every new head (or valid author answer). When the verdict
 moves to **Ship it: yes**, dismiss every open `CHANGES_REQUESTED` review
-you previously submitted on the PR (filter `GET .../reviews` by your login
-and `state == "CHANGES_REQUESTED"`) right after posting the `COMMENT`
-review:
+you previously submitted on the PR (paginate `GET .../reviews` with
+`gh api --paginate`, then filter by your login and
+`state == "CHANGES_REQUESTED"`) right after posting the `COMMENT` review:
 
 ```bash
 gh api repos/e2e-inc/e2e/pulls/<number>/reviews/<review_id>/dismissals \
