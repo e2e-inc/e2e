@@ -40,7 +40,7 @@ const MIN_TOUCH_SWIPE_PX = 12;
 /** Pause at the final swipe point before lifting so Chromium does not fling after return. */
 const SWIPE_SETTLE_MS = 60;
 
-/** Canonical modifier names tracked across `context.keyboard.down` / `up` so gesture modifiers never release caller-held keys. */
+/** Canonical modifier names tracked across `context.keyboard.down` / `up` matching Playwright's modifier bitmask so gesture modifiers preserve caller-held keys. */
 type CanonicalModifier = 'Shift' | 'Control' | 'Alt' | 'Meta';
 
 const HELD_BY_CALLER = new WeakMap<Page, Set<CanonicalModifier>>();
@@ -70,7 +70,7 @@ function canonicalModifier(key: string): CanonicalModifier | undefined {
   }
 }
 
-/** Records a caller's `context.keyboard.down` or `up` call so gesture modifiers preserve already-held keys. */
+/** Records a caller's `context.keyboard.down` or `up` call matching Playwright's modifier mask so gesture modifiers preserve held keys. */
 export function noteCallerKey(page: Page, key: string, down: boolean): void {
   const mod = canonicalModifier(key);
   if (mod === undefined) return;
@@ -234,18 +234,60 @@ function visiblePointInFrame(
 }
 
 /**
- * Page-side: maps a point inside an `<iframe>` into its parent frame's
- * viewport and verifies no overlay in the parent document intercepts it.
+ * Page-side: maps a point (and optional swipe end point) from an `<iframe>`'s
+ * content viewport into its parent frame's viewport — accounting for CSS
+ * transforms (scale, translate, rotate) on the iframe or its ancestors — and
+ * verifies no overlay in the parent document intercepts the mapped start point.
  */
 function hitTestFrameInParent(
   frameElement: Element,
-  point: { readonly x: number; readonly y: number },
-): { readonly ok: true; readonly x: number; readonly y: number } | { readonly ok: false; readonly reason: string } {
+  args: {
+    readonly x: number;
+    readonly y: number;
+    readonly endX?: number;
+    readonly endY?: number;
+  },
+):
+  | { readonly ok: true; readonly x: number; readonly y: number; readonly endX?: number; readonly endY?: number }
+  | { readonly ok: false; readonly reason: string } {
   if (!frameElement.isConnected) return { ok: false, reason: 'frame is detached' };
-  const rect = frameElement.getBoundingClientRect();
   const style = getComputedStyle(frameElement);
-  const px = rect.left + frameElement.clientLeft + (Number.parseFloat(style.paddingLeft) || 0) + point.x;
-  const py = rect.top + frameElement.clientTop + (Number.parseFloat(style.paddingTop) || 0) + point.y;
+  const offsetX = frameElement.clientLeft + (Number.parseFloat(style.paddingLeft) || 0);
+  const offsetY = frameElement.clientTop + (Number.parseFloat(style.paddingTop) || 0);
+
+  // Build the cumulative 2D/3D transform matrix of `frameElement` and its
+  // ancestors so local content coordinates map accurately even under CSS
+  // scale/rotate/translate transforms, then anchor the matrix's origin to
+  // `getBoundingClientRect()` (which includes scroll and layout offsets).
+  const chain: Element[] = [];
+  for (let el: Element | null = frameElement; el !== null; el = el.parentElement) chain.push(el);
+  let matrix = new DOMMatrix();
+  for (let i = chain.length - 1; i >= 0; i -= 1) {
+    const el = chain[i]!;
+    const t = getComputedStyle(el).transform;
+    if (t !== 'none' && t !== '') matrix = matrix.multiply(new DOMMatrix(t));
+  }
+  const elHtml = frameElement as HTMLElement;
+  const w = elHtml.offsetWidth;
+  const h = elHtml.offsetHeight;
+  const corners = [
+    matrix.transformPoint(new DOMPoint(0, 0)),
+    matrix.transformPoint(new DOMPoint(w, 0)),
+    matrix.transformPoint(new DOMPoint(0, h)),
+    matrix.transformPoint(new DOMPoint(w, h)),
+  ];
+  const minX = Math.min(...corners.map((c) => c.x));
+  const minY = Math.min(...corners.map((c) => c.y));
+  const rect = frameElement.getBoundingClientRect();
+  const mapPoint = (cx: number, cy: number): { readonly x: number; readonly y: number } => {
+    const mapped = matrix.transformPoint(new DOMPoint(offsetX + cx, offsetY + cy));
+    return { x: rect.left + (mapped.x - minX), y: rect.top + (mapped.y - minY) };
+  };
+
+  const mappedStart = mapPoint(args.x, args.y);
+  const mappedEnd = args.endX !== undefined && args.endY !== undefined ? mapPoint(args.endX, args.endY) : undefined;
+  const px = mappedStart.x;
+  const py = mappedStart.y;
   if (px < 0 || px >= window.innerWidth || py < 0 || py >= window.innerHeight) {
     return { ok: false, reason: 'element is outside of the viewport' };
   }
@@ -257,7 +299,11 @@ function hitTestFrameInParent(
   }
   let cur: Node | null = hit;
   while (cur !== null) {
-    if (cur === frameElement) return { ok: true, x: px, y: py };
+    if (cur === frameElement) {
+      return mappedEnd === undefined
+        ? { ok: true, x: px, y: py }
+        : { ok: true, x: px, y: py, endX: mappedEnd.x, endY: mappedEnd.y };
+    }
     cur =
       (cur instanceof Element ? cur.assignedSlot : null) ??
       cur.parentNode ??
@@ -321,27 +367,33 @@ export async function resolveActionableTouchPoint(
         }
         let x = result.x;
         let y = result.y;
-        const deltaX = result.endX === undefined ? undefined : result.endX - result.x;
-        const deltaY = result.endY === undefined ? undefined : result.endY - result.y;
+        let endX = result.endX;
+        let endY = result.endY;
         let frame = await handle.ownerFrame();
         while (frame !== null && frame.parentFrame() !== null) {
           const iframeEl = await frame.frameElement();
           try {
-            const parentHit = await iframeEl.evaluate(hitTestFrameInParent, { x, y });
+            const parentHit = await iframeEl.evaluate(hitTestFrameInParent, {
+              x,
+              y,
+              ...(endX === undefined || endY === undefined ? {} : { endX, endY }),
+            });
             if (!parentHit.ok) {
               lastReason = parentHit.reason;
               return undefined;
             }
             x = parentHit.x;
             y = parentHit.y;
+            endX = parentHit.endX;
+            endY = parentHit.endY;
           } finally {
             void iframeEl.dispose().catch(() => undefined);
           }
           frame = frame.parentFrame();
         }
         resolvedPoint = nearestPixel({ x, y });
-        if (deltaX !== undefined && deltaY !== undefined) {
-          resolvedEnd = nearestPixel({ x: x + deltaX, y: y + deltaY });
+        if (endX !== undefined && endY !== undefined) {
+          resolvedEnd = nearestPixel({ x: endX, y: endY });
         }
         return true;
       } catch (cause) {

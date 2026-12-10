@@ -38,6 +38,7 @@ const ROUTES: Record<string, string> = {
   </script>`,
   '/iframe-child': `<!doctype html><style>body{margin:0}</style><button style="width:120px;height:60px">Inside</button>${LISTEN}`,
   '/iframe-blocked': `<!doctype html><style>body{margin:0}</style><iframe src="/iframe-child" style="border:0;width:200px;height:120px"></iframe><div style="position:fixed;inset:0;background:rgba(0,0,0,0.5)">Overlay</div>`,
+  '/iframe-scaled': `<!doctype html><style>body{margin:0}</style><iframe src="/iframe-child" style="border:0;width:200px;height:120px;transform-origin:0 0;transform:translate(80px,40px) scale(0.5)"></iframe>`,
   '/rerender': `<!doctype html><div id="host"><button aria-label="Like" style="width:120px;height:60px">Like</button></div><script>
     window.clicks = 0;
     document.getElementById('host').addEventListener('click', () => {
@@ -274,6 +275,13 @@ describe('web({ touchscreen })', () => {
       code: 'ACTION_FAILED',
       message: expect.stringContaining('intercepts pointer events'),
     });
+
+    await session.app.open('/iframe-scaled');
+    await session.screen.frameLocator('iframe').getByRole('button', 'Inside').doubleTap();
+    const iframeEvents = await session.screen.evaluate<string[]>(
+      'document.querySelector("iframe").contentWindow.events',
+    );
+    expect(iframeEvents).toContain('dblclick');
   });
 
   it('does not retry or chase a control that re-renders or moves during doubleTap / multiTap', async () => {
