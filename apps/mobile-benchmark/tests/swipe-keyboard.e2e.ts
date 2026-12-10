@@ -6,8 +6,8 @@
 
 import { expect, openScenario, test } from './fixtures.ts';
 
-test('swipe a results list while the keyboard is up', async ({ app, device, screen }) => {
-  await openScenario({ app, device, screen }, 'Debounced Search');
+test('swipe a results list while the keyboard is up', async ({ context, screen }) => {
+  await openScenario(context, 'Debounced Search');
   await screen.getByTestId('search-input').fill('e');
   await expect(screen.getByTestId('result-Echo Environment')).toBeVisible();
   await screen.getByTestId('search-results').swipe({ direction: 'up' });
