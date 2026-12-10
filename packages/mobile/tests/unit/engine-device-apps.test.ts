@@ -789,6 +789,7 @@ describe('context apps and settings', () => {
     expect(restart).toEqual(notInstalled('open'));
     expect(restart?.message).not.toContain('Run install');
     await expect(device.openApp('Settings', { relaunch: true })).rejects.toEqual(notInstalled('open'));
+    await expect(device.openLink('https://example.com/verify', { app: 'Settings' })).rejects.toEqual(notInstalled('open'));
     h.fake.respond('settings.update', missing);
     await expect(device.setPermission('camera', 'grant')).rejects.toEqual(notInstalled('permission camera grant for'));
     await expect(h.handle.reset!(operation())).rejects.toEqual(notInstalled('clear app state of'));
