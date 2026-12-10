@@ -81,8 +81,7 @@ async function withTwoTabs(browser: 'chromium' | 'firefox' = 'chromium') {
 }
 
 describe('browser step records', () => {
-  async function launchBrowserFixture() {
-    const fake = fakeBrowser();
+  async function launchBrowserFixture(fake = fakeBrowser()) {
     withPages(fake);
     vi.mocked(launchBrowser).mockResolvedValue(fake.browser);
     return launch(bidi({ executablePath: process.execPath }), { app: { url: 'http://localhost/' } });
@@ -109,13 +108,23 @@ describe('browser step records', () => {
   });
 
   it('records the viewport only when the resize succeeds', async () => {
-    await using host = await launchBrowserFixture();
+    const fake = fakeBrowser();
+    await using host = await launchBrowserFixture(fake);
     const session = await host.newSession();
-    await session.context.setViewport({ width: 640, height: 480 });
+    const size = { width: 640, height: 480 };
+    const resize = session.context.setViewport(size);
+    size.width = 800;
+    await resize;
+    expect(fake.calls('browsingContext.setViewport').at(-1)?.params['viewport']).toEqual({ width: 640, height: 480 });
+    await expect(session.context.setViewport(null as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     await expect(session.context.setViewport({ width: -1, height: 480 })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    fake.answers.set('browsingContext.setViewport', () => ({ error: 'unsupported operation' }));
+    await expect(session.context.setViewport({ width: 800, height: 600 })).rejects.toThrow();
     const { steps } = sessionInternals(session).attempt;
     expect(steps.all().map(({ api, status, viewport }) => [api, status, viewport])).toEqual([
       ['context.setViewport', 'passed', { width: 640, height: 480, scale: 1 }],
+      ['context.setViewport', 'failed', undefined],
+      ['context.setViewport', 'failed', undefined],
       ['context.setViewport', 'failed', undefined],
     ]);
   });

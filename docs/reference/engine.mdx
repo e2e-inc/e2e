@@ -2290,7 +2290,7 @@ The last three parameters are types only, with no member behind them:
 #### Steps
 
 `step(options, run)` builds a member that records one step per call. The step
-opens before any engine code runs, so attachments and failures from
+opens before `run` starts, so attachments and failures from
 synchronous and asynchronous work land on it. `run` receives an
 [`EngineCall`](#enginecall) bounded by the step's budget, then the member's
 arguments.
@@ -2322,6 +2322,11 @@ export interface EngineStepOptions<Args extends unknown[]> {
 | `timeout` | `'action'`, `'assertion'`, `'test'`, milliseconds, `false`, or a function of the arguments returning one, such as `(url, options) => options?.timeout ?? 'test'` | `'action'` |
 | `verifies` | `boolean` | `true` for assertions |
 
+- When the caller invokes the step, core reads `viewport` and copies only
+  `width`, `height`, and `scale`. A successful step records the copy if both
+  dimensions are positive integers and the scale is a finite positive number.
+  If the callback throws or returns an invalid viewport, the step runs without
+  viewport metadata.
 - `name` is the step's API name in reports and traces. Anything else is
   `INVALID_CONFIG` when `step` is called.
 - `timeout: false` means the step owns its deadline; only the running

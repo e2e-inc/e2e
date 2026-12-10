@@ -21,6 +21,7 @@ import {
   type EngineStepFactory,
   type Expectable,
   type Locator,
+  type ViewportSize,
 } from '@e2e-dev/core/engine';
 import { waitDeadline, type Budget } from './budget.ts';
 import { cookieMatchesUrl, cookieUrlsLabel, resolveCookieUrl, resolveCookieUrls, validateCookies } from './cookies.ts';
@@ -190,6 +191,15 @@ export function createBrowser(surface: BidiSurface, step: EngineStepFactory, res
       await run(shown(call), call);
     });
 
+  const resize = step<[size: ViewportSize], void>(
+    { name: 'context.setViewport', viewport: (size) => ({ ...size, scale: 1 }) },
+    async (call, size) => {
+      if (!isSize(size)) throw new TestError('INVALID_ARGUMENT', 'context.setViewport takes { width, height }, whole CSS pixels above 0');
+      surface.failOnDialog();
+      await surface.resize(size, call);
+    },
+  );
+
   const members: Omit<BidiBrowser, 'name' | 'version' | keyof Expectable<BidiBrowserExpectation>> = {
     ...pageMembers(surface, step, resolveUrl, 'context'),
     reload: navigation('reload', (tab, call) => surface.reload(tab, call)),
@@ -256,11 +266,7 @@ export function createBrowser(surface: BidiSurface, step: EngineStepFactory, res
       const all = await surface.cookies(call);
       await surface.clearCookies(all.filter((cookie) => cookieFilterMatches(options, cookie)), call);
     }),
-    setViewport: step({ name: 'context.setViewport', viewport: (size) => ({ width: size.width, height: size.height, scale: 1 }) }, async (call, size: { width: number; height: number }) => {
-      if (!isSize(size)) throw new TestError('INVALID_ARGUMENT', 'context.setViewport takes { width, height }, whole CSS pixels above 0');
-      surface.failOnDialog();
-      await surface.resize({ width: size.width, height: size.height }, call);
-    }),
+    setViewport: (size) => resize(typeof size === 'object' && size !== null ? { width: size.width, height: size.height } : size),
     // A step, so the registration is recorded as `context.onDialog`.
     onDialog: step({ name: 'context.onDialog' }, async (_call, handler: DialogHandler) => {
       if (handler !== 'accept' && handler !== 'dismiss' && typeof handler !== 'function') {

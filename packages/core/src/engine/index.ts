@@ -909,7 +909,7 @@ export interface EngineStepOptions<Args extends unknown[]> {
   readonly kind?: 'resource' | 'assertion';
   /** The step's label in reports and traces. */
   readonly label?: (...args: Args) => string;
-  /** The viewport to record after the step succeeds. */
+  /** Read at invocation. A successful step records positive integer dimensions and a finite positive scale. */
   readonly viewport?: (...args: Args) => { readonly width: number; readonly height: number; readonly scale: number } | undefined;
   /**
    * The step's budget: one of the harness's (`action` by default), a number
