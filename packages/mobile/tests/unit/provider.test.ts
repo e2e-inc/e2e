@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { AppError } from 'agent-device';
 import { ConfigurationError, type OperationContext, type ProviderRecordContext, type ProviderRecording, type ProviderRecordingResult, type ProviderRecordingStopContext } from '@e2e-dev/core/engine';
 import type { DeviceLease, DeviceProvider, DeviceReleaseContext, DeviceRequest } from '../../src/provider.ts';
 import { installedPackage } from '../../src/lease/package.ts';
@@ -215,6 +216,33 @@ describe('device provider', () => {
     expect(cloud.releaseContexts.map((releaseContext) => releaseContext.timeoutMs)).toEqual([5_000]);
   });
 
+  it('closes a leased session it was allowed to keep, and fails the dispose, when a device locale cannot be put back', async () => {
+    const cloud = provider();
+    const runner = harness({ device: cloud.impl });
+    const prepared = await runner.prepare(prepareInfo({}, 1));
+    const worker = harness({ device: cloud.impl });
+    worker.fake.respond('settings.update', (args) => {
+      const { state } = args as { state: string };
+      if (state === 'en-GB') throw new AppError('COMMAND_FAILED', 'simctl spawn failed');
+      return { locale: state, previousLocale: 'en-GB' };
+    });
+    await boot(worker, 'ios', 0, prepared?.env ?? {});
+    await worker.surface.setLocale('fr-FR', new AbortController().signal);
+    await expect(worker.engine.endAttempt!({ signal: new AbortController().signal, timeoutMs: 5_000 })).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    await expect(
+      worker.engine.dispose!({ signal: new AbortController().signal, timeoutMs: 5_000, reuseSignal: new AbortController().signal }),
+    ).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    // The replacement cannot take the restore over, so it gets no session that looks clean.
+    expect(worker.fake.calls.map((call) => [call.method, (call.args as { state?: string } | undefined)?.state])).toEqual([
+      ['devices.boot', undefined],
+      ['settings.update', 'fr-FR'],
+      ['settings.update', 'en-GB'],
+      ['settings.update', 'en-GB'],
+      ['sessions.close', undefined],
+    ]);
+    await runner.engine.finish!(finishInfo());
+  });
+
   it.each(['missing', 'revoked'] as const)('closes a leased session when reuse permission is %s', async (permission) => {
     const cloud = provider();
     const runner = harness({ device: cloud.impl });
@@ -333,6 +361,37 @@ describe('device provider', () => {
     const worker = harness({ device: scoped });
     await boot(worker, 'ios', 0, { [variable]: handed[variable] });
     expect(worker.connections.map((connection) => connection?.client)).toEqual([scope]);
+  });
+
+  it.each([
+    ['android', 'browserstack', [] as unknown[][]],
+    ['android', 'testmu', [] as unknown[][]],
+    ['android', 'revyl', [] as unknown[][]],
+    ['ios', 'browserstack', [['interactions.type', { text: '\b' }]]],
+    ['android', 'limrun', [['interactions.type', { text: '\b' }]]],
+  ] as const)('on %s, Backspace on a device %s leases through agent-device sends %j', async (platform, leaseProvider, sent) => {
+    const cloud: DeviceProvider = {
+      name: 'cloud',
+      async acquire() {
+        return { id: 'l-0', client: { leaseProvider, leaseBackend: platform === 'ios' ? 'ios-instance' : 'android-instance' } };
+      },
+      async release() {},
+    };
+    const h = harness({ platform, device: cloud });
+    await h.prepare({ ...prepareInfo({}, 1), targetName: platform });
+    await boot(h, platform, 0);
+    await h.engine.startAttempt!({ attemptId: 'a1', artifactsDir: '', signal: new AbortController().signal, resolveSecret: noSecrets, ...ignoreTrace });
+    const operation: OperationContext = { signal: new AbortController().signal, timeoutMs: 30_000, runId: 'run-1', attemptId: 'a1', origin: 'test' };
+    const before = h.fake.calls.length;
+    const pressed = h.engine.keyboard!.press('Backspace', operation);
+    // A WebDriver session types the \b as text, so Android refuses it there;
+    // Limrun reaches its Android instances over adb, where \b deletes.
+    if (sent.length === 0) {
+      await expect(pressed).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining(`leased from ${leaseProvider}`) });
+    } else {
+      await pressed;
+    }
+    expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual(sent);
   });
 
   it('refuses a lease that names neither a daemon nor client configuration, or a client with reserved keys, and still releases it', async () => {
@@ -649,7 +708,7 @@ describe('device provider recording', () => {
   it('keeps the agent-device recording for a provider without record', async () => {
     const worker = await leasedWorker(provider().impl);
     await worker.engine.artifacts!.startVideo!(operation());
-    expect(worker.fake.lastArgs('recording.record')).toEqual({ platform: 'ios', device: 'sim-0', action: 'start', path: path.join(artifactsDir, 'video', 'video.mp4'), quality: 'medium', recordingScope: 'device' });
+    expect(worker.fake.lastArgs('recording.record')).toEqual({ platform: 'ios', device: 'sim-0', action: 'start', path: path.join(artifactsDir, 'video', 'video.mp4'), quality: 'medium', recordingScope: 'device', hideTouches: true });
     await worker.engine.artifacts!.stopVideo!(operation());
     expect(records(worker)).toHaveLength(2);
   });

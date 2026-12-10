@@ -37,10 +37,18 @@ describe.each(schemas)('%s schema', (name) => {
         expect.arrayContaining([
           expect.objectContaining({ instancePath: '/run/durationMs', keyword: 'minimum' }),
           expect.objectContaining({ instancePath: '/run/shard/index', keyword: 'minimum' }),
+          expect.objectContaining({ instancePath: '/run/ci/provider', keyword: 'minLength' }),
+          expect.objectContaining({ instancePath: '/run/ci', keyword: 'dependentRequired' }),
+          expect.objectContaining({ instancePath: '/run/ci/attempt', keyword: 'minimum' }),
           expect.objectContaining({ instancePath: '/run/merge/shardDurationMs', keyword: 'minimum' }),
           expect.objectContaining({ instancePath: '/run/merge/shards/0/index', keyword: 'minimum' }),
+          expect.objectContaining({ instancePath: '/run/systemLoad/workers', keyword: 'minimum' }),
+          expect.objectContaining({ instancePath: '/run/systemLoad/saturatedPercent', keyword: 'maximum' }),
+          expect.objectContaining({ instancePath: '/run/systemLoad/warning', keyword: 'minLength' }),
           expect.objectContaining({ instancePath: '/run/results/0/skip/otherShard', keyword: 'const' }),
           expect.objectContaining({ keyword: 'minimum', instancePath: expect.stringMatching(/\/steps\/\d+\/parent$/) }),
+          // A tool's output no longer makes a typed value this run's data: a changed output ends the replay instead.
+          expect.objectContaining({ instancePath: '/run/results/0/attempts/0/steps/1/cache/derived', keyword: 'enum', params: { allowedValues: ['pixels', 'whole-node', 'minted-token', 'date'] } }),
         ]),
       );
     }
@@ -82,6 +90,9 @@ describe.each(schemas)('%s schema', (name) => {
         expect.arrayContaining([
           expect.objectContaining({ instancePath: '', keyword: 'required', params: { missingProperty: 'platform' } }),
           expect.objectContaining({ instancePath: '/methods', keyword: 'contains' }),
+          // `screens/list` alone: `screens/activate` and `screens/close` are missing.
+          expect.objectContaining({ instancePath: '/methods', schemaPath: expect.stringMatching(/methods\/allOf\/1\/contains$/) }),
+          expect.objectContaining({ instancePath: '/methods', schemaPath: expect.stringMatching(/methods\/allOf\/2\/contains$/) }),
           expect.objectContaining({ instancePath: '/fileApps', keyword: 'type' }),
           expect.objectContaining({ instancePath: '/fullPageScreenshots', keyword: 'type' }),
           expect.objectContaining({ instancePath: '/actions/1', keyword: 'enum' }),
@@ -102,6 +113,16 @@ describe.each(schemas)('%s schema', (name) => {
       expect(manifest.selectsDevice).toBe(true);
       manifest.methods = manifest.methods.filter((method) => method !== 'lifecycle/prepare');
       expect(validate(manifest)).toBe(false);
+    });
+
+    it('takes screens only with observe, and list, activate, and close together', () => {
+      const manifest = (...screens: string[]) => ({ name: 'web', version: '0.1.0', spiVersion: 1, platform: 'web', methods: ['engine/observe', ...screens] });
+      expect(validate(manifest('screens/list', 'screens/activate', 'screens/close'))).toBe(true);
+      expect(validate(manifest('screens/list', 'screens/activate', 'screens/close', 'screens/open'))).toBe(true);
+      for (const partial of [['screens/list'], ['screens/open'], ['screens/list', 'screens/activate'], ['screens/activate', 'screens/close', 'screens/open']]) {
+        expect(validate(manifest(...partial)), partial.join(' ')).toBe(false);
+      }
+      expect(validate({ ...manifest(), methods: ['screens/list', 'screens/activate', 'screens/close'] })).toBe(false);
     });
 
     it('rejects fullPageScreenshots without artifacts/screenshot', () => {
@@ -294,6 +315,27 @@ describe.each(schemas)('%s schema', (name) => {
       expect(validate(report)).toBe(false);
     });
 
+    it('takes target-unavailable as the skip cause of an unselected result, and never with a filter', () => {
+      const report = readJson('fixtures', 'report-v1.valid.json') as {
+        run: { results: { selected: boolean; skip?: Record<string, unknown> }[] };
+      };
+      const offTarget = report.run.results.find((result) => result.skip?.['cause'] === 'target-unavailable')!;
+      expect(offTarget).toMatchObject({ selected: false, status: 'skipped', attempts: [] });
+      expect(validate(report)).toBe(true);
+      offTarget.skip!['filter'] = 'areas';
+      expect(validate(report)).toBe(false);
+
+      const invalid = readJson('fixtures', 'report-v1.invalid.json') as {
+        run: { results: { skip?: Record<string, unknown> }[] };
+      };
+      const index = invalid.run.results.findIndex((result) => result.skip?.['cause'] === 'target-unavailable');
+      expect(invalid.run.results[index]!.skip).toMatchObject({ filter: 'areas' });
+      validate(invalid);
+      expect(validate.errors).toEqual(
+        expect.arrayContaining([expect.objectContaining({ instancePath: `/run/results/${index}/skip/cause`, keyword: 'const' })]),
+      );
+    });
+
     it('takes todo as a skip cause only on a plain test result with no attempts', () => {
       const report = readJson('fixtures', 'report-v1.valid.json') as {
         run: { results: Record<string, unknown>[] };
@@ -453,6 +495,36 @@ describe.each(schemas)('%s schema', (name) => {
       delete cache.reason;
       delete (cache as { derived?: string }).derived;
       expect(validate(report)).toBe(false);
+    });
+
+    it('bounds run.systemLoad and a merged shard\'s systemLoad, and keeps both optional', () => {
+      const report = readJson('fixtures', 'report-v1.valid.json') as {
+        run: { systemLoad?: Record<string, unknown>; merge: { shards: { systemLoad?: Record<string, unknown> }[] } };
+      };
+      const load = report.run.systemLoad!;
+      const shardLoad = report.run.merge.shards[1]!.systemLoad!;
+      expect(validate(report)).toBe(true);
+      const cases: [() => void, () => void][] = [
+        [() => (load['cpus'] = 0), () => (load['cpus'] = 2)],
+        [() => (load['samples'] = 0), () => (load['samples'] = 1)],
+        [() => (load['peakCpuPercent'] = 101), () => (load['peakCpuPercent'] = 100)],
+        [() => (load['peakEventLoopDelayMs'] = 1.5), () => (load['peakEventLoopDelayMs'] = 2)],
+        [() => (load['peakMemoryPercent'] = -1), () => delete load['peakMemoryPercent']],
+        [() => (load['peakCgroupThrottledPercent'] = 101), () => delete load['peakCgroupThrottledPercent']],
+        [() => (load['warning'] = 'x'.repeat(1025)), () => (load['warning'] = 'x'.repeat(1024))],
+        [() => (load['extra'] = true), () => delete load['extra']],
+        [() => delete load['saturatedPercent'], () => (load['saturatedPercent'] = 0)],
+        [() => (shardLoad['workers'] = 0), () => (shardLoad['workers'] = 1)],
+      ];
+      for (const [breakIt, fixIt] of cases) {
+        breakIt();
+        expect(validate(report), JSON.stringify({ load, shardLoad })).toBe(false);
+        fixIt();
+        expect(validate(report)).toBe(true);
+      }
+      delete report.run.systemLoad;
+      delete report.run.merge.shards[1]!.systemLoad;
+      expect(validate(report)).toBe(true);
     });
 
     it('validates run.merge provenance and rejects empty or malformed shards', () => {

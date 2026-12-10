@@ -28,9 +28,9 @@ export interface WorkerFixtures {
   /** The target's platform label: `web`, `ios`, `android`, or an engine's own string. */
   readonly platform: string;
   /**
-   * Values yielded by the config's `services`, keyed by name. Each worker, each
-   * `e2e mcp` session, and each `openHost` host receives a copy of the data
-   * (sessions on one host share the same copy). Each function becomes an async
+   * Values yielded by the config's `services`, keyed by name. Each worker and
+   * each `e2e mcp` session receives a copy of the data. Each function becomes
+   * an async
    * function called in the process that started the services.
    */
   readonly services: Readonly<Record<string, unknown>>;
@@ -151,7 +151,9 @@ export type PickEach<Worker, Names extends PropertyKey> = Worker extends unknown
  * is typed as `undefined`, like its runtime value.
  *
  * Engine fixtures, `app`, and `screen` are worker fixtures on a target
- * whose engine has `isolation: 'worker'`, and test fixtures otherwise.
+ * whose engine has `isolation: 'worker'`, and test fixtures otherwise. A
+ * core test fixture an engine types more narrowly (`context` on a device)
+ * stays in the test half on every target.
  * The test half has them on every target, so a test still gets `app` and
  * `screen` from a pair of members that a `string` platform keeps.
  * `platform` is in both halves, so an intersection of members with
@@ -163,9 +165,18 @@ export type ConfigFixtures<Config, Half extends FixtureScope, Handle = ConfigEng
   : Handle extends EngineHandle<infer Fixtures, infer Platform, infer Isolation>
     ? { readonly platform: Platform }
       & (Half extends 'worker' ? { readonly services: ConfigServices<Config> } : {})
-      & (Half extends ([Isolation] extends ['worker'] ? FixtureScope : 'test') ? Pick<TestFixtures, 'app' | 'screen'> & Fixtures : {})
+      & (Half extends ([Isolation] extends ['worker'] ? FixtureScope : 'test')
+        ? Pick<TestFixtures, 'app' | 'screen'> & (Half extends 'test' ? Fixtures : OmitEach<Fixtures, CoreTestFixtureNames>)
+        : {})
       & { readonly [Name in Exclude<ConfigFixtureNames<ConfigEngines<Config>>, keyof Fixtures>]?: undefined }
     : never;
+
+/**
+ * The core fixtures that are test fixtures on every engine (`agent`,
+ * `context`, `request`): an engine's isolation moves `app` and `screen` to
+ * the worker, never these.
+ */
+type CoreTestFixtureNames = Exclude<keyof TestFixtures, keyof WorkerFixtures | 'app' | 'screen'>;
 
 /**
  * `Base` without the fixtures that `ConfigFixtures` types per target. Without

@@ -18,8 +18,6 @@ import path from 'node:path';
 import { formatPinnedRef, type CaptureSnapshotResult } from 'agent-device';
 import {
   EngineError,
-  KEY_NAMES,
-  parseKey,
   raceAbort,
   rejectUnknownKeys,
   stopProviderRecording,
@@ -68,13 +66,14 @@ import {
   type ProjectedNode,
   type ProjectedSnapshot,
 } from './nodes.ts';
-import { keyboardDragStart, keyboardShownIn, type KeyboardUnknown } from './keyboard.ts';
+import { deletesFromNode, describeField, keyboardDragStart, keyboardShownIn, sendSoftKey, softKey, typesIntoNode, type KeyboardUnknown, type SoftKey } from './keyboard.ts';
 import { DEVICE_PERMISSIONS, type AgentDeviceClient, type ClientFactory, type DevicePermission, type LaunchPermissions, type MobileOptions, type MobilePlatform, type PermissionState } from './options.ts';
 import { maskPng } from './png.ts';
 import { above, clipTo, dragToEdge, EDGE_DIRECTION, regionSignature } from './scroll-to.ts';
 import { mobileDoctor } from './doctor.ts';
 import { deviceLabel, deviceSelection, pinnedApp, type DeviceSelection, type SlotBinding } from './bindings.ts';
 import { assertAppId } from './links.ts';
+import { previousLocale, requireLocale } from './locale.ts';
 import { bootRequest, DevicePool } from './pool.ts';
 import { recordLease, travelledLease, type DeviceLease, type RecordingDeviceProvider } from './provider.ts';
 import {
@@ -196,6 +195,14 @@ function measuredKeyboard(raw: RawSnapshot): boolean | undefined {
   if (raw.keyboard?.kind === 'absent') return false;
   return undefined;
 }
+
+/**
+ * agent-device lease providers whose Android devices take text through the
+ * provider's own backend, not agent-device's adb, so a typed `\b` never
+ * becomes the delete key: BrowserStack and TestMu AI type over WebDriver,
+ * and Revyl enters text only at a point.
+ */
+const NO_ADB_TEXT_PROVIDERS: ReadonlySet<string> = new Set(['browserstack', 'testmu', 'revyl']);
 
 /**
  * Whether a capture shows the soft keyboard, by {@link keyboardShownIn}: a
@@ -477,16 +484,17 @@ function interactiveSnapshots(snapshot: MobileOptions['snapshot']): boolean {
 
 /**
  * Resolves the `videoTouches` option to whether recordings hide the touch
- * overlay; `'false'` used to draw the touches as if unset.
+ * overlay, which they do unless it is `true`. Anything but a boolean is
+ * refused: `'true'` would otherwise read as unset.
  */
 function hideTouches(videoTouches: MobileOptions['videoTouches']): boolean {
   if (videoTouches !== undefined && typeof videoTouches !== 'boolean') {
     throw new ConfigurationError('INVALID_CONFIG', `mobile: \`videoTouches\` must be true or false, got ${JSON.stringify(videoTouches)}`);
   }
-  return videoTouches === false;
+  return videoTouches !== true;
 }
 
-/** Calls one of the harness's trace hooks; a hook that throws, or one an older harness lacks, never fails the device's work. */
+/** Calls one of the harness's trace hooks; a hook that throws never fails the device's work. */
 function tellHarness(call: () => void): void {
   try {
     call();
@@ -529,6 +537,15 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private bound: BoundDevice | undefined;
   /** How this worker's device records through its provider: set in init when the pool's provider records and the slot rides one of its leases. */
   private leaseRecorder: LeaseRecorder | undefined;
+  /**
+   * The device locale to put back when the attempt ends, from the first
+   * `device.setLocale` that changed it: what agent-device reported the
+   * device held before, `null` for none. Kept until a restore succeeds, so
+   * a failed one is tried again before the next attempt starts.
+   */
+  private localeToRestore: { readonly locale: string | null } | undefined;
+  /** `settings locale` changes still pending, including one its caller abandoned past its budget. */
+  private readonly localeChanges = new Set<Promise<unknown>>();
   /**
    * SDK requests still pending, including uncancelled commands abandoned
    * by their caller. Cancelled press promises can settle before native
@@ -703,6 +720,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       throw invalidState('an attempt is already running on this agent-device engine');
     }
     await this.settleInflight(context.signal);
+    // A restore the last attempt's end could not make is made before this
+    // attempt runs: a failure here fails the launch, not a test that never
+    // asked for another locale.
+    await this.restoreLocale(context.signal);
     const recording = this.recording;
     if (recording?.kind === 'screen') {
       await this.command('reset video recording', (client) => client.sessions.close(), context.signal);
@@ -720,7 +741,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.located.clear();
     this.screenSink = context.screen;
     const device = deviceLabel(this.device);
-    tellHarness(() => context.environment?.({ platform: this.options.platform, ...(device === undefined ? {} : { device }) }));
+    tellHarness(() => context.environment({ platform: this.options.platform, ...(device === undefined ? {} : { device }) }));
   }
 
   async endAttempt(context: EngineCleanupContext): Promise<void> {
@@ -740,16 +761,65 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       await this.settleInflight(context.signal).catch(() => undefined);
       await this.stopScreenRecording(dangling, context.signal).catch(() => undefined);
     }
+    await this.restoreLocale(context.signal);
+  }
+
+  /**
+   * Sets the whole device's language and region through agent-device's
+   * `settings locale`. The locale it replaced is kept for `restoreLocale`
+   * the first time, inside the tracked request, so a change that lands
+   * after its caller gave up is still put back. It counts as an action:
+   * Android redraws a running app in the new language at once.
+   */
+  async setLocale(locale: unknown, signal: AbortSignal): Promise<void> {
+    const tag = requireLocale(locale);
+    await this.screenCommand(
+      'device.setLocale',
+      (client) => {
+        const change = client.settings.update({ ...this.selection(), setting: 'locale', state: tag }).then((result) => {
+          this.localeToRestore ??= { locale: previousLocale(result) };
+          return result;
+        });
+        this.localeChanges.add(change);
+        const settled = (): void => {
+          this.localeChanges.delete(change);
+        };
+        change.then(settled, settled);
+        return change;
+      },
+      signal,
+    );
+  }
+
+  /**
+   * Puts back the locale the device held before the first `device.setLocale`
+   * since the last restore; `reset` when agent-device reported none. A
+   * change still pending settles first, so it cannot land after the
+   * restore, and its locale is the one kept.
+   */
+  private async restoreLocale(signal: AbortSignal): Promise<void> {
+    if (this.localeChanges.size > 0) {
+      await raceAbort(Promise.allSettled(this.localeChanges), signal, 'settling a device locale change');
+    }
+    const restore = this.localeToRestore;
+    if (restore === undefined || this.client === undefined) return;
+    await this.command(
+      'restore the device locale',
+      (client) => client.settings.update({ ...this.selection(), setting: 'locale', state: restore.locale ?? 'reset' }),
+      signal,
+    );
+    if (this.localeToRestore === restore) this.localeToRestore = undefined;
   }
 
   // --- video ---
 
   /**
-   * Asks the device to record its screen into the attempt directory. Taps stay
-   * visible in the recording (agent-device's touch indicator), which is the
-   * closest a phone comes to a cursor, unless `videoTouches` is `false`. A
-   * device provider that records its devices records the attempt instead,
-   * when the slot rides one of its leases.
+   * Asks the device to record its screen into the attempt directory. The
+   * recording is the plain screen unless `videoTouches` is `true`: agent-device
+   * draws its touch indicator while the recording stops, a pass that counts
+   * against the attempt's cleanup budget and is wasted on a video the run
+   * then discards. A device provider that records its devices records the
+   * attempt instead, when the slot rides one of its leases.
    */
   async startVideo(operation: OperationContext): Promise<void> {
     const attempt = this.attempt;
@@ -860,6 +930,18 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   async dispose(context: EngineCleanupContext & { readonly reuseSignal?: AbortSignal }): Promise<void> {
+    // The last chance to put back a locale a failed restore left set: the
+    // next worker on this slot would start in it. Half the budget, so the
+    // session still gets time to close. A replacement worker cannot take the
+    // restore over, so a failure keeps no session for one and is the
+    // worker's run error once the session is closed.
+    let restoreFailure: { readonly cause: unknown } | undefined;
+    if (this.localeToRestore !== undefined || this.localeChanges.size > 0) {
+      const half = AbortSignal.any([context.signal, AbortSignal.timeout(Math.max(0, Math.floor(context.timeoutMs / 2)))]);
+      await this.restoreLocale(half).catch((cause: unknown) => {
+        restoreFailure = { cause };
+      });
+    }
     const client = this.client;
     const recording = this.recording;
     this.client = undefined;
@@ -871,6 +953,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.appIdentity = undefined;
     this.installedApp = undefined;
     this.knownViewport = undefined;
+    // A restore that failed above is thrown below; the next init may bind another device.
+    this.localeToRestore = undefined;
     let closing: Promise<void> | undefined;
     const close = (): void => {
       if (client === undefined) return;
@@ -880,7 +964,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     };
     const reuse = context.reuseSignal;
     reuse?.addEventListener('abort', close, { once: true });
-    const canKeepSession = this.device?.leaseId !== undefined && recording?.kind !== 'screen' && reuse !== undefined && !reuse.aborted;
+    const canKeepSession = restoreFailure === undefined && this.device?.leaseId !== undefined && recording?.kind !== 'screen' && reuse !== undefined && !reuse.aborted;
     if (!canKeepSession) close();
     try {
       const stopping = recording?.kind === 'lease' ? this.stopLeaseRecording(recording, context.signal).catch(() => undefined) : undefined;
@@ -891,6 +975,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     } finally {
       reuse?.removeEventListener('abort', close);
     }
+    if (restoreFailure !== undefined) throw restoreFailure.cause;
   }
 
   /**
@@ -1775,33 +1860,44 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /**
-   * Keys on a touch surface, in the contract's key grammar: `Enter` submits
-   * through the soft keyboard, `Space` and any single character are typed
-   * into the focused field. agent-device exposes no key event bus, so
-   * modifiers and the other named keys (`Escape`, `Tab`, `Backspace`, the
-   * arrows) have nothing to land on and are refused.
+   * {@link softKey} on this device. On Android, the typed `\b` becomes
+   * `KEYCODE_DEL` only through agent-device's adb backend. The cloud
+   * providers in {@link NO_ADB_TEXT_PROVIDERS} take text through their own
+   * backend instead (a WebDriver session inserts the character, and Revyl
+   * types only at a point), so Backspace is refused there before anything is
+   * sent. Limrun reaches its Android instances over adb, so it keeps it.
    */
-  private async pressKey(client: AgentDeviceClient, entry: NodeBinding, key: string, settle: SettleOptions, input: InputBudget): Promise<unknown> {
-    const parsed = parseKey(key);
-    if (parsed === undefined) {
+  private softKey(key: string): SoftKey {
+    const sent = softKey(key);
+    const provider = this.device?.client?.leaseProvider;
+    if (sent.kind === 'delete' && this.options.platform === 'android' && provider !== undefined && NO_ADB_TEXT_PROVIDERS.has(provider)) {
       throw unsupported(
-        `"${key}" is not a key: press takes one key in the form [Modifier+]...Key, a named key (${KEY_NAMES.join(', ')}) or one character`,
+        `agent-device cannot press Backspace on an Android device leased from ${provider}: only its own adb backend types \\b as the delete key; clear the field with locator.clear() or fill() instead`,
       );
     }
-    if (parsed.modifiers.length > 0) {
-      throw unsupported(`agent-device cannot hold ${parsed.modifiers.join('+')} on a device surface; press the key alone`);
-    }
-    const enter = parsed.key.kind === 'named' && parsed.key.name === 'Enter';
-    if (!enter && parsed.key.kind === 'named' && parsed.key.name !== 'Space') {
-      throw unsupported(`agent-device cannot press ${parsed.key.name} on a device surface; only Enter, Space, and single characters reach the soft keyboard`);
+    return sent;
+  }
+
+  /**
+   * Keys on a touch surface, in the contract's key grammar, sent to the
+   * field once it holds focus: see {@link softKey}.
+   */
+  private async pressKey(client: AgentDeviceClient, entry: NodeBinding, key: string, settle: SettleOptions, input: InputBudget): Promise<unknown> {
+    const sent = this.softKey(key);
+    const field = typesIntoNode(entry);
+    // A tap on anything but a field, and on a disabled or read-only one,
+    // leaves focus where it was, so Backspace on it would delete from
+    // whichever field kept focus.
+    if (sent.kind === 'delete' && (!deletesFromNode(entry.node) || entry.node.states?.disabled === true || entry.node.states?.readonly === true)) {
+      const instead = field && entry.node.role === 'other' ? '; an unclassified element may hold text without being a field, so use fill() or clear() on it' : '';
+      throw unsupported(`agent-device can only press Backspace on an enabled, editable field; node ${entry.id} is ${describeField(entry.node)}${instead}`);
     }
     // A key reaches the field through the soft keyboard, which is up only
     // while the field holds focus.
-    if (entry.node.role === 'textbox' && entry.node.states?.focused !== true) {
+    if (field && entry.node.states?.focused !== true) {
       await input.press(client, { ...this.actionTarget(entry), ...settle });
     }
-    if (enter) return input.send(() => client.command.keyboard({ action: 'enter' }));
-    return input.send(() => client.interactions.type({ text: parsed.key.kind === 'char' ? parsed.key.char : ' ' }));
+    return input.send(() => sendSoftKey(client, sent));
   }
 
   /**
@@ -1815,7 +1911,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const label = `${action.kind} at point`;
     await this.command(label, (client) => pointerInteraction(client, point, action, settle, gestureStabilization(operation), input).catch(async (cause: unknown) => {
       if (action.kind !== 'swipeTo') throw cause;
-      throw await refusedSwipePath(cause, label, action.durationMs !== undefined, () => this.viewport(operation, input));
+      throw await refusedSwipePath(cause, label, { timed: action.durationMs !== undefined, origin: operation.origin }, () => this.viewport(operation, input));
     }), operation.signal);
     if (action.kind === 'swipeTo') this.noteGesture(operation);
     this.markAction(before);
@@ -1837,29 +1933,13 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /**
-   * One key to the focused field, with the same reach as a node press: Enter
-   * submits through the soft keyboard, Space and single characters are typed.
-   * Modifiers and the other named keys have no event bus to land on.
+   * One key to the focused field, with the same reach as a node press: see
+   * {@link softKey}.
    */
   async pressFocusedKey(key: string, operation: OperationContext, input: InputBudget): Promise<void> {
-    const parsed = parseKey(key);
-    if (parsed === undefined) {
-      throw unsupported(
-        `"${key}" is not a key: press takes one key in the form [Modifier+]...Key, a named key (${KEY_NAMES.join(', ')}) or one character`,
-      );
-    }
-    if (parsed.modifiers.length > 0) {
-      throw unsupported(`agent-device cannot hold ${parsed.modifiers.join('+')} on a device surface; press the key alone`);
-    }
+    const sent = this.softKey(key);
     const before = this.latestScreen;
-    if (parsed.key.kind === 'named' && parsed.key.name === 'Enter') {
-      await this.command('keyboard.press', (client) => input.send(() => client.command.keyboard({ action: 'enter' })), operation.signal);
-    } else if (parsed.key.kind === 'char' || parsed.key.name === 'Space') {
-      const text = parsed.key.kind === 'char' ? parsed.key.char : ' ';
-      await this.command('keyboard.press', (client) => input.send(() => client.interactions.type({ text })), operation.signal);
-    } else {
-      throw unsupported(`agent-device cannot press ${parsed.key.name} on a device surface; only Enter, Space, and single characters reach the soft keyboard`);
-    }
+    await this.command('keyboard.press', (client) => input.send(() => sendSoftKey(client, sent)), operation.signal);
     this.markAction(before);
   }
 
@@ -2057,6 +2137,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const attempt = this.attempt;
     if (attempt === undefined) throw invalidState('screenshot outside an attempt');
     const masked = await this.maskedScreenshot(operation, budget);
+    // Masking runs off the event loop; a step cancelled meanwhile keeps no file.
+    if (operation.signal.aborted) throw new EngineError('CANCELLED', 'screenshot cancelled', { retryable: false });
     attempt.screenshots += 1;
     const name = `${String(attempt.screenshots).padStart(3, '0')}-${sanitizeFilename(label ?? 'screenshot')}.png`;
     const relative = path.join('screenshots', name);
@@ -2106,7 +2188,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       throw new ConfigurationError('POLICY_DENIED', 'a secure field on screen has no bounds to mask, so the screenshot is withheld');
     }
     const data = await this.rawScreenshot(operation.signal, {}, budget);
-    const masked = redactSecure(data, secure, this.knownViewport);
+    const masked = await redactSecure(data, secure, this.knownViewport);
     if (masked === undefined) {
       throw new EngineError('ENGINE_FAILURE', 'the screenshot could not be read to mask the secure fields on screen; screenshot withheld', {
         retryable: false,
@@ -2138,7 +2220,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       if (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') throw cause;
       return undefined;
     }
-    const redacted = redactSecure(raw, secure, viewport);
+    const redacted = await redactSecure(raw, secure, viewport);
+    // Masking runs off the event loop; a capture cancelled meanwhile is not returned.
+    if (operation.signal.aborted) throw new EngineError('CANCELLED', 'screenshot cancelled', { retryable: false });
     if (redacted === undefined) return undefined;
     const size = readPngSize(redacted.data);
     if (size === undefined) return undefined;
@@ -2172,18 +2256,18 @@ function secureBounds(projected: ProjectedSnapshot): readonly Rect[] | undefined
  * logical points; the image may be at device scale, so they are scaled by
  * the image-to-viewport ratio.
  */
-function redactSecure(
+async function redactSecure(
   data: Uint8Array,
   secure: readonly Rect[],
   viewport: ViewportSize | undefined,
-): { data: Uint8Array; masked: number } | undefined {
+): Promise<{ data: Uint8Array; masked: number } | undefined> {
   if (secure.length === 0) return { data, masked: 0 };
   const size = readPngSize(data);
   if (size === undefined) return undefined;
   const scale = viewport !== undefined && viewport.width > 0 ? size.width / viewport.width : 1;
   const rects = secure.map((rect) => ({ x: rect.x * scale, y: rect.y * scale, width: rect.width * scale, height: rect.height * scale }));
   try {
-    return { data: maskPng(data, rects), masked: rects.length };
+    return { data: await maskPng(data, rects), masked: rects.length };
   } catch {
     return undefined;
   }

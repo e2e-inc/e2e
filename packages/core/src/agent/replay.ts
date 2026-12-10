@@ -12,7 +12,9 @@
  * divergence.
  */
 
-import { isRelocatableDescriptor, MAIN_LIST_SHARE, relocateDescriptor, relocationGroupCounter, type RelocationFailure, type RelocationResult } from '../cache/relocate.ts';
+import { isRelocatableDescriptor, MAIN_LIST_SHARE, matchedTierRank, relocateDescriptor, relocationGroupCounter, type RelocationFailure, type RelocationResult } from '../cache/relocate.ts';
+import type { CompletedToolCall } from '../cache/recorder.ts';
+import { toolOutputDigest, type ParamTemplate } from '../cache/template.ts';
 import {
   isNodeAction,
   isTapActionName,
@@ -28,7 +30,7 @@ import type { RedactedNode } from './observation.ts';
 import { hasCause } from '../internal/errors.ts';
 import { clampToViewport, containsPoint, type Box } from '../internal/geometry.ts';
 import { sleep } from '../internal/time.ts';
-import type { ScrollDirection } from '../types.ts';
+import type { JsonValue, ScrollDirection } from '../types.ts';
 import {
   isRuntimeHardStop,
   type ExecutorActions,
@@ -63,6 +65,23 @@ export type ObservedScreen = {
 /** The only capture variant that can establish trace targets or anchors. */
 export type SemanticScreen = Extract<ObservedScreen, { kind: 'semantic' }>;
 
+/** One recorded read-only project-tool call handed to the host during replay. */
+export interface ReplayToolCall {
+  readonly name: string;
+  readonly input: JsonValue;
+}
+
+/**
+ * What the host returned from replaying one recorded call: its output as
+ * plain JSON, or why the call cannot replay. A `gap` is this run's data (an
+ * output that cannot be stored); `failed` is a tool that no longer runs as
+ * recorded (gone, renamed, mutating, or with a schema that no longer takes
+ * the recorded input), which a recording made now would not hold.
+ */
+export type ReplayToolResult =
+  | { readonly status: 'ok'; readonly output: JsonValue }
+  | { readonly status: 'gap' | 'failed'; readonly why: string };
+
 /** What the replay engine needs from the dispatch, and nothing more. */
 export interface ReplayHost {
   /** False once any capture in this step loses semantic evidence. */
@@ -73,25 +92,46 @@ export interface ReplayHost {
    * one, and the pacing can never drift from the executor-facing observe.
    */
   observe(mode: SettleMode): Promise<ObservedScreen>;
+  /**
+   * Waits for the screen to settle as `mode` asks before a project tool
+   * runs. Not one of the screens the replay saw on its way to the end
+   * state: the end check measures its evidence from those.
+   */
+  readonly settle: (mode: SettleMode) => Promise<void>;
   /** The step's policed action grammar; targets are fresh-observation ids. */
   readonly actions: ExecutorActions;
+  /** Runs a recorded project tool again. */
+  readonly callTool: (call: ReplayToolCall) => Promise<ReplayToolResult>;
+  /** Records a project-tool call the replay ran and whose output has a digest, whether or not it matched the recording. */
+  readonly commitReplayedTool: (call: CompletedToolCall) => void;
   readonly signal: AbortSignal;
   remainingMs(): number;
 }
+
+/** What the end-state checks read of a host: its screen, and whether the step may still replay. */
+type ScreenHost = Pick<ReplayHost, 'traceEligible' | 'observe' | 'signal' | 'remainingMs'>;
 
 export interface ReplayOutcome {
   /** True when every recorded action executed; the step self-finalizes. */
   readonly completed: boolean;
   readonly executed: number;
   readonly total: number;
-  /** Prose summaries of the executed actions, for the hand-off notice. */
+  /** Prose summaries of the executed actions, for the hand-off notice, one per recorded action from the first. */
   readonly summaries: readonly string[];
+  /** What each read-only tool call the replay ran returned this run, by its place in `summaries`. */
+  readonly toolOutputs: ReadonlyMap<number, JsonValue>;
   /** Present exactly when `completed` is false. */
   readonly stopReason?: ReplayHandOffReason;
   /** The action whose commit state is unknown, on `action-uncertain` only. */
   readonly uncertainAction?: string;
   /** On a `gap` at a typed value: the rule that made the value this run's data. */
   readonly derived?: DerivedReason;
+  /**
+   * On a `gap` at a read-only project-tool call: the tool, and whether it
+   * returned other output than recorded, threw, or cannot replay, since its
+   * output holds a secret or cannot be cached.
+   */
+  readonly toolStop?: { readonly tool: string; readonly kind: 'changed' | 'threw' | 'uncacheable' };
   /** The recorded action the replay stopped at, one-based, and what went wrong there when more than the reason says. */
   readonly stoppedAt?: ReplayStop;
 }
@@ -144,6 +184,8 @@ type PlannedCall =
   | { readonly kind: 'scrollUntil'; readonly text: string; readonly direction: ScrollDirection; readonly list?: ScrolledList }
   /** A bare point, placed the way `placePoint` places one, then acted on through its point verb. */
   | { readonly kind: 'point'; readonly end: PointEnd; readonly viewport: TraceViewport; readonly invoke: PointInvoke }
+  /** A swipe between two bare points: the start placed the way `placePoint` places one, the end moved with it. */
+  | { readonly kind: 'pointSwipe'; readonly from: PointEnd; readonly to: ViewportPoint; readonly viewport: TraceViewport }
   /** A drag between two bare points, each end placed the way `placePoint` places one. */
   | { readonly kind: 'pointDrag'; readonly from: PointEnd; readonly to: PointEnd; readonly viewport: TraceViewport };
 
@@ -169,7 +211,7 @@ function pointEnd({ point, within }: TracePointEnd): PointEnd {
     : { point, within: { descriptor: within.target, fx: within.fx, fy: within.fy } };
 }
 
-function planCall(action: RecordedAction, actions: ExecutorActions): PlannedCall {
+function planCall(action: Exclude<RecordedAction, { readonly name: 'callTool' }>, actions: ExecutorActions): PlannedCall {
   if (isNodeAction(action)) {
     const { name, modifiers } = action;
     return {
@@ -253,6 +295,8 @@ function planCall(action: RecordedAction, actions: ExecutorActions): PlannedCall
         viewport: action.viewport,
         invoke: (point) => actions[action.name](point),
       };
+    case 'swipeAt':
+      return { kind: 'pointSwipe', from: pointEnd(action.from), to: action.to.point, viewport: action.viewport };
     case 'dragAt':
       return {
         kind: 'pointDrag',
@@ -276,6 +320,8 @@ export interface ReplayOptions {
    * action left goes unseen.
    */
   readonly looksBeforeFree?: () => boolean;
+  /** The step's `unique()` values, which a recorded tool output digest holds as placeholders (`toolOutputDigest`). */
+  readonly templates?: readonly ParamTemplate[];
 }
 
 /** Replays one trace until it completes or diverges. */
@@ -285,31 +331,73 @@ export async function replayTrace(
   options: ReplayOptions = {},
 ): Promise<ReplayOutcome> {
   const summaries: string[] = [];
+  const toolOutputs = new Map<number, JsonValue>();
   const total = trace.actions.length;
   let current: ReplayStop | undefined;
   const stop = (stopReason: ReplayHandOffReason, partial?: string, why?: string): ReplayOutcome => {
     const stoppedAt = current === undefined ? undefined : { ...current, ...(why === undefined ? {} : { why }) };
     if (partial !== undefined) summaries.push(partial);
-    return { completed: false, executed: summaries.length, total, summaries, stopReason, ...(stoppedAt === undefined ? {} : { stoppedAt }) };
+    return { completed: false, executed: summaries.length, total, summaries, toolOutputs, stopReason, ...(stoppedAt === undefined ? {} : { stoppedAt }) };
   };
 
   let previous: RecordedAction | undefined;
+  // The start capture serves the first action's look, until a tool runs: it took as long as it took.
+  let initial = options.initial;
   for (const [position, action] of trace.actions.entries()) {
     current = { index: position + 1, summary: action.summary };
     if (!host.traceEligible) return stop('action-failed');
-    const planned = planCall(action, host.actions);
-    if (planned.kind === 'gap') {
-      return { ...stop('gap'), ...(planned.derived === undefined ? {} : { derived: planned.derived }) };
+    if (action.name === 'callTool') {
+      // A tool reads no screen, but what the action before it set off (a
+      // code "Send code" mailed) must land before the tool looks for it.
+      if (previous !== undefined && previous === trace.actions[position - 1]) {
+        try {
+          const mode = SETTLE_AFTER[previous.name].look;
+          await host.settle(mode);
+        } catch (cause) {
+          if (isReplayFatal(cause, host.signal)) throw cause;
+          return stop('action-failed', undefined, firstLine(cause));
+        }
+        if (!host.traceEligible) return stop('action-failed');
+      }
+      initial = undefined;
+      let result: ReplayToolResult;
+      try {
+        result = await host.callTool({ name: action.tool, input: action.input });
+      } catch (cause) {
+        if (isReplayFatal(cause, host.signal)) throw cause;
+        // A tool that throws may work on the next run: a gap, never stale.
+        // Its message is the project's own and may quote what the tool read,
+        // a secret split over lines included, so no part of it is kept.
+        return { ...stop('gap', undefined, 'tool threw'), toolStop: { tool: action.tool, kind: 'threw' } };
+      }
+      if (result.status !== 'ok') {
+        return result.status === 'gap'
+          ? { ...stop('gap', undefined, result.why), toolStop: { tool: action.tool, kind: 'uncacheable' } }
+          : stop('action-failed', undefined, result.why);
+      }
+      const outputDigest = toolOutputDigest(result.output, options.templates ?? []);
+      if (outputDigest === undefined) return { ...stop('gap', undefined, 'tool output cannot be cached'), toolStop: { tool: action.tool, kind: 'uncacheable' } };
+      // The call ran either way: it is recorded, and the executor is handed what it returned.
+      host.commitReplayedTool({ tool: action.tool, input: action.input, output: result.output });
+      toolOutputs.set(position, result.output);
+      // A changed output is this run's data, as a fresh code is: a gap.
+      if (outputDigest !== action.outputDigest) return { ...stop('gap', action.summary, 'tool output changed'), toolStop: { tool: action.tool, kind: 'changed' } };
+      summaries.push(action.summary);
+      continue;
     }
     // The look before this action: the start capture serves the first one;
     // after that, the previous action's settle policy says how far a fresh
     // capture settles.
     const look: Look =
       previous === undefined
-        ? options.initial === undefined
+        ? initial === undefined
           ? HELD_STILL
-          : { kind: 'in-hand', screen: options.initial }
+          : { kind: 'in-hand', screen: initial }
         : { kind: 'capture', settle: SETTLE_AFTER[previous.name].look };
+    const planned = planCall(action, host.actions);
+    if (planned.kind === 'gap') {
+      return { ...stop('gap'), ...(planned.derived === undefined ? {} : { derived: planned.derived }) };
+    }
     // Repeats of a folded scroll done before it failed moved the screen: the
     // hand-off counts them as executed, so the executor is not told the
     // screen is untouched.
@@ -378,6 +466,14 @@ export async function replayTrace(
           await host.actions.dragAt(placed.from, placed.to);
           break;
         }
+        case 'pointSwipe': {
+          // A swipe is its start and its path: the end moves by as much as the start did, wherever it lands.
+          const placed = await placePoint(host, planned.from, planned.viewport, look);
+          if (placed.kind === 'failed') return stop(placed.failure, undefined, placed.why);
+          const start = planned.from.point;
+          await host.actions.swipeAt(placed.point, { x: planned.to.x + placed.point.x - start.x, y: planned.to.y + placed.point.y - start.y });
+          break;
+        }
       }
     } catch (cause) {
       if (isReplayFatal(cause, host.signal)) throw cause;
@@ -392,7 +488,7 @@ export async function replayTrace(
     summaries.push(action.summary);
     previous = action;
   }
-  return { completed: true, executed: summaries.length, total, summaries };
+  return { completed: true, executed: summaries.length, total, summaries, toolOutputs };
 }
 
 /**
@@ -406,7 +502,7 @@ export async function replayTrace(
  * the live state; only runtime hard stops propagate.
  */
 export async function verifyEndState(
-  host: ReplayHost,
+  host: ScreenHost,
   holds: (screen: SemanticScreen) => boolean,
   options: { readonly waitMs?: number; readonly initial?: SemanticScreen } = {},
 ): Promise<boolean> {
@@ -455,9 +551,11 @@ async function relocate(
   let last: Relocated = { kind: 'failed', failure: 'target-not-found' };
   let refused = false;
   let waitingForBox = false;
-  let foundOn: ReturnType<typeof relocationGroupCounter>;
+  let held: number | undefined;
   const settled = await pollSettled(host, (screen): Relocated | undefined => {
-    const result = heldToTier(relocateDescriptor(descriptor, screen.nodes), foundOn, screen.nodes);
+    const rank = matchedTierRank(descriptor, screen.nodes);
+    const result = heldToTier(relocateDescriptor(descriptor, screen.nodes), held, rank);
+    held = strongerTier(held, rank);
     if (result.kind === 'failed') {
       // Keep the refusal while looking for the recorded test id. Later looks
       // can show more twins or none, and neither justifies a fallback.
@@ -478,7 +576,6 @@ async function relocate(
     const found = node === undefined ? undefined : { ...result, node, screen };
     if (found !== undefined && usable(found)) return found;
     waitingForBox ||= found !== undefined;
-    if (found !== undefined) foundOn ??= relocationGroupCounter(descriptor, screen.nodes);
     // The look-alikes of an earlier look no longer stand for a node this one found.
     if (!refused) last = { kind: 'failed', failure: 'target-not-found' };
     return undefined;
@@ -541,11 +638,13 @@ async function relocateEnds(
   const guardSource = pointGroupGuard(source, places?.source);
   const guardDestination = pointGroupGuard(destination, places?.destination);
   const waitingForBox = new Set<TraceTargetDescriptor>();
-  const foundOn = new Map<TraceTargetDescriptor, ReturnType<typeof relocationGroupCounter>>();
+  const held = new Map<TraceTargetDescriptor, number>();
   const judge = (descriptor: TraceTargetDescriptor, screen: SemanticScreen): { readonly relocated: Relocated; readonly wait: boolean } => {
-    const result = heldToTier(relocateDescriptor(descriptor, screen.nodes), foundOn.get(descriptor), screen.nodes);
+    const rank = matchedTierRank(descriptor, screen.nodes);
+    const result = heldToTier(relocateDescriptor(descriptor, screen.nodes), held.get(descriptor), rank);
+    const strongest = strongerTier(held.get(descriptor), rank);
+    if (strongest !== undefined) held.set(descriptor, strongest);
     if (result.kind === 'found') {
-      if (!foundOn.has(descriptor)) foundOn.set(descriptor, relocationGroupCounter(descriptor, screen.nodes));
       const node = screen.nodes.get(result.id);
       if (node === undefined) return { relocated: { kind: 'failed', failure: 'target-not-found' }, wait: true };
       return { relocated: { ...result, node, screen }, wait: false };
@@ -631,19 +730,24 @@ function pointGroupGuard(descriptor: TraceTargetDescriptor | undefined, places: 
 const STILL_LOADING = { relocated: { kind: 'failed', failure: 'target-not-found' }, wait: true } as const;
 
 /**
- * Holds a waiting end to the tier an earlier look found it on. A lone match
- * on a weaker tier (the same name without the recorded test id) once that
- * tier matches nothing is a control the earlier look told apart from it, so
- * it is refused like a twin of the recorded node: the wait keeps looking for
- * the end and hands off at its cap.
+ * Holds a waiting end to the strongest tier any look matched it on
+ * (`matchedTierRank`), found or among several: a test id a look showed holds
+ * the wait to it, even when an earlier look matched by name only. Matches on
+ * a weaker tier (the same name without the recorded test id) are controls a
+ * look told apart from it, one or several, so they are refused like twins of
+ * the recorded node: the wait keeps looking for the end and hands off at its
+ * cap. A match on the held tier or a stronger one passes as it is.
  */
-function heldToTier(
-  result: RelocationResult,
-  foundOn: ReturnType<typeof relocationGroupCounter>,
-  nodes: ReadonlyMap<string, RedactedNode>,
-): RelocationResult {
-  if (result.kind !== 'found' || foundOn === undefined || foundOn(nodes, () => true) > 0) return result;
-  return { kind: 'failed', failure: 'target-ambiguous', candidates: [result.id], twinLeft: true };
+function heldToTier(result: RelocationResult, held: number | undefined, rank: number | undefined): RelocationResult {
+  if (held === undefined || rank === undefined || rank <= held) return result;
+  if (result.kind === 'found') return { kind: 'failed', failure: 'target-ambiguous', candidates: [result.id], twinLeft: true };
+  return result.failure === 'target-ambiguous' ? { ...result, twinLeft: true } : result;
+}
+
+/** The stronger of a held tier rank and this look's, lower being stricter. */
+function strongerTier(held: number | undefined, rank: number | undefined): number | undefined {
+  if (rank === undefined) return held;
+  return held === undefined ? rank : Math.min(held, rank);
 }
 
 /** Why a drag's ends could not both be found: a twin refusal while its end is still missing, else the first end that failed. */
@@ -875,7 +979,7 @@ type Look =
 /** A fresh look that proves the screen holds still: the first look of a replay without a start capture, and the look after an action that moved the screen. */
 const HELD_STILL: Look = { kind: 'capture', settle: 'held-still' };
 
-function firstLook(host: ReplayHost, look: Look): Promise<ObservedScreen> {
+function firstLook(host: ScreenHost, look: Look): Promise<ObservedScreen> {
   switch (look.kind) {
     case 'in-hand':
       return Promise.resolve(look.screen);
@@ -896,7 +1000,7 @@ function firstLook(host: ReplayHost, look: Look): Promise<ObservedScreen> {
  * (the step's start capture) is read as it is.
  */
 async function pollSettled<T>(
-  host: ReplayHost,
+  host: ScreenHost,
   probe: (screen: SemanticScreen) => T | undefined,
   look: Look,
 ): Promise<T | undefined> {

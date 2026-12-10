@@ -17,16 +17,20 @@
  * over those collaborators, borrowed through a small host each.
  */
 
+import type { ToolExecutionOptions } from 'ai';
 import { isFileApp } from '../config/app.ts';
+import { plainToolOutput } from '../cache/tool-call.ts';
 import { executorRedactors } from './redaction.ts';
+import { executeProjectTool, replayCheck, toolAppliesTo } from './tool.ts';
 import type { StepTurn } from '../run/steps.ts';
+import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { resolveVision } from '../config/agent.ts';
-import { ConfigurationError } from '../internal/errors.ts';
+import { resolveTools, resolveVision } from '../config/agent.ts';
+import { writeScreenshot } from '../run/artifacts.ts';
+import { ConfigurationError, TestError } from '../internal/errors.ts';
 import { withAbort, withTimeout } from '../internal/time.ts';
-import type { ActionHook, ActOptions, AssertOptions, BeforeActionHook, ActResult, AgentErrorCode, JsonValue, ModelInstance, Secret, VisionMode } from '../types.ts';
+import type { ActionHook, ActOptions, AgentTool, AssertOptions, BeforeActionHook, ActResult, AgentErrorCode, JsonValue, ModelInstance, Secret, VisionMode } from '../types.ts';
 import { AgentError, isAgentErrorCode, toAgentError } from './error.ts';
 import { redactParams, validateActOptions, validateInstruction, validateParams, validateVerdict } from './act-validation.ts';
 import { resolveBoundedBudget, resolveTimeout } from './call-options.ts';
@@ -36,7 +40,7 @@ import { projectPriorSteps, serializeLedger } from './ledger.ts';
 import { instantiateLanguageModel, isUnservedModelError, unservedModelError } from './model/sdk.ts';
 import type { AgentObservation } from './observation.ts';
 import type { ObservationFeed } from './observation-feed.ts';
-import type { ObservedScreen } from './replay.ts';
+import type { ObservedScreen, ReplayToolCall, ReplayToolResult } from './replay.ts';
 import { appLocation } from '../cache/route.ts';
 import type { StepAccounting } from './step-accounting.ts';
 import { createStepExecution, type StepExecutionBindings } from './step-execution.ts';
@@ -48,7 +52,7 @@ const EXPLORATION_MAX_ACTIONS = 10;
 const EXPLORATION_MAX_MODEL_CALLS = 6;
 
 /** What a dispatch needs of the agent a step runs with; an interactive step supplies its own. */
-export type DispatchAgent = Pick<AgentSelection, 'name' | 'config' | 'executor' | 'agentContext'>;
+export type DispatchAgent = Pick<AgentSelection, 'name' | 'config' | 'executor' | 'agentContext' | 'tools'>;
 
 /** Everything one dispatched step is, resolved before the step opens. */
 export interface DispatchSpec {
@@ -72,6 +76,8 @@ export interface DispatchSpec {
   readonly screenshot?: boolean;
   /** Assert only: the `vision` the call asked for; the executor must declare `vision: true` to receive it. */
   readonly vision?: VisionMode;
+  /** Act only: the tools the call passed; the executor must declare `tools: true` to receive them. */
+  readonly tools?: Readonly<Record<string, AgentTool>>;
   /** Act only: the test's hook for each completed action. */
   readonly onAction?: ActionHook | undefined;
   /** Act only: the test's hook before each action. */
@@ -83,11 +89,19 @@ export async function runActStep(
   runtime: AgentContext,
   instruction: string,
   options: ActOptions | undefined,
-  extraArguments = 0,
 ): Promise<ActResult> {
   const normalized = validateInstruction(instruction, 'agent.act');
-  validateActOptions(options, extraArguments);
-  const { projected, secrets, templates } = validateParams(options?.params, 'agent.act');
+  validateActOptions(options);
+  const { projected, secrets, templates } = validateParams(options?.params, 'agent.act', runtime.config);
+  const tools = resolveTools(options?.tools, 'agent.act options', (message) => new TestError('INVALID_ARGUMENT', message));
+  const agent = runtime.select(options?.agent);
+  const offered = Object.keys(tools).length > 0;
+  if (offered && agent.executor.tools !== true) {
+    throw new ConfigurationError(
+      'UNSUPPORTED_CAPABILITY',
+      `agent.act tools (options.tools) are not supported with the executor ${JSON.stringify(agent.executor.name)}: an executor takes them by declaring tools: true`,
+    );
+  }
   return dispatchAgentStep(runtime, {
     api: 'agent.act',
     kind: 'act',
@@ -100,9 +114,10 @@ export async function runActStep(
     maxSteps: options?.maxSteps,
     maxModelCalls: options?.maxModelCalls,
     agent: options?.agent,
+    ...(offered ? { tools } : {}),
     onAction: options?.onAction,
     onBeforeAction: options?.onBeforeAction,
-  });
+  }, agent);
 }
 
 /**
@@ -121,7 +136,7 @@ export async function runAssertStep(
 ): Promise<void> {
   const normalized = validateInstruction(assertion, 'agent.assert');
   // Assertions may scroll, but their secrets are never fillable.
-  const { projected, templates } = validateParams(options?.params, 'agent.assert');
+  const { projected, templates } = validateParams(options?.params, 'agent.assert', runtime.config);
   const agent = runtime.select(options?.agent);
   const vision = resolveVision(options?.vision);
   if (options?.vision !== undefined && agent.executor.vision !== true) {
@@ -218,6 +233,7 @@ class ActDispatch {
   private readonly accounting: StepAccounting;
   private readonly feed: ObservationFeed;
   private readonly bindings: StepExecutionBindings;
+  private readonly cutToolCalls: () => void;
   /** The step's trace-cache session; undefined when caching is off or the kind is not cacheable. */
   private readonly stepCache: StepTraceSession | undefined;
   /** Timeline index of the step being dispatched. */
@@ -234,7 +250,7 @@ class ActDispatch {
     /** The agent this step runs with. */
     private readonly agent: DispatchAgent,
   ) {
-    const { accounting, feed, bindings } = createStepExecution(runtime, {
+    const { accounting, feed, bindings, cutToolCalls } = createStepExecution(runtime, {
       accounting: {
         api: spec.api,
         timeoutMs: resolveTimeout(spec.timeout, runtime.config.timeout),
@@ -256,11 +272,13 @@ class ActDispatch {
         trace: () => this.stepCache,
         onAction: spec.onAction,
         onBeforeAction: spec.onBeforeAction,
+        replaysTool: (name) => Object.hasOwn(this.stepTools(), name),
       },
     });
     this.accounting = accounting;
     this.feed = feed;
     this.bindings = bindings;
+    this.cutToolCalls = cutToolCalls;
     // The dispatch always runs inside a recorded step (`dispatchAgentStep`
     // opens one); the index names the step to the executor and to the trace cache.
     const stepIndex = runtime.steps.currentStepIndex;
@@ -313,6 +331,7 @@ class ActDispatch {
           purpose: secret.purpose,
         })),
         ...(this.spec.vision === undefined ? {} : { vision: this.spec.vision }),
+        ...(this.spec.tools === undefined ? {} : { tools: this.spec.tools }),
       },
       target: this.runtime.target,
       // Redacted per step like the context: a secret resolved since collection is covered too.
@@ -385,6 +404,8 @@ class ActDispatch {
 
   /** Hands the settled outcome to the cache session, which stages, evicts, or does nothing. */
   async conclude(outcome: StepOutcome): Promise<void> {
+    // A read the verdict did not wait for still ran before it: the recording ends at its gap.
+    this.cutToolCalls();
     const model = this.agent.config.model;
     await this.stepCache?.conclude(outcome, this.explanation, model === undefined ? undefined : { provider: model.provider, model: model.id });
   }
@@ -532,6 +553,7 @@ class ActDispatch {
       get traceEligible() { return feed.traceEligible; },
       observe: async (mode) => screenOf(await this.feed.probe(mode), this.runtime.app.base?.origin),
       actions: this.bindings.actions,
+      callTool: (call: ReplayToolCall) => this.replayTool(call),
       signal: this.accounting.signal,
       remainingMs: () => this.accounting.remainingMs(),
       replaying: (active) => {
@@ -539,6 +561,49 @@ class ActDispatch {
         this.accounting.replaying(active);
       },
     };
+  }
+
+  /**
+   * The project tools a trace replay can run again: the agent's configured
+   * tools, and the ones this `agent.act` call passed, which replace a
+   * configured one of the same name as they do in the built-in agent's loop.
+   * A custom executor has no configured tools, so only the call's are here.
+   */
+  private stepTools(): Readonly<Record<string, AgentTool>> {
+    return { ...this.agent.tools?.(), ...this.spec.tools };
+  }
+
+  /**
+   * Runs one recorded project-tool call again for a trace replay, under the
+   * step's accounting: the tool as this call resolves it now, if it still
+   * replays, on a copy of the recorded input when its schema accepts it. A
+   * tool that no longer runs as recorded fails the replay there; a throw
+   * reaches it.
+   */
+  private async replayTool(call: ReplayToolCall): Promise<ReplayToolResult> {
+    const tools = this.stepTools();
+    const defined = Object.hasOwn(tools, call.name) ? tools[call.name] : undefined;
+    const check = defined === undefined || !toolAppliesTo(defined, this.runtime.target.platform) ? undefined : replayCheck(defined);
+    if (defined === undefined || check === undefined) {
+      return { status: 'failed', why: `tool "${call.name}" is unavailable or changed` };
+    }
+    if (!(await check(call.input))) return { status: 'failed', why: 'recorded tool input no longer matches schema' };
+    const options: ToolExecutionOptions<unknown> = {
+      toolCallId: `replay-${randomUUID()}`,
+      messages: [],
+      abortSignal: this.accounting.signal,
+      context: undefined,
+    };
+    const context = {
+      observe: this.bindings.observe,
+      read: this.bindings.read,
+      attachScreenshot: (pixels: ExecutorPixels, label: string) => this.attachScreenshot(pixels, label),
+    };
+    const output = await this.bindings.budgets.runTool({ name: call.name, mutates: false }, async () =>
+      executeProjectTool(defined, structuredClone(call.input), options, context),
+    );
+    const json = plainToolOutput(output, this.runtime.redact);
+    return json === undefined ? { status: 'gap', why: 'tool output cannot be cached' } : { status: 'ok', output: json };
   }
 
   private invented(code: AgentErrorCode, cause?: AgentError): AgentError {
@@ -555,8 +620,7 @@ class ActDispatch {
    * is masked as every screenshot artifact is.
    */
   private async attachScreenshot(pixels: ExecutorPixels, label: string): Promise<string> {
-    const name = `${label.replace(/[^A-Za-z0-9_-]+/g, '-')}.png`;
-    await writeFile(join(this.runtime.artifacts.dir, name), pixels.data);
+    const name = await writeScreenshot(this.runtime.artifacts.dir, label, pixels.data);
     const id = this.runtime.artifacts.register('screenshot', name);
     this.runtime.steps.attachArtifact(id);
     return id;
