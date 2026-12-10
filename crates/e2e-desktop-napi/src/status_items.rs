@@ -65,11 +65,12 @@ pub fn snapshot(request: Request) -> Outcome<Option<RawSnapshot>> {
         }
         nodes.push(node);
     }
-    still_trusted("the status items")?;
     let menubar = RawNode { role: "menubar", children: nodes, ..RawNode::default() };
     let mut tree = RawNode { role: "application", children: vec![menubar], ..RawNode::default() };
     // The items of a long list out of view, when the request asks for them, as a window's read takes them last.
     walk.fill(&mut tree);
+    // After every read, the late one too: a permission lost during it reads like elements that are not there.
+    still_trusted("the status items")?;
     Ok(Some(walk.finish(tree, None)))
 }
 
