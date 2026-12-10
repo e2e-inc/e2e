@@ -5,7 +5,7 @@
 
 import { Deadline, EngineError, raceAbort, withTimeout, type OperationContext } from '@e2e-dev/core/engine';
 import { translate } from './errors.ts';
-import { withInputWindow } from './input-window.ts';
+import { withInputWindow, type InputWindow } from './input-window.ts';
 
 /** How long before the operation's end a wait inside it gives up, at most. */
 const WAIT_MARGIN_MS = 250;
@@ -49,9 +49,26 @@ export class Budget {
    */
   send<T>(input: () => Promise<T>): Promise<T> {
     this.check();
+    const earlier = this.sent;
     this.sent = true;
-    // A page call inside may wait for the page library's install first: the window lets it see the operation end meanwhile.
-    return withInputWindow(() => this.live(), input);
+    let starting = true;
+    // A page call inside may wait for the page library's install first: the window lets it see the operation end meanwhile, and
+    // holds the input as not sent until the call goes out.
+    const window: InputWindow = {
+      open: () => this.live(),
+      hold: () => {
+        if (!starting || earlier) return () => undefined;
+        this.sent = false;
+        return () => {
+          this.sent = true;
+        };
+      },
+    };
+    try {
+      return withInputWindow(window, input);
+    } finally {
+      starting = false;
+    }
   }
 
   /** Runs `work` within the budget and the operation's signal, its failures translated into engine errors. */

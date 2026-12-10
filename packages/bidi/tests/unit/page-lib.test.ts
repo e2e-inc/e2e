@@ -114,7 +114,7 @@ interface LibraryCommand {
  * the old one answers `no such handle`, as Chromium and Firefox do. `install`
  * answers each install; by default a handle to the context's current document.
  */
-function browserWithDocuments(install?: (context: string) => unknown, holdInstall?: Promise<void>): {
+function browserWithDocuments(install?: (context: string) => unknown, holdInstall?: Promise<void>, holdCall?: Promise<void>): {
   connection: BidiConnection;
   commands: LibraryCommand[];
   navigate(context: string): void;
@@ -137,7 +137,9 @@ function browserWithDocuments(install?: (context: string) => unknown, holdInstal
         return reply(answer);
       }
       if (params.this !== undefined && params.this.handle !== `library@${document}`) return reply({ type: 'error', id, error: 'no such handle', message: 'Handle was not found.' });
-      reply({ type: 'success', id, result: { type: 'success', realm: document, result: { type: 'string', value: JSON.stringify(document) } } });
+      const answer = { type: 'success', id, result: { type: 'success', realm: document, result: { type: 'string', value: JSON.stringify(document) } } };
+      if (holdCall !== undefined) return void holdCall.then(() => reply(answer));
+      reply(answer);
     },
     onMessage: (handler) => {
       receive = handler;
@@ -230,7 +232,8 @@ describe('the library kept in each document', () => {
     const { connection, commands } = browserWithDocuments(undefined, held);
     const budget = new Budget({ signal: new AbortController().signal, timeoutMs: 20, runId: 'run', attemptId: 'attempt' } as OperationContext, 'locator.dragTo');
     const drag = budget.run(() => budget.send(() => pageCall(connection, 'top', 'htmlDrag', 0, 0, 10, 10)));
-    await expect(drag).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+    // Nothing reached the page: the step is a plain timeout, which the harness may retry.
+    await expect(drag).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
     release();
     await sleep(10);
     expect(commands.map((command) => (command.args.length === 0 ? 'install' : command.args[0]))).toEqual(['install']);
@@ -241,5 +244,27 @@ describe('the library kept in each document', () => {
     const budget = new Budget({ signal: new AbortController().signal, timeoutMs: 5_000, runId: 'run', attemptId: 'attempt' } as OperationContext, 'locator.dragTo');
     await expect(budget.run(() => budget.send(() => pageCall(connection, 'top', 'htmlDrag', 0, 0, 10, 10)))).resolves.toBe('top#0');
     expect(commands.map((command) => (command.args.length === 0 ? 'install' : command.args[0]))).toEqual(['install', 'htmlDrag']);
+  });
+
+  it('counts an input whose call went out as one that may have reached the page', async () => {
+    const held = new Promise<void>(() => undefined);
+    const { connection } = browserWithDocuments(undefined, undefined, held);
+    const budget = new Budget({ signal: new AbortController().signal, timeoutMs: 20, runId: 'run', attemptId: 'attempt' } as OperationContext, 'locator.dragTo');
+    await expect(budget.run(() => budget.send(() => pageCall(connection, 'top', 'htmlDrag', 0, 0, 10, 10)))).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+  });
+
+  it('keeps an earlier input of the operation counted when a later one waits for an install', async () => {
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { connection } = browserWithDocuments(undefined, held);
+    const budget = new Budget({ signal: new AbortController().signal, timeoutMs: 20, runId: 'run', attemptId: 'attempt' } as OperationContext, 'locator.dragTo');
+    const drag = budget.run(async () => {
+      await budget.send(async () => undefined);
+      return await budget.send(() => pageCall(connection, 'top', 'htmlDrag', 0, 0, 10, 10));
+    });
+    await expect(drag).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+    release();
   });
 });

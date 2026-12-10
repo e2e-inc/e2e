@@ -14,7 +14,7 @@
  */
 
 import { BidiError, type BidiConnection, type BidiEventParams } from './protocol/connection.ts';
-import { inputWindowClosed } from './input-window.ts';
+import { holdInput, inputWindowClosed } from './input-window.ts';
 import { activeUnder, nextFrame, nodeOp, type NodeOps } from './in-page/node-ops.ts';
 import {
   CLOSED_SHADOW_ROOTS_KEY,
@@ -410,6 +410,8 @@ export async function pageRead(connection: BidiConnection, context: string, opti
 async function callFunction(connection: BidiConnection, context: string, name: string, args: readonly unknown[]): Promise<RemoteValue> {
   const kept = librariesOf(connection);
   const json = JSON.stringify(args);
+  // Taken before the first await: an input whose operation ends during the install reached nothing in the page.
+  const sending = holdInput();
   // Two tries: a navigation can replace the document between the install and the call once; a second time, the call sends the whole library.
   for (let tries = 0; tries < 2; tries += 1) {
     let install = kept.get(context);
@@ -425,23 +427,25 @@ async function callFunction(connection: BidiConnection, context: string, name: s
       break;
     }
     try {
-      return await sendCall(connection, context, LIBRARY_BY_HANDLE, name, json, handle);
+      return await sendCall(connection, context, sending, LIBRARY_BY_HANDLE, name, json, handle);
     } catch (cause) {
       if (!(cause instanceof BidiError && cause.error === 'no such handle')) throw cause;
       if (kept.get(context) === install) kept.delete(context);
     }
   }
-  return sendCall(connection, context, LIBRARY_CALL, name, json);
+  return sendCall(connection, context, sending, LIBRARY_CALL, name, json);
 }
 
 /**
  * Sends one library call, with the library's handle as `this` when there is
  * one. The call may follow an install it waited for, and the input it is
  * part of may have ended meanwhile: then it is never sent, so nothing
- * reaches the page after the caller stopped waiting.
+ * reaches the page after the caller stopped waiting. Otherwise the input
+ * counts as sent from here (`sending`).
  */
-async function sendCall(connection: BidiConnection, context: string, declaration: string, name: string, json: string, handle?: string): Promise<RemoteValue> {
+async function sendCall(connection: BidiConnection, context: string, sending: () => void, declaration: string, name: string, json: string, handle?: string): Promise<RemoteValue> {
   if (inputWindowClosed()) throw new Error(`not sent: the input ended before the page library's ${name} call`);
+  sending();
   const answer = await connection.send('script.callFunction', {
     functionDeclaration: declaration,
     target: { context },
