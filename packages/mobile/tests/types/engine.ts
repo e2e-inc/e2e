@@ -1,6 +1,7 @@
 /** Compile-time assertions for the handle `mobile()` returns: named by this package, accepted wherever an engine handle is. */
 import type { EngineHandle, ViewportSize as CoreViewportSize } from '@e2e-dev/core/engine';
-import { mobile, type Device, type MobileEngine, type MobileFixtures, type ViewportSize } from '../../src/index.ts';
+import { test as baseTest } from 'e2e';
+import { mobile, test, type Device, type MobileEngine, type MobileFixtures, type ViewportSize } from '../../src/index.ts';
 import type { Device as EntryDevice, MobileEngine as EntryMobileEngine, RemoteKey, ViewportSize as EntryViewportSize } from '../../src/engine-entry.ts';
 
 void (mobile({ platform: 'ios' }) satisfies MobileEngine);
@@ -34,6 +35,16 @@ viewport.width = 400;
 // @ts-expect-error viewport dimensions are readonly.
 viewport.height = 800;
 
+void (device.keyboard.type('jane@example.com') satisfies Promise<void>);
+void (device.keyboard.press('Backspace') satisfies Promise<void>);
+declare const secret: import('@e2e-dev/core/engine').Secret;
+// @ts-expect-error keyboard.type takes plain text; a Secret goes through locator.fill.
+void device.keyboard.type(secret);
+// @ts-expect-error keyboard.press takes a key name, not an Android key code.
+void device.keyboard.press(67);
+// @ts-expect-error keyboard is a fixed pair of methods, not reassignable.
+device.keyboard = entryDevice.keyboard;
+
 void device.pressRemote('menu');
 // @ts-expect-error pressRemote takes the lowercase remote keys, not the keyboard's capitalised names
 void device.pressRemote('Menu');
@@ -49,3 +60,20 @@ void (true satisfies Exact<EntryDevice['unlock'], () => Promise<void>>);
 void (true satisfies Exact<MobileFixtures['device']['lock'], () => Promise<void>>);
 // @ts-expect-error lock takes no duration, unlike Appium's lock(seconds): wait between lock() and unlock().
 void device.lock(5);
+
+void (fixtures.context.screen satisfies MobileFixtures['screen']);
+// @ts-expect-error a mobile target hosts one context per test, so its context has no create().
+void fixtures.context.create({ name: 'second' });
+test('a mobile context has no create()', async ({ context }) => {
+  await context.close();
+  // @ts-expect-error the context a test gets is the engine's.
+  await context.create({ name: 'second' });
+});
+
+// Inferred from a config, `context` stays a test fixture: the device outlives a test, the context does not.
+const mobileConfig = { targets: [{ engine: mobile({ platform: 'ios' }) }] } as const;
+const configTest = baseTest.extend<{}, {}, typeof mobileConfig>();
+configTest('reads the mobile context', async ({ context }) => { void (context.screen satisfies MobileFixtures['screen']); });
+configTest.beforeAll(async ({ device: workerDevice }) => { await workerDevice.lock(); });
+// @ts-expect-error context is a test fixture: a suite hook does not get it
+configTest.beforeAll(async ({ context }) => { void context.name; });

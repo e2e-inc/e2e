@@ -233,6 +233,30 @@ describe('trace cache: unconfirmed traces are withheld and poisoned entries evic
     expect(records.at(-1)!.calls).toBe(0);
     expect(readdirSync(cacheDir(project))).toHaveLength(0);
   }, 240_000);
+
+  it('keeps a recording whose only check is a screenshot comparison the run ignores', async () => {
+    project?.cleanup();
+    project = createProject({
+      'tests/act.e2e.ts': `import { test, expect } from 'e2e';
+
+test('checked by a screenshot alone', async ({ app, agent, screen }) => {
+  await app.open();
+  await agent.act('increment the counter twice');
+  await expect(screen).toHaveScreenshot('counter.png');
+});
+`,
+    });
+    const ignoring = () => {
+      const base = options();
+      return { ...base, config: { ...base.config, ignoreSnapshots: true } };
+    };
+    expect((await runExisting(project, ignoring())).exitCode).toBe(0);
+    expect(readdirSync(cacheDir(project))).toHaveLength(1);
+    // The replay is still checked by nothing else, and its entry stays.
+    expect((await runExisting(project, ignoring())).exitCode).toBe(0);
+    expect(records.at(-1)!.calls).toBe(0);
+    expect(readdirSync(cacheDir(project))).toHaveLength(1);
+  }, 240_000);
 });
 
 const PROVIDER_DOWN_ASSERT_SUITE = `import { test } from 'e2e';
@@ -906,13 +930,13 @@ describe('trace cache: a replayed typed value is the flow\'s data on an app that
       expect(first.exitCode).toBe(0);
       expect(records.at(-1)!.calls).toBe(1);
       const actions = readOnlyEntry(fresh).entry.payload.actions;
-      expect(actions.map((action) => action.name)).toEqual(['tool', 'tap']);
+      expect(actions.map((action) => action.name)).toEqual(['tool']);
       expect(actions[0]).toEqual({ name: 'tool', summary: 'tool type (run-time value)', derived: 'whole-node' });
 
       const second = await runExisting(fresh, options());
       expect(second.exitCode).toBe(0);
       expect(records.at(-1)!.calls).toBe(1);
-      expect(cacheOf(second).cache).toMatchObject({ mode: 'missed', reason: 'gap', totalActions: 2 });
+      expect(cacheOf(second).cache).toMatchObject({ mode: 'missed', reason: 'gap', totalActions: 1 });
     } finally {
       fresh.cleanup();
     }

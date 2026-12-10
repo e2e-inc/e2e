@@ -21,6 +21,8 @@ export class Budget {
    */
   readonly waits: Deadline;
   private sent = false;
+  /** Set when the timeout fired. The timer and the deadline read different clocks, so the timer can fire a millisecond before the deadline says it expired. */
+  private ended = false;
 
   constructor(operation: OperationContext, label: string) {
     this.operation = operation;
@@ -32,7 +34,7 @@ export class Budget {
   /** Throws once the operation ended: its caller stopped waiting, and nothing more may reach the app. */
   check(): void {
     if (this.operation.signal.aborted) throw new EngineError('CANCELLED', `${this.label} was cancelled`, { retryable: false });
-    if (this.deadline.expired()) throw this.timedOut();
+    if (this.ended || this.deadline.expired()) throw this.timedOut();
   }
 
   /**
@@ -48,10 +50,15 @@ export class Budget {
   /** Runs `work` within the budget and the operation's signal, its failures translated into engine errors. */
   async run<T>(work: () => Promise<T>): Promise<T> {
     try {
-      return await raceAbort(() => withTimeout(work(), Math.max(1, this.deadline.remaining()), () => this.timedOut()), this.operation.signal, this.label);
+      return await raceAbort(() => withTimeout(work(), Math.max(1, this.deadline.remaining()), () => this.end()), this.operation.signal, this.label);
     } catch (cause) {
       throw translate(cause, this.label, this.sent);
     }
+  }
+
+  private end(): EngineError {
+    this.ended = true;
+    return this.timedOut();
   }
 
   private timedOut(): EngineError {
@@ -63,6 +70,12 @@ export class Budget {
 export function withBudget<T>(operation: OperationContext, label: string, work: (budget: Budget) => Promise<T>): Promise<T> {
   const budget = new Budget(operation, label);
   return budget.run(() => work(budget));
+}
+
+/** A promise's answer, or `late` when it takes longer than `ms`. Its failure is the caller's to read. */
+export function answerOr<T>(pending: Promise<T>, ms: number, late: T): Promise<T> {
+  const unanswered = new Error('no answer in time');
+  return withTimeout(pending, Math.max(1, ms), () => unanswered).catch((cause: unknown) => (cause === unanswered ? late : Promise.reject(cause)));
 }
 
 /** A promise's answer, or undefined when it fails or takes longer than `ms`: for a question the caller can do without. */

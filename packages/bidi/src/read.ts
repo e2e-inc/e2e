@@ -1,7 +1,7 @@
 /**
  * Reading a tab: one in-page read per document, the tab's and each frame's
  * it enters, stitched into one tree whose boxes are all in the tab's
- * viewport, as the web engine stitches them (`packages/web/src/observation.ts`).
+ * viewport, by the projection the web engine uses (`@e2e-dev/dom`).
  * `observe` reads the observation projection and enters frames on the app's
  * site; `locate` reads every element with the single-node projection and
  * resolves the expression over that tree with core's resolver, entering a
@@ -18,20 +18,17 @@ import {
   type EngineSnapshot,
   type LocatorExpression,
   type SemanticNode,
-  type ViewportPoint,
 } from '@e2e-dev/core/engine';
-import { isGone, stale, unsupported } from './errors.ts';
-import { SECURE_FIELD_SELECTOR, type RawNodeData, type RawObservedNode } from './in-page/read-types.ts';
+import { frameGone, stale, unsupported } from './errors.ts';
+import { assembleTree, SECURE_FIELD_SELECTOR, type FrameChild } from '@e2e-dev/dom';
 import { pageRead, type ReadAnswer, type ReadOptions } from './page-lib.ts';
-import { ROOT_ID, type Tab } from './tab.ts';
+import { MAX_FRAME_DEPTH, ROOT_ID, type Tab } from './tab.ts';
 import { BidiClosedError, BidiError } from './protocol/connection.ts';
 
 /** The most nodes one observation lists, across its documents, as the web engine caps it. */
 const MAX_OBSERVED_NODES = 3_000;
 /** The most elements one locate reads, across its documents. */
 const MAX_LOCATE_NODES = 50_000;
-/** Nested frame depth a read enters; deeper frames stay boundary nodes. */
-const MAX_FRAME_DEPTH = 4;
 
 /** What a read needs beside the tab. */
 export interface ReadContext {
@@ -42,8 +39,6 @@ export interface ReadContext {
   reserveIds(count: number): number;
 }
 
-type Rect = NonNullable<SemanticNode['rect']>;
-
 /** One document read and stitched. */
 interface Captured {
   readonly tree: SemanticNode;
@@ -53,6 +48,8 @@ interface Captured {
   readonly answer: ReadAnswer;
   /** Ids each selector matched, across every document read. */
   readonly selected: Map<string, Set<string>>;
+  /** The ids of the nodes under `aria-hidden`, across every document read. */
+  readonly ariaHidden: Set<string>;
   /** The browsing context each node's document is, so a selector answers within one document. */
   readonly documentOf: Map<string, string>;
   /** The browsing context of the document each entered iframe node shows. */
@@ -70,15 +67,6 @@ interface Walk {
 }
 
 /** Reads the tab's document and the frames the walk enters. */
-/**
- * Whether a frame's read failed because the frame navigated or went away:
- * the browser's `no such frame`, or a call a navigation overtook. A session
- * or connection failure is not one, even when its message names a target.
- */
-function frameGone(cause: unknown): boolean {
-  return (cause instanceof BidiError && cause.error === 'no such frame') || isGone(cause);
-}
-
 async function capture(walk: Walk, browsingContext: string, framePath: readonly string[], budget: number): Promise<Captured> {
   const options: ReadOptions = {
     testIdAttribute: walk.context.testIdAttribute,
@@ -101,11 +89,12 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
   }
   const selected = new Map<string, Set<string>>();
   for (const [selector, matched] of Object.entries(answer.selected)) selected.set(selector, new Set(matched.map((id) => (framePath.length === 0 && id === walk.tab.rootPageId ? ROOT_ID : id))));
+  const ariaHidden = new Set(ids.filter((_, index) => nodes[index]?.ariaHidden === true));
   const documentOf = new Map<string, string>(ids.map((id) => [id, browsingContext]));
   const frameContexts = new Map<string, string>();
   let nodeCount = nodes.length;
   let truncated = answer.truncated;
-  const children = new Map<number, { tree: SemanticNode; inset: Rect }>();
+  const children = new Map<number, FrameChild>();
   for (let index = 0; index < nodes.length; index += 1) {
     const raw = nodes[index]!;
     if (raw.frameSelector === undefined || raw.frame === undefined || raw.frameInset === undefined) continue;
@@ -141,31 +130,21 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
     }
     // The frame can navigate between the URL check and the read, and a read answers for the document it found: an off-site one stays a boundary.
     if (walk.mode === 'tree' && !isOnSiteFrame(read.answer.href, walk.context.site)) continue;
-    // A hidden iframe renders nothing of its document, which reads its own nodes as visible all the same.
-    children.set(index, { tree: raw.states.hidden ? hideTree(read.tree) : read.tree, inset: raw.frameInset });
+    children.set(index, { tree: read.tree, inset: raw.frameInset });
     frameContexts.set(ids[index]!, child);
     for (const [id, document] of read.documentOf) documentOf.set(id, document);
     for (const [id, document] of read.frameContexts) frameContexts.set(id, document);
     nodeCount += read.nodeCount;
     truncated ||= read.truncated;
+    // A frame under aria-hidden is out of the accessibility tree with everything in it.
+    for (const id of raw.ariaHidden === true ? read.documentOf.keys() : read.ariaHidden) ariaHidden.add(id);
     for (const [selector, matched] of read.selected) {
       const into = selected.get(selector) ?? new Set();
       for (const id of matched) into.add(id);
       selected.set(selector, into);
     }
   }
-  return { tree: assembleTree(nodes, ids, framePath, children), nodeCount, truncated, answer, selected, documentOf, frameContexts };
-}
-
-/** The tree with no boxes: the document of a frame that has none. */
-function unplaced(node: SemanticNode): SemanticNode {
-  const { rect: _rect, origin: _origin, ...rest } = node;
-  return { ...rest, ...(node.children === undefined ? {} : { children: node.children.map(unplaced) }) };
-}
-
-/** The tree with every node hidden: the document of a frame that is itself hidden. */
-function hideTree(node: SemanticNode): SemanticNode {
-  return { ...node, states: { ...node.states, hidden: true }, ...(node.children === undefined ? {} : { children: node.children.map(hideTree) }) };
+  return { tree: assembleTree(nodes, ids, framePath, children), nodeCount, truncated, answer, selected, ariaHidden, documentOf, frameContexts };
 }
 
 /** The URL a frame's browsing context shows, as the browser reports it. */
@@ -297,6 +276,7 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
     for (const child of node.children ?? []) index(child);
   };
   index(read.tree);
+  const offTree = (node: SemanticNode): boolean => read.ariaHidden.has(node.ref.id);
   const answers = new Map<string, ReadonlySet<string>>();
   for (const [selector, ids] of read.selected) answers.set(selector, ids);
   const position = (node: SemanticNode): number => order.get(node.ref.id) ?? Number.MAX_SAFE_INTEGER;
@@ -391,7 +371,7 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
         const source = rewrite(part.source, inner);
         const within = documentIn(source) ?? inner;
         // Its selectors and queries already answer within this document; a mark of a frame inside it points into that frame's nodes.
-        return markOf(resolveExpression(source, documents, { textQuery: 'text', selector: answerIn(within) }), within);
+        return markOf(resolveExpression(source, documents, { textQuery: 'text', offTree, selector: answerIn(within) }), within);
       }
       case 'query': {
         // A role, text, or label query reads one document, as a selector does: never into a frame inside it. Scoped to a frame's matches, it reads that frame's.
@@ -399,7 +379,7 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
         if (within !== undefined) oneDocument(within, scope);
         const document = (within === undefined ? undefined : documentIn(within)) ?? scope;
         const query = within === undefined ? part : { ...part, scope: within };
-        return markOf(resolveExpression(query, documentRoots(document, scopeRoots.get(document) ?? []), { textQuery: 'text', selector: answerIn(document) }), document);
+        return markOf(resolveExpression(query, documentRoots(document, scopeRoots.get(document) ?? []), { textQuery: 'text', offTree, selector: answerIn(document) }), document);
       }
       case 'filter': {
         const source = rewrite(part.source, scope);
@@ -422,90 +402,9 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
     }
   };
   const resolved = framed ? rewrite(expression, tab.context) : expression;
-  const nodes = resolveExpression(resolved, [read.tree], { textQuery: 'text', selector: answerIn(documentIn(resolved) ?? tab.context) });
+  const nodes = resolveExpression(resolved, [read.tree], { textQuery: 'text', offTree, selector: answerIn(documentIn(resolved) ?? tab.context) });
   // A read cut at its node cap (or a frame that closed under it) can leave the one match out: no match is not proof of absence, so the locator reads again until its deadline.
   if (read.truncated && nodes.length === 0) throw stale(`the page was read only in part (more than ${MAX_LOCATE_NODES} elements, or a frame that changed under the read), so no match does not show the element is absent`);
   const screen: EngineSnapshot = { location: read.answer.href, root: read.tree, viewport: read.answer.viewport, ...(read.truncated ? { truncated: true } : {}) };
   return { nodes, screen };
-}
-
-/**
- * Rebuilds the tree from the depth-first node list. Descendants always
- * follow their parent, so children are complete before a parent is built.
- * Child documents attach under their iframe nodes, placed in its box.
- */
-function assembleTree(nodes: readonly RawObservedNode[], ids: readonly string[], framePath: readonly string[], frameChildren: ReadonlyMap<number, { tree: SemanticNode; inset: Rect }>): SemanticNode {
-  const childLists: SemanticNode[][] = nodes.map(() => []);
-  const built: SemanticNode[] = [];
-  for (let index = nodes.length - 1; index >= 0; index -= 1) {
-    const raw = nodes[index]!;
-    const embedded = frameChildren.get(index);
-    // Children were appended last first, so one reverse puts them in document order: prepending each would move every sibling of a wide list again.
-    const children = childLists[index]!.toReversed();
-    if (embedded !== undefined && raw.rect !== null) {
-      const box = { x: raw.rect.x + embedded.inset.x, y: raw.rect.y + embedded.inset.y, width: embedded.inset.width, height: embedded.inset.height };
-      children.unshift(placeInFrame(embedded.tree, box));
-    } else if (embedded !== undefined) {
-      // An iframe with no box (display: none) still holds its document, every node of it hidden and nowhere on screen.
-      children.unshift(hideTree(unplaced(embedded.tree)));
-    }
-    const node = toSemanticNode(ids[index]!, raw, children, framePath);
-    built[index] = node;
-    if (raw.parent >= 0) childLists[raw.parent]!.push(node);
-  }
-  return built[0]!;
-}
-
-/** The tree with every box translated into the frame's space and clipped to its box; a box left empty by the clip is dropped. */
-function placeInFrame(node: SemanticNode, frame: Rect): SemanticNode {
-  const { rect, origin, ...rest } = node;
-  return {
-    ...rest,
-    ...(rect === undefined ? {} : placeBoxInFrame(rect, origin, frame)),
-    ...(node.children === undefined ? {} : { children: node.children.map((child) => placeInFrame(child, frame)) }),
-  };
-}
-
-function placeBoxInFrame(rect: Rect, origin: ViewportPoint | undefined, frame: Rect): Pick<SemanticNode, 'rect' | 'origin'> {
-  const moved = { x: rect.x + frame.x, y: rect.y + frame.y, width: rect.width, height: rect.height };
-  const x = Math.max(moved.x, frame.x);
-  const y = Math.max(moved.y, frame.y);
-  const width = Math.min(moved.x + moved.width, frame.x + frame.width) - x;
-  const height = Math.min(moved.y + moved.height, frame.y + frame.height) - y;
-  if (width <= 0 || height <= 0) return {};
-  const placed = { x, y, width, height };
-  const corner = origin ?? rect;
-  const shifted = { x: corner.x + frame.x, y: corner.y + frame.y };
-  return shifted.x === placed.x && shifted.y === placed.y ? { rect: placed } : { rect: placed, origin: shifted };
-}
-
-function toSemanticNode(id: string, raw: RawNodeData, children: readonly SemanticNode[], framePath: readonly string[]): SemanticNode {
-  const states: Record<string, boolean> = {};
-  if (raw.states.checked !== null) states.checked = raw.states.checked;
-  if (raw.states.disabled) states.disabled = true;
-  if (raw.states.selected !== null) states.selected = raw.states.selected;
-  if (raw.states.expanded !== null) states.expanded = raw.states.expanded;
-  if (raw.states.pressed !== null) states.pressed = raw.states.pressed;
-  if (raw.states.focused) states.focused = true;
-  if (raw.states.hidden) states.hidden = true;
-  if (raw.states.secure) states.secure = true;
-  if (raw.states.readonly !== null) states.readonly = raw.states.readonly;
-  if (raw.states.empty !== null) states.empty = raw.states.empty;
-  return {
-    ref: { id, revision: '' },
-    ...(raw.role !== null ? { role: raw.role } : {}),
-    ...(raw.name !== null ? { name: raw.name } : {}),
-    ...(raw.text !== null ? { text: raw.text } : {}),
-    ...(raw.value !== null ? { value: raw.value } : {}),
-    ...(raw.selection !== null ? { selection: raw.selection } : {}),
-    ...(raw.testId !== null ? { testId: raw.testId } : {}),
-    inputPurpose: raw.inputPurpose,
-    states,
-    ...(raw.level !== null ? { level: raw.level } : {}),
-    attributes: raw.attributes,
-    ...(raw.rect !== null ? { rect: raw.rect } : {}),
-    ...(raw.origin !== null ? { origin: raw.origin } : {}),
-    ...(framePath.length > 0 ? { framePath } : {}),
-    ...(children.length > 0 ? { children } : {}),
-  };
 }

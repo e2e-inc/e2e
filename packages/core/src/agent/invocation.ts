@@ -28,7 +28,7 @@ import type {
   StepRecorder,
   VisionDegradation,
 } from '../run/steps.ts';
-import type { JsonValue, VisionMode } from '../types.ts';
+import type { AgentTool, JsonValue, VisionMode } from '../types.ts';
 import { AgentError } from './error.ts';
 import { ModelUsage, reasoningField, tokenFields } from './usage.ts';
 import type { ExecutorAttempt, StepExecutor } from './executor.ts';
@@ -49,6 +49,7 @@ import {
 import { observationDetail, pixelsForModel, prepareObservation, type AgentObservation } from './observation.ts';
 import { observationByteBudget } from './observation-budget.ts';
 import type { ProtocolValidation } from './protocol.ts';
+import { maskSchemaDescriptions } from './tool-definitions.ts';
 import { POLICY_VERSION, buildPrompt, buildSystem, type PromptInput } from './prompts.ts';
 
 /**
@@ -77,6 +78,8 @@ export interface AgentSelection {
   readonly judge: () => ModelAdapter;
   /** Trusted project context: the agent's `context` then test/group agentContext. */
   readonly agentContext: string | undefined;
+  /** Resolved project tools for the built-in agent, used by trace replay; absent for custom executors. */
+  readonly tools?: () => Readonly<Record<string, AgentTool>>;
 }
 
 /** Attempt-scoped services one agent fixture needs. */
@@ -333,6 +336,12 @@ export class Invocation {
     this.metrics.contextBytes = tokenUpperBound(this.agent.agentContext ?? '');
     for (;;) {
       this.checkDeadline();
+      // The caller's schema (`agent.extract`) is read by the model like the
+      // prompt, so its descriptions go through the same ledger, read each
+      // round. A schema too deep to mask fails before the call is counted.
+      const schema = request.schema === undefined
+        ? undefined
+        : maskSchemaDescriptions(request.schema, this.runtime.redact, 'the response schema');
       this.consumeModelCall();
       // The observation is redacted already; the instruction is the test's
       // own text, which may spell out a registered value. The repair's raw
@@ -361,7 +370,7 @@ export class Invocation {
               prompt,
               ...(images === undefined ? {} : { images }),
               schemaName: request.schemaName,
-              schema: request.schema,
+              schema,
               validate: request.validate,
               maxOutputTokens: MAX_OUTPUT_TOKENS,
               maxInputTokens: this.agent.config.maxInputTokens,

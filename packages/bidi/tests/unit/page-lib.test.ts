@@ -1,6 +1,7 @@
+import vm from 'node:vm';
 import { describe, expect, it } from 'vitest';
-import { SECURE_FIELD_SELECTOR } from '../../src/in-page/read-types.ts';
-import { pageCall, pageRead, type ReadOptions } from '../../src/page-lib.ts';
+import { CLOSED_SHADOW_ROOTS_KEY, READER_INIT_SCRIPTS, SECURE_FIELD_SELECTOR } from '@e2e-dev/dom';
+import { focusedFrame, installPreloadScripts, pageCall, pageRead, type ReadOptions } from '../../src/page-lib.ts';
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
 
 /** What one page library command sent: the function declaration and its arguments. */
@@ -42,5 +43,57 @@ describe('page library', () => {
       expect(() => new Function(`return (${declaration});`)).not.toThrow();
     }
     expect(read.args.map((arg) => arg.value)).toEqual(['read', JSON.stringify([options, ['#a']])]);
+  });
+
+  // A window answers as its browsing context only when the call returns it as it is: as JSON it is `{}`.
+  it('answers the focused iframe as its window, not as JSON', async () => {
+    const { declaration } = await sent((connection) => focusedFrame(connection, 'context'));
+    const frameWindow = { name: 'frame window' };
+    /** Stands in for `Document` and `ShadowRoot`, which the library tests a root against. */
+    class Root {
+      activeElement = { localName: 'iframe', contentWindow: frameWindow, shadowRoot: null };
+    }
+    const document = new Root();
+    const page = vm.createContext({ document, Document: Root, ShadowRoot: Root });
+    const call = vm.runInContext(`(${declaration})`, page) as (name: string, json: string) => Promise<unknown>;
+    await expect(call('focusedFrame', '[]')).resolves.toBe(frameWindow);
+    document.activeElement = { localName: 'input', contentWindow: frameWindow, shadowRoot: null };
+    await expect(call('focusedFrame', '[]')).resolves.toBeNull();
+  });
+
+  // The reader goes by both records: without the modal order, it cannot tell which of two open modal dialogs is on top.
+  it('registers every reader script as a preload script that runs', async () => {
+    const declarations: string[] = [];
+    let receive: (message: string) => void = () => undefined;
+    const transport: BidiTransport = {
+      send: (message) => {
+        const parsed = JSON.parse(message) as { id: number; method: string; params: { functionDeclaration: string; userContexts: string[] } };
+        expect(parsed.method).toBe('script.addPreloadScript');
+        expect(parsed.params.userContexts).toEqual(['user']);
+        declarations.push(parsed.params.functionDeclaration);
+        queueMicrotask(() => receive(JSON.stringify({ type: 'success', id: parsed.id, result: { script: `preload-${parsed.id}` } })));
+      },
+      onMessage: (handler) => {
+        receive = handler;
+      },
+      onClose: () => undefined,
+      close: () => undefined,
+    };
+    await installPreloadScripts(new BidiConnection(transport), 'user');
+    expect(declarations).toHaveLength(READER_INIT_SCRIPTS.length);
+
+    class Element {
+      attachShadow(init: { mode: string }): { mode: string } {
+        return { mode: init.mode };
+      }
+    }
+    class HTMLDialogElement extends Element {
+      showModal(): void {}
+    }
+    const page = vm.createContext({ Element, HTMLDialogElement, EventTarget });
+    for (const declaration of declarations) (vm.runInContext(`(${declaration})`, page) as () => void)();
+    const record = (key: string): unknown => vm.runInContext(`globalThis[Symbol.for(${JSON.stringify(key)})]`, page);
+    expect(record(CLOSED_SHADOW_ROOTS_KEY)).toBeInstanceOf(vm.runInContext('WeakMap', page) as WeakMapConstructor);
+    expect(record('e2e.modalDialogOrder')).toBeInstanceOf(vm.runInContext('WeakMap', page) as WeakMapConstructor);
   });
 });

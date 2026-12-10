@@ -28,6 +28,7 @@
     "packages/web/tests/types/init-scripts.ts",
     "packages/web/tests/types/keyboard.ts",
     "packages/web/tests/types/media.ts",
+    "packages/web/tests/types/screens.ts",
     "packages/web/tests/types/network.ts",
     "packages/web/tests/types/browser-info.ts",
     "packages/web/tests/types/clock.ts",
@@ -62,6 +63,7 @@
   "ignoreDependencies": [
     "@e2e-dev/desktop-darwin-arm64",
     "@e2e-dev/desktop-darwin-x64",
+    "@e2e-dev/desktop-win32-x64",
     "e2e",
     "@e2e-dev/web",
     "@openrouter/ai-sdk-provider",
