@@ -60,27 +60,41 @@ pub enum Released {
     Replaced,
 }
 
+/// What `before` did for a holder.
+pub struct Hold {
+    /// The change count to watch for the app's write.
+    pub count: isize,
+    /// Whether the holder was not holding the pasteboard before.
+    pub added: bool,
+}
+
 #[derive(Default)]
 pub struct Keeper(Option<Kept>);
 
 impl Keeper {
     /// Before a Copy or Cut from `holder`: saves the pasteboard unless it still holds what a session's key wrote there,
-    /// or the items saved before. Answers the change count to watch for the app's write.
-    pub fn before(&mut self, board: &impl Board, holder: u32) -> isize {
+    /// or the items saved before.
+    pub fn before(&mut self, board: &impl Board, holder: u32) -> Hold {
         let now = board.change_count();
-        match &mut self.0 {
-            Some(kept) if kept.count == now => {
-                kept.holders.insert(holder);
-            }
+        let added = match &mut self.0 {
+            Some(kept) if kept.count == now => kept.holders.insert(holder),
             other => {
                 // The pasteboard changed since the last save or write a session made: the user copied something, and that
                 // is what goes back. Sessions that held the old items hold the new ones.
                 let mut holders = other.take().map(|kept| kept.holders).unwrap_or_default();
-                holders.insert(holder);
+                let added = holders.insert(holder);
                 *other = Some(Kept { contents: board.save(), count: now, written: false, holders });
+                added
             }
+        };
+        Hold { count: now, added }
+    }
+
+    /// Takes back the hold `before` added for a key that was then not sent: the session's release may have run already.
+    pub fn unhold(&mut self, holder: u32) {
+        if let Some(kept) = &mut self.0 {
+            kept.holders.remove(&holder);
         }
-        now
     }
 
     /// The app wrote the pasteboard after the key: `after` is its change count then.
@@ -174,17 +188,20 @@ fn keeper() -> MutexGuard<'static, Keeper> {
     KEEPER.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Runs `press` for a Copy or Cut from `holder`, after any other in the process ends. `press` calls `before_send` just
-/// before the key goes, after the checks that can refuse it, and the pasteboard is saved then, so a copy the user makes
-/// during those checks is not taken for the app's. Once a key that may have landed went out, the app's write is watched.
+/// Runs `press` for a Copy or Cut from `holder`, after any other in the process ends. `press` calls `before_send` after its
+/// menu scan, before its last checks and the key, and the pasteboard is saved then, so a copy the user makes during the
+/// scan is not taken for the app's. Once a key that may have landed went out, the app's write is watched; a key refused
+/// after the save takes back the hold it added.
 pub fn around_press(holder: u32, deadline: Instant, press: impl FnOnce(&mut dyn FnMut()) -> Outcome<()>) -> Outcome<()> {
     let _turn = turn(deadline)?;
-    let mut before = None;
-    let pressed = press(&mut || before = Some(before_key(holder)));
-    if let Some(before) = before
-        && pressed.as_ref().err().is_none_or(|failure| failure.delivery != Delivery::NotDelivered)
-    {
-        after_key(before, deadline);
+    let mut hold = None;
+    let pressed = press(&mut || hold = Some(keeper().before(&General::new(), holder)));
+    match hold {
+        Some(hold) if pressed.as_ref().err().is_none_or(|failure| failure.delivery != Delivery::NotDelivered) => after_key(hold.count, deadline),
+        // A key refused after the save, as when its caller cut the press off and cancelled it, wrote nothing. A hold it
+        // added would outlive the session's release, which may have run already, and keep every later one from restoring.
+        Some(hold) if hold.added => keeper().unhold(holder),
+        _ => {}
     }
     pressed
 }
@@ -204,11 +221,6 @@ fn turn(deadline: Instant) -> Outcome<MutexGuard<'static, ()>> {
         }
         sleep(POLL);
     }
-}
-
-/// Saves the general pasteboard before a Copy or Cut from `holder`; answers the change count to pass to `after_key`.
-fn before_key(holder: u32) -> isize {
-    keeper().before(&General::new(), holder)
 }
 
 /// Waits, up to `WRITE_WAIT`, for the app to write the pasteboard after the key, and records the write. A key that
@@ -231,7 +243,9 @@ fn after_key(before: isize, deadline: Instant) {
 }
 
 /// Ends `holder`'s hold on the general pasteboard: see `Keeper::release`.
+/// Waits for a Copy or Cut in flight to end its watch first, so a write it is about to record is not dropped with the hold.
 pub fn release(holder: u32) -> Outcome<Released> {
+    let _turn = KEYS.lock().unwrap_or_else(PoisonError::into_inner);
     keeper().release(&General::new(), holder)
 }
 
@@ -285,7 +299,7 @@ mod tests {
 
     /// One session's Copy: the keeper saves, the app writes `text`, the keeper records the write.
     fn copy(keeper: &mut Keeper, board: &Fake, holder: u32, text: &str) {
-        let before = keeper.before(board, holder);
+        let before = keeper.before(board, holder).count;
         board.write(text);
         keeper.wrote(before, board.change_count());
     }
@@ -343,6 +357,29 @@ mod tests {
         copy(&mut keeper, &board, 2, "second session");
         assert_eq!(keeper.release(&board, 1).ok(), Some(Released::Kept));
         assert_eq!(board.text(), "second session");
+        assert_eq!(keeper.release(&board, 2).ok(), Some(Released::Restored));
+        assert_eq!(board.text(), "mine");
+    }
+
+    #[test]
+    fn a_key_refused_after_the_save_leaves_no_holder() {
+        let board = Fake::holding("mine");
+        let mut keeper = Keeper::default();
+        copy(&mut keeper, &board, 1, "session");
+        // Session 2's press saved, then was cut off before its key: it takes its hold back.
+        assert!(keeper.before(&board, 2).added);
+        keeper.unhold(2);
+        assert_eq!(keeper.release(&board, 1).ok(), Some(Released::Restored));
+        assert_eq!(board.text(), "mine");
+    }
+
+    #[test]
+    fn a_session_whose_only_copy_was_refused_keeps_no_later_session_from_restoring() {
+        let board = Fake::holding("mine");
+        let mut keeper = Keeper::default();
+        assert!(keeper.before(&board, 1).added);
+        keeper.unhold(1);
+        copy(&mut keeper, &board, 2, "later session");
         assert_eq!(keeper.release(&board, 2).ok(), Some(Released::Restored));
         assert_eq!(board.text(), "mine");
     }
