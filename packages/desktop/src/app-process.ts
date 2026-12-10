@@ -181,7 +181,7 @@ export class AppProcess {
       if (started !== undefined && !(cause instanceof DriverFailure && cause.notDelivered)) {
         this.pending = { target: target.label, token, settled: started.then((answer: Envelope<Launched>) => (answer.ok ? answer.data : answer.error.disposition?.delivery === 'not_delivered' ? 'not_started' : undefined), () => undefined) };
       }
-      throw this.launchFailure(cause, target);
+      throw this.launchFailure(cause, target, spec.arguments.length > 0);
     }
     this.appName = launched.app === '' ? target.label : launched.app;
     this.pid = launched.pid;
@@ -211,7 +211,7 @@ export class AppProcess {
       signal: operation.signal,
       timeoutMs: operation.timeoutMs,
     }).catch((cause: unknown) => {
-      if (cause instanceof DriverFailure && cause.code === 'APP_NOT_FOUND') throw this.launchFailure(cause, target);
+      if (cause instanceof DriverFailure && cause.code === 'APP_NOT_FOUND') throw this.launchFailure(cause, target, false);
       throw translate(cause, `look for a running copy of ${target.label}`, false);
     });
     if (copies.length === 0) return undefined;
@@ -232,11 +232,11 @@ export class AppProcess {
     return copy;
   }
 
-  /** The engine error for a failed launch, naming what to fix where the driver says what went wrong. */
-  private launchFailure(cause: unknown, target: LaunchTarget): Error {
+  /** The engine error for a failed launch, naming what to fix where the driver says what went wrong; `launchArguments` is whether the target declared any. */
+  private launchFailure(cause: unknown, target: LaunchTarget, launchArguments: boolean): Error {
     if (cause instanceof DriverFailure && cause.notDelivered) {
       if (cause.code === 'APP_NOT_FOUND') return new EngineError('ENGINE_FAILURE', `${cause.message}; check the target's app.bundleId or app.appPath`, { retryable: false, cause });
-      if (cause.details.kind === 'not_started') return new EngineError('ENGINE_FAILURE', `launch ${target.label}: ${cause.message}${secondCopyClause('; ', cause.runningBefore)}`, { retryable: false, cause });
+      if (cause.details.kind === 'not_started') return new EngineError('ENGINE_FAILURE', `launch ${target.label}: ${cause.message}${secondCopyClause('; ', cause.runningBefore, launchArguments)}`, { retryable: false, cause });
     }
     if (cause instanceof DriverFailure && cause.details.kind === 'unclaimed') {
       return new EngineError('ACTION_MAY_HAVE_COMMITTED', `${cause.message}, so none can be shown to be its own; the end of the attempt looks for it again${handOffClause('; ', cause.runningBefore)}`, { retryable: false, cause });
