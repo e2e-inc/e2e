@@ -1,6 +1,7 @@
 /**
- * Touch input helpers for `web({ touchscreen: true })` on Chromium: zero-input
- * visible-point actionability checks, multi-tap at one resolved point,
+ * Touch input helpers for `web({ touchscreen: true })`: zero-input
+ * visible-point actionability checks (including ARIA disabled, slotted shadow
+ * DOM, and ancestor-frame overlays), multi-tap at one resolved point,
  * press-and-hold, touch drags, and settled touch swipes via CDP
  * `Input.dispatchTouchEvent`. Every gesture cancels its active touch point on
  * error/abort and turns post-dispatch failures into non-retryable
@@ -25,7 +26,6 @@ import {
   nearestPixel,
   nextRenderedFrame,
   resolveDragEndpoints,
-  targetBoundingBox,
   targetPage,
   type ActionTarget,
   type Rect,
@@ -40,29 +40,153 @@ const MIN_TOUCH_SWIPE_PX = 12;
 /** Pause at the final swipe point before lifting so Chromium does not fling after return. */
 const SWIPE_SETTLE_MS = 60;
 
+/** Canonical modifier names tracked across `context.keyboard.down` / `up` so gesture modifiers never release caller-held keys. */
+type CanonicalModifier = 'Shift' | 'Control' | 'Alt' | 'Meta';
+
+const HELD_BY_CALLER = new WeakMap<Page, Set<CanonicalModifier>>();
+
+function canonicalModifier(key: string): CanonicalModifier | undefined {
+  switch (key) {
+    case 'Shift':
+    case 'ShiftLeft':
+    case 'ShiftRight':
+      return 'Shift';
+    case 'Control':
+    case 'ControlLeft':
+    case 'ControlRight':
+      return 'Control';
+    case 'Alt':
+    case 'AltLeft':
+    case 'AltRight':
+      return 'Alt';
+    case 'Meta':
+    case 'MetaLeft':
+    case 'MetaRight':
+      return 'Meta';
+    case 'ControlOrMeta':
+      return process.platform === 'darwin' ? 'Meta' : 'Control';
+    default:
+      return undefined;
+  }
+}
+
+/** Records a caller's `context.keyboard.down` or `up` call so gesture modifiers preserve already-held keys. */
+export function noteCallerKey(page: Page, key: string, down: boolean): void {
+  const mod = canonicalModifier(key);
+  if (mod === undefined) return;
+  let set = HELD_BY_CALLER.get(page);
+  if (down) {
+    if (set === undefined) {
+      set = new Set();
+      HELD_BY_CALLER.set(page, set);
+    }
+    set.add(mod);
+  } else {
+    set?.delete(mod);
+  }
+}
+
+/** Fraction of a box's axis extent a touch swipe travels for `momentum`. */
+function touchSwipeRatio(momentum: Momentum): number {
+  return momentum === 'fast' ? 0.85 : momentum === 'slow' ? 0.35 : 0.6;
+}
+
 type FramePointResult =
-  | { readonly ok: true; readonly offsetX: number; readonly offsetY: number }
-  | { readonly ok: false; readonly reason: string; readonly detached?: boolean };
+  | {
+      readonly ok: true;
+      readonly x: number;
+      readonly y: number;
+      readonly endX?: number;
+      readonly endY?: number;
+    }
+  | { readonly ok: false; readonly reason: string; readonly detached?: boolean; readonly fatal?: boolean };
 
 /**
- * Page-side: scrolls `element` minimally into view, picks one visible point
- * clipped to the viewport (or the explicit `position` offset), checks enabled
- * state when requested, and hit-tests through open shadow roots to verify no
- * overlay intercepts pointer events. Sends no mouse or touch input.
+ * Page-side: scrolls `element` minimally into view, checks native and
+ * inherited ARIA disabled state when requested, picks one visible point (or
+ * the actual swipe start/end points when `swipe` is set), and hit-tests
+ * through open shadow roots and slots to verify no overlay intercepts pointer
+ * events. Sends no mouse or touch input.
  */
 function visiblePointInFrame(
   element: Element,
-  args: { readonly position: { readonly x: number; readonly y: number } | null; readonly requireEnabled: boolean },
+  args: {
+    readonly position: { readonly x: number; readonly y: number } | null;
+    readonly requireEnabled: boolean;
+    readonly swipe: { readonly direction: ScrollDirection; readonly ratio: number; readonly minPx: number } | null;
+  },
 ): FramePointResult {
   if (!element.isConnected) return { ok: false, reason: 'element is detached', detached: true };
-  if (args.requireEnabled && element.matches(':disabled')) return { ok: false, reason: 'element is not enabled' };
+
+  const parentStep = (node: Node): Node | null =>
+    (node instanceof Element ? node.assignedSlot : null) ??
+    node.parentNode ??
+    (node instanceof ShadowRoot ? node.host : null);
+
+  if (args.requireEnabled) {
+    if (element.matches(':disabled')) return { ok: false, reason: 'element is not enabled' };
+    let cur: Node | null = element;
+    while (cur !== null) {
+      if (cur instanceof Element) {
+        const aria = cur.getAttribute('aria-disabled')?.toLowerCase();
+        if (aria === 'true') return { ok: false, reason: 'element is not enabled' };
+        if (aria === 'false') break;
+      }
+      cur = parentStep(cur);
+    }
+  }
+
   element.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   const box = element.getBoundingClientRect();
   const vw = window.innerWidth;
   const vh = window.innerHeight;
   let x: number | undefined;
   let y: number | undefined;
-  if (args.position !== null) {
+  let endX: number | undefined;
+  let endY: number | undefined;
+
+  if (args.swipe !== null) {
+    const left = Math.max(0, box.left);
+    const top = Math.max(0, box.top);
+    const right = Math.min(vw, box.right);
+    const bottom = Math.min(vh, box.bottom);
+    const width = Math.max(0, right - left);
+    const height = Math.max(0, bottom - top);
+    const vertical = args.swipe.direction === 'up' || args.swipe.direction === 'down';
+    const span = Math.round((vertical ? height : width) * args.swipe.ratio);
+    if (width < 2 || height < 2 || span < args.swipe.minPx) {
+      return { ok: false, reason: 'not enough visible room in the element for a touch swipe', fatal: true };
+    }
+    const cx = left + width / 2;
+    const cy = top + height / 2;
+    const half = span / 2;
+    switch (args.swipe.direction) {
+      case 'down':
+        x = cx;
+        y = cy + half;
+        endX = cx;
+        endY = cy - half;
+        break;
+      case 'up':
+        x = cx;
+        y = cy - half;
+        endX = cx;
+        endY = cy + half;
+        break;
+      case 'right':
+        x = cx + half;
+        y = cy;
+        endX = cx - half;
+        endY = cy;
+        break;
+      case 'left':
+        x = cx - half;
+        y = cy;
+        endX = cx + half;
+        endY = cy;
+        break;
+    }
+  } else if (args.position !== null) {
     const px = box.left + args.position.x;
     const py = box.top + args.position.y;
     if (px >= 0 && px < vw && py >= 0 && py < vh) {
@@ -84,7 +208,9 @@ function visiblePointInFrame(
       }
     }
   }
+
   if (x === undefined || y === undefined) return { ok: false, reason: 'element is outside of the viewport' };
+
   let hit: Element | null = document.elementFromPoint(x, y);
   while (hit?.shadowRoot != null) {
     const inner = hit.shadowRoot.elementFromPoint(x, y);
@@ -98,19 +224,54 @@ function visiblePointInFrame(
       reaches = true;
       break;
     }
-    cur = cur.parentNode ?? (cur instanceof ShadowRoot ? cur.host : null);
+    cur = parentStep(cur);
   }
   if (!reaches) {
     const blocker = hit === null ? 'another element' : `<${hit.tagName.toLowerCase()}>`;
     return { ok: false, reason: `${blocker} intercepts pointer events` };
   }
-  return { ok: true, offsetX: x - box.left, offsetY: y - box.top };
+  return endX !== undefined && endY !== undefined ? { ok: true, x, y, endX, endY } : { ok: true, x, y };
+}
+
+/**
+ * Page-side: maps a point inside an `<iframe>` into its parent frame's
+ * viewport and verifies no overlay in the parent document intercepts it.
+ */
+function hitTestFrameInParent(
+  frameElement: Element,
+  point: { readonly x: number; readonly y: number },
+): { readonly ok: true; readonly x: number; readonly y: number } | { readonly ok: false; readonly reason: string } {
+  if (!frameElement.isConnected) return { ok: false, reason: 'frame is detached' };
+  const rect = frameElement.getBoundingClientRect();
+  const style = getComputedStyle(frameElement);
+  const px = rect.left + frameElement.clientLeft + (Number.parseFloat(style.paddingLeft) || 0) + point.x;
+  const py = rect.top + frameElement.clientTop + (Number.parseFloat(style.paddingTop) || 0) + point.y;
+  if (px < 0 || px >= window.innerWidth || py < 0 || py >= window.innerHeight) {
+    return { ok: false, reason: 'element is outside of the viewport' };
+  }
+  let hit: Element | null = document.elementFromPoint(px, py);
+  while (hit?.shadowRoot != null) {
+    const inner = hit.shadowRoot.elementFromPoint(px, py);
+    if (inner === null || inner === hit) break;
+    hit = inner;
+  }
+  let cur: Node | null = hit;
+  while (cur !== null) {
+    if (cur === frameElement) return { ok: true, x: px, y: py };
+    cur =
+      (cur instanceof Element ? cur.assignedSlot : null) ??
+      cur.parentNode ??
+      (cur instanceof ShadowRoot ? cur.host : null);
+  }
+  const blocker = hit === null ? 'another element' : `<${hit.tagName.toLowerCase()}>`;
+  return { ok: false, reason: `${blocker} intercepts pointer events` };
 }
 
 /**
  * Waits until `target` (or `label` when provided) is visible, enabled (when
- * required), and unobstructed, then returns that exact top-page viewport point
- * without sending any mouse or touch input.
+ * required), and unobstructed in its own document and every ancestor document,
+ * then returns the verified top-page viewport point without sending any mouse
+ * or touch input.
  */
 export async function resolveActionableTouchPoint(
   target: ActionTarget,
@@ -121,12 +282,20 @@ export async function resolveActionableTouchPoint(
     readonly label?: ElementHandle<HTMLLabelElement>;
     readonly position?: { readonly x: number; readonly y: number } | null;
     readonly requireEnabled?: boolean;
+    readonly swipe?: { readonly direction: ScrollDirection; readonly momentum: Momentum };
   } = {},
-): Promise<{ readonly page: Page; readonly point: ViewportPoint; readonly box: Rect }> {
+): Promise<{ readonly page: Page; readonly point: ViewportPoint; readonly end?: ViewportPoint }> {
   const remaining = (): number => Math.max(1, deadline.remaining());
-  const args = { position: options.position ?? null, requireEnabled: options.requireEnabled ?? true };
+  const args = {
+    position: options.position ?? null,
+    requireEnabled: options.requireEnabled ?? true,
+    swipe: options.swipe === undefined
+      ? null
+      : { direction: options.swipe.direction, ratio: touchSwipeRatio(options.swipe.momentum), minPx: MIN_TOUCH_SWIPE_PX },
+  };
   let lastReason = 'element is not actionable';
-  let resolved: { readonly offsetX: number; readonly offsetY: number } | undefined;
+  let resolvedPoint: ViewportPoint | undefined;
+  let resolvedEnd: ViewportPoint | undefined;
   let firstRead = true;
   await pollCondition({
     deadline,
@@ -135,39 +304,62 @@ export async function resolveActionableTouchPoint(
     evaluate: async () => {
       const first = firstRead;
       firstRead = false;
+      let ownedHandle: ElementHandle<Element> | undefined;
       try {
-        const result =
+        const handle: ElementHandle<Element> =
           options.label !== undefined
-            ? await options.label.evaluate(visiblePointInFrame, args)
-            : target.kind === 'locator'
-              ? await target.locator.evaluate(visiblePointInFrame, args, { timeout: remaining() })
-              : await target.element.evaluate(visiblePointInFrame, args);
-        if (result.ok) {
-          resolved = result;
-          return true;
+            ? options.label
+            : target.kind === 'element'
+              ? target.element
+              : (ownedHandle = await target.locator.elementHandle({ timeout: remaining() }));
+        const result = await handle.evaluate(visiblePointInFrame, args);
+        if (!result.ok) {
+          if (result.detached === true) throw new EngineError('NODE_STALE', result.reason, { retryable: true });
+          if (result.fatal === true) throw new EngineError('NOT_ACTIONABLE', result.reason, { retryable: false });
+          lastReason = result.reason;
+          return undefined;
         }
-        if (result.detached === true) throw new EngineError('NODE_STALE', result.reason, { retryable: true });
-        lastReason = result.reason;
-        return undefined;
+        let x = result.x;
+        let y = result.y;
+        const deltaX = result.endX === undefined ? undefined : result.endX - result.x;
+        const deltaY = result.endY === undefined ? undefined : result.endY - result.y;
+        let frame = await handle.ownerFrame();
+        while (frame !== null && frame.parentFrame() !== null) {
+          const iframeEl = await frame.frameElement();
+          try {
+            const parentHit = await iframeEl.evaluate(hitTestFrameInParent, { x, y });
+            if (!parentHit.ok) {
+              lastReason = parentHit.reason;
+              return undefined;
+            }
+            x = parentHit.x;
+            y = parentHit.y;
+          } finally {
+            void iframeEl.dispose().catch(() => undefined);
+          }
+          frame = frame.parentFrame();
+        }
+        resolvedPoint = nearestPixel({ x, y });
+        if (deltaX !== undefined && deltaY !== undefined) {
+          resolvedEnd = nearestPixel({ x: x + deltaX, y: y + deltaY });
+        }
+        return true;
       } catch (cause) {
         if (!first && isPwTimeout(cause)) return undefined;
         throw cause;
+      } finally {
+        void ownedHandle?.dispose().catch(() => undefined);
       }
     },
     onTimeout: () =>
       new EngineError('NOT_ACTIONABLE', `${verb} did not become actionable in time: ${lastReason}`, { retryable: false }),
   });
   signal.throwIfAborted();
-  const box = options.label !== undefined ? await options.label.boundingBox() : await targetBoundingBox(target, remaining());
-  if (box === null || resolved === undefined) {
+  if (resolvedPoint === undefined) {
     throw new EngineError('NOT_ACTIONABLE', `${verb} target has no visible bounding box`, { retryable: false });
   }
   const page = await targetPage(target);
-  return {
-    page,
-    box,
-    point: nearestPixel({ x: box.x + resolved.offsetX, y: box.y + resolved.offsetY }),
-  };
+  return resolvedEnd === undefined ? { page, point: resolvedPoint } : { page, point: resolvedPoint, end: resolvedEnd };
 }
 
 /** Opens a CDP session on `page`, runs `fn`, and detaches in `finally`. Throws `UNSUPPORTED_CAPABILITY` on non-chromium browsers. */
@@ -207,7 +399,10 @@ function postDispatchError(verb: string, cause: unknown, signal?: AbortSignal): 
   });
 }
 
-/** Holds `modifiers` through Playwright's keyboard while `fn` runs, releasing them in reverse order. */
+/**
+ * Holds any requested `modifiers` that the caller is not already holding via
+ * `context.keyboard.down`, and releases only the keys this call pressed.
+ */
 async function withHeldModifiers<T>(
   page: Page,
   modifiers: readonly KeyModifier[] | undefined,
@@ -217,20 +412,26 @@ async function withHeldModifiers<T>(
 ): Promise<T> {
   signal?.throwIfAborted();
   if (modifiers === undefined || modifiers.length === 0) return fn();
-  const held: KeyModifier[] = [];
+  const alreadyHeld = HELD_BY_CALLER.get(page);
+  const toPress = modifiers.filter((modifier) => {
+    const canonical = canonicalModifier(modifier);
+    return canonical === undefined || !(alreadyHeld?.has(canonical) ?? false);
+  });
+  if (toPress.length === 0) return fn();
+  const pressed: KeyModifier[] = [];
   let result: T;
   try {
-    for (const modifier of modifiers) {
+    for (const modifier of toPress) {
       await page.keyboard.down(modifier);
-      held.push(modifier);
+      pressed.push(modifier);
     }
     result = await fn();
   } catch (cause) {
-    for (const modifier of held.toReversed()) await page.keyboard.up(modifier).catch(() => undefined);
+    for (const modifier of pressed.toReversed()) await page.keyboard.up(modifier).catch(() => undefined);
     throw cause;
   }
   const failures: unknown[] = [];
-  for (const modifier of held.toReversed()) await page.keyboard.up(modifier).catch((cause: unknown) => { failures.push(cause); });
+  for (const modifier of pressed.toReversed()) await page.keyboard.up(modifier).catch((cause: unknown) => { failures.push(cause); });
   if (failures.length > 0) throw postDispatchError(verb, failures[0], signal);
   return result;
 }
@@ -352,11 +553,6 @@ export async function performTouchElementDrag(
   await performTouchDrag(page, start, end, { signal });
 }
 
-/** Fraction of a box's axis extent a touch swipe travels for `momentum`. */
-function touchSwipeRatio(momentum: Momentum): number {
-  return momentum === 'fast' ? 0.85 : momentum === 'slow' ? 0.35 : 0.6;
-}
-
 /** Clamps `rect` to the visible viewport so touch points stay on screen. */
 function clampToViewport(rect: Rect, viewport: { readonly width: number; readonly height: number }): Rect {
   const left = Math.max(0, rect.x);
@@ -464,7 +660,7 @@ export async function performTouchPointSwipe(
   await page.evaluate(nextRenderedFrame);
 }
 
-/** Verifies `target` is visible and unobstructed without moving the mouse, then swipes inside its visible box. */
+/** Verifies the swipe's actual start point on `target` is visible and unobstructed without moving the mouse, then swipes. */
 export async function performTouchElementSwipe(
   target: ActionTarget,
   direction: ScrollDirection,
@@ -473,6 +669,16 @@ export async function performTouchElementSwipe(
   signal: AbortSignal,
 ): Promise<void> {
   const deadline = new Deadline(timeout);
-  const { page, box } = await resolveActionableTouchPoint(target, 'swipe', deadline, signal, { requireEnabled: false });
-  await performTouchSwipeInBox(page, box, direction, momentum, signal);
+  const { page, point: start, end } = await resolveActionableTouchPoint(target, 'swipe', deadline, signal, {
+    requireEnabled: false,
+    swipe: { direction, momentum },
+  });
+  if (end === undefined) {
+    throw new EngineError('NOT_ACTIONABLE', 'not enough visible room in the element for a touch swipe', { retryable: false });
+  }
+  await performTouchDrag(page, start, end, {
+    ...(momentum === 'fast' ? {} : { settleMs: SWIPE_SETTLE_MS }),
+    signal,
+  });
+  await page.evaluate(nextRenderedFrame);
 }

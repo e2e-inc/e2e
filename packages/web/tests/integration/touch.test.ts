@@ -29,6 +29,15 @@ const ROUTES: Record<string, string> = {
   '/labelled': `<!doctype html><label><input type="checkbox" style="position:absolute;opacity:0;width:0;height:0;margin:0">Accept</label>${LISTEN}`,
   '/list': `<!doctype html><div role="list" style="height:200px;overflow:auto;margin-top:300px"><button>Row</button><div style="height:2000px"></div></div><div style="height:3000px"></div>${LISTEN}`,
   '/blocked-list': `<!doctype html><div role="list" style="height:200px;overflow:auto;margin-top:50px"><div style="height:2000px">Row</div></div><div role="dialog" style="position:fixed;inset:0;background:rgba(0,0,0,0.5)">Modal</div>${LISTEN}`,
+  '/blocked-swipe-start': `<!doctype html><style>body{margin:0}</style><div role="list" style="height:200px;overflow:auto"><div style="height:2000px">Row</div></div><div style="position:fixed;left:0;right:0;top:140px;height:80px;background:rgba(0,0,0,0.5)">Bar</div>${LISTEN}`,
+  '/aria-disabled': `<!doctype html><button aria-disabled="true" style="width:120px;height:60px">Direct</button><div aria-disabled="true"><button style="width:120px;height:60px">Inherited</button></div>${LISTEN}`,
+  '/slotted': `<!doctype html><div id="host"><span>Slotted</span></div>${LISTEN}<script>
+    const host = document.getElementById('host');
+    const root = host.attachShadow({ mode: 'open' });
+    root.innerHTML = '<button style="width:140px;height:60px"><slot></slot></button>';
+  </script>`,
+  '/iframe-child': `<!doctype html><style>body{margin:0}</style><button style="width:120px;height:60px">Inside</button>${LISTEN}`,
+  '/iframe-blocked': `<!doctype html><style>body{margin:0}</style><iframe src="/iframe-child" style="border:0;width:200px;height:120px"></iframe><div style="position:fixed;inset:0;background:rgba(0,0,0,0.5)">Overlay</div>`,
   '/rerender': `<!doctype html><div id="host"><button aria-label="Like" style="width:120px;height:60px">Like</button></div><script>
     window.clicks = 0;
     document.getElementById('host').addEventListener('click', () => {
@@ -124,17 +133,24 @@ describe('web({ touchscreen })', () => {
     expect(events.filter((e) => e === 'touchend').length).toBe(2);
   });
 
-  it('holds modifiers for touch taps and multi-taps', async () => {
+  it('holds modifiers for touch taps and multi-taps without releasing caller-held modifiers', async () => {
     const singleEvents = await runTouch('/', async ({ screen }) => {
       await screen.getByRole('button', 'Go').tap({ modifiers: ['Shift'] });
     });
     expect(singleEvents).toEqual(['touchstart+shift', 'touchend+shift', 'click+shift']);
 
-    const doubleEvents = await runTouch('/', async ({ screen }) => {
-      await screen.getByRole('button', 'Go').doubleTap({ modifiers: ['Shift'] });
-    });
-    expect(doubleEvents.filter((e) => e === 'touchstart+shift')).toHaveLength(2);
-    expect(doubleEvents.filter((e) => e === 'click+shift')).toHaveLength(2);
+    await using session = await touchHost.newSession();
+    await session.app.open('/');
+    await session.context.keyboard.down('Shift');
+    try {
+      await session.screen.getByRole('button', 'Go').doubleTap({ modifiers: ['Shift'] });
+      await session.screen.tapAt({ x: 50, y: 30 });
+    } finally {
+      await session.context.keyboard.up('Shift');
+    }
+    const events = await session.screen.evaluate<string[]>('window.events');
+    expect(events.filter((e) => e === 'touchstart+shift')).toHaveLength(3);
+    expect(events.filter((e) => e === 'click+shift')).toHaveLength(3);
   });
 
   it('taps a viewport point and a locator position at the requested coordinates', async () => {
@@ -186,6 +202,12 @@ describe('web({ touchscreen })', () => {
       message: expect.stringContaining('intercepts pointer events'),
     });
 
+    await session.app.open('/blocked-swipe-start');
+    await expect(session.screen.getByRole('list').swipe({ direction: 'down', timeout: 300 })).rejects.toMatchObject({
+      code: 'ACTION_FAILED',
+      message: expect.stringContaining('intercepts pointer events'),
+    });
+
     await session.app.open('/tiny');
     await expect(session.screen.getByRole('button', 'Tiny').swipe({ direction: 'down', timeout: 300 })).rejects.toMatchObject({
       code: 'ACTION_FAILED',
@@ -224,8 +246,34 @@ describe('web({ touchscreen })', () => {
     await session.app.open('/tall');
     await session.screen.getByRole('button', 'Tall').doubleTap();
     expect(await session.screen.evaluate<string[]>('window.events')).toContain('dblclick');
+    await session.screen.getByRole('button', 'Tall').longPress({ duration: 100 });
     const points = await session.screen.evaluate<[number, number][]>('window.touchPoints');
-    expect(points).toEqual([[100, 360], [100, 360]]);
+    expect(points).toEqual([[100, 360], [100, 360], [100, 360]]);
+  });
+
+  it('respects aria-disabled, slotted shadow-DOM targets, and parent overlays over iframes', async () => {
+    await using session = await touchHost.newSession();
+    await session.app.open('/aria-disabled');
+    await expect(session.screen.getByRole('button', 'Direct').doubleTap({ timeout: 300 })).rejects.toMatchObject({
+      code: 'ACTION_FAILED',
+      message: expect.stringContaining('not enabled'),
+    });
+    await expect(session.screen.getByRole('button', 'Inherited').longPress({ duration: 100, timeout: 300 })).rejects.toMatchObject({
+      code: 'ACTION_FAILED',
+      message: expect.stringContaining('not enabled'),
+    });
+
+    await session.app.open('/slotted');
+    await session.screen.getByRole('button', 'Slotted').doubleTap();
+    expect(await session.screen.evaluate<string[]>('window.events')).toContain('dblclick');
+
+    await session.app.open('/iframe-blocked');
+    await expect(
+      session.screen.frameLocator('iframe').getByRole('button', 'Inside').doubleTap({ timeout: 300 }),
+    ).rejects.toMatchObject({
+      code: 'ACTION_FAILED',
+      message: expect.stringContaining('intercepts pointer events'),
+    });
   });
 
   it('does not retry or chase a control that re-renders or moves during doubleTap / multiTap', async () => {

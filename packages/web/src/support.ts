@@ -87,7 +87,7 @@ export async function targetPage(target: ActionTarget): Promise<Page> {
  * element to resolve; an element handle is already resolved, so its box is
  * read immediately.
  */
-export function targetBoundingBox(target: ActionTarget, timeout: number): Promise<Rect | null> {
+function targetBoundingBox(target: ActionTarget, timeout: number): Promise<Rect | null> {
   return target.kind === 'locator'
     ? target.locator.boundingBox({ timeout })
     : target.element.boundingBox();

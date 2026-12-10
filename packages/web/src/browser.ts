@@ -35,6 +35,7 @@ import {
   type EngineStepFactory,
 } from '@e2e-dev/core/engine';
 import { classifyInputError } from './actions.ts';
+import { noteCallerKey } from './touch.ts';
 import {
   clockInstallLabel,
   clockTicks,
@@ -1240,8 +1241,14 @@ export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactor
       },
     ),
     keyboard: {
-      down: input('keyboard.down', (key: string) => key, (page, key) => page.keyboard.down(key)),
-      up: input('keyboard.up', (key: string) => key, (page, key) => page.keyboard.up(key)),
+      down: input('keyboard.down', (key: string) => key, async (page, key) => {
+        await page.keyboard.down(key);
+        noteCallerKey(page, key, true);
+      }),
+      up: input('keyboard.up', (key: string) => key, async (page, key) => {
+        await page.keyboard.up(key);
+        noteCallerKey(page, key, false);
+      }),
       press: input('keyboard.press', (key: string) => key, (page, key) => page.keyboard.press(key)),
       type: input('keyboard.type', (text: string) => `${text.length} chars`, (page, text) => page.keyboard.type(text)),
     },
