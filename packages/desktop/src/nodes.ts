@@ -489,7 +489,8 @@ export function projectSnapshot(
 /**
  * A window's screen with the app's status items beside it: their `menubar`
  * is the last child of the window, and their nodes keep bindings with no
- * window. A read of either cut short cuts the screen short.
+ * window. A read of either cut short cuts the screen short, and a list
+ * either left out items of makes the screen one that did.
  */
 export function withStatusItems(screen: ProjectedScreen, items: ProjectedScreen): ProjectedScreen {
   const bindings = new Map(screen.bindings);
@@ -506,6 +507,7 @@ export function withStatusItems(screen: ProjectedScreen, items: ProjectedScreen)
     root: { ...screen.root, children: [...(screen.root.children ?? []), ...(items.root.children ?? [])] },
     bindings,
     truncated: screen.truncated || items.truncated,
+    elided: screen.elided || items.elided,
     cutShort: screen.cutShort || items.cutShort,
     timedOut: screen.timedOut || items.timedOut,
   };

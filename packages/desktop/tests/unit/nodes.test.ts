@@ -342,6 +342,20 @@ describe('projectSnapshot', () => {
     expect(merged.bindings.get(merged.scrollTargets!.vertical!)?.windowId).toBeUndefined();
   });
 
+  it("keeps a status popover's list with items left out of view as a screen that left some out, beside a window that left none out", () => {
+    const mint = minter();
+    const window = projectSnapshot({ snapshot_id: 's', window: { id: 'w-1', title: 'Store' }, tree: { role: 'window', name: 'Store', children: [] } }, mint);
+    const list = { role: 'table', name: 'Timers', ref_id: '@t:e2', elided: 80, children: [{ role: 'row', name: 'Timer 1', ref_id: '@t:e3' }] };
+    const items = projectSnapshot(
+      { snapshot_id: 't', tree: { role: 'application', children: [{ role: 'menubar', children: [{ ref_id: '@t:e1', role: 'menuitem', name: 'Focus', states: ['expanded'], children: [list] }] }] } },
+      mint,
+    );
+    expect(window.elided).toBe(false);
+    expect(items.elided).toBe(true);
+    expect(withStatusItems(window, items).elided).toBe(true);
+    expect(withStatusItems(window, { ...items, elided: false }).elided).toBe(false);
+  });
+
   it('counts a node with children it did not list as a cut-short tree', () => {
     const screen = projectSnapshot({ snapshot_id: 's', complete: true, tree: { role: 'window', name: 'W', children: [{ role: 'group', name: 'Deep', children_count: 3 }] } }, minter());
     expect(screen.truncated).toBe(true);
