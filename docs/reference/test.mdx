@@ -404,8 +404,9 @@ test('buys a ticket', async ({ screen }) => {
 - In a fixture, call it before or after `use()`. In a test-scoped fixture, a
   `test.step` around `use()` fails the test with `STEP_NOT_AWAITED`.
 - A failed [`expect.soft`](/reference/expect#soft-assertions) inside it does not
-  fail the step. A `test.skip()` inside it skips the test and the step
-  passes.
+  fail the step. A `test.skip()` inside a step ends the step without failing
+  it. The test or hook still follows the [`test.skip()` rules](#test-skip),
+  including the refusal of a skip in teardown after a verdict other than skipped.
 - [`e2e run --step`](/reference/cli#e2e-run) stops before each call inside
   it, not before the `test.step` itself.
 
