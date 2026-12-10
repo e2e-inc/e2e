@@ -8,6 +8,7 @@
  * execution.
  */
 
+import { testIdentity } from '../collect/collect.ts';
 import { consumedSessions, type TestTargetPair } from '../collect/select.ts';
 import type { SkipInfo } from '@e2e-dev/core/lib/run/records';
 import type { ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
@@ -278,7 +279,7 @@ class SchedulerWorker {
     this.inFlightPair = undefined;
     this.sawFailure = false;
     const pairs: WirePair[] = unit.pairs.map((pair) => ({
-      test: pair.test,
+      test: testIdentity(pair.test),
       agent: pair.agent,
       repeat: pair.repeat,
       options: pair.options,
@@ -922,13 +923,14 @@ class Scheduler {
 
   /**
    * Whether the target may start another worker: fewer of its workers exist
-   * than its engine serves at once, the run cap when it declares no bound.
+   * than its engine's `prepare` handed entries for, the run cap when it
+   * handed none.
    * Derived from the live worker list, like setup gating: a retired worker
    * counts until its exit is observed, because its surface is in use until
    * it is gone.
    */
   private hasCapacity(state: TargetState): boolean {
-    const capacity = state.workers ?? state.target.engine.workers ?? this.options.workers;
+    const capacity = state.workers ?? this.options.workers;
     return this.workersOf(state.target.name).length < capacity;
   }
 
