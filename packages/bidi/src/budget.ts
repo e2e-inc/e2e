@@ -31,6 +31,11 @@ export class Budget {
     this.waits = new Deadline(Math.max(0, operation.timeoutMs - Math.min(WAIT_MARGIN_MS, operation.timeoutMs / 10)));
   }
 
+  /** Whether the operation still runs: not cancelled, and neither its timer nor its deadline says it ended. */
+  live(): boolean {
+    return !this.operation.signal.aborted && !this.ended && !this.deadline.expired();
+  }
+
   /** Throws once the operation ended: its caller stopped waiting, and nothing more may reach the app. */
   check(): void {
     if (this.operation.signal.aborted) throw new EngineError('CANCELLED', `${this.label} was cancelled`, { retryable: false });
