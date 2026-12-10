@@ -238,7 +238,8 @@ the way a user would.
   `draggable` element is fired in the page, untrusted, since the mapper
   intercepts no drag. The testbed runs a subset of its suite on it with
   `pnpm --filter @e2e-dev/testbed test:bidi` (`E2E_BIDI_BROWSER=firefox` for
-  Firefox); no CI job runs it yet.
+  Firefox), and `pnpm --filter @e2e-dev/bidi test:integration` runs the
+  package's own real-browser tests; no CI job runs either yet.
 - `packages/kernel` - the published `@e2e-dev/kernel` package: Kernel hosted
   browsers for the web engine. An official integration with a hosted service
   is one package per service, named after it (`@e2e-dev/<service>`), with the

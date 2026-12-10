@@ -69,7 +69,7 @@ function budgetFor(label: string): Budget {
 function setInputFiles(paths: readonly string[]): Promise<void> {
   const tab = offlineTab();
   const budget = new Budget({ signal: new AbortController().signal, timeoutMs: 1000, origin: 'test' }, 'setInputFiles');
-  const context = { projectRoot: path.resolve(import.meta.dirname, '../..'), home: () => ({ tab, context: 'top', pageId: 'n1' }) };
+  const context = { projectRoot: path.resolve(import.meta.dirname, '../..'), touch: false, home: () => ({ tab, context: 'top', pageId: 'n1' }) };
   return performOnNode(context, { tab, context: 'top', pageId: 'n1' }, { kind: 'setInputFiles', paths: [...paths] }, budget);
 }
 
@@ -108,14 +108,14 @@ describe('check', () => {
 
   it('fails when the click replaced the box and the one that left was still unchecked', async () => {
     const { tab, inputs } = scriptedTab(replacedCheckbox(), () => ({ type: 'boolean', value: false }));
-    const context = { projectRoot: '.', home: () => home(tab) };
+    const context = { projectRoot: '.', touch: false, home: () => home(tab) };
     await expect(performOnNode(context, home(tab), { kind: 'check' }, budgetFor('check'))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/left the page unchecked/) });
     expect(inputs).toHaveLength(1);
   });
 
   it('passes when the box that left was checked, as a row removed once done is', async () => {
     const { tab } = scriptedTab(replacedCheckbox(), () => ({ type: 'boolean', value: true }));
-    const context = { projectRoot: '.', home: () => home(tab) };
+    const context = { projectRoot: '.', touch: false, home: () => home(tab) };
     await expect(performOnNode(context, home(tab), { kind: 'check' }, budgetFor('check'))).resolves.toBeUndefined();
   });
 });
@@ -124,7 +124,7 @@ describe('dragTo', () => {
   it('refuses a drop target in another tab before any input', async () => {
     const source = scriptedTab(() => ({ value: null }), () => ({ type: 'null' }));
     const other = offlineTab();
-    const context = { projectRoot: '.', home: () => ({ tab: other, context: 'top', pageId: 'n2' }) };
+    const context = { projectRoot: '.', touch: false, home: () => ({ tab: other, context: 'top', pageId: 'n2' }) };
     await expect(performOnNode(context, { tab: source.tab, context: 'top', pageId: 'n1' }, { kind: 'dragTo', target: { id: 'n2', revision: 'r1' } }, budgetFor('dragTo'))).rejects.toMatchObject({
       code: 'NOT_ACTIONABLE',
       message: expect.stringMatching(/another tab/),
@@ -142,13 +142,13 @@ describe('dragTo', () => {
 
   it.each(['none', 'cancelled'] as const)('drags with the pointer when the HTML drag answers %s', async (answer) => {
     const { tab, inputs } = scriptedTab((name) => ({ value: name === 'htmlDrag' ? answer : null }), () => ({ type: 'null' }));
-    await performAtPoint(tab, { x: 10, y: 10 }, { kind: 'dragTo', target: { x: 50, y: 50 } }, budgetFor('dragTo'));
+    await performAtPoint(tab, { x: 10, y: 10 }, { kind: 'dragTo', target: { x: 50, y: 50 } }, budgetFor('dragTo'), false);
     expect(pointer(inputs)).toEqual(['move 10,10', 'pointerDown', 'move 30,30', 'move 50,50', 'move 50,50', 'pointerUp']);
   });
 
   it.each(['dropped', 'refused'] as const)('presses no button when the HTML drag answers %s', async (answer) => {
     const { tab, inputs } = scriptedTab((name) => ({ value: name === 'htmlDrag' ? answer : null }), () => ({ type: 'null' }));
-    await performAtPoint(tab, { x: 10, y: 10 }, { kind: 'dragTo', target: { x: 50, y: 50 } }, budgetFor('dragTo'));
+    await performAtPoint(tab, { x: 10, y: 10 }, { kind: 'dragTo', target: { x: 50, y: 50 } }, budgetFor('dragTo'), false);
     expect(buttons(inputs)).toEqual([]);
   });
 });
@@ -233,7 +233,7 @@ function heldInstall(): { tab: Tab; calls: string[]; release: () => void } {
 function scrollIntoViewOn(tab: Tab, timeoutMs: number): Promise<void> {
   const budget = new Budget({ signal: new AbortController().signal, timeoutMs, origin: 'test' }, 'locator.scrollIntoView');
   const home = { tab, context: 'top', pageId: 'n1' };
-  return budget.run(() => performOnNode({ projectRoot: '.', home: () => home }, home, { kind: 'scrollIntoView' }, budget));
+  return budget.run(() => performOnNode({ projectRoot: '.', touch: false, home: () => home }, home, { kind: 'scrollIntoView' }, budget));
 }
 
 describe('a wait whose page call waits for the library', () => {
@@ -254,5 +254,123 @@ describe('a wait whose page call waits for the library', () => {
     setTimeout(release, 375);
     await expect(scrolled).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
     expect(calls).toEqual([]);
+  });
+});
+
+describe('with a touchscreen', () => {
+  /** The answers of a page whose node is a 100 by 40 box at 10,20, visible and ready for input. */
+  const readyNode = (name: string): PageAnswer => {
+    const answers: Record<string, unknown> = {
+      checkEnabled: { ok: true },
+      scrollIntoViewIfNeeded: true,
+      box: { x: 10, y: 20, width: 100, height: 40 },
+      metrics: { width: 800, height: 600 },
+      hitTest: { ok: true },
+    };
+    return { value: answers[name] ?? null };
+  };
+
+  /** Each input call as one line per input source: its pointer type (or `key`), then its actions. */
+  const sources = (inputs: unknown[]): string[] =>
+    (inputs as { actions: { type: string; parameters?: { pointerType: string }; actions: { type: string; x?: number; y?: number; value?: string }[] }[] }[]).flatMap((input) =>
+      input.actions.map((source) => {
+        const steps = source.actions.map((each) => (each.type === 'pointerMove' ? `move ${each.x},${each.y}` : each.value === undefined ? each.type : `${each.type} ${each.value}`));
+        return `${source.parameters?.pointerType ?? source.type}: ${steps.join(', ')}`;
+      }),
+    );
+
+  /** Runs one locator action on the ready node, with touch emulated. */
+  async function onNode(action: Parameters<typeof performOnNode>[2], answer: (name: string, args: unknown[]) => PageAnswer = readyNode): Promise<string[]> {
+    const { tab, inputs } = scriptedTab(answer, () => ({ type: 'null' }));
+    const home = { tab, context: 'top', pageId: 'n1' };
+    await performOnNode({ projectRoot: '.', touch: true, home: () => home }, home, action, budgetFor(action.kind));
+    return sources(inputs);
+  }
+
+  /** Runs one pointer action at a point, with touch emulated. */
+  async function atPoint(action: Parameters<typeof performAtPoint>[2]): Promise<{ sent: string[]; calls: string[] }> {
+    const calls: string[] = [];
+    const { tab, inputs } = scriptedTab((name, args) => {
+      calls.push(name);
+      return readyNode(name === 'op' ? String(args[0]) : name);
+    }, () => ({ type: 'null' }));
+    await performAtPoint(tab, { x: 400, y: 300 }, action, budgetFor(action.kind), true);
+    return { sent: sources(inputs), calls };
+  }
+
+  it('taps a node with a touch at its centre', async () => {
+    expect(await onNode({ kind: 'tap' })).toEqual(['touch: move 60,40, pointerDown, pointerUp']);
+  });
+
+  it('holds modifiers for a touch tap', async () => {
+    // U+E008 is the protocol's Shift key.
+    expect(await onNode({ kind: 'tap', modifiers: ['Shift'] })).toEqual(['key: keyDown ', 'touch: move 60,40, pointerDown, pointerUp', 'key: keyUp ']);
+  });
+
+  it('taps a double and a multi-tap in one call at one point', async () => {
+    expect(await onNode({ kind: 'doubleTap' })).toEqual(['touch: move 60,40, pointerDown, pointerUp, pointerDown, pointerUp']);
+    expect(await onNode({ kind: 'multiTap', count: 3 })).toEqual(['touch: move 60,40, pointerDown, pointerUp, pointerDown, pointerUp, pointerDown, pointerUp']);
+  });
+
+  it('clicks with the mouse for click(), dblclick(), click({ count }), and a secondary tap', async () => {
+    expect(await onNode({ kind: 'tap', pointer: 'mouse' })).toEqual(['mouse: move 60,40, pointerDown, pointerUp']);
+    expect(await onNode({ kind: 'doubleTap', pointer: 'mouse' })).toEqual(['mouse: move 60,40, pointerDown, pointerUp, pointerDown, pointerUp']);
+    expect(await onNode({ kind: 'multiTap', count: 3, pointer: 'mouse' })).toEqual(['mouse: move 60,40, pointerDown, pointerUp, pointerDown, pointerUp, pointerDown, pointerUp']);
+    expect(await onNode({ kind: 'secondaryTap' })).toEqual(['mouse: move 60,40, pointerDown, pointerUp']);
+  });
+
+  it('hovers with the mouse', async () => {
+    expect(await onNode({ kind: 'hover' })).toEqual(['mouse: move 60,40']);
+  });
+
+  it('checks a box with a touch tap', async () => {
+    let checked = false;
+    const sent = await onNode({ kind: 'check' }, (name) => {
+      if (name === 'readChecked') {
+        const now = checked;
+        checked = true;
+        return { value: now };
+      }
+      return readyNode(name);
+    });
+    expect(sent).toEqual(['touch: move 60,40, pointerDown, pointerUp']);
+  });
+
+  it('holds a long press with the finger down', async () => {
+    expect(await onNode({ kind: 'longPress', durationMs: 10 })).toEqual(['touch: move 60,40, pointerDown', 'touch: pointerUp']);
+  });
+
+  it('swipes a node with a finger across the middle of its box, against the direction', async () => {
+    const sent = await onNode({ kind: 'swipe', direction: 'down', momentum: 'fast' });
+    // 85% of the box's 40 pixels for fast momentum, centred on the box, with no rest before the finger lifts.
+    expect(sent[0]).toBe('touch: move 60,57, pointerDown');
+    expect(sent.slice(-2)).toEqual(['touch: move 60,23', 'touch: pointerUp']);
+    expect(sent).toHaveLength(10);
+  });
+
+  it('refuses a touch swipe too short for the browser to read as a pan, before any input', async () => {
+    const tiny = (name: string): PageAnswer => (name === 'box' ? { value: { x: 10, y: 20, width: 100, height: 10 } } : readyNode(name));
+    await expect(onNode({ kind: 'swipe', direction: 'down', momentum: 'slow' }, tiny)).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/not enough room/) });
+  });
+
+  it('taps and double-taps a point with a touch, and clicks it for click({ position })', async () => {
+    expect((await atPoint({ kind: 'tap' })).sent).toEqual(['touch: move 400,300, pointerDown, pointerUp']);
+    expect((await atPoint({ kind: 'doubleTap' })).sent).toEqual(['touch: move 400,300, pointerDown, pointerUp, pointerDown, pointerUp']);
+    expect((await atPoint({ kind: 'tap', pointer: 'mouse' })).sent).toEqual(['mouse: move 400,300, pointerDown, pointerUp']);
+  });
+
+  it('drags a finger between two points with no HTML drag', async () => {
+    const { sent, calls } = await atPoint({ kind: 'dragTo', target: { x: 480, y: 300 } });
+    expect(calls).not.toContain('htmlDrag');
+    expect(sent[0]).toBe('touch: move 400,300, pointerDown');
+    expect(sent.slice(1, -1)).toEqual([410, 420, 430, 440, 450, 460, 470, 480].map((x) => `touch: move ${x},300`));
+    expect(sent.at(-1)).toBe('touch: pointerUp');
+  });
+
+  it('swipes from a point, resting at the end before the finger lifts', async () => {
+    const { sent } = await atPoint({ kind: 'swipe', direction: 'up' });
+    // 60% of the viewport's 600 pixels, from the point down, kept a pixel inside the viewport.
+    expect(sent[0]).toBe('touch: move 400,300, pointerDown');
+    expect(sent.slice(-3)).toEqual(['touch: move 400,599', 'touch: move 400,599', 'touch: pointerUp']);
   });
 });

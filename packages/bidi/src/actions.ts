@@ -41,10 +41,20 @@ const SWIPE_TO_MS = 300;
 const FRAME_MS = 16;
 /** The share of a box one wheel scroll covers, by momentum, as the web engine scrolls. */
 const WHEEL_SHARE: Readonly<Record<Momentum, number>> = { none: 0.5, slow: 0.75, fast: 1.5 };
+/** The share of a box a touch swipe's finger travels, by momentum, as the web engine swipes. */
+const TOUCH_SHARE: Readonly<Record<Momentum, number>> = { none: 0.6, slow: 0.35, fast: 0.85 };
+/** How many moves an unpaced touch drag makes: enough for the browser to read a pan and its speed. */
+const TOUCH_STEPS = 8;
+/** The shortest touch swipe the browser reads as a pan rather than a tap. */
+const MIN_TOUCH_SWIPE_PX = 12;
+/** How long a swipe without `fast` momentum rests at its end before the finger lifts, so the browser adds no fling. */
+const SWIPE_SETTLE_MS = 60;
 
 /** What every action reads beside its tab. */
 export interface ActionContext {
   readonly projectRoot: string;
+  /** Whether touch operations send touch input rather than the mouse's (`bidi({ touchscreen: true })`). */
+  readonly touch: boolean;
   /** Where another node of the attempt lives, for a drag's target. */
   home(ref: { readonly id: string }): NodeHome;
 }
@@ -113,7 +123,7 @@ export function performOnNode(context: ActionContext, home: NodeHome, action: Lo
     case 'hover':
       return actionablePoint(step, false).then((point) => hover(budget, tab, point));
     case 'longPress':
-      return actionablePoint(step, true).then((point) => longPress(budget, tab, point, action.durationMs));
+      return actionablePoint(step, true).then((point) => longPress(budget, tab, point, action.durationMs, context.touch));
     case 'focus':
       return focus(step);
     case 'blur':
@@ -143,27 +153,30 @@ export function performOnNode(context: ActionContext, home: NodeHome, action: Lo
   }
 }
 
-/** A pointer action at a viewport point of the tab. */
-export async function performAtPoint(tab: Tab, point: ViewportPoint, action: PointerAction, budget: Budget): Promise<void> {
+/** A pointer action at a viewport point of the tab, a touch one when `touch` says the engine emulates a touchscreen. */
+export async function performAtPoint(tab: Tab, point: ViewportPoint, action: PointerAction, budget: Budget, touch: boolean): Promise<void> {
   const at = whole(point);
   switch (action.kind) {
     case 'tap':
-      return click(budget, tab, at, {});
+      return click(budget, tab, at, { touch: touch && action.pointer !== 'mouse' });
     case 'doubleTap':
-      return click(budget, tab, at, { clickCount: 2 });
+      return click(budget, tab, at, { clickCount: 2, touch });
     case 'secondaryTap':
       return click(budget, tab, at, { button: 'right' });
     case 'hover':
       return hover(budget, tab, at);
     case 'longPress':
-      return longPress(budget, tab, at, action.durationMs);
+      return longPress(budget, tab, at, action.durationMs, touch);
     case 'dragTo':
-      return drag(budget, tab, at, () => Promise.resolve(whole(action.target)), undefined, true);
+      return drag(budget, tab, at, () => Promise.resolve(whole(action.target)), { html: true, touch });
     case 'swipeTo':
-      return drag(budget, tab, at, () => Promise.resolve(whole(action.target)), action.durationMs ?? SWIPE_TO_MS, true);
+      return drag(budget, tab, at, () => Promise.resolve(whole(action.target)), { durationMs: action.durationMs ?? SWIPE_TO_MS, html: true, touch });
     case 'swipe': {
       const metrics = await tab.call('metrics');
-      return swipe(budget, tab, at, metrics, action);
+      if (!touch) return swipe(budget, tab, at, metrics, action);
+      // The finger starts at the point and travels a share of the viewport.
+      const distance = Math.round(extentOf(metrics, action.direction) * TOUCH_SHARE[action.momentum ?? 'none']);
+      return touchSwipe(budget, tab, at, fingerward(at, action.direction, distance, metrics), action.momentum);
     }
   }
 }
@@ -172,10 +185,11 @@ export async function performAtPoint(tab: Tab, point: ViewportPoint, action: Poi
  * A swipe on the tab itself: a wheel where the pointer is, as the web engine
  * sends it, so a scrollable pane under the viewport's centre does not take a
  * gesture meant for the page. A pointer outside the viewport wheels from its
- * centre.
+ * centre. With `touch`, a finger swipes across the middle of the viewport.
  */
-export async function swipeTab(tab: Tab, action: ActionOf<'swipe'>, budget: Budget): Promise<void> {
+export async function swipeTab(tab: Tab, action: ActionOf<'swipe'>, budget: Budget, touch: boolean): Promise<void> {
   const metrics = await tab.call('metrics');
+  if (touch) return await touchSwipeAcross(budget, tab, { x: 0, y: 0, width: metrics.width, height: metrics.height }, metrics, action);
   const { x, y } = tab.mouse.position;
   const inside = x >= 0 && y >= 0 && x < metrics.width && y < metrics.height;
   await swipe(budget, tab, inside ? { x, y } : whole({ x: metrics.width / 2, y: metrics.height / 2 }), metrics, action);
@@ -319,6 +333,8 @@ async function tap(step: Step, action: ActionOf<'tap' | 'doubleTap' | 'secondary
     clickCount: action.kind === 'doubleTap' ? 2 : action.kind === 'multiTap' ? action.count : 1,
     button: action.kind === 'secondaryTap' ? 'right' : 'left',
     modifiers: action.modifiers ?? [],
+    // `click()` and `dblclick()` ask for the mouse, and a secondary tap is a right click.
+    touch: step.context.touch && action.kind !== 'secondaryTap' && action.pointer !== 'mouse',
   });
 }
 
@@ -368,7 +384,7 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
   if (now === null) throw notActionable(`Not a checkbox or radio button: the element has no checked state to ${kind}`);
   if (now === want) return;
   if (!want && (await op(step, 'isNativeRadio'))) throw notActionable('uncheck cannot clear a radio button; select another radio in its group');
-  await click(step.budget, step.home.tab, await actionablePoint(step, true), {});
+  await click(step.budget, step.home.tab, await actionablePoint(step, true), { touch: step.context.touch });
   let read = false;
   await pollCondition({
     deadline: step.deadline,
@@ -486,7 +502,7 @@ async function chooseFiles(step: Step, files: readonly string[]): Promise<void> 
   });
   try {
     const point = await actionablePoint(step, true);
-    await click(step.budget, tab, point, {});
+    await click(step.budget, tab, point, { touch: step.context.touch });
     const waitMs = Math.max(1, step.deadline.remaining());
     const info = await withTimeout(chooser, waitMs, () => new TestError('ACTION_FAILED', `the control opened no file chooser within ${waitMs}ms of the tap`));
     if (info.element === undefined) throw unsupported('the file chooser the control opened names no file input to take the files');
@@ -532,8 +548,7 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
         }
         throw cause;
       }),
-    undefined,
-    true,
+    { html: true, touch: step.context.touch },
   );
 }
 
@@ -541,7 +556,13 @@ async function swipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
   const point = await actionablePoint(step, false);
   const box = await op(step, 'box');
   if (box === null) throw notActionable('the element has no box on screen to swipe');
-  await swipe(step.budget, step.home.tab, point, box, action);
+  if (!step.context.touch) return await swipe(step.budget, step.home.tab, point, box, action);
+  const { tab } = step.home;
+  const metrics = await tab.call('metrics');
+  // The box is in its own document's viewport; the swipe is centred on the point found in the tab's, over the part of the box on screen.
+  const shown = step.home.context === tab.context ? clip(box, metrics.width, metrics.height) : box;
+  if (shown === undefined) throw notActionable('the element is outside the viewport');
+  await touchSwipeAcross(step.budget, tab, { ...shown, x: point.x - shown.width / 2, y: point.y - shown.height / 2 }, metrics, action);
 }
 
 /** Scrolls the node's container to an edge, then waits for it to stay there, as content that loads on reaching the edge may move it. */
@@ -558,24 +579,29 @@ async function scrollTo(step: Step, action: ActionOf<'scrollTo'>): Promise<void>
 
 // --- pointer gestures at a point, which node and point actions share ---
 
-async function click(budget: Budget, tab: Tab, at: ViewportPoint, options: { readonly clickCount?: number; readonly button?: MouseButton; readonly modifiers?: readonly string[] }): Promise<void> {
-  const { clickCount = 1, button = 'left', modifiers = [] } = options;
-  await withModifiers(budget, tab, modifiers, () => tab.mouse.click(at.x, at.y, button, clickCount));
+/** Clicks at a point, or taps there with `touch`, which takes the left button only. */
+async function click(budget: Budget, tab: Tab, at: ViewportPoint, options: { readonly clickCount?: number; readonly button?: MouseButton; readonly modifiers?: readonly string[]; readonly touch?: boolean }): Promise<void> {
+  const { clickCount = 1, button = 'left', modifiers = [], touch = false } = options;
+  await withModifiers(budget, tab, modifiers, () => (touch ? tab.touchscreen.tap(at.x, at.y, clickCount) : tab.mouse.click(at.x, at.y, button, clickCount)));
 }
 
 async function hover(budget: Budget, tab: Tab, at: ViewportPoint): Promise<void> {
   await budget.send(() => tab.mouse.move(at.x, at.y));
 }
 
-/** Presses at a point and holds for `durationMs`, never past the operation's end, and releases whatever happens. */
-async function longPress(budget: Budget, tab: Tab, at: ViewportPoint, durationMs = LONG_PRESS_MS): Promise<void> {
-  await budget.send(() => tab.mouse.move(at.x, at.y));
-  await budget.send(() => tab.mouse.down());
+/** Presses at a point (a finger with `touch`) and holds for `durationMs`, never past the operation's end, and releases whatever happens. */
+async function longPress(budget: Budget, tab: Tab, at: ViewportPoint, durationMs = LONG_PRESS_MS, touch: boolean): Promise<void> {
+  if (touch) {
+    await budget.send(() => tab.touchscreen.down(at.x, at.y));
+  } else {
+    await budget.send(() => tab.mouse.move(at.x, at.y));
+    await budget.send(() => tab.mouse.down());
+  }
   const held = Math.min(durationMs, Math.max(0, budget.deadline.remaining() - RELEASE_MARGIN_MS));
   try {
     await sleep(held, budget.call.signal);
   } finally {
-    await tab.mouse.up();
+    await (touch ? tab.touchscreen.up() : tab.mouse.up());
   }
   budget.check();
   if (held < durationMs) throw new EngineError('OPERATION_TIMEOUT', `the press was released after ${Math.round(held)}ms of ${durationMs}ms: the step's timeout ran out`, { retryable: false });
@@ -588,9 +614,12 @@ async function longPress(budget: Budget, tab: Tab, at: ViewportPoint, durationMs
  * drag instead: the page fires its drag events, since the protocol's pointer
  * input starts no HTML drag in Chromium, nor in Firefox for a paced swipe.
  * Those events are not trusted, so an app that checks `isTrusted` on them
- * ignores the drop.
+ * ignores the drop. With `touch`, a finger drags, and `html` is ignored: a
+ * touch starts no HTML drag.
  */
-async function drag(budget: Budget, tab: Tab, from: ViewportPoint, target: () => Promise<ViewportPoint>, durationMs?: number, html = false): Promise<void> {
+async function drag(budget: Budget, tab: Tab, from: ViewportPoint, target: () => Promise<ViewportPoint>, options: { readonly durationMs?: number; readonly html?: boolean; readonly touch: boolean }): Promise<void> {
+  const { durationMs, html = false, touch } = options;
+  if (touch) return await touchDrag(budget, tab, from, target, durationMs === undefined ? {} : { durationMs });
   const { mouse } = tab;
   await budget.send(() => mouse.move(from.x, from.y));
   if (html) {
@@ -616,6 +645,62 @@ async function drag(budget: Budget, tab: Tab, from: ViewportPoint, target: () =>
   } finally {
     await mouse.up();
   }
+}
+
+/**
+ * Puts a finger down at `from` and drags it to the point `target` answers
+ * once it is down, then lifts it, whatever happens. A paced drag spreads its
+ * moves over `durationMs`. With `settleMs`, the finger rests at the end
+ * first, so the browser adds no fling.
+ */
+async function touchDrag(budget: Budget, tab: Tab, from: ViewportPoint, target: () => Promise<ViewportPoint>, options: { readonly durationMs?: number; readonly settleMs?: number }): Promise<void> {
+  const { touchscreen } = tab;
+  const { durationMs, settleMs } = options;
+  await budget.send(() => touchscreen.down(from.x, from.y));
+  try {
+    // Measured again: an app may rearrange on the touch (a list lifting the item).
+    const to = await target();
+    const steps = durationMs === undefined ? TOUCH_STEPS : Math.max(2, Math.round(durationMs / FRAME_MS));
+    for (let index = 1; index <= steps; index += 1) {
+      await budget.send(() => touchscreen.move(from.x + ((to.x - from.x) * index) / steps, from.y + ((to.y - from.y) * index) / steps));
+      if (durationMs !== undefined) await sleep(durationMs / steps, budget.call.signal);
+    }
+    if (settleMs !== undefined) {
+      await sleep(settleMs, budget.call.signal);
+      await budget.send(() => touchscreen.move(to.x, to.y));
+    }
+  } finally {
+    await touchscreen.up();
+  }
+}
+
+/** A touch swipe through the middle of `box`, so content scrolls `direction`: the finger travels a share of the box by momentum. */
+async function touchSwipeAcross(budget: Budget, tab: Tab, box: Box, viewport: { readonly width: number; readonly height: number }, action: { readonly direction: ScrollDirection; readonly momentum?: Momentum }): Promise<void> {
+  const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  const half = Math.round(extentOf(box, action.direction) * TOUCH_SHARE[action.momentum ?? 'none']) / 2;
+  await touchSwipe(budget, tab, fingerward(centre, action.direction, -half, viewport), fingerward(centre, action.direction, half, viewport), action.momentum);
+}
+
+/** A finger swipe from `from` to `to`, resting at the end unless the momentum is `fast`, then a frame for the app to render it. */
+async function touchSwipe(budget: Budget, tab: Tab, from: ViewportPoint, to: ViewportPoint, momentum: Momentum | undefined): Promise<void> {
+  if (Math.hypot(to.x - from.x, to.y - from.y) < MIN_TOUCH_SWIPE_PX) throw notActionable('there is not enough room on screen for a touch swipe that way');
+  await touchDrag(budget, tab, from, () => Promise.resolve(to), momentum === 'fast' ? {} : { settleMs: SWIPE_SETTLE_MS });
+  await tab.call('nextFrame').catch(() => undefined);
+}
+
+/** A box's size along the axis a swipe `direction` scrolls. */
+function extentOf(box: { readonly width: number; readonly height: number }, direction: ScrollDirection): number {
+  return direction === 'up' || direction === 'down' ? box.height : box.width;
+}
+
+/**
+ * A point moved `distance` the way a finger moves to scroll content
+ * `direction`, against it (up to scroll down), kept a pixel inside the
+ * viewport.
+ */
+function fingerward(point: ViewportPoint, direction: ScrollDirection, distance: number, viewport: { readonly width: number; readonly height: number }): ViewportPoint {
+  const [dx, dy] = direction === 'down' ? [0, -distance] : direction === 'up' ? [0, distance] : direction === 'right' ? [-distance, 0] : [distance, 0];
+  return whole({ x: Math.min(viewport.width - 1, Math.max(1, point.x + dx)), y: Math.min(viewport.height - 1, Math.max(1, point.y + dy)) });
 }
 
 /** A wheel scroll with the pointer at a point, its distance a share of `box` by momentum, then a frame for the app to render it. */

@@ -83,9 +83,35 @@ needs chromedriver, geckodriver, or Playwright.
 | `viewport` | `{ width, height }` in CSS pixels | `1280` by `720` |
 | `testIdAttribute` | the attribute `getByTestId` reads | `'data-testid'` |
 | `settle` | ms to wait after an agent action, or `false` | `100` |
+| `touchscreen` | `boolean`, [emulate a touchscreen](#emulate-a-touchscreen) | `false` |
 
 `args` can't set the profile, the debugging endpoint, or headless mode: the
 engine owns those. Run with `--headed` to see the browser.
+
+### Emulate a touchscreen
+
+`bidi({ touchscreen: true })`, available from `@e2e-dev/bidi` 0.0.1, makes
+the page report a touchscreen, and touch operations send touch input. It
+works on Chromium only: on Firefox, every test fails with
+`UNSUPPORTED_CAPABILITY`.
+
+```ts
+bidi({ touchscreen: true }); // default: false
+```
+
+<Accordion title="Which operations use touch">
+  - `tap()`, `doubleTap()`, `tap({ count })`, `longPress()`, `check()`,
+    `uncheck()`, `dragTo()`, `swipe()`, `screen.tapAt()`,
+    `screen.doubleTapAt()`, and the tap that opens a file chooser send touch
+    input, and so do the agent's taps and swipes.
+  - `click()`, `dblclick()`, `click({ count })`, `click({ position })`,
+    `hover()`, `secondaryTap()`, and `context.mouse` stay mouse input, so
+    one test can use both.
+  - A touch `dragTo()` doesn't start HTML drag-and-drop
+    (`draggable="true"`). Drag with `context.mouse` for that.
+  - A touch swipe too short for the browser to read as a pan fails with
+    `ACTION_FAILED` before it touches the page.
+</Accordion>
 
 ## Write a test
 
