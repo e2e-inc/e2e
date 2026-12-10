@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { access, chmod, constants, copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
@@ -382,15 +382,21 @@ async function releaseRunner(version: string, cache: string): Promise<string> {
 
 /**
  * Runs `step` holding `lock`, a directory that processes sharing the cache take in turn. It is held
- * for a removal and a rename, so one older than a minute was left by a process that died.
+ * for a removal and a rename, so one older than a minute was left by a process that died or was
+ * paused. A holder whose lock was taken over in the meantime leaves the new holder's lock in place.
  */
 async function withLock<T>(lock: string, step: () => Promise<T>): Promise<T> {
+  const owner = path.join(lock, 'owner');
+  const token = randomUUID();
   for (const deadline = Date.now() + 120_000; ;) {
     const taken = await mkdir(lock).then(() => true, (error: NodeJS.ErrnoException) => {
       if (error.code !== 'EEXIST') throw error;
       return false;
     });
-    if (taken) break;
+    if (taken) {
+      await writeFile(owner, token);
+      break;
+    }
     const age = await stat(lock).then((found) => Date.now() - found.mtimeMs, () => 0);
     if (age > 60_000) await rm(lock, { recursive: true, force: true });
     else if (Date.now() > deadline) throw new Error(`argent(): ${lock} is still held after 2 minutes`);
@@ -399,7 +405,7 @@ async function withLock<T>(lock: string, step: () => Promise<T>): Promise<T> {
   try {
     return await step();
   } finally {
-    await rm(lock, { recursive: true, force: true });
+    if (await readFile(owner, 'utf8').catch(() => '') === token) await rm(lock, { recursive: true, force: true });
   }
 }
 
