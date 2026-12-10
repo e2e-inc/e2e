@@ -32,15 +32,15 @@ const DELAYED_BUTTON_MS = 1500;
 const LAUNCH_ARGUMENT_NAMES = ["e2eText", "e2eQuoted", "e2eFlag", "e2eCount", "e2eList"] as const;
 
 /**
- * The `e2e*` launch arguments this process started with, as iOS user
- * defaults read them (`-name value` lands in the argument domain), or
- * `undefined` when there are none. Android has no user defaults to read.
+ * The named launch arguments the app's user defaults hold (`-name value`
+ * lands in their argument domain on iOS), or `undefined` when none is set.
+ * Android has no user defaults to read.
  */
 const readLaunchArguments = (): string | undefined => {
   if (Platform.OS !== "ios") return undefined;
   const found = LAUNCH_ARGUMENT_NAMES.flatMap((name) => {
     const value: unknown = Settings.get(name);
-    return value === undefined || value === null ? [] : [`${name}=${JSON.stringify(value)}`];
+    return value === undefined ? [] : [`${name}=${JSON.stringify(value)}`];
   });
   return found.length === 0 ? undefined : found.join(" ");
 };

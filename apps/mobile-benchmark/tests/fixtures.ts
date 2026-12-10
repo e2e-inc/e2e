@@ -38,6 +38,8 @@ export const test = base.extend<{}, { build: undefined }>({
 
 /**
  * Launches the app fresh, on its home list, and opens one scenario from it.
+ * `launch` replaces `app.open()` for a launch of its own, such as one with
+ * launch arguments.
  * The list is two columns of compact rows with every scenario on screen
  * (`src/App.tsx`), so a scenario is one tap away and never scrolled to. A row is found by its label, "<name>. " and
  * the description: its test id is the name too, which the iOS navigation bar
@@ -55,8 +57,9 @@ export const test = base.extend<{}, { build: undefined }>({
 export async function openScenario(
   { app, device, screen }: { app: App; device: Device; screen: Screen },
   name: string,
+  launch: () => Promise<void> = () => app.open(),
 ): Promise<void> {
-  await app.open();
+  await launch();
   const row = screen.getByLabel(`${name}. `, { exact: false });
   await expect(row).toBeVisible();
   const shown = name === 'Bottom Tabs' ? screen.getByTestId('home-tab-content') : screen.getByText(name);
