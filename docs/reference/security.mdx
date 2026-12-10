@@ -96,6 +96,8 @@ These calls fail with `POLICY_DENIED`.
 | A tool's input schema, or an `agent.extract` schema, nested too deep to mask its descriptions | A secret value in it can't be shown to be masked, so nothing is sent. |
 | `browser.setCookies` with a cookie URL that isn't `http:` or `https:` | Only a web origin holds cookies. |
 | `toHaveScreenshot()` when the engine can't prove every secure field is masked | The screenshot isn't kept. |
+| `app.screenshot()` on a device when the reads before and after the capture place a secure field differently or report different screen sizes, twice in a row | The masks come from the read, so they could miss the field in the image. Only the two reads are compared, not the frames between them. |
+| `app.screenshot()` on a device when a read before or after the capture was cut short, twice in a row | A cut tree may leave a secure field out, so no mask is known to cover it. A sparse read is not cut and keeps its pixels. |
 | An agent, executor, or MCP `upload` of a file outside the project root, a hidden file, or a file under a hidden directory | Only project files, and the sample files e2e ships (`sample:photo.png` and the rest), can leave the computer through a form. |
 | An MCP `screenshot` `path` outside the project root, hidden, or under a hidden directory | A session writes only project files, and never over `.git` or `.e2e`. |
 

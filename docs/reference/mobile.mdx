@@ -1299,7 +1299,19 @@ There is no `right_click`, `select`, `scroll_to` by node id, `upload`, or
 
 <Note>
 Pixels whose masking the engine cannot prove are withheld as `MASKING_UNPROVEN`. An accessibility
-capture failure still stops the observation.
+capture failure still stops the observation. The screen is read again after
+each screenshot: when the two reads place a secure field differently (moved,
+added, or gone) or report different screen sizes, the observation goes
+without pixels, and `app.screenshot()` tries once more, then fails with
+`POLICY_DENIED` if they still differ. Only the two reads are compared, so a
+field that moves and returns between them goes unnoticed. A read that
+agent-device cut short (`truncated`) may leave a secure field out, so it
+counts as a change: the observation goes without pixels, and
+`app.screenshot()` fails with `POLICY_DENIED` only when its retry is cut
+short too. A read that is only sparse keeps its pixels. When the second
+read fails, the observation goes without pixels and continues, unless the
+read timed out, which fails the observation the way a timed-out screenshot
+does; `app.screenshot()` fails with the device's error and writes nothing.
 </Note>
 
 #### `unstable_deviceSession`
