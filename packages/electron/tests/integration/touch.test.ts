@@ -32,6 +32,18 @@ app.on('window-all-closed', () => undefined);
 app.whenReady().then(() => new BrowserWindow({ show: false, width: 500, height: 400 }).loadURL('data:text/html,' + encodeURIComponent(${JSON.stringify(PAGE)})));
 `;
 
+// The page is on 127.0.0.1 and its frame on localhost: another site, which Chromium puts in another renderer.
+const FRAMED_MAIN = `const { app, BrowserWindow } = require('electron');
+const http = require('node:http');
+app.on('window-all-closed', () => undefined);
+const serve = (html) => http.createServer((_request, response) => { response.writeHead(200, { 'Content-Type': 'text/html' }); response.end(html); });
+const inner = serve('<script>parent.postMessage(navigator.maxTouchPoints, "*")</script>');
+inner.listen(0, '127.0.0.1', () => {
+  const outer = serve('<title>Framed</title><script>addEventListener("message", (event) => { globalThis.framePoints = event.data })</script><iframe src="http://localhost:' + inner.address().port + '/"></iframe>');
+  outer.listen(0, '127.0.0.1', () => app.whenReady().then(() => new BrowserWindow({ show: false }).loadURL('http://127.0.0.1:' + outer.address().port + '/')));
+});
+`;
+
 const signal = new AbortController().signal;
 const disposables: (() => Promise<void>)[] = [];
 const directories: string[] = [];
@@ -63,10 +75,10 @@ interface Running {
   heard(): Promise<string[]>;
 }
 
-async function launch(touchscreen: boolean): Promise<Running> {
+async function launch(touchscreen: boolean, main = MAIN): Promise<Running> {
   const directory = mkdtempSync(path.join(tmpdir(), 'e2e-electron-touch-'));
   directories.push(directory);
-  writeFileSync(path.join(directory, 'main.js'), MAIN);
+  writeFileSync(path.join(directory, 'main.js'), main);
   writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ name: 'touch-test', main: 'main.js' }));
   const worker = await electron({ executablePath: electronBinary(), touchscreen }).start({ app: { declared: { appPath: '.' } }, projectRoot: directory, headed: false, signal, onEvent: () => undefined });
   disposables.push(() => worker.dispose({ signal }));
@@ -98,6 +110,12 @@ describe('electron({ touchscreen: true })', () => {
     await context.evaluate(({ BrowserWindow }) => void new BrowserWindow({ show: false }).loadURL('data:text/html,<title>Later</title>'));
     const [, later] = await screens(2);
     expect(await members(later!.id).evaluate(device)).toEqual({ points: 1, events: true });
+  });
+
+  it('makes a frame of another site read as a touchscreen before its first script runs', async () => {
+    const { screens, members } = await launch(true, FRAMED_MAIN);
+    const [first] = await screens(1);
+    await expect.poll(() => members(first!.id).evaluate(() => (globalThis as unknown as { framePoints?: number }).framePoints), { timeout: 10_000 }).toBe(1);
   });
 
   it('taps with a finger, and clicks with the mouse when the test asks for a click', async () => {

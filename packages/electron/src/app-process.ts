@@ -9,9 +9,9 @@ import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import type { Protocol } from 'devtools-protocol';
 import { Deadline, EngineError, pollCondition, TestError, type EngineCall, type EngineEvent } from '@e2e-dev/core/engine';
-import { holdNewWindows, startWithReaderScripts } from './devtools.ts';
+import { emulateTouch, followOtherRenderers, holdNewWindows, startWithReaderScripts } from './devtools.ts';
 import { answerWithin, Budget } from './budget.ts';
-import type { Connection, Session } from './cdp/connection.ts';
+import type { Connection } from './cdp/connection.ts';
 import { HeldInput } from './cdp/input.ts';
 import { consoleText } from './console-text.ts';
 import type { DialogRouter } from './dialogs.ts';
@@ -793,33 +793,4 @@ const INHERITED_ENV: ReadonlySet<string> = new Set([
 
 function levelOf(type: string): 'error' | 'warning' | 'info' {
   return type === 'error' ? 'error' : type === 'warning' ? 'warning' : 'info';
-}
-
-/**
- * Makes a page or frame read as one on a touchscreen (`navigator.maxTouchPoints`,
- * touch event handlers). Mouse input stays mouse input: no touch is made from
- * a click.
- */
-async function emulateTouch(session: Session): Promise<void> {
-  await session.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
-}
-
-/**
- * Counts the navigations of the page's frames that run in renderers of their
- * own (a frame of another site), which the page's session never reports: each
- * such frame is attached on a session of its own as it appears, and so are
- * the frames of other sites inside it. Each emulates a touchscreen when
- * `touchscreen` is set, as its page does.
- */
-function followOtherRenderers(page: PageTarget, parent: Session, browser: Connection, touchscreen: boolean): void {
-  parent.on('Target.attachedToTarget', ({ sessionId, targetInfo }) => {
-    if (targetInfo.type !== 'iframe') return;
-    const frame = browser.session(sessionId);
-    frame.on('Page.frameNavigated', () => page.navigatedInChildFrame());
-    frame.on('Page.navigatedWithinDocument', () => page.navigatedInChildFrame());
-    followOtherRenderers(page, frame, browser, touchscreen);
-    frame.send('Page.enable').catch(() => undefined);
-    if (touchscreen) emulateTouch(frame).catch(() => undefined);
-  });
-  parent.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true, filter: [{ type: 'iframe' }] }).catch(() => undefined);
 }

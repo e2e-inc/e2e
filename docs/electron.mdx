@@ -252,9 +252,11 @@ await context.mouse.move(0, 0);
 
 To test touch handlers, set
 [`electron({ touchscreen: true })`](/reference/electron#touchscreen),
-available from `@e2e-dev/electron` 0.2.0. `tap()`, `swipe()`, and the other
-touch actions then send touch input, while `click()` and `context.mouse` stay
-mouse input.
+available from `@e2e-dev/electron` 0.2.0. `tap()`, `swipe()`, `dragTo()`, and
+the other touch actions then send touch input. `click()`, `dblclick()`,
+`hover()`, `secondaryTap()`, and `context.mouse` stay mouse input. A touch
+`dragTo()` doesn't start HTML drag and drop (`draggable="true"`), so drag
+with `context.mouse` to test a drop.
 
 ## Use the menu bar
 

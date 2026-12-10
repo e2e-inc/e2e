@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import type { EngineCall, PointerAction } from '@e2e-dev/core/engine';
 import { performAtPoint, swipeWindow, type ActionContext } from '../../src/actions.ts';
 import { withBudget } from '../../src/budget.ts';
-import type { Session } from '../../src/cdp/connection.ts';
+import { Connection, type Session } from '../../src/cdp/connection.ts';
 import { HeldInput, Keyboard, Mouse, Touchscreen } from '../../src/cdp/input.ts';
+import { followOtherRenderers } from '../../src/devtools.ts';
 import { viewportSize } from '../../src/in-page/node-ops.ts';
+import type { PageTarget } from '../../src/page.ts';
 import type { AppWindow } from '../../src/windows.ts';
 
 const VIEWPORT = { width: 400, height: 300 };
@@ -48,6 +50,38 @@ function context(touchscreen: boolean): ActionContext {
 function at(window: AppWindow, action: PointerAction, touchscreen = true, operation = call()): Promise<void> {
   return withBudget(operation, action.kind, (budget) => performAtPoint(context(touchscreen), window, { x: 100, y: 150 }, action, budget));
 }
+
+type Command = { readonly id: number; readonly method: string; readonly params: Record<string, unknown>; readonly sessionId?: string };
+
+/**
+ * A page's session whose browser the test plays: the commands sent, and a way
+ * to send an event or an answer back. A frame of another site attaches as `F1`.
+ */
+function frameHost(touchscreen: boolean): { readonly sent: Command[]; readonly frameSent: () => string[]; receive(message: object): void } {
+  const sent: Command[] = [];
+  let onMessage: (message: string) => void = () => undefined;
+  const connection = new Connection({
+    send: (message) => void sent.push(JSON.parse(message) as Command),
+    onMessage: (handler) => {
+      onMessage = handler;
+    },
+    onClose: () => undefined,
+    close: () => undefined,
+  });
+  const page = { navigatedInChildFrame: () => undefined } as unknown as PageTarget;
+  followOtherRenderers(page, connection.session('P1'), connection, touchscreen);
+  return {
+    sent,
+    frameSent: () => sent.filter((command) => command.sessionId === 'F1').map((command) => command.method),
+    receive: (message) => onMessage(JSON.stringify(message)),
+  };
+}
+
+const ATTACHED_FRAME = {
+  method: 'Target.attachedToTarget',
+  sessionId: 'P1',
+  params: { sessionId: 'F1', targetInfo: { targetId: 'T1', type: 'iframe', title: '', url: 'https://other.test/', attached: true, canAccessOpener: false }, waitingForDebugger: true },
+};
 
 const kinds = (sent: readonly Sent[]): string[] => sent.map((event) => `${event.method.replace('Input.dispatch', '')} ${event.type ?? ''}`.trim());
 
@@ -156,5 +190,32 @@ describe('a touchscreen', () => {
     // 60% of the height, centred on the window's centre.
     expect(touches[0]?.touchPoints?.[0]).toEqual({ x: 200, y: 60 });
     expect(touches.at(-2)?.touchPoints?.[0]).toEqual({ x: 200, y: 240 });
+  });
+});
+
+describe('a touchscreen in a frame of another site', () => {
+  it('holds the frame until it reads as a touchscreen, then lets it run', async () => {
+    const { sent, frameSent, receive } = frameHost(true);
+    expect(sent[0]).toMatchObject({ method: 'Target.setAutoAttach', sessionId: 'P1', params: { waitForDebuggerOnStart: true } });
+    receive(ATTACHED_FRAME);
+    expect(frameSent()).toEqual(['Target.setAutoAttach', 'Page.enable', 'Emulation.setTouchEmulationEnabled']);
+    const emulation = sent.find((command) => command.method === 'Emulation.setTouchEmulationEnabled');
+    receive({ id: emulation?.id, result: {} });
+    await expect.poll(frameSent).toEqual(['Target.setAutoAttach', 'Page.enable', 'Emulation.setTouchEmulationEnabled', 'Runtime.runIfWaitingForDebugger']);
+  });
+
+  it('lets the frame run when it fails to read as a touchscreen', async () => {
+    const { sent, frameSent, receive } = frameHost(true);
+    receive(ATTACHED_FRAME);
+    const emulation = sent.find((command) => command.method === 'Emulation.setTouchEmulationEnabled');
+    receive({ id: emulation?.id, error: { code: -32000, message: 'Target closed' } });
+    await expect.poll(frameSent).toContain('Runtime.runIfWaitingForDebugger');
+  });
+
+  it('holds no frame when the target emulates no touchscreen', () => {
+    const { sent, frameSent, receive } = frameHost(false);
+    expect(sent[0]).toMatchObject({ method: 'Target.setAutoAttach', params: { waitForDebuggerOnStart: false } });
+    receive({ ...ATTACHED_FRAME, params: { ...ATTACHED_FRAME.params, waitingForDebugger: false } });
+    expect(frameSent()).toEqual(['Target.setAutoAttach', 'Page.enable']);
   });
 });
