@@ -44,13 +44,12 @@ pub fn snapshot(request: Request) -> Outcome<Option<RawSnapshot>> {
             }
             Ok(Some((_, true))) => Some(true),
             Ok(None) => None,
-            // A menu the app did not answer about is not a closed one: the read has a hole.
-            Err(ax::AX_CANNOT_COMPLETE) => {
-                walk.lose();
+            Err(error) => {
+                if leaves_hole(error, || gone(item)) {
+                    walk.lose();
+                }
                 continue;
             }
-            // An item or menu gone during the read is no hole, as `Walk::node` skips a gone element.
-            Err(_) => continue,
         };
         // Nothing clips a status item: it sits in the menu bar, outside every window.
         let Some(mut node) = walk.node(item, ITEM_LEVEL, false, None) else { continue };
@@ -79,6 +78,18 @@ fn answered(error: AXError) -> Outcome<()> {
         return still_trusted("the status items");
     }
     Err(Failure::refused(codes::APP_UNRESPONSIVE, "the app did not answer in time").with_details(serde_json::json!({ "retryable": true })))
+}
+
+/// Whether a failed read of a status item's menu leaves a hole in the read. A menu the app did not answer about is not
+/// a closed one, and a menu gone while its item stays was swapped for another during the read: the item is still there,
+/// unread. Only an item that is gone itself leaves none, as `Walk::node` skips a gone element.
+fn leaves_hole(error: AXError, item_gone: impl FnOnce() -> bool) -> bool {
+    error == ax::AX_CANNOT_COMPLETE || !item_gone()
+}
+
+/// Whether a status item no longer answers, because it is gone.
+fn gone(item: &Element) -> bool {
+    matches!(item.attribute("AXRole"), Err(ax::AX_INVALID_ELEMENT))
 }
 
 /// The menu a status item has, and whether it is open; `None` for an item with no menu, such as one that shows a
@@ -130,7 +141,17 @@ fn placed(frames: &[Option<(f64, f64, f64, f64)>]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::placed;
+    use super::{leaves_hole, placed};
+    use crate::ax;
+
+    #[test]
+    fn leaves_a_hole_for_a_stalled_or_swapped_menu_and_none_for_a_gone_item() {
+        assert!(leaves_hole(ax::AX_CANNOT_COMPLETE, || true));
+        assert!(leaves_hole(ax::AX_CANNOT_COMPLETE, || false));
+        // The menu was replaced during the read, and its item still answers: it is there, unread.
+        assert!(leaves_hole(ax::AX_INVALID_ELEMENT, || false));
+        assert!(!leaves_hole(ax::AX_INVALID_ELEMENT, || true));
+    }
 
     #[test]
     fn reads_a_menu_as_open_only_while_it_or_an_item_has_a_place_on_screen() {
