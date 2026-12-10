@@ -141,11 +141,26 @@ describe('app.restart() and app.clearState() in their time', () => {
   });
 
   it('leaves the app data deleted when clearState waited behind the dispose\'s quit', async () => {
-    const { surface, quit } = surfaceWith(50);
+    const { surface, quit } = surfaceWith(0);
     const directory = surface.dataDirectory();
+    let releaseQuit!: () => void;
+    const quitHeld = new Promise<void>((resolve) => { releaseQuit = resolve; });
+    let quitStarted!: () => void;
+    const started = new Promise<void>((resolve) => { quitStarted = resolve; });
+    quit.mockImplementationOnce(() => {
+      quitStarted();
+      return quitHeld;
+    });
     const disposing = surface.dispose({ signal: new AbortController().signal });
-    await vi.waitFor(() => expect(quit).toHaveBeenCalled());
-    await expect(surface.reset(operation(1000))).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await started;
+    let settled = false;
+    const resetting = surface.reset(operation(1000)).finally(() => { settled = true; });
+    resetting.catch(() => undefined);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(settled).toBe(false);
+    expect(quit).toHaveBeenCalledTimes(1);
+    releaseQuit();
+    await expect(resetting).rejects.toMatchObject({ code: 'INVALID_STATE' });
     await disposing;
     expect(existsSync(directory)).toBe(false);
   });
