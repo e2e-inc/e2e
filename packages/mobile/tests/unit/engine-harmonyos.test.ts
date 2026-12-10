@@ -1,0 +1,102 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mobile } from '../../src/engine.ts';
+import { decodePng } from '../helpers/png.ts';
+import { harness, operation, stepFactory, UNREAD_SCREEN } from '../helpers/harness.ts';
+
+afterEach(() => vi.unstubAllEnvs());
+
+describe('local HarmonyOS target', () => {
+  const phone = { id: 'HDC-A', name: 'Mate', platform: 'harmonyos', kind: 'device', target: 'mobile', booted: true };
+  const other = { ...phone, id: 'HDC-B' };
+
+  it('limits the handle to tap, restart and screenshots', async () => {
+    const h = harness({ platform: 'harmonyos', device: phone.id });
+    h.fake.respond('devices.list', () => [phone]);
+    await h.start();
+    const handle = await h.open();
+    expect(handle.actions?.kinds).toEqual(['tap']);
+    expect(handle.pointerActions?.kinds).toEqual(['tap']);
+    expect(handle.keyboard).toBeUndefined();
+    expect(handle.back).toBeUndefined();
+    expect(handle.reset).toBeUndefined();
+    expect(handle.navigate).toBeUndefined();
+    expect(Object.keys(handle.artifacts!)).toEqual(['screenshot']);
+    const device = handle.extend!(stepFactory(), UNREAD_SCREEN).context!;
+    for (const call of [() => device.back(), () => device.openLink('example://orders'), () => device.setAirplaneMode(true), () => device.keyboard.type('hi'), () => device.keyboard.press('Enter'), () => device.installApp(), () => device.uninstallApp()]) {
+      await expect(call()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    }
+    const engine = mobile({ platform: 'harmonyos' });
+    expect(engine.validate!({ bundleId: 'com.example.counter' }, {})).toEqual({ appIdentity: 'com.example.counter' });
+    for (const app of [{}, { appPath: 'signed.hap' }, { bundleId: 'counter', appPath: 'signed.hap' }, { bundleId: 'counter', permissions: 'all' }]) {
+      expect(() => engine.validate!(app, {})).toThrowError(expect.objectContaining({ code: 'INVALID_CONFIG' }));
+    }
+    // @ts-expect-error JavaScript callers can still supply an invalid pool.
+    expect(() => mobile({ platform: 'harmonyos', device: ['a', 'b'] })).toThrow(/one local phone/);
+  });
+  it.each([
+    { selection: undefined, inventory: [phone] },
+    { selection: 'Mate', inventory: [phone] },
+    { selection: 'HDC-A', inventory: [other, phone] },
+  ])('resolves $selection to the HDC serial before warm-up and retains it for the worker', async ({ selection, inventory }) => {
+    const h = harness({ platform: 'harmonyos', device: selection, bundleId: 'com.example.counter' });
+    h.fake.respond('devices.list', () => inventory);
+    const prepared = await h.prepare({ maxWorkers: 3 });
+    expect(prepared.workers).toHaveLength(1);
+    expect(h.fake.lastArgs('apps.open')).toEqual({ platform: 'harmonyos', serial: 'HDC-A', app: 'com.example.counter' });
+    await h.start({ worker: prepared.workers![0]! });
+    await h.open();
+    expect(h.surface.selection()).toEqual({ platform: 'harmonyos', serial: 'HDC-A' });
+    expect(h.fake.methods()).not.toContain('devices.boot');
+  });
+
+  it('fails when the prepared phone disconnects even if another phone has its serial as a name', async () => {
+    const h = harness({ platform: 'harmonyos', device: phone.id });
+    h.fake.respond('devices.list', () => [phone]);
+    const prepared = await h.prepare({ maxWorkers: 3 });
+    h.fake.respond('devices.list', () => [{ ...other, name: phone.id }]);
+    await expect(h.start({ worker: prepared.workers![0]! })).rejects.toThrow(/No connected HarmonyOS phone matches HDC-A/);
+    expect(h.fake.methods()).not.toContain('devices.boot');
+  });
+
+  it('saves HDC JPEG captures as PNG artifacts through the engine', async () => {
+    const h = harness({ platform: 'harmonyos', device: phone.id });
+    h.fake.respond('devices.list', () => [phone]);
+    h.fake.respond('capture.snapshot', () => ({ nodes: [], text: '' }));
+    const jpeg = readFileSync(new URL('../fixtures/square.jpg', import.meta.url));
+    h.fake.respond('capture.screenshot', (args) => {
+      const file = (args as { path: string }).path;
+      writeFileSync(file, jpeg);
+      return { path: file, logicalWidth: 2, logicalHeight: 2 };
+    });
+    await h.start();
+    await h.open();
+    const shot = await h.handle.artifacts!.screenshot({}, operation());
+    const bytes = new Uint8Array(await shot.arrayBuffer());
+    expect([...bytes.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+    expect(decodePng(bytes)).toMatchObject({ width: 2, height: 2 });
+  });
+
+  it('lets --device override the configured serial before opening an app', async () => {
+    const h = harness({ platform: 'harmonyos', device: phone.id });
+    h.fake.respond('devices.list', () => [phone, other]);
+    vi.stubEnv('E2E_DEVICE', other.id);
+    await h.prepare();
+    expect(h.fake.lastArgs('apps.open')).toMatchObject({ serial: other.id });
+  });
+
+  it.each([
+    { inventory: [], error: /No connected/ },
+    { inventory: [{ ...phone, kind: 'emulator' }], error: /No connected/ },
+    { inventory: [{ ...phone, booted: false }], error: /No connected/ },
+    { inventory: [phone, other], error: /Multiple connected/ },
+    { inventory: [{ ...phone, claimedBy: { session: 'busy' } }], error: /held by session "busy"/ },
+  ])('refuses an unusable inventory before any device action', async ({ inventory, error }) => {
+    const h = harness({ platform: 'harmonyos' });
+    h.fake.respond('devices.list', () => inventory);
+    await expect(h.prepare()).rejects.toThrow(error);
+    await expect(h.start()).rejects.toThrow(error);
+    expect(h.fake.methods()).toEqual(['devices.list', 'devices.list', 'sessions.close']);
+  });
+
+});
