@@ -757,6 +757,8 @@ describe('snapshot projection', () => {
     // Below the top third, off the top, hidden, blank, empty, or off to the side: not the title.
     expect(titleOf([app, heading(600)])).toBeUndefined();
     expect(titleOf([app, heading(-40)])).toBeUndefined();
+    // Partly above the top edge is still not a title.
+    expect(titleOf([app, heading(-10)])).toBeUndefined();
     expect(titleOf([app, heading(100, { visibleToUser: false })])).toBeUndefined();
     expect(titleOf([app, heading(100, { label: ' ' })])).toBeUndefined();
     expect(titleOf([app, heading(100, { rect: { x: 20, y: 100, width: 0, height: 40 } })])).toBeUndefined();
