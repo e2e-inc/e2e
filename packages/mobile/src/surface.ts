@@ -1898,7 +1898,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     // field is still tapped: on Android the tap may focus it.
     if (field && entry.node.states?.focused !== true) {
       if (entry.node.states?.disabled === true) {
-        throw notActionable(`node ${entry.id} is ${describeField(entry.node)}, which a tap does not focus, so the key would not reach it; nothing was sent`);
+        throw notActionable(`node ${entry.id} is ${describeField(entry.node)}, which a tap does not focus, so the key would not reach it; nothing was sent. Wait until it is enabled (expect(locator).toBeEnabled()) before pressing`);
       }
       await input.press(client, { ...this.actionTarget(entry), ...settle });
     }
