@@ -120,7 +120,7 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
       // agent-device also refuses it under a directory others can change: found now, not after leasing.
       const exposed = standIn ? await openAncestor(path.dirname(cache)) : undefined;
       if (exposed !== undefined) {
-        throw new ConfigurationError('INVALID_CONFIG', `argent() keeps a stand-in Xcode in ${cache}, but ${exposed} above it can be changed by other users, so agent-device would refuse it. Set XDG_CACHE_HOME to a directory only you can change`);
+        throw new ConfigurationError('INVALID_CONFIG', `argent() keeps a stand-in Xcode in ${cache}, but ${exposed} above it can be changed by other users, so agent-device would refuse it. Make ${exposed} writable only by you${process.platform === 'darwin' ? '' : ', or set XDG_CACHE_HOME to a directory only you can change'}`);
       }
       const configured = options.argentCloud ?? request.env['ARGENT_CLOUD_BIN']?.trim();
       // A path is relative to the project, not to this process's directory; every later process gets it absolute.
@@ -325,6 +325,8 @@ export const RUNNER_SHA256: Record<string, string> = {
 const runnerDownloads = new Map<string, Promise<string>>();
 
 async function sharedRunner(version: string, cache: string, signal: AbortSignal): Promise<string> {
+  // Before a download starts: a lease stopped already would leave it with no one to handle its failure.
+  signal.throwIfAborted();
   const key = `${version}\0${cache}`;
   let pending = runnerDownloads.get(key);
   if (pending === undefined) {
@@ -332,7 +334,6 @@ async function sharedRunner(version: string, cache: string, signal: AbortSignal)
     pending = releaseRunner(version, cache).finally(() => runnerDownloads.delete(key));
     runnerDownloads.set(key, pending);
   }
-  signal.throwIfAborted();
   let onAbort = () => {};
   const aborted = new Promise<never>((_, reject) => {
     onAbort = () => reject(signal.reason);
@@ -366,15 +367,39 @@ async function releaseRunner(version: string, cache: string): Promise<string> {
     const extracted = (await readdir(staging, { recursive: true })).find((entry) => path.basename(entry) === `agent-device-ios-runner-${version}.app`);
     if (extracted === undefined) throw new Error(`agent-device ${version} runner archive holds no agent-device-ios-runner-${version}.app`);
     await mkdir(path.dirname(app), { recursive: true });
-    // A runner left without its Info.plist goes first, else the rename below cannot replace it.
-    if (!await stat(path.join(app, 'Info.plist')).then(() => true, () => false)) await rm(app, { recursive: true, force: true });
-    await rename(path.join(staging, extracted), app).catch(async (error: unknown) => {
-      // Another process put the same runner in place first.
-      if (!await stat(path.join(app, 'Info.plist')).then(() => true, () => false)) throw error;
+    // Other e2e processes may share the cache: only one at a time replaces or publishes the runner.
+    await withLock(`${path.dirname(app)}.lock`, async () => {
+      // Under the lock no one else publishes, so a runner without its Info.plist is a leftover.
+      if (await stat(path.join(app, 'Info.plist')).then(() => true, () => false)) return;
+      await rm(app, { recursive: true, force: true });
+      await rename(path.join(staging, extracted), app);
     });
     return app;
   } finally {
     await rm(staging, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Runs `step` holding `lock`, a directory that processes sharing the cache take in turn. It is held
+ * for a removal and a rename, so one older than a minute was left by a process that died.
+ */
+async function withLock<T>(lock: string, step: () => Promise<T>): Promise<T> {
+  for (const deadline = Date.now() + 120_000; ;) {
+    const taken = await mkdir(lock).then(() => true, (error: NodeJS.ErrnoException) => {
+      if (error.code !== 'EEXIST') throw error;
+      return false;
+    });
+    if (taken) break;
+    const age = await stat(lock).then((found) => Date.now() - found.mtimeMs, () => 0);
+    if (age > 60_000) await rm(lock, { recursive: true, force: true });
+    else if (Date.now() > deadline) throw new Error(`argent(): ${lock} is still held after 2 minutes`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  try {
+    return await step();
+  } finally {
+    await rm(lock, { recursive: true, force: true });
   }
 }
 

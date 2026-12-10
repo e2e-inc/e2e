@@ -47,8 +47,9 @@ const MAX_OUTPUT = 64 * 1024 * 1024;
 function run(bin: string, args: readonly string[], env: NodeJS.ProcessEnv, signal: AbortSignal | undefined, timeout: number): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(bin, [...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '';
-    let stderr = '';
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    let kept = 0;
     let failure: Error | undefined;
     let escalation: NodeJS.Timeout | undefined;
     const stop = (reason: Error) => {
@@ -61,18 +62,20 @@ function run(bin: string, args: readonly string[], env: NodeJS.ProcessEnv, signa
     const abort = () => stop(new Error('stopped'));
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
-    const collect = (append: (chunk: string) => void) => (chunk: string) => {
-      append(chunk);
-      if (stdout.length + stderr.length > MAX_OUTPUT) stop(new Error(`printed more than ${MAX_OUTPUT / 1024 / 1024} MiB`));
+    // Past the limit the pipes are still read, so the client is not blocked on them, but nothing is kept.
+    const collect = (into: Buffer[]) => (chunk: Buffer) => {
+      if (kept + chunk.length > MAX_OUTPUT) return stop(new Error(`printed more than ${MAX_OUTPUT / 1024 / 1024} MiB`));
+      kept += chunk.length;
+      into.push(chunk);
     };
-    child.stdout.setEncoding('utf8').on('data', collect((chunk) => { stdout += chunk; }));
-    child.stderr.setEncoding('utf8').on('data', collect((chunk) => { stderr += chunk; }));
+    child.stdout.on('data', collect(stdout));
+    child.stderr.on('data', collect(stderr));
     const settle = (error: Error | undefined) => {
       clearTimeout(timer);
       clearTimeout(escalation);
       signal?.removeEventListener('abort', abort);
-      if (error === undefined) resolve(stdout);
-      else reject(Object.assign(error, { stderr }));
+      if (error === undefined) resolve(Buffer.concat(stdout).toString('utf8'));
+      else reject(Object.assign(error, { stderr: Buffer.concat(stderr).toString('utf8') }));
     };
     // A client that never started has no 'close' to wait for.
     child.on('error', (error) => {

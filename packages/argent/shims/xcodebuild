@@ -41,7 +41,12 @@ const STARTUP_SECONDS = 180;
 const STREAM_START_MS = 30_000;
 const REAL_XCODEBUILD = env.ARGENT_REAL_XCODEBUILD || '/usr/bin/xcodebuild';
 
-const log = (line) => {
+// Every diagnostic, including argent-cloud's own output, goes through log(): the key never reaches
+// stdout, which agent-device keeps in its logs, or shims.log.
+const KEY = env.ARGENT_CLOUD_API_KEY;
+const redact = (text) => (KEY ? text.split(KEY).join('[ARGENT_CLOUD_API_KEY]') : text);
+const log = (message) => {
+  const line = redact(message);
   process.stdout.write(`argent-xcodebuild: ${line}\n`);
   // The lease directory, and the log in it, may be gone by now.
   if (env.ARGENT_SHIM_LOG) try { appendFileSync(env.ARGENT_SHIM_LOG, `${new Date().toISOString()} xcodebuild[${process.pid}] ${line}\n`); } catch { /* no log */ }

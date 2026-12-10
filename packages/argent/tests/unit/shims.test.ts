@@ -179,7 +179,7 @@ if (args[0] === 'spawn') {
   setTimeout(() => {
     console.log('Filtering the log data using "process == \\\\"Runner\\\\""');
     record('stream started');
-    if (process.env.FAKE_STREAM_EXITS) setTimeout(() => process.exit(0), 100);
+    if (process.env.FAKE_STREAM_EXITS) setTimeout(() => { console.log('authenticated with ' + process.env.ARGENT_CLOUD_API_KEY); process.exit(0); }, 100);
     let seen = launches().length;
     let reported = 0;
     setInterval(() => {
@@ -233,7 +233,7 @@ async function startRunner(env: Record<string, string>, forwards = true) {
   const shim = spawn(process.execPath, [path.join(shims, 'xcodebuild'), 'test-without-building', '-xctestrun', xctestrun, '-destination', 'platform=iOS Simulator,id=U1'], {
     stdio: 'ignore',
     detached: true,
-    env: { PATH: `${bin}:${process.env.PATH}`, ARGENT_CLOUD_BIN: path.join(bin, 'argent-cloud'), ARGENT_LEASE_DIR: lease, FAKE_DIR: root, FAKE_BANNER_MS: '0', ...env },
+    env: { PATH: `${bin}:${process.env.PATH}`, ARGENT_CLOUD_BIN: path.join(bin, 'argent-cloud'), ARGENT_LEASE_DIR: lease, ARGENT_SHIM_LOG: path.join(root, 'shims.log'), FAKE_DIR: root, FAKE_BANNER_MS: '0', ...env },
   });
   const exited = new Promise((resolve) => shim.once('exit', resolve));
   onTestFinished(() => stopGroup(shim.pid!));
@@ -260,11 +260,14 @@ it('launches the runner once its log stream has started, on another port after a
   }
 });
 
-it('fails at once when the runner\'s log stream exits after its banner, not after the runner\'s startup time', async () => {
-  const { exited, calls } = await startRunner({ FAKE_STREAM_EXITS: '1' }, false);
+it('fails at once when the runner\'s log stream exits after its banner, not after the runner\'s startup time, and logs its output without the key', async () => {
+  const { exited, calls, lease } = await startRunner({ FAKE_STREAM_EXITS: '1', ARGENT_CLOUD_API_KEY: 'sk-sentinel-key' }, false);
   const code = await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 10_000, 'still waiting'))]);
   expect(code).toBe(1);
   expect(calls().some((call) => call.startsWith('forward start'))).toBe(false);
+  const logged = readFileSync(path.join(lease, '..', 'shims.log'), 'utf8');
+  expect(logged).toContain('authenticated with [ARGENT_CLOUD_API_KEY]');
+  expect(logged).not.toContain('sk-sentinel-key');
 });
 
 it('tears the tunnel, the runner and the log stream down after the runner shim is SIGKILLed', async () => {

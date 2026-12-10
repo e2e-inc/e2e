@@ -73,6 +73,17 @@ describe('argentCloud', () => {
     expect(existsSync(done)).toBe(true);
   });
 
+  it('stops a client that prints without end and ignores SIGTERM, keeping no more than the output limit', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'argent-cloud-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const bin = path.join(root, 'argent-cloud');
+    await writeFile(bin, `#!/usr/bin/env node\nprocess.on('SIGTERM', () => {});\nconst chunk = Buffer.alloc(1 << 20, 120);\nconst write = () => process.stdout.write(chunk, write);\nwrite();\n`);
+    await chmod(bin, 0o755);
+    const before = process.memoryUsage().arrayBuffers;
+    await expect(argentCloud({ bin, env: { PATH: process.env['PATH'] } }, ['list'])).rejects.toThrow(/printed more than 64 MiB/);
+    expect(process.memoryUsage().arrayBuffers - before).toBeLessThan(256 * 1024 * 1024);
+  }, 30_000);
+
   it('names a timeout, and settles only once argent-cloud has exited', async () => {
     const { bin, done } = await slowClient();
     await expect(argentCloud({ bin, env: { PATH: process.env['PATH'] } }, ['login'], undefined, 300)).rejects.toThrow(/argent-cloud login failed: timed out after 0.3 s/);

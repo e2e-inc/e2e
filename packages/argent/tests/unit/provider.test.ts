@@ -222,6 +222,23 @@ it('downloads the runner again over one left without its Info.plist', async () =
   expect((await stat(path.join(cache(), `runner-${agentDevice().version}`, 'Runner.app', 'Info.plist'))).isFile()).toBe(true);
 });
 
+it('leaves a runner another process published while it waited for the cache lock', async () => {
+  const app = path.join(cache(), `runner-${agentDevice().version}`, 'Runner.app');
+  await rm(path.join(app, 'Info.plist'));
+  await writeFile(path.join(app, 'being published'), '');
+  const lock = `${path.dirname(app)}.lock`;
+  await mkdir(lock);
+  await stubRunnerRelease();
+  const acquired = argent({ device: 'iPhone 99' }).acquire(request());
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  // Untouched while the other process holds the lock; it then finishes publishing its runner and lets go.
+  expect((await stat(path.join(app, 'being published'))).isFile()).toBe(true);
+  await writeFile(path.join(app, 'Info.plist'), 'published elsewhere');
+  await rm(lock, { recursive: true });
+  await expect(acquired).rejects.toThrow(/no simulator named "iPhone 99"/);
+  expect(await readFile(path.join(app, 'Info.plist'), 'utf8')).toBe('published elsewhere');
+});
+
 it('downloads the runner once for leases that start together on a cold cache', async () => {
   await rm(cache(), { recursive: true });
   const fetch = await stubRunnerRelease();
