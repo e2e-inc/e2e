@@ -40,7 +40,7 @@ const ROUTES: Record<string, string> = {
   </script>`,
   '/iframe-child': `<!doctype html><style>body{margin:0}</style><button style="width:120px;height:60px">Inside</button>${LISTEN}`,
   '/iframe-blocked': `<!doctype html><style>body{margin:0}</style><iframe src="/iframe-child" style="border:0;width:200px;height:120px"></iframe><div style="position:fixed;inset:0;background:rgba(0,0,0,0.5)">Overlay</div>`,
-  '/iframe-scaled': `<!doctype html><style>body{margin:0}</style><iframe src="/iframe-child" style="border:0;width:200px;height:120px;transform-origin:0 0;translate:80px 40px;scale:0.5"></iframe>`,
+  '/iframe-scaled': `<!doctype html><style>body{margin:0}</style><iframe src="/iframe-child" style="position:fixed;left:200px;top:40px;border:0;width:200px;height:120px;transform-origin:0 0;translate:-50% 0;scale:0.5"></iframe>`,
   '/rerender': `<!doctype html><div id="host"><button aria-label="Like" style="width:120px;height:60px">Like</button></div><script>
     window.clicks = 0;
     document.getElementById('host').addEventListener('click', () => {

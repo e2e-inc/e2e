@@ -261,19 +261,16 @@ function hitTestFrameInParent(
   const offsetX = frameElement.clientLeft + (Number.parseFloat(style.paddingLeft) || 0);
   const offsetY = frameElement.clientTop + (Number.parseFloat(style.paddingTop) || 0);
 
-  // Build the cumulative transform matrix of `frameElement` and its ancestors
-  // (CSS Transforms Level 2 order: translate, rotate, scale, transform), then
-  // anchor the matrix's origin to `getBoundingClientRect()`.
+  // Build the cumulative linear/angular transform matrix of `frameElement` and
+  // its ancestors (`rotate`, `scale`, `transform` — pure `translate` cancels
+  // out when anchoring to `getBoundingClientRect()` and may contain `%` that
+  // `DOMMatrix` rejects).
   const chain: Element[] = [];
   for (let el: Element | null = frameElement; el !== null; el = el.parentElement) chain.push(el);
   let matrix = new DOMMatrix();
   for (let i = chain.length - 1; i >= 0; i -= 1) {
     const cs = getComputedStyle(chain[i]!);
     const parts: string[] = [];
-    if (cs.translate && cs.translate !== 'none') {
-      const vals = cs.translate.trim().split(/\s+/);
-      parts.push(vals.length === 3 ? `translate3d(${vals.join(', ')})` : `translate(${vals.join(', ')})`);
-    }
     if (cs.rotate && cs.rotate !== 'none') {
       const vals = cs.rotate.trim().split(/\s+/);
       parts.push(vals.length === 4 ? `rotate3d(${vals.join(', ')})` : `rotate(${vals.join(', ')})`);
