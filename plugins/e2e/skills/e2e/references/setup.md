@@ -226,6 +226,7 @@ app: {
   if the readiness URL's hostname and effective port match the held ones. It
   probes any other readiness URL before spawn, including `localhost` when the
   app uses `127.0.0.1`. An alias on the assigned port releases the hold before the probe.
+  Allocation skips ports declared for fixed app commands or their readiness URLs.
   Tests read the URL from `app.baseUrl`. Use a literal loopback address for port `0`.
 
 For an app started elsewhere, point `app.url` at it, literally or via
