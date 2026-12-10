@@ -128,6 +128,25 @@ test.describe('device fixture', () => {
     await expect(screen.getByTestId('inventory-header')).toBeHidden();
   });
 
+  // Named launch arguments reach an iOS app as `-name value` user defaults,
+  // in the encoding the mobile reference's table documents: a value the
+  // plist parser would misread (an array, a space, a leading `-` that reads
+  // as the next flag) gets quotes, `true` becomes YES, and a list becomes a
+  // plist array. Control Inventory prints what its user defaults hold.
+  // The relaunch lands on the home list; the row is tapped here because
+  // openScenario's app.open() would relaunch without the arguments.
+  test('openApp hands named launch arguments to the app as user defaults', { platforms: ['ios'] }, async ({ device, screen }) => {
+    await expect(screen.getByTestId('launch-arguments')).toBeHidden();
+    await device.openApp(APP_ID, {
+      relaunch: true,
+      launchArguments: { e2eText: 'a b', e2eQuoted: '(draft)', e2eFlag: true, e2eCount: -1, e2eList: ['fr', 'a b'] },
+    });
+    await screen.getByLabel('Control Inventory. ', { exact: false }).tap();
+    await expect(screen.getByTestId('launch-arguments')).toHaveText(
+      'e2eText="a b" e2eQuoted="(draft)" e2eFlag="YES" e2eCount="-1" e2eList=["fr","a b"]',
+    );
+  });
+
   test('isAppInstalled finds the app under test and no app that is absent', async ({ device }) => {
     expect(await device.isAppInstalled()).toBe(true);
     expect(await device.isAppInstalled(APP_ID)).toBe(true);

@@ -5,8 +5,10 @@ import { useEffect, useRef, useState } from "react";
 import {
   type GestureResponderEvent,
   PanResponder,
+  Platform,
   Pressable,
   ScrollView,
+  Settings,
   StyleSheet,
   Switch,
   Text,
@@ -27,6 +29,21 @@ const FRUITS = [
 ] as const;
 const DOUBLE_TAP_WINDOW_MS = 300;
 const DELAYED_BUTTON_MS = 1500;
+const LAUNCH_ARGUMENT_NAMES = ["e2eText", "e2eQuoted", "e2eFlag", "e2eCount", "e2eList"] as const;
+
+/**
+ * The `e2e*` launch arguments this process started with, as iOS user
+ * defaults read them (`-name value` lands in the argument domain), or
+ * `undefined` when there are none. Android has no user defaults to read.
+ */
+const readLaunchArguments = (): string | undefined => {
+  if (Platform.OS !== "ios") return undefined;
+  const found = LAUNCH_ARGUMENT_NAMES.flatMap((name) => {
+    const value: unknown = Settings.get(name);
+    return value === undefined || value === null ? [] : [`${name}=${JSON.stringify(value)}`];
+  });
+  return found.length === 0 ? undefined : found.join(" ");
+};
 
 /**
  * Formats a point relative to a control as the app prints it.
@@ -43,6 +60,7 @@ export default function ControlInventory() {
   const [section, setSection] = useState<Section>("Fields");
   const colorScheme = useColorScheme();
   const { width, height } = useWindowDimensions();
+  const [launchArguments] = useState(readLaunchArguments);
 
   return (
     <ScrollView
@@ -68,6 +86,11 @@ export default function ControlInventory() {
       <Text testID="window-size" style={styles.status}>
         {Math.round(width)}x{Math.round(height)}
       </Text>
+      {launchArguments === undefined ? null : (
+        <Text testID="launch-arguments" style={styles.status}>
+          {launchArguments}
+        </Text>
+      )}
 
       <View testID="section-tabs" accessibilityRole="tablist" style={styles.row}>
         {SECTIONS.map((name) => (
