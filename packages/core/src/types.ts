@@ -638,6 +638,18 @@ export interface WindowScreen extends Screen {
   activate(): Promise<void>;
   /** Closes the screen. Idempotent: a screen that has closed stays as it is. */
   close(): Promise<void>;
+  /**
+   * What the app wrote to its console on this screen during the attempt, as
+   * `app.logs` keeps it. A screen that has closed keeps its entries. Needs an
+   * engine that declares `logs`; any other fails with `UNSUPPORTED_CAPABILITY`.
+   */
+  readonly logs: LogStream<LogEntry>;
+  /**
+   * The errors nothing caught on this screen during the attempt, as
+   * `app.errors` keeps them. Needs an engine that declares `errors`; any
+   * other fails with `UNSUPPORTED_CAPABILITY`.
+   */
+  readonly errors: LogStream<AppError>;
 }
 
 /** How bad a console entry is. */
@@ -657,7 +669,8 @@ export interface LogLocation {
 export interface LogEntry {
   /**
    * Its place among the attempt's entries and errors, from 1, one sequence
-   * for both: a gap is an entry dropped for the cap, or an error.
+   * for both: a gap is an entry dropped for the cap, an error, or one of
+   * another screen.
    */
   readonly index: number;
   /** When the harness received it, as an ISO 8601 timestamp. */

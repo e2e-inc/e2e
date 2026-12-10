@@ -1,12 +1,14 @@
 /**
- * `app.logs` and `app.errors`: the app's console entries and the errors it
- * did not catch, as the engine reported them during one attempt. Kept
- * whole, apart from the trace's clipped app log, and redacted when they
- * arrive and again each time they are read: the first catches a secret of
- * a session beside this one, which that session takes back when it closes,
- * and the second a secret the attempt learns after an entry arrived.
+ * `app.logs` and `app.errors`, and a window screen's: the app's console
+ * entries and the errors it did not catch, as the engine reported them
+ * during one attempt. Kept whole, apart from the trace's clipped app log,
+ * and redacted when they arrive and again each time they are read: the
+ * first catches a secret of a session beside this one, which that session
+ * takes back when it closes, and the second a secret the attempt learns
+ * after an entry arrived.
  */
 
+import { FIRST_SCREEN } from '../engine/contract.ts';
 import type { AppLogEntry, TargetSession } from '../engine/surface.ts';
 import { redactErrorParts } from '../engine/session-routes.ts';
 import { ConfigurationError, TestError } from '../internal/errors.ts';
@@ -21,12 +23,30 @@ import type { StepRecorder } from './steps.ts';
  */
 const LOG_STREAM_LIMIT = 500;
 
+/** One entry as the store keeps it, with the screen it came from, as the engine said. */
+interface Kept<T> {
+  readonly value: T;
+  readonly screenId: string | undefined;
+  readonly firstScreen: boolean;
+}
+
 /** One kind the store keeps: its buffers, each capped on its own. */
 interface Kind<T> {
   readonly name: 'logs' | 'errors';
-  readonly buffers: readonly T[][];
+  readonly buffers: readonly Kept<T>[][];
   /** Redacts an entry with what the attempt knows by now. */
   readonly redact: (value: T) => T;
+}
+
+/** What the views of one owner read: `app`'s, or one window screen's. */
+export interface LogViewParts {
+  /** Names the views in errors and steps: `app.logs`, `screen.errors`. */
+  readonly owner: 'app' | 'screen';
+  /** The screen whose entries the views hold: an engine id, or `FIRST_SCREEN`; undefined for every screen. */
+  readonly screen?: string | undefined;
+  /** Records `snapshot` as a step. */
+  readonly steps: Pick<StepRecorder, 'run'>;
+  readonly session: Pick<TargetSession, 'reportsLogs' | 'reportsErrors'>;
 }
 
 /**
@@ -35,9 +55,9 @@ interface Kind<T> {
  * index of one sequence shared by both kinds, from 1.
  */
 export class AppLogStore {
-  private readonly errorsAndWarnings: LogEntry[] = [];
-  private readonly infoAndDebug: LogEntry[] = [];
-  private readonly uncaught: AppError[] = [];
+  private readonly errorsAndWarnings: Kept<LogEntry>[] = [];
+  private readonly infoAndDebug: Kept<LogEntry>[] = [];
+  private readonly uncaught: Kept<AppError>[] = [];
   private readonly logs: Kind<LogEntry> = {
     name: 'logs',
     buffers: [this.errorsAndWarnings, this.infoAndDebug],
@@ -61,22 +81,24 @@ export class AppLogStore {
 
     registerProviderKeys(process.env);
     this.last += 1;
+    const origin = { screenId: entry.screenId, firstScreen: entry.firstScreen === true };
     if (entry.source === 'console') {
       const { level, location } = entry;
       const buffer = level === 'error' || level === 'warning' ? this.errorsAndWarnings : this.infoAndDebug;
-      keep(buffer, this.logs.redact({ index: this.last, at, level, text: entry.text, ...(location === undefined ? {} : { location }) }));
+      keep(buffer, { ...origin, value: this.logs.redact({ index: this.last, at, level, text: entry.text, ...(location === undefined ? {} : { location }) }) });
       return;
     }
 
     const { name, message, stack } = entry.error ?? { name: '', message: entry.text, stack: '' };
-    keep(this.uncaught, this.errors.redact({ index: this.last, at, name, message, stack }));
+    keep(this.uncaught, { ...origin, value: this.errors.redact({ index: this.last, at, name, message, stack }) });
   }
 
-  /** `app.logs` and `app.errors`. */
-  streams(steps: Pick<StepRecorder, 'run'>, session: Pick<TargetSession, 'reportsLogs' | 'reportsErrors'>): { readonly logs: LogStream<LogEntry>; readonly errors: LogStream<AppError> } {
+  /** `logs` and `errors` of `app`, or of one window screen. */
+  streams({ owner, screen, steps, session }: LogViewParts): { readonly logs: LogStream<LogEntry>; readonly errors: LogStream<AppError> } {
+    const matches = (kept: Kept<unknown>): boolean => screen === undefined || (screen === FIRST_SCREEN ? kept.firstScreen : kept.screenId === screen);
     /** The view of `kind`'s entries after index `after`. */
     const stream = <T extends { readonly index: number }>(kind: Kind<T>, after: number): LogStream<T> => {
-      const api = `app.${kind.name}`;
+      const api = `${owner}.${kind.name}`;
       const require = (): void => {
         if (kind.name === 'logs' ? session.reportsLogs : session.reportsErrors) {
           return;
@@ -96,9 +118,9 @@ export class AppLogStore {
             registerProviderKeys(process.env);
             return kind.buffers
               .flat()
-              .filter((value) => value.index > after)
-              .toSorted((a, b) => a.index - b.index)
-              .map((value) => kind.redact(value));
+              .filter((kept) => kept.value.index > after && matches(kept))
+              .toSorted((a, b) => a.value.index - b.value.index)
+              .map((kept) => kind.redact(kept.value));
           });
         },
         watch: (...args: readonly unknown[]): LogStream<T> => {
