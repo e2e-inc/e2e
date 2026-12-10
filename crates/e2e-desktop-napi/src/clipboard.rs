@@ -94,9 +94,10 @@ impl Keeper {
     }
 
     /// Ends `holder`'s hold. The last holder restores the saved items, if a session's key wrote the pasteboard last.
+    /// Items a failed restore left with no holder are tried again by any session's release.
     pub fn release(&mut self, board: &impl Board, holder: u32) -> Outcome<Released> {
         let Some(kept) = &mut self.0 else { return Ok(Released::Kept) };
-        if !kept.holders.remove(&holder) || !kept.holders.is_empty() {
+        if !kept.holders.is_empty() && (!kept.holders.remove(&holder) || !kept.holders.is_empty()) {
             return Ok(Released::Kept);
         }
         let Some(mut kept) = self.0.take() else { return Ok(Released::Kept) };
@@ -107,9 +108,9 @@ impl Keeper {
             return Ok(Released::Replaced);
         }
         if !board.restore(&kept.contents) {
-            // Kept, so the holder's next release tries again: the failed restore's own clear is not a write to keep.
+            // Kept with no holder, so the next release tries again, this session's at dispose or a later session's: the
+            // failed restore's own clear is not a write to keep. An ended session left as a holder would block them all.
             kept.count = board.change_count();
-            kept.holders.insert(holder);
             self.0 = Some(kept);
             return Err(Failure::refused(codes::ACTION_FAILED, "the clipboard held before the session's Copy or Cut could not be put back"));
         }
@@ -364,9 +365,22 @@ mod tests {
         let failure = keeper.release(&board, 1).expect_err("refused");
         // The message names no content.
         assert!(!failure.message.contains("mine"));
-        // The holder's next release, at dispose, tries again.
+        // The next release tries again, the same session's at dispose or another's, and no ended session holds it.
         board.refuse.set(false);
-        assert_eq!(keeper.release(&board, 1).ok(), Some(Released::Restored));
+        assert_eq!(keeper.release(&board, 2).ok(), Some(Released::Restored));
+        assert_eq!(board.text(), "mine");
+    }
+
+    #[test]
+    fn a_session_copying_after_a_failed_restore_restores_when_it_ends() {
+        let board = Fake::holding("mine");
+        let mut keeper = Keeper::default();
+        copy(&mut keeper, &board, 1, "session");
+        board.refuse.set(true);
+        assert!(keeper.release(&board, 1).is_err());
+        board.refuse.set(false);
+        copy(&mut keeper, &board, 2, "later session");
+        assert_eq!(keeper.release(&board, 2).ok(), Some(Released::Restored));
         assert_eq!(board.text(), "mine");
     }
 }
