@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolveExpression, type SemanticNode } from '@e2e-dev/core/engine';
 import { describe, expect, it } from 'vitest';
-import { projectSnapshot, type RawSnapshot } from '../../src/nodes.ts';
+import { projectSnapshot, withStatusItems, type RawSnapshot } from '../../src/nodes.ts';
 
 function load(name: string): RawSnapshot {
   return JSON.parse(readFileSync(new URL(`../fixtures/snapshots/${name}.json`, import.meta.url), 'utf8')) as RawSnapshot;
@@ -320,6 +320,26 @@ describe('projectSnapshot', () => {
     );
     const [carousel, list] = screen.root.children ?? [];
     expect(screen.scrollTargets).toEqual({ vertical: list?.ref.id, horizontal: carousel?.ref.id });
+  });
+
+  it("swipes a status item's popover on an axis the window has nothing to scroll on, and the window's node on the other", () => {
+    const window = projectSnapshot(
+      {
+        snapshot_id: 's',
+        window: { id: 'w-1', title: 'Store' },
+        tree: { role: 'window', name: 'Store', children: [{ role: 'scrollarea', name: 'Carousel', ref_id: '@s:e1', available_actions: ['Scroll'], scroll_axes: ['horizontal'] }] },
+      },
+      minter(),
+    );
+    const popover = { role: 'scrollarea', name: 'Timers', ref_id: '@t:e2', available_actions: ['Scroll'], scroll_axes: ['vertical', 'horizontal'] };
+    const items = projectSnapshot(
+      { snapshot_id: 't', tree: { role: 'application', children: [{ role: 'menubar', children: [{ ref_id: '@t:e1', role: 'menuitem', name: 'Focus', states: ['expanded'], children: [popover] }] }] } },
+      minter(),
+    );
+    const merged = withStatusItems(window, items);
+    expect(merged.scrollTargets).toEqual({ vertical: items.scrollTargets?.vertical, horizontal: window.scrollTargets?.horizontal });
+    expect(merged.scrollTargets?.vertical).toBeDefined();
+    expect(merged.bindings.get(merged.scrollTargets!.vertical!)?.windowId).toBeUndefined();
   });
 
   it('counts a node with children it did not list as a cut-short tree', () => {

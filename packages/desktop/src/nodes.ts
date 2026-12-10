@@ -494,8 +494,14 @@ export function projectSnapshot(
 export function withStatusItems(screen: ProjectedScreen, items: ProjectedScreen): ProjectedScreen {
   const bindings = new Map(screen.bindings);
   for (const [id, binding] of items.bindings) if (id !== ROOT_ID) bindings.set(id, binding);
+  // An open popover can scroll on an axis the window has nothing for: a swipe on the screen then scrolls it.
+  const vertical = screen.scrollTargets?.vertical ?? items.scrollTargets?.vertical;
+  const horizontal = screen.scrollTargets?.horizontal ?? items.scrollTargets?.horizontal;
   return {
     ...screen,
+    ...(vertical === undefined && horizontal === undefined
+      ? {}
+      : { scrollTargets: { ...(vertical === undefined ? {} : { vertical }), ...(horizontal === undefined ? {} : { horizontal }) } }),
     windowRead: screen,
     root: { ...screen.root, children: [...(screen.root.children ?? []), ...(items.root.children ?? [])] },
     bindings,
