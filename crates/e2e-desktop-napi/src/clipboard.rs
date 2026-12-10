@@ -91,9 +91,13 @@ impl Keeper {
     }
 
     /// Takes back the hold `before` added for a key that was then not sent: the session's release may have run already.
+    /// Items no one holds and no key wrote over are dropped, so the user's data does not stay in memory for nothing.
     pub fn unhold(&mut self, holder: u32) {
         if let Some(kept) = &mut self.0 {
             kept.holders.remove(&holder);
+            if kept.holders.is_empty() && !kept.written {
+                self.0 = None;
+            }
         }
     }
 
@@ -389,6 +393,8 @@ mod tests {
         let mut keeper = Keeper::default();
         assert!(keeper.before(&board, 1).added);
         keeper.unhold(1);
+        // Nothing holds the saved items and no key wrote over them: they are not kept.
+        assert!(keeper.0.is_none());
         copy(&mut keeper, &board, 2, "later session");
         assert_eq!(keeper.release(&board, 2).ok(), Some(Released::Restored));
         assert_eq!(board.text(), "mine");
