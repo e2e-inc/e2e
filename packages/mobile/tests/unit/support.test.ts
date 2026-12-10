@@ -52,16 +52,22 @@ describe('support helpers', () => {
     }
   });
 
-  it('runs a read with what is left of its budget, and reports one cut off after an input as possibly committed', async () => {
+  it('runs a read with what is left of its budget, stops one that does not answer in time, and reports one cut off after an input as possibly committed', async () => {
     const hung = () => new Promise<never>(() => undefined);
     vi.useFakeTimers();
     try {
       await expect(new InputBudget('snapshot', 300, (pending) => pending, new AbortController().signal).read(async () => 'tree')).resolves.toBe('tree');
 
-      const cut = new InputBudget('snapshot', 200, (pending) => pending, new AbortController().signal).read(hung);
+      let readSignal: AbortSignal | undefined;
+      const cut = new InputBudget('snapshot', 200, (pending) => pending, new AbortController().signal).read((signal) => {
+        readSignal = signal;
+        return hung();
+      });
       const timedOut = expect(cut).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT', message: 'snapshot timed out before the device answered' });
+      expect(readSignal?.aborted).toBe(false);
       await vi.advanceTimersByTimeAsync(200);
       await timedOut;
+      expect(readSignal?.aborted).toBe(true);
 
       const spent = new InputBudget('snapshot', 100, (pending) => pending, new AbortController().signal);
       await vi.advanceTimersByTimeAsync(100);

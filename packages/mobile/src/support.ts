@@ -92,16 +92,20 @@ export class InputBudget {
    * Runs one device read with what is left of the budget. With none left it
    * reads nothing. A read that does not answer in time is `OPERATION_TIMEOUT`,
    * or `ACTION_MAY_HAVE_COMMITTED` once an input of this operation went out,
-   * so the runner never repeats that input.
+   * so the runner never repeats that input. The read's signal aborts with the
+   * caller's and when the read times out.
    */
-  read<T>(dispatch: () => Promise<T>): Promise<T> {
+  read<T>(dispatch: (signal: AbortSignal) => Promise<T>): Promise<T> {
     const remaining = this.remainingMs();
     if (remaining <= 0) return Promise.reject(this.spent());
-    return withTimeout(this.track(dispatch()), remaining, () =>
-      this.sent
+    const deadline = new AbortController();
+    const requestSignal = AbortSignal.any([this.signal, deadline.signal]);
+    return withTimeout(this.track(dispatch(requestSignal)), remaining, () => {
+      deadline.abort();
+      return this.sent
         ? this.maybeCommitted()
-        : new EngineError('OPERATION_TIMEOUT', `${this.label} timed out before the device answered`, { retryable: false }),
-    );
+        : new EngineError('OPERATION_TIMEOUT', `${this.label} timed out before the device answered`, { retryable: false });
+    });
   }
 
   /** Milliseconds left of the budget; zero or less once it is spent. */

@@ -17,6 +17,9 @@ export type AgentDeviceClient = ReturnType<typeof createAgentDeviceClient>;
  */
 export type ClientFactory = (session: string, connection?: DeviceConnection) => AgentDeviceClient;
 
+/** Runs `xcrun` with `args` on this machine and resolves with its standard output, for simulator reads and changes agent-device has no command for; the seam unit tests script. */
+export type XcrunRunner = (args: readonly string[], signal: AbortSignal) => Promise<string>;
+
 export type MobilePlatform = 'ios' | 'android';
 
 /** Every permission agent-device can grant, deny, or reset on an app: what a target's `app.permissions` and `device.openApp` may name. */

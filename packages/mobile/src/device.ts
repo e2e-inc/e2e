@@ -478,7 +478,8 @@ export function createDeviceFixture(surface: AgentDeviceSurface, context: Engine
       await surface.openApp(app, options ?? {}, context.signal);
     },
     async openLink(url, options) {
-      await surface.openLink(linkTarget(url), options?.app, context.signal);
+      const operation = context.operation();
+      await surface.openLink(linkTarget(url), options?.app, operation.signal, surface.inputBudget('device.openLink', operation));
     },
     async closeApp() {
       await surface.closeApp(context.signal);

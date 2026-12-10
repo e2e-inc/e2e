@@ -856,6 +856,23 @@ await expect(screen.getByText('Order #42')).toBeVisible();
   back. Android starts the link on that package.
 - Without an app, Android routes the link to a verified app link owner or
   the browser, and the session follows the package that took it.
+- From `@e2e-dev/mobile` 0.14.0, a custom-scheme link opens directly in the
+  app on a local iOS simulator when you name the app by its bundle id and
+  the app declares that scheme in `Info.plist`: earlier releases stop at
+  iOS's "Open in ...?" prompt on the first open. To skip it, the engine
+  saves the same choice iOS saves when you tap `Open`: that choice stays on
+  the simulator after the run so later opens of that scheme through
+  `xcrun simctl openurl` skip the prompt too, and if another app on that
+  simulator also declares the scheme (such as a debug and a release build
+  with different bundle ids), the saved choice now points to the app you
+  named. If saving the choice fails, the link still opens, and iOS shows its
+  prompt as in earlier releases. The prompt can still show on a hosted
+  simulator from a device provider, through a remote agent-device daemon,
+  when you name the app by its display name, or for a scheme the app doesn't
+  declare (such as another app's scheme). When it shows over the running
+  app, tap `Open` with `await screen.getByRole('button', 'Open').tap()`.
+  When the app was not running, the prompt sits outside the app's tree, so
+  accept it with `await device.alert('accept')`.
 - The report shows the link without its userinfo (`user:password@` or `token@`),
   query, or fragment, where a login or a magic link's token rides. A string
   that does not parse shows as `<link>`, never as typed.

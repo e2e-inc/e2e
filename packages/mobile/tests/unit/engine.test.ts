@@ -6,7 +6,7 @@
  * what this engine owes agent-device.
  */
 
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,8 +14,10 @@ import { AppError, formatPinnedRef } from 'agent-device';
 import { decodePng, encodePng } from '../helpers/png.ts';
 import type { EngineFixtureContext, EngineSnapshot, FixtureOperations, LocatorExpression, OperationContext, SemanticNode } from '@e2e-dev/core/engine';
 import { describeEngine } from '@e2e-dev/core/engine';
+import { bindingsVariable, encodeBindings } from '../../src/bindings.ts';
 import type { Device } from '../../src/device.ts';
 import type { RawNode } from '../../src/nodes.ts';
+import type { XcrunRunner } from '../../src/options.ts';
 import { buildEngine, mobile } from '../../src/engine.ts';
 import { ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING } from '../../src/errors.ts';
 import { AgentDeviceSurface } from '../../src/surface.ts';
@@ -61,8 +63,8 @@ function autoAdvanceTimers(): void {
 }
 
 /** Boots, starts an attempt, and launches the pinned app the way a test's `app.open()` does. */
-async function openAttempt(h: Harness, attemptId = 'a1'): Promise<void> {
-  await boot(h);
+async function openAttempt(h: Harness, attemptId = 'a1', env: Readonly<Record<string, string>> = {}): Promise<void> {
+  await boot(h, 'ios-simulator', 0, env);
   await h.engine.startAttempt!({ attemptId, artifactsDir, signal: new AbortController().signal, resolveSecret: noSecrets, ...ignoreTrace });
   const { app } = h;
   if (app.bundleId !== undefined || app.appPath !== undefined) await h.engine.session!.restart!(operation());
@@ -3799,6 +3801,379 @@ describe('device fixture', () => {
       await expect(fixture(ios).openLink(url)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     }
     expect(ios.fake.methods()).toEqual(['devices.boot']);
+  });
+
+  describe('iOS link approval', () => {
+    const udid = '8F2C6A1E-3B4D-4E5F-9A0B-1C2D3E4F5A6B';
+    const app = 'dev.e2e.benchmark';
+
+    /** An XML Info.plist holding `body` in its top-level dict. */
+    function infoPlist(body: string): string {
+      return `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>${body}</dict></plist>\n`;
+    }
+
+    /** Each installed app's Info.plist on the scripted simulator, keyed by bundle id; any other app is not installed. */
+    const infoPlists: Readonly<Record<string, string>> = {
+      [app]: infoPlist(
+        '<key>CFBundleURLTypes</key><array>' +
+          '<dict><key>CFBundleURLSchemes</key><array><string>e2e-benchmark</string><string>Benchmark-Deep</string><integer>3</integer></array></dict>' +
+          '<dict><key>CFBundleURLSchemes</key><string>bad</string></dict>' +
+          '<string>junk</string>' +
+          '</array>',
+      ),
+      'dev.e2e.other': infoPlist('<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>e2e-benchmark</string></array></dict></array>'),
+      'dev.e2e.plain': infoPlist('<key>BuildDate</key><date>2026-01-01T00:00:00Z</date><key>Seal</key><data>AAEC</data>'),
+    };
+
+    beforeEach(() => {
+      vi.stubEnv('AGENT_DEVICE_DAEMON_BASE_URL', undefined);
+      vi.stubEnv('AGENT_DEVICE_IOS_SIMULATOR_DEVICE_SET', undefined);
+      for (const [bundleId, plist] of Object.entries(infoPlists)) {
+        mkdirSync(container(bundleId), { recursive: true });
+        writeFileSync(path.join(container(bundleId), 'Info.plist'), plist);
+      }
+    });
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    /** Where the scripted simulator keeps an app's bundle. */
+    function container(bundleId: string): string {
+      return path.join(artifactsDir, 'apps', `${bundleId}.app`);
+    }
+
+    /** A simulator's `xcrun`: it finds each app `infoPlists` lists under `container`, fails for any other, and a write prints nothing. */
+    const simulatorXcrun: XcrunRunner = async (args) => {
+      if (args.includes('get_app_container')) {
+        const bundleId = args.at(-2) ?? '';
+        if (infoPlists[bundleId] === undefined) {
+          throw new Error('No such file or directory');
+        }
+
+        return `${container(bundleId)}\n`;
+      }
+
+      return '';
+    };
+
+    /** An engine on a booted device of `kind`, pinned to the benchmark app, whose `xcrun` calls land in the client's call log as `xcrun`. */
+    function linkHarness(platform: 'ios' | 'android', kind: string, xcrun: XcrunRunner = simulatorXcrun): Harness {
+      const h: Harness = harness({ platform, bundleId: app }, true, (args, signal) => {
+        h.fake.calls.push({ method: 'xcrun', args });
+        return xcrun(args, signal);
+      });
+      h.fake.respond('devices.boot', () => ({ platform, id: udid, device: 'iPhone 17', kind }));
+      h.fake.respond('apps.open', () => ({ session: 's', appName: 'Benchmark', appBundleId: app, identifiers: {} }));
+      return h;
+    }
+
+    /** The `xcrun` call that finds the bundle whose Info.plist lists the schemes `bundleId` registers. */
+    function read(bundleId: string): unknown {
+      return ['xcrun', ['simctl', 'get_app_container', udid, bundleId, 'app']];
+    }
+
+    function approval(scheme: string, bundleId: string): readonly string[] {
+      return ['simctl', 'spawn', udid, 'defaults', 'write', 'com.apple.launchservices.schemeapproval', `com.apple.CoreSimulator.CoreSimulatorBridge-->${scheme}`, '-string', bundleId];
+    }
+
+    /** The calls made from `start` on, as method and arguments. */
+    function callsFrom(h: Harness, start: number): unknown[] {
+      return h.fake.calls.slice(start).map((call) => [call.method, call.args]);
+    }
+
+    /** Every `xcrun` call so far, as method and arguments. */
+    function xcrunCalls(h: Harness): unknown[] {
+      return h.fake.calls.filter((call) => call.method === 'xcrun').map((call) => [call.method, call.args]);
+    }
+
+    /** An `xcrun` that ends only when its signal aborts, failing as a killed process does. */
+    const hungXcrun: XcrunRunner = async (_args, signal) => {
+      await new Promise((resolve) => {
+        signal.addEventListener('abort', resolve, { once: true });
+      });
+
+      throw signal.reason;
+    };
+
+    it("approves a scheme the app registers on a local simulator before the link opens, once per scheme and app, reading each app's schemes once", async () => {
+      const h = linkHarness('ios', 'simulator');
+      await openAttempt(h);
+      const device = fixture(h);
+      const before = h.fake.calls.length;
+
+      await h.engine.session?.openLink?.('e2e-benchmark://orders/42', operation());
+      await device.openLink('e2e-benchmark://orders/43');
+      await device.openLink('e2e-benchmark://orders/44', { app: ` ${app} ` });
+      await device.openLink('e2e-benchmark://orders/45', { app: 'dev.e2e.other' });
+      await device.openLink('e2e-benchmark://orders/46');
+      await device.openLink('e2e-benchmark://orders/47', { app: 'dev.e2e.other' });
+
+      expect(callsFrom(h, before)).toEqual([
+        read(app),
+        ['xcrun', approval('e2e-benchmark', app)],
+        ['apps.open', { platform: 'ios', app, url: 'e2e-benchmark://orders/42' }],
+        ['apps.open', { platform: 'ios', app, url: 'e2e-benchmark://orders/43' }],
+        ['apps.open', { platform: 'ios', app: ` ${app} `, url: 'e2e-benchmark://orders/44' }],
+        read('dev.e2e.other'),
+        ['xcrun', approval('e2e-benchmark', 'dev.e2e.other')],
+        ['apps.open', { platform: 'ios', app: 'dev.e2e.other', url: 'e2e-benchmark://orders/45' }],
+        ['xcrun', approval('e2e-benchmark', app)],
+        ['apps.open', { platform: 'ios', app, url: 'e2e-benchmark://orders/46' }],
+        ['xcrun', approval('e2e-benchmark', 'dev.e2e.other')],
+        ['apps.open', { platform: 'ios', app: 'dev.e2e.other', url: 'e2e-benchmark://orders/47' }],
+      ]);
+    });
+
+    it('opens a link without approving its scheme when the app does not register it, and approves a scheme the app registers in other letter case', async () => {
+      const h = linkHarness('ios', 'simulator');
+      await openAttempt(h);
+      const device = fixture(h);
+      const before = h.fake.calls.length;
+
+      await device.openLink('mailto:support@example.com');
+      await device.openLink('bad://home');
+      await device.openLink('benchmark-deep://orders/42');
+      await device.openLink('e2e-benchmark://orders/43', { app: 'dev.e2e.plain' });
+      await device.openLink('e2e-benchmark://orders/44', { app: 'dev.e2e.plain' });
+
+      expect(callsFrom(h, before)).toEqual([
+        read(app),
+        ['apps.open', { platform: 'ios', app, url: 'mailto:support@example.com' }],
+        ['apps.open', { platform: 'ios', app, url: 'bad://home' }],
+        ['xcrun', approval('benchmark-deep', app)],
+        ['apps.open', { platform: 'ios', app, url: 'benchmark-deep://orders/42' }],
+        read('dev.e2e.plain'),
+        ['apps.open', { platform: 'ios', app: 'dev.e2e.plain', url: 'e2e-benchmark://orders/43' }],
+        ['apps.open', { platform: 'ios', app: 'dev.e2e.plain', url: 'e2e-benchmark://orders/44' }],
+      ]);
+    });
+
+    it("reads and approves in the simulator device set agent-device's daemon uses, and in the default set when the variable is blank", async () => {
+      vi.stubEnv('AGENT_DEVICE_IOS_SIMULATOR_DEVICE_SET', ' /tmp/e2e-simulators ');
+      const scoped = linkHarness('ios', 'simulator');
+      await openAttempt(scoped);
+      await fixture(scoped).openLink('e2e-benchmark://orders/42');
+
+      vi.stubEnv('AGENT_DEVICE_IOS_SIMULATOR_DEVICE_SET', '  ');
+      const unscoped = linkHarness('ios', 'simulator');
+      await openAttempt(unscoped);
+      await fixture(unscoped).openLink('e2e-benchmark://orders/42');
+
+      expect(xcrunCalls(scoped)).toEqual([
+        ['xcrun', ['simctl', '--set', '/tmp/e2e-simulators', 'get_app_container', udid, app, 'app']],
+        ['xcrun', ['simctl', '--set', '/tmp/e2e-simulators', ...approval('e2e-benchmark', app).slice(1)]],
+      ]);
+      expect(xcrunCalls(unscoped)).toEqual([read(app), ['xcrun', approval('e2e-benchmark', app)]]);
+    });
+
+    it('opens a link into an app named by its display name without approving a scheme', async () => {
+      const h = linkHarness('ios', 'simulator');
+      await openAttempt(h);
+      const before = h.fake.calls.length;
+
+      await fixture(h).openLink('e2e-benchmark://orders/42', { app: 'Benchmark' });
+
+      expect(callsFrom(h, before)).toEqual([['apps.open', { platform: 'ios', app: 'Benchmark', url: 'e2e-benchmark://orders/42' }]]);
+    });
+
+    it('opens web links, Android links, and links on a physical iPhone without approving a scheme', async () => {
+      const simulator = linkHarness('ios', 'simulator');
+      await openAttempt(simulator);
+      const simulatorStart = simulator.fake.calls.length;
+      await fixture(simulator).openLink('https://example.com/verify');
+      await fixture(simulator).openLink('http://example.com/verify');
+
+      const emulator = linkHarness('android', 'emulator');
+      await openAttempt(emulator);
+      const emulatorStart = emulator.fake.calls.length;
+      await fixture(emulator).openLink('myapp://orders/42');
+
+      const phone = linkHarness('ios', 'device');
+      await openAttempt(phone);
+      const phoneStart = phone.fake.calls.length;
+      await fixture(phone).openLink('myapp://orders/42');
+
+      expect(callsFrom(simulator, simulatorStart)).toEqual([
+        ['apps.open', { platform: 'ios', app, url: 'https://example.com/verify' }],
+        ['apps.open', { platform: 'ios', app, url: 'http://example.com/verify' }],
+      ]);
+      expect(callsFrom(emulator, emulatorStart)).toEqual([['apps.open', { platform: 'android', app, url: 'myapp://orders/42' }]]);
+      expect(callsFrom(phone, phoneStart)).toEqual([['apps.open', { platform: 'ios', app, url: 'myapp://orders/42' }]]);
+    });
+
+    it('leaves a simulator on a provider lease to open the link as it is', async () => {
+      const h = linkHarness('ios', 'simulator');
+      await openAttempt(h, 'a1', { [bindingsVariable('ios-simulator')]: encodeBindings([{ deviceId: udid, leaseId: 'lease-1' }]) });
+
+      await fixture(h).openLink('e2e-benchmark://orders/42');
+
+      expect(h.fake.methods()).not.toContain('xcrun');
+      expect(h.fake.lastArgs('apps.open')).toEqual({ platform: 'ios', udid, app, url: 'e2e-benchmark://orders/42' });
+    });
+
+    it('leaves a simulator on the daemon AGENT_DEVICE_DAEMON_BASE_URL names to open the link as it is', async () => {
+      vi.stubEnv('AGENT_DEVICE_DAEMON_BASE_URL', 'http://10.0.0.2:4310');
+      const h = linkHarness('ios', 'simulator');
+      await openAttempt(h);
+
+      await fixture(h).openLink('e2e-benchmark://orders/42');
+
+      expect(h.fake.methods()).not.toContain('xcrun');
+      expect(h.fake.lastArgs('apps.open')).toEqual({ platform: 'ios', app, url: 'e2e-benchmark://orders/42' });
+    });
+
+    it("reads the app's schemes and approves the scheme again on the next worker after the engine is disposed", async () => {
+      const h = linkHarness('ios', 'simulator');
+      await openAttempt(h);
+      await fixture(h).openLink('e2e-benchmark://orders/42');
+      await h.engine.dispose?.(cleanup());
+
+      await openAttempt(h, 'a2');
+      await fixture(h).openLink('e2e-benchmark://orders/43');
+
+      expect(xcrunCalls(h)).toEqual([read(app), ['xcrun', approval('e2e-benchmark', app)], read(app), ['xcrun', approval('e2e-benchmark', app)]]);
+    });
+
+    it("reads the app's schemes again after an install, even one that reports no app, and after an uninstall", async () => {
+      const h = linkHarness('ios', 'simulator');
+      h.fake.respond('apps.install', () => ({}));
+      h.fake.respond('apps.uninstall', () => ({ appId: app, wasInstalled: true }));
+      await openAttempt(h);
+      const device = fixture(h);
+      await device.openLink('e2e-benchmark://orders/42');
+      const before = h.fake.calls.length;
+
+      await expect(device.installApp(container(app))).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+      await device.openLink('mailto:support@example.com');
+      await device.uninstallApp();
+      await device.openLink('mailto:support@example.com');
+
+      expect(h.fake.methods().slice(before)).toEqual(['apps.install', 'xcrun', 'apps.open', 'apps.uninstall', 'xcrun', 'apps.open']);
+    });
+
+    it("still opens the link when the app's schemes cannot be read or the approval cannot be written, and tries again on the next open", async () => {
+      let readFailures = 1;
+      let writeFailures = 1;
+      const h = linkHarness('ios', 'simulator', async (args, signal) => {
+        if (args.includes('get_app_container') && readFailures-- > 0) {
+          throw new Error('No such file or directory');
+        }
+
+        if (args.includes('write') && writeFailures-- > 0) {
+          throw new Error(`Invalid device: ${udid}`);
+        }
+
+        return simulatorXcrun(args, signal);
+      });
+      await openAttempt(h);
+      const device = fixture(h);
+      const before = h.fake.calls.length;
+
+      await device.openLink('e2e-benchmark://orders/42');
+      await device.openLink('e2e-benchmark://orders/43');
+      await device.openLink('e2e-benchmark://orders/44');
+
+      expect(callsFrom(h, before)).toEqual([
+        read(app),
+        ['apps.open', { platform: 'ios', app, url: 'e2e-benchmark://orders/42' }],
+        read(app),
+        ['xcrun', approval('e2e-benchmark', app)],
+        ['apps.open', { platform: 'ios', app, url: 'e2e-benchmark://orders/43' }],
+        ['xcrun', approval('e2e-benchmark', app)],
+        ['apps.open', { platform: 'ios', app, url: 'e2e-benchmark://orders/44' }],
+      ]);
+    });
+
+    it("fails a link into an app that is not installed with agent-device's error", async () => {
+      const h = linkHarness('ios', 'simulator');
+      await openAttempt(h);
+      h.fake.respond('apps.open', () => {
+        throw new AppError('APP_NOT_INSTALLED', 'No app found matching "dev.e2e.missing"');
+      });
+      const before = h.fake.calls.length;
+
+      await expect(fixture(h).openLink('e2e-benchmark://orders/42', { app: 'dev.e2e.missing' })).rejects.toMatchObject({
+        message: expect.stringContaining('No app found matching "dev.e2e.missing"'),
+      });
+      expect(h.fake.methods().slice(before)).toEqual(['xcrun', 'apps.open']);
+    });
+
+    it('writes the approval for the first app again after writing it for another app fails', async () => {
+      const h = linkHarness('ios', 'simulator', async (args, signal) => {
+        if (args.at(-1) === 'dev.e2e.other') {
+          throw new Error(`Invalid device: ${udid}`);
+        }
+
+        return simulatorXcrun(args, signal);
+      });
+      await openAttempt(h);
+      const device = fixture(h);
+      await device.openLink('e2e-benchmark://orders/42');
+      const before = h.fake.calls.length;
+
+      await device.openLink('e2e-benchmark://orders/43', { app: 'dev.e2e.other' });
+      await device.openLink('e2e-benchmark://orders/44');
+
+      expect(callsFrom(h, before)).toEqual([
+        read('dev.e2e.other'),
+        ['xcrun', approval('e2e-benchmark', 'dev.e2e.other')],
+        ['apps.open', { platform: 'ios', app: 'dev.e2e.other', url: 'e2e-benchmark://orders/43' }],
+        ['xcrun', approval('e2e-benchmark', app)],
+        ['apps.open', { platform: 'ios', app, url: 'e2e-benchmark://orders/44' }],
+      ]);
+    });
+
+    it("sends no link when the operation is cancelled while the app's schemes are read", async () => {
+      const h = linkHarness('ios', 'simulator', hungXcrun);
+      await openAttempt(h);
+      const before = h.fake.calls.length;
+      const controller = new AbortController();
+
+      const opening = h.engine.session?.openLink?.('e2e-benchmark://orders/42', operation(controller.signal));
+      controller.abort();
+
+      await expect(opening).rejects.toMatchObject({ code: 'CANCELLED' });
+      expect(h.fake.methods().slice(before)).toEqual(['xcrun']);
+    });
+
+    it.each([
+      ['app.open(path)', 'reading the schemes', 'get_app_container'],
+      ['app.open(path)', 'writing the approval', 'write'],
+      ['device.openLink', 'reading the schemes', 'get_app_container'],
+    ])('fails %s with OPERATION_TIMEOUT and never sends the link when %s outlasts its timeout', async (entry, _step, slowArg) => {
+      let slow = false;
+      let slowSignal: AbortSignal | undefined;
+      const h = linkHarness('ios', 'simulator', async (args, signal) => {
+        if (slow && args.includes(slowArg)) {
+          slowSignal = signal;
+          // A real timer can fire a millisecond before `Date.now()` reaches its deadline; the clock steps back to play that.
+          signal.addEventListener('abort', () => vi.setSystemTime(Date.now() - 1), { once: true });
+          await sleep(100);
+        }
+
+        return simulatorXcrun(args, signal);
+      });
+      await openAttempt(h);
+      // Reads the app's schemes first, so only the write is slow below.
+      if (slowArg === 'write') {
+        await fixture(h).openLink('e2e-benchmark://orders/41');
+      }
+
+      autoAdvanceTimers();
+      slow = true;
+      const before = h.fake.calls.length;
+
+      const opening =
+        entry === 'app.open(path)'
+          ? h.engine.session?.openLink?.('benchmark-deep://orders/42', { ...operation(), timeoutMs: 10 })
+          : fixture(h, () => ({ ...operation(), timeoutMs: 10, origin: 'test' })).openLink('benchmark-deep://orders/42');
+
+      await expect(opening).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+      await sleep(200);
+      expect(h.fake.methods().slice(before)).toEqual(['xcrun']);
+      expect(slowSignal?.aborted).toBe(true);
+    });
   });
 
   it('refuses forbidden schemes, anything but an absolute URL to openLink, and any link to openApp before any device command; openApp still opens an app by id', async () => {
