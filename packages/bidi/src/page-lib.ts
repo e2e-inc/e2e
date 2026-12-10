@@ -14,6 +14,7 @@
  */
 
 import { BidiError, type BidiConnection, type BidiEventParams } from './protocol/connection.ts';
+import { inputWindowClosed } from './input-window.ts';
 import { activeUnder, nextFrame, nodeOp, type NodeOps } from './in-page/node-ops.ts';
 import {
   CLOSED_SHADOW_ROOTS_KEY,
@@ -433,8 +434,14 @@ async function callFunction(connection: BidiConnection, context: string, name: s
   return sendCall(connection, context, LIBRARY_CALL, name, json);
 }
 
-/** Sends one library call, with the library's handle as `this` when there is one. */
+/**
+ * Sends one library call, with the library's handle as `this` when there is
+ * one. The call may follow an install it waited for, and the input it is
+ * part of may have ended meanwhile: then it is never sent, so nothing
+ * reaches the page after the caller stopped waiting.
+ */
 async function sendCall(connection: BidiConnection, context: string, declaration: string, name: string, json: string, handle?: string): Promise<RemoteValue> {
+  if (inputWindowClosed()) throw new Error(`not sent: the input ended before the page library's ${name} call`);
   const answer = await connection.send('script.callFunction', {
     functionDeclaration: declaration,
     target: { context },

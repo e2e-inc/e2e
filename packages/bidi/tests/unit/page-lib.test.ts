@@ -1,7 +1,9 @@
 import vm from 'node:vm';
+import { sleep, type OperationContext } from '@e2e-dev/core/engine';
 import { describe, expect, it } from 'vitest';
 import { CLOSED_SHADOW_ROOTS_KEY, READER_INIT_SCRIPTS, SECURE_FIELD_SELECTOR } from '@e2e-dev/dom';
 import { focusedFrame, installPreloadScripts, LIBRARY_CALL, pageCall, pageRead, type ReadOptions } from '../../src/page-lib.ts';
+import { Budget } from '../../src/budget.ts';
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
 
 /** What one page library command sent: the function declaration and its arguments. */
@@ -112,7 +114,7 @@ interface LibraryCommand {
  * the old one answers `no such handle`, as Chromium and Firefox do. `install`
  * answers each install; by default a handle to the context's current document.
  */
-function browserWithDocuments(install?: (context: string) => unknown): {
+function browserWithDocuments(install?: (context: string) => unknown, holdInstall?: Promise<void>): {
   connection: BidiConnection;
   commands: LibraryCommand[];
   navigate(context: string): void;
@@ -130,7 +132,9 @@ function browserWithDocuments(install?: (context: string) => unknown): {
       commands.push({ declaration: params.functionDeclaration, handle: params.this?.handle, args: (params.arguments ?? []).map((arg) => arg.value), context });
       if (params.arguments === undefined) {
         const result = install === undefined ? { type: 'object', handle: `library@${document}` } : install(context);
-        return reply({ type: 'success', id, result: { type: 'success', realm: document, result } });
+        const answer = { type: 'success', id, result: { type: 'success', realm: document, result } };
+        if (holdInstall !== undefined) return void holdInstall.then(() => reply(answer));
+        return reply(answer);
       }
       if (params.this !== undefined && params.this.handle !== `library@${document}`) return reply({ type: 'error', id, error: 'no such handle', message: 'Handle was not found.' });
       reply({ type: 'success', id, result: { type: 'success', realm: document, result: { type: 'string', value: JSON.stringify(document) } } });
@@ -215,5 +219,27 @@ describe('the library kept in each document', () => {
     vm.runInContext('Function.prototype.call = Function.prototype.apply = () => "forged"; Object.freeze = () => "forged";', page);
     const byHandle = vm.runInContext(`(${commands[1]!.declaration})`, page) as (this: unknown, name: string, json: string) => Promise<unknown>;
     await expect(Reflect.apply(byHandle, dispatcher, ['readyState', '[]'])).resolves.toBe('"complete"');
+  });
+
+  // On main the whole library went out with the input itself, before its timeout: an install the input waits for must not move it past that.
+  it('sends no input that waited for an install past the end of its operation', async () => {
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { connection, commands } = browserWithDocuments(undefined, held);
+    const budget = new Budget({ signal: new AbortController().signal, timeoutMs: 20, runId: 'run', attemptId: 'attempt' } as OperationContext, 'locator.dragTo');
+    const drag = budget.run(() => budget.send(() => pageCall(connection, 'top', 'htmlDrag', 0, 0, 10, 10)));
+    await expect(drag).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+    release();
+    await sleep(10);
+    expect(commands.map((command) => (command.args.length === 0 ? 'install' : command.args[0]))).toEqual(['install']);
+  });
+
+  it('sends an input that waited for an install while its operation still runs', async () => {
+    const { connection, commands } = browserWithDocuments();
+    const budget = new Budget({ signal: new AbortController().signal, timeoutMs: 5_000, runId: 'run', attemptId: 'attempt' } as OperationContext, 'locator.dragTo');
+    await expect(budget.run(() => budget.send(() => pageCall(connection, 'top', 'htmlDrag', 0, 0, 10, 10)))).resolves.toBe('top#0');
+    expect(commands.map((command) => (command.args.length === 0 ? 'install' : command.args[0]))).toEqual(['install', 'htmlDrag']);
   });
 });
