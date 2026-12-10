@@ -8,6 +8,7 @@ import { web } from '../../src/engine-entry.ts';
 const LISTEN = `<script>
   window.events = [];
   window.touchPoints = [];
+  window.touchTimes = [];
   window.clickDetails = [];
   window.mouseMoves = 0;
   document.addEventListener('mousemove', () => { window.mouseMoves += 1; });
@@ -18,6 +19,7 @@ const LISTEN = `<script>
       if (type === 'touchstart' && event.touches[0]) {
         window.touchPoints.push([Math.round(event.touches[0].clientX), Math.round(event.touches[0].clientY)]);
       }
+      if (type === 'touchstart' || type === 'touchend') window.touchTimes.push([type, performance.now()]);
     });
   }
 </script>`;
@@ -38,7 +40,7 @@ const ROUTES: Record<string, string> = {
   </script>`,
   '/iframe-child': `<!doctype html><style>body{margin:0}</style><button style="width:120px;height:60px">Inside</button>${LISTEN}`,
   '/iframe-blocked': `<!doctype html><style>body{margin:0}</style><iframe src="/iframe-child" style="border:0;width:200px;height:120px"></iframe><div style="position:fixed;inset:0;background:rgba(0,0,0,0.5)">Overlay</div>`,
-  '/iframe-scaled': `<!doctype html><style>body{margin:0}</style><iframe src="/iframe-child" style="border:0;width:200px;height:120px;transform-origin:0 0;transform:translate(80px,40px) scale(0.5)"></iframe>`,
+  '/iframe-scaled': `<!doctype html><style>body{margin:0}</style><iframe src="/iframe-child" style="border:0;width:200px;height:120px;transform-origin:0 0;translate:80px 40px;scale:0.5"></iframe>`,
   '/rerender': `<!doctype html><div id="host"><button aria-label="Like" style="width:120px;height:60px">Like</button></div><script>
     window.clicks = 0;
     document.getElementById('host').addEventListener('click', () => {
@@ -296,11 +298,12 @@ describe('web({ touchscreen })', () => {
   });
 
   it('dispatches touch hold for longPress() without advancing click detail', async () => {
-    const startedAt = Date.now();
     await using session = await touchHost.newSession();
     await session.app.open('/');
     await session.screen.getByRole('button', 'Go').longPress({ duration: 250 });
-    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(200);
+    const times = await session.screen.evaluate<[string, number][]>('window.touchTimes');
+    expect(times.map(([type]) => type)).toEqual(['touchstart', 'touchend']);
+    expect(times[1]![1] - times[0]![1]).toBeGreaterThanOrEqual(220);
     const events = await session.screen.evaluate<string[]>('window.events');
     expect(events.slice(0, 2)).toEqual(['touchstart', 'touchend']);
     expect(events).not.toContain('dblclick');

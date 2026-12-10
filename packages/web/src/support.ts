@@ -103,20 +103,24 @@ async function scrollIntoViewNearest(target: ActionTarget): Promise<void> {
 }
 
 /**
- * Resolves viewport endpoints for a drag from `source` to `destination`,
- * checking actionability on `source` first and minimally scrolling
- * `destination` into view if needed.
+ * Drags one target onto another with the pointer.
+ *
+ * `Locator.dragTo` exists but takes a locator on both sides, and a node the
+ * agent reached through its observed reference is an element handle — which used
+ * to make the whole verb unavailable for exactly the elements that have no
+ * locator: an unlabelled thumbnail, an empty drop zone. Driving the pointer
+ * works for both kinds because a handle has a bounding box like anything else.
+ *
  */
-export async function resolveDragEndpoints(
+export async function performPointerDrag(
   source: ActionTarget,
   destination: ActionTarget,
   timeout: number,
-  options: { readonly skipHover?: boolean } = {},
-): Promise<{ readonly page: Page; readonly start: Point; readonly end: Point }> {
+): Promise<void> {
   // Hover the source first: it auto-waits for actionability and scrolls the
   // source into view, and the gesture starts there, so its position is the one
-  // that has to hold. Touch drags check actionability without moving the mouse.
-  if (options.skipHover !== true) await asActionable(source).hover({ timeout });
+  // that has to hold.
+  await asActionable(source).hover({ timeout });
   const page = await targetPage(source);
   const viewport = await currentViewport(page);
   let from = await targetBoundingBox(source, timeout);
@@ -163,25 +167,6 @@ export async function resolveDragEndpoints(
       );
     }
   }
-  return { page, start, end };
-}
-
-/**
- * Drags one target onto another with the pointer.
- *
- * `Locator.dragTo` exists but takes a locator on both sides, and a node the
- * agent reached through its observed reference is an element handle — which used
- * to make the whole verb unavailable for exactly the elements that have no
- * locator: an unlabelled thumbnail, an empty drop zone. Driving the pointer
- * works for both kinds because a handle has a bounding box like anything else.
- *
- */
-export async function performPointerDrag(
-  source: ActionTarget,
-  destination: ActionTarget,
-  timeout: number,
-): Promise<void> {
-  const { page, start, end } = await resolveDragEndpoints(source, destination, timeout);
   await page.mouse.move(start.x, start.y);
   await page.mouse.down();
   // Two moves: HTML5 drag-and-drop commits on `dragover`, and one move into the

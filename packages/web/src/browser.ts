@@ -1249,7 +1249,10 @@ export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactor
         await page.keyboard.up(key);
         noteCallerKey(page, key, false);
       }),
-      press: input('keyboard.press', (key: string) => key, (page, key) => page.keyboard.press(key)),
+      press: input('keyboard.press', (key: string) => key, async (page, key) => {
+        await page.keyboard.press(key);
+        noteCallerKey(page, key, false);
+      }),
       type: input('keyboard.type', (text: string) => `${text.length} chars`, (page, text) => page.keyboard.type(text)),
     },
     mouse: {
