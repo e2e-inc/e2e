@@ -54,8 +54,8 @@
   "dependencies": {
     "@e2e-dev/dom": "workspace:*",
     "chromium-bidi": "159.0.8154-102",
-    "webdriver-bidi-protocol": "1.0.2",
-    "ws": "8.23.2"
+    "ws": "8.23.2",
+    "webdriver-bidi-protocol": "1.0.2"
   },
   "peerDependencies": {
     "@e2e-dev/core": ">=0.27.0 <1",
