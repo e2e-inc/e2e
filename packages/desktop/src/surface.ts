@@ -301,14 +301,17 @@ export class DesktopSurface {
    * the user copied something since (the driver's `releaseClipboard`). It
    * runs before the app quits: an app that quits hands the pasteboard the
    * data it promised, which would read as a newer copy. A failure is logged
-   * and never fails the cleanup; its message names no clipboard content.
+   * and never fails the cleanup; its message names no clipboard content. It
+   * takes at most half the cleanup's time: the driver waits for another
+   * session's Copy or Cut to end first, and the quit after it must keep time
+   * to stop the app.
    */
   private async releaseClipboard(context: EngineCleanupContext): Promise<void> {
     const driver = this.driver;
     const holder = this.clipboardHolder;
     if (driver === undefined || holder === undefined) return;
     try {
-      await call(() => driver.releaseClipboard(holder), { label: 'restore the clipboard', input: false, signal: context.signal, timeoutMs: context.timeoutMs });
+      await call(() => driver.releaseClipboard(holder), { label: 'restore the clipboard', input: false, signal: context.signal, timeoutMs: context.timeoutMs / 2 });
     } catch (cause) {
       this.log(`the clipboard from before the session's Copy or Cut could not be put back: ${(cause as Error).message}`);
     } finally {

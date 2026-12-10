@@ -1551,6 +1551,16 @@ describe('DesktopSurface: keys', () => {
     expect(fake.of('releaseClipboard').map((call) => call.args[0])).toEqual(holders);
   });
 
+  it('gives the clipboard at most half the cleanup, so the app still quits when the release waits on another Copy', async () => {
+    const { surface, fake, logs } = await launched({ releaseClipboard: [{ ok: true, data: { restored: true }, sleepMs: 5_000 }] });
+    await surface.pressKey('ControlOrMeta+c', operation());
+    const started = Date.now();
+    await surface.endAttempt({ signal, timeoutMs: 2_000 });
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(logs).toContainEqual(expect.stringMatching(/could not be put back.*timed out/));
+    expect(await gone(fake.pid)).toBe(true);
+  });
+
   it('logs a clipboard that could not be put back, and still quits the app', async () => {
     const { surface, fake, logs } = await launched({ releaseClipboard: [failure('ACTION_FAILED', 'not_delivered', 'the clipboard held before the session\'s Copy or Cut could not be put back')] });
     await surface.pressKey('ControlOrMeta+c', operation());
