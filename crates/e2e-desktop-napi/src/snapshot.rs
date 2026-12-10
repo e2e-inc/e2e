@@ -1,6 +1,7 @@
 //! One window's accessibility tree, read into the raw snapshot shape
 //! `nodes.ts` projects: a node per element, a ref for every control, and the
 //! tree cut where the depth limit, the node budget, or the deadline stops it.
+//! The items of a long list that are out of view are read last (`deferred`).
 
 use crate::ax::{self, Element, Value};
 use crate::failure::{Failure, Outcome, codes};
@@ -9,6 +10,11 @@ use crate::roles;
 use crate::windows::{self, Rect};
 use serde::Serialize;
 use std::time::Instant;
+
+mod chrome;
+mod deferred;
+use chrome::{system_title_bar_control, title_bar_band, window_chrome};
+use deferred::Deferred;
 
 /// The most nodes one snapshot reads; a window with more is read in part (`truncated`).
 const MAX_NODES: usize = 8_000;
@@ -81,8 +87,19 @@ pub struct RawNode {
     subtree_truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     children_count: Option<usize>,
+    /// How many children of a long list the read left out because they are out of view (`deferred`): not drawn, so not
+    /// a cut in what the window shows.
+    #[serde(skip_serializing_if = "is_zero")]
+    elided: usize,
+    /// The deferred children this node waits for, by their place in `Walk::deferred`.
+    #[serde(skip)]
+    deferred: Option<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     children: Vec<RawNode>,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 #[derive(Serialize)]
@@ -120,6 +137,9 @@ pub struct Request {
     pub max_depth: usize,
     /// Keep only controls and the nodes that hold them.
     pub interactive: bool,
+    /// Read the items of a long list that are out of view, after the rest of the window, while the node budget and the
+    /// deadline allow; without it they are left out (`elided`).
+    pub offscreen_items: bool,
     pub deadline: Instant,
 }
 
@@ -129,6 +149,7 @@ struct Walk {
     snapshot: String,
     max_depth: usize,
     interactive: bool,
+    offscreen_items: bool,
     deadline: Instant,
     focused: Option<Element>,
     /// The app did not answer which element holds its focus in time: no node reads as focused, and the read is
@@ -136,6 +157,11 @@ struct Walk {
     focus_unknown: bool,
     /// The window's own title-bar buttons, as it names them (`AXCloseButton`, ...); `None` when it names none.
     chrome: Option<Vec<Element>>,
+    /// The band of the screen, top to bottom, the window's title-bar buttons sit in; `None` when it names none.
+    title_bar: Option<(f64, f64)>,
+    /// What macOS draws over the window's title bar as windows of the app's own (`windows::drawn_over_title_bar`), read
+    /// only when a menu button sits in the title-bar band: listing every window on screen is not free.
+    drawn: Option<Vec<Rect>>,
     nodes: usize,
     complete: bool,
     /// Whether the deadline stopped the read.
@@ -149,6 +175,8 @@ struct Walk {
     /// The text of every text node read so far, in reading order, pruned ones too: a row or cell with no name of its
     /// own takes it from the text inside it.
     content: Vec<String>,
+    /// The children of long lists left for the end of the read, in the order the walk met the lists.
+    deferred: Vec<Deferred>,
 }
 
 /// Whether a failed read leaves a hole: the app did not answer in time (it stalled), so an element that is there was
@@ -286,6 +314,12 @@ fn expanded(role: &str, expanded: Option<bool>, disclosing: Option<bool>, toggle
     expanded.or(disclosing) == Some(true) || (role == "disclosure" && toggle == Some(1))
 }
 
+/// Whether a node can be expanded or collapsed: an expandable role with an `AXPress` action or settable
+/// `AXExpanded` or `AXDisclosing` (outline rows expose `AXDisclosing` only).
+fn can_expand(role: &str, has_press: bool, mut settable: impl FnMut(&str) -> bool) -> bool {
+    roles::expandable(role) && (has_press || settable("AXExpanded") || settable("AXDisclosing"))
+}
+
 /// Whether a node shows as selected. A menu reports its highlighted item as selected: that is where the pointer is, not
 /// a choice.
 fn selected(role: &str, selected: Option<bool>, toggle: Option<u8>) -> bool {
@@ -419,6 +453,11 @@ fn push(actions: &mut Vec<&'static str>, action: &'static str) {
 }
 
 impl Walk {
+    /// What macOS draws over the title bar, read the first time it is asked for in this snapshot.
+    fn drawn_rects(&mut self) -> Vec<Rect> {
+        self.drawn.get_or_insert_with(|| windows::drawn_over_title_bar(self.pid, self.window)).clone()
+    }
+
     fn expired(&self) -> bool {
         Instant::now() >= self.deadline
     }
@@ -509,7 +548,7 @@ impl Walk {
         if roles::takes_text(role) && ((secure && value_settable) || self.settable(element, "AXSelectedText")) {
             push(&mut out, "TypeText");
         }
-        if (roles::expandable(role) && self.settable(element, "AXExpanded")) || (has("AXPress") && roles::expandable(role)) {
+        if can_expand(role, has("AXPress"), |name| self.settable(element, name)) {
             push(&mut out, "Expand");
             push(&mut out, "Collapse");
         }
@@ -607,7 +646,7 @@ impl Walk {
         let chrome = match &self.chrome {
             Some(chrome) => chrome.contains(element),
             None => roles::window_control_name(read.subrole.as_deref()).is_some(),
-        };
+        } || system_title_bar_control(level == 2, &read.ax_role, read.bounds, self.title_bar, || self.drawn_rects());
         if !root && chrome {
             return None;
         }
@@ -710,6 +749,8 @@ impl Walk {
             bounds: read.bounds,
             subtree_truncated: false,
             children_count: None,
+            elided: 0,
+            deferred: None,
             children: Vec::new(),
         };
 
@@ -742,7 +783,14 @@ impl Walk {
             if count > children.len() {
                 node.subtree_truncated = true;
             }
-            for child in &children {
+            let out_of_view = self.out_of_view(role, &children, inner);
+            let mut listed = Vec::new();
+            let mut pending = Vec::new();
+            for (index, child) in children.iter().enumerate() {
+                if out_of_view.get(index) == Some(&true) {
+                    pending.push((index, child.clone()));
+                    continue;
+                }
                 if self.expired() {
                     self.complete = false;
                     self.timed_out = true;
@@ -756,11 +804,13 @@ impl Walk {
                 }
                 if let Some(child) = self.node(child, level + 1, false, inner) {
                     node.children.push(child);
+                    listed.push(index);
                 }
             }
             if self.lost > lost {
                 node.subtree_truncated = true;
             }
+            self.defer(&mut node, level + 1, inner, listed, pending);
         }
         if node.name.is_none() && roles::named_by_content(role) {
             node.name = content_name(&self.content[content_from..]);
@@ -775,6 +825,7 @@ impl Walk {
             && !root
             && node.ref_id.is_none()
             && node.children.is_empty()
+            && node.elided == 0
             && !node.subtree_truncated
             && node.children_count.is_none()
             && !node.states.contains(&"secure")
@@ -791,13 +842,6 @@ pub(crate) fn content_name(texts: &[String]) -> Option<String> {
     label(Some(texts.iter().map(|text| text.trim()).filter(|text| !text.is_empty()).collect::<Vec<_>>().join(" ")))
 }
 
-/// The title-bar buttons a window names as its own; `None` when it names none, so the walk falls back to their subrole.
-fn window_chrome(window: &Element) -> Option<Vec<Element>> {
-    let buttons: Vec<Element> =
-        ["AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton"].iter().filter_map(|name| window.element(name)).collect();
-    (!buttons.is_empty()).then_some(buttons)
-}
-
 /// Reads one window of a process.
 pub fn snapshot(request: Request) -> Outcome<RawSnapshot> {
     let window = windows::find(request.pid, request.window)?;
@@ -809,16 +853,20 @@ pub fn snapshot(request: Request) -> Outcome<RawSnapshot> {
     };
     let window_bounds = window.frame().map(|(x, y, width, height)| Rect { x, y, width, height });
     let title = window.text("AXTitle");
+    let chrome = window_chrome(&window);
     let mut walk = Walk {
         pid: request.pid,
         window: request.window,
         snapshot: refs::snapshot_id(),
         max_depth: request.max_depth.max(1),
         interactive: request.interactive,
+        offscreen_items: request.offscreen_items,
         deadline: request.deadline,
         focused,
         focus_unknown,
-        chrome: window_chrome(&window),
+        title_bar: chrome.as_deref().and_then(title_bar_band),
+        chrome,
+        drawn: None,
         nodes: 0,
         complete: !focus_unknown,
         timed_out: false,
@@ -827,6 +875,7 @@ pub fn snapshot(request: Request) -> Outcome<RawSnapshot> {
         truncated: false,
         refs: Vec::new(),
         content: Vec::new(),
+        deferred: Vec::new(),
     };
     // The window must answer: one that does not is gone, or its app is.
     match window.attribute("AXRole") {
@@ -840,6 +889,10 @@ pub fn snapshot(request: Request) -> Outcome<RawSnapshot> {
     }
     let tree = walk
         .node(&window, 1, true, window_bounds)
+        .map(|mut tree| {
+            walk.fill(&mut tree);
+            tree
+        })
         .ok_or_else(|| Failure::refused(codes::WINDOW_NOT_FOUND, format!("window {} could not be read", request.window)));
     // Accessibility permission taken away during the walk answers every read with an error the walk takes for an
     // element's own answer, and leaves it out: the tree would read as complete, and empty where it was not read.
@@ -921,12 +974,50 @@ mod tests {
         assert!(expanded("treeitem", None, Some(true), None));
         assert!(!expanded("treeitem", None, Some(false), None));
         assert!(!expanded("treeitem", Some(false), Some(true), None));
+        assert!(super::can_expand("treeitem", false, |name| name == "AXDisclosing"));
+        assert!(!super::can_expand("treeitem", false, |_| false));
         assert!(!selected("menuitem", Some(true), None));
         assert!(selected("row", Some(true), None));
         // An AppKit tab is the active one by its value, and no other role is selected by it.
         assert!(selected("tab", None, Some(1)));
         assert!(!selected("tab", None, Some(0)));
         assert!(!selected("radiobutton", None, Some(1)));
+    }
+
+    #[test]
+    fn can_expand_short_circuits_before_probing_ax_attributes() {
+        let mut probed = Vec::new();
+        assert!(!super::can_expand("button", true, |name| {
+            probed.push(name.to_owned());
+            true
+        }));
+        assert!(probed.is_empty());
+
+        assert!(super::can_expand("disclosure", true, |name| {
+            probed.push(name.to_owned());
+            false
+        }));
+        assert!(probed.is_empty());
+
+        assert!(super::can_expand("combobox", false, |name| {
+            probed.push(name.to_owned());
+            name == "AXExpanded"
+        }));
+        assert_eq!(probed, vec!["AXExpanded"]);
+
+        probed.clear();
+        assert!(super::can_expand("treeitem", false, |name| {
+            probed.push(name.to_owned());
+            name == "AXDisclosing"
+        }));
+        assert_eq!(probed, vec!["AXExpanded", "AXDisclosing"]);
+
+        probed.clear();
+        assert!(!super::can_expand("treeitem", false, |name| {
+            probed.push(name.to_owned());
+            false
+        }));
+        assert_eq!(probed, vec!["AXExpanded", "AXDisclosing"]);
     }
 
     #[test]

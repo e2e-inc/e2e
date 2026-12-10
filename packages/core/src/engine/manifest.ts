@@ -7,7 +7,7 @@
 
 import { engineBrand } from '../internal/brands.ts';
 import { ConfigurationError } from '../internal/errors.ts';
-import { obj } from '../internal/objects.ts';
+import { isRecord, obj } from '../internal/objects.ts';
 import { isSecret } from '../secrets.ts';
 import { ENGINE_SPI_VERSION, KNOWN_LOCATOR_ACTION_KINDS, POINTER_ACTION_KINDS } from './contract.ts';
 import type { Secret } from '../types.ts';
@@ -33,8 +33,12 @@ const KNOWN_KEYS = [
   'grantsAllPermissions',
   'launchArgumentValues',
   'fileApps',
+  'fullPageScreenshots',
   'keyboard',
+  'screens',
   'fixtures',
+  'members',
+  'sibling',
   'isolation',
   'state',
   'artifacts',
@@ -54,6 +58,8 @@ const KNOWN_KEYS = [
 /** Hooks of the nested manifests, closed like the top level. */
 const NESTED_HOOKS = {
   keyboard: ['type', 'press', 'dismiss'],
+  screens: ['list', 'activate', 'close', 'open'],
+  members: ['context', 'screen'],
   state: ['capture', 'restore'],
   artifacts: ['screenshot', 'startVideo', 'stopVideo'],
   session: ['open', 'openLink', 'back', 'resize', 'switchTab', 'closeTab', 'restart', 'reset'],
@@ -84,10 +90,21 @@ const FUNCTION_MEMBERS = [
   'endAttempt',
   'dispose',
   'validateApp',
+  'sibling',
+] as const;
+
+/** Flags an engine declares as booleans; the handle carries only the ones that are true. */
+const BOOLEAN_MEMBERS = [
+  'tapModifiers',
+  'selectsDevice',
+  'grantsAllPermissions',
+  'launchArgumentValues',
+  'fileApps',
+  'fullPageScreenshots',
 ] as const;
 
 /** Universal fixture names a contribution may never shadow. */
-const RESERVED_FIXTURES = new Set(['agent', 'app', 'screen', 'platform', 'request', 'services', 'session']);
+const RESERVED_FIXTURES = new Set(['agent', 'app', 'screen', 'context', 'platform', 'request', 'services', 'session']);
 
 /**
  * The methods an `@e2e-dev/core` session holds beside its fixtures. A session
@@ -101,10 +118,6 @@ const FIXTURE_NAME_PATTERN = /^[a-z][A-Za-z0-9]*$/;
 
 function invalid(name: string, detail: string): ConfigurationError {
   return new ConfigurationError('INVALID_CONFIG', `engine "${name}": ${detail}`);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /**
@@ -176,7 +189,7 @@ function declaredKinds<Kind extends string>(
 }
 
 /** The fixtures every session holds whatever its engine: an engine's `Fixtures` may narrow them, and contributes no factory for them. */
-type CoreFixtureName = 'screen' | 'app' | 'platform';
+type CoreFixtureName = 'screen' | 'app' | 'platform' | 'context';
 
 /**
  * The spec `defineEngine<Fixtures>` takes: with a fixture beside the core
@@ -193,13 +206,8 @@ type EngineSpec<Fixtures extends object> = Fixtures extends object
     }
   : never;
 
-/**
- * The spec fields a literal `Platform` or a `'worker'` `Isolation` needs,
- * since an omitted `platform` is `undefined` at runtime and an omitted
- * `isolation` is `'attempt'`.
- */
-type DeclaredLiterals<Platform extends string, Isolation extends EngineIsolation> = (string extends Platform ? {} : { readonly platform: Platform }) &
-  ([Isolation] extends ['worker'] ? { readonly isolation: 'worker' } : {});
+/** The spec field a `'worker'` `Isolation` needs, since an omitted `isolation` is `'attempt'`. */
+type DeclaredIsolation<Isolation extends EngineIsolation> = [Isolation] extends ['worker'] ? { readonly isolation: 'worker' } : {};
 
 /**
  * Validates an engine and computes its capability set.
@@ -215,7 +223,7 @@ export function defineEngine<
   Fixtures extends object = {},
   Platform extends string = string,
   Isolation extends EngineIsolation = EngineIsolation,
->(declared: EngineSpec<Fixtures> & { readonly platform?: Platform; readonly isolation?: Isolation } & DeclaredLiterals<Platform, Isolation>): EngineHandle<Fixtures, Platform, Isolation> {
+>(declared: EngineSpec<Fixtures> & { readonly platform: Platform; readonly isolation?: Isolation } & DeclaredIsolation<Isolation>): EngineHandle<Fixtures, Platform, Isolation> {
   const spec = declared as Engine;
   if (typeof spec !== 'object' || spec === null) {
     throw new ConfigurationError('INVALID_CONFIG', 'defineEngine requires an engine object');
@@ -233,8 +241,8 @@ export function defineEngine<
       `declares spiVersion ${String(spec.spiVersion)}; this runner supports ${ENGINE_SPI_VERSION}`,
     );
   }
-  if (spec.platform !== undefined && (typeof spec.platform !== 'string' || spec.platform.trim() === '')) {
-    throw invalid(name, 'platform must be a non-empty string when declared');
+  if (typeof spec.platform !== 'string' || spec.platform.trim() === '') {
+    throw invalid(name, 'platform must be a non-empty string: the platform label the engine drives, such as web, ios, or android');
   }
   // A literal's unknown key is a misspelling or a misplaced tool; a class
   // instance's own fields are its state, so only literals are checked.
@@ -295,21 +303,18 @@ export function defineEngine<
   } else if (spec.pointerActions !== undefined) {
     throw invalid(name, 'declares pointerActions without performAt');
   }
-  if (spec.tapModifiers !== undefined) {
-    if (typeof spec.tapModifiers !== 'boolean') throw invalid(name, 'tapModifiers must be a boolean');
-    if (spec.tapModifiers && !capabilities.has('actions')) {
-      throw invalid(name, 'declares tapModifiers without perform: modifiers ride the tap actions perform receives');
-    }
+  for (const member of BOOLEAN_MEMBERS) {
+    if (spec[member] !== undefined && typeof spec[member] !== 'boolean') throw invalid(name, `${member} must be a boolean`);
   }
-  if (spec.selectsDevice !== undefined) {
-    if (typeof spec.selectsDevice !== 'boolean') throw invalid(name, 'selectsDevice must be a boolean');
-    if (spec.selectsDevice && spec.prepare === undefined) throw invalid(name, 'declares selectsDevice without prepare: prepare binds the device --device names');
+  if (spec.tapModifiers === true && !capabilities.has('actions')) {
+    throw invalid(name, 'declares tapModifiers without perform: modifiers ride the tap actions perform receives');
   }
-  if (spec.grantsAllPermissions !== undefined && typeof spec.grantsAllPermissions !== 'boolean') {
-    throw invalid(name, 'grantsAllPermissions must be a boolean');
+  if (spec.selectsDevice === true && spec.prepare === undefined) {
+    throw invalid(name, 'declares selectsDevice without prepare: prepare binds the device --device names');
   }
-  if (spec.launchArgumentValues !== undefined && typeof spec.launchArgumentValues !== 'boolean') throw invalid(name, 'launchArgumentValues must be a boolean');
-  if (spec.fileApps !== undefined && typeof spec.fileApps !== 'boolean') throw invalid(name, 'fileApps must be a boolean');
+  if (spec.fullPageScreenshots === true && spec.artifacts === undefined) {
+    throw invalid(name, 'declares fullPageScreenshots without artifacts: the full page is an artifacts.screenshot option');
+  }
   if (spec.isolation !== undefined && spec.isolation !== 'attempt' && spec.isolation !== 'worker') {
     throw invalid(name, `isolation must be 'attempt' or 'worker', got ${JSON.stringify(spec.isolation)}`);
   }
@@ -329,11 +334,9 @@ export function defineEngine<
     if (fn !== undefined) handle[member] = fn.bind(spec);
   }
   if (spec.actions !== undefined) handle['actions'] = declaredKinds(name, 'actions', spec.actions, KNOWN_LOCATOR_ACTION_KINDS);
-  if (spec.tapModifiers === true) handle['tapModifiers'] = true;
-  if (spec.selectsDevice === true) handle['selectsDevice'] = true;
-  if (spec.grantsAllPermissions === true) handle['grantsAllPermissions'] = true;
-  if (spec.launchArgumentValues === true) handle['launchArgumentValues'] = true;
-  if (spec.fileApps === true) handle['fileApps'] = true;
+  for (const member of BOOLEAN_MEMBERS) {
+    if (spec[member] === true) handle[member] = true;
+  }
   if (spec.isolation === 'worker') handle['isolation'] = 'worker';
   if (spec.pointerActions !== undefined) {
     handle['pointerActions'] = declaredKinds(name, 'pointerActions', spec.pointerActions, POINTER_ACTION_KINDS);
@@ -369,6 +372,16 @@ export function defineEngine<
   if (spec.keyboard !== undefined) {
     handle['keyboard'] = hookManifest(name, 'keyboard', spec.keyboard, ['type', 'press']);
     capabilities.add('keyboard');
+  }
+  if (spec.screens !== undefined) {
+    if (!capabilities.has('observation')) throw invalid(name, 'declares screens without observe: a screen is something to read');
+    handle['screens'] = hookManifest(name, 'screens', spec.screens, ['list', 'activate', 'close']);
+    capabilities.add('screens');
+  }
+  if (spec.members !== undefined) {
+    const members = hookManifest(name, 'members', spec.members);
+    if (members['screen'] !== undefined && spec.screens === undefined) throw invalid(name, 'declares members.screen without screens: its members are per screen');
+    handle['members'] = members;
   }
   if (spec.state !== undefined) {
     handle['state'] = hookManifest(name, 'state', spec.state, ['capture', 'restore']);

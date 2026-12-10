@@ -21,7 +21,8 @@
  * of silently demoting itself to a lower tier.
  */
 
-import { engineBrand, engineFixtures } from '../internal/brands.ts';
+import { engineBrand } from '../internal/brands.ts';
+import type { engineFixtures } from '../internal/brands.ts';
 import type { ComputedStyleProperty, ComputedStyleValues } from './computed-style.ts';
 import type { EngineFinishInfo, EnginePrepareInfo, EnginePrepareResult } from './lifecycle.ts';
 
@@ -77,6 +78,7 @@ export type * from './contract.ts';
 export {
   ENGINE_ERROR_CODES,
   ENGINE_SPI_VERSION,
+  FIRST_SCREEN,
   EngineError,
   KEY_MODIFIERS,
   KEY_NAMES,
@@ -107,6 +109,7 @@ export type EngineCapability =
   | 'location'
   | 'pointer'
   | 'keyboard'
+  | 'screens'
   | 'state'
   | 'artifacts'
   | (string & {});
@@ -272,6 +275,15 @@ export interface EngineFixtureContext {
   attachViewport(viewport: { width: number; height: number; scale: number }): void;
   /** Mints a public locator from a raw expression (a platform selector, say). */
   locator(expression: LocatorExpression): Locator;
+  /**
+   * Mints a locator from an expression `build` makes on a test's locator
+   * (a platform selector scoped inside it, say). The new locator reads the
+   * screen `within` reads: a locator from a screen the test holds keeps that
+   * screen, even from a fixture that acts on the active one. Throws
+   * `INVALID_LOCATOR` naming `api` for a value that is not an e2e locator, or
+   * one made by another target's screen or another engine session.
+   */
+  locatorWithin(api: string, within: Locator, build: (scope: LocatorExpression) => LocatorExpression): Locator;
   /** Mints a screen scope whose every query is wrapped by `scope` (a nested document, say). */
   screen(scope: (expression: LocatorExpression) => LocatorExpression): Screen;
   /**
@@ -335,8 +347,11 @@ export interface EngineStateCapability {
  * engine received in `startAttempt`.
  */
 export interface EngineArtifacts {
-  /** Captures a redacted screenshot; secure fields are masked at the source. */
-  screenshot(label: string | undefined, context: OperationContext): Promise<string>;
+  /**
+   * Captures a redacted screenshot; secure fields are masked at the source.
+   * Only an engine that declares `fullPageScreenshots` receives `options`.
+   */
+  screenshot(label: string | undefined, context: OperationContext, options?: EngineScreenshotOptions): Promise<string>;
   /**
    * Starts recording the surface. Declared together with `stopVideo`. An
    * attempt may start and stop more than once, never overlapping. A surface that has nothing to show yet (no page open) may
@@ -351,6 +366,23 @@ export interface EngineArtifacts {
    * one). An attempt that never showed anything returns none.
    */
   stopVideo?(context: OperationContext): Promise<readonly VideoSegment[]>;
+}
+
+/** What `EngineArtifacts.screenshot` captures when it is not the viewport. */
+export interface EngineScreenshotOptions {
+  /**
+   * The whole scrollable page, at the density a viewport screenshot has,
+   * with every secure field on the page masked, not only those in the
+   * viewport.
+   */
+  readonly fullPage: true;
+  /**
+   * The part of the page to keep, in CSS pixels from the page's top-left
+   * corner: finite, with a width and height above 0, as the harness checked.
+   * Keep the part of it on the page; throw `TestError('INVALID_ARGUMENT')`
+   * when none of it is.
+   */
+  readonly clip?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
 }
 
 /**
@@ -483,6 +515,15 @@ export interface EngineInitInfo extends EngineHostIdentity {
   readonly env: Readonly<Record<string, string | undefined>>;
   /** Whether the run asked for a visible surface (`--headed`). */
   readonly headed: boolean;
+  /**
+   * True when the worker serves a live session that a coding agent drives
+   * (`e2e mcp`), and never for a test run (`e2e run`, a
+   * `launch()` host, or an `e2e mcp` session that runs a test first,
+   * `open_session {test}`). An engine can offer a session what a test must not
+   * do, such as driving an app the user already has open. Absent from a
+   * harness older than this field: treat absent as a test run.
+   */
+  readonly liveSession?: boolean | undefined;
   /**
    * This worker's 0-based slot among the target's workers: the lowest slot
    * free when the worker was spawned, so a replacement worker takes over the
@@ -622,7 +663,7 @@ export interface EngineDisposeContext extends EngineCleanupContext {
 }
 
 export interface EngineObserveOptions {
-  /** Requests masked viewport pixels for the same revision as the tree. */
+  /** Requests masked pixels of the viewport, or of the whole page with `fullPage`, for the same revision as the tree. */
   readonly pixels?: boolean;
   /** Allows independently masked pixels to replace a failed semantic capture. */
   readonly pixelFallback?: boolean;
@@ -632,6 +673,47 @@ export interface EngineObserveOptions {
    * in a fixed state: a status bar's clock, battery, and signal.
    */
   readonly comparable?: boolean;
+  /**
+   * With `pixels`, the whole scrollable page rather than the viewport, with
+   * `ObservationPixels.scroll` set to where the viewport sits in it. Mask
+   * every secure field on the page and count them all in
+   * `maskedRegionCount`: the harness checks the count against the tree's
+   * secure nodes, so a tree read only to the viewport proves nothing below
+   * it. Only an engine that declares `fullPageScreenshots` receives it.
+   */
+  readonly fullPage?: boolean;
+}
+
+/** One open screen of a session: a tab, or a window. */
+export interface EngineScreen {
+  /** Names the screen in `OperationContext.screen` for as long as it is open; never reused within an attempt, and never `FIRST_SCREEN` (`first`), which is not an id: the harness refuses a screen listed under it. */
+  readonly id: string;
+  /** Its title as a user reads it: a document's title, a window's title bar. Empty when it has none. */
+  readonly title: string;
+  /** Where it is, as `EngineSnapshot.location` would say. */
+  readonly location?: string;
+  /** Whether a call that names no screen goes to it. */
+  readonly active: boolean;
+  /** Whether `FIRST_SCREEN` names it. */
+  readonly first: boolean;
+}
+
+/**
+ * capability: screens - requires observation. The screens of a session,
+ * each addressable on its own: an engine that declares it honors
+ * `OperationContext.screen` on every call that reads or acts on a screen,
+ * without making that screen the active one. Every `id` parameter takes
+ * `FIRST_SCREEN` too. An id that names no open screen is `ACTION_FAILED`.
+ */
+export interface EngineScreens {
+  /** The open screens, in the order they opened. A session that has shown nothing yet has none. */
+  list(context: OperationContext): Promise<readonly EngineScreen[]>;
+  /** Makes a screen the active one, and brings it to the front where the platform has a front. */
+  activate(id: string, context: OperationContext): Promise<void>;
+  /** Closes a screen. The engine picks the next active one when it was active. */
+  close(id: string, context: OperationContext): Promise<void>;
+  /** Opens a blank screen, which becomes neither active nor first. Absent where only the app opens screens. */
+  open?(context: OperationContext): Promise<EngineScreen>;
 }
 
 /** The tabs a surface has open, as `EngineSnapshot.tabs` reports them. */
@@ -732,9 +814,9 @@ export interface Engine {
    * Platform label this engine drives (`web`, `ios`, `android`, or a label of
    * the engine's own). Tests filter on it through `platforms` and tool packs
    * are scoped by it; the harness attaches no meaning to any value. A target
-   * inherits it; a target that names a platform of its own must agree with it.
+   * inherits it.
    */
-  readonly platform?: string;
+  readonly platform: string;
   /**
    * The most workers this engine can serve at once for one target: one per
    * surface it drives concurrently (a device pool's size; 1 for a single
@@ -805,7 +887,7 @@ export interface Engine {
   /**
    * capability: pointer - requires observation. Performs one pointer action
    * at a viewport point, in the CSS pixels of `SemanticNode.rect`, with no
-   * node behind it: the agent's `tap_at`, `hover_at`, and `drag_at` verbs land
+   * node behind it: the agent's `tap_at`, `hover_at`, `drag_at`, and `swipe_at` verbs land
    * here with the point the model named in a screenshot (a shape on a canvas, a pin on
    * a map, a control in a system sheet or one the tree lists), and so do a test's
    * `screen.tapAt`, `screen.swipe({ from, to })`, and `tap({ position })`.
@@ -856,17 +938,61 @@ export interface Engine {
    * every file navigation against that disk, so an engine whose surface
    * may read another one must not declare this, or must refuse such a
    * target in `validateApp` (`EngineAppCheckInfo.fileApp`). Without it the
-   * harness refuses a file `app.url` at config load.
+   * harness refuses a file `app.url` at config load. The harness checks
+   * only `EngineSnapshot.location`, so `observe` must report the location of
+   * the top-level document it read, and leave out a child document unless
+   * both the document read and the browser's URL for it after the read are
+   * the app's. A URL taken before the read decides nothing.
    */
   readonly fileApps?: boolean;
+  /**
+   * The engine captures the whole scrollable page: `artifacts.screenshot`
+   * honors `EngineScreenshotOptions`, and `observe` honors `fullPage` beside
+   * `pixels`, for `app.screenshot({ fullPage })` and
+   * `toHaveScreenshot({ fullPage })`. Requires `artifacts`. A full-page
+   * capture masks every secure field on the page, not only those in the
+   * viewport. Without it the harness fails a full-page capture with
+   * `UNSUPPORTED_CAPABILITY` before it reaches the engine.
+   */
+  readonly fullPageScreenshots?: boolean;
   /** capability: keyboard - requires observation. Input to whatever holds focus; see `EngineKeyboard`. */
   readonly keyboard?: EngineKeyboard;
+  /** capability: screens - requires observation. The session's tabs or windows, each addressable; see `EngineScreens`. */
+  readonly screens?: EngineScreens;
   /**
    * Named deterministic surfaces this engine contributes to TestFixtures
    * (a device fixture, a document fixture - anything). Keys become fixture and
    * capability names.
    */
   readonly fixtures?: Readonly<Record<string, EngineFixtureFactory>>;
+  /**
+   * What this engine adds to the core `context` and to each `screen`,
+   * instead of a fixture of its own: `url` and `goto` on a browser's
+   * screens. A factory declares its surface through
+   * `context.fixture('context' | 'screen', ...)`, as a fixture does, and the
+   * harness copies the members onto the core object, so a member two engines
+   * give the same name and type works in one test on both. `screen` runs
+   * once per screen, and `context.operation()` there names that screen
+   * (`OperationContext.screen`); it requires `screens`. A member may not
+   * shadow a core one. Return a plain object: only the surface's own
+   * properties are copied, so what a class keeps on its prototype is left
+   * behind, and a copied getter, or a method that is no declared operation,
+   * runs with the core object as `this`.
+   */
+  readonly members?: {
+    readonly context?: EngineFixtureFactory;
+    readonly screen?: EngineFixtureFactory;
+  };
+  /**
+   * A fresh handle with the same options: a host on it is isolated from
+   * this one's, with cookies, storage, and app data of its own, and both
+   * run at once. `context.create()` hosts the context it makes on one. It
+   * may borrow what keeps the two apart, such as the first handle's browser
+   * for a browser context of its own.
+   * Without it the engine cannot host a second context beside the test's.
+   * Read in the process that holds the handle, never over the protocol.
+   */
+  sibling?(): EngineHandle;
   /**
    * How long the state behind this engine's `fixtures`, `app`, and `screen`
    * lives; see `EngineIsolation`. Defaults to `attempt`.
@@ -980,7 +1106,7 @@ export interface EngineHandle<
   readonly [engineBrand]: true;
   readonly capabilities: ReadonlySet<EngineCapability>;
   readonly [engineFixtures]?: Fixtures;
-  readonly platform?: Platform;
+  readonly platform: Platform;
   readonly isolation?: Isolation;
 }
 

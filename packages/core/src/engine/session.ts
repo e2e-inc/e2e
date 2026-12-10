@@ -9,7 +9,7 @@
  * `INVALID_ARGUMENT` before any engine sees it, and anything an engine throws
  * that is not an `EngineError` is normalized to
  * a non-retryable `ENGINE_FAILURE`, so a crashed engine is an infrastructure
- * failure everywhere and never a retry-eligible test failure.
+ * failure everywhere and never a test failure.
  */
 
 import {
@@ -21,10 +21,11 @@ import {
 } from '../internal/errors.ts';
 import { requireKey } from '../internal/keys.ts';
 import { timestamp } from '../internal/ids.ts';
+import { pollDelay, sleep } from '../internal/time.ts';
 import { bound } from '../internal/text.ts';
 import { pixelsProvenMasked } from '../run/secrecy.ts';
-import type { AppLogEntry, EngineHandle, EngineSnapshot, EngineTabs } from './index.ts';
-import type { OperationContext } from './contract.ts';
+import type { AppLogEntry, EngineHandle, EngineScreen, EngineSnapshot, EngineTabs } from './index.ts';
+import { FIRST_SCREEN, type OperationContext } from './contract.ts';
 import {
   type AppEvent,
   type AppLogRoute,
@@ -43,7 +44,7 @@ import {
 } from './surface.ts';
 
 export interface EngineSessionOptions {
-  readonly engine: EngineHandle | undefined;
+  readonly engine: EngineHandle;
   readonly targetName: string;
   /** Whether the attempt keeps a trace; without one, no screen is taken for it, from the engine or an observation. */
   readonly traced?: boolean;
@@ -227,28 +228,55 @@ function leftSince(operation: OperationContext, startedMs: number): OperationCon
   return { ...operation, timeoutMs };
 }
 
+/**
+ * An engine's `screens.list` answer, asked again while the engine says the
+ * failure is one to retry (a window that closed under the read) and the
+ * operation's budget lasts. Here, so every caller of every engine gets one
+ * contract: `context.screens()`, `waitForScreen`, and each screen's own reads.
+ */
+async function retryListing(list: (operation: OperationContext) => Promise<readonly EngineScreen[]>, operation: OperationContext): Promise<readonly EngineScreen[]> {
+  const startedMs = Date.now();
+  let spentMs = 0;
+  for (;;) {
+    try {
+      return await list(spentMs === 0 ? operation : { ...operation, timeoutMs: operation.timeoutMs - spentMs });
+    } catch (cause) {
+      const elapsedMs = Date.now() - startedMs;
+      const wait = pollDelay(elapsedMs);
+      // Only while a read can still follow the wait: at the end of the budget the failure being retried stands.
+      if (asEngineError(cause)?.retryable !== true || operation.timeoutMs - elapsedMs <= wait) throw cause;
+      await sleep(wait, operation.signal);
+      spentMs = Date.now() - startedMs;
+    }
+  }
+}
+
 /** The grammar verbs an engine declaration can honor. */
-function declaredVerbs(engine: EngineHandle | undefined): ReadonlySet<GrammarVerb> {
+function declaredVerbs(engine: EngineHandle): ReadonlySet<GrammarVerb> {
   const verbs = new Set<GrammarVerb>();
-  const kinds = new Set(engine?.actions ?? []);
+  const kinds = new Set(engine.actions ?? []);
   for (const [verb, required] of KINDS_BY_VERB) {
     if (required.every((kind) => kinds.has(kind))) verbs.add(verb);
   }
-  if (engine?.pointerActions?.includes('tap') === true) verbs.add('tapAt');
-  if (engine?.pointerActions?.includes('hover') === true) verbs.add('hoverAt');
-  if (engine?.pointerActions?.includes('dragTo') === true) verbs.add('dragAt');
-  if (engine?.session?.back !== undefined) verbs.add('back');
-  if (engine?.session?.resize !== undefined) verbs.add('resize');
-  if (engine?.session?.switchTab !== undefined) verbs.add('switchTab');
-  if (engine?.session?.closeTab !== undefined) verbs.add('closeTab');
-  if (engine?.keyboard !== undefined) {
+  if (engine.pointerActions?.includes('tap') === true) verbs.add('tapAt');
+  if (engine.pointerActions?.includes('hover') === true) verbs.add('hoverAt');
+  if (engine.pointerActions?.includes('dragTo') === true) verbs.add('dragAt');
+  if (engine.pointerActions?.includes('swipeTo') === true) verbs.add('swipeAt');
+  if (engine.session?.back !== undefined) verbs.add('back');
+  if (engine.session?.resize !== undefined) verbs.add('resize');
+  if (engine.session?.switchTab !== undefined) verbs.add('switchTab');
+  if (engine.session?.closeTab !== undefined) verbs.add('closeTab');
+  if (engine.keyboard !== undefined) {
     verbs.add('typeText');
     verbs.add('pressKey');
     if (engine.keyboard.dismiss !== undefined) verbs.add('dismissKeyboard');
   }
-  if (engine?.session?.open !== undefined) verbs.add('navigate');
+  if (engine.session?.open !== undefined) verbs.add('navigate');
   return verbs;
 }
+
+/** The key of what a session remembers for the calls that name no screen; no screen id is empty. */
+const ACTIVE_SCREEN = '';
 
 /**
  * Builds one session over an engine. One adapter per attempt; revisions are
@@ -257,17 +285,53 @@ function declaredVerbs(engine: EngineHandle | undefined): ReadonlySet<GrammarVer
 export function createEngineSession(options: EngineSessionOptions): TargetSession {
   const { engine, targetName } = options;
   let revision = 0;
-  /** The root ref of the newest observation, the address of a viewport swipe; unset until the first observation. */
-  let root: NodeRef | undefined;
+  // What the session remembers of one screen. Each screen an operation names has
+  // its own, and so do the calls that name none: a ref never crosses screens.
+  interface ScreenMemory {
+    /** The root ref of the newest observation, the address of a viewport swipe; unset until the first observation. */
+    root: NodeRef | undefined;
+    /**
+     * Located nodes, cached by id so `read(ref)` answers from the resolution
+     * that minted the ref. A read against an older resolution is NODE_STALE,
+     * which the locator engine treats as retryable: it re-resolves and reads again.
+     */
+    readonly located: Map<string, SemanticNode>;
+  }
+  const memories = new Map<string, ScreenMemory>();
+  const memory = (operation: OperationContext): ScreenMemory => {
+    const key = operation.screen ?? ACTIVE_SCREEN;
+    let held = memories.get(key);
+    if (held === undefined) {
+      held = { root: undefined, located: new Map() };
+      memories.set(key, held);
+    }
+    return held;
+  };
+
+  /** Drops what is remembered of the screens `listed` no longer holds; the calls that name no screen keep theirs. */
+  const forgetClosedScreens = (listed: readonly EngineScreen[]): void => {
+    const open = new Set(listed.map((screen) => screen.id));
+    if (listed.some((screen) => screen.first)) open.add(FIRST_SCREEN);
+    for (const key of memories.keys()) {
+      if (key !== ACTIVE_SCREEN && !open.has(key)) memories.delete(key);
+    }
+  };
+  /** A screen the engine reported, refused when its id is the name of the first screen: a call naming it would go to another screen. */
+  const checkScreen = (screen: EngineScreen): EngineScreen => {
+    if (screen.id === FIRST_SCREEN) {
+      throw new EngineError(
+        'ENGINE_FAILURE',
+        `engine ${engine.name} reported a screen with the id "${FIRST_SCREEN}", which names the first screen wherever a screen id goes and is never an id; the engine must give the screen another id`,
+        { retryable: false },
+      );
+    }
+    return screen;
+  };
 
   const unsupported = (what: string): never => {
-    const remedy =
-      engine === undefined
-        ? 'the target declares no engine; add one, such as web() from @e2e-dev/web or mobile({ platform }) from @e2e-dev/mobile'
-        : `engine ${engine.name} does not implement it`;
     throw new ConfigurationError(
       'UNSUPPORTED_CAPABILITY',
-      `target "${targetName}" has no engine capability for ${what}: ${remedy}`,
+      `target "${targetName}" has no engine capability for ${what}: engine ${engine.name} does not implement it`,
     );
   };
 
@@ -287,11 +351,7 @@ export function createEngineSession(options: EngineSessionOptions): TargetSessio
       }
     };
 
-  // Located nodes, cached by id so `read(ref)` answers from the resolution
-  // that minted the ref. A read against an older resolution is NODE_STALE,
-  // which the locator engine treats as retryable: it re-resolves and reads again.
   let locateRevision = 0;
-  const located = new Map<string, SemanticNode>();
 
   const stale = (ref: NodeRef): EngineError =>
     new EngineError('NODE_STALE', `node ${ref.id} is stale; re-resolve`, { retryable: true });
@@ -302,36 +362,52 @@ export function createEngineSession(options: EngineSessionOptions): TargetSessio
    * newest observation, and an engine with stable ids may legitimately hand
    * the same id to both tiers.
    */
-  const rejectSupersededLocate = (ref: NodeRef): void => {
+  const rejectSupersededLocate = (ref: NodeRef, operation: OperationContext): void => {
     if (!ref.revision.startsWith(LOCATE_REVISION_PREFIX)) return;
-    const known = located.get(ref.id);
+    const known = memory(operation).located.get(ref.id);
     if (known !== undefined && known.ref.revision !== ref.revision) throw stale(ref);
   };
 
-  const locateRaw = guard('locators (screen)', engine?.locate);
-  const observeRaw = guard('observation', engine?.observe);
-  const readStyleRaw = guard('computed styles', engine?.readStyle);
-  const viewportIntersectionRaw = guard('viewport geometry (toBeInViewport)', engine?.viewportIntersection);
-  const performRaw = guard('actions', engine?.perform);
-  const actions: ReadonlySet<LocatorActionKind> = new Set(engine?.actions ?? []);
-  const performAtRaw = guard('point actions', engine?.performAt);
-  const pointerActions: ReadonlySet<PointerActionKind> = new Set(engine?.pointerActions ?? []);
-  const tapModifiers = engine?.tapModifiers === true;
+  const listScreensRaw = guard('screens', engine.screens?.list);
+  const closeScreenRaw = guard('screens', engine.screens?.close);
+  const openScreenRaw = guard('opening a screen', engine.screens?.open);
+  const locateRaw = guard('locators (screen)', engine.locate);
+  const observeRaw = guard('observation', engine.observe);
+  const readStyleRaw = guard('computed styles', engine.readStyle);
+  const viewportIntersectionRaw = guard('viewport geometry (toBeInViewport)', engine.viewportIntersection);
+  const performRaw = guard('actions', engine.perform);
+  const actions: ReadonlySet<LocatorActionKind> = new Set(engine.actions ?? []);
+  const performAtRaw = guard('point actions', engine.performAt);
+  const pointerActions: ReadonlySet<PointerActionKind> = new Set(engine.pointerActions ?? []);
+  const tapModifiers = engine.tapModifiers === true;
+  /** A full-page capture reaches only an engine that declared it, so one that predates the option never returns the viewport in its place. */
+  const requireFullPage = (): void => {
+    if (engine.fullPageScreenshots === true) return;
+    throw new ConfigurationError(
+      'UNSUPPORTED_CAPABILITY',
+      `target "${targetName}" cannot capture the whole page: engine ${engine.name} does not declare fullPageScreenshots; capture the viewport, or a clip of it`,
+    );
+  };
+  const screenshotRaw = guard('screenshots', engine.artifacts?.screenshot);
 
   const app: SessionApp = {
-    open: guard('navigation', engine?.session?.open),
-    openLink: guard('app links', engine?.session?.openLink),
-    back: guard('back navigation', engine?.session?.back),
-    resize: guard('viewport resizing', engine?.session?.resize),
-    switchTab: guard('tab switching', engine?.session?.switchTab),
-    closeTab: guard('tab closing', engine?.session?.closeTab),
-    restart: guard('app restart', engine?.session?.restart),
-    reset: guard('app state reset', engine?.session?.reset),
+    open: guard('navigation', engine.session?.open),
+    openLink: guard('app links', engine.session?.openLink),
+    back: guard('back navigation', engine.session?.back),
+    resize: guard('viewport resizing', engine.session?.resize),
+    switchTab: guard('tab switching', engine.session?.switchTab),
+    closeTab: guard('tab closing', engine.session?.closeTab),
+    restart: guard('app restart', engine.session?.restart),
+    reset: guard('app state reset', engine.session?.reset),
   };
 
   const artifacts: SessionArtifacts = {
-    screenshot: guard('screenshots', engine?.artifacts?.screenshot),
-    ...(engine?.artifacts?.startVideo === undefined || engine.artifacts.stopVideo === undefined
+    screenshot: async (label, operation, screenshotOptions) => {
+      if (screenshotOptions === undefined) return screenshotRaw(label, operation);
+      requireFullPage();
+      return screenshotRaw(label, operation, screenshotOptions);
+    },
+    ...(engine.artifacts?.startVideo === undefined || engine.artifacts.stopVideo === undefined
       ? {}
       : {
           startVideo: guard('video recording', engine.artifacts.startVideo),
@@ -358,7 +434,7 @@ export function createEngineSession(options: EngineSessionOptions): TargetSessio
     actions,
     pointerActions,
     tapModifiers,
-    measuresViewport: engine?.viewportIntersection !== undefined,
+    measuresViewport: engine.viewportIntersection !== undefined,
     app,
     artifacts,
     appLog: createAppLogRoute(),
@@ -385,19 +461,21 @@ export function createEngineSession(options: EngineSessionOptions): TargetSessio
       },
     },
     environment: createEnvironmentFacts(),
-    ...(engine?.state === undefined
+    ...(engine.state === undefined
       ? {}
       : {
           captureState: guard('state capture', engine.state.capture),
           restoreState: guard('state restore', engine.state.restore),
         }),
     async observe(operation, observeOptions) {
+      if (observeOptions?.fullPage === true) requireFullPage();
       const snapshot = await observeRaw(
         operation,
         {
           ...(observeOptions?.pixels === true ? { pixels: true } : {}),
           ...(observeOptions?.pixelFallback === true ? { pixelFallback: true } : {}),
           ...(observeOptions?.comparable === true ? { comparable: true } : {}),
+          ...(observeOptions?.fullPage === true ? { fullPage: true } : {}),
         },
       );
       const minted = `${OBSERVE_REVISION_PREFIX}${revision + 1}`;
@@ -420,13 +498,13 @@ export function createEngineSession(options: EngineSessionOptions): TargetSessio
         if (Object.keys(snapshot.root).some((key) => key !== 'ref')) {
           throw new EngineError('INVALID_STATE', 'an unavailable semantic tree must contain only the stable root reference', { retryable: false });
         }
-        located.clear();
+        memory(operation).located.clear();
         revision += 1;
-        root = metadata.root;
+        memory(operation).root = metadata.root;
         return { ...metadata, kind: 'pixels', pixels: snapshot.pixels };
       }
       revision += 1;
-      root = metadata.root;
+      memory(operation).root = metadata.root;
       // Pixels stay only when their masked regions cover every secure node.
       // Pixels or a count the engine answered a pixels request with, short of
       // that proof, are marked instead, so no reader of the observation checks
@@ -460,6 +538,7 @@ export function createEngineSession(options: EngineSessionOptions): TargetSessio
       locateRevision += 1;
       const locateRev = `${LOCATE_REVISION_PREFIX}${locateRevision}`;
       const refs: NodeRef[] = [];
+      const { located } = memory(operation);
       for (const node of nodes) {
         const stamped = stampRevision(node, locateRev);
         located.delete(stamped.ref.id);
@@ -475,16 +554,16 @@ export function createEngineSession(options: EngineSessionOptions): TargetSessio
       }
       return refs;
     },
-    async read(ref) {
-      if (engine?.locate === undefined) unsupported('locators (screen)');
-      const node = located.get(ref.id);
+    async read(ref, operation) {
+      if (engine.locate === undefined) unsupported('locators (screen)');
+      const node = memory(operation).located.get(ref.id);
       if (node === undefined || node.ref.revision !== ref.revision) throw stale(ref);
       return node;
     },
     readStyle: readStyleRaw,
     async viewportIntersection(ref, operation) {
-      rejectSupersededLocate(ref);
-      return checkIntersection(await viewportIntersectionRaw(ref, operation), engine?.name ?? targetName);
+      rejectSupersededLocate(ref, operation);
+      return checkIntersection(await viewportIntersectionRaw(ref, operation), engine.name);
     },
     async perform(ref, action, operation) {
       if (!actions.has(action.kind)) unsupported(`the "${action.kind}" action`);
@@ -492,42 +571,59 @@ export function createEngineSession(options: EngineSessionOptions): TargetSessio
         unsupported(`modifiers on the "${action.kind}" action`);
       }
       if (action.kind === 'press') requireKey(action.key);
-      rejectSupersededLocate(ref);
-      if (action.kind === 'dragTo') rejectSupersededLocate(action.target);
+      rejectSupersededLocate(ref, operation);
+      if (action.kind === 'dragTo') rejectSupersededLocate(action.target, operation);
       await performRaw(ref, action, operation);
     },
     async swipe(direction, momentum, operation) {
       if (!actions.has('swipe')) unsupported('swipe gestures');
       const swipe = { kind: 'swipe', direction, ...(momentum === undefined ? {} : { momentum }) } as const;
+      const { root } = memory(operation);
       if (root !== undefined) return performRaw(root, swipe, operation);
       const startedMs = Date.now();
       const observed = (await session.observe(operation)).root;
       await performRaw(observed, swipe, leftSince(operation, startedMs));
     },
     async rootRef(operation) {
-      return root ?? (await session.observe(operation)).root;
+      return memory(operation).root ?? (await session.observe(operation)).root;
     },
     async performAt(point, action, operation) {
       if (!pointerActions.has(action.kind)) unsupported(`the "${action.kind}" action at a point`);
       await performAtRaw(point, action, operation);
     },
+    windows: {
+      addressable: engine.screens !== undefined,
+      opens: engine.screens?.open !== undefined,
+      async list(operation) {
+        const listed = (await retryListing(listScreensRaw, operation)).map(checkScreen);
+        forgetClosedScreens(listed);
+        const first = listed.findIndex((screen) => screen.first);
+        return first <= 0 ? listed : [listed[first]!, ...listed.slice(0, first), ...listed.slice(first + 1)];
+      },
+      activate: guard('screens', engine.screens?.activate),
+      async close(id, operation) {
+        await closeScreenRaw(id, operation);
+        memories.delete(id);
+      },
+      open: async (operation) => checkScreen(await openScreenRaw(operation)),
+    },
     keyboard: {
-      type: guard('keyboard input', engine?.keyboard?.type),
+      type: guard('keyboard input', engine.keyboard?.type),
       press: (key, operation) => {
         requireKey(key);
-        return guard('keyboard input', engine?.keyboard?.press)(key, operation);
+        return guard('keyboard input', engine.keyboard?.press)(key, operation);
       },
-      dismiss: guard('keyboard dismissal', engine?.keyboard?.dismiss),
+      dismiss: guard('keyboard dismissal', engine.keyboard?.dismiss),
     },
     settle: guard('attempt settle', async (operation) => {
-      await engine?.settleAttempt?.({ signal: operation.signal, timeoutMs: operation.timeoutMs });
+      await engine.settleAttempt?.({ signal: operation.signal, timeoutMs: operation.timeoutMs });
     }),
     // The engine outlives the attempt; only the per-attempt isolation ends
     // here, exactly once. dispose() belongs to the worker.
     close: guard('attempt end', async (operation) => {
       if (ended) return;
       ended = true;
-      await engine?.endAttempt?.({ signal: operation.signal, timeoutMs: operation.timeoutMs });
+      await engine.endAttempt?.({ signal: operation.signal, timeoutMs: operation.timeoutMs });
     }),
   };
   return session;

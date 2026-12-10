@@ -20,12 +20,14 @@ import {
   isE2EError,
   TestError,
   translateEngineError,
+  withHint,
   type ErrorDetails,
 } from '../internal/errors.ts';
 import { requireKey } from '../internal/keys.ts';
 import { isPixelPoint, resolveScreenPoint } from '../internal/geometry.ts';
 import { describeExpression, expressionHints, filterSpine } from './expression.ts';
-import { abortError, cancelledError, Deadline, POLL_INTERVAL_MS, pollDelay, pollReads, ReadWindow, sleep, StepDeadline, stepTimeout } from '../internal/time.ts';
+import { pinnedScreenHint } from './pinned-hint.ts';
+import { abortError, cancelledError, Deadline, MAX_TIMER_MS, POLL_INTERVAL_MS, pollDelay, pollReads, ReadWindow, sleep, StepDeadline, stepTimeout } from '../internal/time.ts';
 import { timestamp } from '../internal/ids.ts';
 import { obj } from '../internal/objects.ts';
 import { targetLabel } from '../cache/trace.ts';
@@ -104,6 +106,11 @@ interface LocatorEngineOptions {
   readonly redact?: (text: string) => string;
 }
 
+/** A locator engine's options, held where every engine made from it reads them, so a new default timeout reaches them all. */
+interface SharedOptions {
+  current: LocatorEngineOptions;
+}
+
 /**
  * Builds an action once its node has resolved, on every resolve: a `dragTo`
  * resolves its drop target alongside the source, a secret fill clears the
@@ -119,7 +126,33 @@ interface Resolved {
 
 /** Per-attempt locator execution engine. */
 export class LocatorEngine {
-  constructor(private options: LocatorEngineOptions) {}
+  private constructor(
+    private readonly shared: SharedOptions,
+    /** The screen every operation of this engine names; undefined for the active one. */
+    readonly screen: string | undefined,
+  ) {}
+
+  /** The engine of one attempt, whose operations name no screen. */
+  static create(options: LocatorEngineOptions): LocatorEngine {
+    return new LocatorEngine({ current: options }, undefined);
+  }
+
+  private get options(): LocatorEngineOptions {
+    return this.shared.current;
+  }
+
+  private set options(next: LocatorEngineOptions) {
+    this.shared.current = next;
+  }
+
+  /**
+   * This engine over the same session, budget, and timeouts, with every
+   * operation naming `screen` (`OperationContext.screen`). Only for a
+   * session whose engine addresses screens.
+   */
+  onScreen(screen: string): LocatorEngine {
+    return new LocatorEngine(this.shared, screen);
+  }
 
   /**
    * Replaces the default timeouts of the operations that start from now on,
@@ -167,6 +200,14 @@ export class LocatorEngine {
     return this.operationWithin(this.capped(timeoutMs));
   }
 
+  /** What an error that found nothing on this engine's screen adds (`pinnedScreenHint`), read on the diagnostic budget; empty when nothing. */
+  async missHint(): Promise<string> {
+    const hint = await pinnedScreenHint(this.session.windows, this.screen, () => this.operationWithin(Deadline.min(new Deadline(STEP_COUNT_BUDGET_MS), this.options.budget.deadline)));
+    // A phase that ended under the listing cut the wait: it ends cancelled, not on the miss.
+    if (this.signal.aborted) throw abortError(this.signal, () => cancelledError());
+    return hint;
+  }
+
   /** The reads of one wait on `deadline`: the last may run past it, up to the running phase's deadline. */
   reads(deadline: Deadline): ReadWindow {
     return new ReadWindow(deadline, this.options.budget.deadline);
@@ -191,17 +232,23 @@ export class LocatorEngine {
     return this.readOperation(deadline.remaining());
   }
 
-  /** An operation context on `timeoutMs`, never under 1 ms: the budget a `ReadWindow` hands one read. */
+  /**
+   * An operation context on `timeoutMs`, never under 1 ms: the budget a
+   * `ReadWindow` hands one read. A session with no deadline leaves an
+   * infinite budget, which JSON sends as `null` and `setTimeout` fires at
+   * once, so the engine gets the longest timer Node keeps instead.
+   */
   readOperation(timeoutMs: number): OperationContext {
     // A phase that ended for a reason of its own (a closed session, a deadline) starts nothing more, and the reason is the error:
     // an engine handed the aborted signal would answer with a bare cancellation.
     if (this.signal.aborted && isE2EError(this.signal.reason)) throw this.signal.reason;
     return {
       signal: this.signal,
-      timeoutMs: Math.max(1, timeoutMs),
+      timeoutMs: Math.min(MAX_TIMER_MS, Math.max(1, timeoutMs)),
       runId: this.options.runId,
       attemptId: this.options.attemptId,
       origin: 'test',
+      ...(this.screen === undefined ? {} : { screen: this.screen }),
     };
   }
 
@@ -307,7 +354,7 @@ export class LocatorEngine {
       // elsewhere, such as an assertion's, has only this resolve's.
       const waitedMs = deadline instanceof StepDeadline ? deadline.elapsed() : Date.now() - startedMs;
       const lines = await this.candidateCounts(expression);
-      return new TestError('LOCATOR_NOT_FOUND', `locator matched no nodes within ${describeExpression(expression)}${lines}`, {
+      return new TestError('LOCATOR_NOT_FOUND', withHint(`locator matched no nodes within ${describeExpression(expression)}${lines}`, await this.missHint()), {
         details: locatorDetails(expression, waitedMs),
         ...(cause === undefined ? {} : { cause }),
       });
@@ -654,7 +701,7 @@ const ref = await this.singleOf(await this.resolveOnce(expression, reads, missin
   }
 
   /** The viewport size, read from one screen observation. */
-  private async viewport(deadline: Deadline): Promise<ViewportSize> {
+  async viewport(deadline: Deadline): Promise<ViewportSize> {
     return (await this.session.observe(this.operationWithin(deadline))).viewport;
   }
 
@@ -735,6 +782,29 @@ const ref = await this.singleOf(await this.resolveOnce(expression, reads, missin
       throw failure;
     }
     record('passed');
+  }
+
+  /** Types `text` into whatever holds focus on this engine's screen, for `screen.keyboard.type`. */
+  async typeText(text: string, timeoutMs?: number): Promise<void> {
+    this.requireKeyboard('keyboard.type');
+    await this.session.keyboard.type(text, { replace: false }, this.operationWithin(this.deadline(timeoutMs)));
+  }
+
+  /** Sends one key to whatever holds focus on this engine's screen, for `screen.keyboard.press`. */
+  async pressKey(key: string, timeoutMs?: number): Promise<void> {
+    this.requireKeyboard('keyboard.press');
+    requireKey(key);
+    await this.session.keyboard.press(key, this.operationWithin(this.deadline(timeoutMs)));
+  }
+
+  /** Hides the on-screen keyboard, for `screen.keyboard.dismiss` on an engine that has one. */
+  async dismissKeyboard(timeoutMs?: number): Promise<void> {
+    await this.session.keyboard.dismiss(this.operationWithin(this.deadline(timeoutMs)));
+  }
+
+  private requireKeyboard(api: string): void {
+    if (this.session.verbs.has('typeText')) return;
+    throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `${api} is not available on this target: its engine declares no keyboard`);
   }
 
   /**

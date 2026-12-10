@@ -24,6 +24,7 @@ import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { E2EConfig } from '../../src/index.ts';
+import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
 import { loopCalls } from '../helpers/fake-loop-model.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { createProject, runExisting, webTarget, type FixtureProject } from '../helpers/run-project.ts';
@@ -178,6 +179,21 @@ test.afterEach(() => {
 test('skips in both hooks', async () => {});
 `;
 
+const SKIP_AFTER_TEARDOWN_FAILURE = `import { test } from 'e2e';
+
+test.afterEach(() => {
+  test.skip();
+});
+
+test.afterEach(() => {
+  throw new Error('teardown failed');
+});
+
+test('skips before teardown', () => {
+  test.skip();
+});
+`;
+
 const SOFT_THEN_SKIP = `import { expect, test } from 'e2e';
 
 test.afterEach(() => {
@@ -278,6 +294,7 @@ describe('open_session {test}', { timeout: 120_000 }, () => {
         'tests/late-skip.e2e.ts': LATE_SKIP,
         'tests/late-fixme.e2e.ts': LATE_SKIP.replace('test.skip(true', 'test.fixme(true'),
         'tests/skipped-twice.e2e.ts': SKIPPED_TWICE,
+        'tests/skip-after-teardown-failure.e2e.ts': SKIP_AFTER_TEARDOWN_FAILURE,
         'tests/soft-then-skip.e2e.ts': SOFT_THEN_SKIP,
         'tests/pause.e2e.ts': PAUSE,
       });
@@ -337,6 +354,15 @@ describe('open_session {test}', { timeout: 120_000 }, () => {
       const closed = await invoke('close_session');
       expect(closed.text).toMatch(/^Session \S+ closed/);
       expect(closed.text).not.toContain('Cleanup');
+    });
+
+    it('refuses a teardown skip after an earlier teardown failed on a skipped test', async () => {
+      const opened = await invoke('open_session', { test: 'tests/skip-after-teardown-failure.e2e.ts' });
+      expect(opened.isError, opened.text).toBe(false);
+      expect(opened.text).toContain('skipped itself');
+      const closed = await invoke('close_session');
+      expect(closed.text).toContain('teardown failed');
+      expect(closed.text).toContain('Cleanup (afterEach): INVALID_ARGUMENT: test.skip() cannot skip a test from an afterEach hook or a fixture teardown');
     });
 
     it('refuses an afterEach skip at close_session after a test that failed softly, then skipped', async () => {
@@ -524,6 +550,30 @@ describe('open_session {test}', { timeout: 120_000 }, () => {
       headed: false,
       log: () => undefined,
     });
+
+  it('tells the engine a session that runs a test first is a test run, not a live session', async () => {
+    const project = createProject({ 'tests/noop.e2e.ts': "import { test } from 'e2e';\n\ntest('does nothing', async () => {});\n" });
+    try {
+      const fake = createFakeEngine();
+      const sessions = new SessionHost({
+        locateConfig: () => path.join(project.dir, 'e2e.config.ts'),
+        loadConfig: async (configPath) => ({
+          ...resolveConfig({ targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }] } as E2EConfig as never, { projectRoot: project.dir, env: {}, configPath }),
+          configPath,
+        }),
+        loadEngineConfig: () => Promise.reject(new Error('these sessions open on the config')),
+        env: {},
+        headed: false,
+        log: () => undefined,
+      });
+      expect(await sessions.open({ test: 'tests/noop.e2e.ts' })).toMatch(/^Test "does nothing" \(tests\/noop\.e2e\.ts:\d+\) passed/);
+      await sessions.close('done');
+      // The test must not reach what only a live session may, such as an app the user already runs.
+      expect(fake.inits[0]?.liveSession).toBeUndefined();
+    } finally {
+      project.cleanup();
+    }
+  });
 
   describe('the replay cache', () => {
     const counter = FLOWS.find((flow) => flow.title === 'increments the counter')!;

@@ -3,7 +3,7 @@
 import { chromium } from 'playwright-core';
 import { expect, it } from 'vitest';
 import { captureDocument, type DocumentHost } from '../../src/observation.ts';
-import type { readDocumentSemanticsFunction } from '../../src/read-node.ts';
+import type { readDocumentSemanticsFunction } from '@e2e-dev/dom';
 import { Published } from '../helpers/published.ts';
 
 it('collects captured metadata while published element handles stay actionable', async () => {
@@ -14,6 +14,7 @@ it('collects captured metadata while published element handles stay actionable',
     const metadata = await page.evaluateHandle(() => [] as WeakRef<object>[]);
     const evaluateHandle = page.evaluateHandle.bind(page);
     const host: DocumentHost = {
+      url: () => page.url(),
       evaluateHandle: (async (...args: Parameters<DocumentHost['evaluateHandle']>) => {
         const captured = await evaluateHandle(...args);
         await captured.evaluate((value, refs) => {

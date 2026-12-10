@@ -5,15 +5,18 @@
  * runner, `e2e`, is built on it.
  */
 
-export { launch, type CoreFixtures, type Host, type LaunchApp, type LaunchOptions, type NewSessionOptions, type Session, type SessionControls } from './launch.ts';
+export { launch, type CoreFixtures, type Host, type LaunchApp, type LaunchOptions, type NewSessionOptions, type Session, type SessionContext, type SessionControls } from './launch.ts';
 export { SessionState, type SessionStateKeyOptions } from './state.ts';
 export { ConfigurationError, isE2EError, type ErrorCategory, type ErrorDetails } from '../internal/errors.ts';
 export type { EngineHandle } from '../engine/index.ts';
 export type {
   ActionOptions,
   App,
+  AppScreenshotOptions,
   AppPermissionState,
   ClickOptions,
+  Context,
+  ContextOptions,
   Expectable,
   FilePayload,
   JsonPrimitive,
@@ -21,6 +24,7 @@ export type {
   KeyModifier,
   LaunchArgumentValue,
   LaunchArguments,
+  Keyboard,
   Locator,
   LongPressOptions,
   Point,
@@ -36,7 +40,9 @@ export type {
   ScrollEdge,
   Screen,
   ScreenCoordinate,
+  ScreenMatcher,
   ScreenPoint,
+  ScreenshotClip,
   Secret,
   SelectOption,
   SwipeOptions,
@@ -45,4 +51,6 @@ export type {
   TextMatch,
   TextMatchOptions,
   WebResponse,
+  WindowContext,
+  WindowScreen,
 } from '../types.ts';

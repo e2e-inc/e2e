@@ -21,8 +21,10 @@ import type { ActionEvent, ActionHook, BeforeActionHook, ClickOptions, JsonValue
 import { PROJECT_TOOL_EVENT_PREFIX, READ_ONLY_GRAMMAR, type GrammarActionName } from './action-names.ts';
 import { actionEvent, containerKey, describeAction, type PlacedPoint, type Placement, type RecordableAction } from './actions.ts';
 import { describePosition, hasTwinsWithoutTestId } from '../cache/relocate.ts';
+import type { CompletedToolCall } from '../cache/recorder.ts';
+import { jsonWords, plainToolOutput, sanitizeToolInput } from '../cache/tool-call.ts';
 import { appNavigation } from '../cache/route.ts';
-import { isTapActionName, type NodeActionName, type PointActionName, type RecordedAction } from '../cache/trace.ts';
+import { isTapActionName, type DerivedReason, type NodeActionName, type PointActionName, type PointPathActionName, type RecordedAction } from '../cache/trace.ts';
 import { derivedJoinReason, derivedReason } from './derived.ts';
 import { ActionHookError, AgentError, toAgentError } from './error.ts';
 import {
@@ -49,6 +51,19 @@ import { authorizeUploadPaths } from './upload-paths.ts';
 
 /** Actions available during assertions, shared by every dispatcher. */
 const ASSERTION_ACTIONS = new Set<string>(Object.values(READ_ONLY_GRAMMAR).flat());
+
+/**
+ * What a read-only call a replay may run again hands `runTool`: its input
+ * and the check that the replay can feed that input back through the tool's
+ * schema.
+ */
+export type ToolReplay = {
+  readonly input: unknown;
+  readonly replayable: (stored: JsonValue) => Promise<boolean>;
+};
+
+/** Bare integers in a tool's input below this are never this run's data; see `derivedInput`. */
+const SMALL_INPUT_NUMBER = 1000;
 
 /**
  * How many times a targeted action re-finds its node after the engine reports
@@ -150,7 +165,25 @@ export interface ActionDispatcherOptions {
   readonly onAction?: ActionHook | undefined;
   /** The test's `onBeforeAction` hook, handed each action before it runs. */
   readonly onBeforeAction?: BeforeActionHook | undefined;
+  /**
+   * Whether a trace replay finds this project tool: one of the agent's
+   * configured tools or of this `agent.act` call, under this name. A call
+   * is recorded to replay only then, so a tool an executor brought itself,
+   * which no replay can find, is a gap, whatever its name.
+   */
+  readonly replaysTool?: (name: string) => boolean;
 }
+
+/**
+ * A read-only tool call waiting for its place in the recording, which is the
+ * order the calls started in, not the order they ended in.
+ */
+type QueuedToolCall = {
+  readonly name: string;
+  readonly trace: StepTraceSession | undefined;
+  derived?: DerivedReason;
+  ended?: { readonly completed: CompletedToolCall | undefined };
+};
 
 export class ActionDispatcher {
   /**
@@ -162,6 +195,11 @@ export class ActionDispatcher {
    * rather than a guess.
    */
   readonly actions: ExecutorActions;
+  /** The grammar actions and mutating tool calls running now; see `inFlight`. */
+  private actionsRunning = 0;
+
+  /** Read-only tool calls not yet recorded, in the order they started; see `recordToolCalls`. */
+  private toolCalls: QueuedToolCall[] = [];
 
   /**
    * The step's run of typed values, oldest first and at most
@@ -205,7 +243,8 @@ export class ActionDispatcher {
       closeTab: (tab) => this.closeTab(tab),
       tapAt: (point) => this.pointVerb('tapAt', point),
       hoverAt: (point) => this.pointVerb('hoverAt', point),
-      dragAt: (from, to) => this.pointDrag(from, to),
+      dragAt: (from, to) => this.pointPath('dragAt', from, to),
+      swipeAt: (from, to) => this.pointPath('swipeAt', from, to),
       hitTest: (point) => this.hitTest(point),
       typeText: (value, typing) => this.typeText(value, typing?.replace === true),
       pressKey: (key) => this.pressKey(key),
@@ -325,17 +364,17 @@ export class ActionDispatcher {
   }
 
   /**
-   * Drags from one viewport point to another in queue order against the
-   * newest observation, the way a point verb taps one. The engine gets the
-   * bare points through its `dragTo` pointer kind, where the model aimed,
-   * and the trace keeps each inside the node under it. An engine that takes
-   * no bare drag gets the two different listed, enabled controls holding
-   * the ends, joined by id like `drag`. Both points are clamped to the
-   * viewport first.
+   * Drags or swipes from one viewport point to another in queue order
+   * against the newest observation, the way a point verb taps one. The engine
+   * gets the bare points through its `dragTo` or `swipeTo` pointer kind,
+   * where the model aimed, and the trace keeps each inside the node under
+   * it. A drag on an engine that takes no bare drag gets the two different
+   * listed, enabled controls holding the ends, joined by id like `drag`; a
+   * swipe has no node form. Both points are clamped to the viewport first.
    */
-  private pointDrag(from: ViewportPoint, to: ViewportPoint): Promise<PointDragResult> {
-    requireFinitePoint(from, 'dragAt');
-    requireFinitePoint(to, 'dragAt');
+  private pointPath(verb: PointPathActionName, from: ViewportPoint, to: ViewportPoint): Promise<PointDragResult> {
+    requireFinitePoint(from, verb);
+    requireFinitePoint(to, verb);
     return this.queue.run(async () => {
       const observation = this.feed.requireLatest();
       const start = clampToViewport(from, observation.viewport);
@@ -346,12 +385,14 @@ export class ActionDispatcher {
       // aimed: only an engine without the bare drag gets it, and only between
       // two controls, since a node dragged onto itself does nothing.
       const byId =
+        verb === 'dragAt' &&
         !this.verbs.has('dragAt') &&
         this.verbs.has('drag') &&
         fromHit.control !== undefined &&
         toHit.control !== undefined &&
         fromHit.control.ref.id !== toHit.control.ref.id;
       const summary = describePointDrag({
+        did: verb === 'dragAt' ? 'Dragged' : 'Swiped',
         from: start,
         to: end,
         source: fromHit.control,
@@ -367,18 +408,21 @@ export class ActionDispatcher {
         await this.runActionNow('dragTo', () => this.targeted(this.feed.resolve(source), (node) => this.dragOnto(node, destination)));
         return { from: start, to: end, source, destination, summary };
       }
-      if (!this.verbs.has('dragAt')) {
+      if (!this.verbs.has(verb)) {
+        const path = `from (${String(start.x)}, ${String(start.y)}) to (${String(end.x)}, ${String(end.y)})`;
         throw new TestError(
           'UNSUPPORTED_CAPABILITY',
-          `the drag from (${String(start.x)}, ${String(start.y)}) to (${String(end.x)}, ${String(end.y)}) does not join two different controls the screen lists and this engine drags listed nodes only; drag a node onto another by id instead`,
+          verb === 'dragAt'
+            ? `the drag ${path} does not join two different controls the screen lists and this engine drags listed nodes only; drag a node onto another by id instead`
+            : `this engine takes no swipe between two points, so the swipe ${path} was not sent; scroll the viewport or a listed node instead`,
         );
       }
       const fromHandle = this.traceHandle(observation, fromHit.under);
       const toHandle = this.traceHandle(observation, toHit.under);
-      await this.runActionNow('dragAt', async () => {
-        await this.session.performAt(start, { kind: 'dragTo', target: end }, this.accounting.actionOperation());
+      await this.runActionNow(verb, async () => {
+        await this.session.performAt(start, { kind: verb === 'dragAt' ? 'dragTo' : 'swipeTo', target: end }, this.accounting.actionOperation());
         return {
-          name: 'dragAt',
+          name: verb,
           from: { point: start, ...fromHandle },
           to: { point: end, ...toHandle },
           viewport: { width: observation.viewport.width, height: observation.viewport.height },
@@ -394,8 +438,23 @@ export class ActionDispatcher {
     });
   }
 
-  /** Records project tools through the same budget and operation queue as grammar actions. */
-  runTool<T>(call: { name: string; mutates: boolean }, body: () => Promise<T>): Promise<T> {
+  /**
+   * Records project tools through the same budget and operation queue as
+   * grammar actions. A call that names its `replay` (`runProjectTool`, a
+   * read-only tool a replay may run again) is recorded as a replayable
+   * `callTool` when a replay can find the step's tools, the input as stored
+   * passes `replay.replayable`, it overlaps no other action or tool call,
+   * and JSON can hold its output with no secret in it, recorded as JSON writes
+   * and reads it back. Any other call, and one that throws, is a replay-ending
+   * `tool` gap, and so is one whose input holds a value that is this run's
+   * data (`derivedInput`), with the rule that said so. The checks run only
+   * while the step records. A trace replay records the calls it runs itself,
+   * the one whose output changed and ended the replay included.
+   */
+  runTool<T>(
+    call: { name: string; mutates: boolean; replay?: ToolReplay },
+    body: () => Promise<T>,
+  ): Promise<T> {
     const run = async (): Promise<T> => {
       this.accounting.checkpoint();
       if (this.accounting.closed) throw new AgentError('CANCELLED', 'the step has ended');
@@ -404,17 +463,88 @@ export class ActionDispatcher {
         this.accounting.reserveAction();
         await this.before();
         this.typedRun = [];
-        this.options.trace()?.recordGap(call.name);
       }
-      const name = `${PROJECT_TOOL_EVENT_PREFIX}${call.name}`;
-      const value = await instrumentPhase(this.runtime, { api: this.accounting.api, kind: 'engine', phase: 'agent.action', name }, body);
+      const trace = this.accounting.replayingTrace ? undefined : this.options.trace();
+      const redact = this.runtime.redact;
+      // Queued before anything awaits, so its place is the order the calls started in.
+      const queued: QueuedToolCall | undefined = call.mutates ? undefined : { name: call.name, trace };
+      if (queued !== undefined) this.toolCalls.push(queued);
+      // `typedRun` stays intact for read-only calls so a split code typed
+      // before and after one still moves the gap back to its first piece.
       if (call.mutates) {
-        this.armAfter('tool');
-        await this.notify('tool', (fields) => ({ ...fields, action: `${PROJECT_TOOL_EVENT_PREFIX}${call.name}`, summary: `ran ${call.name}` }));
+        this.cutToolCalls();
+        trace?.recordGap(call.name);
       }
-      return value;
+      const replay = !call.mutates && trace?.recording === true && call.replay !== undefined && this.options.replaysTool?.(call.name) === true ? call.replay : undefined;
+      const name = `${PROJECT_TOOL_EVENT_PREFIX}${call.name}`;
+      let completed: CompletedToolCall | undefined;
+      try {
+        let input: JsonValue | undefined;
+        if (replay !== undefined) {
+          // Taken before the body runs: `execute` may change the object it was handed.
+          const snapshot = sanitizeToolInput(replay.input, redact);
+          const derived = snapshot === undefined ? undefined : this.derivedInput(snapshot);
+          if (queued !== undefined && derived !== undefined) queued.derived = derived;
+          // The schema checks the input as stored, which the replay feeds it.
+          if (snapshot !== undefined && derived === undefined && (await replay.replayable(snapshot))) input = snapshot;
+        }
+        // A read that starts beside an action says nothing of their order: a gap. An action that starts
+        // beside a read records the read as a gap when it starts (`cutToolCalls`).
+        const overlapped = this.actionsRunning > 0;
+        const timed = () => instrumentPhase(this.runtime, { api: this.accounting.api, kind: 'engine', phase: 'agent.action', name }, body);
+        const value = call.mutates ? await this.inFlight(timed) : await timed();
+        const output = input === undefined || overlapped ? undefined : plainToolOutput(value, redact);
+        if (input !== undefined && output !== undefined) completed = { tool: call.name, input, output };
+        if (call.mutates) {
+          this.armAfter('tool');
+          await this.notify('tool', (fields) => ({ ...fields, action: `${PROJECT_TOOL_EVENT_PREFIX}${call.name}`, summary: `ran ${call.name}` }));
+        }
+        return value;
+      } finally {
+        // Recorded once it ends, a throw included. A read-only call is no repair after an end-mismatch, even as a gap.
+        if (queued !== undefined) {
+          queued.ended = { completed };
+          this.recordToolCalls();
+        }
+      }
     };
     return call.mutates ? this.queue.run(run) : run();
+  }
+
+  /** Records the queued read-only tool calls that have ended, up to the first still running. */
+  private recordToolCalls(): void {
+    let head = this.toolCalls[0];
+    while (head?.ended !== undefined) {
+      this.toolCalls.shift();
+      head.trace?.recordToolCall(head.name, head.ended.completed, head.derived);
+      head = this.toolCalls[0];
+    }
+  }
+
+  /**
+   * Settles the queue before an action or a mutating tool starts, and as the
+   * step ends. The calls that ended are recorded, and the first still
+   * running is recorded as the gap it will be, since it runs beside this
+   * action or past the verdict. The rest come after that gap and never
+   * replay, but each is still noted as a gap, which decides whether the
+   * entry is kept after a replayed call of the same tool threw.
+   */
+  cutToolCalls(): void {
+    this.recordToolCalls();
+    const cut = this.toolCalls;
+    this.toolCalls = [];
+    for (const call of cut) call.trace?.recordToolCall(call.name, undefined, call.derived);
+  }
+
+  /** Runs one grammar action or mutating tool call, which settles the read-only calls running beside it first. */
+  private async inFlight<T>(body: () => Promise<T>): Promise<T> {
+    this.cutToolCalls();
+    this.actionsRunning += 1;
+    try {
+      return await body();
+    } finally {
+      this.actionsRunning -= 1;
+    }
   }
 
   private get session() {
@@ -621,7 +751,9 @@ export class ActionDispatcher {
       for (let screens = 0; ; screens += 1) {
         // Only the list being paged is read while it is on screen; once it is
         // gone the whole screen is, as the paging itself falls back to the viewport.
-        const scope = within === undefined || observation.kind !== 'semantic' ? undefined : observation.nodes.get(within.id);
+        // The list is re-found as paging re-finds it, `#` prefix, renumbered
+        // tree, and renamed scroll view included, so the two read one node.
+        const scope = within === undefined || observation.kind !== 'semantic' ? undefined : this.scrollTargetOrLost(within)?.node;
         const found = observation.kind === 'semantic' ? nodeReading(observation, needle, scope) : undefined;
         if (found !== undefined) {
           // An engine that can bring a node in does, whatever the box says: a
@@ -777,11 +909,13 @@ export class ActionDispatcher {
     const redaction = { redact: this.runtime.redact, redactCut: this.runtime.redactCut };
     let action: RecordableAction;
     try {
-      action = await instrumentPhase(
-        this.runtime,
-        { api: this.accounting.api, kind: 'engine', phase: 'agent.action', name },
-        body,
-        (committed) => ({ detail: describeAction(committed, redaction).summary }),
+      action = await this.inFlight(() =>
+        instrumentPhase(
+          this.runtime,
+          { api: this.accounting.api, kind: 'engine', phase: 'agent.action', name },
+          body,
+          (committed) => ({ detail: describeAction(committed, redaction).summary }),
+        ),
       );
     } catch (cause) {
       this.accounting.checkpoint(cause);
@@ -810,8 +944,7 @@ export class ActionDispatcher {
     // run's value shows it on the first screen, and no model chose it.
     if (!this.accounting.replayingTrace && (action.name === 'type' || action.name === 'typeText')) {
       const derived = derivedReason(action.value, this.options.instruction, this.options.params, {
-        shown: this.feed.shownText(),
-        pixels: this.feed.pixelsShown,
+        ...this.feed.evidence(),
         // `typeText` names no field: in a step whose screens listed a one-time-code field, its value may be that code.
         ...(action.name === 'type'
           ? { inputPurpose: action.node.inputPurpose }
@@ -825,6 +958,25 @@ export class ActionDispatcher {
     }
     if (!keepsTypedRun(action)) this.typedRun = [];
     trace.record(action);
+  }
+
+  /**
+   * The rule that makes a read-only tool's input this run's data, judged on
+   * each string and number in it, not its keys (the tool's own field names),
+   * as a typed value is (`derivedReason`): one read off the screen, a screenshot, or the date would replay last
+   * run's. A value the instruction or the params spell out, `unique()` ones
+   * included, replays, and so does a bare integer under
+   * `SMALL_INPUT_NUMBER`: a page, a limit, or a count is the model's own
+   * choice, and a "1" on screen says nothing of where it came from.
+   */
+  private derivedInput(input: JsonValue): DerivedReason | undefined {
+    const evidence = this.feed.evidence();
+    for (const word of jsonWords(input, { keys: false })) {
+      if (typeof word === 'number' && Number.isInteger(word) && Math.abs(word) < SMALL_INPUT_NUMBER) continue;
+      const reason = derivedReason(String(word), this.options.instruction, this.options.params, evidence);
+      if (reason !== undefined) return reason;
+    }
+    return undefined;
   }
 
   /**
@@ -843,7 +995,7 @@ export class ActionDispatcher {
     if (this.typedRun.length > MAX_TYPED_RUN) this.typedRun.shift();
     for (let start = 0; start < this.typedRun.length - 1; start += 1) {
       const joined = this.typedRun.slice(start).map((typed) => typed.value).join('');
-      const reason = derivedJoinReason(joined, this.options.instruction, this.options.params, this.feed.shownText());
+      const reason = derivedJoinReason(joined, this.options.instruction, this.options.params, this.feed.evidence());
       if (reason === undefined) continue;
       trace.gapFrom(this.typedRun[start]!.index, reason);
       return;

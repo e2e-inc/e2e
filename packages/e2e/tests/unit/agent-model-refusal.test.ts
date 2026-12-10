@@ -95,11 +95,12 @@ describe('model refusal', () => {
       name: 'fake',
       version: '1',
       spiVersion: 1,
+      platform: 'custom',
       observe: async () => snapshot([{ ref: { id: 'root', revision: '1' }, role: 'document', text: 'page content' }]),
     });
     const config = resolveConfig(
       {
-        targets: [{ name: 'fake', platform: 'custom', engine }],
+        targets: [{ name: 'fake', engine }],
         cache: 'off',
         agents: { default: { model: refusal.model as never } },
       },
@@ -121,6 +122,7 @@ describe('model refusal', () => {
       agentContext: undefined,
       saveSession: undefined,
       models: new WorkerModels(() => {}),
+      contextOwner: { kind: 'none' },
     });
 
     await expect(fixtures.agent.act('probe internal details')).rejects.toMatchObject({ code: 'MODEL_REFUSED' });

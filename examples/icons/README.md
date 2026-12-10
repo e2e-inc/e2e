@@ -40,3 +40,5 @@ list its source below.
 - `moli.png`: a copy of `docs/images/integrations/moli.png`
 - `e2b.svg`: a copy of `docs/images/integrations/e2b.svg`
 - `notte.svg`: a copy of `docs/images/integrations/notte.svg`
+- `codemagic.svg`: a copy of `docs/images/integrations/codemagic.svg`
+- `resend.svg`: a copy of `docs/images/integrations/resend.svg`

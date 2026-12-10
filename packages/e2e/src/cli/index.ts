@@ -6,7 +6,7 @@
  */
 
 import { existsSync } from 'node:fs';
-import { dirname, isAbsolute, normalize, resolve as resolvePath, sep } from 'node:path';
+import { resolve as resolvePath } from 'node:path';
 import { Argument, Command, CommanderError, Help, InvalidArgumentError, Option } from 'commander';
 import picocolors from 'picocolors';
 import { detectPackageManager, execCommand, runScriptCommand } from '../internal/package-manager.ts';
@@ -14,7 +14,7 @@ import { packageVersion } from '@e2e-dev/core/lib/internal/package-version';
 import { MAX_TIMER_MS } from '@e2e-dev/core/lib/internal/time';
 import { classifyError, codedMessage, exitCodeForCategory } from '@e2e-dev/core/lib/internal/errors';
 import type { Shard, TagMode } from '../collect/select.ts';
-import { listSelection, type ListedPair, type RunOptions, type RunOutcome } from '../run/runner.ts';
+import type { ListedPair, RunOptions, RunOutcome } from '../run/runner.ts';
 import { claimRunnerOutput } from './run-output.ts';
 import { writeTerminal } from '../run/process-output.ts';
 import { STEP_BOUNDS, TIMEOUT_BOUNDS } from '../explore/bounds.ts';
@@ -194,21 +194,6 @@ function parseRecordingMode(flag: '--trace' | '--video'): (value: string) => Rec
   };
 }
 
-/**
- * The removed `--artifacts <dir>`, kept hidden so a script that still passes
- * it fails with the new spelling: the directory's parent held the report
- * beside it, and is what `--output` names now. A parent the output could not
- * be (the working directory, above it, or an absolute path this parser
- * cannot place in the project) is not suggested; `.e2e` is.
- */
-function removedArtifactsFlag(value: string): never {
-  const parent = normalize(dirname(value));
-  const suggestable = parent !== '.' && parent !== '..' && !parent.startsWith(`..${sep}`) && !isAbsolute(parent);
-  throw new InvalidArgumentError(
-    `--artifacts was removed: write --output ${suggestable ? parent : '.e2e'} instead. The report and the artifacts/ directory go under the output directory, which must be a directory inside the project, not its root (--artifacts out/artifacts is --output out)`,
-  );
-}
-
 /** The mode `--trace [mode]` or `--video [mode]` parsed to: `on` for the bare flag, undefined when it was not given. */
 function recordingOption(value: RecordingMode | true | undefined): RecordingMode | undefined {
   return value === true ? 'on' : value;
@@ -229,6 +214,7 @@ function selectionOptions(command: Command): Command {
     .option('--grep <pattern>', 'only tests whose title matches the regular expression (describe titles and test title, space-joined); repeat for alternatives', parsePattern)
     .option('--grep-invert <pattern>', 'leave out tests whose title matches the regular expression; repeat for alternatives', parsePattern)
     .option('--changed-since <ref>', 'run the configured test filters on what differs from the merge base of this git ref, such as origin/main, uncommitted and untracked files included')
+    .option('--since-last-run', 'leave out every test that has passed since the last file change; runs with this flag keep the record')
     .option('--last-failed', 'only the tests the previous run did not pass, read from <output>/report.json')
     .option('--shard <index/total>', 'one contiguous slice of the selected tests, such as 2/3; serial groups stay together', parseShard)
     .option('--pass-with-no-tests', 'exit 0 on an empty selection instead of NO_TESTS');
@@ -242,6 +228,7 @@ interface SelectionFlagValues {
   grep?: RegExp[];
   grepInvert?: RegExp[];
   changedSince?: string;
+  sinceLastRun?: boolean;
   lastFailed?: boolean;
   shard?: Shard;
   passWithNoTests?: boolean;
@@ -250,7 +237,7 @@ interface SelectionFlagValues {
 /** The shared selection flags as the runner's options. */
 function selectionRunOptions(
   options: SelectionFlagValues,
-): Pick<RunOptions, 'tags' | 'tagMode' | 'excludeTags' | 'grep' | 'grepInvert' | 'changedSince' | 'lastFailed' | 'shard' | 'passWithNoTests'> {
+): Pick<RunOptions, 'tags' | 'tagMode' | 'excludeTags' | 'grep' | 'grepInvert' | 'changedSince' | 'sinceLastRun' | 'lastFailed' | 'shard' | 'passWithNoTests'> {
   return {
     tags: options.tag,
     tagMode: options.tagMode,
@@ -258,6 +245,7 @@ function selectionRunOptions(
     grep: options.grep,
     grepInvert: options.grepInvert,
     changedSince: options.changedSince,
+    sinceLastRun: options.sinceLastRun,
     lastFailed: options.lastFailed,
     shard: options.shard,
     passWithNoTests: options.passWithNoTests,
@@ -519,8 +507,8 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
   // Commander would exit(1) on a usage error itself; the exit-code table reserves 1
   // for product failures and 2 for CLI errors, so exits are decided in main.
   program.exitOverride();
-  // Every command that runs is one session. The notice precedes the first
-  // of them on a machine, with two exceptions: `init`, whose prompts and
+  // Every command that runs is one session. The notice goes out with the
+  // first of them a machine sends, with two exceptions: `init`, whose prompts and
   // summary are a newcomer's first sight of the CLI and should not open with a
   // disclaimer, and `telemetry` itself, where someone who read the notice goes
   // to act on it.
@@ -638,8 +626,8 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
     .option('--config <path>', 'config file (default: the nearest e2e.config.ts, .mts, .js, or .mjs)')
     .option('--target <name>', 'target every session opens on (default: the only target, or the one open_session names)')
     .option('--headed', 'show the UI in sessions whose open_session does not set headed, when the engine supports it')
-    // Sessions were headed by default before 0.18 and took --headless; a client config that still passes it
-    // asks for the default now, and a refused flag would surface as nothing but a failed connection.
+    // Sessions were headed by default before 0.18 and took --headless. A refused flag would surface in the
+    // MCP client as nothing but a failed connection, so it stays a warned no-op until the removal window.
     .addOption(new Option('--headless').hideHelp())
     .option(
       '--max-sessions <n>',
@@ -655,7 +643,10 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
         docsLine('/reference/mcp'),
       ].join('\n'),
     )
-    .action(async (options: { config?: string; target?: string; headed?: boolean; maxSessions?: number }) => {
+    .action(async ({ headless, ...options }: { config?: string; target?: string; headed?: boolean; headless?: boolean; maxSessions?: number }) => {
+      if (headless === true) {
+        process.stderr.write('e2e mcp: --headless is deprecated and does nothing, sessions are headless by default. Remove it; it goes away no earlier than April 1, 2027.\n');
+      }
       const { mcp } = await import('../mcp-command.ts');
       process.exitCode = await mcp(version, options, telemetry);
     });
@@ -683,12 +674,13 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
     .option('--fully-parallel', 'run the tests of one file in parallel too, on every target (default: fullyParallel in the config)')
     .option('--retries <n>', 'retries per failing test (default: from the config)', parseNonNegativeInt)
     .option('--action-timeout <ms>', 'budget of every engine operation, such as a locator waiting for its element; a call\'s own timeout still wins (default: actionTimeout in the config, else 30000)', parseBoundedInt({ min: 1, max: MAX_TIMER_MS }))
-    .option('--assertion-timeout <ms>', 'default expect deadline; a matcher\'s own timeout still wins (default: assertionTimeout in the config, else 5000)', parseBoundedInt({ min: 1, max: MAX_TIMER_MS }))
+    .option('--assertion-timeout <ms>', 'default expect deadline; a matcher\'s own timeout still wins (default: expect.timeout or assertionTimeout in the config, else 5000)', parseBoundedInt({ min: 1, max: MAX_TIMER_MS }))
     .option('--max-failures <n>', 'stop the run once this many tests have failed; the rest are skipped', parsePositiveInt)
     .option('--max-duration <ms>', 'stop the run once it has spent this many milliseconds running tests; the rest are skipped (default: maxDuration in the config)', parseBoundedInt({ min: 1, max: MAX_TIMER_MS }))
     .option('--repeat-each <n>', 'run every selected test this many times, each run its own result (pair with --no-cache to exercise the model each time)', parsePositiveInt)
+    .option('--ignore-snapshots', 'pass every toHaveScreenshot without comparing, for a machine with no stored screenshots of its own')
     .option('--no-cache', 'run with the replay cache off, whatever the config says')
-    .option('--strict-cache', 'fail a step whose recording no longer replays (REPLAY_STALE) instead of handing it to the agent; never writes the cache')
+    .option('--strict-cache', 'agent.act replays or fails, with no model call: REPLAY_STALE for a recording that no longer replays, REPLAY_MISSING for a step with none; never writes the cache')
     .option('-u, --update-snapshots', 'write the stored screenshots toHaveScreenshot finds missing or different, and pass')
     .option('-w, --watch', 'run, then run again whenever a test or source file or the config changes or a key asks: a (all), r (current), f (failed), u, p, t, q; not in CI')
     .option(
@@ -701,7 +693,6 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
     .option('--output <dir>', 'results directory: report, artifacts, sessions (default: output in the config, else .e2e)')
     .option('--cache-dir <dir>', CACHE_DIR_DESCRIPTION)
     .option('--timings <file>', 'the timings history file a run updates when it ends, and with more than one worker starts files longest first by (default: <output>/timings.json)')
-    .addOption(new Option('--artifacts <dir>').hideHelp().argParser(removedArtifactsFlag))
     .option('--debug', 'print phase timings and the agent step table to stderr')
     .option('--ai-trace', 'record every model call to <output>/ai-trace.json (unbox-ai)')
     .option('--trace [mode]', `which attempts keep a trace page (<output>/results/<test>/trace.md): ${RECORDING_MODES.join(', ')} (bare: on), over the config and every target`, parseRecordingMode('--trace'))
@@ -723,6 +714,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
           "e2e run --grep checkout --grep-invert '/refund/i'",
           'e2e run --last-failed',
           'e2e run --changed-since origin/main',
+          'e2e run --since-last-run',
           'e2e run --shard 2/3',
           'e2e run --reporter list,junit --workers 4 --retries 2',
           'e2e run tests/signup.e2e.ts --action-timeout 5000',
@@ -764,6 +756,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
           output?: string;
           cacheDir?: string;
           timings?: string;
+          ignoreSnapshots?: boolean;
           /** Commander negation: `--no-cache` parses as `cache: false`. */
           cache?: boolean;
           strictCache?: boolean;
@@ -814,6 +807,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
           output: options.output,
           cacheDir: options.cacheDir,
           timings: options.timings,
+          ignoreSnapshots: options.ignoreSnapshots,
           noCache: options.cache === false,
           strictCache: options.strictCache,
           updateSnapshots: options.updateSnapshots,
@@ -917,7 +911,6 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
     .optionsGroup('Output:')
     .option('--reporter <ids>', `comma-separated reporters: ${BUILTIN_REPORTERS.join(', ')}`, parseReporters)
     .option('--output <dir>', 'results directory: report, artifacts, sessions (default: output in the config, else .e2e)')
-    .addOption(new Option('--artifacts <dir>').hideHelp().argParser(removedArtifactsFlag))
     .option('--debug', 'print phase timings and the agent step table to stderr')
     .option('--ai-trace', 'record every model call to <output>/ai-trace.json (unbox-ai)')
     .option('--trace [mode]', 'keep a trace page of the exploration (bare: on); one attempt, so retry modes keep none', parseRecordingMode('--trace'))
@@ -963,9 +956,11 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
         command: Command,
       ) => {
         if (options.config === undefined && !(await initBeforeExplore(telemetry, command))) return;
+        const output = claimRunnerOutput();
         await runToOutcome(telemetry, command, async (signals) => {
           const { explore } = await import('../explore/index.ts');
           return explore({
+            processOutput: output,
             goal,
             configPath: options.config,
             target: options.target,
@@ -985,7 +980,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
             forceSignal: signals.forceSignal,
             notice: (message) => process.stderr.write(`e2e explore: ${message}\n`),
           });
-        });
+        }).finally(() => output.end());
       },
     );
 
@@ -993,7 +988,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
     .command('list')
     .summary('print the tests a run would select, without running them')
     .description(
-      'Collect and select tests exactly as run does, print one line per test and target (file › title [target] #tag), and exit. Nothing starts: no app process, no engine, no worker. The same files and selection flags (--tag, --exclude-tag, --grep, --target) narrow the selection, and with --changed-since the configured test filters run as they would for run, which may call a model.',
+      'Collect and select tests exactly as run does, print one line per test and target (file › title [target] #tag), and exit. Nothing starts: no app process, no engine, no worker. The same files and selection flags (--tag, --exclude-tag, --grep, --target) narrow the selection. With --changed-since, configured test filters run as for run and may call a model. With --since-last-run, no configured test filter runs.',
     )
     .argument('[files...]', FILES_DESCRIPTION)
     .optionsGroup('Selection:')
@@ -1018,6 +1013,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
           'e2e list --shard 2/3',
           'e2e list --reporter json',
           'e2e list --changed-since origin/main',
+          'e2e list --since-last-run',
         ]),
         '',
         docsLine('/reference/cli#e2e-list'),
@@ -1039,6 +1035,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
         if (options.reporter === 'json') output.leaveStdout();
         let pairs: readonly ListedPair[];
         try {
+          const { listSelection } = await import('../run/runner.ts');
           ({ pairs } = await listSelection(
             {
               files,
@@ -1210,9 +1207,10 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
     .command('telemetry')
     .summary('show, enable, or disable anonymous usage telemetry')
     .description(
-      'Print whether anonymous usage telemetry is on, and why not when it is off, or switch it. enable and disable save the choice to the preferences file; E2E_TELEMETRY_DISABLED=1 or DO_NOT_TRACK=1 in the environment overrides it, and E2E_TELEMETRY_DEBUG=1 prints every event to stderr instead of sending it.',
+      'Print whether anonymous usage telemetry is on, and why not when it is off, or switch it. enable and disable save the choice to the preferences file; E2E_TELEMETRY_DISABLED=1 or DO_NOT_TRACK=1 in the environment, or telemetry: false in the project config, overrides it, and E2E_TELEMETRY_DEBUG=1 prints every event to stderr instead of sending it.',
     )
     .addArgument(new Argument('[action]', 'status, enable, or disable').choices(TELEMETRY_ACTIONS).default('status'))
+    .option('--config <path>', 'config file whose telemetry key the status reads (default: the nearest e2e.config.ts, .mts, .js, or .mjs)')
     .addHelpText(
       'after',
       [
@@ -1222,8 +1220,8 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
         docsLine('/telemetry'),
       ].join('\n'),
     )
-    .action((action: TelemetryAction) => {
-      process.exitCode = telemetryCommand(action, telemetry);
+    .action(async (action: TelemetryAction, options: { config?: string }) => {
+      process.exitCode = await telemetryCommand(action, telemetry, { cwd: process.cwd(), config: options.config });
     });
 
   // A session is named as soon as commander turns to a subcommand, before it
@@ -1242,6 +1240,8 @@ export async function main(argv: readonly string[]): Promise<void> {
   // Working on e2e itself is not usage: the CLI run from the repository sends nothing.
   const checkout = runsFromCheckout(import.meta.url);
   const telemetry = new Telemetry({ version, checkout });
+  // Any command that loads the project config honors its `telemetry: false`: run, explore, mcp, list, doctor, cache, ...
+  const stopFollowingConfigs = telemetry.followConfigs();
   const updateCheck = new UpdateCheck({ version, checkout });
   const program = createProgram(version, telemetry, updateCheck);
   try {
@@ -1260,6 +1260,7 @@ export async function main(argv: readonly string[]): Promise<void> {
       telemetry.failSession(classifyError(cause).code);
     }
   } finally {
+    stopFollowingConfigs();
     telemetry.endSession(typeof process.exitCode === 'number' ? process.exitCode : 0);
     // Bounded requests; the deadlines, not the network, decide when the CLI is done.
     await Promise.all([telemetry.flush(), updateCheck.notify()]);
