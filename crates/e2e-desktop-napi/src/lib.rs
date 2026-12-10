@@ -188,6 +188,18 @@ pub async fn launch(options: LaunchOptions) -> Value {
     .await
 }
 
+#[napi(object)]
+pub struct RunningOptions {
+    pub path: Option<String>,
+    pub bundle_id: Option<String>,
+}
+
+/// The copies of an app that run now, for a session that attaches to one rather than launching its own.
+#[napi(ts_return_type = "Promise<Envelope<readonly RunningCopy[]>>")]
+pub async fn running_copies(options: RunningOptions) -> Value {
+    blocking(move || data(launch::running(options.path.as_deref(), options.bundle_id.as_deref())?)).await
+}
+
 /// The windows of a process.
 #[napi(ts_return_type = "Promise<Envelope<readonly RawWindow[]>>")]
 pub async fn list_windows(pid: i32) -> Value {
@@ -200,6 +212,10 @@ pub struct SnapshotOptions {
     pub window_id: String,
     pub max_depth: u32,
     pub interactive: bool,
+    /// Read the items of a long list that are out of view too, after the rest of the window, as far as the node budget
+    /// and the deadline go; without it they are left out and counted (`elided`). The Windows backend reads every item
+    /// it reaches in order, either way.
+    pub offscreen_items: bool,
     pub timeout_ms: f64,
 }
 
@@ -208,8 +224,8 @@ fn window_id(id: &str) -> Outcome<u32> {
 }
 
 #[cfg(target_os = "macos")]
-fn request(pid: i32, max_depth: u32, interactive: bool, deadline: Instant) -> snapshot::Request {
-    snapshot::Request { pid, max_depth: max_depth as usize, interactive, deadline }
+fn request(pid: i32, max_depth: u32, interactive: bool, offscreen_items: bool, deadline: Instant) -> snapshot::Request {
+    snapshot::Request { pid, max_depth: max_depth as usize, interactive, offscreen_items, deadline }
 }
 
 /// One window's accessibility tree.
@@ -219,7 +235,7 @@ pub async fn snapshot(options: SnapshotOptions) -> Value {
     blocking(move || {
         let window = window_id(&options.window_id)?;
         #[cfg(target_os = "macos")]
-        let read = snapshot::snapshot(request(options.pid, options.max_depth, options.interactive, deadline), window);
+        let read = snapshot::snapshot(request(options.pid, options.max_depth, options.interactive, options.offscreen_items, deadline), window);
         #[cfg(windows)]
         let read = snapshot::snapshot(snapshot::Request {
             pid: options.pid,
@@ -249,7 +265,9 @@ pub async fn status_items(options: StatusItemsOptions) -> Value {
     #[cfg(target_os = "macos")]
     {
         let deadline = deadline(options.timeout_ms);
-        blocking(move || data(status_items::snapshot(request(options.pid, options.max_depth, options.interactive, deadline))?)).await
+        // A long list in a status menu or popover leaves its items out of view out of the read, counted, as a window's
+        // does by default.
+        blocking(move || data(status_items::snapshot(request(options.pid, options.max_depth, options.interactive, false, deadline))?)).await
     }
     #[cfg(windows)]
     {

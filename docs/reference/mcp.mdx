@@ -64,6 +64,9 @@ The target a session opens on when `open_session` names none.
 Shows the browser or simulator, when the engine supports it, in every
 session whose `open_session` does not set `headed`.
 
+`--headless` is deprecated: it does nothing, since sessions are headless by
+default, and prints a warning. It is removed no earlier than April 1, 2027.
+
 #### `--max-sessions`
 
 How many sessions may be open at once, 1 through 16. On
@@ -329,7 +332,7 @@ Test lines: 2, 1 failed.
 - Each action or matcher on `screen` waits `timeout` by default. A `timeout`
   in a line's own options replaces it. Without `timeout`, each waits 5000 ms,
   or the config's [`actionTimeout`](/reference/config#actiontimeout) or
-  [`assertionTimeout`](/reference/config#assertiontimeout) when that is
+  [`expect.timeout`](/reference/config#expect-timeout) when that is
   shorter. `app` and the engine's fixture wait as they do in a test.
 - `await import()` takes a Node built-in or a file's absolute path. A
   relative path resolves from e2e's own install, not the project.
@@ -403,8 +406,8 @@ Test line: await screen.getByRole("button", "Sign in").tap();
 No line: `type` or `press` with no target, `press` with `times` over 1,
 `scroll`, `scroll_to` a text, `dismiss_keyboard`, `resize_viewport` (set the
 size with the engine's built-in fixture, `browser.setViewport` on web), `switch_tab`
-and `close_tab` (`browser.tabs()[tab - 1].activate()` and `.close()` on
-web), a `type` or `type_at` the
+and `close_tab` (`activate()` and `close()` on a screen from
+`context.screens()`), a `type` or `type_at` the
 node took through the keyboard, `hover_at` and `drag_at` at bare points
 (no `screen` call repeats them), `type_at` and `press_at` on a point
 where nothing is listed, and a [point tool](#point-tools) called before the
@@ -596,7 +599,12 @@ default, so the session has no credentials, secrets, or project tools.
 ```txt
 open_session {engine: "@e2e-dev/web", app: {url: "http://localhost:3000"}}
 open_session {engine: {package: "@e2e-dev/mobile", options: {platform: "ios"}}, app: {bundleId: "com.example.app"}}
+open_session {engine: "@e2e-dev/desktop", app: {bundleId: "com.apple.calculator"}}
 ```
+
+From `e2e` 0.27.0, the server's instructions tell the agent it can open a
+desktop app this way, so a request such as "open the calculator" reaches `e2e mcp` even
+without the [`desktop-computer-use` skill](/coding-agents#use-a-desktop-app).
 
 To pass options, or to name an export, write `engine` as an object:
 
@@ -770,7 +778,7 @@ On screen, closest to what the locator asked for:
   selects nothing.
 - **What runs.** The test's `beforeAll` hooks, its `test.extend()` fixtures,
   its `beforeEach` hooks, and its body, with the same fixtures, locators,
-  `expect`, `timeout`, `actionTimeout`, and `assertionTimeout` as in a run.
+  `expect`, `timeout`, `actionTimeout`, and `expect.timeout` as in a run.
   The session does not open the app URL or launch the pinned app first; the
   test opens the app itself.
 - **Where it stops.** At the first failure, or at the end of the body. Nothing
@@ -839,7 +847,7 @@ and passes its id to every `tools`, `call`, and `close_session`.
 | `NO_SESSION` | A `session` id that is not open. For a session that is closing or ended, the message says why. |
 | `SESSION_OPEN` | An `open_session` past the limit, or while the server shuts down. |
 | `CONFIG_IN_USE` | An `open_session` on another config while sessions are open, or on a config beside sessions opened with `engine`. |
-| `ENGINE_IN_USE` | A second session on an engine created inside a package. |
+| `ENGINE_IN_USE` | A second session on an engine created inside a package, or a session on an engine another owner in the same process drives, such as a `launch()` host. |
 | `CANCELLED` | An `open_session` the client cancelled or disconnected from, or the server shut down during, once what it started has stopped. |
 
 - A session holds its slot from `open_session` until its attempt has closed,

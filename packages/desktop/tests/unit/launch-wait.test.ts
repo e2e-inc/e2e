@@ -29,6 +29,7 @@ function screen(): ProjectedScreen {
     viewport: { width: 800, height: 600 },
     secureRects: [],
     truncated: false,
+    elided: false,
     cutShort: false,
     timedOut: false,
     rootUnread: false,
@@ -64,13 +65,14 @@ interface ReadStart {
 }
 
 /** A launched app on scripted reads, recording the budget of each read the wait starts. */
-function fakeApp(reads: readonly ScriptedRead[], { foreground = false, inDock = true }: { foreground?: boolean; inDock?: boolean } = {}): { app: LaunchedApp; starts: ReadStart[] } {
+function fakeApp(reads: readonly ScriptedRead[], { foreground = false, attached = false, exited = false, inDock = true }: { foreground?: boolean; attached?: boolean; exited?: boolean; inDock?: boolean } = {}): { app: LaunchedApp; starts: ReadStart[] } {
   const starts: ReadStart[] = [];
   let firstAt: number | undefined;
   let index = 0;
   const app: LaunchedApp = {
     app: 'SpikeForm',
     foreground,
+    attached,
     runningBefore: [],
     async read(budgetMs: number): Promise<WindowsRead> {
       const now = Date.now();
@@ -92,7 +94,7 @@ function fakeApp(reads: readonly ScriptedRead[], { foreground = false, inDock = 
       throw new EngineError('NODE_STALE', 'no window of SpikeForm could be read through accessibility, or each closed while it was read', { retryable: true });
     },
     inDock: () => inDock,
-    exited: () => Promise.resolve(false),
+    exited: () => Promise.resolve(exited),
     screenLocked: () => false,
   };
   return { app, starts };
@@ -315,5 +317,38 @@ describe('windowReadable', () => {
       message:
         'SpikeForm launched, but its window cannot be read through accessibility (a read ran out of time): the last read failed with TIMEOUT (TIMEOUT from the fake). The window may be off screen',
     });
+  });
+
+  it('opens an attached copy that lists no window at once, on an empty screen', async () => {
+    const { app, starts } = fakeApp([{ durationMs: 50, answer: listedNone() }], { attached: true });
+    expect(await waitFor(app)).toBe('opened');
+    expect(starts).toHaveLength(1);
+  });
+
+  it('opens an attached copy with a Dock icon that shows only its status items at once, as one with no window', async () => {
+    const { app, starts } = fakeApp([{ durationMs: 50, answer: statusItems() }], { attached: true });
+    expect(await waitFor(app)).toBe('opened');
+    expect(starts).toHaveLength(1);
+  });
+
+  it('fails an attached copy whose window stays unreadable as a launch does, naming it as running', async () => {
+    const { app, starts } = fakeApp([{ durationMs: 50, answer: unreadable() }], { attached: true });
+    expect(await waitFor(app)).toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: 'SpikeForm runs, but its window cannot be read through accessibility: the last read listed 1 window, 1 unreadable. The window may be off screen',
+    });
+    // The wait's own 10 s, not the open's 15 s budget.
+    expect(starts.at(-1)?.offsetMs).toBeLessThan(10_000);
+  });
+
+  it('says an attached copy quit while the session waited for its window, not that it quit after a launch', async () => {
+    const { app } = fakeApp([{ durationMs: 50, answer: unreadable() }], { attached: true, exited: true });
+    expect(await waitFor(app)).toMatchObject({ code: 'ENGINE_FAILURE', message: 'SpikeForm quit while the session attached to it' });
+  });
+
+  it('fails an attached copy that quit while its windows were listed, rather than open on its empty list', async () => {
+    const { app, starts } = fakeApp([{ durationMs: 50, answer: listedNone() }], { attached: true, exited: true });
+    expect(await waitFor(app)).toMatchObject({ code: 'ENGINE_FAILURE', message: 'SpikeForm quit while the session attached to it' });
+    expect(starts).toHaveLength(1);
   });
 });

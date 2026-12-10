@@ -255,7 +255,7 @@ export type BeforeActionHook = (event: BeforeActionEvent) => void | Promise<void
 export type ActionHook = (event: ActionEvent) => void | Promise<void>;
 
 /** The name `onAction` reports a committed grammar action under, e.g. `tap`, `navigate`, or `dragAt`. */
-export type ActionName = Exclude<RecordedAction['name'], 'tool'>;
+export type ActionName = Exclude<RecordedAction['name'], 'tool' | 'callTool'>;
 
 /**
  * The fields `onAction` adds for an action, by action name; other actions add
@@ -610,9 +610,113 @@ export interface Screen {
    * and the call fails.
    */
   pause(): Promise<void>;
+  /** Keys sent to this screen, to whatever holds focus on it. */
+  readonly keyboard: Keyboard;
 }
 
-export interface Locator extends Omit<Screen, 'tree' | 'debug' | 'pause'> {
+/** Keyboard input to one screen. */
+export interface Keyboard {
+  /** Types plain text into whatever holds focus, as keystrokes. A secret goes through `locator.fill`, which never types it. */
+  type(text: string, options?: ActionOptions): Promise<void>;
+  /** Sends one key or chord: `Enter`, `Escape`, `Shift+Tab`, a character. */
+  press(key: string, options?: ActionOptions): Promise<void>;
+}
+
+/**
+ * A screen of an engine that has more than one: a tab on the web, a window on
+ * Electron and the desktop. Every call goes to this screen, whichever one is
+ * active.
+ */
+export interface WindowScreen extends Screen {
+  /** The title as a user reads it: the document's, or the window's title bar. Rejects once the screen has closed. */
+  title(): Promise<string>;
+  /** Whether the screen has closed. */
+  isClosed(): Promise<boolean>;
+  /** Whether this is the active screen, the one an engine fixture and the agent act on. `false` once it has closed. */
+  isActive(): Promise<boolean>;
+  /** Makes this the active screen, the one an engine fixture and the agent act on. Whether it also comes to the front is the engine's: bidi and Electron bring it there. */
+  activate(): Promise<void>;
+  /** Closes the screen. Idempotent: a screen that has closed stays as it is. */
+  close(): Promise<void>;
+}
+
+/** Picks screens by what a user sees of them. */
+export interface ScreenMatcher {
+  /** A string matches the whole title; a RegExp tests it. */
+  title?: string | RegExp;
+  /** A string matches the whole URL; a RegExp tests it. A screen with no URL, as a desktop window, matches none. */
+  url?: string | RegExp;
+}
+
+/**
+ * One isolated client of the app: a browser context, an app process, a
+ * device. Its `app`, `screen`, and `agent` are the built-in ones, which a
+ * test's `app`, `screen`, and `agent` fixtures are too unless `test.extend`
+ * overrides them: an override replaces the fixture, never the context's.
+ */
+export interface Context {
+  /** `default` for the test's own context. */
+  readonly name: string;
+  /** The name of the config target the context runs on. */
+  readonly target: string;
+  /** App lifecycle of this context. */
+  readonly app: App;
+  /** Agent steps on this context. */
+  readonly agent: Agent;
+  /** The first screen of this context, for the whole test. */
+  readonly screen: Screen;
+  /**
+   * Makes another context of the test on the same target: a second user,
+   * with cookies, storage, and app data of its own, and its own `app`,
+   * `screen`, and `agent`. It gets the target's app as configured, and does
+   * not run the target's `app.command`. It closes with the test, or earlier
+   * through its `close()`. Rejects with `UNSUPPORTED_CAPABILITY` on an engine
+   * that cannot host a second one, and outside a test.
+   */
+  create(options: ContextOptions): Promise<this>;
+  /** Closes a context `create()` made, and cancels the calls still running on it. Idempotent. The test's own context closes with the test, and throws here. */
+  close(): Promise<void>;
+}
+
+/** What `context.create()` takes. */
+export interface ContextOptions {
+  /**
+   * What the context is called: its steps in the report, its video, and its
+   * agent's recordings carry it. 1 through 64 ASCII letters, numbers, "_", "-", or ".", unique among the test's open contexts by more than case.
+   * Never `default`, `video`, or `launch-<n>`, in any letter case.
+   */
+  name: string;
+  /**
+   * A session a setup test saved, which the context starts from. The test
+   * lists it in its `sessions` option, so that setup runs first. Without
+   * it the context starts signed out.
+   */
+  session?: string;
+}
+
+/** The context of an engine with more than one screen: the web, Electron, and the desktop. `S` is the engine's screen. */
+export interface WindowContext<S extends WindowScreen = WindowScreen> extends Context {
+  readonly screen: S;
+  /** The open screens: `screen` first while it is open, then the others in the order they opened; with `match`, only the ones it picks. */
+  screens(match?: ScreenMatcher): Promise<readonly S[]>;
+  /**
+   * Runs `trigger` and resolves with the screen it opened: a popup, a new
+   * window. The new screen does not become the active one, and `screen`
+   * stays the first. Rejects with `ACTION_FAILED` when none opens in time.
+   * `timeout` runs from the call and never cuts `trigger` short, whose
+   * calls keep their own timeouts: once `trigger` resolves, the screen is
+   * looked for at least once, and waited for only for what is left.
+   */
+  waitForScreen(trigger: () => Promise<void>, options?: ActionOptions): Promise<S>;
+  /**
+   * Resolves with the first open screen `match` picks, waiting for one to
+   * open: for a screen the app opens on its own. It does not become the
+   * active one. Rejects with `ACTION_FAILED` when none is open in time.
+   */
+  waitForScreen(match: ScreenMatcher, options?: ActionOptions): Promise<S>;
+}
+
+export interface Locator extends Omit<Screen, 'tree' | 'debug' | 'pause' | 'keyboard'> {
   /** Taps exactly one matching actionable node, `count` times in a row; with `position`, taps that point of its box once it is in view, with no other actionability check. */
   tap(options?: TapOptions): Promise<void>;
   /** Alias of tap. */
@@ -892,16 +996,18 @@ export interface TestFixtures {
   readonly agent: Agent;
   /** App lifecycle: open, restart, clear state, back, screenshot, recording. */
   readonly app: App;
-  /** Semantic queries and the actions on their matches. */
+  /** Semantic queries and the actions on their matches, on the first screen of the test's context for the whole test. */
   readonly screen: Screen;
+  /** The test's own context: its `app`, `screen`, and `agent`, and on an engine with tabs or windows, its other screens. */
+  readonly context: Context;
   /** The target's platform label: `web`, `ios`, `android`, or an engine's own string. */
   readonly platform: string;
   /** HTTP calls, each one a step; a path resolves against the app URL. */
   readonly request: APIRequest;
   /**
-   * Values yielded by the config's `services`, keyed by name. Each worker, each
-   * `e2e mcp` session, and each `openHost` host receives a copy of the data
-   * (sessions on one host share the same copy). Each function becomes an async
+   * Values yielded by the config's `services`, keyed by name. Each worker and
+   * each `e2e mcp` session receives a copy of the data. Each function becomes
+   * an async
    * function called in the process that started the services.
    */
   readonly services: Readonly<Record<string, unknown>>;
@@ -941,6 +1047,12 @@ export interface TestOptions {
   targets?: readonly string[];
   /** Session a setup test saved, restored before the body runs. */
   session?: string;
+  /**
+   * Sessions setup tests saved that the test starts more contexts from, with
+   * `context.create({ name, session })`. Their setup tests run first, as the
+   * one of `session` does. Innermost wins.
+   */
+  sessions?: readonly string[];
   /** Extra context for agent steps; layers are concatenated outermost first. */
   agentContext?: string;
   /**
@@ -986,7 +1098,7 @@ export interface DescribeConfigureOptions {
   parallel?: boolean;
 }
 
-export interface SetupOptions extends Omit<TestOptions, 'session' | 'only' | 'skip' | 'fail' | 'agent'> {
+export interface SetupOptions extends Omit<TestOptions, 'session' | 'sessions' | 'only' | 'skip' | 'fail' | 'agent'> {
   /** Session names this setup test MUST save. */
   sessions: readonly string[];
   /** A setup test runs once per target, so it pins at most one agent. */
@@ -1205,12 +1317,11 @@ export interface TestAPI<Fixtures = TestFixtures, Worker = WorkerFixtures> exten
    *     await screen.getByTestId('login_button').tap();
    *   });
    *
-   * In a `beforeAll` or `afterAll` hook, a worker fixture, or an
-   * `openHost()` session, `body` just runs, and no report gets a step for
-   * `title`. A call from work its phase left running, such as a body or
-   * hook past its timeout, is `CANCELLED`. Any other call outside a running
-   * test, hook, fixture, or `openHost()` session, such as one at collection,
-   * is `COLLECTION_ERROR`.
+   * In a `beforeAll` or `afterAll` hook or a worker fixture, `body` just
+   * runs, and no report gets a step for `title`. A call from work its phase
+   * left running, such as a body or hook past its timeout, is `CANCELLED`.
+   * Any other call outside a running test, hook, or fixture, such as one at
+   * collection, is `COLLECTION_ERROR`.
    */
   step<T>(title: string, body: () => T | Promise<T>): Promise<T>;
   /** Registers one focused local test. CI rejects focused tests. */
@@ -1567,7 +1678,7 @@ export type SoftValueExpectation<T> = Omit<ValueExpectation<T>, 'toMatchSchema' 
 };
 
 export interface PollOptions {
-  /** Deadline in milliseconds. Default `config.expect.timeout` in an e2e test, suite hook, or `openHost()` session, else 5000. */
+  /** Deadline in milliseconds. Default `config.expect.timeout` in an e2e test or suite hook, else 5000. */
   timeout?: number;
   /**
    * Pause between reads in milliseconds.
@@ -1582,15 +1693,15 @@ export interface PollOptions {
 
 export type PassOptions = {
   /**
-   * Timeout in milliseconds. In `config.expect.toPass` it defaults to 0: only the test, hook, or session deadline applies.
-   * On a call it defaults to the configured value when an e2e test, suite hook, or `openHost()` session
-   * supplies it, else 0. With none of them active, 0 is `INVALID_CONFIG`.
+   * Timeout in milliseconds. In `config.expect.toPass` it defaults to 0: only the test or hook deadline applies.
+   * On a call it defaults to the configured value when an e2e test or suite hook
+   * supplies it, else 0. With neither active, 0 is `INVALID_CONFIG`.
    */
   timeout?: number;
   /**
    * Pauses between tries in milliseconds. The last pause is repeated. In `config.expect.toPass` they default to
-   * [100, 250, 500, 1000]. On a call they default to the configured value when an e2e test, suite hook,
-   * or `openHost()` session supplies it, else [100, 250, 500, 1000].
+   * [100, 250, 500, 1000]. On a call they default to the configured value when an e2e test or suite hook
+   * supplies it, else [100, 250, 500, 1000].
    */
   intervals?: readonly number[];
 };
@@ -1724,8 +1835,8 @@ export interface CommandConfig<Services = Readonly<Record<string, unknown>>> {
   /**
    * Added to the inherited set, with `{port}` expanded in values. An `env`
    * function is called after services start and before any app commands start.
-   * The call happens one time per run in `e2e run` and `e2e explore`, one time
-   * per session in `e2e mcp`, and one time per host in `openHost`. The function
+   * The call happens one time per run in `e2e run` and `e2e explore`, and one
+   * time per session in `e2e mcp`. The function
    * still runs when `reuseExisting` is set and a process is already running.
    * The running process doesn't get the returned variables, and a notice is
    * printed. The function receives the same `services` object tests get. The
@@ -2173,9 +2284,15 @@ export interface ProjectConfig<Services = Readonly<Record<string, unknown>>> {
   launchTimeout?: number;
   /** Budget of every engine operation in milliseconds; default 30000. */
   actionTimeout?: number;
-  /** The older spelling of `expect.timeout`. Setting both is `INVALID_CONFIG`. */
+  /**
+   * The older spelling of `expect.timeout`. Setting both is `INVALID_CONFIG`.
+   * @deprecated Use `expect.timeout`.
+   */
   assertionTimeout?: number;
-  /** The older spelling of `expect.toPass`. Setting both is `INVALID_CONFIG`. */
+  /**
+   * The older spelling of `expect.toPass`. Setting both is `INVALID_CONFIG`.
+   * @deprecated Use `expect.toPass`.
+   */
   toPass?: PassOptions;
   /** Defaults of the `expect` matchers. */
   expect?: ExpectConfig;

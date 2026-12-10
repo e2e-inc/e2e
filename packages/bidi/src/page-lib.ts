@@ -12,28 +12,17 @@
 
 import type { BidiConnection } from './protocol/connection.ts';
 import { activeUnder, nextFrame, nodeOp, type NodeOps } from './in-page/node-ops.ts';
-import { placeMasks, readSemanticsFunction, REGISTRY_KEY, removeMasks, type MaskState, type RawObservedNode, type SemanticMode } from '@e2e-dev/dom';
-
-/** Where the preload script records closed shadow roots; the reader and the masks repeat the literal. */
-const CLOSED_SHADOW_ROOTS_KEY = 'e2e.closedShadowRoots';
-
-/**
- * The preload script every page of an attempt runs before its own scripts:
- * it keeps each closed shadow root reachable for the reader and the masks,
- * in a WeakMap keyed by host that the page cannot enumerate.
- */
-const CLOSED_SHADOW_PRELOAD = `() => {
-  const key = Symbol.for(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)});
-  if (Object.prototype.hasOwnProperty.call(globalThis, key)) return;
-  const roots = new WeakMap();
-  Object.defineProperty(globalThis, key, { value: roots, enumerable: false, configurable: false, writable: false });
-  const attachShadow = Element.prototype.attachShadow;
-  Element.prototype.attachShadow = function (init) {
-    const root = attachShadow.call(this, init);
-    if (root.mode === 'closed') roots.set(this, root);
-    return root;
-  };
-}`;
+import {
+  CLOSED_SHADOW_ROOTS_KEY,
+  placeMasks,
+  READER_INIT_SCRIPTS,
+  readSemanticsFunction,
+  REGISTRY_KEY,
+  removeMasks,
+  type MaskState,
+  type RawObservedNode,
+  type SemanticMode,
+} from '@e2e-dev/dom';
 
 /**
  * Registers the scripts every page of `userContext` runs before its own. The
@@ -41,7 +30,7 @@ const CLOSED_SHADOW_PRELOAD = `() => {
  * that reads a page as the engine does, so a script added here reaches both.
  */
 export async function installPreloadScripts(connection: BidiConnection, userContext: string): Promise<void> {
-  await connection.send('script.addPreloadScript', { functionDeclaration: CLOSED_SHADOW_PRELOAD, userContexts: [userContext] });
+  for (const script of READER_INIT_SCRIPTS) await connection.send('script.addPreloadScript', { functionDeclaration: `() => { ${script} }`, userContexts: [userContext] });
 }
 
 /** The library's entries, by name, with the arguments each takes and what it answers. */
@@ -171,16 +160,22 @@ const LIBRARY = `(() => {
   const REF_KEY = Symbol.for('e2e.observation.ref');
   return {
     read(options, selectors) {
-      const read = readSemantics(document.documentElement, { ...options, registry: ${JSON.stringify(REGISTRY_KEY)} });
-      const selected = {};
-      const invalid = {};
+      // No prototype: __proto__ is a selector too, and an entry like any other.
+      const matched = Object.create(null);
+      const invalid = Object.create(null);
+      const keep = new Set();
       for (const selector of selectors) {
         try {
-          selected[selector] = queryAll(selector).map((el) => el[REF_KEY]).filter((id) => id !== undefined);
+          matched[selector] = queryAll(selector);
+          for (const el of matched[selector]) keep.add(el);
         } catch (error) {
           invalid[selector] = error instanceof Error ? error.message : String(error);
         }
       }
+      const read = readSemantics(document.documentElement, { ...options, registry: ${JSON.stringify(REGISTRY_KEY)}, keep });
+      const listed = new Set(read.ids);
+      const selected = Object.create(null);
+      for (const selector in matched) selected[selector] = matched[selector].map((el) => el[REF_KEY]).filter((id) => listed.has(id));
       const meta = {
         nodes: read.nodes,
         ids: read.ids,

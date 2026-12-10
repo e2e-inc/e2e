@@ -536,19 +536,6 @@ describe('e2e run argument parsing', () => {
     expect(written(stderrSpy)).toContain('write --trace=<mode>, or put test files before --trace');
   });
 
-  it('refuses the removed --artifacts, mapping it to --output of its parent', async () => {
-    for (const command of ['run', 'explore']) {
-      runMock.mockClear();
-      process.exitCode = undefined;
-      stderrSpy.mockClear();
-      await invoke(command, '--artifacts', 'out/artifacts');
-      expect(runMock).not.toHaveBeenCalled();
-      expect(process.exitCode).toBe(2);
-      expect(written(stderrSpy)).toContain('--artifacts was removed: write --output out instead');
-      expect(written(stderrSpy)).toContain('must be a directory inside the project, not its root');
-    }
-  });
-
   it('propagates the run outcome exit code', async () => {
     runMock.mockResolvedValue({ exitCode: 3, report: sampleReport() });
     await invoke('run');
@@ -774,7 +761,7 @@ describe('e2e init argument parsing', () => {
   it.each([
     [['--engine', 'playwright'], 'error: --engine: unknown engine "playwright"; expected web, mobile, electron, desktop'],
     [['--engine', 'none'], 'error: --engine: unknown engine "none"; expected web, mobile, electron, desktop'],
-    [['--gateway', 'anthropic'], 'Allowed choices are vercel, openrouter, openai-compatible, chatgpt, copilot, opencode-console, grok, none.'],
+    [['--gateway', 'anthropic'], 'Allowed choices are vercel, openrouter, openai-compatible, claude-code, codex, chatgpt, copilot, opencode-console, grok, none.'],
     [['--example'], 'error: --example without a name asks which example, and --yes skips the prompts; name one of with-vite'],
     [['--example', 'my-app'], 'unknown example "my-app"; expected with-vite'],
     [['--example', 'my-app'], 'A directory goes before --example'],

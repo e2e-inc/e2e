@@ -6,7 +6,7 @@ import { isKeyModifier, KEY_MODIFIERS, SCROLL_EDGES, type KeyModifier, type Scro
 import type { LocatorAction, LocatorExpression, Observation, SemanticNode } from '../engine/surface.ts';
 import { locatorBrand } from '../internal/brands.ts';
 import { isSecret } from '../secrets.ts';
-import { TestError } from '../internal/errors.ts';
+import { TestError, withHint } from '../internal/errors.ts';
 import { isPercentage, requireFinitePoint } from '../internal/geometry.ts';
 import { isCheckable, isValueControl } from '../internal/roles.ts';
 import { isPlainObject, rejectUnknownOptions } from '../internal/options.ts';
@@ -17,6 +17,7 @@ import type {
   ActionOptions,
   ClickOptions,
   FilePayload,
+  Keyboard,
   LongPressOptions,
   Locator,
   Momentum,
@@ -337,6 +338,32 @@ class ScreenImpl implements Screen {
     );
   }
 
+  get keyboard(): Keyboard {
+    const { engine, steps } = this.context;
+    return {
+      type: (text, options) => {
+        if (isSecret(text)) throw new TestError('INVALID_ARGUMENT', 'keyboard.type takes a plain string; a Secret goes through locator.fill, which never types it as keystrokes');
+        if (typeof text !== 'string') throw new TestError('INVALID_ARGUMENT', 'keyboard.type requires a string');
+        rejectUnknownOptions('keyboard.type', options, ['timeout']);
+        return steps.run('screen', 'keyboard.type', `${text.length} chars`, () => engine.typeText(text, options?.timeout));
+      },
+      press: (key, options) => {
+        if (typeof key !== 'string') throw new TestError('INVALID_ARGUMENT', 'keyboard.press requires a key such as "Enter" or "Shift+Tab"');
+        rejectUnknownOptions('keyboard.press', options, ['timeout']);
+        return steps.run('screen', 'keyboard.press', key, () => engine.pressKey(key, options?.timeout));
+      },
+      // Only where the engine has an on-screen keyboard to hide; a device engine types it as part of its keyboard.
+      ...(engine.session.verbs.has('dismissKeyboard')
+        ? {
+            dismiss: (options?: ActionOptions): Promise<void> => {
+              rejectUnknownOptions('keyboard.dismiss', options, ['timeout']);
+              return steps.run('screen', 'keyboard.dismiss', '', () => engine.dismissKeyboard(options?.timeout));
+            },
+          }
+        : {}),
+    };
+  }
+
   tree(options?: ActionOptions): Promise<string> {
     return this.readTree('screen.tree', options);
   }
@@ -392,13 +419,30 @@ export function ownedLocator(context: ScreenContext, candidate: unknown, api: st
   if (internals === undefined) {
     throw new TestError('INVALID_LOCATOR', `${api} requires an e2e locator`);
   }
-  if (internals.context.engine.session !== context.engine.session) {
+  // A locator that names no screen (an engine fixture's, on the active one) goes with any screen of the session.
+  const [given, own] = [internals.context.engine.screen, context.engine.screen];
+  if (internals.context.engine.session !== context.engine.session || (given !== undefined && own !== undefined && given !== own)) {
     throw new TestError(
       'INVALID_LOCATOR',
-      `${api} requires a locator made by this screen; the one given belongs to another target's screen or another engine session`,
+      `${api} requires a locator made by this screen; the one given belongs to another screen, another target, or another engine session`,
     );
   }
   return internals;
+}
+
+/**
+ * `candidate`'s expression, checked as `ownedLocator` checks it, with the
+ * context a locator built from it and `context`'s own resolves on: `context`
+ * itself, or `context` on `candidate`'s screen when only `candidate` names
+ * one. A locator that names no screen goes with any, so the combination reads
+ * where its pinned part reads, as `pinned.locator(selector)` would, and never
+ * applies that part's expression to the active screen instead.
+ */
+export function joinedLocator(context: ScreenContext, candidate: unknown, api: string): LocatorInternals {
+  const { expression, context: given } = ownedLocator(context, candidate, api);
+  const screen = given.engine.screen;
+  if (screen === undefined || context.engine.screen !== undefined) return { expression, context };
+  return { expression, context: { ...context, engine: context.engine.onScreen(screen) } };
 }
 
 class LocatorImpl extends ScreenImpl implements Locator {
@@ -414,6 +458,11 @@ class LocatorImpl extends ScreenImpl implements Locator {
 
   private get label(): string {
     return describeExpression(this.expression);
+  }
+
+  /** Keys go to whatever holds focus on a screen, so a locator's would not go to its element. */
+  override get keyboard(): never {
+    throw new TestError('INVALID_ARGUMENT', 'a locator has no keyboard: screen.keyboard sends keys to whatever holds focus, and locator.press() and locator.fill() send them to this element');
   }
 
   private action(api: string, body: () => Promise<void>): Promise<void> {
@@ -743,6 +792,7 @@ class LocatorImpl extends ScreenImpl implements Locator {
       const { engine } = this.context;
       const deadline = engine.deadline(options?.timeout);
       const samples = new SampleHistory('waitFor', (text) => engine.redact(text));
+      let absent = false;
       await samples.record(engine, () =>
         pollReads({
           deadline,
@@ -752,11 +802,12 @@ class LocatorImpl extends ScreenImpl implements Locator {
           evaluate: async (reads) => {
             const { node, stale } = await engine.tryRead(this.expression, reads, ABSENCE_STATES.has(state) ? 'empty' : 'wait');
             if (stale) return undefined;
+            absent = node === null;
             samples.add(node === null ? 'absent' : isNodeVisible(node) ? 'visible' : 'hidden');
             return inWaitForState(node, state);
           },
-          onTimeout: (cause) =>
-            new TestError('LOCATOR_NOT_FOUND', `locator did not become ${state}: ${this.label}`, {
+          onTimeout: async (cause) =>
+            new TestError('LOCATOR_NOT_FOUND', withHint(`locator did not become ${state}: ${this.label}`, absent ? await engine.missHint() : ''), {
               details: locatorDetails(this.expression, deadline.elapsed()),
               ...(cause === undefined ? {} : { cause }),
             }),
@@ -768,23 +819,23 @@ class LocatorImpl extends ScreenImpl implements Locator {
   filter(options: { hasText?: TextMatch; hasNotText?: TextMatch; has?: Locator; hasNot?: Locator }): Locator {
     rejectUnknownOptions('filter', options, ['hasText', 'hasNotText', 'has', 'hasNot'], 'INVALID_LOCATOR');
     const { hasText, hasNotText, has, hasNot } = options ?? {};
-    const hasExpression = has === undefined ? undefined : this.ownLocator(has, 'filter({ has })').expression;
-    const hasNotExpression =
-      hasNot === undefined ? undefined : this.ownLocator(hasNot, 'filter({ hasNot })').expression;
+    const hasPart = has === undefined ? undefined : joinedLocator(this.context, has, 'filter({ has })');
+    const hasNotPart =
+      hasNot === undefined ? undefined : joinedLocator(hasPart?.context ?? this.context, hasNot, 'filter({ hasNot })');
     return new LocatorImpl(
-      this.context,
+      hasNotPart?.context ?? hasPart?.context ?? this.context,
       filterExpression(this.expression, {
         ...(hasText !== undefined ? { hasText } : {}),
         ...(hasNotText !== undefined ? { hasNotText } : {}),
-        ...(hasExpression !== undefined ? { has: hasExpression } : {}),
-        ...(hasNotExpression !== undefined ? { hasNot: hasNotExpression } : {}),
+        ...(hasPart !== undefined ? { has: hasPart.expression } : {}),
+        ...(hasNotPart !== undefined ? { hasNot: hasNotPart.expression } : {}),
       }),
     );
   }
 
   or(other: Locator): Locator {
-    const right = this.ownLocator(other, 'or').expression;
-    return new LocatorImpl(this.context, { kind: 'union', left: this.expression, right });
+    const right = joinedLocator(this.context, other, 'or');
+    return new LocatorImpl(right.context, { kind: 'union', left: this.expression, right: right.expression });
   }
 
   first(): Locator {
