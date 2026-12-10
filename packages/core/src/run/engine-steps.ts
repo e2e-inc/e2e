@@ -39,7 +39,11 @@ export function engineStepFactory(environment: Pick<AttemptEnvironment, 'steps' 
           () => new TestError('CANCELLED', `${name} cancelled`),
         );
         const bounded = timeoutMs === false ? pending : withTimeout(pending, timeoutMs, () => new TestError('ACTION_FAILED', `${name} exceeded its timeout of ${timeoutMs}ms`));
-        return bounded.finally(done);
+        return bounded.then((result) => {
+          const viewport = options.viewport?.(...args);
+          if (viewport !== undefined) environment.steps.attachViewport(viewport);
+          return result;
+        }).finally(done);
       }, { verifies: options.verifies ?? kind === 'assertion' });
     };
   };

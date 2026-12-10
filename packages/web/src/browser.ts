@@ -1186,7 +1186,7 @@ export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactor
       }
       return surface.guard(call, 'clearCookies', () => surface.requireContext().clearCookies(options));
     }),
-    setViewport: step({ name: 'context.setViewport' }, (call, size: { width: number; height: number }) =>
+    setViewport: step({ name: 'context.setViewport', viewport: (size) => ({ width: size.width, height: size.height, scale: 1 }) }, (call, size: { width: number; height: number }) =>
       surface.guard(call, 'setViewport', () => surface.setViewport(size))),
     emulateMedia: step({ name: 'context.emulateMedia', label: (media) => mediaLabel(media) }, async (call, media: WebMedia) => {
       if (typeof media !== 'object' || media === null) {

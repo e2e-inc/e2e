@@ -305,6 +305,11 @@ test('a viewport set before the first navigation holds through app.open', async 
   if (cleared !== 390) throw new Error('innerWidth after clearState ' + cleared);
 });
 
+test('record the viewport after a successful resize', async ({ context }) => {
+  await context.setViewport({ width: 640, height: 480 });
+  await expect(context.setViewport({ width: -1, height: 480 })).rejects.toThrow('whole, non-negative pixels');
+});
+
 test('a viewport set before the first navigation opens no page', async ({ screen, context }) => {
   await context.setViewport({ width: 390, height: 600 });
   await screen.getByTestId('items').tap({ timeout: 200 });
@@ -642,6 +647,16 @@ describe('web platform integration', () => {
     const triggerMs = Number(timing?.[2]);
     // The trigger sleeps 200ms; a timer can fire a millisecond or two early.
     expect(triggerMs).toBeGreaterThanOrEqual(190);
+  });
+
+  it('records the viewport only when the resize succeeds', () => {
+    const result = resultByTitle(outcome, 'record the viewport after a successful resize');
+    expect(result.status).toBe('passed');
+    const resizes = result.attempts[0]!.steps.filter((step) => step.api === 'context.setViewport');
+    expect(resizes.map(({ status, viewport }) => [status, viewport])).toEqual([
+      ['passed', { width: 640, height: 480, scale: 1 }],
+      ['failed', undefined],
+    ]);
   });
 
   it('sets a viewport before the first navigation without opening a page', () => {
