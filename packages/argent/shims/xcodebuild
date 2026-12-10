@@ -43,7 +43,8 @@ const REAL_XCODEBUILD = env.ARGENT_REAL_XCODEBUILD || '/usr/bin/xcodebuild';
 
 const log = (line) => {
   process.stdout.write(`argent-xcodebuild: ${line}\n`);
-  if (env.ARGENT_SHIM_LOG) appendFileSync(env.ARGENT_SHIM_LOG, `${new Date().toISOString()} xcodebuild[${process.pid}] ${line}\n`);
+  // The lease directory, and the log in it, may be gone by now.
+  if (env.ARGENT_SHIM_LOG) try { appendFileSync(env.ARGENT_SHIM_LOG, `${new Date().toISOString()} xcodebuild[${process.pid}] ${line}\n`); } catch { /* no log */ }
 };
 if (!env.ARGENT_XCODEBUILD_JANITOR) log(`argv: ${process.argv.slice(2).join(' ')}`);
 
@@ -108,7 +109,7 @@ function buildFromRelease(args) {
 }
 
 function argentCloud(args, options = {}) {
-  const result = spawnSync(ARGENT_CLOUD, args, { argv0: 'argent-cloud', encoding: 'utf8', env: { ...env, ...options.env }, timeout: options.timeoutMs ?? 300_000, maxBuffer: 64 * 1024 * 1024 });
+  const result = spawnSync(ARGENT_CLOUD, args, { encoding: 'utf8', env: { ...env, ...options.env }, timeout: options.timeoutMs ?? 300_000, maxBuffer: 64 * 1024 * 1024 });
   if (result.status !== 0 && !options.allowFailure) {
     throw new Error(`argent-cloud ${args.join(' ')} failed (${result.status ?? result.signal ?? result.error?.message}): ${(result.stderr || result.stdout || '').trim()}`);
   }
@@ -144,6 +145,17 @@ function released() {
   return dir !== undefined && (!existsSync(dir) || existsSync(path.join(dir, 'released')));
 }
 
+/** The command line of `pid`, or undefined once it has exited. */
+function commandOf(pid) {
+  try {
+    if (process.platform === 'linux') return readFileSync(`/proc/${pid}/cmdline`, 'utf8').replaceAll('\0', ' ');
+    const result = spawnSync('ps', ['-ww', '-o', 'command=', '-p', String(pid)], { encoding: 'utf8' });
+    return result.status === 0 ? result.stdout : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Undoes what the state file records: the tunnel, the runner, the log stream. Idempotent. */
 function cleanup(statePath) {
   if (!existsSync(statePath)) return;
@@ -152,14 +164,18 @@ function cleanup(statePath) {
   // so a janitor that finds the shim killed mid-teardown redoes all of it.
   if (current.tunnel && !released()) argentCloud(['forward', 'stop', String(current.tunnel)], { allowFailure: true, timeoutMs: 20_000 });
   if (current.launched && !released()) argentCloud(['simctl', 'terminate', current.udid, current.runnerBundleId], { allowFailure: true, timeoutMs: 20_000 });
-  if (current.stream) try { process.kill(current.stream, 'SIGTERM'); } catch { /* already gone */ }
+  // Only while that pid is still the stream: a shim killed after it exited left its pid in the state.
+  if (current.stream && commandOf(current.stream)?.includes('AGENT_DEVICE_RUNNER_')) try { process.kill(current.stream, 'SIGTERM'); } catch { /* already gone */ }
   rmSync(current.work, { recursive: true, force: true });
 }
 
 // Janitor mode: agent-device stops the runner by killing this process group, which can be a SIGKILL.
 // A detached copy waits for the shim to die and repeats the teardown it may not have finished.
 if (env.ARGENT_XCODEBUILD_JANITOR) {
-  const [watched, statePath] = env.ARGENT_XCODEBUILD_JANITOR.split(':');
+  // The state path may hold ':' (a TMPDIR's); the pid does not.
+  const split = env.ARGENT_XCODEBUILD_JANITOR.indexOf(':');
+  const watched = env.ARGENT_XCODEBUILD_JANITOR.slice(0, split);
+  const statePath = env.ARGENT_XCODEBUILD_JANITOR.slice(split + 1);
   const timer = setInterval(() => {
     try { process.kill(Number(watched), 0); } catch {
       clearInterval(timer);
@@ -171,6 +187,8 @@ if (env.ARGENT_XCODEBUILD_JANITOR) {
 }
 
 async function main() {
+  // Read now: once the daemon that started this exits, this is reparented, and the parent then is init.
+  const parent = process.ppid;
   const args = process.argv.slice(2);
   const xctestrunPath = argValue(args, '-xctestrun');
   if (!args.includes('test-without-building') || !xctestrunPath) delegate();
@@ -198,7 +216,7 @@ async function main() {
   // In the lease directory, which release removes even if this shim and its janitor are killed first.
   const work = mkdtempSync(path.join(env.ARGENT_LEASE_DIR || tmpdir(), 'argent-xcodebuild-'));
   // pid and janitor: release waits for these before it stops the session's argent-cloud daemon.
-  const state = { pid: process.pid, janitor: undefined, work, udid, runnerBundleId, tunnel: undefined, stream: undefined, staged: undefined, launched: false };
+  const state = { pid: process.pid, janitor: undefined, work, udid, runnerBundleId, tunnel: undefined, stream: undefined, launched: false };
   const statePath = path.join(work, 'state.json');
   // Written aside and renamed over: a shim killed mid-write never leaves a truncated state for its readers.
   const saveState = () => {
@@ -231,7 +249,9 @@ async function main() {
       log(`installing ${path.basename(app)} on ${udid}`);
       argentCloud(['simctl', 'install', udid, app]);
     }
-    const apps = JSON.parse(spawnSync('plutil', ['-convert', 'json', '-o', '-', '-'], { input: argentCloud(['simctl', 'listapps', udid]).stdout, encoding: 'utf8' }).stdout);
+    const converted = spawnSync('plutil', ['-convert', 'json', '-o', '-', '-'], { input: argentCloud(['simctl', 'listapps', udid]).stdout, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    if (converted.status !== 0) throw new Error(`cannot read the apps on ${udid}: ${(converted.stderr || converted.error?.message || '').trim()}`);
+    const apps = JSON.parse(converted.stdout);
     const remoteRunner = apps[runnerBundleId]?.Path;
     const remoteTarget = apps[targetBundleId]?.Path;
     if (!remoteRunner || !remoteTarget) throw new Error(`the runner apps are not on ${udid} after install`);
@@ -251,8 +271,12 @@ async function main() {
 
     const streamLog = path.join(work, 'runner.log');
     const out = openSync(streamLog, 'a');
-    const stream = spawn(ARGENT_CLOUD, ['spawn', udid, '--', 'log', 'stream', '--level', 'info', '--style', 'compact', '--predicate', `process == "${runnerProcess}" AND eventMessage CONTAINS "AGENT_DEVICE_RUNNER_"`], { argv0: 'argent-cloud', stdio: ['ignore', out, out], env });
+    const stream = spawn(ARGENT_CLOUD, ['spawn', udid, '--', 'log', 'stream', '--level', 'info', '--style', 'compact', '--predicate', `process == "${runnerProcess}" AND eventMessage CONTAINS "AGENT_DEVICE_RUNNER_"`], { stdio: ['ignore', out, out], env });
     closeSync(out);
+    stream.once('error', (error) => {
+      log(`the runner's log stream did not start: ${error.message}`);
+      stop(1);
+    });
     state.stream = stream.pid;
     saveState();
     // A pid freed when the stream exits may be reused: from then on the teardown has no stream to stop.
@@ -292,6 +316,7 @@ async function main() {
         },
       });
       for (let second = 0; second < STARTUP_SECONDS; second++) {
+        if (state.stream === undefined) throw new Error(`the runner's log stream exited:\n${readFileSync(streamLog, 'utf8').split('\n').slice(-15).join('\n')}`);
         const seen = readFileSync(streamLog, 'utf8').slice(offset);
         if (seen.includes('AGENT_DEVICE_RUNNER_LISTENER_READY')) { remotePort = port; break; }
         if (seen.includes('AGENT_DEVICE_RUNNER_LISTENER_FAILED')) { log(`the runner could not listen on ${port}; trying another port`); break; }
@@ -316,7 +341,6 @@ async function main() {
     log(`runner ready: 127.0.0.1:${localPort} -> ${udid} 127.0.0.1:${remotePort}`);
 
     // Serve until stopped. The daemon that started this owns it; outlive it and nothing will stop us.
-    const parent = process.ppid;
     setInterval(() => {
       try { process.kill(parent, 0); } catch { log('parent exited'); stop(0); }
     }, 1000);
@@ -330,12 +354,13 @@ async function main() {
 function xctestConfiguration({ testBundle, targetApp, targetBundleId, module }) {
   const xml = (value) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
   const template = readFileSync(new URL('xctestconfiguration.plist', import.meta.url), 'utf8');
+  // Replacer functions: a replacement string would read `$&` and the like in a path as patterns.
   return template
-    .replace('__TEST_BUNDLE_URL__', xml(pathToFileURL(testBundle).href))
-    .replace('__TARGET_APP_PATH__', xml(targetApp))
-    .replace('__TARGET_BUNDLE_ID__', xml(targetBundleId))
-    .replace('__MODULE_NAME__', xml(module))
-    .replace('__SESSION_UUID__', randomBytes(16).toString('base64'));
+    .replace('__TEST_BUNDLE_URL__', () => xml(pathToFileURL(testBundle).href))
+    .replace('__TARGET_APP_PATH__', () => xml(targetApp))
+    .replace('__TARGET_BUNDLE_ID__', () => xml(targetBundleId))
+    .replace('__MODULE_NAME__', () => xml(module))
+    .replace('__SESSION_UUID__', () => randomBytes(16).toString('base64'));
 }
 
 function sleep(ms) {

@@ -33,6 +33,23 @@ it('leaves alone a process that took over the pid of a daemon.json, which is not
   }
 });
 
+it('leaves alone an agent-device daemon that took over the pid of a daemon.json, started for another lease', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'argent-daemon-'));
+  roots.push(root);
+  const { daemon, child } = await fakeDaemon(root, 'now', path.join(root, 'other-lease', 'state'));
+  const recorder = await child();
+  try {
+    await mkdir(path.join(root, 'state'));
+    await writeFile(path.join(root, 'state', 'daemon.json'), JSON.stringify({ pid: daemon.pid }));
+    await stopDaemon(path.join(root, 'state'), { ...process.env, HOME: root }, new AbortController().signal).catch(() => {});
+    expect(running(daemon.pid!)).toBe(true);
+    expect(running(recorder)).toBe(true);
+  } finally {
+    daemon.kill('SIGKILL');
+    try { process.kill(recorder, 'SIGKILL'); } catch { /* gone */ }
+  }
+});
+
 it('signals no process that took over the daemon\'s pid after the daemon was identified', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'argent-daemon-'));
   roots.push(root);
@@ -46,6 +63,7 @@ it('signals no process that took over the daemon\'s pid after the daemon was ide
   vi.mocked(readFile).mockImplementation(async (file) => {
     if (file === `/proc/${pid}/stat`) return `${pid} (node) S 1 ${pid} ${pid} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 ${starts++ === 0 ? 100 : 200} 0`;
     if (file === `/proc/${pid}/cmdline`) return 'node\0agent-device\0';
+    if (file === `/proc/${pid}/environ`) return `AGENT_DEVICE_STATE_DIR=${path.join(root, 'state')}\0`;
     throw new Error(`unexpected read of ${String(file)}`);
   });
   try {
@@ -77,6 +95,7 @@ it('signals no group through processes read after the daemon\'s pid changed hand
   vi.mocked(readFile).mockImplementation(async (file) => {
     if (file === `/proc/${pid}/stat`) return `${pid} (node) S 1 ${pid} ${pid} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 ${starts++ === 0 ? 100 : 200} 0`;
     if (file === `/proc/${pid}/cmdline`) return 'node\0agent-device\0';
+    if (file === `/proc/${pid}/environ`) return `AGENT_DEVICE_STATE_DIR=${path.join(root, 'state')}\0`;
     if (file === `/proc/${member}/stat`) return `${member} (sh) S ${pid} ${pid} ${pid} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 150 0`;
     if (file === `/proc/${member}/cmdline`) return 'sh\0';
     throw new Error(`unexpected read of ${String(file)}`);
@@ -98,7 +117,7 @@ it('signals no group through processes read after the daemon\'s pid changed hand
 it('stops a process left in the daemon\'s group once the daemon is gone', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'argent-daemon-'));
   roots.push(root);
-  const { daemon, child } = await fakeDaemon(root, 'now');
+  const { daemon, child } = await fakeDaemon(root, 'now', path.join(root, 'state'));
   const recorder = await child();
   try {
     await mkdir(path.join(root, 'state'));
@@ -115,7 +134,7 @@ it('signals no leaderless group that has none of the processes it had while the 
   const root = await mkdtemp(path.join(tmpdir(), 'argent-daemon-'));
   roots.push(root);
   // The process the daemon starts as it exits stands for one of another group that took over its id.
-  const { daemon, child } = await fakeDaemon(root, 'on-sigterm');
+  const { daemon, child } = await fakeDaemon(root, 'on-sigterm', path.join(root, 'state'));
   try {
     await mkdir(path.join(root, 'state'));
     await writeFile(path.join(root, 'state', 'daemon.json'), JSON.stringify({ pid: daemon.pid }));

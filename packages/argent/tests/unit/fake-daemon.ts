@@ -3,12 +3,13 @@ import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 /**
- * A stand-in agent-device daemon: named like it and leading its own process group as it does, with
+ * A stand-in agent-device daemon of `stateDir`: started for it, as agent-device starts one, and
+ * leading its own process group as it does, with
  * a child in that group. With `when: 'now'` the child starts with it, as a recorder the daemon left
  * does; with `when: 'on-sigterm'` the daemon starts it as it exits on SIGTERM, so no process of the
  * group but the leader ran while the daemon was identified.
  */
-export async function fakeDaemon(root: string, when: 'now' | 'on-sigterm'): Promise<{ daemon: ChildProcess; child: () => Promise<number> }> {
+export async function fakeDaemon(root: string, when: 'now' | 'on-sigterm', stateDir: string): Promise<{ daemon: ChildProcess; child: () => Promise<number> }> {
   const script = path.join(root, 'agent-device-daemon.cjs');
   const out = path.join(root, 'child.pid');
   await writeFile(script, `
@@ -20,7 +21,7 @@ else process.on('SIGTERM', () => { child(); process.exit(0); });
 setInterval(() => {}, 1000);
 process.send('ready');
 `);
-  const daemon = spawn(process.execPath, [script], { detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+  const daemon = spawn(process.execPath, [script], { detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], env: { ...process.env, AGENT_DEVICE_STATE_DIR: stateDir } });
   await new Promise((resolve) => daemon.once('message', resolve));
   daemon.disconnect();
   return { daemon, child: async () => Number(await readFile(out, 'utf8')) };

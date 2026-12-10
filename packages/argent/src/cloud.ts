@@ -25,44 +25,91 @@ export async function argentCloud(session: CloudSession, args: readonly string[]
     if (signal?.aborted) throw signal.reason;
     const stderr = typeof cause === 'object' && cause !== null && 'stderr' in cause ? String(cause.stderr).trim() : '';
     // An argent-cloud that cannot be started (ENOENT, EACCES) prints nothing; its cause is in the message.
-    const detail = stderr || (cause instanceof Error ? cause.message : '');
+    const detail = redact(stderr || (cause instanceof Error ? cause.message : ''), session.env['ARGENT_CLOUD_API_KEY']);
+    // The cause keeps no stderr: as printed, it holds the API key if the client echoed it.
+    if (typeof cause === 'object' && cause !== null) delete (cause as { stderr?: unknown }).stderr;
     throw new Error(`argent-cloud ${args[0]} failed${detail === '' ? '' : `: ${detail}`}`, { cause });
   }
 }
 
-/** Runs the client and returns its stdout; rejects with its stderr when it fails. */
+function redact(text: string, secret: string | undefined): string {
+  return secret ? text.replaceAll(secret, '[ARGENT_CLOUD_API_KEY]') : text;
+}
+
+/** What one call may print before it is stopped. */
+const MAX_OUTPUT = 64 * 1024 * 1024;
+
+/**
+ * Runs the client and returns its stdout; rejects with its stderr when it fails. Stopped by `signal`,
+ * `timeout` or too much output, it gets SIGTERM, then SIGKILL 5 s later, and the call settles only
+ * once it has exited (execFile settles at once), so nothing it still does overlaps the next call.
+ */
 function run(bin: string, args: readonly string[], env: NodeJS.ProcessEnv, signal: AbortSignal | undefined, timeout: number): Promise<string> {
   return new Promise((resolve, reject) => {
-    // The client picks its commands by argv[0], so a build runs argent-cloud's under any file name. execFile drops argv0.
-    const child = spawn(bin, [...args], { argv0: 'argent-cloud', env, signal, timeout, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(bin, [...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
-    child.stdout.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk; });
-    child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; });
-    child.on('error', (error) => reject(Object.assign(error, { stderr })));
-    child.on('close', (code, killed) => {
-      if (code === 0) resolve(stdout);
-      else reject(Object.assign(new Error(`exited with ${code ?? killed}`), { stderr }));
+    let failure: Error | undefined;
+    let escalation: NodeJS.Timeout | undefined;
+    const stop = (reason: Error) => {
+      if (failure !== undefined) return;
+      failure = reason;
+      child.kill('SIGTERM');
+      escalation = setTimeout(() => child.kill('SIGKILL'), 5000);
+    };
+    const timer = setTimeout(() => stop(new Error(`timed out after ${timeout / 1000} s`)), timeout);
+    const abort = () => stop(new Error('stopped'));
+    signal?.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted) abort();
+    const collect = (append: (chunk: string) => void) => (chunk: string) => {
+      append(chunk);
+      if (stdout.length + stderr.length > MAX_OUTPUT) stop(new Error(`printed more than ${MAX_OUTPUT / 1024 / 1024} MiB`));
+    };
+    child.stdout.setEncoding('utf8').on('data', collect((chunk) => { stdout += chunk; }));
+    child.stderr.setEncoding('utf8').on('data', collect((chunk) => { stderr += chunk; }));
+    const settle = (error: Error | undefined) => {
+      clearTimeout(timer);
+      clearTimeout(escalation);
+      signal?.removeEventListener('abort', abort);
+      if (error === undefined) resolve(stdout);
+      else reject(Object.assign(error, { stderr }));
+    };
+    // A client that never started has no 'close' to wait for.
+    child.on('error', (error) => {
+      if (child.pid === undefined) settle(error);
+      else failure ??= error;
     });
+    child.on('close', (code, killed) => settle(failure ?? (code === 0 ? undefined : new Error(`exited with ${code ?? killed}`))));
   });
 }
 
-/** Logs the session in and waits up to `timeoutSeconds` for a machine. Returns the machine's name. */
-export async function login(session: CloudSession, timeoutSeconds: number, signal: AbortSignal): Promise<string> {
+/** Logs the session in. Its daemon starts with it. */
+export async function login(session: CloudSession, signal: AbortSignal): Promise<void> {
   // The API key travels in ARGENT_CLOUD_API_KEY, not in argv where `ps` would show it.
   await argentCloud(session, ['login'], signal);
+}
+
+/** Waits up to `timeoutSeconds` for a machine. Returns the machine's name. */
+export async function acquire(session: CloudSession, timeoutSeconds: number, signal: AbortSignal): Promise<string> {
   const out = await argentCloud(session, ['acquire', '--timeout', String(timeoutSeconds), '--json'], signal, (timeoutSeconds + 60) * 1000);
   let lease: unknown;
   try { lease = JSON.parse(out); } catch { /* named below without it */ }
   return isRecord(lease) && typeof lease['machine_id'] === 'string' ? lease['machine_id'] : 'a machine';
 }
 
-/** Releases the machine, then stops the session's daemon, which `logout` leaves running. */
+/** Releases the session's machine, and makes an `acquire` still waiting for one fail. */
 export async function logout(session: CloudSession, signal: AbortSignal): Promise<void> {
   await argentCloud(session, ['logout'], signal, 60_000);
-  await argentCloud(session, ['daemon', 'stop'], signal, 30_000);
-  // argent-cloud leaves the stopped daemon's socket behind; one per lease piles up in HOME (else /tmp, as argent-cloud does).
-  await rm(path.join(session.env['HOME'] || '/tmp', `.sim-remote-daemon-${session.env['ARGENT_CLOUD_SESSION']}.sock`), { force: true }).catch(() => {});
+}
+
+/** Stops the session's daemon, which `logout` leaves running, and removes its socket. */
+export async function stopSession(session: CloudSession): Promise<void> {
+  try {
+    await argentCloud(session, ['daemon', 'stop'], undefined, 10_000);
+  } finally {
+    // argent-cloud leaves the stopped daemon's socket behind; one per lease piles up in HOME (else /tmp, as argent-cloud does).
+    await rm(path.join(session.env['HOME'] || '/tmp', `.sim-remote-daemon-${session.env['ARGENT_CLOUD_SESSION']}.sock`), { force: true }).catch(() => {});
+  }
 }
 
 export async function simulators(session: CloudSession, signal: AbortSignal): Promise<Simulator[]> {

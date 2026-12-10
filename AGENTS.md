@@ -290,7 +290,11 @@ the way a user would.
   leases one remote device, installs its app, and releases the device at exit.
 - `packages/argent` — the Argent Cloud hosted iOS simulator provider. Each
   worker leases one cloud machine and simulator through `argent-cloud`, installs
-  its app, and releases the machine at exit.
+  its app, and releases the machine at exit. Its shims depend on agent-device
+  internals and no CI job runs it against Argent Cloud, so when bumping
+  agent-device, add the new runner's sha256 to `RUNNER_SHA256` in
+  `src/provider.ts`, run `pnpm --filter @e2e-dev/argent test:unit`, then run
+  `apps/argent-testbed` live with `ARGENT_CLOUD_API_KEY` set and `--workers 2`.
 - `packages/decision` — the published `@e2e-dev/decision` package: a
   `StepExecutor` (`decisionExecutor()`) that drives `agent.act` and
   `agent.assert` through an AI SDK *decision* model answering `choice`

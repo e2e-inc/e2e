@@ -16,6 +16,13 @@ The machine is released when the run ends.
   are not supported.
 - Your app, built for the iOS simulator.
 
+<Note>
+`@e2e-dev/argent` is Apache-2.0, but it installs the `argent-cloud` client,
+which is proprietary software of Software Mansion, licensed only for use
+with Argent and Argent Cloud. See its
+[license](https://www.npmjs.com/package/argent-cloud?activeTab=code).
+</Note>
+
 ## Set up
 
 <Steps>
@@ -136,8 +143,13 @@ test('greets the name you type', async ({ app, screen }) => {
 
 - Store `ARGENT_CLOUD_API_KEY` as a secret.
 - Cache the runner between jobs, so each job skips the download:
-  - macOS: `~/Library/Caches/e2e-argent`
-  - Linux: `$XDG_CACHE_HOME/e2e-argent`, by default `~/.cache/e2e-argent`
+  - macOS: `~/Library/Caches/e2e-argent/runner-*`
+  - Linux: `$XDG_CACHE_HOME/e2e-argent/runner-*`, by default
+    `~/.cache/e2e-argent/runner-*`
+
+  Cache only the `runner-*` directories. The `logs` directory next to them
+  holds the logs of failed leases, which can include device state from your
+  tests.
 
 ## Troubleshooting
 
@@ -153,9 +165,10 @@ To fix it, do one of these:
 - Allow `github.com` and `release-assets.githubusercontent.com`.
 - Behind a proxy, set `HTTPS_PROXY` and `NODE_USE_ENV_PROXY=1`. Without
   `NODE_USE_ENV_PROXY`, Node doesn't use the proxy for the download.
-- Copy the cache directory from a machine that has run the tests:
-  - macOS: `~/Library/Caches/e2e-argent`
-  - Linux: `$XDG_CACHE_HOME/e2e-argent`, by default `~/.cache/e2e-argent`
+- Copy the runner from a machine that has run the tests:
+  - macOS: `~/Library/Caches/e2e-argent/runner-*`
+  - Linux: `$XDG_CACHE_HOME/e2e-argent/runner-*`, by default
+    `~/.cache/e2e-argent/runner-*`
 </Accordion>
 
 ## How it works
@@ -164,11 +177,12 @@ To fix it, do one of these:
 The provider talks to Argent Cloud through `argent-cloud`, Argent Cloud's client.
 
 - The client comes from the `argent-cloud` npm package, which installs with
-  `@e2e-dev/argent` at the version it's tested with. Its binary for your
-  platform is an optional dependency, so don't install with
-  `--omit=optional`.
+  `@e2e-dev/argent` at the version it's tested with. It's proprietary, as
+  noted under Requirements. Its binary for your platform is an optional
+  dependency, so don't install with `--omit=optional`.
 - agent-device's iOS runner is downloaded from github.com on first use,
-  checked against its sha256, and kept in the cache directory above.
+  checked against the sha256 that `@e2e-dev/argent` pins for its
+  agent-device version, and kept in the cache directory above.
 - To use another build, set `ARGENT_CLOUD_BIN` to it. The provider doesn't
   look for `argent-cloud` on `PATH`.
 </Accordion>
@@ -179,7 +193,10 @@ The provider talks to Argent Cloud through `argent-cloud`, Argent Cloud's client
 - The provider uses the same agent-device version as the mobile engine, and
   checks it before leasing a machine.
 - Every machine is released when the run finishes or is interrupted. If the
-  test runner process dies first, a watchdog releases it.
+  test runner process dies first, or the release can't log out, a watchdog
+  releases it.
+- When a lease fails, its logs are kept in the `logs` directory of the cache,
+  readable only by you. The newest 20 are kept.
 - Leave `DEVELOPER_DIR` unset unless it names a full Xcode. Without Xcode,
   the provider uses a stand-in.
 </Accordion>

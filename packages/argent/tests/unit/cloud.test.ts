@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { existsSync } from 'node:fs';
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { argentCloud, pickSimulator, reverseFailure, type Simulator } from '../../src/cloud.ts';
 
 const ios = (version: string) => `com.apple.CoreSimulator.SimRuntime.iOS-${version}`;
@@ -37,5 +41,31 @@ describe('reverseFailure', () => {
 describe('argentCloud', () => {
   it('names the cause when argent-cloud cannot be started', async () => {
     await expect(argentCloud({ bin: '/nonexistent/argent-cloud', env: {} }, ['login'])).rejects.toThrow(/argent-cloud login failed: .*ENOENT/);
+  });
+
+  /** A client that takes 500 ms to exit on SIGTERM, and notes when it has. */
+  async function slowClient(): Promise<{ bin: string; done: string }> {
+    const root = await mkdtemp(path.join(tmpdir(), 'argent-cloud-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const bin = path.join(root, 'argent-cloud');
+    const done = path.join(root, 'done');
+    await writeFile(bin, `#!/bin/sh\ntrap 'sleep 0.5; touch ${JSON.stringify(done)}; exit 1' TERM\nwhile :; do sleep 0.1; done\n`);
+    await chmod(bin, 0o755);
+    return { bin, done };
+  }
+
+  it('settles a stopped call only once argent-cloud has exited', async () => {
+    const { bin, done } = await slowClient();
+    const controller = new AbortController();
+    const call = argentCloud({ bin, env: { PATH: process.env['PATH'] } }, ['keepalive'], controller.signal);
+    setTimeout(() => controller.abort(new Error('released')), 300);
+    await expect(call).rejects.toThrow('released');
+    expect(existsSync(done)).toBe(true);
+  });
+
+  it('names a timeout, and settles only once argent-cloud has exited', async () => {
+    const { bin, done } = await slowClient();
+    await expect(argentCloud({ bin, env: { PATH: process.env['PATH'] } }, ['login'], undefined, 300)).rejects.toThrow(/argent-cloud login failed: timed out after 0.3 s/);
+    expect(existsSync(done)).toBe(true);
   });
 });

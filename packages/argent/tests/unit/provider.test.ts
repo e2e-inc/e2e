@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import type { DeviceRequest } from '@e2e-dev/mobile';
 import { agentDevice, startDaemon, stopDaemon } from '../../src/daemon.ts';
-import { argent } from '../../src/provider.ts';
+import { argent, RUNNER_SHA256 } from '../../src/provider.ts';
 
 // The argent-cloud package's binary for this machine, which a test points at the fake below.
 const noClient = (): string => { throw new Error('There is no argent-cloud build for this test'); };
@@ -32,7 +32,8 @@ echo "$*" >>"$FAKE_CALLS"
 echo "$ARGENT_CLOUD_SESSION $ARGENT_CLOUD_API_KEY" >>"$FAKE_CALLS.env"
 echo "$ARGENT_CLOUD_CLIENT" >>"$FAKE_CALLS.client"
 case "$1 $2" in
-  "login ") echo "Logged in." ;;
+  "login ") [ -z "$FAKE_LOGIN_FAILS" ] || { echo "error: key $ARGENT_CLOUD_API_KEY refused" >&2; exit 1; }; echo "Logged in." ;;
+  "logout ") [ -z "$FAKE_LOGOUT_FAILS" ] || exit 1 ;;
   "acquire "*) echo '{"lease_id":"l1","platform":"ios","machine_id":"m1","held_here":true}' ;;
   "install-shims --dir") echo "install-shims ran" >>"\${3%/*}/shims.log"
     # Its plutil, which the lease's plutil runs off macOS: plists here are JSON already.
@@ -57,6 +58,7 @@ beforeEach(async () => {
   vi.stubEnv('XDG_CACHE_HOME', '');
   // agent-device's runner, as a previous run left it in the cache: no test downloads it unless it removes this.
   await mkdir(path.join(cache(), `runner-${agentDevice().version}`, 'Runner.app'), { recursive: true });
+  await writeFile(path.join(cache(), `runner-${agentDevice().version}`, 'Runner.app', 'Info.plist'), '');
 });
 
 afterEach(async () => {
@@ -81,6 +83,7 @@ it.each<[string, Partial<DeviceRequest>, DeviceRequest['env']]>([
   ['another agent-device version', { agentDeviceVersion: '0.0.1' }, {}],
   ['a missing build', { appPath: '/nonexistent/App.app' }, {}],
   ['no argent-cloud', {}, { ARGENT_CLOUD_BIN: '/nonexistent/argent-cloud' }],
+  ['a directory as argent-cloud', {}, { ARGENT_CLOUD_BIN: '.' }],
   ['a DEVELOPER_DIR without Xcode', {}, { DEVELOPER_DIR: '/nonexistent/Developer' }],
 ])('refuses %s as a configuration error before calling argent-cloud', async (_, overrides, env) => {
   await expect(argent().acquire(request(overrides, env))).rejects.toMatchObject({ name: 'ConfigurationError', code: 'INVALID_CONFIG' });
@@ -90,7 +93,7 @@ it.each<[string, Partial<DeviceRequest>, DeviceRequest['env']]>([
 
 it.each([
   { acquireTimeout: 0 }, { acquireTimeout: Number.NaN }, { reversePorts: [70_000] }, { reversePorts: '8081' as unknown as number[] },
-  { device: 123 as unknown as string }, { device: ' ' }, { argentCloud: true as unknown as string },
+  { device: 123 as unknown as string }, { device: ' ' }, { argentCloud: true as unknown as string }, { argentCloud: ' ' },
 ])('refuses option %o as a configuration error', (options) => {
   expect(() => argent(options)).toThrow(expect.objectContaining({ name: 'ConfigurationError', code: 'INVALID_CONFIG' }));
 });
@@ -105,6 +108,21 @@ it('logs out, stops the session daemon and removes the lease when acquire fails 
   expect(made.slice(-2)).toEqual(['logout', 'daemon stop']);
   expect(await leaseDirs()).toEqual([]);
   expect(keptLogs(log)).toBeUndefined();
+});
+
+it('makes no logout when login failed, still stops the session daemon, and leaves the API key out of the error', async () => {
+  const failure = argent().acquire(request({}, { FAKE_LOGIN_FAILS: '1', ARGENT_CLOUD_API_KEY: 'secret-key' }));
+  await expect(failure).rejects.toThrow(/argent-cloud login failed: error: key \[ARGENT_CLOUD_API_KEY\] refused/);
+  await expect(failure).rejects.not.toThrow(/secret-key/);
+  expect(await recorded()).toEqual(['login', 'daemon stop']);
+  expect(await leaseDirs()).toEqual([]);
+});
+
+it('still stops the session daemon when logout fails, and hands the lease to its watchdog at once', async () => {
+  await expect(argent({ device: 'iPhone 99' }).acquire(request({}, { FAKE_LOGOUT_FAILS: '1' }))).rejects.toThrow(/argent-cloud logout failed/);
+  expect((await recorded()).slice(-2)).toEqual(['logout', 'daemon stop']);
+  const [dir] = await leaseDirs();
+  expect(await readdir(path.join(root, dir!))).toContain('unreleased');
 });
 
 it('logs out when a runner shim left a truncated state file in the lease', async () => {
@@ -160,29 +178,57 @@ it('runs argent-cloud in the lease session with the resolved key, over ARGENT_CL
 
 it('rejects a runner archive that does not match the release sha256 before leasing, and does not cache it', async () => {
   await rm(path.join(cache(), `runner-${agentDevice().version}`), { recursive: true });
-  const fetch = vi.fn(async (url: string) => (url.endsWith('.manifest.json')
-    ? Response.json({ sha256: 'a'.repeat(64), platform_target: 'iphonesimulator' })
-    : new Response('not the runner')));
+  const fetch = vi.fn(async () => new Response('not the runner'));
   vi.stubGlobal('fetch', fetch);
-  await expect(argent().acquire(request())).rejects.toThrow(/does not match its release sha256/);
-  expect(fetch).toHaveBeenCalledTimes(2);
+  await expect(argent().acquire(request())).rejects.toThrow(/does not match the runner sha256 pinned/);
+  expect(fetch).toHaveBeenCalledTimes(1);
   expect(await recorded()).toEqual([]);
   expect(await leaseDirs()).toEqual([]);
   expect((await readdir(cache())).filter((entry) => entry.includes('runner-'))).toEqual([]);
 });
 
-it('downloads the runner into a cache that does not exist yet, with ARGENT_CLOUD_BIN set', async () => {
+/** A runner archive as agent-device publishes one, pinned for the installed agent-device until the test ends. */
+async function stubRunnerRelease(): Promise<ReturnType<typeof vi.fn>> {
   const version = agentDevice().version;
-  await rm(cache(), { recursive: true });
   const staged = path.join(root, 'staged');
   await mkdir(path.join(staged, `agent-device-ios-runner-${version}.app`), { recursive: true });
+  await writeFile(path.join(staged, `agent-device-ios-runner-${version}.app`, 'Info.plist'), '');
   await promisify(execFile)('tar', ['-czf', path.join(root, 'runner.tar.gz'), '-C', staged, '.']);
   const archive = await readFile(path.join(root, 'runner.tar.gz'));
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => (url.endsWith('.manifest.json')
-    ? Response.json({ sha256: createHash('sha256').update(archive).digest('hex'), platform_target: 'iphonesimulator' })
-    : new Response(archive))));
+  const pinned = RUNNER_SHA256[version];
+  RUNNER_SHA256[version] = createHash('sha256').update(archive).digest('hex');
+  onTestFinished(() => { RUNNER_SHA256[version] = pinned!; });
+  const fetch = vi.fn(async () => new Response(archive));
+  vi.stubGlobal('fetch', fetch);
+  return fetch;
+}
+
+it('pins the sha256 of the runner of the agent-device it depends on', () => {
+  expect(RUNNER_SHA256[agentDevice().version]).toMatch(/^[0-9a-f]{64}$/);
+});
+
+it('downloads the runner into a cache that does not exist yet, with ARGENT_CLOUD_BIN set', async () => {
+  await rm(cache(), { recursive: true });
+  await stubRunnerRelease();
   await expect(argent({ device: 'iPhone 99' }).acquire(request())).rejects.toThrow(/no simulator named "iPhone 99"/);
-  expect((await stat(path.join(cache(), `runner-${version}`, 'Runner.app'))).isDirectory()).toBe(true);
+  expect((await stat(path.join(cache(), `runner-${agentDevice().version}`, 'Runner.app', 'Info.plist'))).isFile()).toBe(true);
+});
+
+it('downloads the runner again over one left without its Info.plist', async () => {
+  await rm(path.join(cache(), `runner-${agentDevice().version}`, 'Runner.app', 'Info.plist'));
+  const fetch = await stubRunnerRelease();
+  await expect(argent({ device: 'iPhone 99' }).acquire(request())).rejects.toThrow(/no simulator named "iPhone 99"/);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect((await stat(path.join(cache(), `runner-${agentDevice().version}`, 'Runner.app', 'Info.plist'))).isFile()).toBe(true);
+});
+
+it('downloads the runner once for leases that start together on a cold cache', async () => {
+  await rm(cache(), { recursive: true });
+  const fetch = await stubRunnerRelease();
+  const provider = argent({ device: 'iPhone 99' });
+  const results = await Promise.allSettled([provider.acquire(request()), provider.acquire(request({ slot: 1 }))]);
+  expect(results.map((result) => result.status)).toEqual(['rejected', 'rejected']);
+  expect(fetch).toHaveBeenCalledTimes(1);
 });
 
 it('keeps the logs of a lease that failed after its shims ran, readable by this user only', async () => {
@@ -237,5 +283,5 @@ it.runIf(process.platform === 'linux')('keeps its downloads in the run environme
   const xdg = path.join(root, 'xdg');
   vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('fetch failed'); }));
   // The runner is fetched into the run's cache, and the error says which one to copy.
-  await expect(argent().acquire(request({}, { XDG_CACHE_HOME: xdg }))).rejects.toThrow(`copy ${path.join(xdg, 'e2e-argent')} from`);
+  await expect(argent().acquire(request({}, { XDG_CACHE_HOME: xdg }))).rejects.toThrow(`copy ${path.join(xdg, 'e2e-argent', 'runner-*')} from`);
 });

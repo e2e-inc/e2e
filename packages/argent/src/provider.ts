@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { access, chmod, constants, copyFile, cp, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, constants, copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
@@ -8,8 +8,9 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { DeviceProvider, DeviceRequest } from '@e2e-dev/mobile';
 import { ConfigurationError, rejectUnknownKeys } from 'e2e/engine';
-import { argentCloud, boot, type CloudSession, installShims, login, logout, pickSimulator, reverse, simulators } from './cloud.ts';
-import { agentDevice, identify, startDaemon, stopDaemon } from './daemon.ts';
+import { acquire, argentCloud, boot, type CloudSession, installShims, login, logout, pickSimulator, reverse, simulators, stopSession } from './cloud.ts';
+import { agentDevice, startDaemon, stopDaemon } from './daemon.ts';
+import { identify, shimRunning, UNRELEASED } from './teardown.ts';
 import { binaryPath } from 'argent-cloud';
 
 /** How this package names itself to Argent Cloud, as `@e2e-dev/e2b` does to E2B: argent-cloud sends it with its own version. */
@@ -41,6 +42,8 @@ interface Held {
   keepaliveCall?: Promise<void> | undefined;
   readonly keepaliveAbort: AbortController;
   daemonStarted?: boolean;
+  /** Set once `argent-cloud login` succeeded: only then is there a session to log out. */
+  loggedIn?: boolean;
 }
 
 const SHIMS = fileURLToPath(new URL('../shims/', import.meta.url));
@@ -55,7 +58,7 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
   if (options.device !== undefined && !(typeof options.device === 'string' && options.device.trim() !== '')) {
     throw new ConfigurationError('INVALID_CONFIG', `argent(): device must be a simulator name, such as 'iPhone 17 Pro', not ${JSON.stringify(options.device)}`);
   }
-  if (options.argentCloud !== undefined && typeof options.argentCloud !== 'string') {
+  if (options.argentCloud !== undefined && !(typeof options.argentCloud === 'string' && options.argentCloud.trim() !== '')) {
     throw new ConfigurationError('INVALID_CONFIG', `argent(): argentCloud must be the path to an argent-cloud executable, not ${JSON.stringify(options.argentCloud)}`);
   }
   if (options.acquireTimeout !== undefined && !(Number.isInteger(options.acquireTimeout) && options.acquireTimeout > 0)) {
@@ -80,11 +83,14 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
     }
     // From here on the shim's teardown makes no argent-cloud call; the tunnel goes with the session's daemon.
     await writeFile(path.join(resource.dir, 'released'), '').catch(() => {});
-    // Logging out releases the machine; the orchestrator erases its simulators for the next tenant.
-    const loggedOut = await logout(resource.session, signal).then(() => true, (error: unknown) => { errors.push(error); return false; });
+    // Logging out releases the machine; the orchestrator erases its simulators for the next tenant. On a
+    // budget of its own: the release's may be spent by now, and this is what stops the machine's billing.
+    const loggedOut = !resource.loggedIn || await logout(resource.session, AbortSignal.timeout(70_000)).then(() => true, (error: unknown) => { errors.push(error); return false; });
+    await stopSession(resource.session).catch((error: unknown) => errors.push(error));
     if (failed || errors.length > 0) await keepLogs(id, resource.dir, resource.cache, log);
-    // Kept when logout failed: the lease's watchdog then logs out once this process exits.
+    // Kept when logout failed, and handed to the lease's watchdog, which logs out now and removes it.
     if (loggedOut) await rm(resource.dir, { recursive: true, force: true });
+    else await writeFile(path.join(resource.dir, UNRELEASED), '').catch(() => {});
     held.delete(id);
     if (errors.length > 0) throw new AggregateError(errors, `Could not fully release Argent Cloud session ${id}: ${errors.map(messageOf).join('; ')}`);
   }
@@ -110,21 +116,31 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
       // Private whatever the umask: agent-device refuses the stand-in Xcode in it if others could change it.
       await mkdir(cache, { recursive: true, mode: 0o700 });
       await chmod(cache, 0o700);
+      const standIn = process.platform !== 'darwin' || !await xcodeReadable(developerDir);
+      // agent-device also refuses it under a directory others can change: found now, not after leasing.
+      const exposed = standIn ? await openAncestor(path.dirname(cache)) : undefined;
+      if (exposed !== undefined) {
+        throw new ConfigurationError('INVALID_CONFIG', `argent() keeps a stand-in Xcode in ${cache}, but ${exposed} above it can be changed by other users, so agent-device would refuse it. Set XDG_CACHE_HOME to a directory only you can change`);
+      }
       const configured = options.argentCloud ?? request.env['ARGENT_CLOUD_BIN']?.trim();
       // A path is relative to the project, not to this process's directory; every later process gets it absolute.
       const bin = configured ? path.resolve(request.projectRoot, configured) : packagedClient();
-      if (!await access(bin, constants.X_OK).then(() => true, () => false)) {
+      if (!await stat(bin).then((found) => found.isFile(), () => false) || !await access(bin, constants.X_OK).then(() => true, () => false)) {
         throw new ConfigurationError('INVALID_CONFIG', `argent() cannot run argent-cloud: ${bin} is not an executable${configured?.includes('/') === false ? ' (a bare name is a file in the project root; PATH is not searched)' : ''}. Fix ARGENT_CLOUD_BIN or the argentCloud option, or unset both to use the client installed with @e2e-dev/argent`);
       }
       // Before leasing: a machine that can't reach GitHub holds no cloud machine.
-      const runnerApp = await releaseRunner(installed, cache, request.signal);
+      const runnerApp = await sharedRunner(installed, cache, request.signal);
       request.signal.throwIfAborted();
 
       const logs = await logsDir(cache);
       const dir = await mkdtemp(path.join(tmpdir(), 'e2e-argent-'));
       const name = `e2e-${createHash('sha256').update(dir).digest('hex').slice(0, 12)}`;
+      // Every argent-cloud call of the lease, the shims' and the watchdog's too, starts the client by
+      // this link: the client picks its commands by the name it is started as, and this one is argent-cloud.
+      const clientLink = path.join(dir, 'argent-cloud');
+      await symlink(bin, clientLink);
       const session: CloudSession = {
-        bin,
+        bin: clientLink,
         env: {
           ...definedEnv(request.env),
           // An ARGENT_CLOUD_SESSION left in the run's environment would put every lease in one session.
@@ -135,8 +151,6 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
       };
       const binDir = path.join(dir, 'bin');
       const clientShims = path.join(dir, 'argent-cloud-shims');
-      // For the shell shims, which start the client by this path: named argent-cloud, it runs argent-cloud's commands.
-      const clientLink = path.join(dir, 'argent-cloud');
       const resource: Held = {
         dir,
         cache,
@@ -157,23 +171,25 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
           AGENT_DEVICE_DAEMON_IDLE_TIMEOUT_MS: '0',
           // Where the shim lays out the release runner as agent-device's build.
           AGENT_DEVICE_IOS_RUNNER_DERIVED_PATH: path.join(dir, 'derived'),
+          // agent-device keys its runner leases on the simulator's udid alone, which two machines may share.
+          AGENT_DEVICE_IOS_RUNNER_LEASE_DIR: path.join(dir, 'runner-leases'),
           // The daemon believes it runs on a Mac, whose xcrun, xcodebuild and plutil are the shims.
           NODE_OPTIONS: [session.env['NODE_OPTIONS'], `--require ${JSON.stringify(path.join(SHIMS, 'agent-device-host.cjs'))}`].filter(Boolean).join(' '),
         },
       };
       held.set(name, resource);
-      // With this process's start time, so that the watchdog takes no later process with its pid for it.
-      const ownerStart = (await identify(process.pid))?.start;
-      spawn(process.execPath, [path.join(SHIMS, 'lease-watchdog.mjs')], {
-        detached: true,
-        stdio: 'ignore',
-        env: { ...session.env, NODE_OPTIONS: undefined, ARGENT_LEASE_DIR: dir, ARGENT_LEASE_OWNER: String(process.pid), ARGENT_LEASE_OWNER_START: ownerStart, ARGENT_CLOUD_BIN: bin, ARGENT_SHIM_LOG: path.join(logs, `${name}.watchdog.log`) },
-      }).on('error', () => {}).unref();
       try {
-        const machine = await login(session, options.acquireTimeout ?? 600, request.signal);
+        // With this process's start time, so that the watchdog takes no later process with its pid for it.
+        const ownerStart = (await identify(process.pid))?.start;
+        await startWatchdog({ ...session.env, NODE_OPTIONS: undefined, ARGENT_LEASE_DIR: dir, ARGENT_LEASE_OWNER: String(process.pid), ARGENT_LEASE_OWNER_START: ownerStart, ARGENT_SHIM_LOG: path.join(logs, `${name}.watchdog.log`) });
+        await login(session, request.signal);
+        resource.loggedIn = true;
+        const machine = await acquire(session, options.acquireTimeout ?? 600, request.signal);
         request.log(`${name}: acquired ${machine}`);
         resource.keepalive = setInterval(() => {
-          resource.keepaliveCall ??= argentCloud(session, ['keepalive'], resource.keepaliveAbort.signal).then(() => {}, () => {}).finally(() => { resource.keepaliveCall = undefined; });
+          resource.keepaliveCall ??= argentCloud(session, ['keepalive'], resource.keepaliveAbort.signal)
+            .then(() => {}, (error: unknown) => { if (!resource.keepaliveAbort.signal.aborted) request.log(`${name}: keepalive failed: ${messageOf(error)}`); })
+            .finally(() => { resource.keepaliveCall = undefined; });
         }, 60_000);
         resource.keepalive.unref();
 
@@ -188,10 +204,11 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
           await chmod(path.join(binDir, shim), 0o755);
         }
         await copyFile(path.join(SHIMS, 'xctestconfiguration.plist'), path.join(binDir, 'xctestconfiguration.plist'));
-        await symlink(bin, clientLink);
+        // The node shims run on this runtime, not on whichever node comes first on the host's PATH.
+        await symlink(process.execPath, path.join(binDir, 'node'));
         await installShims(session, clientShims, request.signal);
         resource.daemonEnv['ARGENT_RUNNER_APP'] = runnerApp;
-        if (process.platform !== 'darwin' || !await xcodeReadable(session.env['DEVELOPER_DIR'])) resource.daemonEnv['DEVELOPER_DIR'] = await standInXcode(cache);
+        if (standIn) resource.daemonEnv['DEVELOPER_DIR'] = await standInXcode(cache);
         for (const port of options.reversePorts ?? []) await reverse(session, simulator.udid, port, request.signal);
 
         resource.daemonStarted = true;
@@ -201,7 +218,7 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
         if (request.appPath === undefined) return lease;
         // Install the build here, as hosted providers do, so the suite needs no install fixture.
         await argentCloud(session, ['simctl', 'install', simulator.udid, request.appPath], request.signal, 600_000);
-        const installedApp = await bundleId(request.appPath, resource.daemonEnv).catch((error: unknown) => {
+        const installedApp = await bundleId(request.appPath, resource.daemonEnv, request.signal).catch((error: unknown) => {
           if (request.app === undefined) throw error;
           return request.app;
         });
@@ -223,19 +240,6 @@ export function argent(options: ArgentOptions = {}): DeviceProvider {
   };
 }
 
-/** Whether a runner xcodebuild shim of the lease in `dir`, or its janitor, still runs. */
-async function shimRunning(dir: string): Promise<boolean> {
-  for (const entry of (await readdir(dir).catch(() => [])).filter((name) => name.startsWith('argent-xcodebuild-'))) {
-    const state: unknown = await readFile(path.join(dir, entry, 'state.json'), 'utf8').then(JSON.parse).catch(() => undefined);
-    for (const pid of isRecord(state) ? [state['pid'], state['janitor']] : []) {
-      try {
-        if (typeof pid === 'number') { process.kill(pid, 0); return true; }
-      } catch { /* exited */ }
-    }
-  }
-  return false;
-}
-
 /** Keeps a failed lease's agent-device home, daemon state and shim log, and only the newest few of those. */
 async function keepLogs(id: string, dir: string, cache: string, log: (line: string) => void): Promise<void> {
   const logs = await logsDir(cache);
@@ -247,7 +251,8 @@ async function keepLogs(id: string, dir: string, cache: string, log: (line: stri
   // A lease that failed before its daemon and shims ran has nothing to keep.
   if (!copied) return;
   log(`${id}: diagnostic logs in ${kept}`);
-  const entries = await Promise.all((await readdir(logs)).map(async (entry) => ({ entry, mtime: (await stat(path.join(logs, entry)).catch(() => undefined))?.mtimeMs ?? 0 })));
+  // Only what leases left: anything else in the directory is not this provider's to remove.
+  const entries = await Promise.all((await readdir(logs)).filter((entry) => entry.startsWith('e2e-')).map(async (entry) => ({ entry, mtime: (await stat(path.join(logs, entry)).catch(() => undefined))?.mtimeMs ?? 0 })));
   for (const { entry } of entries.toSorted((a, b) => b.mtime - a.mtime).slice(KEPT_LOGS)) {
     await rm(path.join(logs, entry), { recursive: true, force: true });
   }
@@ -255,12 +260,42 @@ async function keepLogs(id: string, dir: string, cache: string, log: (line: stri
 
 const KEPT_LOGS = 20;
 
-/** Lease logs hold the shims' full command lines: readable by this user only. */
+/** Lease logs hold device state and command lines: readable by this user only. */
 async function logsDir(cache: string): Promise<string> {
   const logs = path.join(cache, 'logs');
   await mkdir(logs, { recursive: true, mode: 0o700 });
+  // Not a link to, or a directory of, someone else: its contents would be changed or pruned there.
+  const found = await lstat(logs);
+  if (!found.isDirectory() || found.uid !== process.getuid?.()) throw new Error(`argent(): ${logs} is not a directory of this user; remove it`);
   await chmod(logs, 0o700);
   return logs;
+}
+
+/** The first of `dir` and its ancestors that someone else could change, by the rules agent-device checks a DEVELOPER_DIR with. */
+async function openAncestor(dir: string): Promise<string | undefined> {
+  const uid = process.getuid?.();
+  if (uid === undefined) return undefined;
+  for (let current = dir; ; current = path.dirname(current)) {
+    const found = await stat(current).catch(() => undefined);
+    if (found !== undefined) {
+      const sticky = (found.mode & 0o1000) !== 0;
+      if (found.uid !== 0 && found.uid !== uid) return current;
+      if (!sticky && (found.mode & 0o002) !== 0) return current;
+      if (!sticky && (found.mode & 0o020) !== 0 && (found.uid === 0 || found.uid !== uid)) return current;
+    }
+    if (path.dirname(current) === current) return undefined;
+  }
+}
+
+/** Starts the lease's watchdog, and fails if it cannot be started: a lease without one is not taken. */
+async function startWatchdog(env: NodeJS.ProcessEnv): Promise<void> {
+  const entry = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './lease-watchdog.ts' : './lease-watchdog.js', import.meta.url));
+  const child = spawn(process.execPath, [entry], { detached: true, stdio: 'ignore', env });
+  await new Promise<void>((resolve, reject) => {
+    child.once('spawn', resolve);
+    child.once('error', (cause) => reject(new Error(`argent() cannot start the lease watchdog: ${cause.message}`, { cause })));
+  });
+  child.unref();
 }
 
 /**
@@ -279,31 +314,63 @@ async function xcodeReadable(developerDir: string | undefined): Promise<boolean>
 }
 
 /**
- * agent-device's own prebuilt runner for `version`, from its GitHub release, checked against the
- * release manifest's sha256 and kept in the cache. It is what Limrun runs, and it needs no Xcode here.
+ * sha256 of agent-device's prebuilt iOS simulator runner, by agent-device version: pinned here, so a
+ * release asset replaced after the fact is refused. Add the new one when bumping agent-device.
  */
-async function releaseRunner(version: string, cache: string, signal: AbortSignal): Promise<string> {
-  const app = path.join(cache, `runner-${version}`, 'Runner.app');
-  if (await stat(app).then(() => true, () => false)) return app;
-  const base = `https://github.com/callstack/agent-device/releases/download/v${version}/agent-device-ios-runner-${version}`;
-  const manifest: unknown = await (await download(`${base}.manifest.json`, cache, signal)).json();
-  const sha256 = isRecord(manifest) ? manifest['sha256'] : undefined;
-  if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256) || isRecord(manifest) && manifest['platform_target'] !== 'iphonesimulator') {
-    throw new Error(`agent-device ${version} publishes no iOS simulator runner manifest`);
+export const RUNNER_SHA256: Record<string, string> = {
+  '0.21.46': '7ec82e467f5875b23df551f9413c222562ab9e4385df31ebdeea7f97e82ca430',
+};
+
+/** Runner downloads in flight, so that parallel leases on a cold cache download it once. */
+const runnerDownloads = new Map<string, Promise<string>>();
+
+async function sharedRunner(version: string, cache: string, signal: AbortSignal): Promise<string> {
+  const key = `${version}\0${cache}`;
+  let pending = runnerDownloads.get(key);
+  if (pending === undefined) {
+    // Not bound to the first lease's signal, which would fail the others when it alone is stopped.
+    pending = releaseRunner(version, cache).finally(() => runnerDownloads.delete(key));
+    runnerDownloads.set(key, pending);
   }
-  const archive = Buffer.from(await (await download(`${base}.app.tar.gz`, cache, signal)).arrayBuffer());
-  if (createHash('sha256').update(archive).digest('hex') !== sha256) throw new Error(`agent-device ${version} runner does not match its release sha256`);
+  signal.throwIfAborted();
+  let onAbort = () => {};
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([pending, aborted]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
+/**
+ * agent-device's own prebuilt runner for `version`, from its GitHub release, checked against the
+ * pinned sha256 and kept in the cache. It is what Limrun runs, and it needs no Xcode here.
+ */
+async function releaseRunner(version: string, cache: string): Promise<string> {
+  const app = path.join(cache, `runner-${version}`, 'Runner.app');
+  // Info.plist: a directory left half there is no runner.
+  if (await stat(path.join(app, 'Info.plist')).then((found) => found.isFile(), () => false)) return app;
+  const sha256 = RUNNER_SHA256[version];
+  if (sha256 === undefined) throw new Error(`@e2e-dev/argent pins no runner sha256 for agent-device ${version}; add it to RUNNER_SHA256 in packages/argent/src/provider.ts`);
+  const url = `https://github.com/callstack/agent-device/releases/download/v${version}/agent-device-ios-runner-${version}.app.tar.gz`;
+  const archive = Buffer.from(await (await download(url, cache)).arrayBuffer());
+  if (createHash('sha256').update(archive).digest('hex') !== sha256) throw new Error(`${url} does not match the runner sha256 pinned for agent-device ${version}`);
   await mkdir(cache, { recursive: true });
   const staging = await mkdtemp(path.join(cache, `.runner-${version}-`));
   try {
     await writeFile(path.join(staging, 'runner.tar.gz'), archive);
-    await exec('tar', ['-xzf', 'runner.tar.gz'], { cwd: staging, signal });
+    await exec('tar', ['-xzf', 'runner.tar.gz'], { cwd: staging, timeout: 120_000 });
     const extracted = (await readdir(staging, { recursive: true })).find((entry) => path.basename(entry) === `agent-device-ios-runner-${version}.app`);
     if (extracted === undefined) throw new Error(`agent-device ${version} runner archive holds no agent-device-ios-runner-${version}.app`);
     await mkdir(path.dirname(app), { recursive: true });
+    // A runner left without its Info.plist goes first, else the rename below cannot replace it.
+    if (!await stat(path.join(app, 'Info.plist')).then(() => true, () => false)) await rm(app, { recursive: true, force: true });
     await rename(path.join(staging, extracted), app).catch(async (error: unknown) => {
-      // Another worker put the same runner in place first.
-      if (!await stat(app).then(() => true, () => false)) throw error;
+      // Another process put the same runner in place first.
+      if (!await stat(path.join(app, 'Info.plist')).then(() => true, () => false)) throw error;
     });
     return app;
   } finally {
@@ -346,9 +413,9 @@ async function standInXcode(cache: string): Promise<string> {
 
 const STAND_IN_XCODE = { version: '27.2', build: '27B52', sdkVersion: '27.2', sdkBuild: '24B8118' };
 
-async function download(url: string, cache: string, signal: AbortSignal): Promise<Response> {
-  const response = await fetch(url, { signal }).catch((cause: unknown) => {
-    if (signal.aborted) throw signal.reason;
+/** Fetches `url` (the body too) within 5 minutes. */
+async function download(url: string, cache: string): Promise<Response> {
+  const response = await fetch(url, { signal: AbortSignal.timeout(300_000) }).catch((cause: unknown) => {
     throw unreachable(url, cache, cause);
   });
   if (!response.ok) throw unreachable(url, cache, new Error(`it answered ${response.status}`));
@@ -359,25 +426,24 @@ async function download(url: string, cache: string, signal: AbortSignal): Promis
 function unreachable(url: string, cache: string, cause: unknown): Error {
   return new Error(
     `argent() could not download ${url}: ${messageOf(cause)}. A machine's first run downloads agent-device's iOS runner, which agent-device publishes only on github.com. ` +
-      `Allow github.com and release-assets.githubusercontent.com, or copy ${cache} from a machine that has run the tests: https://e2e.com/docs/integrations/argent#troubleshooting`,
+      `Allow github.com and release-assets.githubusercontent.com, or copy ${path.join(cache, 'runner-*')} from a machine that has run the tests: https://e2e.com/docs/integrations/argent#troubleshooting`,
     { cause },
   );
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 /** The app's bundle id, through the lease's plutil shim: the Mac's plutil or argent-cloud's. */
-async function bundleId(app: string, env: NodeJS.ProcessEnv): Promise<string> {
-  const { stdout } = await exec('plutil', ['-extract', 'CFBundleIdentifier', 'raw', path.join(app, 'Info.plist')], { env });
-  return stdout.trim();
+async function bundleId(app: string, env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<string> {
+  const { stdout } = await exec('plutil', ['-extract', 'CFBundleIdentifier', 'raw', path.join(app, 'Info.plist')], { env, signal, timeout: 30_000 });
+  const id = stdout.trim();
+  if (id === '') throw new Error(`${app} has no CFBundleIdentifier`);
+  return id;
 }
 
 /** Where downloads and failed leases' logs are kept, by the run's environment. */
 function cacheDir(env: DeviceRequest['env']): string {
-  if (process.platform === 'darwin') return path.join(homedir(), 'Library', 'Caches', 'e2e-argent');
-  return path.join(env['XDG_CACHE_HOME'] || path.join(homedir(), '.cache'), 'e2e-argent');
+  const home = env['HOME'] || homedir();
+  if (process.platform === 'darwin') return path.join(home, 'Library', 'Caches', 'e2e-argent');
+  return path.join(env['XDG_CACHE_HOME'] || path.join(home, '.cache'), 'e2e-argent');
 }
 
 function definedEnv(env: DeviceRequest['env']): NodeJS.ProcessEnv {

@@ -3,7 +3,8 @@
 # xcrun shim; everything else (tool lookups, SDK queries for the runner build)
 # runs on the local Xcode, with these shims off PATH.
 set -eu
-[ -n "${ARGENT_SHIM_LOG:-}" ] && echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) xcrun $*" >>"$ARGENT_SHIM_LOG"
+# The command only: its arguments may hold secrets, such as a deep link's token for `simctl openurl`.
+{ [ -z "${ARGENT_SHIM_LOG:-}" ] || echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) xcrun ${1:-} ${2:-}" >>"$ARGENT_SHIM_LOG"; } 2>/dev/null || :
 # `simctl io <udid> recordVideo … <file>`: agent-device waits up to 15 s for <file>, which a local
 # simctl creates on its first frame, then signals the processes it saw. argent-cloud writes the movie
 # only once it is stopped, and an exec'd shim changes its command line, which agent-device takes as
@@ -16,10 +17,10 @@ if [ "${1:-}" = simctl ] && [ "${2:-}" = io ] && [ "${4:-}" = recordVideo ]; the
     shift
     err=$(mktemp "${ARGENT_LEASE_DIR:-${TMPDIR:-/tmp}}/argent-record.XXXXXX")
     # SIGINT is what stops argent-cloud's recording; SIGTERM would kill it with the recording still running
-    # remotely, and a second SIGINT may force-quit it before it writes the movie. So the first stop is
-    # sent once, as SIGINT. argent-cloud handles SIGINT only once started: a stop before then is resent.
+    # remotely, and a second SIGINT may force-quit it before it writes the movie. So the stop is sent once,
+    # as SIGINT. argent-cloud handles SIGINT only once started: a stop before then is held until it is.
     stop= early= seen=
-    trap '[ -n "$stop" ] || { stop=1; [ -n "$seen" ] || early=1; kill -INT "${pid:-}" 2>/dev/null || :; }' INT TERM
+    trap '[ -n "$stop" ] || { stop=1; if [ -n "$seen" ]; then kill -INT "${pid:-}" 2>/dev/null || :; else early=1; fi; }' INT TERM
     "$ARGENT_CLOUD_BIN" simctl "$@" >"$err" 2>&1 &
     pid=$!
     until grep -q '^Recording started' "$err" || ! kill -0 "$pid" 2>/dev/null; do sleep 0.1; done

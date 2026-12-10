@@ -15,4 +15,6 @@ export default {
     },
   ],
   workers: 1,
+  // With --workers 2, each test may run in its own worker, so two machines are leased at once.
+  fullyParallel: true,
 } satisfies E2EConfig;
