@@ -137,7 +137,7 @@ function boxOf(quad: readonly number[]): Box {
 }
 
 /** The part of a box inside a viewport of the given size, or undefined when none of it is. */
-function clip(box: Box, width: number, height: number): Box | undefined {
+export function clip(box: Box, width: number, height: number): Box | undefined {
   const left = Math.max(0, box.x);
   const top = Math.max(0, box.y);
   const right = Math.min(width, box.x + box.width);

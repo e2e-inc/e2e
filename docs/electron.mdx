@@ -250,6 +250,12 @@ await context.mouse.move(0, 0);
   press, on macOS: see [Use the menu bar](#use-the-menu-bar).
 - `type` never takes a secret. Fill one with `locator.fill()`.
 
+To test touch handlers, set
+[`electron({ touchscreen: true })`](/reference/electron#touchscreen),
+available from `@e2e-dev/electron` 0.2.0. `tap()`, `swipe()`, and the other
+touch actions then send touch input, while `click()` and `context.mouse` stay
+mouse input.
+
 ## Use the menu bar
 
 On macOS, `context.menu` reads and clicks the app's menu bar with the menus
