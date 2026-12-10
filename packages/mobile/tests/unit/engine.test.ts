@@ -2401,6 +2401,18 @@ describe('session hooks, viewport swipe, location, artifacts', () => {
     expect(await location(h)).toBe('com.apple.Preferences');
     h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, appBundleId: 'other.app' }));
     expect(await location(h)).toBe('other.app / General');
+    // An iOS tree with no navigation bar takes its heading, but not off frames whose window has no known place on the screen.
+    const idb = {
+      appBundleId: 'com.apple.Preferences',
+      nodes: [
+        { ref: '@e1', index: 0, depth: 0, type: 'Application', label: 'Settings', rect: { x: 0, y: 0, width: 390, height: 844 } },
+        { ref: '@e2', index: 1, parentIndex: 0, depth: 1, type: 'Heading', label: 'General', rect: { x: 150, y: 100, width: 140, height: 40 } },
+      ],
+    };
+    h.fake.respond('capture.snapshot', () => idb);
+    expect(await location(h)).toBe('com.apple.Preferences / General');
+    h.fake.respond('capture.snapshot', () => ({ ...idb, warnings: [ORIGIN_WARNING] }));
+    expect(await location(h)).toBe('com.apple.Preferences');
     // Nothing pinned, nothing opened, no title: no location, and never an invented URL.
     const cold = harness({}, false);
     await openAttempt(cold);
