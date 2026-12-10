@@ -299,9 +299,9 @@ pub struct Reopened {
 /// How long `reopen` waits for the window the event opens, at most.
 const REOPEN_WINDOW_WAIT: Duration = Duration::from_secs(3);
 
-/// Whether the app lists a window now; a list that fails is none.
-fn has_window(pid: i32) -> bool {
-    crate::windows::list(pid).is_ok_and(|windows| !windows.is_empty())
+/// Whether the app lists a window now.
+fn has_window(pid: i32) -> Outcome<bool> {
+    crate::windows::list(pid).map(|windows| !windows.is_empty())
 }
 
 /// Sends a running app that shows no window the reopen event (`kAEReopenApplication`), as a click on its Dock icon does,
@@ -319,7 +319,8 @@ pub fn reopen(pid: i32, deadline: Instant) -> Outcome<Reopened> {
         .bundleIdentifier()
         .map(|id| id.to_string())
         .ok_or_else(|| Failure::refused(codes::ACTION_NOT_SUPPORTED, format!("process {pid} has no bundle id to reopen it by")))?;
-    if has_window(pid) {
+    // A list that fails says nothing about the windows, and an app that has one needs no event.
+    if has_window(pid)? {
         return Ok(Reopened { sent: false, window: true });
     }
     let copies: Vec<i32> = NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(&bundle_id))
@@ -353,7 +354,7 @@ pub fn reopen(pid: i32, deadline: Instant) -> Outcome<Reopened> {
                 if let Some(mut pipe) = child.stderr.take() {
                     let _ = pipe.read_to_string(&mut stderr);
                 }
-                return Err(Failure::unconfirmed(codes::ACTION_FAILED, format!("open could not reopen {bundle_id}: {}", stderr.trim())));
+                return Err(Failure::refused(codes::ACTION_FAILED, format!("open could not reopen {bundle_id}: {}", stderr.trim())));
             }
             Ok(None) if Instant::now() >= deadline => {
                 let _ = child.kill();
@@ -366,7 +367,8 @@ pub fn reopen(pid: i32, deadline: Instant) -> Outcome<Reopened> {
     }
     let wait_until = deadline.min(Instant::now() + REOPEN_WINDOW_WAIT);
     loop {
-        if has_window(pid) {
+        // A list that fails while the app opens its window is read again.
+        if has_window(pid).unwrap_or(false) {
             return Ok(Reopened { sent: true, window: true });
         }
         if Instant::now() >= wait_until {

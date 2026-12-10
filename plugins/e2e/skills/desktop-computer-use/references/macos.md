@@ -49,7 +49,8 @@ open_session {engine: {package: "@e2e-dev/desktop", options: {attach: true}}, ap
   with `INVALID_STATE` when none is: ask the user to bring one forward.
 - A copy with no window open, such as Finder, gets the reopen event that a
   Dock click sends, in the background, and the session opens on the window
-  it shows. A menu bar app may open none: the screen is then empty.
+  it shows. It gets none while another copy of the app runs, and a menu bar
+  app may open none: the screen is then empty.
 
 ## Limits
 
