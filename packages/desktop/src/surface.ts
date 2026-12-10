@@ -35,7 +35,7 @@ import {
   type SemanticNode,
   type ViewportPoint,
 } from '@e2e-dev/core/engine';
-import { call, DriverFailure, loadNativeDriver, translate, type ActOptions, type DesktopDriver, type Envelope, type PointerTarget, type PressOptions, type RawWindow, type Reopened } from './driver.ts';
+import { call, DriverFailure, loadNativeDriver, translate, type ActOptions, type DesktopDriver, type Envelope, type PointerTarget, type PressOptions, type RawWindow, type Reopened, type RunningCopy } from './driver.ts';
 import { toCombo } from './keys.ts';
 import { checkAppPath, inheritedEnv, sleep, sweepStateDirectories } from './launch-ownership.ts';
 import { launchArgumentList } from './launch-arguments.ts';
@@ -386,7 +386,7 @@ export class DesktopSurface {
           throw invalidState(`${copy.app || target.label} is already running (process ${copy.pid}), and desktop({ attach: true }) cannot give a running copy the target's launchArguments; quit the app, or remove launchArguments`);
         }
         this.log(`attached to the copy of ${this.appProcess.appName ?? target.label} the user already runs (process ${copy.pid}), with the user's own documents and accounts; closing the session leaves it open`);
-        await this.reopenAttached(copy.pid, operation);
+        await this.reopenAttached(copy, operation);
         await this.waitReadable(operation, target.label, { attached: true, runningBefore: [] });
         return;
       }
@@ -404,12 +404,12 @@ export class DesktopSurface {
    * not confirm, opens on what the app shows and says which in the progress line; running out of time or being cancelled
    * fails the open.
    */
-  private async reopenAttached(pid: number, operation: OperationContext): Promise<void> {
+  private async reopenAttached(copy: RunningCopy, operation: OperationContext): Promise<void> {
     const app = this.appProcess.appName ?? 'the app';
     let reopened: Reopened;
     try {
       const inputId = this.requireDriver().inputId();
-      reopened = await this.input((driver, timeoutMs) => driver.reopen(pid, inputId, timeoutMs), {
+      reopened = await this.input((driver, timeoutMs) => driver.reopen(copy.pid, copy.started ?? null, inputId, timeoutMs), {
         label: `reopen ${app}`,
         input: true,
         signal: operation.signal,

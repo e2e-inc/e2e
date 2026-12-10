@@ -492,7 +492,10 @@ describe('DesktopSurface: attaching to a running copy', () => {
     await surface.restart(operation());
     expect(Date.now() - started).toBeLessThan(5_000);
     expect(last(fake, 'reopen')).toBe(fake.pid);
-    expect(typeof fake.of('reopen').at(-1)?.args[1]).toBe('number');
+    const [, copyStarted, inputId] = fake.of('reopen').at(-1)?.args ?? [];
+    // The copy's start time goes along, so the driver refuses a later process given the same id.
+    expect(copyStarted).toBe(fake.processStarted(fake.pid));
+    expect(typeof inputId).toBe('number');
     expect(logs.at(-1)).toBe('SpikeForm showed no window and opened none on the reopen event a click on its Dock icon sends; the session opens on an empty screen');
     expect((await surface.observe(operation(), undefined)).root.children ?? []).toEqual([]);
   });
@@ -529,7 +532,7 @@ describe('DesktopSurface: attaching to a running copy', () => {
     const controller = new AbortController();
     setTimeout(() => controller.abort(), 100);
     await expect(surface.restart({ ...operation(), signal: controller.signal })).rejects.toMatchObject({ code: 'CANCELLED' });
-    const [, inputId] = fake.of('reopen').at(-1)?.args ?? [];
+    const [, , inputId] = fake.of('reopen').at(-1)?.args ?? [];
     expect(fake.of('cancelInput').map((entry) => entry.args)).toEqual([[inputId]]);
   });
 

@@ -152,8 +152,8 @@ export class FakeDriver implements DesktopDriver {
   }
 
   /** An app with a window already, so no event is sent, unless the scenario says otherwise. */
-  reopen(pid: number, inputId: number | null | undefined, timeoutMs: number): Promise<Envelope<Reopened>> {
-    return this.answer('reopen', [pid, inputId, timeoutMs], ok({ sent: false, window: true }));
+  reopen(pid: number, started: number | null | undefined, inputId: number | null | undefined, timeoutMs: number): Promise<Envelope<Reopened>> {
+    return this.answer('reopen', [pid, started, inputId, timeoutMs], ok({ sent: false, window: true }));
   }
 
   listWindows(pid: number): Promise<Envelope<readonly RawWindow[]>> {

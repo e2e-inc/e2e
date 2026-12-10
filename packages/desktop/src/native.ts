@@ -126,9 +126,11 @@ export declare function releaseClipboard(holder: number): Promise<Envelope<{ rea
 
 /**
  * Sends a running app that shows no window the reopen event, as a click on its Dock icon does, without bringing it
- * forward, and waits a moment for the window it opens. `inputId` names it, so `cancelInput` stops it before the event goes.
+ * forward, and waits a moment for the window it opens. `started` is when the attached copy started (microseconds since
+ * the epoch): a later process given the same id is refused. `inputId` names the call, so `cancelInput` stops it before
+ * the event goes.
  */
-export declare function reopen(pid: number, inputId: number | undefined | null, timeoutMs: number): Promise<Envelope<Reopened>>
+export declare function reopen(pid: number, started: number | undefined | null, inputId: number | undefined | null, timeoutMs: number): Promise<Envelope<Reopened>>
 
 /** The copies of an app that run now, for a session that attaches to one rather than launching its own. */
 export declare function runningCopies(options: RunningOptions): Promise<Envelope<readonly RunningCopy[]>>

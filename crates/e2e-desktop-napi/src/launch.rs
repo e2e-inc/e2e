@@ -312,8 +312,15 @@ fn has_window(pid: i32) -> Outcome<bool> {
 /// could reach the other. An app with a window already gets nothing. A menu bar app may open no window, which is no
 /// failure: `window` says what the app did. A call cancelled through `input_id`, or past `deadline`, before the event goes
 /// sends none.
-pub fn reopen(pid: i32, input_id: Option<u32>, deadline: Instant) -> Outcome<Reopened> {
+pub fn reopen(pid: i32, started: Option<u64>, input_id: Option<u32>, deadline: Instant) -> Outcome<Reopened> {
     let run = crate::input::TypingRun::start(input_id);
+    // The id may now name a later process the OS gave it: that one, of whatever app, is never sent the event.
+    let same_copy = || match started {
+        Some(started) if crate::process::started(pid) != Some(started) => {
+            Err(Failure::refused(codes::APP_NOT_FOUND, format!("process {pid} is no longer the copy the session attached to")))
+        }
+        _ => Ok(()),
+    };
     let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
         .filter(|app| !app.isTerminated())
         .ok_or_else(|| Failure::refused(codes::APP_NOT_FOUND, format!("no app runs as process {pid}")))?;
@@ -321,6 +328,7 @@ pub fn reopen(pid: i32, input_id: Option<u32>, deadline: Instant) -> Outcome<Reo
         .bundleIdentifier()
         .map(|id| id.to_string())
         .ok_or_else(|| Failure::refused(codes::ACTION_NOT_SUPPORTED, format!("process {pid} has no bundle id to reopen it by")))?;
+    same_copy()?;
     // A list that fails says nothing about the windows, and an app that has one needs no event.
     if has_window(pid)? {
         return Ok(Reopened { sent: false, window: true });
@@ -340,6 +348,7 @@ pub fn reopen(pid: i32, input_id: Option<u32>, deadline: Instant) -> Outcome<Reo
     if run.cancelled() || Instant::now() >= deadline {
         return Err(Failure::refused(codes::TIMEOUT, format!("the reopen of {bundle_id} was given up before open ran")));
     }
+    same_copy()?;
     // With no environment of this process: should the app quit before the event goes, `open` starts it again, and that copy
     // must not get the run's variables.
     let mut child = Command::new("/usr/bin/open")
