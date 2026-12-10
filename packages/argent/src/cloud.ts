@@ -130,13 +130,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * The simulator to lease: the one named `name`, else a booted iPhone, else the
- * first iPhone, newest runtime first.
+ * first iPhone, newest runtime first. An iPhone of a runtime made for a single
+ * device (`iOS-27-2-iPhone19-4`, a preview device) is taken only when there is no other.
  */
 export function pickSimulator(available: readonly Simulator[], name: string | undefined): Simulator | undefined {
   const newestFirst = available.toSorted((a, b) => runtimeVersion(b.runtime) - runtimeVersion(a.runtime));
   if (name !== undefined) return newestFirst.find((device) => device.name === name);
   const phones = newestFirst.filter((device) => device.name.startsWith('iPhone'));
-  return phones.find((device) => device.state === 'Booted') ?? phones[0];
+  const pick = (from: Simulator[]) => from.find((device) => device.state === 'Booted') ?? from[0];
+  return pick(phones.filter((device) => /iOS-\d+-\d+$/.test(device.runtime))) ?? pick(phones);
 }
 
 function runtimeVersion(runtime: string): number {

@@ -25,6 +25,16 @@ describe('pickSimulator', () => {
     expect(pickSimulator(available, 'iPhone 17 Pro')?.runtime).toBe(ios('26-10'));
   });
 
+  it('takes an iPhone of a general runtime over a booted one of a runtime made for a single device', () => {
+    const machine = [
+      device('iPhone Duo', 'Booted', ios('27-2-iPhone19-4')),
+      device('iPhone 18 Pro', 'Shutdown', ios('27-2')),
+    ];
+    expect(pickSimulator(machine, undefined)?.name).toBe('iPhone 18 Pro');
+    expect(pickSimulator(machine.slice(0, 1), undefined)?.name).toBe('iPhone Duo');
+    expect(pickSimulator(machine, 'iPhone Duo')?.name).toBe('iPhone Duo');
+  });
+
   it('finds nothing for a name the machine does not have', () => {
     expect(pickSimulator(available, 'iPhone 99')).toBeUndefined();
   });
