@@ -1313,34 +1313,15 @@ export class StepRecorder {
     const startedAt = raw.startedAt ?? at;
     const status: StepEvent['status'] = redacted.error !== undefined || (redacted.status ?? 0) >= 500 ? 'failed' : 'passed';
 
-    const foldInto = (existing: StepEvent, foldedNetwork: StepEventNetwork): void => {
+    const foldInto = (existing: StepEvent): void => {
       existing.count = (existing.count ?? 1) + 1;
       existing.durationMs = durationMs;
-      if (this.mirror !== undefined) {
-        const foldedEvent: StepEvent = { kind: 'network', startedAt, durationMs, status, detail, network: foldedNetwork };
-        this.mirror(
-          {
-            phase: 'event',
-            api: target.api,
-            event: foldedEvent,
-            identity: {
-              attemptId: this.attempt.id,
-              attemptIndex: this.attempt.index,
-              stepId: target.id,
-              stepIndex: target.index,
-              ...(target.actor === undefined ? {} : { actor: target.actor }),
-              ...(target.parent === undefined ? {} : { parentStepId: `${this.attemptId}:${target.parent}` }),
-            },
-          },
-          target,
-        );
-      }
     };
 
     // Fold consecutive identical requests (e.g. polling endpoints) before charging quotas.
     const last = lastNetworkEvent(target);
     if (last?.network !== undefined && sameNetworkFold(last.network, redacted)) {
-      foldInto(last, redacted);
+      foldInto(last);
       return;
     }
 
@@ -1356,7 +1337,7 @@ export class StepRecorder {
       }
     }
     if (storedNetwork !== redacted && last?.network !== undefined && sameNetworkFold(last.network, storedNetwork)) {
-      foldInto(last, storedNetwork);
+      foldInto(last);
       return;
     }
 
@@ -1486,19 +1467,8 @@ export class StepRecorder {
         record.artifacts.push(artifactId);
       },
       tell: (progress) => {
-        if (progress.phase === 'event') {
-          if (progress.event.kind === 'network' && progress.event.network !== undefined) {
-            this.fileNetwork(
-              record,
-              { ...progress.event.network, durationMs: progress.event.durationMs, startedAt: progress.event.startedAt },
-              progress.event.startedAt,
-            );
-          } else {
-            this.push(record, progress.event);
-          }
-        } else {
-          this.publish(record, progress);
-        }
+        if (progress.phase === 'event') this.push(record, progress.event);
+        else this.publish(record, progress);
       },
       end: (result) => {
         const { cache, ...fields } = result;

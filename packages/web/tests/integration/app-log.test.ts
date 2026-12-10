@@ -39,12 +39,27 @@ const TRACED_PAGE = `<!doctype html><html><body><h1>Traced</h1>
     fetch('/api/big'),
     fetch('/api/gzip-big'),
     fetch('/api/abort-mid').then((r) => r.text()).catch(() => undefined),
+    fetch('/api/abort-late').then((r) => r.text()).catch(() => undefined),
     fetch('/api/todos'),
   ]).then(() => true);
 </script></body></html>`;
 
-const POLLING_PAGE = `<!doctype html><html><body><h1>Polling</h1><script>
-  setInterval(() => { fetch('/api/slow-json').catch(() => undefined); }, 30);
+const POLLING_PAGE = `<!doctype html><html><body><h1>Polling</h1><button onclick="window.open('/closing-tab', '_blank')">Open</button><script>
+  window.slowHeaders = 0;
+  window.startPolling = () => {
+    const poll = () => {
+      fetch('/api/slow-json')
+        .then((response) => { window.slowHeaders += 1; return response.text(); })
+        .catch(() => undefined);
+    };
+    poll();
+    setInterval(poll, 30);
+    return true;
+  };
+</script></body></html>`;
+
+const CLOSING_TAB_PAGE = `<!doctype html><html><body><h1>Closing</h1><script>
+  fetch('/api/hang-body').then(() => { setTimeout(() => window.close(), 20); }).catch(() => undefined);
 </script></body></html>`;
 
 const MOVING = `<!doctype html><html><body><h1>Moving</h1><button onclick="this.textContent = 'Counted'">Count</button><script>
@@ -98,16 +113,31 @@ describe('app log', () => {
         response.end(payload);
       } else if (request.url === '/api/abort-mid') {
         response.writeHead(200, { 'content-type': 'text/plain', 'content-length': '10000' });
+        response.flushHeaders();
         response.write('partial');
         setTimeout(() => request.socket.destroy(), 15);
+      } else if (request.url === '/api/abort-late') {
+        response.writeHead(200, { 'content-type': 'text/plain', 'content-length': '10000' });
+        response.flushHeaders();
+        response.write('partial');
+        // Reset after BODY_READ_TIMEOUT_MS (250 ms) so the late requestfailed still records a failure.
+        setTimeout(() => request.socket.destroy(), 350);
       } else if (request.url === '/polling') {
         response.writeHead(200, { 'content-type': 'text/html' });
         response.end(POLLING_PAGE);
       } else if (request.url === '/api/slow-json') {
         response.writeHead(200, { 'content-type': 'application/json', 'content-length': '15' });
+        response.flushHeaders();
         setTimeout(() => {
           if (!response.destroyed) response.end('{"poll":"ok!!"}');
-        }, 120);
+        }, 200);
+      } else if (request.url === '/closing-tab') {
+        response.writeHead(200, { 'content-type': 'text/html' });
+        response.end(CLOSING_TAB_PAGE);
+      } else if (request.url === '/api/hang-body') {
+        response.writeHead(200, { 'content-type': 'text/plain', 'content-length': '10000' });
+        response.flushHeaders();
+        response.write('head');
       } else if (request.url === '/moving') {
         response.writeHead(200, { 'content-type': 'text/html' });
         response.end(MOVING);
@@ -191,10 +221,13 @@ describe('app log', () => {
         const gzipBig = network.find((entry) => entry.url.endsWith('/api/gzip-big'));
         expect(gzipBig).toMatchObject({ method: 'GET', status: 200, resourceType: 'fetch', contentType: 'application/json' });
         expect(gzipBig?.responseBody).toBeUndefined();
-        // A transfer that aborts after response headers emits at most one terminal event.
+        // A transfer that aborts within BODY_READ_TIMEOUT_MS emits one terminal error event.
         const aborted = network.filter((entry) => entry.url.endsWith('/api/abort-mid'));
         expect(aborted).toHaveLength(1);
         expect(aborted[0]!.error).toMatch(/^net::ERR_/);
+        // A transfer that resets after BODY_READ_TIMEOUT_MS still records its failure rather than dropping it.
+        const lateAborted = network.filter((entry) => entry.url.endsWith('/api/abort-late'));
+        expect(lateAborted.some((entry) => typeof entry.error === 'string' && entry.error.startsWith('net::ERR_'))).toBe(true);
       } finally {
         await opened.close();
       }
@@ -231,14 +264,34 @@ describe('app log', () => {
         await fileApp.worker.dispose({ signal: AbortSignal.timeout(30_000) });
       }
 
-      // Continuous overlapping JSON polling must not hold flush past its short diagnostic deadline.
+      // Continuous overlapping JSON polling with flushed headers must not hold flush past its short deadline.
       const httpApp = await startWorker({}, { app: appAt(`${url}/`) });
       try {
         const opened = await openHandle(httpApp.worker, { traced: true });
         try {
           const browser = browserOf(opened.handle, [], { action: 30_000, test: 30_000 });
           await browser.goto('/polling');
-          await new Promise((resolve) => setTimeout(resolve, 100));
+          // Closing a tab within BODY_READ_TIMEOUT_MS of flushed headers must not fabricate a target-closed network failure.
+          const openButton = (await opened.handle.observe({}, operation())).root.children?.find((node) => node.role === 'button');
+          await opened.handle.perform(openButton!.ref, { kind: 'tap' }, operation());
+          await expect.poll(
+            () => opened.events.some((event) => event.type === 'network' && event.url.endsWith('/closing-tab')),
+            { timeout: 5_000 },
+          ).toBe(true);
+          await expect.poll(
+            async () => (await opened.handle.screens?.list(operation()))?.length ?? 0,
+            { timeout: 5_000 },
+          ).toBe(1);
+          await opened.handle.flush(operation());
+          const hangEvents = opened.events.filter((event): event is Extract<EngineEvent, { type: 'network' }> => event.type === 'network' && event.url.endsWith('/api/hang-body'));
+          expect(hangEvents.every((event) => !(event.error ?? '').includes('has been closed'))).toBe(true);
+
+          // Continuous overlapping JSON polling with flushed headers must not hold flush past its short deadline.
+          await browser.evaluate(() => (window as unknown as { startPolling: () => boolean }).startPolling());
+          await expect.poll(
+            () => browser.evaluate(() => (window as unknown as { slowHeaders?: number }).slowHeaders ?? 0),
+            { timeout: 5_000 },
+          ).toBeGreaterThanOrEqual(2);
           const started = Date.now();
           await opened.handle.flush(operation());
           expect(Date.now() - started).toBeLessThan(1_500);

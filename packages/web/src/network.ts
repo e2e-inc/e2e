@@ -133,10 +133,12 @@ function waitTransfer(
   deadlineMs: number,
 ): Promise<string | null | undefined> {
   return raceTimeout(
-    Promise.race<string | null>([
+    Promise.race<string | null | undefined>([
       response.finished().then(
-        (err) => (err instanceof Error ? err.message : null),
-        (cause: unknown) => (cause instanceof Error ? cause.message : String(cause)),
+        (err) => (err instanceof Error ? response.request().failure()?.errorText : null),
+        // `finished()` rejects when a page/tab closes before transfer ends; only treat as a
+        // network failure when Playwright itself recorded `request.failure()`, else unknown.
+        () => response.request().failure()?.errorText,
       ),
       failed,
     ]),
@@ -199,8 +201,12 @@ export function installNetworkTrace(
   options: { readonly traced: boolean },
 ): NetworkTraceHandle {
   const inFlight = new Set<Promise<void>>();
-  /** Ensures each Playwright `Request` produces at most one terminal network event. */
-  const reported = new WeakSet<Request>();
+  /**
+   * Tracks what has been emitted per Playwright `Request`: `'info'` for a 2xx/3xx response,
+   * `'terminal'` for an error response (>= 400) or failure. A later `requestfailed` (e.g. a
+   * transfer reset after `BODY_READ_TIMEOUT_MS`) still emits over `'info'` so failures are never lost.
+   */
+  const reported = new WeakMap<Request, 'info' | 'terminal'>();
   /** Wakes an in-flight response task immediately when Playwright reports `requestfailed` mid-transfer. */
   const pendingFailure = new WeakMap<Request, (errorText: string) => void>();
   /** True while `flush()` is draining so overlapping background requests cannot extend teardown. */
@@ -208,9 +214,11 @@ export function installNetworkTrace(
   // Preserves response arrival order when concurrent bounded body reads finish out of order.
   let order: Promise<void> = Promise.resolve();
 
-  const emitOnce = (request: Request, event: EngineEvent): void => {
-    if (reported.has(request)) return;
-    reported.add(request);
+  const emitOnce = (request: Request, event: EngineEvent, kind: 'info' | 'terminal'): void => {
+    const prior = reported.get(request);
+    if (prior === 'terminal') return;
+    if (kind === 'info' && prior !== undefined) return;
+    reported.set(request, kind);
     report(event);
   };
 
@@ -225,19 +233,23 @@ export function installNetworkTrace(
 
   const emitFailure = (request: Request, failure: string, startedAt: string, minDurationMs: number): void => {
     if (isCancelled(failure)) {
-      reported.add(request);
+      reported.set(request, 'terminal');
       return;
     }
     const settled = timingOf(request);
-    emitOnce(request, {
-      type: 'network',
-      method: request.method(),
-      url: request.url(),
-      error: failure,
-      resourceType: request.resourceType(),
-      startedAt,
-      durationMs: Math.max(minDurationMs, settled.durationMs),
-    });
+    emitOnce(
+      request,
+      {
+        type: 'network',
+        method: request.method(),
+        url: request.url(),
+        error: failure,
+        resourceType: request.resourceType(),
+        startedAt,
+        durationMs: Math.max(minDurationMs, settled.durationMs),
+      },
+      'terminal',
+    );
   };
 
   context.on('requestfailed', (request) => {
@@ -248,7 +260,7 @@ export function installNetworkTrace(
       wake(failure);
       return;
     }
-    if (reported.has(request)) return;
+    if (reported.get(request) === 'terminal') return;
     if (isCancelled(failure)) return;
     const url = request.url();
     if (url.startsWith('data:') || url.startsWith('blob:')) return;
@@ -262,8 +274,8 @@ export function installNetworkTrace(
       startedAt: timing.startedAt,
       durationMs: timing.durationMs,
     };
-    if (inFlight.size === 0) emitOnce(request, event);
-    else enqueue(() => emitOnce(request, event));
+    if (inFlight.size === 0) emitOnce(request, event, 'terminal');
+    else enqueue(() => emitOnce(request, event, 'terminal'));
   });
 
   context.on('response', (response) => {
@@ -304,18 +316,22 @@ export function installNetworkTrace(
       (isError ? contentType === undefined || isTextLikeMediaType(contentType) : isJsonMediaType(contentType));
 
     const emitEvent = (responseBytes: number | undefined, responseBody: string | undefined, finalDurationMs: number): void => {
-      emitOnce(request, obj({
-        type: 'network' as const,
-        method,
-        url,
-        status,
-        resourceType,
-        startedAt: timing.startedAt,
-        durationMs: finalDurationMs,
-        contentType,
-        responseBytes,
-        responseBody,
-      }));
+      emitOnce(
+        request,
+        obj({
+          type: 'network' as const,
+          method,
+          url,
+          status,
+          resourceType,
+          startedAt: timing.startedAt,
+          durationMs: finalDurationMs,
+          contentType,
+          responseBytes,
+          responseBody,
+        }),
+        isError ? 'terminal' : 'info',
+      );
     };
 
     if (!options.traced || flushing || isAttachment || isStream) {
