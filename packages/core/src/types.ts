@@ -9,7 +9,7 @@ import type { Unique } from './params.ts';
 import type { RecordedAction } from './cache/trace.ts';
 import type { PROJECT_TOOL_EVENT_PREFIX } from './agent/action-names.ts';
 import type { StepCacheInfo } from './run/steps.ts';
-import type { EngineHandle } from './engine/index.ts';
+import type { EngineBasicAuth, EngineHandle } from './engine/index.ts';
 import type { KeyModifier, Momentum, ScrollDirection, ScrollEdge, SelectOption, ViewportPoint } from './engine/contract.ts';
 import type { CacheStore } from './cache/store.ts';
 import type { AgentConfigEntry } from './types/agent-config.ts';
@@ -255,7 +255,7 @@ export type BeforeActionHook = (event: BeforeActionEvent) => void | Promise<void
 export type ActionHook = (event: ActionEvent) => void | Promise<void>;
 
 /** The name `onAction` reports a committed grammar action under, e.g. `tap`, `navigate`, or `dragAt`. */
-export type ActionName = Exclude<RecordedAction['name'], 'tool'>;
+export type ActionName = Exclude<RecordedAction['name'], 'tool' | 'callTool'>;
 
 /**
  * The fields `onAction` adds for an action, by action name; other actions add
@@ -653,12 +653,24 @@ export interface ScreenMatcher {
  * device. Its `app`, `screen`, and `agent` are the built-in ones, which a
  * test's `app`, `screen`, and `agent` fixtures are too unless `test.extend`
  * overrides them: an override replaces the fixture, never the context's.
+ * What only its engine does (cookies on a browser, a locale on a device) is
+ * a member of the context itself, `context.<fn>()`; on a config with
+ * targets of several engines, checking `platform` narrows to one engine's.
  */
-export interface Context {
+export interface Context<Platform extends string = string, Metadata = object> {
   /** `default` for the test's own context. */
   readonly name: string;
   /** The name of the config target the context runs on. */
   readonly target: string;
+  /** The target's platform label: `web`, `ios`, `android`, or an engine's own string. */
+  readonly platform: Platform;
+  /**
+   * Facts about what the context runs on, as its engine reports them: a
+   * browser's name and version, a device's id. Read when accessed, so a
+   * value the engine learns late is current. Empty on an engine that
+   * reports none.
+   */
+  readonly metadata: Metadata;
   /** App lifecycle of this context. */
   readonly app: App;
   /** Agent steps on this context. */
@@ -695,7 +707,7 @@ export interface ContextOptions {
 }
 
 /** The context of an engine with more than one screen: the web, Electron, and the desktop. `S` is the engine's screen. */
-export interface WindowContext<S extends WindowScreen = WindowScreen> extends Context {
+export interface WindowContext<S extends WindowScreen = WindowScreen, Platform extends string = string, Metadata = object> extends Context<Platform, Metadata> {
   readonly screen: S;
   /** The open screens: `screen` first while it is open, then the others in the order they opened; with `match`, only the ones it picks. */
   screens(match?: ScreenMatcher): Promise<readonly S[]>;
@@ -866,8 +878,8 @@ export interface ScreenshotClip {
 export interface AppScreenshotOptions {
   /**
    * The whole scrollable page rather than the viewport. Needs an engine that
-   * declares `fullPageScreenshots`, as the web and Electron engines do; any other fails
-   * with `UNSUPPORTED_CAPABILITY`.
+   * can capture beyond the viewport, as the web, BiDi, and Electron engines
+   * can; any other fails with `UNSUPPORTED_CAPABILITY`.
    */
   fullPage?: boolean;
   /**
@@ -954,12 +966,12 @@ export interface APIRequestFetchOptions extends APIRequestOptions {
 
 /**
  * An HTTP response: what `request` calls, the web engine's
- * `browser.waitForResponse`, and `route.fetch()` return.
+ * `context.waitForResponse`, and `route.fetch()` return.
  *
  * `request` reads the body before returning and rejects the call with
  * `ACTION_FAILED` if the body cannot be read. For `route.fetch()` and
- * `browser.waitForResponse()`, the returned response's body readers reject
- * with `ACTION_FAILED` if the body cannot be read. `browser.waitForResponse()`
+ * `context.waitForResponse()`, the returned response's body readers reject
+ * with `ACTION_FAILED` if the body cannot be read. `context.waitForResponse()`
  * can return before the body finishes, so its readers may wait for it.
  */
 export interface WebResponse {
@@ -971,17 +983,17 @@ export interface WebResponse {
   readonly headers: Readonly<Record<string, string>>;
   /**
    * Returns the body bytes. For responses from `route.fetch()` or
-   * `browser.waitForResponse()`, rejects with `ACTION_FAILED` if the body cannot be read.
+   * `context.waitForResponse()`, rejects with `ACTION_FAILED` if the body cannot be read.
    */
   body(): Promise<Buffer>;
   /**
    * Parses the body as JSON. Rejects with `SyntaxError` if the body is not valid JSON,
-   * or with `ACTION_FAILED` if a `route.fetch()` or `browser.waitForResponse()` body cannot be read.
+   * or with `ACTION_FAILED` if a `route.fetch()` or `context.waitForResponse()` body cannot be read.
    */
   json<T = unknown>(): Promise<T>;
   /**
    * Decodes the body as UTF-8 text. For responses from `route.fetch()` or
-   * `browser.waitForResponse()`, rejects with `ACTION_FAILED` if the body cannot be read.
+   * `context.waitForResponse()`, rejects with `ACTION_FAILED` if the body cannot be read.
    */
   text(): Promise<string>;
 }
@@ -1005,9 +1017,9 @@ export interface TestFixtures {
   /** HTTP calls, each one a step; a path resolves against the app URL. */
   readonly request: APIRequest;
   /**
-   * Values yielded by the config's `services`, keyed by name. Each worker, each
-   * `e2e mcp` session, and each `openHost` host receives a copy of the data
-   * (sessions on one host share the same copy). Each function becomes an async
+   * Values yielded by the config's `services`, keyed by name. Each worker and
+   * each `e2e mcp` session receives a copy of the data. Each function becomes
+   * an async
    * function called in the process that started the services.
    */
   readonly services: Readonly<Record<string, unknown>>;
@@ -1317,12 +1329,11 @@ export interface TestAPI<Fixtures = TestFixtures, Worker = WorkerFixtures> exten
    *     await screen.getByTestId('login_button').tap();
    *   });
    *
-   * In a `beforeAll` or `afterAll` hook, a worker fixture, or an
-   * `openHost()` session, `body` just runs, and no report gets a step for
-   * `title`. A call from work its phase left running, such as a body or
-   * hook past its timeout, is `CANCELLED`. Any other call outside a running
-   * test, hook, fixture, or `openHost()` session, such as one at collection,
-   * is `COLLECTION_ERROR`.
+   * In a `beforeAll` or `afterAll` hook or a worker fixture, `body` just
+   * runs, and no report gets a step for `title`. A call from work its phase
+   * left running, such as a body or hook past its timeout, is `CANCELLED`.
+   * Any other call outside a running test, hook, or fixture, such as one at
+   * collection, is `COLLECTION_ERROR`.
    */
   step<T>(title: string, body: () => T | Promise<T>): Promise<T>;
   /** Registers one focused local test. CI rejects focused tests. */
@@ -1679,7 +1690,7 @@ export type SoftValueExpectation<T> = Omit<ValueExpectation<T>, 'toMatchSchema' 
 };
 
 export interface PollOptions {
-  /** Deadline in milliseconds. Default `config.expect.timeout` in an e2e test, suite hook, or `openHost()` session, else 5000. */
+  /** Deadline in milliseconds. Default `config.expect.timeout` in an e2e test or suite hook, else 5000. */
   timeout?: number;
   /**
    * Pause between reads in milliseconds.
@@ -1694,15 +1705,15 @@ export interface PollOptions {
 
 export type PassOptions = {
   /**
-   * Timeout in milliseconds. In `config.expect.toPass` it defaults to 0: only the test, hook, or session deadline applies.
-   * On a call it defaults to the configured value when an e2e test, suite hook, or `openHost()` session
-   * supplies it, else 0. With none of them active, 0 is `INVALID_CONFIG`.
+   * Timeout in milliseconds. In `config.expect.toPass` it defaults to 0: only the test or hook deadline applies.
+   * On a call it defaults to the configured value when an e2e test or suite hook
+   * supplies it, else 0. With neither active, 0 is `INVALID_CONFIG`.
    */
   timeout?: number;
   /**
    * Pauses between tries in milliseconds. The last pause is repeated. In `config.expect.toPass` they default to
-   * [100, 250, 500, 1000]. On a call they default to the configured value when an e2e test, suite hook,
-   * or `openHost()` session supplies it, else [100, 250, 500, 1000].
+   * [100, 250, 500, 1000]. On a call they default to the configured value when an e2e test or suite hook
+   * supplies it, else [100, 250, 500, 1000].
    */
   intervals?: readonly number[];
 };
@@ -1836,8 +1847,8 @@ export interface CommandConfig<Services = Readonly<Record<string, unknown>>> {
   /**
    * Added to the inherited set, with `{port}` expanded in values. An `env`
    * function is called after services start and before any app commands start.
-   * The call happens one time per run in `e2e run` and `e2e explore`, one time
-   * per session in `e2e mcp`, and one time per host in `openHost`. The function
+   * The call happens one time per run in `e2e run` and `e2e explore`, and one
+   * time per session in `e2e mcp`. The function
    * still runs when `reuseExisting` is set and a process is already running.
    * The running process doesn't get the returned variables, and a notice is
    * printed. The function receives the same `services` object tests get. The
@@ -1919,6 +1930,13 @@ export interface TargetApp<Services = Readonly<Record<string, unknown>>> {
    */
   url?: string | undefined;
   /**
+   * HTTP Basic credentials for the origin of `url`. The password is a plain
+   * string or `secrets.get(name)`; a plain string must be at least 6
+   * characters and is redacted as the secret `<target>.basicAuth.password`.
+   * The username takes no `:` (RFC 7617).
+   */
+  basicAuth?: EngineBasicAuth | undefined;
+  /**
    * The installed app a device target launches: a bundle id, an Android
    * package name, or a display name the device resolves (`Settings`).
    */
@@ -1927,9 +1945,9 @@ export interface TargetApp<Services = Readonly<Record<string, unknown>>> {
    * Where `app.open(path)` opens on a device target: the link base a path
    * joins, so `app.open('/orders/42')` opens `https://shop.example.com/orders/42`
    * (a universal or App Link) or, with `shopapp://`, `shopapp://orders/42`
-   * (a custom scheme), in the pinned app. Only a target whose engine opens
-   * links takes it; `file:`, `data:`, `javascript:`, `view-source:`, `blob:`,
-   * and `filesystem:` are refused.
+   * (a custom scheme), in the pinned app. The engine checks and joins it:
+   * `mobile()` takes it, and refuses `file:`, `data:`, `javascript:`,
+   * `view-source:`, `blob:`, and `filesystem:`; a browser target refuses it.
    */
   linkBase?: string | undefined;
   /**
@@ -1990,7 +2008,7 @@ export interface TargetApp<Services = Readonly<Record<string, unknown>>> {
 
 /**
  * One target: a named surface on the platform its engine drives.
- * What the target can do is graded from the engine's declared capabilities.
+ * What the target can do is what the handle its engine opens declares.
  * The app under test is the target's `app`; the engine only drives it.
  * `Services` is the type of `services` passed to an `app.command.env`
  * function.
@@ -2016,8 +2034,8 @@ export interface Target<Services = Readonly<Record<string, unknown>>> {
   /**
    * Which attempts on this target record a video, in place of the config's
    * `video`; `--video` and a test's own `video` win over it. A mode set here
-   * is required of the engine: one that cannot record fails the run with
-   * `UNSUPPORTED_ARTIFACT`.
+   * is required of the engine: one that cannot record fails the attempt with
+   * `UNSUPPORTED_CAPABILITY`.
    */
   video?: RecordingMode;
   /** Whether this target runs the tests of one file in parallel, in place of the config's `fullyParallel`; `--fully-parallel` wins over it. */
@@ -2285,9 +2303,15 @@ export interface ProjectConfig<Services = Readonly<Record<string, unknown>>> {
   launchTimeout?: number;
   /** Budget of every engine operation in milliseconds; default 30000. */
   actionTimeout?: number;
-  /** The older spelling of `expect.timeout`. Setting both is `INVALID_CONFIG`. */
+  /**
+   * The older spelling of `expect.timeout`. Setting both is `INVALID_CONFIG`.
+   * @deprecated Use `expect.timeout`.
+   */
   assertionTimeout?: number;
-  /** The older spelling of `expect.toPass`. Setting both is `INVALID_CONFIG`. */
+  /**
+   * The older spelling of `expect.toPass`. Setting both is `INVALID_CONFIG`.
+   * @deprecated Use `expect.toPass`.
+   */
   toPass?: PassOptions;
   /** Defaults of the `expect` matchers. */
   expect?: ExpectConfig;

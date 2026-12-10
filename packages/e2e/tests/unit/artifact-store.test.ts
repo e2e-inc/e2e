@@ -339,7 +339,6 @@ describe('artifact redaction labels', () => {
       }],
       serialGroups: [],
       runErrors: [],
-      targetProvenance: new Map(),
     });
     assertValidReport(report);
   });
@@ -416,6 +415,23 @@ describe('download redaction', () => {
     await artifacts.settle();
     expect(artifacts.records[0]).toMatchObject({ redaction: 'complete' });
     expect(readFileSync(path.join(artifacts.dir, 'downloads', 'headers.txt'), 'utf8')).toBe('authorization: <secret:api-key>\n');
+  });
+
+  it('scans a text download whatever case the page named its extension in', async () => {
+    const artifacts = downloads(true);
+    writeFileSync(path.join(artifacts.dir, 'downloads', 'EXPORT.TXT'), `authorization: ${SECRET}\n`);
+    artifacts.sink.register('download', 'downloads/EXPORT.TXT');
+    await artifacts.settle();
+    expect(artifacts.records[0]).toMatchObject({ mediaType: 'text/plain', redaction: 'complete' });
+    expect(readFileSync(path.join(artifacts.dir, 'downloads', 'EXPORT.TXT'), 'utf8')).toBe('authorization: <secret:api-key>\n');
+  });
+
+  it('keeps an extension-only basename text, as the suffix match did before', async () => {
+    const artifacts = downloads(true);
+    writeFileSync(path.join(artifacts.dir, 'downloads', '.TXT'), `authorization: ${SECRET}\n`);
+    artifacts.sink.register('download', 'downloads/.TXT');
+    await artifacts.settle();
+    expect(artifacts.records[0]).toMatchObject({ mediaType: 'text/plain', redaction: 'complete' });
   });
 
   it('rewrites a provider key in a download whole, beside a secret of the run or alone', async () => {
