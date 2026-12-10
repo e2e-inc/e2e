@@ -402,9 +402,11 @@ export class DesktopSurface {
    * the session opens on a window it can use: Finder, and an app that runs on with its last window closed, open one. One
    * that opens none (a menu bar app) opens on the empty screen, as before. A reopen the driver could not send, or could
    * not confirm, opens on what the app shows and says which in the progress line; running out of time or being cancelled
-   * fails the open.
+   * fails the open. On a locked screen nothing is sent: the open fails there anyway.
    */
   private async reopenAttached(copy: RunningCopy, operation: OperationContext): Promise<void> {
+    // A locked screen lists no window of any app: the read after this fails on it, and the app is sent nothing first.
+    if (this.requireDriver().screenLocked() === true) return;
     const app = this.appProcess.appName ?? 'the app';
     let reopened: Reopened;
     try {

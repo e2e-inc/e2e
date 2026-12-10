@@ -473,6 +473,8 @@ describe('DesktopSurface: attaching to a running copy', () => {
     fake.locked = true;
     const started = Date.now();
     await expect(surface.restart(operation())).rejects.toMatchObject(LOCKED);
+    // The open fails anyway, so the user's app is not sent the reopen event first.
+    expect(fake.of('reopen')).toEqual([]);
     expect(Date.now() - started).toBeLessThan(5_000);
     await expect(surface.observe(operation(), undefined)).rejects.toMatchObject(LOCKED);
     expect(alive(fake.pid)).toBe(true);
