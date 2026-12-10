@@ -29,7 +29,7 @@ const FRUITS = [
 ] as const;
 const DOUBLE_TAP_WINDOW_MS = 300;
 const DELAYED_BUTTON_MS = 1500;
-const LAUNCH_ARGUMENT_NAMES = ["e2eText", "e2eQuoted", "e2eFlag", "e2eCount", "e2eList"] as const;
+const LAUNCH_ARGUMENT_NAMES = ["e2eQuoted", "e2eFlag", "e2eCount", "e2eList"] as const;
 
 /**
  * The named launch arguments the app's user defaults hold (`-name value`
