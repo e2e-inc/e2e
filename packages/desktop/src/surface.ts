@@ -400,8 +400,9 @@ export class DesktopSurface {
   /**
    * Sends an attached copy that shows no window the reopen event a click on its Dock icon sends, in the background, so
    * the session opens on a window it can use: Finder, and an app that runs on with its last window closed, open one. One
-   * that opens none (a menu bar app) opens on the empty screen, as before. A reopen the driver could not send leaves the
-   * empty screen too, and says why in the progress line; running out of time or being cancelled fails the open.
+   * that opens none (a menu bar app) opens on the empty screen, as before. A reopen the driver could not send, or could
+   * not confirm, opens on what the app shows and says which in the progress line; running out of time or being cancelled
+   * fails the open.
    */
   private async reopenAttached(pid: number, operation: OperationContext): Promise<void> {
     const app = this.appProcess.appName ?? 'the app';
@@ -418,7 +419,12 @@ export class DesktopSurface {
       });
     } catch (cause) {
       if (!(cause instanceof DriverFailure)) throw cause;
-      this.log(`${app} shows no window, and the session could not send it the reopen event that opens one (${cause.message}); it opens on an empty screen`);
+      // A call that ended after `open` ran may have delivered the event, so the line never claims it did not.
+      this.log(
+        cause.notDelivered
+          ? `${app} shows no window, and the session could not send it the reopen event that opens one (${cause.message}); it opens on an empty screen`
+          : `${app} shows no window, and the reopen event the session sent may or may not have reached it (${cause.message}); it opens on the screen it shows now`,
+      );
       return;
     }
     if (!reopened.sent) return;

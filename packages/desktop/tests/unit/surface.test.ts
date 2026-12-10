@@ -515,6 +515,15 @@ describe('DesktopSurface: attaching to a running copy', () => {
     expect((await surface.observe(operation(), undefined)).root.children ?? []).toEqual([]);
   });
 
+  it('never says the reopen event was not sent when the driver cannot tell whether it went', async () => {
+    const unconfirmed = failure('TIMEOUT', 'delivered_unverified', 'reopening dev.e2e.spike.form did not finish in time');
+    const { surface, logs } = await initialized({ runningCopies: [runningCopy()], reopen: [unconfirmed], listWindows: [ok([])] }, attach);
+    await surface.restart(operation());
+    expect(logs.at(-1)).toBe(
+      'SpikeForm shows no window, and the reopen event the session sent may or may not have reached it (reopening dev.e2e.spike.form did not finish in time); it opens on the screen it shows now',
+    );
+  });
+
   it('cancels a reopen the open gave up on, so the driver sends no event after the session moved on', async () => {
     const { surface, fake } = await initialized({ runningCopies: [runningCopy()], reopen: [{ ...ok({ sent: true, window: true }), sleepMs: 2_000 }] }, attach);
     const controller = new AbortController();
