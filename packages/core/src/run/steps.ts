@@ -415,6 +415,12 @@ export interface StepRecorderOptions {
    * right away.
    */
   readonly hold?: RecorderHold;
+  /**
+   * Where `recordAppEvent` keeps what `app.logs` and `app.errors` read; a
+   * store of its own by default. `e2e mcp`'s code on a held test shares the
+   * test's.
+   */
+  readonly appLogs?: AppLogStore;
 }
 
 /** Options for holding an attempt at steps and pauses. */
@@ -630,7 +636,7 @@ export class StepRecorder {
     this.redactThrown = options.redactThrown === true;
     this.retainSteps = options.retainSteps;
     this.hold = options.hold;
-    this.appLogs = new AppLogStore((text) => this.redactText(text));
+    this.appLogs = options.appLogs ?? new AppLogStore((text) => this.redactText(text));
   }
 
   /** Names what times the running phase out, until the returned function is called. One at a time: a phase has one timeout. */
