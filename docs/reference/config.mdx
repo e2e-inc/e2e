@@ -926,7 +926,8 @@ take the port through `{port}` in `args` or `env`. The runner holds the port
 until it spawns the command or excludes the target, or until a preflight
 probe of a `readyUrl` using a loopback alias can reach the held address. Between that release
 and the app's own bind, another process can still take the port; rerun if
-the app then fails to start.
+the app then fails to start. Port allocation skips fixed app and readiness
+ports declared for commands in the run.
 
 ```ts title="e2e.config.ts"
 engine: web(),

@@ -154,6 +154,38 @@ describe('allocateAppPorts', () => {
     await bind(portB);
   });
 
+  it('skips the fixed app and readiness ports before their command binds', async () => {
+    const app = {
+      url: 'http://127.0.0.1:3000',
+      readyUrl: 'http://localhost:3001/health',
+      command: { executable: 'pnpm' },
+    };
+    const config = configOf({ fixed: app, dynamic: { url: 'http://127.0.0.1:0', command: app.command } });
+    const candidates = [3000, 3001, 3002].map((port) => {
+      const server = net.createServer();
+      vi.spyOn(server, 'listen').mockImplementationOnce((...args: unknown[]) => {
+        const listening = args.at(-1);
+        if (typeof listening === 'function') queueMicrotask(() => listening());
+        return server;
+      });
+      vi.spyOn(server, 'address').mockReturnValue({ address: '127.0.0.1', family: 'IPv4', port });
+      vi.spyOn(server, 'listening', 'get').mockReturnValue(true);
+      const close = vi.spyOn(server, 'close').mockReturnValue(server);
+      return { server, close };
+    });
+    const createServer = vi.spyOn(net, 'createServer');
+    for (const { server } of candidates) createServer.mockReturnValueOnce(server);
+    try {
+      using allocated = await allocateAppPorts(config);
+      expect(allocated.config.ports['dynamic']).toBe(3002);
+      expect(candidates[0]!.close).toHaveBeenCalledTimes(1);
+      expect(candidates[1]!.close).toHaveBeenCalledTimes(1);
+      expect(candidates[2]!.close).not.toHaveBeenCalled();
+    } finally {
+      createServer.mockRestore();
+    }
+  });
+
   it('allocates one target alone when a session opens it', async () => {
     const start = { executable: 'pnpm', args: ['dev'] };
     const config = configOf({ a: { url: 'http://127.0.0.1:0', command: start }, b: { url: 'http://127.0.0.1:0', command: start } });

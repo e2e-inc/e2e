@@ -8,6 +8,7 @@
 import net from 'node:net';
 import { assignPorts, type ResolvedConfig, type ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
 import { ConfigurationError, errorMessage } from '@e2e-dev/core/lib/internal/errors';
+import { portOf } from '@e2e-dev/core/lib/internal/urls';
 import type { PortReservation } from '@e2e-dev/core/lib/run/managed-process';
 
 export interface AllocatedPorts<Config> extends Disposable {
@@ -48,12 +49,25 @@ async function allocatePorts<Config extends ResolvedConfig>(config: Config, amon
     reservations.clear();
   };
   const ports: Record<string, number> = { ...config.ports };
+  const unavailable = new Set(Object.values(ports));
+  // A command can declare a fixed endpoint before it is listening. The OS
+  // can hand that port out as ephemeral, so keep it available to the command.
+  for (const { app } of among) {
+    if (app.command === undefined) continue;
+    const basePort = app.base === undefined ? undefined : portOf(app.base);
+    if (basePort !== undefined && basePort !== 0) unavailable.add(basePort);
+    if (app.readyUrl !== undefined) {
+      const ready = new URL(app.readyUrl);
+      const port = ready.port === '' ? (ready.protocol === 'https:' ? 443 : 80) : Number(ready.port);
+      if (port !== 0) unavailable.add(port);
+    }
+  }
   try {
     for (const { name, app } of pending) {
       const host = app.portRequest!.host;
       let reservation: PortReservation;
       try {
-        reservation = await reserve(host);
+        reservation = await reserveAvailable(host, unavailable);
       } catch (cause) {
         throw new ConfigurationError(
           'INVALID_APP_URL',
@@ -63,6 +77,7 @@ async function allocatePorts<Config extends ResolvedConfig>(config: Config, amon
       }
       reservations.set(name, reservation);
       ports[name] = reservation.port;
+      unavailable.add(reservation.port);
     }
     const assigned = pending.length === 0 ? config : assignPorts(config, ports);
     if (signal?.aborted === true) release();
@@ -71,6 +86,20 @@ async function allocatePorts<Config extends ResolvedConfig>(config: Config, amon
   } catch (cause) {
     release();
     throw cause;
+  }
+}
+
+/** Keeps rejected ports bound during the retry so the OS returns a different port each time. */
+async function reserveAvailable(host: string, unavailable: ReadonlySet<number>): Promise<PortReservation> {
+  const rejected: PortReservation[] = [];
+  try {
+    for (;;) {
+      const reservation = await reserve(host);
+      if (!unavailable.has(reservation.port)) return reservation;
+      rejected.push(reservation);
+    }
+  } finally {
+    for (const reservation of rejected) reservation.release();
   }
 }
 
