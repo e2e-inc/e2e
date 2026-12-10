@@ -1176,12 +1176,12 @@ await device.keyboard.press('Enter');
 first when the field has no focus, for any field `fill` types into except a
 picker `combobox`. A tap gives a disabled field no focus, so `press` with a
 character, `Space`, or `Enter` on one that has none fails with
-`ACTION_FAILED` and sends nothing: the key would land in whichever field kept
-focus. For the same reason it refuses
-`Backspace` on a control that is not an enabled, editable `textbox`,
-`searchbox`, or `combobox`. That includes an unclassified iOS element (role
-`other`, as Compose Multiplatform and Flutter fields read), which may be a
-container of text, not a field: use `fill` or `clear` on it.
+`ACTION_FAILED` and sends nothing: the key would land in whichever field
+kept focus. For the same reason it refuses `Backspace` on a control that is
+not an enabled, editable `textbox`, `searchbox`, or `combobox`. That
+includes an unclassified iOS element (role `other`, as Compose Multiplatform
+and Flutter fields read), which may be a container of text, not a field: use
+`fill` or `clear` on it.
 
 | Throws | When |
 | --- | --- |
