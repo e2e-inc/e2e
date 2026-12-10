@@ -13,6 +13,8 @@
 mod actions;
 #[cfg(target_os = "macos")]
 mod ax;
+#[cfg(target_os = "macos")]
+mod clipboard;
 mod failure;
 #[cfg(target_os = "macos")]
 mod input;
@@ -187,6 +189,16 @@ pub async fn running_copies(options: RunningOptions) -> Value {
     blocking(move || data(launch::running(options.path.as_deref(), options.bundle_id.as_deref())?)).await
 }
 
+/// Sends a running app that shows no window the reopen event, as a click on its Dock icon does, without bringing it
+/// forward, and waits a moment for the window it opens. `started` is when the attached copy started (microseconds since
+/// the epoch): a later process given the same id is refused. `inputId` names the call, so `cancelInput` stops it before
+/// the event goes.
+#[napi(ts_return_type = "Promise<Envelope<Reopened>>")]
+pub async fn reopen(pid: i32, started: Option<f64>, input_id: Option<u32>, timeout_ms: f64) -> Value {
+    let deadline = deadline(timeout_ms);
+    blocking(move || data(launch::reopen(pid, started.map(|started| started as u64), input_id, deadline)?)).await
+}
+
 /// The windows of a process.
 #[napi(ts_return_type = "Promise<Envelope<readonly RawWindow[]>>")]
 pub async fn list_windows(pid: i32) -> Value {
@@ -199,6 +211,10 @@ pub struct SnapshotOptions {
     pub window_id: String,
     pub max_depth: u32,
     pub interactive: bool,
+    /// Read the items of a long list that are out of view too, after the rest of the window, as far as the node budget
+    /// and the deadline go; without it they are left out and counted (`elided`). The Windows backend reads every item
+    /// it reaches in order, either way.
+    pub offscreen_items: bool,
     pub timeout_ms: f64,
 }
 
@@ -216,6 +232,8 @@ pub async fn snapshot(options: SnapshotOptions) -> Value {
             window: window_id(&options.window_id)?,
             max_depth: options.max_depth as usize,
             interactive: options.interactive,
+            #[cfg(target_os = "macos")]
+            offscreen_items: options.offscreen_items,
             deadline,
         };
         data(snapshot::snapshot(request)?)
@@ -267,14 +285,14 @@ pub async fn act(options: ActOptions) -> Value {
     .await
 }
 
-/// A fresh id for one call's input (`act`, `press`, `pointer`, `launch`, `focusWindow`, `closeWindow`), unique in the process: every Node worker
+/// A fresh id for one call's input (`act`, `press`, `pointer`, `launch`, `reopen`, `focusWindow`, `closeWindow`), unique in the process: every Node worker
 /// thread shares the addon, and with it the ids `cancelInput` reaches.
 #[napi]
 pub fn input_id() -> u32 {
     runs::next_input_id()
 }
 
-/// Stops the call (`act`, `press`, `pointer`, `launch`, `focusWindow`, `closeWindow`) that was given `inputId`: it sends no input from then on, though what it sent stays sent.
+/// Stops the call (`act`, `press`, `pointer`, `launch`, `reopen`, `focusWindow`, `closeWindow`) that was given `inputId`: it sends no input from then on, though what it sent stays sent.
 #[napi]
 pub fn cancel_input(input_id: u32) {
     runs::cancel_input(input_id);
@@ -291,6 +309,9 @@ pub struct PressOptions {
     pub focused_ref: Option<String>,
     /// Names this press, so `cancelInput` can stop it before it sends the key.
     pub input_id: Option<u32>,
+    /// Names the session pressing, an id from `inputId`: before a Copy or Cut the general pasteboard is saved, and
+    /// `releaseClipboard` with the same id puts it back. macOS only; the Windows backend keeps no clipboard.
+    pub clipboard_holder: Option<u32>,
     pub timeout_ms: f64,
 }
 
@@ -310,16 +331,38 @@ pub async fn check_combo(combo: String) -> Value {
 pub async fn press(options: PressOptions) -> Value {
     let deadline = deadline(options.timeout_ms);
     blocking(move || {
-        actions::press(
-            options.pid,
-            window_id(&options.window_id)?,
-            &options.combo,
-            options.physical,
-            options.focused_ref.as_deref(),
-            options.input_id,
-            deadline,
-        )?;
+        let window = window_id(&options.window_id)?;
+        #[cfg(target_os = "macos")]
+        {
+            let send = |before_send: &mut dyn FnMut() -> Outcome<()>| {
+                actions::press(options.pid, window, &options.combo, options.physical, options.focused_ref.as_deref(), options.input_id, deadline, before_send)
+            };
+            match options.clipboard_holder.filter(|_| input::parse_combo(&options.combo).is_ok_and(|combo| combo.writes_clipboard())) {
+                Some(holder) => clipboard::around_press(holder, deadline, send)?,
+                None => send(&mut || Ok(()))?,
+            }
+        }
+        #[cfg(windows)]
+        actions::press(options.pid, window, &options.combo, options.physical, options.focused_ref.as_deref(), options.input_id, deadline)?;
         Ok(serde_json::json!({}))
+    })
+    .await
+}
+
+/// Ends the hold of `holder` (a `clipboardHolder` given to `press`) on the clipboard. Once no session holds it, the
+/// clipboard saved before the first Copy or Cut goes back, unless something other than a session's key wrote it since.
+/// Answers whether it went back. Never reports what the clipboard holds. The Windows backend keeps none.
+#[napi(ts_return_type = "Promise<Envelope<{ readonly restored: boolean }>>")]
+pub async fn release_clipboard(holder: u32) -> Value {
+    blocking(move || {
+        #[cfg(target_os = "macos")]
+        let restored = clipboard::release(holder)? == clipboard::Released::Restored;
+        #[cfg(windows)]
+        let restored = {
+            let _ = holder;
+            false
+        };
+        Ok(serde_json::json!({ "restored": restored }))
     })
     .await
 }
