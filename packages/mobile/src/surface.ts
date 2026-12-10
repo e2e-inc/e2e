@@ -1895,7 +1895,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     // A key reaches the field through the soft keyboard, which is up only
     // while the field holds focus. A tap does not focus a disabled field, so
     // its key would go to the field that kept focus. An enabled read-only
-    // field is still tapped here, as before.
+    // field is still tapped: on Android the tap may focus it.
     if (field && entry.node.states?.focused !== true) {
       if (entry.node.states?.disabled === true) {
         throw notActionable(`node ${entry.id} is ${describeField(entry.node)}, which a tap does not focus, so the key would reach the field that holds focus; nothing was sent`);

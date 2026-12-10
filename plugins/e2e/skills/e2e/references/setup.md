@@ -336,8 +336,8 @@ export default {
   `Tab`, other named keys, and modifiers are `UNSUPPORTED_CAPABILITY`. With
   no locator for the field, `device.keyboard.type(text)` and
   `device.keyboard.press(key)` go to whatever field holds focus. A tap cannot
-  focus a disabled field, so `locator.press` with a character, `Space`, or
-  `Enter` on one without focus is `ACTION_FAILED`. `Backspace` is
+  focus a disabled text field, so `locator.press` with a character, `Space`,
+  or `Enter` on one without focus is `ACTION_FAILED`. `Backspace` is
   `UNSUPPORTED_CAPABILITY` on a control that is not an enabled, editable text
   field, on an Android device from BrowserStack, TestMu AI, or Revyl, and on
   Revyl iOS, where typing into the focused field fails at all: use `fill()`
