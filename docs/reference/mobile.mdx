@@ -178,10 +178,11 @@ mobile({ platform: 'ios', session: 'checkout' }); // default: e2e
   killed and leaves an open session behind, the next run on the same
   machine closes sessions of exactly that shape whose owner pid is gone. A
   session another machine named on a shared daemon is left alone.
-- Without a custom `session` prefix, a daemon refusal to close a warmed
-  session fails run cleanup or `host.close()` with `ENGINE_FAILURE`. The
-  error names each held session. Run `agent-device close --session <name>`
-  to release its device.
+- From `@e2e-dev/mobile` 0.14.0, without a custom `session` prefix, run
+  cleanup or `host.close()` fails with `ENGINE_FAILURE` if the local daemon
+  refuses to close a prepared session or the close times out. The error names each session.
+  Run `npx agent-device close --session <name>` to release its device.
+  Earlier releases logged close refusals and let cleanup succeed.
 
 #### `snapshot`
 

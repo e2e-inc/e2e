@@ -107,6 +107,20 @@ describe('a device another agent-device session holds', () => {
     expect(await bound(configured.prepare({ maxWorkers: 2 }))).toBe(ids('A', 'C'));
   });
 
+  it('reports a refused close for a local slot that prepare dropped', async () => {
+    const h = harness();
+    h.fake.respond('devices.list', () => [device('A'), device('B')]);
+    h.fake.respond('devices.boot', refuse(claimed, ['B']));
+    h.fake.respond('sessions.close', () => { throw new AppError('COMMAND_FAILED', 'close refused'); });
+    const prepared = await h.prepare({ maxWorkers: 2 });
+    expect(prepared.workers).toHaveLength(1);
+    h.fake.respond('sessions.close', () => ({}));
+    await expect(prepared.dispose!({ signal: new AbortController().signal })).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: expect.stringContaining(`"e2e-${OWNER}-run_1-${IOS_TARGET}-1" (close refused)`),
+    });
+  });
+
   it('keeps a device a short-lived command refused after the boot when none other is free, and drops a slot whose boot was refused', async () => {
     for (const [method, devices, maxWorkers, expected] of [
       ['command.prepare', [device('A')], 1, ids('A')],

@@ -7,6 +7,7 @@
 import { AppError } from 'agent-device';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { validateJsonEntries } from '@e2e-dev/core/lib/internal/json-value';
+import { withScopedBudget } from '@e2e-dev/core/lib/internal/time';
 import type { MobileWorkerData } from '../../src/bindings.ts';
 import { deferred } from '../helpers/engine.ts';
 import { disposeHarnesses, harness, operation, type Harness, IOS_TARGET, OWNER, HOST_TAG } from '../helpers/harness.ts';
@@ -406,7 +407,7 @@ describe('prepare', () => {
     expect(lines).toContain('a warmed session did not close: daemon refused');
   });
 
-  it('closes what a prepare that fails part-way warmed, and gives up waiting on a close past the dispose budget', async () => {
+  it('closes what a prepare that fails part-way warmed', async () => {
     const failing = harness({ device: undefined });
     failing.fake.respond('devices.list', () => [booted('E'), booted('F')]);
     failing.fake.respond('devices.boot', (args) => {
@@ -416,22 +417,32 @@ describe('prepare', () => {
     failing.fake.respond('sessions.close', () => { throw new AppError('COMMAND_FAILED', 'daemon refused'); });
     await expect(failing.prepare({ maxWorkers: 2 })).rejects.toThrow(/simctl boot failed/);
     expect(failing.fake.methods().filter((method) => method === 'sessions.close')).toHaveLength(2);
+  });
 
+  it.each([undefined, 0, 50])('names the pending local close on abort or deadline (timeoutMs: %s)', async (timeoutMs) => {
     const h = harness({ device: undefined });
     h.fake.respond('devices.list', () => [booted('A')]);
     const prepared = await h.prepare();
     h.fake.respond('sessions.close', () => new Promise(() => undefined));
     const budget = new AbortController();
-    const disposing = prepared.dispose!({ signal: budget.signal });
-    budget.abort();
+    const disposing = timeoutMs === undefined
+      ? prepared.dispose!({ signal: budget.signal })
+      : withScopedBudget(
+          timeoutMs,
+          budget.signal,
+          () => new Error('outer cleanup timeout'),
+          (signal) => prepared.dispose!({ signal, timeoutMs }),
+        );
+    if (timeoutMs === undefined) budget.abort();
     await expect(disposing).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
       message: expect.stringContaining(`"${prepared.workers![0]!.session}" (the close did not finish in time)`),
     });
+    await expect(disposing).rejects.toThrow('npx agent-device close --session <name>');
     expect(h.fake.methods().filter((method) => method === 'sessions.close')).toHaveLength(1);
   });
 
-  it('closes the session of a boot that lands after its prepare was cancelled, so the device is not left claimed', async () => {
+  it.each([false, true])('closes a boot that lands after prepare was cancelled and reports a refusal (refused: %s)', async (refused) => {
     const h = harness({ device: undefined });
     h.fake.respond('devices.list', () => [booted('A')]);
     const boot = deferred<object>();
@@ -443,16 +454,20 @@ describe('prepare', () => {
     const closedAfterBoot: boolean[] = [];
     h.fake.respond('sessions.close', () => {
       closedAfterBoot.push(landed);
+      if (landed && refused) throw new AppError('COMMAND_FAILED', 'late close refused');
       return {};
     });
     const cancel = new AbortController();
-    const preparing = h.prepare({ signal: cancel.signal });
+    const lines: string[] = [];
+    const preparing = h.prepare({ signal: cancel.signal, onEvent: (event) => lines.push(event.message) });
     await vi.waitFor(() => expect(h.fake.methods()).toContain('devices.boot'));
     cancel.abort(new Error('cancelled'));
     await vi.waitFor(() => expect(closedAfterBoot).toEqual([false]));
     boot.resolve({});
     await expect(preparing).rejects.toThrow();
     expect(closedAfterBoot).toEqual([false, true]);
+    const rollback = lines.filter((line) => line.startsWith('cleanup after failed prepare:'));
+    expect(rollback).toEqual(refused ? [expect.stringContaining(`"e2e-${OWNER}-run_1-${IOS_TARGET}-0" (late close refused)`)] : []);
   });
 
   it('closes the session of a boot that lands after its start was cancelled, so the device is not left claimed under this process', async () => {
