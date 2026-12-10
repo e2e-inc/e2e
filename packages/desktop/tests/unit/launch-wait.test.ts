@@ -184,12 +184,13 @@ describe('windowReadable', () => {
   });
 
   it('waits for the window of an app with a Dock icon whose status item shows first', async () => {
-    const { app } = fakeApp([
+    const { app, starts } = fakeApp([
       { durationMs: 130, answer: statusItems() },
       { durationMs: 130, answer: statusItems() },
       { durationMs: 130, answer: readable() },
     ]);
     await expect(waitFor(app)).resolves.toBe('opened');
+    expect(starts).toHaveLength(3);
   });
 
   it('says an app with a Dock icon that shows only a status item opens on a window', async () => {
