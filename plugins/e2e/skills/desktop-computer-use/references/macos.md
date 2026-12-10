@@ -63,9 +63,8 @@ open_session {engine: {package: "@e2e-dev/desktop", options: {attach: true}}, ap
   They never touch the user's clipboard: Copy and Cut keep plain text for
   this session, and Paste inserts what this session copied last; another
   session cannot paste it. To paste the user's own text, `type` or `fill`
-  it. With
-  no text selected, nothing copied, or a password field, `press` fails and
-  sends nothing. In a headed session the app is in front, so these keys use
+  it. Copy and Cut with no text selected, Paste with nothing copied, and
+  Copy, Cut, and Paste in a password field fail and send nothing. In a headed session the app is in front, so these keys use
   the user's clipboard: tell the user first.
 - The arrow keys, alone or with `Shift` or `ControlOrMeta`, move the cursor
   and select text, in the background too.
