@@ -31,7 +31,7 @@ pub fn snapshot(request: Request) -> Outcome<Option<RawSnapshot>> {
     let menus_open = windows::open_menus(request.pid) > 0;
     let mut walk = Walk::begin(&request, Home::StatusItems);
     let mut nodes = Vec::new();
-    let holes = walk.holes();
+    // Whether an item was left unread: a hole inside one item's menu cuts that item's children, not the menubar's.
     let mut cut = false;
     for item in &items {
         // Each read of an item waits on the app: past the deadline the rest are left unread, and the read says so.
@@ -39,6 +39,7 @@ pub fn snapshot(request: Request) -> Outcome<Option<RawSnapshot>> {
             cut = true;
             break;
         }
+        let holes = walk.holes();
         let open = match item_menu(item, menus_open) {
             Ok(Some((menu, false))) => {
                 // A closed menu still lists every item it has, none of them on screen.
@@ -50,12 +51,17 @@ pub fn snapshot(request: Request) -> Outcome<Option<RawSnapshot>> {
             Err(error) => {
                 if leaves_hole(error, || gone(item)) {
                     walk.lose();
+                    cut = true;
                 }
                 continue;
             }
         };
         // Nothing clips a status item: it sits in the menu bar, outside every window.
-        let Some(mut node) = walk.node(item, ITEM_LEVEL, false, None) else { continue };
+        let Some(mut node) = walk.node(item, ITEM_LEVEL, false, None) else {
+            // An item that stalled is still there, unread; one that is gone leaves no hole.
+            cut |= walk.holes() > holes;
+            continue;
+        };
         // At the depth limit an item's children are counted, not read: its closed menu is none of what was left unread.
         if open == Some(false) {
             node.children_count = node.children_count.map(|count| count - 1).filter(|count| *count > 0);
@@ -70,7 +76,7 @@ pub fn snapshot(request: Request) -> Outcome<Option<RawSnapshot>> {
     }
     // A menubar that lists only some of the items: one that looks unique may have a twin left unread, so it takes no
     // item's id, as a window's node whose children a hole or the deadline cut does.
-    let menubar = RawNode { role: "menubar", children: nodes, subtree_truncated: cut || walk.holes() > holes, ..RawNode::default() };
+    let menubar = RawNode { role: "menubar", children: nodes, subtree_truncated: cut, ..RawNode::default() };
     let mut tree = RawNode { role: "application", children: vec![menubar], ..RawNode::default() };
     // The items of a long list out of view, when the request asks for them, as a window's read takes them last.
     walk.fill(&mut tree);
