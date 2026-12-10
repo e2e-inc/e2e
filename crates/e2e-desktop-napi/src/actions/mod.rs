@@ -40,7 +40,7 @@ const MENU_SHOW_WAIT: Duration = Duration::from_millis(1_000);
 const POLL: Duration = Duration::from_millis(30);
 /// How long before the deadline a wait that ends in a refusal gives up: the engine cuts the call off at that same
 /// deadline, and a refusal that came after it would read as input that may have reached the app.
-const ANSWER_MARGIN: Duration = Duration::from_millis(200);
+pub(crate) const ANSWER_MARGIN: Duration = Duration::from_millis(200);
 
 /// What `act` does.
 pub enum Action {

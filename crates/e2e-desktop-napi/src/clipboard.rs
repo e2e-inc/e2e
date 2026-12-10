@@ -8,6 +8,7 @@
 //!
 //! The saved items are the user's data and can hold a password: nothing here logs, reports, or returns them.
 
+use crate::actions::ANSWER_MARGIN;
 use crate::failure::{Failure, Outcome, codes};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -23,7 +24,8 @@ const WRITE_WAIT: Duration = Duration::from_millis(1000);
 const POLL: Duration = Duration::from_millis(10);
 
 /// What a pasteboard held: each item's types and their data, in order.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// No `Debug`: the items can hold a password, and nothing may print them.
+#[derive(Clone, Default)]
 pub struct Contents(Vec<Vec<(String, Vec<u8>)>>);
 
 /// A pasteboard the keeper saves and restores.
@@ -168,11 +170,12 @@ pub fn before_key(holder: u32) -> isize {
     keeper().before(&General::new(), holder)
 }
 
-/// Waits, up to `WRITE_WAIT` and `deadline`, for the app to write the pasteboard after the key, and records the write.
-/// A key that copied nothing (no selection) writes nothing, and the pasteboard keeps the user's items.
+/// Waits, up to `WRITE_WAIT`, for the app to write the pasteboard after the key, and records the write. A key that
+/// copied nothing (no selection) writes nothing, and the pasteboard keeps the user's items. The wait ends in time for
+/// the press's answer to reach the caller before `deadline`: one cut off there reads as a key that may not have landed.
 pub fn after_key(before: isize, deadline: Instant) {
     let board = General::new();
-    let until = (Instant::now() + WRITE_WAIT).min(deadline);
+    let until = (Instant::now() + WRITE_WAIT).min(deadline.checked_sub(ANSWER_MARGIN).unwrap_or(deadline));
     loop {
         let now = board.change_count();
         if now != before {
