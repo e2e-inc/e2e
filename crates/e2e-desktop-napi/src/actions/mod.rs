@@ -555,7 +555,7 @@ fn run(reference: &str, action: Action, deadline: Instant) -> Outcome<()> {
 /// out once `input_id` was cancelled or `deadline` passed.
 /// With `focused`, the key goes only while the element that ref names holds the app's focus: a window that came forward
 /// can open a sheet that takes it, and a locator's key must reach its own control.
-/// `before_send` runs once every check on the app passed, just before the key goes.
+/// `before_send` runs once the menu scan passed, before the last checks on the app and the key.
 #[expect(clippy::too_many_arguments, reason = "the fields of the napi `PressOptions`, and the clipboard keeper's hook")]
 pub fn press(
     pid: i32,
@@ -585,6 +585,9 @@ pub fn press(
             }
             None => None,
         };
+        // After the menu scan, which can take a second, and before the window, focus, and frontmost reads, so the last
+        // check on the app still comes right before the key: the hook can take a while.
+        before_send();
         // A key sent as physical input goes to whatever app is frontmost: the user may have switched apps since the raise,
         // while the app still names its own focused control. The window check waits on the app, so it comes first.
         if physical {
@@ -601,9 +604,6 @@ pub fn press(
         if physical && !frontmost(pid)? {
             return Err(Failure::refused(codes::ACTION_FAILED, "another app came forward before the key was sent, so nothing was sent"));
         }
-        // Before the last cancellation and deadline check: the hook can take a while, and a press cancelled or out of time
-        // during it sends nothing.
-        before_send();
         go("press")?;
         input::press(&combo, route).map_err(Failure::delivered)
     })
