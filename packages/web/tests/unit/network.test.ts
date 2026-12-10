@@ -1,0 +1,179 @@
+/**
+ * Deterministic unit tests for `installNetworkTrace` over a fake Playwright
+ * `BrowserContext`: covers single-terminal-outcome publication across late
+ * transfer resets, tab-close body-read rejections, and bounded `flush()`.
+ */
+
+import { EventEmitter } from 'node:events';
+import type { BrowserContext, Request, Response } from 'playwright-core';
+import { describe, expect, it } from 'vitest';
+import type { EngineEvent } from '@e2e-dev/core/engine';
+import { installNetworkTrace } from '../../src/network.ts';
+
+interface FakeRequestOptions {
+  readonly method?: string;
+  readonly url: string;
+  readonly resourceType?: string;
+  readonly failureText?: string | null;
+  readonly startTime?: number;
+  readonly responseStart?: number;
+  readonly responseEnd?: number;
+  readonly responseBodySize?: number;
+}
+
+function fakeRequest(options: FakeRequestOptions): Request & { setFailure(text: string | null): void; setResponseEnd(ms: number): void } {
+  let failureText: string | null = options.failureText ?? null;
+  let responseEnd = options.responseEnd ?? -1;
+  const startTime = options.startTime ?? Date.now();
+  const responseStart = options.responseStart ?? 5;
+  const request = {
+    method: () => options.method ?? 'GET',
+    url: () => options.url,
+    resourceType: () => options.resourceType ?? 'fetch',
+    failure: () => (failureText === null ? null : { errorText: failureText }),
+    timing: () => ({
+      startTime,
+      domainLookupStart: -1,
+      domainLookupEnd: -1,
+      connectStart: -1,
+      secureConnectionStart: -1,
+      connectEnd: -1,
+      requestStart: 0,
+      responseStart,
+      responseEnd,
+    }),
+    sizes: async () => ({
+      requestBodySize: 0,
+      requestHeadersSize: 0,
+      responseBodySize: options.responseBodySize ?? 0,
+      responseHeadersSize: 0,
+    }),
+    setFailure(text: string | null) {
+      failureText = text;
+    },
+    setResponseEnd(ms: number) {
+      responseEnd = ms;
+    },
+  };
+  return request as unknown as Request & { setFailure(text: string | null): void; setResponseEnd(ms: number): void };
+}
+
+function fakeResponse(
+  request: Request,
+  options: {
+    readonly status: number;
+    readonly headers?: Record<string, string>;
+    readonly body?: () => Promise<Buffer>;
+  },
+): Response {
+  const response = {
+    status: () => options.status,
+    url: () => request.url(),
+    request: () => request,
+    headers: () => options.headers ?? {},
+    body: () => options.body?.() ?? Promise.resolve(Buffer.alloc(0)),
+  };
+  return response as unknown as Response;
+}
+
+describe('installNetworkTrace', () => {
+  it('emits exactly one failed event when a traced 2xx transfer resets more than 250 ms after headers', async () => {
+    const emitter = new EventEmitter();
+    const events: Extract<EngineEvent, { type: 'network' }>[] = [];
+    const handle = installNetworkTrace(emitter as unknown as BrowserContext, (event) => {
+      if (event.type === 'network') events.push(event);
+    }, { traced: true });
+
+    const req = fakeRequest({ url: 'https://app.test/api/late-reset', responseStart: 12 });
+    const res = fakeResponse(req, { status: 200, headers: { 'content-type': 'application/json', 'content-length': '500' } });
+    emitter.emit('response', res);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(events).toEqual([]);
+
+    req.setFailure('net::ERR_CONNECTION_RESET');
+    req.setResponseEnd(310);
+    emitter.emit('requestfailed', req);
+    await handle.flush(new AbortController().signal);
+
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      type: 'network',
+      method: 'GET',
+      url: 'https://app.test/api/late-reset',
+      error: 'net::ERR_CONNECTION_RESET',
+      durationMs: 310,
+    });
+    expect(events[0]!.status).toBeUndefined();
+  });
+
+  it('emits the status event without fabricating an error when body reading rejects on target close and request.failure() is null', async () => {
+    const emitter = new EventEmitter();
+    const events: Extract<EngineEvent, { type: 'network' }>[] = [];
+    const handle = installNetworkTrace(emitter as unknown as BrowserContext, (event) => {
+      if (event.type === 'network') events.push(event);
+    }, { traced: true });
+
+    const req = fakeRequest({ url: 'https://app.test/api/closing-tab', responseStart: 8, responseEnd: 15 });
+    const res = fakeResponse(req, {
+      status: 200,
+      headers: { 'content-type': 'application/json', 'content-length': '20' },
+      body: () => Promise.reject(new Error('Target page, context or browser has been closed')),
+    });
+    emitter.emit('response', res);
+    emitter.emit('requestfinished', req);
+    await handle.flush(new AbortController().signal);
+
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      type: 'network',
+      method: 'GET',
+      url: 'https://app.test/api/closing-tab',
+      status: 200,
+      contentType: 'application/json',
+      responseBytes: 20,
+      durationMs: 15,
+    });
+    expect(events[0]!.error).toBeUndefined();
+    expect(events[0]!.responseBody).toBeUndefined();
+  });
+
+  it('keeps flush bounded and stops admitting new body reads while draining', async () => {
+    const emitter = new EventEmitter();
+    const events: Extract<EngineEvent, { type: 'network' }>[] = [];
+    const handle = installNetworkTrace(emitter as unknown as BrowserContext, (event) => {
+      if (event.type === 'network') events.push(event);
+    }, { traced: true });
+
+    let bodyReadCalls = 0;
+    const req1 = fakeRequest({ url: 'https://app.test/api/in-flight', responseEnd: 10 });
+    const res1 = fakeResponse(req1, {
+      status: 200,
+      headers: { 'content-type': 'application/json', 'content-length': '11' },
+      body: () => new Promise<Buffer>((resolve) => {
+        bodyReadCalls += 1;
+        setTimeout(() => resolve(Buffer.from('{"ok":true}')), 60);
+      }),
+    });
+    emitter.emit('response', res1);
+    emitter.emit('requestfinished', req1);
+
+    const flushing = handle.flush(new AbortController().signal);
+    const req2 = fakeRequest({ url: 'https://app.test/api/during-flush', responseEnd: 5 });
+    const res2 = fakeResponse(req2, {
+      status: 200,
+      headers: { 'content-type': 'application/json', 'content-length': '12' },
+      body: () => {
+        bodyReadCalls += 1;
+        return Promise.resolve(Buffer.from('{"ok":false}'));
+      },
+    });
+    emitter.emit('response', res2);
+    emitter.emit('requestfinished', req2);
+
+    const started = Date.now();
+    await flushing;
+    expect(Date.now() - started).toBeLessThan(500);
+    expect(bodyReadCalls).toBe(1);
+    expect(events[0]).toMatchObject({ url: 'https://app.test/api/in-flight', status: 200, responseBody: '{"ok":true}' });
+  });
+});

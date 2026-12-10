@@ -126,63 +126,49 @@ async function raceTimeout<T>(promise: Promise<T>, deadlineMs: number): Promise<
   }
 }
 
-/** Awaits `response.finished()` or an early `requestfailed` signal within `deadlineMs`. */
-function waitTransfer(
-  response: Response,
-  failed: Promise<string>,
-  deadlineMs: number,
-): Promise<string | null | undefined> {
-  return raceTimeout(
-    Promise.race<string | null | undefined>([
-      response.finished().then(
-        (err) => (err instanceof Error ? response.request().failure()?.errorText : null),
-        // `finished()` rejects when a page/tab closes before transfer ends; only treat as a
-        // network failure when Playwright itself recorded `request.failure()`, else unknown.
-        () => response.request().failure()?.errorText,
-      ),
-      failed,
-    ]),
-    deadlineMs,
-  );
-}
-
 /**
- * Reads `response.body()` within `BODY_READ_TIMEOUT_MS` and `maxBytes`; swallows rejections and timeouts.
- * When `Content-Length` is absent (e.g. chunked transfer encoding), waits for completion and checks
- * `request.sizes().responseBodySize` against `maxWireBytes` first so oversized payloads are never
- * pulled over IPC into Node.
+ * Reads `response.body()` within `BODY_READ_TIMEOUT_MS` and `maxBytes` after the transfer has finished;
+ * swallows rejections (such as a tab closing during IPC) and timeouts.
+ * When `Content-Length` is absent (e.g. chunked transfer encoding), checks `request.sizes().responseBodySize`
+ * against `maxWireBytes` first so oversized payloads are never pulled over IPC into Node.
  */
 async function readBoundedBody(
   response: Response,
-  failed: Promise<string>,
   maxBytes: number,
   maxWireBytes: number,
   declaredBytes: number | undefined,
-): Promise<{ readonly bytes: Buffer | undefined; readonly wireBytes: number | undefined; readonly failure: string | undefined }> {
+): Promise<{ readonly bytes: Buffer | undefined; readonly wireBytes: number | undefined }> {
   const deadlineMs = Date.now() + BODY_READ_TIMEOUT_MS;
   let wireBytes = declaredBytes;
   if (declaredBytes === undefined) {
-    const outcome = await waitTransfer(response, failed, deadlineMs);
-    if (typeof outcome === 'string') return { bytes: undefined, wireBytes: undefined, failure: outcome };
-    if (outcome !== null) return { bytes: undefined, wireBytes: undefined, failure: undefined };
     const sizes = await raceTimeout(response.request().sizes(), deadlineMs);
-    if (sizes === undefined || sizes.responseBodySize < 0) return { bytes: undefined, wireBytes: undefined, failure: undefined };
+    if (sizes === undefined || sizes.responseBodySize < 0) return { bytes: undefined, wireBytes: undefined };
     wireBytes = sizes.responseBodySize > 0 ? sizes.responseBodySize : undefined;
     if (sizes.responseBodySize === 0 || sizes.responseBodySize > maxWireBytes) {
-      return { bytes: undefined, wireBytes, failure: undefined };
+      return { bytes: undefined, wireBytes };
     }
   }
   const bytes = await raceTimeout(response.body(), deadlineMs);
-  if (bytes === undefined) {
-    const failure = response.request().failure()?.errorText;
-    if (failure !== undefined) return { bytes: undefined, wireBytes, failure };
-    const outcome = await waitTransfer(response, failed, deadlineMs);
-    return { bytes: undefined, wireBytes, failure: typeof outcome === 'string' ? outcome : undefined };
+  if (bytes === undefined || bytes.byteLength === 0 || bytes.byteLength > maxBytes) {
+    return { bytes: undefined, wireBytes };
   }
-  if (bytes.byteLength === 0 || bytes.byteLength > maxBytes) {
-    return { bytes: undefined, wireBytes, failure: undefined };
-  }
-  return { bytes, wireBytes: bytes.byteLength, failure: undefined };
+  return { bytes, wireBytes: bytes.byteLength };
+}
+
+/** Response metadata held from `response` until `requestfinished` or `requestfailed` fixes the terminal outcome. */
+interface PendingResponse {
+  readonly response: Response;
+  readonly method: string;
+  readonly url: string;
+  readonly status: number;
+  readonly isError: boolean;
+  readonly resourceType: string;
+  readonly contentType: string | undefined;
+  readonly declaredBytes: number | undefined;
+  readonly maxBytes: number;
+  readonly maxWireBytes: number;
+  readonly bodyEligible: boolean;
+  readonly timing: { readonly startedAt: string; readonly durationMs: number };
 }
 
 /** Handle returned by `installNetworkTrace` so `flush` can drain in-flight body reads before teardown. */
@@ -193,7 +179,7 @@ export interface NetworkTraceHandle {
 /**
  * Installs network listeners on `context` and emits `type: 'network'` events.
  * Always reports failed requests and 4xx/5xx responses; when `traced` is true,
- * also reports 2xx/3xx API/document requests with timing and bounded bodies.
+ * also reports completed 2xx/3xx API/document requests with timing and bounded bodies.
  */
 export function installNetworkTrace(
   context: BrowserContext,
@@ -201,24 +187,18 @@ export function installNetworkTrace(
   options: { readonly traced: boolean },
 ): NetworkTraceHandle {
   const inFlight = new Set<Promise<void>>();
-  /**
-   * Tracks what has been emitted per Playwright `Request`: `'info'` for a 2xx/3xx response,
-   * `'terminal'` for an error response (>= 400) or failure. A later `requestfailed` (e.g. a
-   * transfer reset after `BODY_READ_TIMEOUT_MS`) still emits over `'info'` so failures are never lost.
-   */
-  const reported = new WeakMap<Request, 'info' | 'terminal'>();
-  /** Wakes an in-flight response task immediately when Playwright reports `requestfailed` mid-transfer. */
-  const pendingFailure = new WeakMap<Request, (errorText: string) => void>();
+  /** Ensures each Playwright `Request` emits at most one terminal network event. */
+  const reported = new WeakSet<Request>();
+  /** Traced responses waiting on `requestfinished` or `requestfailed` before publishing. */
+  const pendingResponses = new WeakMap<Request, PendingResponse>();
   /** True while `flush()` is draining so overlapping background requests cannot extend teardown. */
   let flushing = false;
-  // Preserves response arrival order when concurrent bounded body reads finish out of order.
+  // Preserves completion order when concurrent bounded body reads finish out of order.
   let order: Promise<void> = Promise.resolve();
 
-  const emitOnce = (request: Request, event: EngineEvent, kind: 'info' | 'terminal'): void => {
-    const prior = reported.get(request);
-    if (prior === 'terminal') return;
-    if (kind === 'info' && prior !== undefined) return;
-    reported.set(request, kind);
+  const emitOnce = (request: Request, event: EngineEvent): void => {
+    if (reported.has(request)) return;
+    reported.add(request);
     report(event);
   };
 
@@ -231,51 +211,88 @@ export function installNetworkTrace(
     });
   };
 
-  const emitFailure = (request: Request, failure: string, startedAt: string, minDurationMs: number): void => {
-    if (isCancelled(failure)) {
-      reported.set(request, 'terminal');
-      return;
-    }
-    const settled = timingOf(request);
+  const emitResponse = (
+    request: Request,
+    entry: Pick<PendingResponse, 'method' | 'url' | 'status' | 'resourceType' | 'contentType' | 'timing'>,
+    responseBytes: number | undefined,
+    responseBody: string | undefined,
+    finalDurationMs: number,
+  ): void => {
     emitOnce(
       request,
-      {
-        type: 'network',
-        method: request.method(),
-        url: request.url(),
-        error: failure,
-        resourceType: request.resourceType(),
-        startedAt,
-        durationMs: Math.max(minDurationMs, settled.durationMs),
-      },
-      'terminal',
+      obj({
+        type: 'network' as const,
+        method: entry.method,
+        url: entry.url,
+        status: entry.status,
+        resourceType: entry.resourceType,
+        startedAt: entry.timing.startedAt,
+        durationMs: finalDurationMs,
+        contentType: entry.contentType,
+        responseBytes,
+        responseBody,
+      }),
     );
   };
 
   context.on('requestfailed', (request) => {
+    const entry = pendingResponses.get(request);
+    pendingResponses.delete(request);
+    if (reported.has(request)) return;
     const failure = request.failure()?.errorText ?? 'failed';
-    const wake = pendingFailure.get(request);
-    if (wake !== undefined) {
-      pendingFailure.delete(request);
-      wake(failure);
+    if (isCancelled(failure)) {
+      // Resource loaders (e.g. <script>) cancel body reads on 4xx/5xx; keep the HTTP error status.
+      if (entry?.isError === true) {
+        const settled = timingOf(request);
+        const durationMs = Math.max(entry.timing.durationMs, settled.durationMs);
+        if (inFlight.size === 0) emitResponse(request, entry, entry.declaredBytes, undefined, durationMs);
+        else enqueue(() => emitResponse(request, entry, entry.declaredBytes, undefined, durationMs));
+      } else {
+        reported.add(request);
+      }
       return;
     }
-    if (reported.get(request) === 'terminal') return;
-    if (isCancelled(failure)) return;
-    const url = request.url();
+    const url = entry?.url ?? request.url();
     if (url.startsWith('data:') || url.startsWith('blob:')) return;
-    const timing = timingOf(request);
+    const settled = timingOf(request);
     const event: EngineEvent = {
       type: 'network',
-      method: request.method(),
+      method: entry?.method ?? request.method(),
       url,
       error: failure,
-      resourceType: request.resourceType(),
-      startedAt: timing.startedAt,
-      durationMs: timing.durationMs,
+      resourceType: entry?.resourceType ?? request.resourceType(),
+      startedAt: entry?.timing.startedAt ?? settled.startedAt,
+      durationMs: Math.max(entry?.timing.durationMs ?? 0, settled.durationMs),
     };
-    if (inFlight.size === 0) emitOnce(request, event, 'terminal');
-    else enqueue(() => emitOnce(request, event, 'terminal'));
+    if (inFlight.size === 0) emitOnce(request, event);
+    else enqueue(() => emitOnce(request, event));
+  });
+
+  context.on('requestfinished', (request) => {
+    const entry = pendingResponses.get(request);
+    if (entry === undefined) return;
+    pendingResponses.delete(request);
+    const settled = timingOf(request);
+    const durationMs = Math.max(entry.timing.durationMs, settled.durationMs);
+
+    if (!entry.bodyEligible || flushing) {
+      if (inFlight.size === 0) emitResponse(request, entry, entry.declaredBytes, undefined, durationMs);
+      else enqueue(() => emitResponse(request, entry, entry.declaredBytes, undefined, durationMs));
+      return;
+    }
+
+    // Transfer is already complete: read the bounded body over IPC in parallel while preserving order.
+    const reading = readBoundedBody(entry.response, entry.maxBytes, entry.maxWireBytes, entry.declaredBytes);
+    enqueue(async () => {
+      const { bytes, wireBytes } = await reading;
+      let body: string | undefined;
+      if (bytes !== undefined) {
+        // When content-type was omitted on an error response, skip binary payloads containing NUL bytes.
+        const looksBinary = entry.contentType === undefined && bytes.includes(0);
+        if (!looksBinary) body = new TextDecoder().decode(bytes);
+      }
+      emitResponse(request, entry, wireBytes ?? entry.declaredBytes, body, durationMs);
+    });
   });
 
   context.on('response', (response) => {
@@ -315,75 +332,29 @@ export function installNetworkTrace(
       (declaredBytes === undefined || declaredBytes <= maxWireBytes) &&
       (isError ? contentType === undefined || isTextLikeMediaType(contentType) : isJsonMediaType(contentType));
 
-    const emitEvent = (responseBytes: number | undefined, responseBody: string | undefined, finalDurationMs: number): void => {
-      emitOnce(
-        request,
-        obj({
-          type: 'network' as const,
-          method,
-          url,
-          status,
-          resourceType,
-          startedAt: timing.startedAt,
-          durationMs: finalDurationMs,
-          contentType,
-          responseBytes,
-          responseBody,
-        }),
-        isError ? 'terminal' : 'info',
-      );
+    const entry: PendingResponse = {
+      response,
+      method,
+      url,
+      status,
+      isError,
+      resourceType,
+      contentType,
+      declaredBytes,
+      maxBytes,
+      maxWireBytes,
+      bodyEligible,
+      timing,
     };
 
     if (!options.traced || flushing || isAttachment || isStream) {
-      if (inFlight.size === 0) emitEvent(declaredBytes, undefined, timing.durationMs);
-      else enqueue(() => emitEvent(declaredBytes, undefined, timing.durationMs));
+      if (inFlight.size === 0) emitResponse(request, entry, declaredBytes, undefined, timing.durationMs);
+      else enqueue(() => emitResponse(request, entry, declaredBytes, undefined, timing.durationMs));
       return;
     }
 
-    const failed = new Promise<string>((resolve) => {
-      pendingFailure.set(request, resolve);
-    });
-
-    if (!bodyEligible) {
-      // Wait briefly for transfer completion so `responseEnd` is populated and aborted transfers emit once.
-      const transfer = waitTransfer(response, failed, Date.now() + BODY_READ_TIMEOUT_MS);
-      enqueue(async () => {
-        try {
-          const outcome = await transfer;
-          if (typeof outcome === 'string' && (!isError || !isCancelled(outcome))) {
-            emitFailure(request, outcome, timing.startedAt, timing.durationMs);
-            return;
-          }
-          const settledTiming = timingOf(request);
-          emitEvent(declaredBytes, undefined, Math.max(timing.durationMs, settledTiming.durationMs));
-        } finally {
-          pendingFailure.delete(request);
-        }
-      });
-      return;
-    }
-
-    // Start reading the body right away, but emit in response-arrival order.
-    const reading = readBoundedBody(response, failed, maxBytes, maxWireBytes, declaredBytes);
-    enqueue(async () => {
-      try {
-        const { bytes, wireBytes, failure } = await reading;
-        if (failure !== undefined && (!isError || !isCancelled(failure))) {
-          emitFailure(request, failure, timing.startedAt, timing.durationMs);
-          return;
-        }
-        let body: string | undefined;
-        if (bytes !== undefined) {
-          // When content-type was omitted on an error response, skip binary payloads containing NUL bytes.
-          const looksBinary = contentType === undefined && bytes.includes(0);
-          if (!looksBinary) body = new TextDecoder().decode(bytes);
-        }
-        const settledTiming = timingOf(request);
-        emitEvent(wireBytes ?? declaredBytes, body, Math.max(timing.durationMs, settledTiming.durationMs));
-      } finally {
-        pendingFailure.delete(request);
-      }
-    });
+    // Hold until `requestfinished` or `requestfailed` so every request produces one terminal outcome.
+    pendingResponses.set(request, entry);
   });
 
   return {
