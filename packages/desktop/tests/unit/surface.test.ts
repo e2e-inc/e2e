@@ -858,6 +858,18 @@ describe('DesktopSurface: reading', () => {
     await expect(surface.locate(testId('username'), operation())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true, message: expect.stringMatching(/read only in part/) });
   });
 
+  it("reads a status popover's long list whole for a locator, and leaves its rows out of view out for an observation, as a window's", async () => {
+    const row = (index: number) => ({ ref_id: `@s:e${index + 2}`, role: 'row', name: `Timer ${index}`, native_id: { kind: 'ax_identifier', value: `timer-${index}` } });
+    const popover = (whole: boolean): RawSnapshot => {
+      const list = { ref_id: '@s:e2', role: 'table', name: 'Timers', children: whole ? [row(1), row(90)] : [row(1)], ...(whole ? {} : { elided: 120 }) };
+      return { snapshot_id: 's', tree: { role: 'application', children: [{ role: 'menubar', children: [{ ref_id: '@s:e1', role: 'menuitem', name: 'Focus', states: ['expanded'], children: [list] }] }] } };
+    };
+    const { surface, fake } = await launched({ statusItems: [(_fake, args) => ok(popover((args[0] as { offscreenItems?: boolean }).offscreenItems === true))] }, { observe: false });
+    await expect(surface.locate(testId('timer-90'), operation())).resolves.toHaveLength(1);
+    await surface.observe(operation(), undefined);
+    expect(fake.of('statusItems').map((call) => (call.args[0] as { offscreenItems?: boolean }).offscreenItems).slice(-2)).toEqual([true, false]);
+  });
+
   it('reads the status items of an app with no Dock icon under a system dialog, and never those of one with a Dock icon as its screen', async () => {
     const dialog = windows(() => [{ id: 'w-siri', is_focused: true, system: true }]);
     const { fake } = menuBarApp({ listWindows: [ok([]), dialog] });

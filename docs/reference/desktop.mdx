@@ -744,7 +744,9 @@ await screen.getByRole('menuitem', '50 minutes').tap();
   menu gets a press, which runs its action, such as showing a popover.
 - An open menu's items are read under the status item, and a popover's
   controls too. A closed menu's items are not read. A submenu's items are
-  read once a tap on its parent item opens it.
+  read once a tap on its parent item opens it. A long list in them is read
+  as one in a window: an observation leaves its items out of view out, and a
+  locator reads them.
 - Tapping a menu item picks it and closes the menu.
 - The app stays in the background: none of this needs `physicalInput`.
 - A status item, its menu, and its popover are in no window, whichever window

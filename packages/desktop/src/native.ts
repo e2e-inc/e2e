@@ -197,5 +197,10 @@ export interface StatusItemsOptions {
   pid: number
   maxDepth: number
   interactive: boolean
+  /**
+   * Read the items of a long list in an open menu or popover that are out of view too, as `SnapshotOptions` does
+   * for a window; without it they are left out and counted (`elided`).
+   */
+  offscreenItems: boolean
   timeoutMs: number
 }

@@ -67,7 +67,10 @@ pub fn snapshot(request: Request) -> Outcome<Option<RawSnapshot>> {
     }
     still_trusted("the status items")?;
     let menubar = RawNode { role: "menubar", children: nodes, ..RawNode::default() };
-    Ok(Some(walk.finish(RawNode { role: "application", children: vec![menubar], ..RawNode::default() }, None)))
+    let mut tree = RawNode { role: "application", children: vec![menubar], ..RawNode::default() };
+    // The items of a long list out of view, when the request asks for them, as a window's read takes them last.
+    walk.fill(&mut tree);
+    Ok(Some(walk.finish(tree, None)))
 }
 
 /// `Ok` for a failed read that is the element's own answer (the app has no such element, or it is gone); the failure

@@ -266,6 +266,9 @@ pub struct StatusItemsOptions {
     pub pid: i32,
     pub max_depth: u32,
     pub interactive: bool,
+    /// Read the items of a long list in an open menu or popover that are out of view too, as `SnapshotOptions` does
+    /// for a window; without it they are left out and counted (`elided`).
+    pub offscreen_items: bool,
     pub timeout_ms: f64,
 }
 
@@ -277,9 +280,7 @@ pub async fn status_items(options: StatusItemsOptions) -> Value {
     #[cfg(target_os = "macos")]
     {
         let deadline = deadline(options.timeout_ms);
-        // A long list in a status menu or popover leaves its items out of view out of the read, counted, as a window's
-        // does by default.
-        blocking(move || data(status_items::snapshot(request(options.pid, options.max_depth, options.interactive, false, deadline))?)).await
+        blocking(move || data(status_items::snapshot(request(options.pid, options.max_depth, options.interactive, options.offscreen_items, deadline))?)).await
     }
     #[cfg(windows)]
     {

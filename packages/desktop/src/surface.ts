@@ -719,13 +719,13 @@ export class DesktopSurface {
     const alone = screen === undefined && candidates.length === 0 && (!windows.some((window) => window.system === true) || !this.inDock());
     if (windowId === undefined && !forMask && (screen !== undefined || alone)) {
       const reading = { label: 'status items', input: false as const, signal: operation.signal, timeoutMs: operation.timeoutMs };
-      const raw = await this.read((driver, timeoutMs) => driver.statusItems({ pid, maxDepth: this.options.maxDepth, interactive, timeoutMs }), reading).catch((cause: unknown) => {
+      const raw = await this.read((driver, timeoutMs) => driver.statusItems({ pid, maxDepth: this.options.maxDepth, interactive, offscreenItems, timeoutMs }), reading).catch((cause: unknown) => {
         const error = translate(cause, reading.label, false);
         throw screen === undefined && error instanceof EngineError && error.code === 'NODE_STALE' ? new EngineError('NODE_STALE', error.message, { retryable: true, cause: STATUS_ITEMS_UNREAD }) : error;
       });
       // An app that shows none any more has none of their identities left to keep.
       if (raw === null) for (const identity of this.ids.keys()) if (identity.startsWith(`${STATUS_ITEMS}|`)) this.ids.delete(identity);
-      const items = raw === null ? undefined : this.project(raw, STATUS_ITEMS, { interactive, ...(screen === undefined ? {} : { origin: screen.window }) });
+      const items = raw === null ? undefined : this.project(raw, STATUS_ITEMS, { interactive, offscreenItems, ...(screen === undefined ? {} : { origin: screen.window }) });
       screen = screen === undefined || items === undefined ? (screen ?? items) : withStatusItems(screen, items);
     }
     return { ...read, failures, ...(screen === undefined ? {} : { screen }) };
