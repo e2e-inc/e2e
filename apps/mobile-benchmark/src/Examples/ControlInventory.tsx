@@ -141,6 +141,13 @@ function FieldsSection() {
           onFocus={() => setFocused("Second field")}
           onBlur={blurred("Second field")}
         />
+        <TextInput
+          testID="locked-input"
+          accessibilityLabel="Locked field"
+          defaultValue="Locked"
+          editable={false}
+          style={styles.input}
+        />
         <Text testID="focus-status" style={styles.status}>
           focus: {focused}
         </Text>
