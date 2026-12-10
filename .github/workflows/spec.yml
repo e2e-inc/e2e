@@ -209,6 +209,10 @@ jobs:
         uses: ./.github/actions/chromium
         with:
           only-shell: false
+      # The web engine's media tests launch the Firefox build pinned by Playwright.
+      - name: Install Playwright Firefox
+        if: ${{ matrix.suite == 'web' }}
+        run: pnpm --filter @e2e-dev/web exec playwright-core install --with-deps firefox
       # The golden observations read every page on Firefox too, on the build
       # the bidi engine pins and downloads into its cache directory.
       - name: Restore the bidi engine's Firefox
