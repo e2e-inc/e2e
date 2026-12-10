@@ -67,6 +67,13 @@ describe('translatePwError', () => {
     expect(translatePwError(pwTimeout(quoted), 'tap').message).toBe(`tap timed out: ${quoted}`);
   });
 
+  it('leaves fractional timeout text in an error Playwright did not raise as a timeout', () => {
+    const thrown = new Error('Timeout 1.5ms exceeded while computing price');
+    expect(translatePwError(thrown, 'dialog handler').message).toBe(
+      'dialog handler failed: Timeout 1.5ms exceeded while computing price',
+    );
+  });
+
   it('maps a selector Playwright cannot parse to a test-code INVALID_LOCATOR, not an engine fault', () => {
     for (const text of [
       'locator.evaluateAll: Unexpected token "" while parsing css selector "button[type="submit"". Did you mean to CSS.escape it?',

@@ -129,7 +129,11 @@ describe('classifyActionError', () => {
 
   it('rounds a fractional Playwright timeout up to whole milliseconds', () => {
     const scroll = new Error(
-      'locator.scrollIntoViewIfNeeded: Timeout 1622.4099999999999ms exceeded.\nCall log:\n  - attempting scroll into view action\n    - waiting for element to be stable\n      - element is not stable\n',
+      // Playwright dims each call-log line when the terminal takes color.
+      'locator.scrollIntoViewIfNeeded: Timeout 1622.4099999999999ms exceeded.\nCall log:\n'
+        + '\u001b[2m  - attempting scroll into view action\u001b[22m\n'
+        + '\u001b[2m    - waiting for element to be stable\u001b[22m\n'
+        + '\u001b[2m      - element is not stable\u001b[22m\n',
     );
     scroll.name = 'TimeoutError';
     expect(classifyActionError(scroll, { kind: 'scrollIntoView' }).message).toBe(
@@ -139,12 +143,11 @@ describe('classifyActionError', () => {
 
   it('redacts a sensitive fill value that reads like a fractional timeout', () => {
     const secret = 'Timeout 1.5ms exceeded';
-    const raw = new Error(
-      `locator.fill: Error: Element is not an <input>, <textarea> or [contenteditable] element\nCall log:\n  - fill("${secret}")\n`,
-    );
+    const raw = new Error(`locator.fill: Timeout 800ms exceeded.\nCall log:\n  - fill("${secret}")\n`);
+    raw.name = 'TimeoutError';
     const error = classifyActionError(raw, { kind: 'fill', value: secret, sensitive: true });
     expect(error.message).toContain('fill("[redacted]")');
-    expect(error.message).not.toContain('ms exceeded');
+    expect(error.message).not.toContain('1.5ms');
   });
 
   it('keeps a not-actionable timeout whole when its log names no blocker', () => {

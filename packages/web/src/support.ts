@@ -198,17 +198,17 @@ export function describe(value: unknown): string {
 const FRACTIONAL_TIMEOUT_PATTERN = /^((?:[\w.]+: )?Timeout )(\d+\.\d+)(ms exceeded)/;
 
 /**
- * A failure's message with terminal control sequences removed and a
- * fractional Playwright timeout rounded up to whole milliseconds.
+ * A failure's message with terminal control sequences removed and, on
+ * Playwright's own timeout error, a fractional timeout rounded up to whole
+ * milliseconds. Any other error's text, a handler's included, stays as written.
  */
 export function message(cause: unknown): string {
-  const text = cause instanceof Error ? cause.message : String(cause);
-  return text
-    .replace(ANSI_PATTERN, '')
-    .replace(
-      FRACTIONAL_TIMEOUT_PATTERN,
-      (_match, head: string, ms: string, tail: string) => `${head}${Math.ceil(Number(ms))}${tail}`,
-    );
+  const text = (cause instanceof Error ? cause.message : String(cause)).replace(ANSI_PATTERN, '');
+  if (!isPwTimeout(cause)) return text;
+  return text.replace(
+    FRACTIONAL_TIMEOUT_PATTERN,
+    (_match, head: string, ms: string, tail: string) => `${head}${Math.ceil(Number(ms))}${tail}`,
+  );
 }
 
 /** Stats a caller-supplied path, or returns Node's error when it is missing or a directory on it may not be searched (`EACCES`). */
