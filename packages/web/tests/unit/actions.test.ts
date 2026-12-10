@@ -127,6 +127,16 @@ describe('classifyActionError', () => {
     );
   });
 
+  it('rounds a fractional Playwright timeout up to whole milliseconds', () => {
+    const scroll = new Error(
+      'locator.scrollIntoViewIfNeeded: Timeout 1622.4099999999999ms exceeded.\nCall log:\n  - attempting scroll into view action\n    - waiting for element to be stable\n      - element is not stable\n',
+    );
+    scroll.name = 'TimeoutError';
+    expect(classifyActionError(scroll, { kind: 'scrollIntoView' }).message).toBe(
+      'scrollIntoView did not become actionable in time: locator.scrollIntoViewIfNeeded: Timeout 1623ms exceeded. element is not stable',
+    );
+  });
+
   it('keeps a not-actionable timeout whole when its log names no blocker', () => {
     for (const log of [["waiting for getByRole('button')"], ["waiting for getByText('element is not visible')"]]) {
       const waiting = pwTimeout(log);

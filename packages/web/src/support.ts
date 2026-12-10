@@ -187,10 +187,23 @@ export function describe(value: unknown): string {
   return typeof value === 'object' ? 'an object' : typeof value;
 }
 
-/** A failure's message with terminal control sequences removed. */
+/**
+ * A fractional timeout in Playwright's headline. Calls that resolve the
+ * element first (`scrollIntoViewIfNeeded`, `screenshot`, `selectText` on a
+ * locator) hand the element call the time left on a float clock, and its
+ * timeout error prints that number as is: `Timeout 1622.4099999999999ms`.
+ */
+const FRACTIONAL_TIMEOUT_PATTERN = /\bTimeout (\d+\.\d+)ms exceeded/g;
+
+/**
+ * A failure's message with terminal control sequences removed and a
+ * fractional Playwright timeout rounded up to whole milliseconds.
+ */
 export function message(cause: unknown): string {
   const text = cause instanceof Error ? cause.message : String(cause);
-  return text.replace(ANSI_PATTERN, '');
+  return text
+    .replace(ANSI_PATTERN, '')
+    .replace(FRACTIONAL_TIMEOUT_PATTERN, (_match, ms: string) => `Timeout ${Math.ceil(Number(ms))}ms exceeded`);
 }
 
 /** Stats a caller-supplied path, or returns Node's error when it is missing or a directory on it may not be searched (`EACCES`). */
