@@ -635,7 +635,8 @@ clipboard.
 - e2e waits up to a second after the shortcut for the app to copy, and
   takes the first copy in that second for the app's. A copy the app makes
   later stays on the clipboard, and a copy you make within that second is
-  replaced at the end.
+  replaced at the end. A copy you make in the moment before the shortcut
+  goes, while e2e checks the app, fails the `press` with nothing sent.
 - Sessions in one process, like those of one `e2e mcp` server, share what
   was saved. It goes back when the last session that copied ends. They copy
   one at a time: a Copy or Cut waits until another session's has its app's

@@ -324,12 +324,12 @@ pub async fn press(options: PressOptions) -> Value {
         let window = window_id(&options.window_id)?;
         #[cfg(target_os = "macos")]
         {
-            let send = |before_send: &mut dyn FnMut()| {
+            let send = |before_send: &mut dyn FnMut() -> Outcome<()>| {
                 actions::press(options.pid, window, &options.combo, options.physical, options.focused_ref.as_deref(), options.input_id, deadline, before_send)
             };
             match options.clipboard_holder.filter(|_| input::parse_combo(&options.combo).is_ok_and(|combo| combo.writes_clipboard())) {
                 Some(holder) => clipboard::around_press(holder, deadline, send)?,
-                None => send(&mut || {})?,
+                None => send(&mut || Ok(()))?,
             }
         }
         #[cfg(windows)]
