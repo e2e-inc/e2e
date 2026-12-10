@@ -10,8 +10,10 @@ const LISTEN = `<script>
   window.touchPoints = [];
   window.touchTimes = [];
   window.clickDetails = [];
-  window.mouseMoves = 0;
-  document.addEventListener('mousemove', () => { window.mouseMoves += 1; });
+  window.mousePoints = [];
+  document.addEventListener('mousemove', (event) => {
+    window.mousePoints.push([Math.round(event.clientX), Math.round(event.clientY)]);
+  });
   for (const type of ['touchstart', 'touchmove', 'touchend', 'click', 'dblclick']) {
     document.addEventListener(type, (event) => {
       window.events.push(event.shiftKey ? type + '+shift' : type);
@@ -178,21 +180,26 @@ describe('web({ touchscreen })', () => {
   });
 
   it('sends settled touch swipes for element and viewport swipes without moving the mouse', async () => {
-    const events = await runTouch('/list', async ({ screen }) => {
+    const events = await runTouch('/list', async ({ screen, context }) => {
+      await context.mouse.move(10, 10);
+      await screen.evaluate('window.mousePoints = []');
       await screen.getByRole('list').swipe({ direction: 'down' });
-      const [listTop, pageTopBefore, movesAfterList] = await screen.evaluate<[number, number, number]>(
-        '[document.querySelector(\'[role="list"]\')?.scrollTop ?? 0, window.scrollY, window.mouseMoves]',
+      const [listTop, pageTopBefore, movesAfterList] = await screen.evaluate<[number, number, [number, number][]]>(
+        '[document.querySelector(\'[role="list"]\')?.scrollTop ?? 0, window.scrollY, window.mousePoints]',
       );
       expect(listTop).toBeGreaterThan(0);
       expect(pageTopBefore).toBe(0);
-      expect(movesAfterList).toBe(0);
+      // Blink can synthesize a hover-refresh mousemove at the existing pointer position during scroll,
+      // but the pointer itself must never move away from (10, 10) toward the swiped list.
+      expect(movesAfterList.every(([x, y]) => x === 10 && y === 10)).toBe(true);
 
       await screen.swipe({ direction: 'down' });
       const scrollAfter = await screen.evaluate<number>('window.scrollY');
       expect(scrollAfter).toBeGreaterThan(0);
       await sleep(150);
       expect(await screen.evaluate<number>('window.scrollY')).toBe(scrollAfter);
-      expect(await screen.evaluate<number>('window.mouseMoves')).toBe(0);
+      const movesAfterPage = await screen.evaluate<[number, number][]>('window.mousePoints');
+      expect(movesAfterPage.every(([x, y]) => x === 10 && y === 10)).toBe(true);
     });
     expect(events).toContain('touchmove');
   });
