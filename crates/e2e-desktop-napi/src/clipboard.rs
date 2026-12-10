@@ -189,13 +189,17 @@ fn keeper() -> MutexGuard<'static, Keeper> {
 }
 
 /// Runs `press` for a Copy or Cut from `holder`, after any other in the process ends. `press` calls `before_send` after its
-/// menu scan, before its last checks and the key, and the pasteboard is saved then, so a copy the user makes during the
-/// scan is not taken for the app's. Once a key that may have landed went out, the app's write is watched; a key refused
-/// after the save takes back the hold it added.
+/// menu scan and again just before the key, and each call saves the pasteboard unless it is unchanged, so a copy the user
+/// makes during the press's checks is saved too and never taken for the app's. Once a key that may have landed went out,
+/// the app's write is watched; a key refused after the save takes back the hold it added.
 pub fn around_press(holder: u32, deadline: Instant, press: impl FnOnce(&mut dyn FnMut()) -> Outcome<()>) -> Outcome<()> {
     let _turn = turn(deadline)?;
-    let mut hold = None;
-    let pressed = press(&mut || hold = Some(keeper().before(&General::new(), holder)));
+    let mut hold: Option<Hold> = None;
+    let pressed = press(&mut || {
+        let next = keeper().before(&General::new(), holder);
+        // The first call added the holder; a second finds it there, and a refusal must still take it back.
+        hold = Some(Hold { count: next.count, added: next.added || hold.as_ref().is_some_and(|first| first.added) });
+    });
     match hold {
         Some(hold) if pressed.as_ref().err().is_none_or(|failure| failure.delivery != Delivery::NotDelivered) => after_key(hold.count, deadline),
         // A key refused after the save, as when its caller cut the press off and cancelled it, wrote nothing. A hold it
@@ -382,6 +386,20 @@ mod tests {
         copy(&mut keeper, &board, 2, "later session");
         assert_eq!(keeper.release(&board, 2).ok(), Some(Released::Restored));
         assert_eq!(board.text(), "mine");
+    }
+
+    #[test]
+    fn saves_again_what_the_user_copied_during_the_press_checks() {
+        let board = Fake::holding("mine");
+        let mut keeper = Keeper::default();
+        keeper.before(&board, 1);
+        board.write("copied during the checks");
+        // Just before the key: the pasteboard moved, so its items are saved again and the watch starts from there.
+        let hold = keeper.before(&board, 1);
+        board.write("session");
+        keeper.wrote(hold.count, board.change_count());
+        assert_eq!(keeper.release(&board, 1).ok(), Some(Released::Restored));
+        assert_eq!(board.text(), "copied during the checks");
     }
 
     #[test]
