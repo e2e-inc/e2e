@@ -55,7 +55,7 @@ export class Budget {
     // A page call inside may wait for the page library's install first: the window lets it see the operation end meanwhile, and
     // holds the input as not sent until the call goes out.
     const window: InputWindow = {
-      open: () => this.live(),
+      check: () => this.check(),
       hold: () => {
         if (!starting || earlier) return () => undefined;
         this.sent = false;

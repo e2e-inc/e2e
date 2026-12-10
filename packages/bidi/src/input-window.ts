@@ -11,8 +11,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 /** One input's window. */
 export interface InputWindow {
-  /** Whether the input may still go out. */
-  open(): boolean;
+  /** Throws once the input may no longer go out, with the error its caller reports for that: a timeout or a cancellation. */
+  check(): void;
   /**
    * Holds the input as not sent until the returned function runs. Only a
    * step taken as the input starts can hold it: one that sends nothing yet
@@ -28,15 +28,27 @@ export function withInputWindow<T>(window: InputWindow, work: () => T): T {
   return windows.run(window, work);
 }
 
-/** A window that only closes: for a wait's own page calls, such as a scroll, which no budget counts. */
-export function closingWindow(open: () => boolean): InputWindow {
-  return { open, hold: () => () => undefined };
+/** What a wait's own page call throws once its wait ended: the wait reads it as time up, not as a failure. */
+export class WaitEnded extends Error {
+  constructor() {
+    super('not sent: its wait ended before the page library call');
+    this.name = 'WaitEnded';
+  }
 }
 
-/** True when the current async context sends for an input whose operation has ended; false outside any input. */
-export function inputWindowClosed(): boolean {
-  const window = windows.getStore();
-  return window !== undefined && !window.open();
+/** A window that only closes, with `WaitEnded`: for a wait's own page calls, such as a scroll, which no budget counts. */
+export function closingWindow(open: () => boolean): InputWindow {
+  return {
+    check: () => {
+      if (!open()) throw new WaitEnded();
+    },
+    hold: () => () => undefined,
+  };
+}
+
+/** Throws when the current async context sends for an input whose window closed; does nothing outside any input. */
+export function checkInputWindow(): void {
+  windows.getStore()?.check();
 }
 
 /** Holds the current input as not sent; the returned function marks it sent. Does nothing outside an input. */

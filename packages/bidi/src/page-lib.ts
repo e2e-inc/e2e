@@ -14,7 +14,7 @@
  */
 
 import { BidiError, type BidiConnection, type BidiEventParams } from './protocol/connection.ts';
-import { holdInput, inputWindowClosed } from './input-window.ts';
+import { checkInputWindow, holdInput } from './input-window.ts';
 import { activeUnder, nextFrame, nodeOp, type NodeOps } from './in-page/node-ops.ts';
 import {
   CLOSED_SHADOW_ROOTS_KEY,
@@ -444,7 +444,7 @@ async function callFunction(connection: BidiConnection, context: string, name: s
  * counts as sent from here (`sending`).
  */
 async function sendCall(connection: BidiConnection, context: string, sending: () => void, declaration: string, name: string, json: string, handle?: string): Promise<RemoteValue> {
-  if (inputWindowClosed()) throw new Error(`not sent: the input ended before the page library's ${name} call`);
+  checkInputWindow();
   sending();
   const answer = await connection.send('script.callFunction', {
     functionDeclaration: declaration,
