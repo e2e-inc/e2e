@@ -192,8 +192,10 @@ export function describe(value: unknown): string {
  * element first (`scrollIntoViewIfNeeded`, `screenshot`, `selectText` on a
  * locator) hand the element call the time left on a float clock, and its
  * timeout error prints that number as is: `Timeout 1622.4099999999999ms`.
+ * Only the headline matches: the call log below it quotes page text and
+ * locators, which stay as written.
  */
-const FRACTIONAL_TIMEOUT_PATTERN = /\bTimeout (\d+\.\d+)ms exceeded/g;
+const FRACTIONAL_TIMEOUT_PATTERN = /^((?:[\w.]+: )?Timeout )(\d+\.\d+)(ms exceeded)/;
 
 /**
  * A failure's message with terminal control sequences removed and a
@@ -203,7 +205,10 @@ export function message(cause: unknown): string {
   const text = cause instanceof Error ? cause.message : String(cause);
   return text
     .replace(ANSI_PATTERN, '')
-    .replace(FRACTIONAL_TIMEOUT_PATTERN, (_match, ms: string) => `Timeout ${Math.ceil(Number(ms))}ms exceeded`);
+    .replace(
+      FRACTIONAL_TIMEOUT_PATTERN,
+      (_match, head: string, ms: string, tail: string) => `${head}${Math.ceil(Number(ms))}${tail}`,
+    );
 }
 
 /** Stats a caller-supplied path, or returns Node's error when it is missing or a directory on it may not be searched (`EACCES`). */

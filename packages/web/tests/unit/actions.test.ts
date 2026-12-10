@@ -137,6 +137,16 @@ describe('classifyActionError', () => {
     );
   });
 
+  it('redacts a sensitive fill value that reads like a fractional timeout', () => {
+    const secret = 'Timeout 1.5ms exceeded';
+    const raw = new Error(
+      `locator.fill: Error: Element is not an <input>, <textarea> or [contenteditable] element\nCall log:\n  - fill("${secret}")\n`,
+    );
+    const error = classifyActionError(raw, { kind: 'fill', value: secret, sensitive: true });
+    expect(error.message).toContain('fill("[redacted]")');
+    expect(error.message).not.toContain('ms exceeded');
+  });
+
   it('keeps a not-actionable timeout whole when its log names no blocker', () => {
     for (const log of [["waiting for getByRole('button')"], ["waiting for getByText('element is not visible')"]]) {
       const waiting = pwTimeout(log);

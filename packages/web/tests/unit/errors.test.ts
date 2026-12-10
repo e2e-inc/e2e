@@ -59,6 +59,14 @@ describe('translatePwError', () => {
     expect(error).toMatchObject({ code: 'OPERATION_TIMEOUT', retryable: false });
   });
 
+  it('rounds a fractional timeout in the headline only, with or without the call name', () => {
+    expect(translatePwError(pwTimeout('Timeout 1622.41ms exceeded.'), 'scrollIntoView').message).toBe(
+      'scrollIntoView timed out: Timeout 1623ms exceeded.',
+    );
+    const quoted = "locator.click: Timeout 800ms exceeded.\nCall log:\n  - waiting for getByText('Timeout 1.5ms exceeded')\n";
+    expect(translatePwError(pwTimeout(quoted), 'tap').message).toBe(`tap timed out: ${quoted}`);
+  });
+
   it('maps a selector Playwright cannot parse to a test-code INVALID_LOCATOR, not an engine fault', () => {
     for (const text of [
       'locator.evaluateAll: Unexpected token "" while parsing css selector "button[type="submit"". Did you mean to CSS.escape it?',
