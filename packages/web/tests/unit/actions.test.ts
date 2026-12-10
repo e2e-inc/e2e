@@ -141,13 +141,22 @@ describe('classifyActionError', () => {
     );
   });
 
-  it('redacts a sensitive fill value that reads like a fractional timeout', () => {
-    const secret = 'Timeout 1.5ms exceeded';
+  it('redacts a sensitive fill value that reads like a timeout headline, whatever the rounding matches', () => {
+    const secret = 'cart.total: Timeout 1.5ms exceeded';
     const raw = new Error(`locator.fill: Timeout 800ms exceeded.\nCall log:\n  - fill("${secret}")\n`);
     raw.name = 'TimeoutError';
     const error = classifyActionError(raw, { kind: 'fill', value: secret, sensitive: true });
     expect(error.message).toContain('fill("[redacted]")');
     expect(error.message).not.toContain('1.5ms');
+  });
+
+  it('leaves a fractional timeout in the call log, or in an error that only reads like a timeout, as written', () => {
+    const quoted = pwTimeout(["waiting for getByText('cart.total: Timeout 1.5ms exceeded')"]);
+    expect(classifyActionError(quoted, TAP).message).toBe(`tap did not become actionable in time: ${quoted.message}`);
+    const thrown = new Error('elementHandle.evaluate: Timeout 1.5ms exceeded');
+    expect(classifyActionError(thrown, { kind: 'blur' }).message).toBe(
+      'blur did not become actionable in time: elementHandle.evaluate: Timeout 1.5ms exceeded',
+    );
   });
 
   it('keeps a not-actionable timeout whole when its log names no blocker', () => {
