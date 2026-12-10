@@ -2181,7 +2181,7 @@ describe('perform', () => {
   it.each([
     ['a disabled textbox', { type: 'TextField', enabled: false }],
     ['a read-only textbox', { type: 'android.widget.EditText', editable: false }],
-  ] as const)('refuses every key on %s, which a tap cannot focus, so none reaches the field that kept focus', async (name, field) => {
+  ] as const)('refuses Backspace on %s, which a tap cannot focus', async (name, field) => {
     const h = harness();
     h.fake.respond('capture.snapshot', () => ({
       nodes: [
@@ -2193,21 +2193,58 @@ describe('perform', () => {
     await openAttempt(h);
     const code = await observed(h, 'Code');
     const before = h.fake.calls.length;
-    for (const key of ['Backspace', 'a', 'Enter', 'Space']) {
+    await expect(h.engine.perform!(code.ref, { kind: 'press', key: 'Backspace' }, operation())).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: expect.stringContaining(`is ${name}`),
+    });
+    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual([]);
+  });
+
+  it.each([
+    ['iOS', { type: 'TextField', enabled: false }],
+    ['Android', { type: 'android.widget.EditText', enabled: false }],
+  ] as const)('refuses a character, Space, and Enter on a disabled %s field without focus, so none reaches the field that kept focus', async (_platform, field) => {
+    const h = harness();
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'Application' },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'TextField', label: 'Search', value: 'abc', focused: true },
+        { ref: 'e3', index: 2, parentIndex: 0, depth: 1, label: 'Code', value: '42', ...field },
+      ],
+    }));
+    await openAttempt(h);
+    const code = await observed(h, 'Code');
+    const before = h.fake.calls.length;
+    for (const key of ['a', 'Enter', 'Space']) {
       await expect(h.engine.perform!(code.ref, { kind: 'press', key }, operation())).rejects.toMatchObject({
-        code: 'UNSUPPORTED_CAPABILITY',
-        message: expect.stringContaining(`is ${name}`),
+        code: 'NOT_ACTIONABLE',
+        message: expect.stringContaining('is a disabled textbox, which a tap does not focus'),
       });
     }
     expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual([]);
   });
 
-  it('sends Enter to a read-only field that already holds focus, as before', async () => {
+  it('taps a read-only Android field before Enter, since the tap may focus it', async () => {
     const h = harness();
     h.fake.respond('capture.snapshot', () => ({
       nodes: [
         { ref: 'e1', index: 0, depth: 0, type: 'Application' },
-        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.EditText', label: 'Code', value: '42', editable: false, focused: true },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.EditText', label: 'Code', value: '42', editable: false },
+      ],
+    }));
+    await openAttempt(h);
+    const code = await observed(h, 'Code');
+    const before = h.fake.calls.length;
+    await h.engine.perform!(code.ref, { kind: 'press', key: 'Enter' }, operation());
+    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['interactions.press', 'command.keyboard']);
+  });
+
+  it('sends Enter to a disabled field that already holds focus, as before', async () => {
+    const h = harness();
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'Application' },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'TextField', label: 'Code', value: '42', enabled: false, focused: true },
       ],
     }));
     await openAttempt(h);

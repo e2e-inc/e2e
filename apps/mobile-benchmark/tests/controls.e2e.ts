@@ -122,12 +122,12 @@ test.describe('control inventory', () => {
     await expect(status).toHaveText('focus: none');
   });
 
-  test('press on a field that cannot take text sends no key to the field that kept focus', async ({ screen }) => {
+  test('press on a disabled field sends no key to the field that kept focus', async ({ screen }) => {
     await screen.getByRole('button', 'Show focus fields').tap();
     const first = screen.getByRole('textbox', 'Autofocus field');
     await expect(first).toBeFocused();
     for (const key of ['x', 'Enter']) {
-      expect((await rejection(screen.getByTestId('locked-input').press(key)))?.code).toBe('UNSUPPORTED_CAPABILITY');
+      expect((await rejection(screen.getByTestId('locked-input').press(key)))?.code).toBe('ACTION_FAILED');
     }
     await expect(first).toHaveValue('');
     await expect(screen.getByTestId('focus-status')).toHaveText('focus: Autofocus field');

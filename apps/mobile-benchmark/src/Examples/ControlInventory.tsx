@@ -95,8 +95,8 @@ export default function ControlInventory() {
 /**
  * Text inputs: a labeled field with a placeholder and a default value, a
  * secure field, and a field echoing the last key. A button swaps them for two
- * fields whose first one autofocuses when it mounts, kept at the top so the
- * keyboard never covers the focus status.
+ * fields whose first one autofocuses when it mounts and a disabled one, kept
+ * at the top so the keyboard never covers the focus status.
  */
 function FieldsSection() {
   const [name, setName] = useState("Ada Lovelace");
