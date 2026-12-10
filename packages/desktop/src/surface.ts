@@ -35,7 +35,7 @@ import {
   type SemanticNode,
   type ViewportPoint,
 } from '@e2e-dev/core/engine';
-import { call, DriverFailure, loadNativeDriver, translate, type ActOptions, type DesktopDriver, type Envelope, type PointerTarget, type PressOptions, type RawWindow } from './driver.ts';
+import { call, DriverFailure, loadNativeDriver, translate, type ActOptions, type DesktopDriver, type Envelope, type PointerTarget, type PressOptions, type RawWindow, type Reopened, type RunningCopy } from './driver.ts';
 import { toCombo } from './keys.ts';
 import { checkAppPath, inheritedEnv, sleep, sweepStateDirectories } from './launch-ownership.ts';
 import { launchArgumentList } from './launch-arguments.ts';
@@ -191,6 +191,8 @@ export class DesktopSurface {
   private appEnv: Readonly<Record<string, string>> = {};
   /** The worker's progress line, which tells an `e2e mcp` session it attached to the user's copy rather than launched one. */
   private log: (line: string) => void = () => undefined;
+  /** Names this engine to the driver's clipboard keeper: a Copy or Cut it presses saves the user's clipboard, and `releaseClipboard` puts it back. */
+  private clipboardHolder: number | undefined;
 
   /** `loadDriver` is how the native driver is loaded; tests pass a scripted one. */
   constructor(
@@ -229,6 +231,7 @@ export class DesktopSurface {
     this.forget();
     this.foreground = this.options.physicalInput || info.headed;
     const driver = (this.driver = this.loadDriver());
+    this.clipboardHolder = driver.inputId();
     this.appEnv = inheritedEnv(info.env, this.platform);
     // A worker that was killed left its launch record behind, and maybe the app it launched.
     await sweepStateDirectories(driver);
@@ -277,12 +280,14 @@ export class DesktopSurface {
   async endAttempt(context: EngineCleanupContext): Promise<void> {
     this.attempt = undefined;
     this.forget();
+    await this.releaseClipboard(context);
     await this.appProcess.quit(context.signal, context.timeoutMs);
   }
 
   async dispose(context: EngineCleanupContext): Promise<void> {
     let quit = false;
     try {
+      await this.releaseClipboard(context);
       await this.appProcess.quit(context.signal, context.timeoutMs);
       quit = true;
     } finally {
@@ -290,6 +295,31 @@ export class DesktopSurface {
       this.driver = undefined;
       this.attempt = undefined;
       this.forget();
+    }
+  }
+
+  /**
+   * Puts back the clipboard the user had before this engine's first Copy or
+   * Cut, once no other session in the process still holds it, and unless
+   * the user copied something since (the driver's `releaseClipboard`). It
+   * runs before the app quits: an app that quits hands the pasteboard the
+   * data it promised, which would read as a newer copy. A failure is logged
+   * and never fails the cleanup; its message names no clipboard content. It
+   * takes at most half the cleanup's time: the driver waits for another
+   * session's Copy or Cut to end first, and the quit after it must keep time
+   * to stop the app.
+   */
+  private async releaseClipboard(context: EngineCleanupContext): Promise<void> {
+    const driver = this.driver;
+    const holder = this.clipboardHolder;
+    if (driver === undefined || holder === undefined) return;
+    try {
+      await call(() => driver.releaseClipboard(holder), { label: 'restore the clipboard', input: false, signal: context.signal, timeoutMs: context.timeoutMs / 2 });
+    } catch (cause) {
+      this.log(`the clipboard from before the session's Copy or Cut could not be put back: ${(cause as Error).message}`);
+    } finally {
+      // The next attempt holds under a new name: a release cut off here may still run, and must not end that one's hold.
+      this.clipboardHolder = driver.inputId();
     }
   }
 
@@ -359,6 +389,7 @@ export class DesktopSurface {
           throw invalidState(`${copy.app || target.label} is already running (process ${copy.pid}), and desktop({ attach: true }) cannot give a running copy the target's launchArguments; quit the app, or remove launchArguments`);
         }
         this.log(`attached to the copy of ${this.appProcess.appName ?? target.label} the user already runs (process ${copy.pid}), with the user's own documents and accounts; closing the session leaves it open`);
+        await this.reopenAttached(copy, operation);
         await this.waitReadable(operation, target.label, { attached: true, runningBefore: [] });
         return;
       }
@@ -367,6 +398,46 @@ export class DesktopSurface {
     this.forget();
     // A checkout's addon built before the driver reported them answers without the list.
     await this.waitReadable(operation, target.label, { attached: false, runningBefore: launched.running_before ?? [] });
+  }
+
+  /**
+   * Sends an attached copy that shows no window the reopen event a click on its Dock icon sends, in the background, so
+   * the session opens on a window it can use: Finder, and an app that runs on with its last window closed, open one. One
+   * that opens none (a menu bar app) opens with no window, on its status items alone. A reopen the driver could not send, or could
+   * not confirm, opens on what the app shows and says which in the progress line; running out of time or being cancelled
+   * fails the open. On a locked screen nothing is sent: the open fails there anyway.
+   */
+  private async reopenAttached(copy: RunningCopy, operation: OperationContext): Promise<void> {
+    // A locked screen lists no window of any app: the read after this fails on it, and the app is sent nothing first.
+    if (this.requireDriver().screenLocked() === true) return;
+    const app = this.appProcess.appName ?? 'the app';
+    let reopened: Reopened;
+    try {
+      const inputId = this.requireDriver().inputId();
+      reopened = await this.input((driver, timeoutMs) => driver.reopen(copy.pid, copy.started ?? null, inputId, timeoutMs), {
+        label: `reopen ${app}`,
+        input: true,
+        signal: operation.signal,
+        timeoutMs: operation.timeoutMs,
+        // A cut-off reopen whose `open` has not run yet sends the app nothing.
+        onCutOff: () => this.driver?.cancelInput(inputId),
+      });
+    } catch (cause) {
+      if (!(cause instanceof DriverFailure)) throw cause;
+      // A call that ended after `open` ran may have delivered the event, so the line never claims it did not.
+      this.log(
+        cause.notDelivered
+          ? `${app} shows no window, and the session could not send it the reopen event that opens one (${cause.message}); it opens with no window`
+          : `${app} shows no window, and the reopen event the session sent may or may not have reached it (${cause.message}); it opens on the screen it shows now`,
+      );
+      return;
+    }
+    if (!reopened.sent) return;
+    this.log(
+      reopened.window
+        ? `${app} showed no window, so the session sent it the reopen event a click on its Dock icon sends, and it opened one in the background`
+        : `${app} showed no window and opened none on the reopen event a click on its Dock icon sends; the session opens with no window`,
+    );
   }
 
   /** Waits until the window of the app the engine launched or attached to can be read, as `windowReadable` says. */
@@ -1265,7 +1336,8 @@ export class DesktopSurface {
    * the key goes into the process's event queue, which hands it to its key
    * window, so the driver sends it only while the window named is that one.
    * With `physicalInput`, the driver brings the window forward and presses the key
-   * on the real keyboard.
+   * on the real keyboard. On macOS, a Copy or Cut first saves the user's
+   * clipboard, which `releaseClipboard` puts back.
    */
   private async sendKey(combo: string, window: string, label: string, operation: OperationContext, focusedRef?: string): Promise<void> {
     const pid = this.appProcess.pid;
@@ -1274,7 +1346,8 @@ export class DesktopSurface {
     // As for `tryRef`: a key still unsent once the call is given up is never sent.
     const inputId = this.requireDriver().inputId();
     try {
-      await this.input((driver, timeoutMs) => driver.press({ pid, windowId: window, combo, physical, inputId, timeoutMs, ...((focusedRef === undefined ? {} : { focusedRef }) satisfies Partial<PressOptions>) }), {
+      const optional = { ...(focusedRef === undefined ? {} : { focusedRef }), ...(this.clipboardHolder === undefined ? {} : { clipboardHolder: this.clipboardHolder }) } satisfies Partial<PressOptions>;
+      await this.input((driver, timeoutMs) => driver.press({ pid, windowId: window, combo, physical, inputId, timeoutMs, ...optional }), {
         label,
         input: true,
         signal: operation.signal,
