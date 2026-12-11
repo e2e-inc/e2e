@@ -1,11 +1,13 @@
 /**
- * Media emulation in a real browser: `web({ colorScheme, reducedMotion })`
+ * Media emulation in a real browser: `web({ colorScheme, reducedMotion, forcedColors })`
  * and `context.emulateMedia` reach the page's own `@media` rules, not only
  * `matchMedia`, from the first paint of every page the attempt opens, through
  * `app.restart()` and `app.clearState()`. Driven through the engine and
  * the `browser` fixture, as the attempt executor drives them.
  */
 
+import { existsSync } from 'node:fs';
+import { firefox } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { surfaceOf, type Browser, type WebEngine, type WebMedia, type WebOptions } from '../../src/index.ts';
 import type { PlaywrightSurface } from '../../src/surface.ts';
@@ -99,6 +101,25 @@ describe('media emulation', () => {
     }
   });
 
+  for (const browserName of ['chromium', 'firefox'] as const) it.skipIf(browserName === 'firefox' && !existsSync(firefox.executablePath()))(`forces colors from the first page, through a restart, and turns them off with emulateMedia, in ${browserName}`, async () => {
+    const engine = await boot({ browser: browserName, forcedColors: 'active', colorScheme: 'dark' });
+    const browser = fixtureOf(engine);
+    const forced = () => surfaceOf(engine.handle)!.page().evaluate(() => matchMedia('(forced-colors: active)').matches);
+    try {
+      await openMedia(engine);
+      expect(await forced()).toBe(true);
+      await engine.handle.restart(operation());
+      await openMedia(engine);
+      expect(await forced()).toBe(true);
+      // A change leaves the other features as they were.
+      await browser.emulateMedia({ forcedColors: 'none' });
+      expect(await forced()).toBe(false);
+      expect(await read(engine)).toMatchObject({ dark: true });
+    } finally {
+      await shutdown(engine);
+    }
+  });
+
   it('leaves the browser\'s own media when none is configured', async () => {
     const booted = await boot({});
     try {
@@ -161,11 +182,14 @@ describe('media emulation', () => {
       await expect(browser.emulateMedia({ colorScheme: 'sepia' } as unknown as WebMedia)).rejects.toThrow(
         refused('context.emulateMedia({ colorScheme }) must be "light", "dark", or "no-preference", got "sepia"'),
       );
-      await expect(browser.emulateMedia({ forcedColors: 'active' } as unknown as WebMedia)).rejects.toThrow(
-        refused('context.emulateMedia options has no key "forcedColors"; it takes colorScheme, reducedMotion'),
+      await expect(browser.emulateMedia({ forcedColors: 'Active' } as unknown as WebMedia)).rejects.toThrow(
+        refused('context.emulateMedia({ forcedColors }) must be "active" or "none", got "Active"'),
+      );
+      await expect(browser.emulateMedia({ contrast: 'more' } as unknown as WebMedia)).rejects.toThrow(
+        refused('context.emulateMedia options has no key "contrast"; it takes colorScheme, reducedMotion, forcedColors'),
       );
       await expect(browser.emulateMedia(undefined as unknown as WebMedia)).rejects.toThrow(
-        refused('context.emulateMedia takes { colorScheme?, reducedMotion? }'),
+        refused('context.emulateMedia takes { colorScheme?, reducedMotion?, forcedColors? }'),
       );
       expect(await openMedia(booted)).toEqual(loadedWith({ dark: true, reduce: false }));
     } finally {

@@ -168,6 +168,12 @@ export interface WebOptions {
    */
   readonly reducedMotion?: WebMedia['reducedMotion'];
   /**
+   * Sets the `forced-colors` media feature. Use `'active'` to exercise Windows
+   * high-contrast styling. Firefox applies it per page, so scripts in a tab
+   * opened by the app can run before it takes effect.
+   */
+  readonly forcedColors?: WebMedia['forcedColors'];
+  /**
    * Scripts every document runs before the page's own, in every tab and
    * frame: JavaScript source, a `{ path }` relative to the project root, or a
    * function, which cannot close over test variables.

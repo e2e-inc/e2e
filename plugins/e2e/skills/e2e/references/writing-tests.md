@@ -669,7 +669,7 @@ user".
 - **Page:** `evaluate(fn, arg?)` runs in the page (JSON in and out, no
   closures); `addInitScript` and `clock.install()` go before `app.open`.
 - **State:** `cookies(url?)`, `setCookies`, `clearCookies`, `setViewport`,
-  `emulateMedia({ colorScheme, reducedMotion })`.
+  `emulateMedia({ colorScheme, reducedMotion, forcedColors })`.
 - **Dialogs and downloads:** register `onDialog('accept' | 'dismiss' |
   handler)` before the tap that opens the dialog (an unanswered dialog
   fails the next step with `INVALID_STATE`); `waitForDownload(() =>

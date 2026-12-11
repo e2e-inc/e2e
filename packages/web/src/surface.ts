@@ -76,7 +76,7 @@ import { connectionAbort, withOperationDeadline, type OperationBound } from './o
 import { CLOSED_SHADOW_ROOTS_KEY } from './closed-shadow.ts';
 import { installReaderScripts } from './document-scripts.ts';
 import { scrollToEdge } from './scroll-to.ts';
-import type { WebMedia } from './media.ts';
+import { contextMedia, type WebMedia } from './media.ts';
 import { applyClockCall, readClockNow, type ClockCall } from './clock.ts';
 import { locatedNode, readSemanticsFunction, SECURE_FIELD_SELECTOR, type LocatedFrame, type RawNodeData } from '@e2e-dev/dom';
 import { readSelector, takeReadsFunction } from './read-selector.ts';
@@ -251,7 +251,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
         ...(settings.locale === undefined ? {} : { locale: settings.locale }),
         ...(settings.timezoneId === undefined ? {} : { timezoneId: settings.timezoneId }),
         // On the context too, so a tab the app opens itself paints with the configured values before the session reaches it.
-        ...settings.media,
+        ...contextMedia(settings.browserName, settings.media),
         ...(settings.headers === undefined ? {} : { serviceWorkers: 'block' as const }),
       },
       configure: async (target) => {

@@ -1190,7 +1190,7 @@ export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactor
       surface.guard(call, 'setViewport', () => surface.setViewport(size))),
     emulateMedia: step({ name: 'context.emulateMedia', label: (media) => mediaLabel(media) }, async (call, media: WebMedia) => {
       if (typeof media !== 'object' || media === null) {
-        throw new TestError('INVALID_ARGUMENT', 'context.emulateMedia takes { colorScheme?, reducedMotion? }');
+        throw new TestError('INVALID_ARGUMENT', 'context.emulateMedia takes { colorScheme?, reducedMotion?, forcedColors? }');
       }
       rejectUnknownOptions('context.emulateMedia', media, MEDIA_KEYS);
       for (const key of MEDIA_KEYS) {
@@ -1198,7 +1198,7 @@ export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactor
         if (problem !== undefined) throw new TestError('INVALID_ARGUMENT', problem);
       }
       // Read once, so a test that changes its object later changes nothing here.
-      const requested = obj({ colorScheme: media.colorScheme, reducedMotion: media.reducedMotion });
+      const requested = obj({ colorScheme: media.colorScheme, reducedMotion: media.reducedMotion, forcedColors: media.forcedColors });
       await surface.guard(call, 'emulateMedia', () => surface.emulateMedia(requested));
     }),
     setNetwork: step({ name: 'context.setNetwork', label: (state) => String(state) }, async (call, state: 'online' | 'offline') => {
