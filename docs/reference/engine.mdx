@@ -1588,6 +1588,7 @@ carrying a copy.
 | [`readPngSize`](#readpngsize) | `{ width, height } \| undefined` |
 | [`isSecret`](#issecret) | `boolean` |
 | [`isProviderRecording`, `stopProviderRecording`](#provider-recordings) | `boolean`, `Promise<VideoSegment>` |
+| [`asBrowserProvider`, `prepareLeases`, `WorkerLeases`, `releaseEach`](#browser-providers) | `BrowserProvider`, `Promise<EnginePrepareResult<BrowserWorkerData>>`, `WorkerLeases`, `Promise<SweepOutcome>` |
 
 #### Text patterns
 
@@ -2192,6 +2193,242 @@ export function stopProviderRecording(
   `.json`, `.html`) and labels it `complete`.
 - Every other download keeps its bytes and carries
   `redaction: 'incomplete'`.
+
+### Browser providers
+
+Available from `e2e` 0.27.0.
+
+Shared contract and lease plumbing for browser engines that attach to hosted
+browsers over CDP. Providers implement `BrowserProvider` and can call
+`releaseEach` inside `sweep`; engines validate a provider with
+`asBrowserProvider`, lease worker slots in `prepare` with `prepareLeases`, and
+manage worker-side leases with `WorkerLeases`.
+
+| Export | Returns |
+| --- | --- |
+| [`asBrowserProvider`](#asbrowserprovider) | `BrowserProvider` |
+| [`prepareLeases`](#prepareleases) | `Promise<EnginePrepareResult<BrowserWorkerData>>` |
+| [`WorkerLeases`](#workerleases) | `WorkerLeases` |
+| [`releaseEach`](#releaseeach) | `Promise<SweepOutcome>` |
+
+```ts
+import { asBrowserProvider, defineEngine, prepareLeases, WorkerLeases, type BrowserProvider, type BrowserWorkerData } from 'e2e/engine';
+
+export function myBrowser(options: { browser: BrowserProvider }) {
+  const provider = asBrowserProvider(options.browser, 'myBrowser');
+  return defineEngine<BrowserWorkerData, 'web'>({
+    name: 'my-browser',
+    version: '1.0.0',
+    platform: 'web',
+    prepare: (prepareOptions) => prepareLeases(provider, prepareOptions),
+    async start({ worker, onEvent }) {
+      const leases = new WorkerLeases(provider, worker, (message) => onEvent({ type: 'notice', message }));
+      return {
+        async open() {
+          return { dispose: async () => undefined };
+        },
+        dispose: (disposeOptions) => leases.dispose(disposeOptions),
+      };
+    },
+  });
+}
+```
+
+#### `asBrowserProvider`
+
+Available from `e2e` 0.27.0.
+
+Validates a `BrowserProvider` candidate at config load and returns it typed as
+`BrowserProvider`. `engine` names the factory in error messages (such as
+`'web'` or `'bidi'`).
+
+```ts
+export function asBrowserProvider(browser: object, engine: string): BrowserProvider;
+```
+
+| Throws | When |
+| --- | --- |
+| `INVALID_CONFIG` | `name` is empty, `acquire` or `release` is not a function, an optional callback (`record`, `sweep`, `cdpHeaders`) is not a function, `downloads` is not `{ dir, read() }` with an absolute `dir`, or `scope` is not `'worker'` or `'attempt'`. |
+
+#### `prepareLeases`
+
+Available from `e2e` 0.27.0.
+
+Runs the orchestrator half of a provider's lifecycle for `Engine.prepare`.
+
+```ts
+export function prepareLeases(
+  provider: BrowserProvider,
+  options: EnginePrepareOptions,
+): Promise<EnginePrepareResult<BrowserWorkerData>>;
+```
+
+- In `'worker'` scope (the default), `prepareLeases` acquires `maxWorkers`
+  leases in parallel and passes each slot's `BrowserWorkerData` (carrying only
+  the lease's declared JSON fields) to its worker. If any slot fails to
+  acquire, already-granted leases are rolled back within a 30 s budget before
+  the original error is rethrown.
+- In `'attempt'` scope, `prepareLeases` acquires no browsers up front and
+  returns one `BrowserWorkerData` per slot without `lease`.
+- The returned `dispose` belongs to the runner: it releases every lease
+  `prepareLeases` acquired, bounded by `dispose`'s `signal`, then runs
+  `provider.sweep` (when present) to clean up leases a crashed worker left
+  open. A sweep failure is logged as a notice rather than failing disposal.
+
+| Throws | When |
+| --- | --- |
+| `CANCELLED` | `options.signal` aborts while acquiring a lease. |
+| `ENGINE_FAILURE` | `provider.acquire` rejects, returns a lease missing `id` or `cdpEndpoint`, or a release in `dispose` fails or exceeds its signal. |
+
+#### `WorkerLeases`
+
+Available from `e2e` 0.27.0.
+
+Manages the worker half of a provider's leases inside `Engine.start`.
+
+```ts
+export class WorkerLeases {
+  readonly scope: BrowserProviderScope;
+  readonly name: string;
+  constructor(provider: BrowserProvider, worker: unknown, log: (line: string) => void);
+  endpoint(signal: AbortSignal): Promise<CdpTarget>;
+  cdpTarget(lease: BrowserLease, signal: AbortSignal, endpoint?: string): Promise<CdpTarget>;
+  leaseFor(attemptId: string, signal: AbortSignal): Promise<BrowserLease>;
+  releaseLease(lease: BrowserLease, signal: AbortSignal): Promise<void>;
+  dispose(options: EngineDisposeOptions): Promise<void>;
+  sharedLease(): BrowserLease | undefined;
+  recorder(attemptId: string, lease: () => BrowserLease | undefined): ((signal: AbortSignal) => Promise<LeaseRecording>) | undefined;
+  downloads(lease: () => BrowserLease | undefined): LeaseDownloads | undefined;
+}
+```
+
+- **Ownership:** each lease is released once by the side that acquired it.
+  `prepareLeases` releases the initial `'worker'` leases in its `dispose`;
+  `WorkerLeases.dispose` releases only a replacement lease the worker acquired
+  itself; in `'attempt'` scope each handle acquires a lease via `leaseFor` and
+  releases it via `releaseLease`.
+- `endpoint(signal)` returns the slot's prepared lease on first call, then
+  acquires a replacement lease on subsequent calls after a browser drops. Once
+  `dispose` has run, `endpoint` rejects with `CANCELLED` without releasing
+  again.
+- If a lease resolves in `endpoint` or `leaseFor` after `signal` aborted or
+  the worker was disposed, `WorkerLeases` releases it immediately under a fresh
+  30 s cleanup budget and rejects with `CANCELLED`.
+- `cdpTarget` resolves `provider.cdpHeaders` inside the worker so credentials
+  never serialize with `BrowserWorkerData`.
+- `recorder` and `downloads` bind `provider.record` and `provider.downloads` to
+  the handle's current lease and translate failures into named `EngineError`s.
+
+| Throws | When |
+| --- | --- |
+| `ENGINE_FAILURE` | `worker` data is missing or malformed, `acquire` or `release` fails, or `record` returns an invalid recording. |
+| `CANCELLED` | `signal` aborts or `WorkerLeases` is disposed before an endpoint or lease is returned. |
+| `INVALID_STATE` | `recorder` or `downloads` is invoked while `lease()` returns `undefined`. |
+
+#### `releaseEach`
+
+Available from `e2e` 0.27.0.
+
+Helper for a provider's `sweep` method. Releases every lease id in parallel so
+one failure does not skip its siblings, and groups the results into
+`SweepOutcome`.
+
+```ts
+export function releaseEach(
+  ids: readonly string[],
+  release: (id: string) => Promise<boolean>,
+): Promise<SweepOutcome>;
+```
+
+`release` resolves to `true` when the service still held the lease and closed
+it, or `false` when it was already gone.
+
+#### Browser provider types
+
+Available from `e2e` 0.27.0.
+
+```ts
+export type BrowserProviderScope = 'worker' | 'attempt';
+
+export interface CdpTarget {
+  readonly endpoint: string;
+  readonly headers?: Readonly<Record<string, string>>;
+}
+
+export interface BrowserRequest {
+  readonly runId: string;
+  readonly targetName: string;
+  readonly slot: number;
+  readonly slots: number;
+  readonly attemptId?: string;
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly signal: AbortSignal;
+  readonly log: (line: string) => void;
+}
+
+export interface BrowserLease {
+  readonly id: string;
+  readonly cdpEndpoint: string;
+  readonly reconnectEndpoint?: string;
+}
+
+export interface BrowserReleaseContext {
+  readonly runId: string;
+  readonly targetName: string;
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly signal: AbortSignal;
+  readonly log: (line: string) => void;
+}
+
+export interface BrowserDownloadContext {
+  readonly runId: string;
+  readonly targetName: string;
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly signal: AbortSignal;
+  readonly suggestedFilename: string;
+}
+
+export interface BrowserProviderDownloads {
+  readonly dir: string;
+  read(lease: BrowserLease, file: string, context: BrowserDownloadContext): Promise<Uint8Array>;
+}
+
+export interface LeaseDownloads {
+  readonly provider: string;
+  readonly dir: string;
+  read(file: string, signal: AbortSignal, suggestedFilename: string): Promise<Uint8Array>;
+}
+
+export interface LeaseRecording {
+  readonly recording: ProviderRecording;
+  readonly provider: string;
+  readonly leaseId: string;
+}
+
+export interface BrowserProvider {
+  readonly name: string;
+  readonly scope?: BrowserProviderScope;
+  acquire(request: BrowserRequest): Promise<BrowserLease>;
+  release(lease: BrowserLease, context: BrowserReleaseContext): Promise<void>;
+  cdpHeaders?(lease: BrowserLease, context: BrowserRequest): Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>;
+  record?(lease: BrowserLease, context: ProviderRecordContext): Promise<ProviderRecording>;
+  readonly downloads?: BrowserProviderDownloads;
+  sweep?(context: BrowserReleaseContext): Promise<readonly string[]>;
+}
+
+export interface BrowserWorkerData {
+  readonly runId: string;
+  readonly targetName: string;
+  readonly slot: number;
+  readonly slots: number;
+  readonly lease?: BrowserLease;
+}
+
+export interface SweepOutcome {
+  readonly released: readonly string[];
+  readonly failed: readonly { readonly id: string; readonly reason: string }[];
+}
+```
 
 ### Extensions
 
