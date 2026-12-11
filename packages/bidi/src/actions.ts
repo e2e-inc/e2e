@@ -124,7 +124,7 @@ export function performOnNode(context: ActionContext, home: NodeHome, action: Lo
     case 'hover':
       return actionablePoint(step, false).then((point) => hover(budget, tab, point));
     case 'longPress':
-      return actionablePoint(step, true).then((point) => longPress(budget, tab, point, action.durationMs, context.touch));
+      return actionablePoint(step, true).then((point) => (context.touch ? touchLongPress : longPress)(budget, tab, point, action.durationMs));
     case 'focus':
       return focus(step);
     case 'blur':
@@ -167,12 +167,12 @@ export async function performAtPoint(tab: Tab, point: ViewportPoint, action: Poi
     case 'hover':
       return hover(budget, tab, at);
     case 'longPress':
-      return longPress(budget, tab, at, action.durationMs, touch);
+      return (touch ? touchLongPress : longPress)(budget, tab, at, action.durationMs);
     case 'dragTo':
       return drag(budget, tab, at, () => Promise.resolve(whole(action.target)), { html: true, touch });
     case 'swipeTo': {
       const to = whole(action.target);
-      if (touch && tooShort(at, to)) throw notActionable('there is not enough room on screen for a touch swipe that way');
+      if (touch && tooShort(at, to)) throw notActionable('the requested touch swipe path is too short for the browser to read as a pan');
       return drag(budget, tab, at, () => Promise.resolve(to), { durationMs: action.durationMs ?? SWIPE_TO_MS, html: true, touch });
     }
     case 'swipe': {
@@ -561,27 +561,64 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
 
 async function swipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
   const point = await actionablePoint(step, false);
+  if (step.context.touch) return await touchSwipeNode(step, action);
   const box = await op(step, 'box');
   if (box === null) throw notActionable('the element has no box on screen to swipe');
-  if (!step.context.touch) return await swipe(step.budget, step.home.tab, point, box, action);
+  await swipe(step.budget, step.home.tab, point, box, action);
+}
+
+/**
+ * A finger swipe across the middle of the part of the node's box on screen.
+ * The box, the path, and what is under the path's start are read again until
+ * the path is long enough for a pan and a touch at its start reaches the node
+ * through every frame on the way: an overlay that passes is waited out, and a
+ * layout that moves the node moves the path with it.
+ */
+async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
   const { tab, context } = step.home;
-  const metrics = await tab.call('metrics');
-  // The box is in its own document's viewport: the part inside it, moved into the tab's, is the part inside the tab's too.
-  const own = context === tab.context ? metrics : await pageCall(tab.connection, context, 'metrics');
-  const offset = await tab.offsetOf(context);
-  if (offset === undefined) throw stale('the frame the element is in went away');
-  const inFrame = clip(box, own.width, own.height);
-  const shown = inFrame === undefined ? undefined : clip({ ...inFrame, x: inFrame.x + offset.x, y: inFrame.y + offset.y }, metrics.width, metrics.height);
-  if (shown === undefined) throw notActionable('the element is outside the viewport');
-  const { from, to } = touchSwipePath(shown, metrics, action);
-  // The finger goes down at the path's start, not the centre the wait checked: something can cover the element there.
-  const start = { x: from.x - offset.x, y: from.y - offset.y };
-  const hit = await op(step, 'hitTest', start.x, start.y);
-  if (!hit.ok) throw notActionable(`the swipe cannot start on the element: ${hit.reason}`);
-  const through = await tab.offsetOf(context, start);
-  if (through === undefined) throw stale('the frame the element is in went away');
-  if (!through.hit) throw notActionable('the swipe cannot start on the element: the frame it is in is hidden, or something covers the frame there');
-  await touchSwipe(step.budget, tab, from, to, action.momentum);
+  let reason = 'it never became actionable';
+  let route: { from: ViewportPoint; to: ViewportPoint } | undefined;
+  const probe = async (): Promise<{ from: ViewportPoint; to: ViewportPoint } | string> => {
+    const box = await op(step, 'box');
+    if (box === null) return 'it has no box on screen to swipe';
+    const metrics = await tab.call('metrics');
+    // The box is in its own document's viewport: the part inside it, moved into the tab's, is the part inside the tab's too.
+    const own = context === tab.context ? metrics : await pageCall(tab.connection, context, 'metrics');
+    const offset = await tab.offsetOf(context);
+    if (offset === undefined) throw stale('the frame the element is in went away');
+    const inFrame = clip(box, own.width, own.height);
+    const shown = inFrame === undefined ? undefined : clip({ ...inFrame, x: inFrame.x + offset.x, y: inFrame.y + offset.y }, metrics.width, metrics.height);
+    if (shown === undefined) return 'it is outside the viewport';
+    const found = touchSwipePath(shown, metrics, action);
+    if (tooShort(found.from, found.to)) return `it has too little room on screen to swipe ${action.direction}`;
+    // The finger goes down at the path's start, not the centre the wait checked: something can cover the element there.
+    const start = { x: found.from.x - offset.x, y: found.from.y - offset.y };
+    const hit = await op(step, 'hitTest', start.x, start.y);
+    if (!hit.ok) return `the swipe cannot start on it: ${hit.reason}`;
+    const through = await tab.offsetOf(context, start);
+    if (through === undefined) throw stale('the frame the element is in went away');
+    // A frame that moved since the path was read would take the finger somewhere the hit test did not check.
+    if (through.x !== offset.x || through.y !== offset.y) return 'the frame it is in moved';
+    if (!through.hit) return 'the swipe cannot start on it: the frame it is in is hidden, or something covers the frame there';
+    return found;
+  };
+  await pollCondition({
+    deadline: step.deadline,
+    signal: step.call.signal,
+    negated: false,
+    evaluate: async () => {
+      const found = await probe();
+      if (typeof found === 'string') {
+        reason = found;
+        return false;
+      }
+      route = found;
+      return true;
+    },
+    onTimeout: () => notActionable(`the element cannot take the swipe: ${reason}`),
+  });
+  if (route === undefined) throw notActionable(`the element cannot take the swipe: ${reason}`);
+  await touchSwipe(step.budget, tab, route.from, route.to, action.momentum);
 }
 
 /** Scrolls the node's container to an edge, then waits for it to stay there, as content that loads on reaching the edge may move it. */
@@ -608,24 +645,38 @@ async function hover(budget: Budget, tab: Tab, at: ViewportPoint): Promise<void>
   await budget.send(() => tab.mouse.move(at.x, at.y));
 }
 
-/** Presses at a point (a finger with `touch`) and holds for `durationMs`, never past the operation's end, and releases whatever happens. */
-async function longPress(budget: Budget, tab: Tab, at: ViewportPoint, durationMs = LONG_PRESS_MS, touch: boolean): Promise<void> {
-  if (!touch) {
-    await budget.send(() => tab.mouse.move(at.x, at.y));
-    await budget.send(() => tab.mouse.down());
-  }
-  let held = 0;
+/** Presses at a point and holds for `durationMs`, never past the operation's end, and releases whatever happens. */
+async function longPress(budget: Budget, tab: Tab, at: ViewportPoint, durationMs = LONG_PRESS_MS): Promise<void> {
+  await budget.send(() => tab.mouse.move(at.x, at.y));
+  await budget.send(() => tab.mouse.down());
+  const held = Math.min(durationMs, Math.max(0, budget.deadline.remaining() - RELEASE_MARGIN_MS));
   try {
-    if (touch) {
-      await budget.send(() => tab.touchscreen.down(at.x, at.y));
-    }
-    held = Math.min(durationMs, Math.max(0, budget.deadline.remaining() - RELEASE_MARGIN_MS));
     await sleep(held, budget.call.signal);
   } finally {
-    await (touch ? tab.touchscreen.up() : tab.mouse.up());
+    await tab.mouse.up();
   }
   budget.check();
   if (held < durationMs) throw new EngineError('OPERATION_TIMEOUT', `the press was released after ${Math.round(held)}ms of ${durationMs}ms: the step's timeout ran out`, { retryable: false });
+}
+
+/**
+ * Holds a finger at a point for `durationMs`, then lifts it. A hold that does
+ * not fit in what is left of the operation fails before the finger goes down,
+ * since a shorter touch reads as a tap.
+ */
+async function touchLongPress(budget: Budget, tab: Tab, at: ViewportPoint, durationMs = LONG_PRESS_MS): Promise<void> {
+  const { touchscreen } = tab;
+  const left = budget.deadline.remaining() - RELEASE_MARGIN_MS;
+  if (durationMs > left) throw new EngineError('OPERATION_TIMEOUT', `the press of ${durationMs}ms does not fit in the ${Math.max(0, Math.round(left))}ms left of the step's timeout`, { retryable: false });
+  try {
+    await budget.send(() => touchscreen.down(at.x, at.y));
+    await sleep(durationMs, budget.call.signal);
+    await budget.send(() => touchscreen.up());
+  } catch (cause) {
+    // A lift that fails too, as on a dropped connection, must not hide why the press failed.
+    await touchscreen.up().catch(() => undefined);
+    throw cause;
+  }
 }
 
 /**
@@ -690,8 +741,11 @@ async function touchDrag(budget: Budget, tab: Tab, from: ViewportPoint, target: 
       await sleep(settleMs, budget.call.signal);
       await budget.send(() => touchscreen.move(to.x, to.y));
     }
-  } finally {
-    await touchscreen.up();
+    await budget.send(() => touchscreen.up());
+  } catch (cause) {
+    // A lift that fails too, as on a dropped connection, must not hide why the drag failed.
+    await touchscreen.up().catch(() => undefined);
+    throw cause;
   }
 }
 

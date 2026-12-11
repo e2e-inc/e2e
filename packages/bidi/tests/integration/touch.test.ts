@@ -1,5 +1,5 @@
 /** Touchscreen emulation in real browsers through the public `launch(bidi({ touchscreen }))` API. */
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -224,14 +224,14 @@ describe('bidi({ touchscreen })', () => {
     await session.app.open('/tiny');
     await expect(session.screen.getByRole('button', 'Tiny').swipe({ direction: 'down', timeout: 500 })).rejects.toMatchObject({
       code: 'ACTION_FAILED',
-      message: expect.stringContaining('not enough room'),
+      message: expect.stringContaining('too little room on screen to swipe down'),
     });
     expect(await session.screen.evaluate('window.events')).toEqual([]);
 
     await session.app.open('/');
     await expect(session.screen.swipe({ from: { x: 50, y: 50 }, to: { x: 51, y: 50 } })).rejects.toMatchObject({
       code: 'ACTION_FAILED',
-      message: expect.stringContaining('not enough room'),
+      message: expect.stringContaining('too short for the browser to read as a pan'),
     });
     expect(await session.screen.evaluate('window.events')).toEqual([]);
   });
@@ -241,7 +241,7 @@ describe('bidi({ touchscreen })', () => {
     await session.app.open('/footer-list');
     await expect(session.screen.getByRole('list').swipe({ direction: 'down', timeout: 500 })).rejects.toMatchObject({
       code: 'ACTION_FAILED',
-      message: expect.stringContaining('cannot start on the element'),
+      message: expect.stringContaining('the swipe cannot start on it'),
     });
     expect(await session.screen.evaluate('window.events')).toEqual([]);
     expect(await session.screen.evaluate('document.querySelector(\'[role="list"]\').scrollTop')).toBe(0);
@@ -273,13 +273,18 @@ describe('bidi({ touchscreen })', () => {
   });
 
   it('taps a custom file-chooser button with touch events during setInputFiles()', async () => {
-    const file = path.join(mkdtempSync(path.join(tmpdir(), 'e2e-bidi-touch-')), 'note.txt');
-    writeFileSync(file, 'hello');
-    const events = await runTouch('/upload', async ({ screen }) => {
-      await screen.getByRole('button', 'Upload').setInputFiles(file);
-      expect(await screen.evaluate('window.uploaded')).toBe('note.txt');
-    });
-    expect(events.slice(0, 3)).toEqual(['touchstart', 'touchend', 'click']);
+    const dir = mkdtempSync(path.join(tmpdir(), 'e2e-bidi-touch-'));
+    try {
+      const file = path.join(dir, 'note.txt');
+      writeFileSync(file, 'hello');
+      const events = await runTouch('/upload', async ({ screen }) => {
+        await screen.getByRole('button', 'Upload').setInputFiles(file);
+        expect(await screen.evaluate('window.uploaded')).toBe('note.txt');
+      });
+      expect(events.slice(0, 3)).toEqual(['touchstart', 'touchend', 'click']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('keeps click(), click({ position }), dblclick(), click({ count }), and hover() on the mouse', async () => {

@@ -31,9 +31,10 @@ type PageAnswer = { readonly value: unknown } | { readonly exception: string };
  * name, arguments (a node op as `op` with the op's name first), and browsing
  * context, and every
  * other script with `script`. Input is recorded in `inputs`, and goes through
- * unless `fails` says the browser fails the input call at that index.
+ * unless `fails` names the error the browser fails the input call at that
+ * index with.
  */
-function scriptedTab(answer: (name: string, args: unknown[], context: string) => PageAnswer, script: () => unknown, fails: (index: number) => boolean = () => false): { tab: Tab; inputs: unknown[] } {
+function scriptedTab(answer: (name: string, args: unknown[], context: string) => PageAnswer, script: () => unknown, fails: (index: number) => string | undefined = () => undefined): { tab: Tab; inputs: unknown[] } {
   let receive: (message: string) => void = () => undefined;
   const inputs: unknown[] = [];
   const reply = (id: number, result: unknown): void => queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result })));
@@ -42,8 +43,9 @@ function scriptedTab(answer: (name: string, args: unknown[], context: string) =>
       const { id, method, params } = JSON.parse(message) as { id: number; method: string; params: { functionDeclaration?: string; arguments?: { value: string }[]; target?: { context: string } } };
       if (method === 'input.performActions') {
         inputs.push(params);
-        if (fails(inputs.length - 1)) {
-          return queueMicrotask(() => receive(JSON.stringify({ type: 'error', id, error: 'unknown error', message: 'the connection dropped' })));
+        const failure = fails(inputs.length - 1);
+        if (failure !== undefined) {
+          return queueMicrotask(() => receive(JSON.stringify({ type: 'error', id, error: 'unknown error', message: failure })));
         }
         return reply(id, {});
       }
@@ -356,7 +358,7 @@ describe('with a touchscreen', () => {
 
   it('refuses a touch swipe too short for the browser to read as a pan, before any input', async () => {
     const tiny = (name: string): PageAnswer => (name === 'box' ? { value: { x: 10, y: 20, width: 100, height: 10 } } : readyNode(name));
-    await expect(onNode({ kind: 'swipe', direction: 'down', momentum: 'slow' }, tiny)).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/not enough room/) });
+    await expect(onNode({ kind: 'swipe', direction: 'down', momentum: 'slow' }, tiny)).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/too little room on screen to swipe down/) });
   });
 
   it('refuses a touch swipe on a node whose start is covered, though its centre is clear, before any input', async () => {
@@ -365,7 +367,7 @@ describe('with a touchscreen', () => {
     const home = { tab, context: 'top', pageId: 'n1' };
     await expect(performOnNode({ projectRoot: '.', touch: true, home: () => home }, home, { kind: 'swipe', direction: 'down', momentum: 'fast' }, budgetFor('swipe'))).rejects.toMatchObject({
       code: 'NOT_ACTIONABLE',
-      message: expect.stringMatching(/cannot start on the element: another element covers it there/),
+      message: expect.stringMatching(/the swipe cannot start on it: another element covers it there/),
     });
     expect(inputs).toEqual([]);
   });
@@ -392,7 +394,7 @@ describe('with a touchscreen', () => {
 
   it('refuses a touch swipe between two points too short for the browser to read as a pan, before any input', async () => {
     const { tab, inputs } = scriptedTab(readyNode, () => ({ type: 'null' }));
-    await expect(performAtPoint(tab, { x: 50, y: 50 }, { kind: 'swipeTo', target: { x: 51, y: 50 } }, budgetFor('swipeTo'), true)).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/not enough room/) });
+    await expect(performAtPoint(tab, { x: 50, y: 50 }, { kind: 'swipeTo', target: { x: 51, y: 50 } }, budgetFor('swipeTo'), true)).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/too short for the browser to read as a pan/) });
     expect(inputs).toEqual([]);
   });
 
@@ -411,15 +413,30 @@ describe('with a touchscreen', () => {
   });
 
   it('lifts the finger when the browser fails the call that put it down', async () => {
-    const { tab, inputs } = scriptedTab(readyNode, () => ({ type: 'null' }), (index) => index === 0);
+    const { tab, inputs } = scriptedTab(readyNode, () => ({ type: 'null' }), (index) => (index === 0 ? 'the connection dropped' : undefined));
     await expect(performAtPoint(tab, { x: 400, y: 300 }, { kind: 'dragTo', target: { x: 480, y: 300 } }, budgetFor('dragTo'), true)).rejects.toThrow(/the connection dropped/);
     expect(sources(inputs)).toEqual(['touch: move 400,300, pointerDown 0', 'touch: pointerUp 0']);
   });
 
   it('lifts the finger when the browser fails the call that put it down for a long press', async () => {
-    const { tab, inputs } = scriptedTab(readyNode, () => ({ type: 'null' }), (index) => index === 0);
+    const { tab, inputs } = scriptedTab(readyNode, () => ({ type: 'null' }), (index) => (index === 0 ? 'the connection dropped' : undefined));
     await expect(performAtPoint(tab, { x: 400, y: 300 }, { kind: 'longPress', durationMs: 10 }, budgetFor('longPress'), true)).rejects.toThrow(/the connection dropped/);
     expect(sources(inputs)).toEqual(['touch: move 400,300, pointerDown 0', 'touch: pointerUp 0']);
+  });
+
+  it.each([
+    { kind: 'longPress', durationMs: 10 },
+    { kind: 'dragTo', target: { x: 480, y: 300 } },
+  ] as const)('reports why a $kind failed when lifting the finger fails too', async (action) => {
+    const { tab, inputs } = scriptedTab(readyNode, () => ({ type: 'null' }), (index) => (index === 0 ? 'the finger did not go down' : 'the connection dropped'));
+    await expect(performAtPoint(tab, { x: 400, y: 300 }, action, budgetFor(action.kind), true)).rejects.toThrow(/the finger did not go down/);
+    expect(sources(inputs)).toEqual(['touch: move 400,300, pointerDown 0', 'touch: pointerUp 0']);
+  });
+
+  it('refuses a touch long press longer than the time left, before the finger goes down', async () => {
+    const { tab, inputs } = scriptedTab(readyNode, () => ({ type: 'null' }));
+    await expect(performAtPoint(tab, { x: 400, y: 300 }, { kind: 'longPress', durationMs: 5000 }, budgetFor('longPress'), true)).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT', message: expect.stringMatching(/does not fit/) });
+    expect(inputs).toEqual([]);
   });
 
   it('swipes from a point, resting at the end before the finger lifts', async () => {
