@@ -1,6 +1,10 @@
+import { launch } from '@e2e-dev/core';
+import { sessionInternals } from '@e2e-dev/core/lib/core/internals';
+import { expect as expectFixture } from 'e2e';
 import { FIRST_SCREEN, type EngineCall, type EngineStepFactory, type Locator, type LocatorExpression, type Screen } from '@e2e-dev/core/engine';
 import { createScreen, locatorInternals, type ScreenContext } from '@e2e-dev/core/lib/locator/screen';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { bidi } from '../../src/engine.ts';
 import { launchBrowser } from '../../src/launch/launch.ts';
 import { screenMembers } from '../../src/page-members.ts';
 import { cleanup, deferred, fakeBrowser, listening, operation, started, startedWorker, type Answer } from './support/fake-browser.ts';
@@ -38,7 +42,7 @@ function withPages(fake: Fake): void {
     if (args.length === 1) return text(JSON.stringify({ ok: true, value: context }));
     const name = args[0]?.value;
     if (name === 'read') {
-      const node = { name: null, labels: null, text: null, value: null, selection: null, inputPurpose: 'none', level: null, attributes: {}, testId: null, rect: { x: 0, y: 0, width: 800, height: 600 }, origin: null };
+      const node = { name: null, labels: null, text: null, value: null, selection: null, inputPurpose: 'none', level: null, attributes: { class: 'card' }, testId: null, rect: { x: 0, y: 0, width: 800, height: 600 }, origin: null };
       const states = { checked: null, disabled: false, selected: null, expanded: null, pressed: null, focused: false, hidden: false, secure: false, readonly: null, empty: null };
       const meta = {
         nodes: [{ ...node, states, parent: -1, role: 'document' }, { ...node, states, parent: 0, role: 'button', name: 'Go' }],
@@ -75,6 +79,56 @@ async function withTwoTabs(browser: 'chromium' | 'firefox' = 'chromium') {
   const other = surface.openTabs()[1]!.context;
   return { fake, surface, second, first, other };
 }
+
+describe('browser step records', () => {
+  async function launchBrowserFixture(fake = fakeBrowser()) {
+    withPages(fake);
+    vi.mocked(launchBrowser).mockResolvedValue(fake.browser);
+    return launch(bidi({ executablePath: process.execPath }), { app: { url: 'http://localhost/' } });
+  }
+
+  it('records the positive and negated names for URL, title, and class assertions', async () => {
+    await using host = await launchBrowserFixture();
+    const session = await host.newSession();
+    await session.app.open();
+    const matchers = expectFixture(session.context);
+    await matchers.toHaveURL('http://app/tab2');
+    await matchers.not.toHaveURL('/other');
+    await matchers.toHaveTitle('title of tab2');
+    await matchers.not.toHaveTitle('Other');
+    const button = session.screen.getByRole('button');
+    await matchers.toHaveClass(button, 'card');
+    await matchers.not.toHaveClass(button, 'hidden');
+    const { steps } = sessionInternals(session).attempt;
+    expect(steps.all().filter((step) => step.kind === 'assertion').map((step) => step.api)).toEqual([
+      'expect.toHaveURL', 'expect.not.toHaveURL',
+      'expect.toHaveTitle', 'expect.not.toHaveTitle',
+      'expect.toHaveClass', 'expect.not.toHaveClass',
+    ]);
+  });
+
+  it('records the viewport only when the resize succeeds', async () => {
+    const fake = fakeBrowser();
+    await using host = await launchBrowserFixture(fake);
+    const session = await host.newSession();
+    const size = { width: 640, height: 480 };
+    const resize = session.context.setViewport(size);
+    size.width = 800;
+    await resize;
+    expect(fake.calls('browsingContext.setViewport').at(-1)?.params['viewport']).toEqual({ width: 640, height: 480 });
+    await expect(session.context.setViewport(null as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(session.context.setViewport({ width: -1, height: 480 })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    fake.answers.set('browsingContext.setViewport', () => ({ error: 'unsupported operation' }));
+    await expect(session.context.setViewport({ width: 800, height: 600 })).rejects.toThrow();
+    const { steps } = sessionInternals(session).attempt;
+    expect(steps.all().map(({ api, status, viewport }) => [api, status, viewport])).toEqual([
+      ['context.setViewport', 'passed', { width: 640, height: 480, scale: 1 }],
+      ['context.setViewport', 'failed', undefined],
+      ['context.setViewport', 'failed', undefined],
+      ['context.setViewport', 'failed', undefined],
+    ]);
+  });
+});
 
 describe('BidiSurface screens', () => {
   it('lists the open tabs in the order they opened, with the shown and the first one', async () => {
@@ -589,35 +643,36 @@ describe('BidiSurface input on Firefox', () => {
 });
 
 describe('BidiSurface tabs that could not be set up', () => {
-  const refuseSizing = (fake: Fake, refused: (context: string) => boolean): void => {
-    fake.answers.set('browsingContext.setViewport', (params) => (refused(contextOf(params)) ? { error: 'unknown error' } : { result: {} }));
+  const refuseSetup = (fake: Fake, refused: (context: string) => boolean): void => {
+    fake.answers.set('input.performActions', (params) => (refused(contextOf(params)) ? { error: 'unknown error' } : { result: {} }));
   };
 
   it('closes and forgets a tab whose setup failed', async () => {
-    const fake = fakeBrowser();
+    const fake = fakeBrowser('firefox');
     withPages(fake);
-    const surface = await started(fake);
-    const first = surface.openTabs()[0]!.context;
-    refuseSizing(fake, (context) => context !== first);
-    await expect(surface.openScreen(operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    const surface = await started(fake, { browser: 'firefox' });
+    const first = surface.openTabs()[0]!;
+    await first.mouse.move(10, 10);
+    refuseSetup(fake, (context) => context !== first.context);
     await expect(surface.openTab(operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
-    expect(surface.openTabs().map((tab) => tab.context)).toEqual([first]);
-    expect(fake.calls('browsingContext.close').map((each) => each.params['context'])).toEqual(fake.calls('browsingContext.create').slice(1).map((_, index) => `tab${String(index + 3)}`));
+    expect(surface.openTabs().map((tab) => tab.context)).toEqual([first.context]);
+    expect(fake.calls('browsingContext.close').map((each) => each.params['context'])).toEqual(['tab3']);
     expect((await surface.listScreens(operation())).map((screen) => screen.id)).toEqual(['tab-1']);
-    expect(surface.shownTab()!.context).toBe(first);
+    expect(surface.shownTab()!.context).toBe(first.context);
   });
 
   it('leaves no first tab behind a navigation whose tab could not be set up, so the next one opens it', async () => {
-    const fake = fakeBrowser();
+    const fake = fakeBrowser('firefox');
     withPages(fake);
-    const surface = await started(fake);
+    const surface = await started(fake, { browser: 'firefox' });
+    await surface.openTabs()[0]!.mouse.move(10, 10);
     await surface.closeScreen(FIRST_SCREEN, operation());
-    refuseSizing(fake, () => true);
+    refuseSetup(fake, () => true);
     await expect(surface.navigate('http://app/next', 'complete', named(FIRST_SCREEN), 'navigation')).rejects.toThrow(/navigation failed/);
     expect(surface.openTabs()).toEqual([]);
     expect(fake.calls('browsingContext.navigate')).toEqual([]);
     await expect(surface.observe({}, named(FIRST_SCREEN))).rejects.toMatchObject({ code: 'INVALID_STATE' });
-    fake.answers.delete('browsingContext.setViewport');
+    fake.answers.delete('input.performActions');
     await surface.navigate('http://app/next', 'complete', named(FIRST_SCREEN), 'navigation');
     expect(await surface.listScreens(operation())).toMatchObject([{ focused: true, first: true }]);
   });

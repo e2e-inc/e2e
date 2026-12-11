@@ -289,7 +289,7 @@ const MAX_LOCATED_REFS = 2048;
 
 /** What one open handle on the surface carries: the events it reports and where its video lands. */
 interface OpenHandle {
-  /** Names the handle to a device provider's recording, as an attempt id did. */
+  /** The attempt's id, or an opaque one: names the handle to a device provider's recording. */
   readonly attemptId: string;
   /** The handle keeps a trace: a locate's capture is reported as a `snapshot` event. */
   readonly traced: boolean;
@@ -747,8 +747,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
 
   /**
    * Opens a handle on the surface. Nothing is launched here: the app is
-   * where the last handle, or the run's `prepare`, left it, and a test that
-   * wants it fresh calls `app.open()`, which is `restart` below. The bindings
+   * where the last handle left it, or not open yet on a fresh device, and a
+   * test that wants it fresh calls `app.open()`, which is `restart` below. The bindings
    * are forgotten, the screen is not, so a control still in place is acted
    * on at once. A recording a closed handle could not stop is reset first,
    * so the device never records into this one.
@@ -768,7 +768,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     } else if (recording?.kind === 'lease') {
       await this.stopLeaseRecording(recording, options.signal);
     }
-    this.handle = { attemptId: randomUUID(), traced: options.traced === true, onEvent: options.onEvent, videoDir: undefined, recordings: [] };
+    this.handle = { attemptId: options.attemptId ?? randomUUID(), traced: options.traced === true, onEvent: options.onEvent, videoDir: undefined, recordings: [] };
     this.generation = new Map();
     this.located.clear();
   }
@@ -1952,8 +1952,13 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       throw unsupported(`agent-device can only press Backspace on an enabled, editable field; node ${entry.id} is ${describeField(entry.node)}${instead}`);
     }
     // A key reaches the field through the soft keyboard, which is up only
-    // while the field holds focus.
+    // while the field holds focus. A tap does not focus a disabled field, so
+    // its key would go to the field that kept focus. An enabled read-only
+    // field is still tapped: on Android the tap may focus it.
     if (field && entry.node.states?.focused !== true) {
+      if (entry.node.states?.disabled === true) {
+        throw notActionable(`node ${entry.id} is ${describeField(entry.node)}, which a tap does not focus, so the key would not reach it; nothing was sent. Wait until it is enabled (expect(locator).toBeEnabled()) before pressing`);
+      }
       await input.press(client, { ...this.actionTarget(entry), ...settle });
     }
     return input.send(() => sendSoftKey(client, sent));

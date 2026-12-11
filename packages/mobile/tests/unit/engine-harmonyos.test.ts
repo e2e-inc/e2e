@@ -56,9 +56,12 @@ describe('local HarmonyOS target', () => {
     h.fake.respond('devices.list', () => inventory);
     const prepared = await h.prepare({ maxWorkers: 3 });
     expect(prepared.workers).toHaveLength(1);
-    expect(h.fake.lastArgs('apps.open')).toEqual({ platform: 'harmonyos', serial: 'HDC-A', app: 'com.example.counter' });
+    expect(h.fake.methods()).not.toContain('apps.open');
     await h.start({ worker: prepared.workers![0]! });
     await h.open();
+    expect(h.fake.methods()).not.toContain('apps.open');
+    await h.handle.restart!(operation());
+    expect(h.fake.lastArgs('apps.open')).toEqual({ platform: 'harmonyos', serial: 'HDC-A', app: 'com.example.counter', relaunch: true });
     expect(h.surface.selection()).toEqual({ platform: 'harmonyos', serial: 'HDC-A' });
     expect(h.fake.methods()).not.toContain('devices.boot');
   });
@@ -167,7 +170,8 @@ describe('local HarmonyOS target', () => {
       } else {
         const prepared = await selected;
         expect(ownerClient.methods()).toEqual(['sessions.close']);
-        expect(events).toEqual(['close owner', 'open app']);
+        expect(events).toEqual(['close owner']);
+        expect(caller.methods()).not.toContain('apps.open');
         await prepared.dispose?.({ signal: AbortSignal.timeout(1000), timeoutMs: 1000 });
       }
     }
@@ -177,7 +181,11 @@ describe('local HarmonyOS target', () => {
     const h = harness({ platform: 'harmonyos', device: phone.id });
     h.fake.respond('devices.list', () => [phone, other]);
     vi.stubEnv('E2E_DEVICE', other.id);
-    await h.prepare();
+    const prepared = await h.prepare();
+    expect(h.fake.methods()).not.toContain('apps.open');
+    await h.start({ worker: prepared.workers![0]! });
+    await h.open();
+    await h.handle.restart!(operation());
     expect(h.fake.lastArgs('apps.open')).toMatchObject({ serial: other.id });
   });
 
