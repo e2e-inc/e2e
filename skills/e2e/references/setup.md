@@ -321,9 +321,9 @@ export default {
   target per device, each naming its `device`.
 - `device` can also be a hosted `DeviceProvider` (`@e2e-dev/eas`,
   `@e2e-dev/browserstack`, `@e2e-dev/testmu`, `@e2e-dev/revyl`,
-  `@e2e-dev/limrun`, `@e2e-dev/e2b`). Some install the app from their own
-  `app` or `buildId` option (omit `app.appPath`), others install
-  `app.appPath`: see each provider's page.
+  `@e2e-dev/limrun`, `@e2e-dev/e2b`, `@e2e-dev/argent`). Some install the
+  app from their own `app` or `buildId` option (omit `app.appPath`), others
+  install `app.appPath`: see each provider's page.
 - No `state` capability: `test.setup` and `session` are unavailable; sign in
   per test with `screen` actions or `agent.act` (topic `writing-tests`,
   "Sign-in sessions").
