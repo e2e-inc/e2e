@@ -163,6 +163,42 @@ const LIBRARY = stripJsSource(`(() => {
     return found;
   };
   const REF_KEY = Symbol.for('e2e.observation.ref');
+  const compactNode = (node, defaultEmpty) => {
+    const out = { parent: node.parent };
+    if (node.role !== null) out.role = node.role;
+    if (node.name !== null) out.name = node.name;
+    if (node.labels !== null) out.labels = node.labels;
+    if (node.text !== null) out.text = node.text;
+    if (node.value !== null) out.value = node.value;
+    if (node.selection !== null) out.selection = node.selection;
+    if (node.inputPurpose !== 'none') out.inputPurpose = node.inputPurpose;
+    const st = node.states;
+    let cst;
+    if (st.checked !== null) (cst ??= {}).checked = st.checked;
+    if (st.disabled) (cst ??= {}).disabled = true;
+    if (st.selected !== null) (cst ??= {}).selected = st.selected;
+    if (st.expanded !== null) (cst ??= {}).expanded = st.expanded;
+    if (st.pressed !== null) (cst ??= {}).pressed = st.pressed;
+    if (st.focused) (cst ??= {}).focused = true;
+    if (st.hidden) (cst ??= {}).hidden = true;
+    if (st.secure) (cst ??= {}).secure = true;
+    if (st.readonly !== null) (cst ??= {}).readonly = st.readonly;
+    if (st.empty !== defaultEmpty) (cst ??= {}).empty = st.empty;
+    if (cst !== undefined) out.states = cst;
+    if (node.level !== null) out.level = node.level;
+    for (const _ in node.attributes) {
+      out.attributes = node.attributes;
+      break;
+    }
+    if (node.testId !== null) out.testId = node.testId;
+    if (node.rect !== null) out.rect = node.rect;
+    if (node.origin !== null) out.origin = node.origin;
+    if (node.frameSelector !== undefined) out.frameSelector = node.frameSelector;
+    if (node.frame !== undefined) out.frame = node.frame;
+    if (node.frameInset !== undefined) out.frameInset = node.frameInset;
+    if (node.ariaHidden !== undefined) out.ariaHidden = node.ariaHidden;
+    return out;
+  };
   return {
     read(options, selectors) {
       // No prototype: __proto__ is a selector too, and an entry like any other.
@@ -181,8 +217,10 @@ const LIBRARY = stripJsSource(`(() => {
       const listed = new Set(read.ids);
       const selected = Object.create(null);
       for (const selector in matched) selected[selector] = matched[selector].map((el) => el[REF_KEY]).filter((id) => listed.has(id));
+      const emptyDefault = options.mode.kind === 'all' ? false : null;
       const meta = {
-        nodes: read.nodes,
+        nodes: read.nodes.map((node) => compactNode(node, emptyDefault)),
+        emptyDefault,
         ids: read.ids,
         truncated: read.truncated,
         href: location.href,
@@ -386,6 +424,73 @@ export async function focusedFrame(connection: BidiConnection, context: string):
   return result.type === 'window' && typeof value?.context === 'string' ? value.context : null;
 }
 
+const EMPTY_ATTRIBUTES: Record<string, string> = Object.freeze({});
+const DEFAULT_STATES_NULL: RawObservedNode['states'] = Object.freeze({
+  checked: null,
+  disabled: false,
+  selected: null,
+  expanded: null,
+  pressed: null,
+  focused: false,
+  hidden: false,
+  secure: false,
+  readonly: null,
+  empty: null,
+});
+const DEFAULT_STATES_FALSE: RawObservedNode['states'] = Object.freeze({
+  ...DEFAULT_STATES_NULL,
+  empty: false,
+});
+
+/** One compact node on the wire between `read()` and `pageRead()`, with default fields omitted. */
+type CompactNode = Partial<Omit<RawObservedNode, 'parent' | 'states'>> & {
+  readonly parent: number;
+  readonly states?: Partial<RawObservedNode['states']>;
+};
+
+/** Restores default fields omitted from `read()`'s wire nodes so callers see full `RawObservedNode` objects. */
+export function decodeReadNodes(nodes: readonly CompactNode[], emptyDefault: boolean | null = null): RawObservedNode[] {
+  const defaultStates = emptyDefault === false ? DEFAULT_STATES_FALSE : DEFAULT_STATES_NULL;
+  return nodes.map((node) => {
+    const st = node.states;
+    const states: RawObservedNode['states'] =
+      st === undefined
+        ? defaultStates
+        : {
+            checked: st.checked ?? null,
+            disabled: st.disabled ?? false,
+            selected: st.selected ?? null,
+            expanded: st.expanded ?? null,
+            pressed: st.pressed ?? null,
+            focused: st.focused ?? false,
+            hidden: st.hidden ?? false,
+            secure: st.secure ?? false,
+            readonly: st.readonly ?? null,
+            empty: st.empty === undefined ? emptyDefault : st.empty,
+          };
+    return {
+      role: node.role ?? null,
+      name: node.name ?? null,
+      labels: node.labels ?? null,
+      text: node.text ?? null,
+      value: node.value ?? null,
+      selection: node.selection ?? null,
+      inputPurpose: node.inputPurpose ?? 'none',
+      states,
+      level: node.level ?? null,
+      attributes: node.attributes ?? EMPTY_ATTRIBUTES,
+      testId: node.testId ?? null,
+      rect: node.rect ?? null,
+      origin: node.origin ?? null,
+      parent: node.parent,
+      ...(node.frameSelector === undefined ? {} : { frameSelector: node.frameSelector }),
+      ...(node.frame === undefined ? {} : { frame: node.frame }),
+      ...(node.frameInset === undefined ? {} : { frameInset: node.frameInset }),
+      ...(node.ariaHidden === undefined ? {} : { ariaHidden: node.ariaHidden }),
+    };
+  });
+}
+
 /** Reads one document of a browsing context. */
 export async function pageRead(connection: BidiConnection, context: string, options: ReadOptions, selectors: readonly string[]): Promise<ReadAnswer> {
   const result = await callFunction(connection, context, 'read', [options, selectors]);
@@ -393,12 +498,23 @@ export async function pageRead(connection: BidiConnection, context: string, opti
   const first = items[0];
   if (first?.type !== 'string' || typeof first.value !== 'string') throw new PageCallError('the page answered the read with no data');
   // oxlint-disable-next-line e2e/no-unchecked-json -- the reader's own JSON answer; the ids and nodes alignment is checked by the caller
-  const meta = JSON.parse(first.value) as Omit<ReadAnswer, 'frames'>;
+  const meta = JSON.parse(first.value) as Omit<ReadAnswer, 'frames' | 'nodes'> & { readonly nodes: readonly CompactNode[]; readonly emptyDefault?: boolean | null };
   const frames = items.slice(1).map((item) => {
     const value = item.value as { context?: unknown } | undefined;
     return item.type === 'window' && typeof value?.context === 'string' ? value.context : null;
   });
-  return { ...meta, frames };
+  return {
+    nodes: decodeReadNodes(meta.nodes, meta.emptyDefault ?? null),
+    ids: meta.ids,
+    truncated: meta.truncated,
+    href: meta.href,
+    title: meta.title,
+    baseURI: meta.baseURI,
+    viewport: meta.viewport,
+    selected: meta.selected,
+    invalid: meta.invalid,
+    frames,
+  };
 }
 
 /**

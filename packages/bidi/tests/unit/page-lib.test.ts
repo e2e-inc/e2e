@@ -2,7 +2,7 @@ import vm from 'node:vm';
 import { sleep } from '@e2e-dev/core/engine';
 import { describe, expect, it } from 'vitest';
 import { CLOSED_SHADOW_ROOTS_KEY, READER_INIT_SCRIPTS, SECURE_FIELD_SELECTOR } from '@e2e-dev/dom';
-import { focusedFrame, installPreloadScripts, LIBRARY_CALL, pageCall, pageRead, type ReadOptions } from '../../src/page-lib.ts';
+import { decodeReadNodes, focusedFrame, installPreloadScripts, LIBRARY_CALL, pageCall, pageRead, type ReadOptions } from '../../src/page-lib.ts';
 import { Budget } from '../../src/budget.ts';
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
 
@@ -97,6 +97,68 @@ describe('page library', () => {
     const record = (key: string): unknown => vm.runInContext(`globalThis[Symbol.for(${JSON.stringify(key)})]`, page);
     expect(record(CLOSED_SHADOW_ROOTS_KEY)).toBeInstanceOf(vm.runInContext('WeakMap', page) as WeakMapConstructor);
     expect(record('e2e.modalDialogOrder')).toBeInstanceOf(vm.runInContext('WeakMap', page) as WeakMapConstructor);
+  });
+
+  it('restores default fields when decoding compact read nodes, keeping null and false distinct for empty', () => {
+    const decoded = decodeReadNodes(
+      [
+        { parent: -1, role: 'document', name: 'Home' },
+        { parent: 0, role: 'textbox', states: { focused: true, empty: null }, attributes: { type: 'password' } },
+        { parent: 0, role: 'button', states: { disabled: true, empty: true }, ariaHidden: true },
+      ],
+      false,
+    );
+    expect(decoded).toEqual([
+      {
+        role: 'document',
+        name: 'Home',
+        labels: null,
+        text: null,
+        value: null,
+        selection: null,
+        inputPurpose: 'none',
+        states: { checked: null, disabled: false, selected: null, expanded: null, pressed: null, focused: false, hidden: false, secure: false, readonly: null, empty: false },
+        level: null,
+        attributes: {},
+        testId: null,
+        rect: null,
+        origin: null,
+        parent: -1,
+      },
+      {
+        role: 'textbox',
+        name: null,
+        labels: null,
+        text: null,
+        value: null,
+        selection: null,
+        inputPurpose: 'none',
+        states: { checked: null, disabled: false, selected: null, expanded: null, pressed: null, focused: true, hidden: false, secure: false, readonly: null, empty: null },
+        level: null,
+        attributes: { type: 'password' },
+        testId: null,
+        rect: null,
+        origin: null,
+        parent: 0,
+      },
+      {
+        role: 'button',
+        name: null,
+        labels: null,
+        text: null,
+        value: null,
+        selection: null,
+        inputPurpose: 'none',
+        states: { checked: null, disabled: true, selected: null, expanded: null, pressed: null, focused: false, hidden: false, secure: false, readonly: null, empty: true },
+        level: null,
+        attributes: {},
+        testId: null,
+        rect: null,
+        origin: null,
+        parent: 0,
+        ariaHidden: true,
+      },
+    ]);
   });
 });
 
