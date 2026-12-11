@@ -86,7 +86,7 @@ export function createAgent(context: CoreContext, options: CreateAgentOptions): 
   };
 
   // One cache context per key; all settle when the context is disposed of.
-  const caches = keyedCaches(cacheConfig, config.projectRoot, target, recordingsOf(resolved));
+  const caches = keyedCaches(cacheConfig, config.projectRoot, target, recordingsOf(resolved, attempt.redact));
   if (cacheConfig.mode !== 'off') internals.closers.push(() => caches.settle(internals.settlement()));
   return keyedAgent(base, caches);
 }
@@ -96,11 +96,13 @@ export function createAgent(context: CoreContext, options: CreateAgentOptions): 
  * of its executor, models, tools, and context, so another `createAgent`
  * configured otherwise on the same app never replays its recordings, and a
  * program run again finds them. Two agents alike in all of these share them;
- * a `cacheKey` tells their calls apart.
+ * a `cacheKey` tells their calls apart. Each input is redacted first: the
+ * name is written into recordings, and a hash of a secret confirms a guess.
  */
-function recordingsOf(agent: ResolvedAgentConfig): string {
-  const model = (resolved: ResolvedAgentConfig['model']) => (resolved === undefined ? null : `${resolved.provider}/${resolved.id}`);
-  const executor = agent.executor === undefined ? null : `${agent.executor.name}@${agent.executor.version ?? ''}`;
-  const identity = [executor, model(agent.model), model(agent.judge), Object.keys(agent.tools).toSorted(), agent.context ?? null];
+function recordingsOf(agent: ResolvedAgentConfig, redact: (text: string) => string): string {
+  const model = (resolved: ResolvedAgentConfig['model']) => (resolved === undefined ? null : redact(`${resolved.provider}/${resolved.id}`));
+  const executor = agent.executor === undefined ? null : redact(`${agent.executor.name}@${agent.executor.version ?? ''}`);
+  const tools = Object.keys(agent.tools).toSorted().map(redact);
+  const identity = [executor, model(agent.model), model(agent.judge), tools, agent.context === undefined ? null : redact(agent.context)];
   return `agent-${sha256Hex(JSON.stringify(identity)).slice(0, 16)}`;
 }

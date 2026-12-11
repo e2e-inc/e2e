@@ -167,6 +167,18 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
     expect(fake.stats()).toMatchObject({ opens: 2, closes: 2, disposes: 1 });
   });
 
+  it('fails launch() with CANCELLED and closes the attempt when its signal aborts while the engine members are built', async () => {
+    const controller = new AbortController();
+    const fake = createFakeEngine({
+      extend: () => () => {
+        controller.abort();
+        return {};
+      },
+    });
+    await expect(launch(fake.engine, { cwd: dir, app: FAKE_APP, signal: controller.signal })).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(fake.stats()).toMatchObject({ opens: 1, closes: 1, disposes: 1 });
+  });
+
   it('refuses a signal that is no AbortSignal with INVALID_ARGUMENT, before the engine prepares', async () => {
     const fake = createFakeEngine({ preparedWorkers: 1 });
     await expect(launch(fake.engine, { cwd: dir, app: FAKE_APP, signal: 'bad' as never })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('AbortSignal') });

@@ -94,6 +94,7 @@ await using context = await launch(web(), {
   agents: { default: { model: gateway('anthropic/claude-sonnet-5-5') } },
   cache: { dir: '.shop-bot/cache' },
 });
+await context.app.open('/products/A-1001');
 await context.agent.act('Add the item to the cart', { cacheKey: 'add-to-cart' });
 ```
 

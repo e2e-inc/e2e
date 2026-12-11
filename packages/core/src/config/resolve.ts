@@ -243,6 +243,8 @@ export function resolveProjectConfig(
     cli?: CliOverrides;
     /** Whether an agent's tool may be a factory; false for a program, which starts no services for one to read. */
     toolFactories?: boolean;
+    /** Whether a secret's own value wins over its `E2E_SECRET_<NAME>`; true for a program, which passes the value it means in code. */
+    givenSecretsFirst?: boolean;
   },
 ): ResolvedConfig {
   const env = options.env ?? process.env;
@@ -311,7 +313,7 @@ export function resolveProjectConfig(
   const artifactStore = resolveArtifactStore(raw);
 
   const projectId = resolveProjectId(raw.projectId, options.projectRoot);
-  const { credentials, secrets, allSecrets } = resolveSecrets(raw, env, basicAuthPasswords(targets));
+  const { credentials, secrets, allSecrets } = resolveSecrets(raw, env, basicAuthPasswords(targets), options.givenSecretsFirst ?? false);
   checkBasicAuthSecrets(targets, secrets, credentials);
   const { agents, agentNames, agent } = resolveAgents(raw.agents, cli.agents, options.toolFactories ?? true);
   const limits = runLimits(agents.values());
@@ -821,8 +823,8 @@ function resolveProjectId(explicit: string | undefined, projectRoot: string): st
 type SecretConfig = Pick<ProjectConfig, 'credentials' | 'secrets'>;
 type ResolvedSecrets = Pick<ResolvedConfig, 'credentials' | 'secrets' | 'allSecrets'>;
 
-function resolveSecrets(raw: SecretConfig, env: NodeJS.ProcessEnv, passwords: readonly BasicAuthPassword[]): ResolvedSecrets {
-  const { values, missing, invalid } = collectSecrets(raw, env, passwords);
+function resolveSecrets(raw: SecretConfig, env: NodeJS.ProcessEnv, passwords: readonly BasicAuthPassword[], givenFirst: boolean): ResolvedSecrets {
+  const { values, missing, invalid } = collectSecrets(raw, env, passwords, givenFirst);
   const problem = missing[0] ?? invalid;
   if (problem !== undefined) throw problem.cause;
   return values;
@@ -830,7 +832,7 @@ function resolveSecrets(raw: SecretConfig, env: NodeJS.ProcessEnv, passwords: re
 
 /** Publisher jobs can redact each available value, including passwords without usernames. */
 export function resolveAvailableSecrets(raw: SecretConfig & { readonly targets?: unknown }, env: NodeJS.ProcessEnv): ResolvedSecrets['allSecrets'] {
-  const { values, invalid } = collectSecrets(raw, env, declaredBasicAuthPasswords(raw.targets));
+  const { values, invalid } = collectSecrets(raw, env, declaredBasicAuthPasswords(raw.targets), false);
   if (invalid !== undefined) throw invalid.cause;
   return values.allSecrets;
 }
@@ -838,9 +840,11 @@ export function resolveAvailableSecrets(raw: SecretConfig & { readonly targets?:
 /**
  * Credentials and secrets have separate namespaces. A credential password
  * also appears under its named handle in allSecrets for redaction, and so
- * does each target's plain-string basic-auth password.
+ * does each target's plain-string basic-auth password. A secret's
+ * `E2E_SECRET_<NAME>` wins over its config value unless `givenFirst`; an
+ * entry left undefined reads the variable either way.
  */
-function collectSecrets(raw: SecretConfig, env: NodeJS.ProcessEnv, passwords: readonly BasicAuthPassword[]) {
+function collectSecrets(raw: SecretConfig, env: NodeJS.ProcessEnv, passwords: readonly BasicAuthPassword[], givenFirst: boolean) {
   const credentials = new Map<string, ResolvedCredential>();
   const secrets = new Map<string, ResolvedSecret>();
   const allSecrets = new Map<string, ResolvedSecret>();
@@ -885,7 +889,8 @@ function collectSecrets(raw: SecretConfig, env: NodeJS.ProcessEnv, passwords: re
           `secret "${name}" has the name of credential "${owner}"'s password handle; rename the secret`,
         );
       }
-      const value = env[envName('E2E_SECRET', name)] ?? entry;
+      // Read off `env` itself, never a copy: Node's `process.env` on Windows matches the name case-insensitively.
+      const value = givenFirst && entry !== undefined ? entry : env[envName('E2E_SECRET', name)] ?? entry;
       if (isSecretValue(value)) {
         const secret: ResolvedSecret = { name, purpose: 'generic-secret', value };
         secrets.set(name, secret);

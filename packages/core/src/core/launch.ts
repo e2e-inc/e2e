@@ -24,10 +24,10 @@ import { registerProviderKeys, shareStaticSecrets } from '../run/secrecy.ts';
 import { restorableStorage } from '../run/storage-blob.ts';
 import { openCoreHost, type StandaloneHost } from '../run/standalone.ts';
 import type { StandaloneAttempt } from '../run/standalone-attempt.ts';
-import { envName } from '../config/secrets.ts';
 import { WorkerModels } from '../run/worker-models.ts';
-import type { Agent, AgentConfig, CacheConfig, CacheMode, ContextStorage, SecretConfig, TargetApp } from '../types.ts';
-import type { EngineAppOf, EngineContextBaseOf } from '../types/fixtures.ts';
+import type { Agent, AgentTool, CacheConfig, CacheMode, ContextStorage, SecretConfig, TargetApp } from '../types.ts';
+import type { AgentConfigEntry } from '../types/agent-config.ts';
+import type { EngineContextOf } from '../types/fixtures.ts';
 import { keyedAgent, keyedCaches } from './agent-cache.ts';
 import { currentGuests, FailureWatch, ownedGuest, registerContext, visitingGuest, waitedOut, type SessionGuest } from './internals.ts';
 
@@ -40,8 +40,12 @@ import { currentGuests, FailureWatch, ownedGuest, registerContext, visitingGuest
  */
 export type LaunchApp = Omit<TargetApp, (typeof HOSTLESS_APP_KEYS)[number]> & { readonly [Key in (typeof HOSTLESS_APP_KEYS)[number]]?: never } & { readonly [field: string]: unknown };
 
-/** The agents a context runs, by name, as an `e2e.config.ts` declares them: `{ default: { model } }`. */
-export type AgentsConfig = Readonly<Record<string, AgentConfig | undefined>>;
+/**
+ * The agents a context runs, by name, as an `e2e.config.ts` declares them:
+ * `{ default: { model } }`. A program starts no services, so a tool is the
+ * tool itself, never a factory of one.
+ */
+export type AgentsConfig = Readonly<Record<string, AgentConfigEntry<AgentTool> | undefined>>;
 
 export interface LaunchOptions {
   /** The app: `url` on a browser; `bundleId` or `appPath` on a device, and `linkBase` for `app.open(path)` there. */
@@ -144,7 +148,7 @@ export interface CoreContextMembers<Self> extends AsyncDisposable {
  * `app` is the engine's own: an engine that needs `app.url`, as `web()`
  * does, refuses a `launch()` without one, so its `baseUrl` is a string.
  */
-export type CoreContext<Engine = EngineHandle<unknown, string, AnyEngineExtension>> = EngineContextBaseOf<Engine> & { readonly app: EngineAppOf<Engine> } & CoreContextMembers<CoreContext<Engine>>;
+export type CoreContext<Engine = EngineHandle<unknown, string, AnyEngineExtension>> = EngineContextOf<Engine> & CoreContextMembers<CoreContext<Engine>>;
 
 const LAUNCH_OPTION_KEYS = ['app', 'secrets', 'storage', 'agents', 'cache', 'headed', 'timeout', 'signal', 'artifactsDir', 'cwd', 'onEvent'] as const;
 const CREATE_OPTION_KEYS = ['name', 'storage', 'signal'] as const;
@@ -275,7 +279,8 @@ async function launchFamily(engine: EngineHandle<unknown, string, AnyEngineExten
           ...(checked.timeout === undefined ? {} : { launchTimeout: checked.timeout, actionTimeout: checked.timeout, assertionTimeout: checked.timeout }),
         },
         // A program starts no services for a tool factory to read.
-        { projectRoot: checked.projectRoot, env: withoutGivenSecrets(env, options.secrets), toolFactories: false },
+        // The value passed in code is the one meant, over an `E2E_SECRET_<NAME>` of the same name.
+        { projectRoot: checked.projectRoot, env, toolFactories: false, givenSecretsFirst: true },
       );
       // Set past resolution, which keeps a run's output inside its project: a program's lives where it says.
       const config: ResolvedConfig = { ...resolved, output: dir };
@@ -369,13 +374,6 @@ async function launchFamily(engine: EngineHandle<unknown, string, AnyEngineExten
 function published(holder: { closing: Promise<void> | undefined }, start: () => Promise<void>): Promise<void> {
   holder.closing ??= Promise.resolve().then(start);
   return holder.closing;
-}
-
-/** `env` without the `E2E_SECRET_<NAME>` of each secret `launch` was given a value for: the value passed in code is the one meant. */
-function withoutGivenSecrets(env: NodeJS.ProcessEnv, secrets: unknown): NodeJS.ProcessEnv {
-  if (typeof secrets !== 'object' || secrets === null) return env;
-  const given = new Set(Object.entries(secrets).filter(([, value]) => value !== undefined).map(([name]) => envName('E2E_SECRET', name)));
-  return given.size === 0 ? env : Object.fromEntries(Object.entries(env).filter(([key]) => !given.has(key)));
 }
 
 function errorMessage(cause: unknown): string {
@@ -549,8 +547,9 @@ async function openContext(
     await closeLost();
     throw cause;
   }
-  // The engine's members can take a while to build; a dispose of this context or of the family, or its signal, meanwhile closes it.
-  if (own.closing !== undefined || family.closing !== undefined || signal.aborted) {
+  // The engine's members can take a while to build; a dispose of this context or of the family, or a signal, meanwhile closes it.
+  // The attempt's signal, not the local one: it also follows the worker's, which `launch({ signal })` aborts.
+  if (own.closing !== undefined || family.closing !== undefined || opened.signal.aborted) {
     await closeLost();
     throw new E2EError('infrastructure', 'CANCELLED', 'the context was disposed of or cancelled while it was opening');
   }

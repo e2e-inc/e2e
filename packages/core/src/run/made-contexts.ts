@@ -109,8 +109,8 @@ export class ContextNames implements ContextNameRegistry {
         release();
         if (!counted) return;
         counted = false;
-        // Only one context of a name opens at a time, so the last count is this one's.
-        this.made.set(lower, count - 1);
+        // A failed opening frees the name before it gives the count back, so a retry may have counted past it meanwhile; its key stays its own.
+        if (this.made.get(lower) === count) this.made.set(lower, count - 1);
       },
     };
   }

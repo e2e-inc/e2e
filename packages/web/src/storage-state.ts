@@ -78,8 +78,33 @@ function isOrigin(entry: unknown): boolean {
     typeof origin === 'string' &&
     Array.isArray(localStorage) &&
     localStorage.every((item) => isRecord(item) && typeof item['name'] === 'string' && typeof item['value'] === 'string') &&
-    (indexedDB === undefined || (Array.isArray(indexedDB) && indexedDB.every(isRecord)))
+    (indexedDB === undefined || everyOf(indexedDB, isDatabase))
   );
+}
+
+/** An IndexedDB database as Playwright's protocol takes it, down to each store, record, and index. */
+function isDatabase(entry: unknown): boolean {
+  return isRecord(entry) && typeof entry['name'] === 'string' && Number.isInteger(entry['version']) && everyOf(entry['stores'], isStore);
+}
+
+function isStore(entry: unknown): boolean {
+  return (
+    isRecord(entry) &&
+    typeof entry['name'] === 'string' &&
+    typeof entry['autoIncrement'] === 'boolean' &&
+    isKeyPath(entry) &&
+    everyOf(entry['records'], isRecord) &&
+    everyOf(entry['indexes'], (index) => isRecord(index) && typeof index['name'] === 'string' && typeof index['multiEntry'] === 'boolean' && typeof index['unique'] === 'boolean' && isKeyPath(index))
+  );
+}
+
+function isKeyPath(entry: Readonly<Record<string, unknown>>): boolean {
+  const { keyPath, keyPathArray } = entry;
+  return (keyPath === undefined || typeof keyPath === 'string') && (keyPathArray === undefined || everyOf(keyPathArray, (part) => typeof part === 'string'));
+}
+
+function everyOf(value: unknown, check: (item: unknown) => boolean): boolean {
+  return Array.isArray(value) && value.every(check);
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {

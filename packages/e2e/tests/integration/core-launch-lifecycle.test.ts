@@ -152,14 +152,19 @@ describe('@e2e-dev/core launch lifecycle', { timeout: 60_000 }, () => {
 
   it('takes a secret provider, prefers a value it was given over E2E_SECRET_<NAME>, and names launch({ secrets }) for one it lacks', async () => {
     vi.stubEnv('E2E_SECRET_TOKEN', 'from-the-environment');
-    const fake = createFakeEngine({ scene: () => [{ id: 'token', role: 'textbox', name: 'Token', value: '' }, { id: 'key', role: 'textbox', name: 'Key', value: '' }] });
-    const context = await host(fake.engine, { app: FAKE_APP, secrets: { TOKEN: 'given-in-code', KEY: () => 'from-a-provider' } });
+    vi.stubEnv('E2E_SECRET_PIN', 'pin-from-the-environment');
+    const fields = ['Token', 'Key', 'Pin'].map((name) => ({ id: name.toLowerCase(), role: 'textbox', name, value: '' }));
+    const fake = createFakeEngine({ scene: () => fields });
+    // An entry left undefined still reads its E2E_SECRET_<NAME>, beside ones given in code.
+    const context = await host(fake.engine, { app: FAKE_APP, secrets: { TOKEN: 'given-in-code', KEY: () => 'from-a-provider', PIN: undefined } });
     await context.app.open('/');
     await context.screen.getByLabel('Token').fill(secrets.get('TOKEN'));
     await context.screen.getByLabel('Key').fill(secrets.get('KEY'));
+    await context.screen.getByLabel('Pin').fill(secrets.get('PIN'));
     expect(fake.callsOf(0, 'perform').map((call) => call.action).filter((action) => action?.kind === 'fill')).toMatchObject([
       { kind: 'fill', value: 'given-in-code' },
       { kind: 'fill', value: 'from-a-provider' },
+      { kind: 'fill', value: 'pin-from-the-environment' },
     ]);
     await expect(context.screen.getByLabel('Token').fill(secrets.get('MISSING'))).rejects.toMatchObject({
       code: 'SECRET_UNAVAILABLE',
@@ -203,6 +208,21 @@ describe('@e2e-dev/core launch lifecycle', { timeout: 60_000 }, () => {
       expect(await round(standard, 'shared')).toBe('missed');
       expect(await round(express, 'shared')).toBe('self-finalized');
       expect(recordings(cacheDir)).toHaveLength(3);
+    });
+
+    it('names unkeyed recordings after the agent context with its secrets redacted', async () => {
+      const cacheDir = path.join(dir, 'cache');
+      const round = async (TOKEN: string) => {
+        const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP, secrets: { TOKEN }, cache: { dir: cacheDir, mode: 'read-write' } });
+        await opened.app.open('/');
+        const mode = await checkout(createAgent(opened, { executor: scripted(), context: `Sign in with ${TOKEN}.` }), opened);
+        await opened.close();
+        return mode;
+      };
+      expect(await round('first-token-1234')).toBe('missed');
+      // Another value under the same name is the same agent: the name was hashed from `<secret:TOKEN>`, never the value.
+      expect(await round('second-token-5678')).toBe('self-finalized');
+      expect(recordings(cacheDir)).toHaveLength(1);
     });
 
     it('inherits the cache of the launch, and takes a mode string or off', async () => {

@@ -2274,6 +2274,8 @@ void plainSession.gadget;
 void launch(gadgetEngine, { storage: new Blob(), agents: { default: { model } }, cache: 'read-only', secrets: { TOKEN: 'secret-value' } });
 // @ts-expect-error launch storage is a Blob
 void launch(gadgetEngine, { storage: 'state' });
+// @ts-expect-error launch() starts no services, so an agent's tool is the tool, never a factory of one
+void launch(gadgetEngine, { agents: { default: { model, tools: { readInbox: () => defineTool({ inputSchema: z.object({}), execute: async () => 'found' }, { mutates: false }) } } } });
 void (coreSecrets satisfies CoreSecrets);
 // A brand's key is typed by its name, never `unique symbol`: a project that updates `e2e` or an engine alone holds two
 // copies of @e2e-dev/core, and their branded types (an engine handle, a locator under `expect`) must still agree.

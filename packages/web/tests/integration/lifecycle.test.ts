@@ -928,7 +928,7 @@ describe('web engine lifecycle', () => {
     });
   });
 
-  it('refuses a malformed cookie or origin before it replaces the live context', async () => {
+  it('refuses a malformed cookie, origin, or IndexedDB database before it replaces the live context', async () => {
     const engine = web();
     await withHandle(engine, app, async (handle) => {
       await handle.navigate({ url: `${app.url}/state?set=kept` }, operation());
@@ -937,6 +937,8 @@ describe('web engine lifecycle', () => {
         { cookies: [null], origins: [] },
         { cookies: [{ name: 'a', value: 'b', domain: 'localhost' }], origins: [] },
         { cookies: [], origins: [{ origin: 'http://localhost', localStorage: [null] }] },
+        { cookies: [], origins: [{ origin: 'https://example.com', localStorage: [], indexedDB: [{}] }] },
+        { cookies: [], origins: [{ origin: 'https://example.com', localStorage: [], indexedDB: [{ name: 'db', version: 1, stores: [{ name: 's', autoIncrement: false, records: [null], indexes: [] }] }] }] },
       ]) {
         await expect(handle.storage!.set(malformed(state), operation())).rejects.toMatchObject({ code: 'SESSION_INVALID' });
       }

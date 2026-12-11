@@ -10,7 +10,7 @@ export { secrets } from '../secrets.ts';
 export type { Secrets } from '../types.ts';
 export { ConfigurationError, isE2EError, type ErrorCategory, type ErrorDetails } from '../internal/errors.ts';
 export type { EngineHandle } from '../engine/index.ts';
-export type { EngineAliasesOf, EngineAppOf, EngineContextBaseOf, EngineContextOf, EngineScreenOf } from '../types/fixtures.ts';
+export type { EngineAliasesOf, EngineAppOf, EngineContextOf, EngineScreenOf } from '../types/fixtures.ts';
 export type { SessionEvent } from '../engine/session.ts';
 export type {
   ActionOptions,
