@@ -11,6 +11,9 @@
  * protocol with no automation library between.
  */
 
+import { mkdtempSync, openAsBlob, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   Deadline,
   FIRST_SCREEN,
@@ -39,6 +42,7 @@ import {
   type ViewportIntersection,
   type ViewportPoint,
   type ViewportSize,
+  type VideoSegment,
 } from '@e2e-dev/core/engine';
 import { performAtPoint, performOnNode, pressKey, scrollTabTo, swipeTab, typeText, type ActionContext } from './actions.ts';
 import { Budget, answerOr, answerWithin, withBudget } from './budget.ts';
@@ -46,6 +50,7 @@ import { screenshotPng, withPixels } from './capture.ts';
 import { deleteCookies, storeCookies, storedCookies, type BrowserCookie } from './cookie-store.ts';
 import { DialogRouter, type DialogHandler, type OpenedDialog } from './dialogs.ts';
 import type { LocalValue } from './evaluation.ts';
+import { ensureFfmpeg } from './ffmpeg.ts';
 import { closedTab, invalidState, isGone, notActionable, stale, superseded, unreachable } from './errors.ts';
 import { traverseHistory } from './history.ts';
 import { installPreloadScripts } from './page-lib.ts';
@@ -54,6 +59,7 @@ import { locateInTab, observeTab, type ReadContext } from './read.ts';
 import { captureState, readState, restoreState } from './state.ts';
 import { ROOT_ID, Tab, type NodeHome } from './tab.ts';
 import { NO_TAB_OPEN, TabSet } from './tab-set.ts';
+import { Recorder } from './video.ts';
 import type { BidiWorker } from './worker.ts';
 
 /** How long the read that hands the trace an action's screen may take. */
@@ -94,6 +100,9 @@ export class BidiSurface implements EngineDisposable {
   private closed = false;
   /** Why the browser went away under this handle, once it did: every call after fails with it. */
   private lostReason: string | undefined;
+  private recorder: Recorder | undefined;
+  private recordings = 0;
+  private videoDir: string | undefined;
 
   constructor(
     private readonly worker: BidiWorker,
@@ -125,6 +134,12 @@ export class BidiSurface implements EngineDisposable {
     this.tabs.endAttempt();
     this.ownContexts.clear();
     this.dialogs.close();
+    const recorder = this.recorder;
+    this.recorder = undefined;
+    if (recorder !== undefined) await recorder.abandon().catch(() => undefined);
+    const videoDir = this.videoDir;
+    this.videoDir = undefined;
+    if (videoDir !== undefined) rmSync(videoDir, { recursive: true, force: true });
     this.worker.release(this);
     await this.worker.removeUserContexts(userContext, options.signal);
   }
@@ -839,5 +854,39 @@ export class BidiSurface implements EngineDisposable {
     const region = options.fullPage === true || options.clip !== undefined ? options : undefined;
     const png = await withBudget(call, 'screenshot', () => screenshotPng(tab, region));
     return new Blob([png], { type: 'image/png' });
+  }
+
+  // --- video ---
+
+  /** Starts recording the shown tab, following tab switches, restarts, and state resets. */
+  async startVideo(call: EngineCall): Promise<void> {
+    if (this.closed) throw invalidState('the browser context has closed');
+    if (this.recorder !== undefined) throw invalidState('a video is already recording');
+    const connection = this.connection();
+    const screencast = this.worker.options.screencast;
+    const size = screencast?.size ?? this.viewport;
+    const ffmpeg = await withBudget(call, 'video start', () => ensureFfmpeg(process.env, call.signal));
+    if (this.closed) throw invalidState('the browser context has closed');
+    if (this.recorder !== undefined) throw invalidState('a video is already recording');
+    this.videoDir ??= mkdtempSync(path.join(os.tmpdir(), 'e2e-bidi-video-'));
+    this.recordings += 1;
+    const recorder = new Recorder(
+      ffmpeg,
+      { connection, shown: () => this.tabs.shown, screencast: this.worker.options.browser === 'chromium' },
+      this.videoDir,
+      path.join('video', `video-${this.recordings}.webm`),
+      size,
+      screencast?.quality,
+    );
+    this.recorder = recorder;
+    recorder.start();
+  }
+
+  /** Stops the recording and returns its segments as blobs; files are removed when this handle disposes. */
+  async stopVideo(): Promise<readonly VideoSegment[]> {
+    const recorder = this.recorder;
+    this.recorder = undefined;
+    const recorded = (await recorder?.stop()) ?? [];
+    return await Promise.all(recorded.map(async ({ file, startedAt }) => ({ data: await openAsBlob(file, { type: 'video/webm' }), startedAt })));
   }
 }

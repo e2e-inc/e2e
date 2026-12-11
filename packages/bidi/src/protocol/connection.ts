@@ -92,6 +92,11 @@ export class BidiConnection {
     });
   }
 
+  /** Sends a vendor-extension command (such as Chromium's `goog:cdp.*`) and resolves with its raw result. */
+  sendExtension(method: string, params: Record<string, unknown>): Promise<unknown> {
+    return this.send(method as BidiMethod, params as BidiParams<BidiMethod>);
+  }
+
   /** Calls `handler` for each event named `event` until the returned function is called. */
   on<E extends BidiEventName>(event: E, handler: (params: BidiEventParams<E>) => void): () => void {
     let set = this.listeners.get(event);
@@ -102,6 +107,11 @@ export class BidiConnection {
     const listener = handler as Listener;
     set.add(listener);
     return () => set.delete(listener);
+  }
+
+  /** Calls `handler` for each vendor-extension event named `event` until the returned function is called. */
+  onExtension(event: string, handler: (params: unknown) => void): () => void {
+    return this.on(event as BidiEventName, handler as (params: BidiEventParams<BidiEventName>) => void);
   }
 
   /** Calls `handler` once, when the transport closes. */

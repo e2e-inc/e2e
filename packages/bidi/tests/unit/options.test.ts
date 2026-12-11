@@ -8,21 +8,22 @@ describe('resolveOptions', () => {
   });
 
   it('keeps given values, and reads settle: false as no wait', () => {
-    expect(resolveOptions({ browser: 'firefox', executablePath: '/opt/firefox', args: ['--lang=pl'], viewport: { width: 800, height: 600 }, settle: false, testIdAttribute: 'data-test' })).toEqual({
+    expect(resolveOptions({ browser: 'firefox', executablePath: '/opt/firefox', args: ['--lang=pl'], viewport: { width: 800, height: 600 }, settle: false, testIdAttribute: 'data-test', screencast: { size: { width: 640, height: 360 }, quality: 75 } })).toEqual({
       browser: 'firefox',
       executablePath: '/opt/firefox',
       args: ['--lang=pl'],
       viewport: { width: 800, height: 600 },
       testIdAttribute: 'data-test',
       settleMs: 0,
+      screencast: { size: { width: 640, height: 360 }, quality: 75 },
     });
   });
 
   it('accepts undefined for every option, as read from the environment', () => {
-    expect(resolveOptions({ browser: undefined, executablePath: undefined, args: undefined, viewport: undefined, testIdAttribute: undefined, settle: undefined })).toEqual(resolveOptions({}));
+    expect(resolveOptions({ browser: undefined, executablePath: undefined, args: undefined, viewport: undefined, testIdAttribute: undefined, settle: undefined, screencast: undefined })).toEqual(resolveOptions({}));
   });
 
-  it.each(['browser', 'executablePath', 'args', 'viewport', 'testIdAttribute', 'settle'])('refuses %s: null rather than taking the default', (key) => {
+  it.each(['browser', 'executablePath', 'args', 'viewport', 'testIdAttribute', 'settle', 'screencast'])('refuses %s: null rather than taking the default', (key) => {
     expect(() => resolveOptions({ [key]: null } as unknown as BidiOptions)).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
   });
 
@@ -58,6 +59,10 @@ describe('resolveOptions', () => {
     [{ viewport: { width: 0, height: 10 } }, /viewport/],
     [{ testIdAttribute: 'data test' }, /attribute name/],
     [{ settle: -1 }, /settle/],
+    [{ screencast: { size: { width: 0, height: 100 } } }, /screencast/],
+    [{ screencast: { quality: 101 } }, /screencast/],
+    [{ screencast: { quality: -1 } }, /screencast/],
+    [{ screencast: { extra: 1 } }, /extra/],
     [{ unknownOption: true }, /unknownOption/],
   ])('refuses %j', (options, message) => {
     expect(() => resolveOptions(options as unknown as BidiOptions)).toThrow(message);

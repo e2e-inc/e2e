@@ -13,6 +13,14 @@ export interface ViewportSize {
   readonly height: number;
 }
 
+/** The engine's screencast of the page: the frame size and the JPEG quality of the frames it encodes. */
+export interface BidiScreencastOptions {
+  /** Maximum frame size in whole pixels; defaults to the context's viewport. */
+  readonly size?: ViewportSize | undefined;
+  /** JPEG quality of each frame, 0 to 100; defaults to 90. */
+  readonly quality?: number | undefined;
+}
+
 /**
  * Options of the BiDi engine. Every optional value also accepts `undefined`,
  * so values read straight from `process.env` need no conditional spread.
@@ -37,6 +45,8 @@ export interface BidiOptions {
    * own steps never wait: `expect` polls their outcome. Default 100.
    */
   readonly settle?: number | false | undefined;
+  /** How the engine's own screencast records video when video recording is enabled. */
+  readonly screencast?: BidiScreencastOptions | undefined;
 }
 
 const OPTION_KEYS = Object.keys({
@@ -46,6 +56,7 @@ const OPTION_KEYS = Object.keys({
   viewport: true,
   testIdAttribute: true,
   settle: true,
+  screencast: true,
 } satisfies Record<keyof BidiOptions, true>);
 
 /** The options with defaults applied. */
@@ -56,6 +67,7 @@ export interface ResolvedBidiOptions {
   readonly viewport: ViewportSize;
   readonly testIdAttribute: string;
   readonly settleMs: number;
+  readonly screencast?: BidiScreencastOptions;
 }
 
 const DEFAULT_VIEWPORT: ViewportSize = { width: 1280, height: 720 };
@@ -106,6 +118,7 @@ export function resolveOptions(options: BidiOptions): ResolvedBidiOptions {
   if (typeof testIdAttribute !== 'string' || !/^[A-Za-z_:][-A-Za-z0-9_:.]*$/.test(testIdAttribute)) throw new ConfigurationError('INVALID_CONFIG', 'bidi({ testIdAttribute }) takes an attribute name, such as "data-testid"');
   const settle = options.settle === undefined ? DEFAULT_SETTLE_MS : options.settle;
   if (settle !== false && (typeof settle !== 'number' || !Number.isFinite(settle) || settle < 0)) throw new ConfigurationError('INVALID_CONFIG', 'bidi({ settle }) takes milliseconds, or false');
+  const screencast = validateScreencast(options.screencast);
   return {
     browser,
     ...(options.executablePath === undefined ? {} : { executablePath: options.executablePath }),
@@ -113,6 +126,7 @@ export function resolveOptions(options: BidiOptions): ResolvedBidiOptions {
     viewport: { width: viewport.width, height: viewport.height },
     testIdAttribute,
     settleMs: settle === false ? 0 : settle,
+    ...(screencast === undefined ? {} : { screencast }),
   };
 }
 
@@ -121,4 +135,24 @@ export function isSize(value: unknown): value is ViewportSize {
   if (typeof value !== 'object' || value === null) return false;
   const { width, height } = value as Record<string, unknown>;
   return Number.isInteger(width) && Number.isInteger(height) && (width as number) > 0 && (height as number) > 0;
+}
+
+/** Validates `bidi({ screencast })`: an object with optional whole-pixel `size` and 0..100 `quality`. */
+function validateScreencast(screencast: unknown): BidiScreencastOptions | undefined {
+  if (screencast === undefined) return undefined;
+  if (typeof screencast !== 'object' || screencast === null || Array.isArray(screencast)) {
+    throw new ConfigurationError('INVALID_CONFIG', 'bidi({ screencast }) takes { size?, quality? }');
+  }
+  rejectUnknownKeys('bidi({ screencast })', screencast as Record<string, unknown>, ['size', 'quality']);
+  const { size, quality } = screencast as Record<string, unknown>;
+  if (size !== undefined && (!isSize(size) || Object.keys(size).length !== 2)) {
+    throw new ConfigurationError('INVALID_CONFIG', 'bidi({ screencast: { size } }) takes { width, height }, whole pixels above 0');
+  }
+  if (quality !== undefined && (typeof quality !== 'number' || !Number.isFinite(quality) || quality < 0 || quality > 100)) {
+    throw new ConfigurationError('INVALID_CONFIG', 'bidi({ screencast: { quality } }) takes a number from 0 to 100');
+  }
+  return {
+    ...(size === undefined ? {} : { size: { width: size.width, height: size.height } }),
+    ...(quality === undefined ? {} : { quality }),
+  };
 }
