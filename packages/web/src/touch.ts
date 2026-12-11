@@ -70,19 +70,22 @@ function canonicalModifier(key: string): CanonicalModifier | undefined {
   }
 }
 
-/** Records a caller's `context.keyboard.down`, `up`, or `press` call matching Playwright's modifier mask so gesture modifiers preserve held keys. */
+/** Records a caller's `context.keyboard.down`, `up`, or `press` call (including chords like `Shift+a`) matching Playwright's modifier mask. */
 export function noteCallerKey(page: Page, key: string, down: boolean): void {
-  const mod = canonicalModifier(key);
-  if (mod === undefined) return;
+  const tokens = !down && key.includes('+') ? key.split('+') : [key];
   let set = HELD_BY_CALLER.get(page);
-  if (down) {
-    if (set === undefined) {
-      set = new Set();
-      HELD_BY_CALLER.set(page, set);
+  for (const token of tokens) {
+    const mod = canonicalModifier(token);
+    if (mod === undefined) continue;
+    if (down) {
+      if (set === undefined) {
+        set = new Set();
+        HELD_BY_CALLER.set(page, set);
+      }
+      set.add(mod);
+    } else {
+      set?.delete(mod);
     }
-    set.add(mod);
-  } else {
-    set?.delete(mod);
   }
 }
 
@@ -102,40 +105,20 @@ type FramePointResult =
   | { readonly ok: false; readonly reason: string; readonly detached?: boolean };
 
 /**
- * Page-side: optionally scrolls `element` minimally into view, checks native
- * and inherited ARIA disabled state when requested, picks one visible point
- * (or the actual swipe start/end points when `swipe` is set), and hit-tests
- * through open and recorded closed shadow roots and slots to verify no overlay
- * intercepts pointer events. Sends no mouse or touch input.
+ * Page-side: optionally scrolls `element` minimally into view, picks one
+ * visible point (or the actual swipe start/end points when `swipe` is set),
+ * and hit-tests through open and recorded closed shadow roots and slots to
+ * verify no overlay intercepts pointer events. Sends no mouse or touch input.
  */
 function visiblePointInFrame(
   element: Element,
   args: {
     readonly position: { readonly x: number; readonly y: number } | null;
-    readonly requireEnabled: boolean;
     readonly scroll: boolean;
     readonly swipe: { readonly direction: ScrollDirection; readonly ratio: number; readonly minPx: number } | null;
   },
 ): FramePointResult {
   if (!element.isConnected) return { ok: false, reason: 'element is detached', detached: true };
-
-  const parentStep = (node: Node): Node | null =>
-    (node instanceof Element ? node.assignedSlot : null) ??
-    node.parentNode ??
-    (node instanceof ShadowRoot ? node.host : null);
-
-  if (args.requireEnabled) {
-    if (element.matches(':disabled')) return { ok: false, reason: 'element is not enabled' };
-    let cur: Node | null = element;
-    while (cur !== null) {
-      if (cur instanceof Element) {
-        const aria = cur.getAttribute('aria-disabled')?.toLowerCase();
-        if (aria === 'true') return { ok: false, reason: 'element is not enabled' };
-        if (aria === 'false') break;
-      }
-      cur = parentStep(cur);
-    }
-  }
 
   if (args.scroll) element.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   const box = element.getBoundingClientRect();
@@ -223,27 +206,21 @@ function visiblePointInFrame(
     hit = inner;
   }
   let cur: Node | null = hit;
-  let reaches = false;
   while (cur !== null) {
     if (cur === element) {
-      reaches = true;
-      break;
+      return endX !== undefined && endY !== undefined ? { ok: true, x, y, endX, endY } : { ok: true, x, y };
     }
-    cur = parentStep(cur);
+    cur = (cur instanceof Element ? cur.assignedSlot : null) ?? cur.parentNode ?? (cur instanceof ShadowRoot ? cur.host : null);
   }
-  if (!reaches) {
-    const blocker = hit === null ? 'another element' : `<${hit.tagName.toLowerCase()}>`;
-    return { ok: false, reason: `${blocker} intercepts pointer events` };
-  }
-  return endX !== undefined && endY !== undefined ? { ok: true, x, y, endX, endY } : { ok: true, x, y };
+  const blocker = hit === null ? 'another element' : `<${hit.tagName.toLowerCase()}>`;
+  return { ok: false, reason: `${blocker} intercepts pointer events` };
 }
 
 /**
  * Page-side: maps a point (and optional swipe end point) from an `<iframe>`'s
  * content viewport into its parent frame's viewport — accounting for CSS
- * `translate`, `rotate`, `scale`, and `transform` properties on the iframe or
- * its ancestors — and verifies no overlay in the parent document intercepts
- * the mapped start point.
+ * `zoom`, `rotate`, `scale`, and `transform` across shadow boundaries — and
+ * verifies no overlay in the parent document intercepts the mapped start point.
  */
 function hitTestFrameInParent(
   frameElement: Element,
@@ -257,23 +234,35 @@ function hitTestFrameInParent(
   | { readonly ok: true; readonly x: number; readonly y: number; readonly endX?: number; readonly endY?: number }
   | { readonly ok: false; readonly reason: string } {
   if (!frameElement.isConnected) return { ok: false, reason: 'frame is detached' };
+  const parentStep = (node: Node): Node | null =>
+    (node instanceof Element ? node.assignedSlot : null) ??
+    node.parentNode ??
+    (node instanceof ShadowRoot ? node.host : null);
+
   const style = getComputedStyle(frameElement);
   const offsetX = frameElement.clientLeft + (Number.parseFloat(style.paddingLeft) || 0);
   const offsetY = frameElement.clientTop + (Number.parseFloat(style.paddingTop) || 0);
 
-  // Build the cumulative linear/angular transform matrix of `frameElement` and
-  // its ancestors (`rotate`, `scale`, `transform` — pure `translate` cancels
-  // out when anchoring to `getBoundingClientRect()` and may contain `%` that
-  // `DOMMatrix` rejects).
+  // Build the cumulative transform/zoom matrix from root down to `frameElement`,
+  // crossing slots and shadow hosts. Pure `translate` cancels out when anchoring
+  // to `getBoundingClientRect()` (and may hold `%` that `DOMMatrix` rejects).
   const chain: Element[] = [];
-  for (let el: Element | null = frameElement; el !== null; el = el.parentElement) chain.push(el);
+  for (let node: Node | null = frameElement; node !== null; node = parentStep(node)) {
+    if (node instanceof Element) chain.push(node);
+  }
   let matrix = new DOMMatrix();
   for (let i = chain.length - 1; i >= 0; i -= 1) {
     const cs = getComputedStyle(chain[i]!);
+    const zoom = Number.parseFloat(cs.zoom);
+    if (Number.isFinite(zoom) && zoom > 0 && zoom !== 1) matrix = matrix.scale(zoom, zoom);
     const parts: string[] = [];
     if (cs.rotate && cs.rotate !== 'none') {
       const vals = cs.rotate.trim().split(/\s+/);
-      parts.push(vals.length === 4 ? `rotate3d(${vals.join(', ')})` : `rotate(${vals.join(', ')})`);
+      if (vals.length === 1) parts.push(`rotate(${vals[0]})`);
+      else if (vals.length === 2 && vals[0] === 'x') parts.push(`rotate3d(1, 0, 0, ${vals[1]})`);
+      else if (vals.length === 2 && vals[0] === 'y') parts.push(`rotate3d(0, 1, 0, ${vals[1]})`);
+      else if (vals.length === 2 && vals[0] === 'z') parts.push(`rotate3d(0, 0, 1, ${vals[1]})`);
+      else if (vals.length === 4) parts.push(`rotate3d(${vals.join(', ')})`);
     }
     if (cs.scale && cs.scale !== 'none') {
       const vals = cs.scale.trim().split(/\s+/);
@@ -322,10 +311,7 @@ function hitTestFrameInParent(
         ? { ok: true, x: px, y: py }
         : { ok: true, x: px, y: py, endX: mappedEnd.x, endY: mappedEnd.y };
     }
-    cur =
-      (cur instanceof Element ? cur.assignedSlot : null) ??
-      cur.parentNode ??
-      (cur instanceof ShadowRoot ? cur.host : null);
+    cur = parentStep(cur);
   }
   const blocker = hit === null ? 'another element' : `<${hit.tagName.toLowerCase()}>`;
   return { ok: false, reason: `${blocker} intercepts pointer events` };
@@ -351,9 +337,9 @@ export async function resolveActionableTouchPoint(
   } = {},
 ): Promise<{ readonly page: Page; readonly point: ViewportPoint; readonly end?: ViewportPoint }> {
   const remaining = (): number => Math.max(1, deadline.remaining());
+  const requireEnabled = options.requireEnabled ?? true;
   const args = {
     position: options.position ?? null,
-    requireEnabled: options.requireEnabled ?? true,
     scroll: options.scroll ?? true,
     swipe: options.swipe === undefined
       ? null
@@ -378,6 +364,10 @@ export async function resolveActionableTouchPoint(
             : target.kind === 'element'
               ? target.element
               : (ownedHandle = await target.locator.elementHandle({ timeout: remaining() }));
+        if (requireEnabled && !(await handle.isEnabled())) {
+          lastReason = 'element is not enabled';
+          return undefined;
+        }
         const result = await handle.evaluate(visiblePointInFrame, args);
         if (!result.ok) {
           if (result.detached === true) throw new EngineError('NODE_STALE', result.reason, { retryable: true });

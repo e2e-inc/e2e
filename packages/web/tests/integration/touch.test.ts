@@ -34,15 +34,21 @@ const ROUTES: Record<string, string> = {
   '/list': `<!doctype html><div role="list" style="height:200px;overflow:auto;margin-top:300px"><button>Row</button><div style="height:2000px"></div></div><div style="height:3000px"></div>${LISTEN}`,
   '/blocked-list': `<!doctype html><div role="list" style="height:200px;overflow:auto;margin-top:50px"><div style="height:2000px">Row</div></div><div role="dialog" style="position:fixed;inset:0;background:rgba(0,0,0,0.5)">Modal</div>${LISTEN}`,
   '/blocked-swipe-start': `<!doctype html><style>body{margin:0}</style><div role="list" style="height:200px;overflow:auto"><div style="height:2000px">Row</div></div><div style="position:fixed;left:0;right:0;top:140px;height:80px;background:rgba(0,0,0,0.5)">Bar</div>${LISTEN}`,
-  '/aria-disabled': `<!doctype html><button aria-disabled="true" style="width:120px;height:60px">Direct</button><div aria-disabled="true"><button style="width:120px;height:60px">Inherited</button></div>${LISTEN}`,
+  '/aria-disabled': `<!doctype html><button aria-disabled="true" style="width:120px;height:60px">Direct</button><div aria-disabled="true"><button style="width:120px;height:60px">Inherited</button></div><div data-testid="plain-div" aria-disabled="true" style="width:120px;height:60px">Plain</div>${LISTEN}`,
   '/slotted': `<!doctype html><div id="host"><span>Slotted</span></div>${LISTEN}<script>
     const host = document.getElementById('host');
     const root = host.attachShadow({ mode: 'open' });
     root.innerHTML = '<button style="width:140px;height:60px"><slot></slot></button>';
   </script>`,
-  '/iframe-child': `<!doctype html><style>body{margin:0}</style><button style="width:120px;height:60px">Inside</button>${LISTEN}`,
+  '/iframe-child': `<!doctype html><style>body{margin:0}</style><button style="position:fixed;left:40px;top:20px;width:80px;height:40px">Inside</button>${LISTEN}`,
   '/iframe-blocked': `<!doctype html><style>body{margin:0}</style><iframe src="/iframe-child" style="border:0;width:200px;height:120px"></iframe><div style="position:fixed;inset:0;background:rgba(0,0,0,0.5)">Overlay</div>`,
   '/iframe-scaled': `<!doctype html><style>body{margin:0}</style><iframe src="/iframe-child" style="position:fixed;left:200px;top:40px;border:0;width:200px;height:120px;transform-origin:0 0;translate:-50% 0;scale:0.5"></iframe>`,
+  '/iframe-shadow-scale': `<!doctype html><style>body{margin:0}</style><div id="host" style="transform-origin:0 0;transform:scale(2)"></div><script>
+    const root = document.getElementById('host').attachShadow({ mode: 'open' });
+    root.innerHTML = '<iframe src="/iframe-child" style="border:0;width:200px;height:120px"></iframe>';
+  </script>`,
+  '/iframe-rotate-x': `<!doctype html><style>body{margin:0}</style><iframe src="/iframe-child" style="border:0;width:200px;height:120px;rotate:x 20deg"></iframe>`,
+  '/iframe-zoom': `<!doctype html><style>body{margin:0}</style><div style="zoom:2"><iframe src="/iframe-child" style="border:0;width:200px;height:120px"></iframe></div>`,
   '/rerender': `<!doctype html><div id="host"><button aria-label="Like" style="width:120px;height:60px">Like</button></div><script>
     window.clicks = 0;
     document.getElementById('host').addEventListener('click', () => {
@@ -156,6 +162,15 @@ describe('web({ touchscreen })', () => {
     const events = await session.screen.evaluate<string[]>('window.events');
     expect(events.filter((e) => e === 'touchstart+shift')).toHaveLength(3);
     expect(events.filter((e) => e === 'click+shift')).toHaveLength(3);
+
+    // A chord press (`Shift+a`) releases Shift in Playwright; a following modified doubleTap must press Shift again.
+    await session.app.open('/');
+    await session.context.keyboard.down('Shift');
+    await session.context.keyboard.press('Shift+a');
+    await session.screen.getByRole('button', 'Go').doubleTap({ modifiers: ['Shift'] });
+    const afterChord = await session.screen.evaluate<string[]>('window.events');
+    expect(afterChord.filter((e) => e === 'touchstart+shift')).toHaveLength(2);
+    expect(afterChord.filter((e) => e === 'click+shift')).toHaveLength(2);
   });
 
   it('taps a viewport point and a locator position at the requested coordinates', async () => {
@@ -272,6 +287,9 @@ describe('web({ touchscreen })', () => {
       code: 'ACTION_FAILED',
       message: expect.stringContaining('not enabled'),
     });
+    // A plain <div> with aria-disabled="true" is still considered enabled by Playwright's isEnabled().
+    await session.screen.getByTestId('plain-div').doubleTap();
+    expect(await session.screen.evaluate<string[]>('window.events')).toContain('dblclick');
 
     await session.app.open('/slotted');
     await session.screen.getByRole('button', 'Slotted').doubleTap();
@@ -285,12 +303,14 @@ describe('web({ touchscreen })', () => {
       message: expect.stringContaining('intercepts pointer events'),
     });
 
-    await session.app.open('/iframe-scaled');
-    await session.screen.frameLocator('iframe').getByRole('button', 'Inside').doubleTap();
-    const iframeEvents = await session.screen.evaluate<string[]>(
-      'document.querySelector("iframe").contentWindow.events',
-    );
-    expect(iframeEvents).toContain('dblclick');
+    for (const route of ['/iframe-scaled', '/iframe-shadow-scale', '/iframe-rotate-x', '/iframe-zoom']) {
+      await session.app.open(route);
+      await session.screen.frameLocator('iframe').getByRole('button', 'Inside').doubleTap();
+      const iframeEvents = await session.screen.evaluate<string[]>(
+        '(document.querySelector("iframe") ?? document.getElementById("host").shadowRoot.querySelector("iframe")).contentWindow.events',
+      );
+      expect(iframeEvents, route).toContain('dblclick');
+    }
   });
 
   it('does not retry or chase a control that re-renders or moves during doubleTap / multiTap', async () => {
