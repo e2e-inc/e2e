@@ -146,9 +146,11 @@ lists.
   shared domain such as `vercel.app` are other origins. A request that
   starts there carries no `headers`, and a `401` from there gets no answer,
   except as the next bullets note.
-- `headers` follow the origin a request starts on. A request to an allowed
-  origin keeps them through every redirect, to any origin. A request that
-  starts elsewhere gets none, even when it redirects to an allowed origin.
+- On `web()`, `headers` follow the origin a request starts on: a request to
+  an allowed origin keeps them through every redirect, and a request that
+  starts elsewhere gets none even when it redirects to an allowed origin. On
+  `bidi()`, `headers` are scoped per hop: each redirect hop carries them only
+  when that hop's own origin is allowed.
 - `basicAuth` answers the origin that sends the `401`. A redirect to another
   origin, such as `http:` to `https:` or the apex to `www`, gets no answer
   unless you list the origin it lands on.

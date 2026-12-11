@@ -97,7 +97,7 @@ What `app.open()` opens on a browser, or launches on a device or a Mac.
 | Field | For | Meaning |
 | --- | --- | --- |
 | `url` | `web()` | The app's URL. `app.open(path)` resolves against it. |
-| `basicAuth` | `web()` | HTTP Basic credentials for the origin of `url`. See [config](/reference/config#basicauth). |
+| `basicAuth` | `web()`, `bidi()` | HTTP Basic credentials for the origin of `url`. See [config](/reference/config#basicauth). |
 | `bundleId` | `mobile()`, `desktop()` | The installed app to launch. |
 | `appPath` | `mobile()`, `desktop()` | The app build the program runs against, a `.app` or an `.apk` (`desktop()` takes a `.app` only). See [config](/reference/config#apppath). |
 | `linkBase` | `mobile()` | What `app.open(path)` joins the path to and opens as a link. See [config](/reference/config#linkbase). |

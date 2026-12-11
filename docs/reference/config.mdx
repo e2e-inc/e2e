@@ -642,8 +642,8 @@ app: {
 - The engine gets the password resolved when each test's context opens, and
   the base64 credential of the `Authorization` header it becomes is redacted
   too.
-- [`web()`](/reference/web#basicauth) sends it, and to the origins in
-  `credentialOrigins` too. `bidi()` refuses it.
+- [`web()`](/reference/web#basicauth) and [`bidi()`](/bidi) send it, and to
+  the origins in `credentialOrigins` too.
 
 | Throws | When |
 | --- | --- |
