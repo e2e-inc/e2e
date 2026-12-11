@@ -273,9 +273,12 @@ async function screencastSource(connection: BidiConnection, tab: Tab, encoder: F
     void encoder.frame(Buffer.from(frame.data, 'base64')).then(ack).catch(() => undefined);
   });
   try {
-    const started = await bounded(cdp('Page.startScreencast', { format: 'jpeg', quality, maxWidth: size.width, maxHeight: size.height }, cdpSession));
+    const starting = cdp('Page.startScreencast', { format: 'jpeg', quality, maxWidth: size.width, maxHeight: size.height }, cdpSession);
+    const started = await bounded(starting);
     if (!started.ok) {
       off();
+      // A start the mapper answers after the timeout still runs in Chromium, so stop it.
+      void starting.then(() => cdp('Page.stopScreencast', {}, cdpSession)).catch(() => undefined);
       return undefined;
     }
   } catch {
