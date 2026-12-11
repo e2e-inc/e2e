@@ -12,9 +12,7 @@ export interface MobileKeyboard extends Keyboard {
 
 /** `screen` on a mobile target: the app on the device. */
 export interface MobileScreen<Platform extends string = MobilePlatform> extends Screen {
-  readonly keyboard: Platform extends 'ios' | 'android' ? MobileKeyboard
-    : Platform extends 'harmonyos' ? Keyboard & { readonly dismiss?: never }
-    : Keyboard & Partial<Pick<MobileKeyboard, 'dismiss'>>;
+  readonly keyboard: [Platform] extends ['harmonyos'] ? Keyboard & { readonly dismiss?: never } : MobileKeyboard;
 }
 
 /**

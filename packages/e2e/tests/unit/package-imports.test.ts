@@ -212,7 +212,6 @@ const STARTUP: readonly { readonly dir: string; readonly entry: string; readonly
   { dir: 'limrun', entry: 'index.ts', lazy: ['@limrun/api'] },
   // `e2e list`, and a run whose browsers a provider hosts, read the config without ever launching a browser.
   { dir: 'web', entry: 'index.ts', lazy: ['playwright-core'] },
-  // Only a HarmonyOS JPEG capture needs the optional codec.
   // A program that only drives a browser never decodes a PNG or runs the agent.
   { dir: 'core', entry: 'core/index.ts', lazy: ['@swc/anyfiles-image', 'ai', 'zod'] },
 ];

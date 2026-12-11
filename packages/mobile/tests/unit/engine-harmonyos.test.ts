@@ -1,5 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DevicePool } from '../../src/pool.ts';
+import { createFakeClient } from '../helpers/fake-client.ts';
 import { mobile } from '../../src/engine.ts';
 import { decodePng } from '../helpers/png.ts';
 import { harness, HOST_TAG, operation, stepFactory, UNREAD_SCREEN } from '../helpers/harness.ts';
@@ -62,7 +64,7 @@ describe('local HarmonyOS target', () => {
   it('saves HDC JPEG captures as PNG artifacts through the engine', async () => {
     const h = harness({ platform: 'harmonyos', device: phone.id });
     h.fake.respond('devices.list', () => [phone]);
-    h.fake.respond('capture.snapshot', () => ({ nodes: [], text: '' }));
+    h.fake.respond('capture.snapshot', () => ({ nodes: [{ type: 'Application', rect: { x: 0, y: 0, width: 2, height: 2 } }] }));
     const jpeg = readFileSync(new URL('../fixtures/square.jpg', import.meta.url));
     h.fake.respond('capture.screenshot', (args) => {
       const file = (args as { path: string }).path;
@@ -77,12 +79,18 @@ describe('local HarmonyOS target', () => {
     expect(decodePng(bytes)).toMatchObject({ width: 2, height: 2 });
   });
 
-  it('masks an ArkUI password input in both the artifact and model pixels', async () => {
-    const h = harness({ platform: 'harmonyos', device: phone.id });
+  it.each([undefined, 'interactive'] as const)('masks an ArkUI password input with snapshot %s', async (snapshot) => {
+    const h = harness({ platform: 'harmonyos', device: phone.id, snapshot });
     h.fake.respond('devices.list', () => [phone]);
     const field = { index: 1, parentIndex: 0, depth: 1, type: 'TextInput', value: 'secret-password' };
     const root = { index: 0, depth: 0, type: 'Application', rect: { x: 0, y: 0, width: 2, height: 2 } };
-    h.fake.respond('capture.snapshot', () => ({ nodes: [root, { ...field, rect: { x: 0, y: 0, width: 1, height: 1 } }] }));
+    h.fake.respond('capture.snapshot', (args) => ({
+      nodes: (args as { interactiveOnly?: boolean }).interactiveOnly ? [root] : [
+        root,
+        { ...field, rect: { x: 0, y: 0, width: 1, height: 1 } },
+        { index: 2, parentIndex: 0, depth: 1, type: 'Text', value: 'static caption' },
+      ],
+    }));
     const jpeg = readFileSync(new URL('../fixtures/square.jpg', import.meta.url));
     h.fake.respond('capture.screenshot', (args) => {
       const { path } = args as { path: string };
@@ -91,14 +99,23 @@ describe('local HarmonyOS target', () => {
     });
     await h.start();
     await h.open();
+    const treeOnly = await h.handle.observe!({}, operation());
     const observation = await h.handle.observe!({ pixels: true }, operation());
+    expect(JSON.stringify(observation.root).includes('static caption')).toBe(snapshot !== 'interactive');
+    expect(JSON.stringify(treeOnly.root).includes('static caption')).toBe(snapshot !== 'interactive');
     expect(JSON.stringify(observation.root)).not.toContain(field.value);
     expect(observation.maskedRegionCount).toBe(1);
     const artifact = await h.handle.artifacts!.screenshot({}, operation());
     for (const bytes of [observation.pixels!.data, new Uint8Array(await artifact.arrayBuffer())]) {
       expect([...decodePng(bytes).pixels.subarray(0, 8)]).toEqual([0, 0, 0, 255, 255, 255, 255, 255]);
     }
-    for (const unsafe of [{ nodes: [root, field] }, { nodes: [root], truncated: true }]) {
+    for (const unsafe of [
+      { nodes: [root, field] },
+      { nodes: [root, { ...field, rect: { x: 0, y: 0, width: 0, height: 1 } }] },
+      { nodes: [root, { ...field, rect: { x: 0, y: 0, width: 1, height: 0 } }] },
+      { nodes: [root], truncated: true },
+      { nodes: [] },
+    ]) {
       h.fake.respond('capture.snapshot', () => unsafe);
       expect((await h.handle.observe!({ pixels: true }, operation())).pixels).toBeUndefined();
       await expect(h.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({ code: 'POLICY_DENIED' });
@@ -108,15 +125,25 @@ describe('local HarmonyOS target', () => {
   it('reclaims a dead local owner and leaves a live owner alone', async () => {
     for (const pid of [2000000000, process.pid]) {
       const owner = `e2e-h${HOST_TAG}-p${pid}-boot-0123abcd`;
-      const h = harness({ platform: 'harmonyos', device: phone.id });
-      h.fake.respond('devices.list', () => [{ ...phone, claimedBy: { session: owner } }]);
+      const caller = createFakeClient({ 'devices.list': () => [{ ...phone, claimedBy: { session: owner } }] });
+      const ownerClient = createFakeClient();
+      const events: string[] = [];
+      ownerClient.respond('sessions.close', () => { events.push('close owner'); });
+      caller.respond('apps.open', () => { events.push('open app'); return {}; });
+      const pool = new DevicePool({ platform: 'harmonyos', device: phone.id }, (session) => session === owner ? ownerClient.client : caller.client);
+      const selected = pool.prepare({
+        runId: 'new-run', targetName: 'harmony', app: { bundleId: 'com.example.counter' },
+        projectRoot: '/project', slots: 1, env: {}, signal: AbortSignal.timeout(1000), log: () => undefined,
+      });
       if (pid === process.pid) {
-        await expect(h.prepare()).rejects.toThrow(/held by session/);
-        expect(h.sessions).not.toContain(owner);
+        await expect(selected).rejects.toThrow(/held by session/);
+        expect(ownerClient.methods()).not.toContain('sessions.close');
+        expect(events).toEqual([]);
       } else {
-        await h.prepare();
-        expect(h.sessions).toContain(owner);
-        expect(h.fake.lastArgs('apps.open')).toMatchObject({ serial: phone.id });
+        const prepared = await selected;
+        expect(ownerClient.methods()).toEqual(['sessions.close']);
+        expect(events).toEqual(['close owner', 'open app']);
+        await prepared.dispose?.({ signal: AbortSignal.timeout(1000), timeoutMs: 1000 });
       }
     }
   });

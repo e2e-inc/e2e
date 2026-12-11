@@ -108,5 +108,5 @@ void iosScreen.keyboard.dismiss();
 declare const harmonyScreen: import('../../src/fixtures.ts').MobileScreen<'harmonyos'>;
 // @ts-expect-error HarmonyOS has no dismiss verb.
 void harmonyScreen.keyboard.dismiss();
-// @ts-expect-error Mixed-platform fixtures require a capability check.
+// Existing mobile fixtures retain the dismiss method for iOS and Android.
 void fixtures.screen.keyboard.dismiss();

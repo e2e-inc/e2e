@@ -1411,14 +1411,16 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
 
   async observe(operation: EngineCall, options: EngineObserveOptions | undefined, budget: InputBudget): Promise<EngineSnapshot> {
     if (options?.pixels === true && options.fullPage === true) throw unsupported('a device observation captures the screen; there is no page beyond it to capture');
-    const fullHarmonyCapture = this.options.platform === 'harmonyos' && options?.pixels === true;
-    const raw = await this.snapshotOrEmpty(operation, this.interactiveSnapshots && !fullHarmonyCapture, budget);
+    const raw = await this.snapshotOrEmpty(operation, this.interactiveSnapshots, budget);
+    const needsFullMask = this.options.platform === 'harmonyos' && options?.pixels === true && this.interactiveSnapshots;
+    const maskRaw = needsFullMask ? await this.snapshotOrEmpty(operation, false, budget) : raw;
+    const maskProjection = needsFullMask ? this.project(maskRaw) : undefined;
     const projected = this.project(raw);
     this.generation = new Map(projected.index.map((entry) => [entry.id, this.bind(entry, projected)]));
     const viewport = await this.viewportFor(projected.viewport, operation.signal, budget);
     const location = screenLocation(raw.appBundleId ?? raw.appName ?? this.appIdentity, screenTitle(projected));
-    const incompleteHarmonyTree = this.options.platform === 'harmonyos' && isTruncated(raw);
-    const capture = options?.pixels === true && !incompleteHarmonyTree ? await this.capturePixels(operation, projected, viewport, { normalizeStatusBar: options.comparable === true }, budget) : undefined;
+    const incompleteHarmonyTree = this.options.platform === 'harmonyos' && (isTruncated(maskRaw) || (maskRaw.nodes ?? []).length === 0);
+    const capture = options?.pixels === true && !incompleteHarmonyTree ? await this.capturePixels(operation, maskProjection ?? projected, viewport, { normalizeStatusBar: options.comparable === true }, budget) : undefined;
     const keyboardVisible = measuredKeyboard(raw);
     return {
       root: screenRoot(projected.roots, viewport),
@@ -2242,10 +2244,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    */
   private async maskedScreenshot(operation: EngineCall, budget: InputBudget): Promise<{ data: Uint8Array; masked: number }> {
     const raw = await this.snapshotOrEmpty(operation, false, budget);
-    if (this.options.platform === 'harmonyos' && isTruncated(raw)) {
+    if (this.options.platform === 'harmonyos' && (isTruncated(raw) || (raw.nodes ?? []).length === 0)) {
       throw new ConfigurationError('POLICY_DENIED', 'the ArkUI snapshot is incomplete, so the screenshot is withheld');
     }
-    const secure = secureBounds(this.project(raw));
+    const secure = secureBounds(this.project(raw), this.options.platform === 'harmonyos');
     if (secure === undefined) {
       throw new ConfigurationError('POLICY_DENIED', 'a secure field on screen has no bounds to mask, so the screenshot is withheld');
     }
@@ -2273,7 +2275,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     capture: ScreenshotCapture,
     budget: InputBudget,
   ): Promise<{ pixels?: ObservationPixels; masked: number } | undefined> {
-    const secure = secureBounds(projected);
+    const secure = secureBounds(projected, this.options.platform === 'harmonyos');
     if (secure === undefined) return { masked: 0 };
     let raw: Uint8Array;
     try {
@@ -2300,11 +2302,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
  * The bounds of every secure node on the screen, in logical points, or
  * undefined when one has none: no screenshot of that screen can be masked.
  */
-function secureBounds(projected: ProjectedSnapshot): readonly Rect[] | undefined {
+function secureBounds(projected: ProjectedSnapshot, requireArea: boolean): readonly Rect[] | undefined {
   const bounds: Rect[] = [];
   for (const entry of projected.index) {
     if (entry.node.states?.secure !== true) continue;
-    if (entry.node.rect === undefined || entry.node.rect.width <= 0 || entry.node.rect.height <= 0) return undefined;
+    if (entry.node.rect === undefined || (requireArea && (entry.node.rect.width <= 0 || entry.node.rect.height <= 0))) return undefined;
     bounds.push(entry.node.rect);
   }
   return bounds;
