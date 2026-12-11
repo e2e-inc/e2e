@@ -324,8 +324,10 @@ interface ScreenRecording {
   startedAt: string;
   /** The file the stop wrote, once it settled; set even when every caller gave up on it. */
   written?: string;
+  /** Whether the start made a session of its own, which the stop ends: a stop after an Android reboot does not say so. */
+  recordOnlySession?: boolean;
   /** Shared finalization survives a caller's cancelled wait, including its successful result. */
-  stopping?: Promise<{ readonly outPath?: unknown }> | undefined;
+  stopping?: Promise<void> | undefined;
 }
 
 /** The device provider's recording of the leased device, as its `record` is starting it or started it. */
@@ -884,7 +886,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const recording: ScreenRecording = { kind: 'screen', absolute, startedAt: new Date().toISOString() };
     this.recording = recording;
     handle.recordings.push(recording);
-    await this.command(
+    const started = await this.command(
       'start video recording',
       // The whole screen: an app scope refuses to start while no app is open, before `app.open()` and after `closeApp()`.
       (client) =>
@@ -900,6 +902,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     );
     // The device confirmed: it is recording from about now.
     recording.startedAt = new Date().toISOString();
+    recording.recordOnlySession = 'recordOnlySession' in started && started.recordOnlySession === true;
   }
 
   /**
@@ -926,14 +929,15 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * whatever the test opened in it since, so the session is then as
    * `closeApp` leaves it.
    */
-  private async stopScreenRecording(video: ScreenRecording, signal: AbortSignal): Promise<{ readonly outPath?: unknown }> {
+  private async stopScreenRecording(video: ScreenRecording, signal: AbortSignal): Promise<void> {
     return raceAbort(() => {
       // Cleanup must wait for this bookkeeping as well as the SDK request.
       video.stopping ??= this.track(this.command('stop video recording', (client) => client.recording.record({ ...this.selection(), action: 'stop' })).then((result) => {
-        video.written = typeof result.outPath === 'string' ? result.outPath : video.absolute;
+        // A stop after an Android reboot ended the recording carries no `outPath`: there is no video to read.
+        const exported = 'outPath' in result ? result : undefined;
+        video.written = exported?.outPath ?? video.absolute;
         if (this.recording === video) this.recording = undefined;
-        if (result.recordOnlySession === true) this.screenReplaced();
-        return result;
+        if (video.recordOnlySession === true || exported?.recordOnlySession === true) this.screenReplaced();
       }, (cause: unknown) => {
         video.stopping = undefined;
         throw cause;
@@ -1016,16 +1020,23 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.knownViewport = undefined;
     // A restore that failed above is thrown below; the next start may bind another device.
     this.localeToRestore = undefined;
-    const stopping = recording?.kind === 'lease' ? this.stopLeaseRecording(recording, signal).catch(() => undefined) : undefined;
-    const closing = client === undefined || keepSession
-      ? undefined
-      : client.sessions.close().then(() => {
+    let closing: Promise<void> | undefined;
+    const close = (): void => {
+      if (client === undefined) return;
+      closing ??= client.sessions.close().then(() => {
         if (recording?.kind === 'screen' && this.recording === recording) this.recording = undefined;
       }).catch(() => undefined);
-    const videos = discardVideos(handle?.videoDir, handle?.recordings ?? []);
-    await untilAborted(Promise.all([stopping, closing, videos]), signal);
-    if (keepSession && client !== undefined && revoked(reuseSignal)) {
-      await untilAborted(client.sessions.close().catch(() => undefined), signal);
+    };
+    if (keepSession) reuseSignal.addEventListener('abort', close, { once: true });
+    else close();
+    try {
+      const stopping = recording?.kind === 'lease' ? this.stopLeaseRecording(recording, signal).catch(() => undefined) : undefined;
+      const videos = discardVideos(handle?.videoDir, handle?.recordings ?? []);
+      await untilAborted(Promise.all([stopping, videos]), signal);
+      // Revocation may have started a close while the recording was stopping.
+      if (closing !== undefined) await untilAborted(closing, signal);
+    } finally {
+      reuseSignal?.removeEventListener('abort', close);
     }
     if (restoreFailure !== undefined) throw restoreFailure.cause;
   }
@@ -1059,6 +1070,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         client.apps.open({
           app,
           ...this.selection(),
+          // The next read observes the launched screen as it arrives, so the open captures none.
+          snapshot: false,
           ...(relaunch ? { relaunch: true } : {}),
           ...(launchArgs === undefined ? {} : { launchArgs: [...launchArgs] }),
         }),
@@ -1130,6 +1143,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       (client) => {
         const open = () => client.apps.open({
           ...this.selection(),
+          snapshot: false,
           ...(target === undefined ? { app: url.href } : { app: target, url: url.href }),
         });
         // An `app.open(path)` is an input like a tap: past its budget the link may have opened, so it is never repeated.
@@ -2331,9 +2345,4 @@ async function redactSecure(
   } catch {
     return undefined;
   }
-}
-
-/** Whether a reuse permission was revoked; a function, so a check made earlier in the caller does not narrow it. */
-function revoked(reuseSignal: AbortSignal | undefined): boolean {
-  return reuseSignal?.aborted === true;
 }

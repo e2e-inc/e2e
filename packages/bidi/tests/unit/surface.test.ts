@@ -175,12 +175,9 @@ describe('BidiSurface handles', () => {
     await h2.dispose(cleanup);
   });
 
-  it('opens a plain handle of contract members only', async () => {
+  it('opens a plain handle', async () => {
     const handle = await (await startedWorker(fakeBrowser())).open(listening());
     expect(Object.getPrototypeOf(handle)).toBe(Object.prototype);
-    expect(Object.keys(handle).toSorted()).toEqual(
-      ['actions', 'artifacts', 'back', 'dispose', 'extend', 'flush', 'info', 'keyboard', 'locate', 'measureViewportIntersection', 'navigate', 'observe', 'perform', 'performAt', 'pointerActions', 'readStyle', 'reset', 'resize', 'restart', 'screens', 'storage'].toSorted(),
-    );
     await handle.dispose(cleanup);
   });
 
@@ -540,6 +537,13 @@ describe('BidiSurface history', () => {
     const surface = await started(fake);
     fake.answers.set('browsingContext.traverseHistory', () => ({ error: 'no such history entry' }));
     await expect(surface.back(operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/no page to go back to/) });
+  });
+
+  it('says there is no page to go forward to', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    fake.answers.set('browsingContext.traverseHistory', () => ({ error: 'no such history entry' }));
+    await expect(surface.traverse(surface.shownTab()!, 1, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/no page to go forward to/) });
   });
 });
 

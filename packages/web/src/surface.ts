@@ -98,6 +98,7 @@ import {
   pageScriptFailure,
   staleOr,
   translatePwError,
+  traverseHistory,
 } from './support.ts';
 
 /** Default budget Playwright applies to context operations that carry no explicit timeout. */
@@ -560,7 +561,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
 
   back(operation: EngineCall): Promise<void> {
     return this.acted(operation, this.guard(operation, 'navigation', (currentOperation) =>
-      this.navigating(currentOperation, (page) => page.goBack({ waitUntil: 'load', timeout: currentOperation.timeoutMs })),
+      this.navigating(currentOperation, (page) => traverseHistory(page, 'back', this.browserName, currentOperation)),
     ));
   }
 
@@ -1180,7 +1181,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       tab.check();
       refs.publish(capture, captured);
       tab.observed();
-      return snapshot;
+      return withScreens(snapshot, this.requireSession(), tab.tab);
     } catch (cause) {
       RefRegistry.dispose(generation);
       throw cause;
@@ -1193,6 +1194,13 @@ function frameScope(page: Page, expression: LocatorExpression): Page | FrameLoca
   let scope: Page | FrameLocator = page;
   for (const selector of frameSelectors(expression)) scope = scope.frameLocator(selector);
   return scope;
+}
+
+/** The snapshot with the open tabs, two or more, and the place of the one observed, read off the session: no tab's page is asked anything. */
+function withScreens(snapshot: EngineSnapshot, session: AttemptSession, observed: AttemptTab): EngineSnapshot {
+  const open = session.openTabs().filter((tab) => session.isOpen(tab));
+  const active = open.indexOf(observed);
+  return open.length >= 2 && active >= 0 ? { ...snapshot, screens: { count: open.length, active } } : snapshot;
 }
 
 /** The frame a request belongs to; undefined for a popup's first navigation, which Playwright issues before the popup's frame exists. */

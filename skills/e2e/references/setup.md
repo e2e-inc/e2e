@@ -285,7 +285,8 @@ provider packages, not the runner. `CI` switches CI defaults (topic
 `@e2e-dev/mobile` drives iOS simulators, Android emulators, and connected
 phones through [agent-device](https://github.com/callstack/agent-device).
 iOS simulators need Xcode with a simulator runtime. Android emulators need the Android SDK
-with an emulator. A local HarmonyOS phone needs HDC.
+with an emulator. A local HarmonyOS phone needs HDC and the matching driver plugin:
+run `agent-device plugins add @agent-device/harmonyos@0.22.0` with the engine's pinned CLI version.
 Run `npx e2e doctor` to check. Name a phone in `device` by the name or the id
 `npx agent-device devices` lists: its UDID on iOS, its adb serial on Android.
 Use the id to tell two phones of the same model apart. On an iPhone,

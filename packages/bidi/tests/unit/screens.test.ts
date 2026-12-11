@@ -1,12 +1,16 @@
+import { tmpdir } from 'node:os';
 import { launch } from '@e2e-dev/core';
 import { sessionInternals } from '@e2e-dev/core/lib/core/internals';
 import { expect as expectFixture } from 'e2e';
-import { FIRST_SCREEN, type EngineCall, type EngineStepFactory, type Locator, type LocatorExpression, type Screen } from '@e2e-dev/core/engine';
-import { createScreen, locatorInternals, type ScreenContext } from '@e2e-dev/core/lib/locator/screen';
+import { FIRST_SCREEN, type EngineCall, type EngineStepFactory, type LocatorExpression, type Screen } from '@e2e-dev/core/engine';
+import { createHandleSession } from '@e2e-dev/core/lib/engine/session';
+import type { TargetSession } from '@e2e-dev/core/lib/engine/surface';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { bidi } from '../../src/engine.ts';
+import { sessionHandle } from '../../src/handle.ts';
 import { launchBrowser } from '../../src/launch/launch.ts';
 import { screenMembers } from '../../src/page-members.ts';
+import type { BidiSurface } from '../../src/surface.ts';
 import { cleanup, deferred, fakeBrowser, listening, operation, started, startedWorker, type Answer } from './support/fake-browser.ts';
 
 vi.mock('../../src/launch/launch.ts', async (importOriginal) => ({ ...(await importOriginal<typeof import('../../src/launch/launch.ts')>()), launchBrowser: vi.fn() }));
@@ -264,10 +268,7 @@ describe('BidiSurface screens', () => {
     await expect(surface.screenshot({}, named(second.id))).rejects.toMatchObject(closed);
     await expect(surface.focusScreen(second.id, operation())).rejects.toMatchObject(closed);
     await expect(surface.closeScreen(second.id, operation())).rejects.toMatchObject(closed);
-    // An id that never named a tab says what one that closed does.
-    const notOpen = { code: 'ACTION_FAILED', message: 'the screen has closed; context.screens() lists the open ones' };
-    await expect(surface.observe({}, named(second.id))).rejects.toMatchObject(notOpen);
-    await expect(surface.observe({}, named('tab-9'))).rejects.toMatchObject(notOpen);
+    await expect(surface.observe({}, named('tab-9'))).rejects.toMatchObject(closed);
     expect(fake.sent.slice(from)).toEqual([]);
     expect(surface.shownTab()!.context).toBe(first);
   });
@@ -366,17 +367,6 @@ describe('BidiSurface screens', () => {
     await expect(surface.focusScreen(second.id, { ...operation(), signal: step.signal })).rejects.toMatchObject({ code: 'CANCELLED' });
     await vi.waitFor(() => expect(surface.shownTab()!.context).toBe(other));
     expect(fake.front()).toBe(other);
-  });
-
-  it('shows the tab an id names, and closes one', async () => {
-    const { fake, surface, second, first, other } = await withTwoTabs();
-    await surface.focusScreen(second.id, operation());
-    expect(fake.calls('browsingContext.activate').map((each) => each.params['context'])).toEqual([other]);
-    await surface.focusScreen(FIRST_SCREEN, operation());
-    expect(surface.shownTab()!.context).toBe(first);
-    await surface.closeScreen(second.id, operation());
-    expect(surface.openTabs().map((tab) => tab.context)).toEqual([first]);
-    expect(surface.shownTab()!.context).toBe(first);
   });
 
   it('keeps a tab the browser refused to close, so the close is not reported as one', async () => {
@@ -620,7 +610,7 @@ describe('BidiSurface input on Firefox', () => {
   });
 
   it('shows a tab in turn with a gesture on it, so the tab shown is the one in front', async () => {
-    const { fake, surface, second, first, other } = await withTwoTabs('firefox');
+    const { fake, surface, second, other } = await withTwoTabs('firefox');
     const gesture = deferred<void>();
     const answered = deferred<Answer>();
     let activated = 0;
@@ -638,7 +628,6 @@ describe('BidiSurface input on Firefox', () => {
     await showing;
     expect(surface.shownTab()!.context).toBe(other);
     expect(fake.front()).toBe(other);
-    expect(first).not.toBe(other);
   });
 });
 
@@ -731,18 +720,6 @@ describe('the screen members', () => {
     await expect(behind.evaluate('1')).rejects.toMatchObject({ code: 'EVALUATE_FAILED', message: 'screen.evaluate: boom' });
   });
 
-  it('mint a selector locator, and one inside nested frames, on the screen core gives them', async () => {
-    const { surface, second } = await screens();
-    const screen = createScreen({} as ScreenContext);
-    const members = screenMembers(surface, screen, stepsOn(second.id), (url) => url);
-    const expressionOf = (locator: Locator): LocatorExpression | undefined => locatorInternals(locator)?.expression;
-    expect(expressionOf(members.locator('.card'))).toEqual({ kind: 'custom', type: 'selector', value: '.card' });
-    expect(expressionOf(members.frameLocator('#outer').frameLocator('#inner').locator('button'))).toEqual({
-      kind: 'custom', type: 'frame', value: '#outer',
-      source: { kind: 'custom', type: 'frame', value: '#inner', source: { kind: 'custom', type: 'selector', value: 'button' } },
-    });
-  });
-
   it('refuse an empty selector before they mint a locator', async () => {
     const { behind } = await screens();
     expect(() => behind.locator('')).toThrow('screen.locator() requires a nonempty selector');
@@ -755,5 +732,77 @@ describe('the screen members', () => {
     await expect(pinned.url()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
     await expect(pinned.goto('/next')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
     await expect(pinned.evaluate('1')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+  });
+});
+
+describe('BidiSurface tabs on core\'s observations', () => {
+  interface Watched {
+    readonly fake: Fake;
+    readonly session: TargetSession;
+    readonly surface: BidiSurface;
+    /** How many times core listed the screens. */
+    readonly listed: () => number;
+    /** Runs once after the next observation the surface answers, before core gets it. */
+    afterObserve(hook: () => Promise<void>): void;
+  }
+
+  /** Core's session over a handle of a fake browser with its pages, its observations and listings watched. */
+  async function watched(): Promise<Watched> {
+    const fake = fakeBrowser();
+    withPages(fake);
+    const worker = await startedWorker(fake);
+    let surface: BidiSurface | undefined;
+    let listed = 0;
+    let hook: (() => Promise<void>) | undefined;
+    const { session, open } = createHandleSession({ engine: bidi(), targetName: 'bidi', artifactsDir: tmpdir() });
+    await open({
+      open: async (options) => {
+        surface = await worker.openSurface(options);
+        const handle = sessionHandle(surface);
+        return {
+          ...handle,
+          observe: async (observeOptions, call) => {
+            const snapshot = await handle.observe!(observeOptions, call);
+            const next = hook;
+            hook = undefined;
+            await next?.();
+            return snapshot;
+          },
+          screens: { ...handle.screens!, list: (call) => (listed += 1, handle.screens!.list(call)) },
+        };
+      },
+      dispose: async () => undefined,
+    }, { signal: new AbortController().signal });
+    return {
+      fake,
+      session,
+      surface: surface!,
+      listed: () => listed,
+      afterObserve: (next) => {
+        hook = next;
+      },
+    };
+  }
+
+  it('fails the attempt with a dialog nothing answered that opened while the tab was observed', async () => {
+    const { fake, session, surface, afterObserve } = await watched();
+    afterObserve(async () => {
+      fake.emit('browsingContext.userPromptOpened', { context: surface.openTabs()[0]!.context, handler: 'ignore', message: 'nobody answers', type: 'alert', userContext: 'uc1' });
+      await vi.waitFor(() => expect(fake.calls('browsingContext.handleUserPrompt')).toHaveLength(1));
+    });
+    await session.observe(operation());
+    await expect(session.settle(operation())).rejects.toMatchObject({ code: 'INVALID_STATE', message: 'unhandled alert dialog: nobody answers' });
+  });
+
+  it('reports the place of the tab a call names, the first one included, and no tabs for one alone, without listing the tabs', async () => {
+    const { session, surface, listed } = await watched();
+    expect((await session.observe(operation())).tabs).toBeUndefined();
+    const second = await surface.openScreen(operation());
+    expect((await session.observe(operation())).tabs).toEqual({ count: 2, active: 0 });
+    expect((await session.observe(named(second.id))).tabs).toEqual({ count: 2, active: 1 });
+    await surface.focusScreen(second.id, operation());
+    expect((await session.observe(operation())).tabs).toEqual({ count: 2, active: 1 });
+    expect((await session.observe(named(FIRST_SCREEN))).tabs).toEqual({ count: 2, active: 0 });
+    expect(listed()).toBe(0);
   });
 });

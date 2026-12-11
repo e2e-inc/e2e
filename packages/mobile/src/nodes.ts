@@ -660,6 +660,17 @@ function underKeyboard(rect: Rect | undefined, keyboard: Rect | undefined): bool
   return x >= keyboard.x && x <= keyboard.x + keyboard.width && y >= keyboard.y && y <= keyboard.y + keyboard.height;
 }
 
+/** ArkUI can copy an input's contents into its internal controls' labels. Keep their geometry and refs. */
+function withoutInputText(source: RawNode): RawNode {
+  const copy = { ...source };
+  delete copy.value;
+  delete copy.text;
+  delete copy.label;
+  delete copy.contentDescription;
+  delete copy.placeholder;
+  return copy;
+}
+
 /**
  * Projects one snapshot. `mintId` is called once per node in document order,
  * so the surface's id space stays unique across observations. `viewport` is
@@ -702,8 +713,9 @@ export function projectSnapshot(
 
   const keyboard = options.keyboard === undefined ? new Set<number>() : keyboardSide(raw, parents, roots, children, options.keyboard);
   const index: ProjectedNode[] = [];
-  const build = (position: number, parent: ProjectedNode | undefined, parentOnKeyboard: boolean): SemanticNode => {
-    const source = raw[position] as RawNode;
+  const build = (position: number, parent: ProjectedNode | undefined, parentOnKeyboard: boolean, insideArkInput: boolean): SemanticNode => {
+    let source = raw[position] as RawNode;
+    if (insideArkInput) source = withoutInputText(source);
     const id = options.mintId();
     const kind = kindOf(source);
     const onKeyboard =
@@ -715,12 +727,14 @@ export function projectSnapshot(
     const spelled = android || kind !== 'other' ? undefined : reactNativeValue(source.value);
     const role = editableRole(spelled?.role ?? describedRole(source, echoedTexts.has(position)) ?? roleOf(kind, android, containerKind(parent)), source.editable);
     const editable = source.editable === true || (role !== undefined && TEXT_INPUT_ROLES.has(role));
-    const value = showsHint(source, android, editable) ? '' : spelled === undefined ? source.value : spelled.value;
     // iOS names a secure field by class; UIAutomator flags a password
     // `EditText` by attribute, the class being the plain one.
     // ArkUI reports password and plain TextInput controls with the same type.
     const arkInput = options.arkUI === true && (editable || kind === 'text-input' || kind === 'text-area' || kind === 'search');
     const secure = SECURE_KINDS.has(kind) || source.password === true || arkInput;
+    const redactArkInput = options.arkUI === true && secure;
+    if (redactArkInput && !insideArkInput) source = withoutInputText(source);
+    const value = redactArkInput || showsHint(source, android, editable) ? '' : spelled === undefined ? source.value : spelled.value;
     const checked = spelled?.states.checked ?? source.checked ?? checkedOf(role, value);
     const identifier = nonEmpty(source.identifier);
     const kids = children.get(position) ?? [];
@@ -745,7 +759,7 @@ export function projectSnapshot(
       },
     };
     index.push(entry);
-    const childNodes = kids.filter((child) => child !== folded?.child).map((child) => build(child, entry, onKeyboard));
+    const childNodes = kids.filter((child) => child !== folded?.child).map((child) => build(child, entry, onKeyboard, insideArkInput || redactArkInput));
     const covered = !onKeyboard && source.focused !== true && underKeyboard(source.rect, options.keyboard) && childNodes.every((child) => child.states?.hidden === true);
     // An echoing link span takes the disabled state of its `Text`, which
     // React Native sets on the `Text` alone.
@@ -801,7 +815,7 @@ export function projectSnapshot(
   };
   const rootNodes = roots
     .filter((position) => !isSystemBar(raw[position] as RawNode, viewport, () => displayOnly(position)))
-    .map((position) => build(position, undefined, false));
+    .map((position) => build(position, undefined, false, false));
   return { roots: rootNodes, index, viewport, refsGeneration: options.refsGeneration };
 }
 

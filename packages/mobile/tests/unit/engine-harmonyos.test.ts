@@ -61,7 +61,7 @@ describe('local HarmonyOS target', () => {
     await h.open();
     expect(h.fake.methods()).not.toContain('apps.open');
     await h.handle.restart!(operation());
-    expect(h.fake.lastArgs('apps.open')).toEqual({ platform: 'harmonyos', serial: 'HDC-A', app: 'com.example.counter', relaunch: true });
+    expect(h.fake.lastArgs('apps.open')).toEqual({ platform: 'harmonyos', serial: 'HDC-A', app: 'com.example.counter', relaunch: true, snapshot: false });
     expect(h.surface.selection()).toEqual({ platform: 'harmonyos', serial: 'HDC-A' });
     expect(h.fake.methods()).not.toContain('devices.boot');
   });
@@ -93,11 +93,15 @@ describe('local HarmonyOS target', () => {
     expect(decodePng(bytes)).toMatchObject({ width: 2, height: 2 });
   });
 
-  it.each([undefined, 'full'] as const)('masks an ArkUI password input with snapshot %s', async (snapshot) => {
+  it.each([
+    { snapshot: undefined, type: 'TextInput', password: false },
+    { snapshot: 'full', type: 'TextInput', password: false },
+    { snapshot: 'full', type: 'CustomControl', password: true },
+  ] as const)('masks an ArkUI $type with snapshot $snapshot', async ({ snapshot, type, password }) => {
     const h = harness({ platform: 'harmonyos', device: phone.id, snapshot });
     h.fake.respond('devices.list', () => [phone]);
     let generation = 0;
-    const field = { index: 1, parentIndex: 0, depth: 1, type: 'TextInput', value: 'secret-password' };
+    const field = { index: 1, parentIndex: 0, depth: 1, type, password, value: 'secret-password' };
     const root = { index: 0, depth: 0, type: 'Application', rect: { x: 0, y: 0, width: 2, height: 2 } };
     const button = { ref: '@e3', index: 3, parentIndex: 0, depth: 1, type: 'Button', value: 'Continue', rect: { x: 1, y: 1, width: 1, height: 1 } };
     h.fake.respond('capture.snapshot', (args) => {
@@ -106,7 +110,9 @@ describe('local HarmonyOS target', () => {
         refsGeneration: generation,
         nodes: (args as { interactiveOnly?: boolean }).interactiveOnly ? [button] : [
           root,
-          { ...field, rect: { x: 0, y: 0, width: 1, height: 1 } },
+          { ...field, label: field.value, rect: { x: 0, y: 0, width: 1, height: 1 } },
+          { index: 4, parentIndex: 1, depth: 2, type: 'Stack', label: field.value },
+          { index: 5, parentIndex: 4, depth: 3, type: 'Text', value: field.value },
           { index: 2, parentIndex: 0, depth: 1, type: 'Text', value: 'static caption' },
           button,
         ],
@@ -128,6 +134,7 @@ describe('local HarmonyOS target', () => {
     const observation = await h.handle.observe!({ pixels: true }, operation());
     expect(JSON.stringify(observation.root)).toContain('static caption');
     expect(JSON.stringify(treeOnly.root)).toContain('static caption');
+    expect(JSON.stringify(treeOnly.root)).not.toContain(field.value);
     expect(JSON.stringify(observation.root)).not.toContain(field.value);
     expect(observation.maskedRegionCount).toBe(1);
     const target = observation.root.children!.flatMap((node) => [node, ...(node.children ?? [])]).find((node) => node.name === 'Continue')!;

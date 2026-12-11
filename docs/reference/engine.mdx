@@ -672,7 +672,7 @@ export interface EngineWorker<Extension extends AnyEngineExtension = AnyEngineEx
 | `worker` | This worker's entry of `prepare`'s `workers`. A replacement worker gets the same one. Absent when `prepare` returned none. |
 | `headed` | Whether the run asked for a visible surface (`--headed`). |
 | `signal` | Aborts on interrupt and when `start` exceeds the launch timeout; `start` must stop promptly. |
-| `onEvent` | Reports one line of progress as `{ type: 'notice', message }`. The runner streams it as a `notice` run event, prefixed with the target, to the reporter and every host sink. Use it for a fact that only exists once the worker is up, such as the URL a hosted browser can be watched at. The line is shown as is, so keep tokens and other secrets out of it. |
+| `onEvent` | Reports one line of progress as `{ type: 'notice', message }`. The runner streams it as a `notice` run event that names the target, to the reporter and every host sink. In `e2e run` the line starts with the worker's slot, as in `worker 1: booted`. Use it for a fact that only exists once the worker is up, such as the URL a hosted browser can be watched at. The line is shown as is, so keep tokens and other secrets out of it. |
 
 #### `open`
 
@@ -748,7 +748,7 @@ export type EngineEvent =
 
 | Event | Reports |
 | --- | --- |
-| `notice` | One line of progress, such as a device lease. It goes where `start`'s notices go, prefixed with the target, and is redacted with the session's secrets first. |
+| `notice` | One line of progress, such as a device lease. It goes where `start`'s notices go, with the same worker prefix in `e2e run`, and is redacted with the session's secrets first. |
 | `console` | A line of the app's console. |
 | `pageError` | An error nothing in the app caught. |
 | `network` | A request that failed (`error`) or received an error status. The app log shows the method, URL, and error or status, including the HTTP reason phrase (`statusText`) when present. Statuses from 400 are warnings. Statuses from 500 and failed requests are errors. |
@@ -848,6 +848,7 @@ surface under test.
 | `viewport` | `ViewportSize` |
 | [`truncated`](#truncated-trees) | `boolean` |
 | `keyboardVisible` | `boolean` |
+| `screens` | `{ count, active }` |
 | [`treeUnavailable`](#pixel-fallback) | `true` |
 | `pixels` | `ObservationPixels` |
 | `maskedRegionCount` | `number` |
@@ -855,8 +856,16 @@ surface under test.
 Return the surface as it is right now. The runner mints the revision and
 stamps it onto every ref; it also owns secret redaction and the observation
 byte budget. A valid empty tree may have a childless root and include
-`pixels`. The harness reads open tabs from [`screens.list`](#screens), not
-from the snapshot.
+`pixels`.
+
+`screens` is optional. A multi-screen engine sets it when two or more
+screens are open: `count`, and `active`, the zero-based place of the screen
+`root` reads in the order [`screens.list`](#screens) gives them. Leave it out
+with one screen open; a single-screen engine, such as mobile, never sets it.
+The harness never lists screens to fill it in, so an engine that declares
+the `screens` group and leaves this out still gives the model `switch_tab`
+and `close_tab`, but no `tab N of M` line and no note that a tab opened.
+Available from `e2e` 0.27.0.
 
 `maskedRegionCount` is the number of regions masked in the screenshot; the
 harness checks that it covers every secure node. An engine asked for pixels
@@ -873,6 +882,7 @@ export interface EngineSnapshot {
   readonly viewport: ViewportSize;
   readonly truncated?: boolean;
   readonly keyboardVisible?: boolean;
+  readonly screens?: { readonly count: number; readonly active: number };
   readonly treeUnavailable?: true;
   readonly pixels?: ObservationPixels;
   readonly maskedRegionCount?: number;

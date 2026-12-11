@@ -4,9 +4,10 @@ import { obj } from '@e2e-dev/core/engine';
 import type { SlotBinding } from '../../src/bindings.ts';
 import { createFakeClient } from '../helpers/fake-client.ts';
 
-const created = vi.hoisted(() => vi.fn());
+const { created, ensured } = vi.hoisted(() => ({ created: vi.fn(), ensured: vi.fn(async () => {}) }));
 vi.mock('agent-device', async (original) => ({
   ...await original<typeof import('agent-device')>(),
+  ensureDaemon: ensured,
   createAgentDeviceClient: (config: unknown) => { created(config); return createFakeClient({ 'devices.list': () => [] }).client; },
 }));
 afterEach(() => { vi.unstubAllEnvs(); vi.clearAllMocks(); });
@@ -45,5 +46,7 @@ it('resolves HarmonyOS inventory on this host when an ambient remote daemon is c
     runId: 'run', targetName: 'phone', projectRoot: '/project', app: { declared: { bundleId: 'counter' } },
     maxWorkers: 1, headed: false, signal: new AbortController().signal, onEvent() {},
   })).rejects.toThrow(/No connected HarmonyOS phone/);
+  expect(ensured).toHaveBeenCalledTimes(1);
+  expect(ensured.mock.invocationCallOrder[0]!).toBeLessThan(created.mock.invocationCallOrder[0]!);
   expect(created).toHaveBeenCalledWith(expect.objectContaining({ daemonBaseUrl: '', daemonAuthToken: '', daemonTransport: 'auto' }));
 });
