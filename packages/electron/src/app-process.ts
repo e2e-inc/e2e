@@ -409,7 +409,9 @@ export class AppProcess {
       navigatedTo(url);
     });
     const { touchscreen } = this.options;
-    followOtherRenderers(page, session, browser, touchscreen);
+    followOtherRenderers(page, session, browser, touchscreen, (cause) => {
+      log({ type: 'system', level: 'error', text: `a frame of another site does not emulate a touchscreen: ${cause instanceof Error ? cause.message : String(cause)}` });
+    });
     // Sent before the window is let go, so its first document already reads as one on a touchscreen.
     const touch = touchscreen ? emulateTouch(session) : undefined;
     // The window was held for the scripts (`watch`).

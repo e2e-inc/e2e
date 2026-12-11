@@ -189,8 +189,9 @@ handlers. Pages read `navigator.maxTouchPoints` as `1`.
   `secondaryTap()`, and [`context.mouse`](#mouse) stay mouse input, so one
   test can use both.
 - Touch input doesn't move the mouse pointer.
-- A swipe stops where the finger lifts. With `momentum: 'fast'` the content
-  keeps scrolling after the lift.
+- A swipe with a `direction` stops where the finger lifts. With
+  `momentum: 'fast'` the content keeps scrolling after the lift.
+  `screen.swipe({ from, to })` can also leave it scrolling.
 - A touch `dragTo()` doesn't start HTML drag and drop
   (`draggable="true"`). Drag with `context.mouse` for that.
 
@@ -198,6 +199,7 @@ handlers. Pages read `navigator.maxTouchPoints` as `1`.
 | --- | --- |
 | `INVALID_CONFIG` | A value that is not `true` or `false`. |
 | `NOT_ACTIONABLE` | A swipe has less than 12 pixels of room on screen in its direction. |
+| `NOT_ACTIONABLE` | A swipe on an element would start where another element covers it. |
 
 #### The app under test
 

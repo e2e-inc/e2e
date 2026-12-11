@@ -27,10 +27,23 @@ const PAGE = `<title>Touch</title>
   }
 </script>`;
 
-const MAIN = `const { app, BrowserWindow } = require('electron');
+// A list whose centre is clear, and a bar over its lower part, where a swipe down puts the finger first.
+const COVERED_PAGE = `<title>Covered</title>
+<style>body { margin: 0 } #wrap { position: relative } #feed { height: 150px; overflow: auto } #bar { position: absolute; bottom: 0; width: 100%; height: 50px }</style>
+<div id="wrap"><div id="feed" role="list" aria-label="Feed"><div style="height: 2000px">Rows</div></div><div id="bar">Bar</div></div>
+<script>
+  globalThis.log = [];
+  document.addEventListener('touchstart', () => log.push('touchstart'), { capture: true, passive: true });
+</script>`;
+
+function mainOf(page: string): string {
+  return `const { app, BrowserWindow } = require('electron');
 app.on('window-all-closed', () => undefined);
-app.whenReady().then(() => new BrowserWindow({ show: false, width: 500, height: 400 }).loadURL('data:text/html,' + encodeURIComponent(${JSON.stringify(PAGE)})));
+app.whenReady().then(() => new BrowserWindow({ show: false, width: 500, height: 400 }).loadURL('data:text/html,' + encodeURIComponent(${JSON.stringify(page)})));
 `;
+}
+
+const MAIN = mainOf(PAGE);
 
 // The page is on 127.0.0.1 and its frame on localhost: another site, which Chromium puts in another renderer.
 const FRAMED_MAIN = `const { app, BrowserWindow } = require('electron');
@@ -144,6 +157,12 @@ describe('electron({ touchscreen: true })', () => {
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect(await scrolled()).toBe(after);
     expect(await heard()).toEqual(['pointerdown:touch:list', 'touchstart::list', 'touchend::list']);
+  });
+
+  it('refuses a swipe that would start where another element covers the list, before the finger goes down', async () => {
+    const { handle, find, heard } = await launch(true, mainOf(COVERED_PAGE));
+    await expect(handle.perform!(await find('list', 'Feed'), { kind: 'swipe', direction: 'down' }, callOf(undefined, 2_000))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+    expect(await heard()).toEqual([]);
   });
 
   it('holds a long press and drags with a finger', async () => {

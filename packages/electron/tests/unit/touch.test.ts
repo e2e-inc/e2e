@@ -57,8 +57,9 @@ type Command = { readonly id: number; readonly method: string; readonly params: 
  * A page's session whose browser the test plays: the commands sent, and a way
  * to send an event or an answer back. A frame of another site attaches as `F1`.
  */
-function frameHost(touchscreen: boolean): { readonly sent: Command[]; readonly frameSent: () => string[]; receive(message: object): void } {
+function frameHost(touchscreen: boolean): { readonly sent: Command[]; readonly failures: unknown[]; readonly frameSent: () => string[]; receive(message: object): void } {
   const sent: Command[] = [];
+  const failures: unknown[] = [];
   let onMessage: (message: string) => void = () => undefined;
   const connection = new Connection({
     send: (message) => void sent.push(JSON.parse(message) as Command),
@@ -69,9 +70,10 @@ function frameHost(touchscreen: boolean): { readonly sent: Command[]; readonly f
     close: () => undefined,
   });
   const page = { navigatedInChildFrame: () => undefined } as unknown as PageTarget;
-  followOtherRenderers(page, connection.session('P1'), connection, touchscreen);
+  followOtherRenderers(page, connection.session('P1'), connection, touchscreen, (cause) => failures.push(cause));
   return {
     sent,
+    failures,
     frameSent: () => sent.filter((command) => command.sessionId === 'F1').map((command) => command.method),
     receive: (message) => onMessage(JSON.stringify(message)),
   };
@@ -128,6 +130,17 @@ describe('a touchscreen', () => {
   it('cancels a long press the step timeout cuts short, so the app reads no tap', async () => {
     const { window, sent } = windowOf();
     await expect(at(window, { kind: 'longPress', durationMs: 5_000 }, true, call(300))).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+    expect(kinds(sent)).toEqual(['TouchEvent touchStart', 'TouchEvent touchCancel']);
+  });
+
+  it('cancels a long press that wakes up past the step timeout, so the app reads no tap', async () => {
+    const { window, sent } = windowOf();
+    // Blocks the event loop past the timeout while the finger is down, so the hold ends after the deadline.
+    setTimeout(() => {
+      const until = performance.now() + 400;
+      while (performance.now() < until);
+    }, 20);
+    await expect(at(window, { kind: 'longPress', durationMs: 100 }, true, call(300))).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
     expect(kinds(sent)).toEqual(['TouchEvent touchStart', 'TouchEvent touchCancel']);
   });
 
@@ -204,12 +217,22 @@ describe('a touchscreen in a frame of another site', () => {
     await expect.poll(frameSent).toEqual(['Target.setAutoAttach', 'Page.enable', 'Emulation.setTouchEmulationEnabled', 'Runtime.runIfWaitingForDebugger']);
   });
 
-  it('lets the frame run when it fails to read as a touchscreen', async () => {
-    const { sent, frameSent, receive } = frameHost(true);
+  it('lets a frame that closed run, and reports nothing', async () => {
+    const { sent, failures, frameSent, receive } = frameHost(true);
     receive(ATTACHED_FRAME);
     const emulation = sent.find((command) => command.method === 'Emulation.setTouchEmulationEnabled');
     receive({ id: emulation?.id, error: { code: -32000, message: 'Target closed' } });
     await expect.poll(frameSent).toContain('Runtime.runIfWaitingForDebugger');
+    expect(failures).toEqual([]);
+  });
+
+  it('lets the frame run when it fails to read as a touchscreen, and reports the failure', async () => {
+    const { sent, failures, frameSent, receive } = frameHost(true);
+    receive(ATTACHED_FRAME);
+    const emulation = sent.find((command) => command.method === 'Emulation.setTouchEmulationEnabled');
+    receive({ id: emulation?.id, error: { code: -32601, message: 'Method not found' } });
+    await expect.poll(frameSent).toContain('Runtime.runIfWaitingForDebugger');
+    expect(failures).toEqual([expect.objectContaining({ message: 'Emulation.setTouchEmulationEnabled: Method not found' })]);
   });
 
   it('holds no frame when the target emulates no touchscreen', () => {

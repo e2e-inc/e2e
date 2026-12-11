@@ -488,7 +488,7 @@ async function swipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
   // The layout can change after the wait for actionability read the box.
   const box = await contentBox(step);
   if (box === undefined) throw notActionable('the element has no box on screen to swipe');
-  if (step.context.touchscreen) await touchSwipe(step.budget, step.window, point, action, box);
+  if (step.context.touchscreen) await touchSwipe(step.budget, step.window, point, action, box, step);
   else await swipe(step.budget, step.window, point, box, action);
 }
 
@@ -582,7 +582,7 @@ async function touchLongPress(budget: Budget, window: AppWindow, at: ViewportPoi
   try {
     await sleep(held, budget.operation.signal);
     if (held < durationMs) throw new EngineError('OPERATION_TIMEOUT', `the touch was cancelled after ${Math.round(held)}ms of ${durationMs}ms: the step's timeout ran out`, { retryable: false });
-    await touchscreen.end();
+    await budget.send(() => touchscreen.end());
   } catch (cause) {
     await touchscreen.cancel().catch(() => undefined);
     throw cause;
@@ -628,10 +628,11 @@ async function touchDrag(budget: Budget, window: AppWindow, from: ViewportPoint,
  * finger moves the other way, a share of the box by momentum. On a `box` (a
  * node's, or the window's) the path is centred on `at` and kept in the part
  * of the box on screen; with no box it starts at `at` and travels a share of
- * the window. A path too short for Chromium to read as a pan fails before
- * the finger goes down. Then a frame, for the app to render the scroll.
+ * the window. A path too short for Chromium to read as a pan, or one that
+ * starts off `node` (something covers it there), fails before the finger
+ * goes down. Then a frame, for the app to render the scroll.
  */
-async function touchSwipe(budget: Budget, window: AppWindow, at: ViewportPoint, action: { readonly direction: ScrollDirection; readonly momentum?: Momentum }, box?: Box): Promise<void> {
+async function touchSwipe(budget: Budget, window: AppWindow, at: ViewportPoint, action: { readonly direction: ScrollDirection; readonly momentum?: Momentum }, box?: Box, node?: WaitTarget): Promise<void> {
   const viewport = await window.page.evaluate(viewportSize);
   const area = box === undefined ? { x: 0, y: 0, ...viewport } : clip(box, viewport.width, viewport.height);
   if (area === undefined) throw notActionable('the element has no box on screen to swipe');
@@ -645,6 +646,10 @@ async function touchSwipe(budget: Budget, window: AppWindow, at: ViewportPoint, 
   const from = inside({ x: at.x - dx * lead, y: at.y - dy * lead });
   const to = inside({ x: at.x + dx * (travel - lead), y: at.y + dy * (travel - lead) });
   if (Math.hypot(to.x - from.x, to.y - from.y) < MIN_TOUCH_SWIPE_PX) throw notActionable(`there is no room on screen to swipe ${direction} from there`);
+  if (node !== undefined) {
+    const hit = await node.devtools.callOn(window.page, node.backendNodeId, 'hitTest', from.x, from.y);
+    if (!hit.ok) throw notActionable(`the swipe cannot start on the element: ${hit.reason}`);
+  }
   await touchDrag(budget, window, from, () => Promise.resolve(to), undefined, momentum === 'fast' ? undefined : SWIPE_SETTLE_MS);
   await window.page.evaluate(nextFrame);
 }

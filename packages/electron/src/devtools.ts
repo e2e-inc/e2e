@@ -6,7 +6,7 @@
 
 import { READER_INIT_SCRIPTS, readSemanticsFunction, REGISTRY_KEY, type RawObservedNode, type SemanticMode } from '@e2e-dev/dom';
 import type { Connection, Session } from './cdp/connection.ts';
-import { stale } from './errors.ts';
+import { closedWindow, stale } from './errors.ts';
 import { activeUnder, nodeOp, queryAll, type NodeOps } from './in-page/node-ops.ts';
 import { thrown, WORLD_NAME, type PageTarget } from './page.ts';
 import { DomSnapshot } from './snapshot.ts';
@@ -119,19 +119,22 @@ export async function emulateTouch(session: Session): Promise<void> {
  * such frame is attached on a session of its own as it appears, and so are
  * the frames of other sites inside it. With `touchscreen`, each new frame is
  * held before its first document runs a script until it emulates a
- * touchscreen, as its page does, and let go even when that fails.
+ * touchscreen, as its page does, and let go even when that fails. A failure
+ * other than the frame going away goes to `touchFailed`.
  */
-export function followOtherRenderers(page: PageTarget, parent: Session, browser: Connection, touchscreen: boolean): void {
+export function followOtherRenderers(page: PageTarget, parent: Session, browser: Connection, touchscreen: boolean, touchFailed: (cause: unknown) => void): void {
   parent.on('Target.attachedToTarget', ({ sessionId, targetInfo }) => {
     if (targetInfo.type !== 'iframe') return;
     const frame = browser.session(sessionId);
     frame.on('Page.frameNavigated', () => page.navigatedInChildFrame());
     frame.on('Page.navigatedWithinDocument', () => page.navigatedInChildFrame());
-    followOtherRenderers(page, frame, browser, touchscreen);
+    followOtherRenderers(page, frame, browser, touchscreen, touchFailed);
     frame.send('Page.enable').catch(() => undefined);
     if (touchscreen) {
       emulateTouch(frame)
-        .catch(() => undefined)
+        .catch((cause: unknown) => {
+          if (!closedWindow(cause)) touchFailed(cause);
+        })
         .finally(() => frame.send('Runtime.runIfWaitingForDebugger').catch(() => undefined));
     }
   });
