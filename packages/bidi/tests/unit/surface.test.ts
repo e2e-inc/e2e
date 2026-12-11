@@ -120,7 +120,7 @@ describe('BidiSurface handles', () => {
     fake.answers.set('script.addPreloadScript', () => stalled.promise);
     vi.mocked(launchBrowser).mockResolvedValue(fake.browser);
     const controller = new AbortController();
-    const starting = BidiWorker.start(resolveOptions({}), { projectRoot: process.cwd(), app: { declared: {} }, headed: false, signal: controller.signal, onEvent: () => undefined });
+    const starting = BidiWorker.start(resolveOptions({ executablePath: process.execPath }), { projectRoot: process.cwd(), app: { declared: {} }, headed: false, signal: controller.signal, onEvent: () => undefined });
     await vi.waitFor(() => expect(fake.calls('script.addPreloadScript').length).toBeGreaterThan(0));
     controller.abort(new Error('cancelled'));
     await expect(starting).rejects.toMatchObject({ code: 'CANCELLED' });
