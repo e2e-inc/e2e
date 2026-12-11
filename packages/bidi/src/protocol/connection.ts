@@ -109,6 +109,11 @@ export class BidiConnection {
     return this.send(method as BidiMethod, params as never);
   }
 
+  /** Calls `handler` for each vendor-extension event named `event` (such as `goog:cdp.Fetch.authRequired`) until the returned function is called. */
+  onExtension(event: `${string}:${string}`, handler: (params: unknown) => void): () => void {
+    return this.on(event as BidiEventName, handler as never);
+  }
+
   /** Calls `handler` once, when the transport closes. */
   onClose(handler: (reason: string | undefined) => void): () => void {
     if (this.isClosed) {

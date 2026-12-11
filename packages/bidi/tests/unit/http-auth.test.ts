@@ -5,24 +5,29 @@ import { resolveOptions, type BidiOptions } from '../../src/options.ts';
 import type { BidiConnection } from '../../src/protocol/connection.ts';
 
 /** A connection that records commands, answers addIntercept with numbered ids, and lets a test emit events. */
-function fakeConnection() {
+function fakeConnection(options: { readonly rejectCdp?: boolean } = {}) {
   const sent: { method: string; params: Record<string, unknown> }[] = [];
   const handlers = new Map<string, Set<(params: unknown) => void>>();
   let intercepts = 0;
+  const on = (event: string, handler: (params: unknown) => void) => {
+    let set = handlers.get(event);
+    if (set === undefined) {
+      set = new Set();
+      handlers.set(event, set);
+    }
+    set.add(handler);
+    return () => set.delete(handler);
+  };
   const connection = {
     send: (method: string, params: Record<string, unknown>) => {
       sent.push({ method, params });
+      if (options.rejectCdp && method === 'session.subscribe' && Array.isArray(params['events']) && params['events'].some((e) => String(e).startsWith('goog:cdp.'))) {
+        return Promise.reject(new Error('invalid argument'));
+      }
       return Promise.resolve(method === 'network.addIntercept' ? { intercept: `i${(intercepts += 1)}` } : {});
     },
-    on: (event: string, handler: (params: unknown) => void) => {
-      let set = handlers.get(event);
-      if (set === undefined) {
-        set = new Set();
-        handlers.set(event, set);
-      }
-      set.add(handler);
-      return () => set.delete(handler);
-    },
+    on,
+    onExtension: on,
   } as unknown as BidiConnection;
   const emit = async (event: string, params: unknown): Promise<void> => {
     for (const handler of Array.from(handlers.get(event) ?? [])) handler(params);
@@ -38,12 +43,14 @@ const request = (
   headers: { name: string; value: { type: 'string'; value: string } }[] = [],
   context = 'tab',
   redirectCount = 0,
+  response: { status?: number; headers?: { name: string; value: { type: 'string'; value: string } }[] } | null = { status: 401, headers: [] },
 ) => ({
   context,
   isBlocked: true,
   intercepts,
   redirectCount,
   request: { request: id, url, headers },
+  ...(response === null ? {} : { response }),
 });
 
 /** A request's hop as `beforeRequestSent` reports it to a subscriber that holds no intercept for it. */
@@ -264,6 +271,55 @@ describe('HttpCredentials', () => {
       { request: 'r2', action: 'provideCredentials', credentials: { type: 'password', username: 'preview', password: 'pw' } },
       { request: 'r3', action: 'cancel' },
       { request: 'r4', action: 'cancel' },
+    ]);
+  });
+
+  it('fails closed on proxy 407 and ambiguous authRequired challenges, and uses CDP source on Chromium', async () => {
+    for (const refusesUnanswered of [false, true]) {
+      const { sent, connection, emit } = fakeConnection({ rejectCdp: true });
+      const credentials = new HttpCredentials({}, ownerFor({ username: 'preview', password: 'pw' }), refusesUnanswered);
+      credentials.init('http://127.0.0.1:3000');
+      await credentials.attach(connection);
+      await credentials.enableBasicAuth(connection);
+      sent.length = 0;
+
+      // Proxy 407 challenge for an allowed app URL must never receive app.basicAuth.
+      await emit('network.authRequired', request('r-proxy', 'http://127.0.0.1:3000/private', ['i1'], [], 'tab', 0, { status: 407, headers: [{ name: 'Proxy-Authenticate', value: { type: 'string', value: 'Basic realm="proxy"' } }] }));
+      // Ambiguous challenge status without CDP auth source must fail closed immediately.
+      await emit('network.authRequired', request('r-ambiguous', 'http://127.0.0.1:3000/private', ['i1'], [], 'tab', 0, { status: -1, headers: [] }));
+      await emit('network.authRequired', request('r-missing', 'http://127.0.0.1:3000/private', ['i1'], [], 'tab', 0, null));
+      // Even a 401 carrying Proxy-Authenticate fails closed.
+      await emit('network.authRequired', request('r-mixed', 'http://127.0.0.1:3000/private', ['i1'], [], 'tab', 0, { status: 401, headers: [{ name: 'Proxy-Authenticate', value: { type: 'string', value: 'Basic realm="proxy"' } }] }));
+
+      const expectedAction = refusesUnanswered ? 'cancel' : 'default';
+      expect(sent.map(({ params }) => params)).toEqual([
+        { request: 'r-proxy', action: expectedAction },
+        { request: 'r-ambiguous', action: expectedAction },
+        { request: 'r-missing', action: expectedAction },
+        { request: 'r-mixed', action: expectedAction },
+      ]);
+    }
+
+    // Chromium path: status -1 resolved via goog:cdp.Fetch.authRequired source ('Server' vs 'Proxy').
+    const { sent, connection, emit } = fakeConnection();
+    const credentials = new HttpCredentials({}, ownerFor({ username: 'preview', password: 'pw' }));
+    credentials.init('http://127.0.0.1:3000');
+    await credentials.attach(connection);
+    await credentials.enableBasicAuth(connection);
+    sent.length = 0;
+
+    await emit('goog:cdp.Fetch.requestPaused', { event: 'Fetch.requestPaused', params: { requestId: 'fetch-1', networkId: 'r-server' } });
+    await emit('network.authRequired', request('r-server', 'http://127.0.0.1:3000/private', ['i1'], [], 'tab', 0, { status: -1, headers: [] }));
+    expect(sent).toEqual([]);
+    await emit('goog:cdp.Fetch.authRequired', { event: 'Fetch.authRequired', params: { requestId: 'fetch-1', authChallenge: { source: 'Server', origin: 'http://127.0.0.1:3000' } } });
+
+    await emit('goog:cdp.Fetch.requestPaused', { event: 'Fetch.requestPaused', params: { requestId: 'fetch-2', networkId: 'r-proxy-cdp' } });
+    await emit('network.authRequired', request('r-proxy-cdp', 'http://127.0.0.1:3000/private', ['i1'], [], 'tab', 0, { status: -1, headers: [] }));
+    await emit('goog:cdp.Fetch.authRequired', { event: 'Fetch.authRequired', params: { requestId: 'fetch-2', authChallenge: { source: 'Proxy', origin: 'http://proxy.internal:8080' } } });
+
+    expect(sent.map(({ params }) => params)).toEqual([
+      { request: 'r-server', action: 'provideCredentials', credentials: { type: 'password', username: 'preview', password: 'pw' } },
+      { request: 'r-proxy-cdp', action: 'default' },
     ]);
   });
 });

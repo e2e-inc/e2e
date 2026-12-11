@@ -48,6 +48,12 @@ interface Hop {
   readonly redirectCount: number;
 }
 
+/** A blocked `network.authRequired` challenge waiting briefly for Chromium's `goog:cdp.Fetch.authRequired` source (`Server` vs `Proxy`). */
+interface PendingAuth {
+  readonly timer: ReturnType<typeof setTimeout>;
+  resolve(source: 'Server' | 'Proxy' | 'unknown'): void;
+}
+
 /** The credential options as `bidi()` takes them (matching `WebOptions` in `@e2e-dev/web`). */
 export interface CredentialOptions {
   /**
@@ -171,6 +177,14 @@ export class HttpCredentials {
   private readonly intercepts = new Set<string>();
   /** Listeners registered on the current browser connection. */
   private stops: (() => void)[] = [];
+  /** Maps Chromium CDP Fetch `requestId` to BiDi `networkId` (request id) while a request is active. */
+  private readonly fetchToNetwork = new Map<string, string>();
+  /** Reverse map from BiDi request id to CDP Fetch ids so `clearRequest` leaves no stale entries. */
+  private readonly networkToFetch = new Map<string, Set<string>>();
+  /** CDP auth challenge sources observed before their corresponding `network.authRequired` event. */
+  private readonly cdpAuthSource = new Map<string, 'Server' | 'Proxy' | 'unknown'>();
+  /** Ambiguous `network.authRequired` events awaiting their companion `goog:cdp.Fetch.authRequired` event on Chromium. */
+  private readonly pendingAuth = new Map<string, PendingAuth>();
   /** Whether a handle on this worker has opened with `app.basicAuth`, so a relaunched browser installs the auth intercept too. */
   private basicAuthEnabled = false;
   /** Whether the `authRequired` intercept and hop listeners are installed on the current browser. */
@@ -238,14 +252,8 @@ export class HttpCredentials {
    * resolves with what stops following them.
    */
   async attach(connection: BidiConnection): Promise<() => void> {
-    this.stopListeners();
-    this.intercepts.clear();
-    this.hops.clear();
-    this.answered.clear();
-    this.authInstalled = false;
-    this.installingAuth = undefined;
+    this.resetConnectionState();
     this.attachedConnection = connection;
-
     const sendsHeaders = this.options.headers !== undefined && this.origins.size > 0;
     const installsAuth = this.refusesUnanswered || (this.basicAuthEnabled && this.origins.size > 0);
     if (sendsHeaders) {
@@ -266,12 +274,7 @@ export class HttpCredentials {
     return () => {
       if (this.attachedConnection !== connection) return;
       this.attachedConnection = undefined;
-      this.stopListeners();
-      this.intercepts.clear();
-      this.hops.clear();
-      this.answered.clear();
-      this.authInstalled = false;
-      this.installingAuth = undefined;
+      this.resetConnectionState();
     };
   }
 
@@ -297,6 +300,15 @@ export class HttpCredentials {
     await connection.send('session.subscribe', {
       events: ['network.authRequired', 'network.beforeRequestSent', 'network.responseCompleted', 'network.fetchError'],
     });
+    let hasCdpAuth = false;
+    try {
+      // Chromium's mapper emits `network.authRequired` with `status: -1` before CDP has a response status;
+      // subscribing to the underlying CDP Fetch events lets us distinguish origin (`Server`) from proxy (`Proxy`) challenges.
+      await connection.send('session.subscribe', { events: ['goog:cdp.Fetch.requestPaused', 'goog:cdp.Fetch.authRequired'] });
+      hasCdpAuth = true;
+    } catch {
+      // Firefox has no `goog:cdp.*` events and reports real 401/407 statuses on `network.authRequired`.
+    }
     const urlPatterns = [...this.origins].map(originPattern);
     const { intercept } = this.refusesUnanswered
       ? await connection.send('network.addIntercept', { phases: ['authRequired'] })
@@ -304,6 +316,39 @@ export class HttpCredentials {
     if (this.attachedConnection !== connection) return;
     this.intercepts.add(intercept);
     this.authInstalled = true;
+    if (hasCdpAuth) {
+      this.stops.push(
+        connection.onExtension('goog:cdp.Fetch.requestPaused', (raw) => {
+          const params = cdpEventParams(raw);
+          if (typeof params?.['requestId'] !== 'string') return;
+          const fetchId = params['requestId'];
+          const networkId = typeof params['networkId'] === 'string' ? params['networkId'] : fetchId;
+          this.fetchToNetwork.set(fetchId, networkId);
+          let ids = this.networkToFetch.get(networkId);
+          if (ids === undefined) {
+            ids = new Set();
+            this.networkToFetch.set(networkId, ids);
+          }
+          ids.add(fetchId);
+        }),
+        connection.onExtension('goog:cdp.Fetch.authRequired', (raw) => {
+          const params = cdpEventParams(raw);
+          if (typeof params?.['requestId'] !== 'string') return;
+          const requestId = this.fetchToNetwork.get(params['requestId']) ?? params['requestId'];
+          const challenge = isRecord(params['authChallenge']) ? params['authChallenge'] : undefined;
+          const source: 'Server' | 'Proxy' | 'unknown' =
+            challenge?.['source'] === 'Server' ? 'Server' : challenge?.['source'] === 'Proxy' ? 'Proxy' : 'unknown';
+          const pending = this.pendingAuth.get(requestId);
+          if (pending !== undefined) {
+            this.pendingAuth.delete(requestId);
+            clearTimeout(pending.timer);
+            pending.resolve(source);
+          } else {
+            this.cdpAuthSource.set(requestId, source);
+          }
+        }),
+      );
+    }
     this.stops.push(
       connection.on('network.beforeRequestSent', (event) => {
         this.hops.set(event.request.request, { url: event.request.url, redirectCount: event.redirectCount ?? 0 });
@@ -311,8 +356,45 @@ export class HttpCredentials {
       connection.on('network.authRequired', (event) => {
         if (!event.isBlocked || !this.onlyOurs(event.intercepts)) return;
         const owner = this.resolveRequest(event);
-        const answer = owner.own ? this.answer(event.request.request, this.hopOf(event), owner.basicAuth) : this.unanswered();
-        void connection.send('network.continueWithAuth', { request: event.request.request, ...answer }).catch(() => undefined);
+        const requestId = event.request.request;
+        const hop = this.hopOf(event);
+        const respond = (verifiedOrigin: boolean): void => {
+          const answer = owner.own && verifiedOrigin ? this.answer(requestId, hop, owner.basicAuth) : this.unanswered();
+          void connection.send('network.continueWithAuth', { request: requestId, ...answer }).catch(() => undefined);
+        };
+        const classification = classifyAuthChallenge(event.response);
+        if (classification === 'origin') {
+          this.cdpAuthSource.delete(requestId);
+          respond(true);
+          return;
+        }
+        if (classification === 'non-origin' || !hasCdpAuth || !owner.own || owner.basicAuth === undefined) {
+          this.cdpAuthSource.delete(requestId);
+          respond(false);
+          return;
+        }
+        const knownSource = this.cdpAuthSource.get(requestId);
+        if (knownSource !== undefined) {
+          this.cdpAuthSource.delete(requestId);
+          respond(knownSource === 'Server');
+          return;
+        }
+        // Chromium's `mitt` emitter delivers `network.authRequired` immediately before `goog:cdp.Fetch.authRequired`.
+        // Wait briefly for the companion CDP event; fail closed if it never arrives.
+        const previous = this.pendingAuth.get(requestId);
+        if (previous !== undefined) {
+          clearTimeout(previous.timer);
+          this.pendingAuth.delete(requestId);
+        }
+        const timer = setTimeout(() => {
+          if (this.pendingAuth.get(requestId)?.timer !== timer) return;
+          this.pendingAuth.delete(requestId);
+          respond(false);
+        }, CDP_AUTH_SOURCE_TIMEOUT_MS);
+        this.pendingAuth.set(requestId, {
+          timer,
+          resolve: (source) => respond(source === 'Server'),
+        });
       }),
       connection.on('network.responseCompleted', (event) => {
         if (event.response.status < 300 || event.response.status >= 400) this.clearRequest(event.request.request);
@@ -323,9 +405,35 @@ export class HttpCredentials {
     );
   }
 
+  /** Resets all connection-scoped listeners, intercepts, and auth bookkeeping. */
+  private resetConnectionState(): void {
+    this.stopListeners();
+    this.intercepts.clear();
+    this.hops.clear();
+    this.answered.clear();
+    this.fetchToNetwork.clear();
+    this.networkToFetch.clear();
+    this.cdpAuthSource.clear();
+    for (const pending of this.pendingAuth.values()) clearTimeout(pending.timer);
+    this.pendingAuth.clear();
+    this.authInstalled = false;
+    this.installingAuth = undefined;
+  }
+
   /** Clears redirect-hop and answered-challenge bookkeeping for a finished request. */
   private clearRequest(request: string): void {
     this.hops.delete(request);
+    this.cdpAuthSource.delete(request);
+    const pending = this.pendingAuth.get(request);
+    if (pending !== undefined) {
+      clearTimeout(pending.timer);
+      this.pendingAuth.delete(request);
+    }
+    const fetchIds = this.networkToFetch.get(request);
+    if (fetchIds !== undefined) {
+      for (const fetchId of fetchIds) this.fetchToNetwork.delete(fetchId);
+      this.networkToFetch.delete(request);
+    }
     for (const key of this.answered) {
       if (key.startsWith(`${request} `)) this.answered.delete(key);
     }
@@ -371,4 +479,25 @@ export class HttpCredentials {
 /** True for a plain object. */
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** How long an ambiguous Chromium `network.authRequired` waits for `goog:cdp.Fetch.authRequired` before failing closed. */
+const CDP_AUTH_SOURCE_TIMEOUT_MS = 500;
+
+/** Extracts the inner CDP `params` object from a `goog:cdp.*` event payload. */
+function cdpEventParams(raw: unknown): Record<string, unknown> | undefined {
+  return isRecord(raw) && isRecord(raw['params']) ? raw['params'] : undefined;
+}
+
+/**
+ * Classifies a `network.authRequired` response:
+ * - `'origin'`: verified origin-server `401` challenge (no `Proxy-Authenticate`).
+ * - `'non-origin'`: proxy `407` challenge, other non-`401` HTTP status, or any response carrying `Proxy-Authenticate`.
+ * - `'ambiguous'`: missing status or `-1` (as `chromium-bidi` emits before CDP has response headers).
+ */
+function classifyAuthChallenge(response: { readonly status?: number; readonly headers?: readonly Network.Header[] } | undefined): 'origin' | 'non-origin' | 'ambiguous' {
+  if (response?.headers?.some((header) => header.name.toLowerCase() === 'proxy-authenticate') === true) return 'non-origin';
+  if (response?.status === 401) return 'origin';
+  if (response?.status === undefined || response.status < 0) return 'ambiguous';
+  return 'non-origin';
 }
