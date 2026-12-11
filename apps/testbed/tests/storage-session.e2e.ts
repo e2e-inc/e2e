@@ -23,9 +23,11 @@ test.describe('saved storage', { platforms: ['web'] }, () => {
         const users = transaction.objectStore('users');
         const out = { version: db.version, index: users.indexNames.contains('byToken') };
         users.get('u1').onsuccess = (event) => { out.u1 = event.target.result; };
-        users.get('u2').onsuccess = (event) => { const user = event.target.result; out.signedIn = user.signedIn instanceof Date ? user.signedIn.toISOString() : String(user.signedIn); };
+        users.get('u2').onsuccess = (event) => { const user = event.target.result; out.signedIn = user?.signedIn instanceof Date ? user.signedIn.toISOString() : String(user?.signedIn); };
         transaction.objectStore('blobs').get(['avatar', 1]).onsuccess = (event) => { const bytes = event.target.result; out.bytes = bytes instanceof Uint8Array ? Array.from(bytes) : String(bytes); };
         transaction.oncomplete = () => { db.close(); resolve(out); };
+        transaction.onerror = () => { db.close(); reject(transaction.error ?? new Error('IndexedDB transaction failed')); };
+        transaction.onabort = () => { db.close(); reject(transaction.error ?? new Error('IndexedDB transaction aborted')); };
       };
     })`);
     expect(read).toEqual({ version: 2, index: true, u1: { uid: 'u1', token: 'secret-token', profile: { name: 'Ada' } }, signedIn: '1970-01-01T00:00:00.000Z', bytes: [1, 2, 3] });

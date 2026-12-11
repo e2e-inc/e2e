@@ -106,20 +106,22 @@ function watchNavigations(tab: Tab): NavigationWatch {
  */
 async function capture(tab: Tab, region: EngineScreenshotOptions | undefined, until: number | undefined): Promise<MaskedCapture | { readonly replacedUntil: number }> {
   for (;;) {
-    const watch = watchNavigations(tab);
+    let watch: NavigationWatch | undefined;
     try {
-      const taken = await maskedCapture(tab, region, watch);
+      const taken = await maskedCapture(tab, region, (started) => {
+        watch = started;
+      });
       if (!('withheld' in taken) || until === undefined) return taken;
       // A navigation that started before the watch did is seen only in the realms; one that starts under the capture may be seen only in its event.
-      if (!taken.replaced) await watch.whenReplaced(Math.min(NAVIGATION_EVENT_GRACE_MS, until - Date.now()));
-      if (!taken.replaced && !watch.replaced()) return taken;
+      if (!taken.replaced) await watch?.whenReplaced(Math.min(NAVIGATION_EVENT_GRACE_MS, until - Date.now()));
+      if (!taken.replaced && watch?.replaced() !== true) return taken;
       if (Date.now() >= until) return { replacedUntil: until };
     } catch (cause) {
       // A call a navigation overtook (the page's metrics, the screenshot) throws instead of withholding; a tab that closed has nothing to take again.
-      if (until === undefined || cause instanceof TestError || tab.closed || !(frameGone(cause) || watch.replaced())) throw cause;
+      if (until === undefined || cause instanceof TestError || tab.closed || !(frameGone(cause) || watch?.replaced() === true)) throw cause;
       if (Date.now() >= until) return { replacedUntil: until };
     } finally {
-      watch.stop();
+      watch?.stop();
     }
     await sleep(Math.max(0, Math.min(RETRY_PAUSE_MS, until - Date.now())));
     // The pause may have spent what was left: a capture started now would finish after the time it was given.
@@ -127,8 +129,12 @@ async function capture(tab: Tab, region: EngineScreenshotOptions | undefined, un
   }
 }
 
-function maskedCapture(tab: Tab, region: EngineScreenshotOptions | undefined, watch: NavigationWatch): Promise<MaskedCapture> {
-  const turn = (captures.get(tab) ?? Promise.resolve()).then(() => captureUnderMasks(tab, region, watch));
+function maskedCapture(tab: Tab, region: EngineScreenshotOptions | undefined, onTurn: (watch: NavigationWatch) => void): Promise<MaskedCapture> {
+  const turn = (captures.get(tab) ?? Promise.resolve()).then(() => {
+    const watch = watchNavigations(tab);
+    onTurn(watch);
+    return captureUnderMasks(tab, region, watch);
+  });
   captures.set(tab, turn.catch(() => undefined));
   return turn;
 }

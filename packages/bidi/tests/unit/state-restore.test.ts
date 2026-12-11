@@ -2,6 +2,7 @@ import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
 import { readState, restoreState, type SeedTabs } from '../../src/state.ts';
+import { deferred } from './support/fake-browser.ts';
 
 /** A command the fake browser received. */
 interface Sent {
@@ -136,6 +137,100 @@ describe('restoreState', () => {
     await restoreState(connection, 'user', { cookies: [], origins: [{ origin: 'http://localhost:3000', localStorage: [], indexedDB: [{ name: 'db', version: 3, stores: [] }] }] }, tabs);
     expect(opened).toEqual(['db@3']);
     expect(tabs.closed).toEqual(['seed']);
+  });
+
+  it('waits for the IndexedDB transaction to commit and fails if it aborts after add() succeeds', async () => {
+    let finishTransaction: ((event: 'complete' | 'abort') => void) | undefined;
+    let notifyAdded: (() => void) | undefined;
+    const added: { key: unknown; value: unknown }[] = [];
+    const runWithTx = async (sent: Sent): Promise<unknown> => {
+      const { functionDeclaration, arguments: args } = sent.params as { functionDeclaration: string; arguments: unknown[] };
+      const indexedDB = {
+        databases: async () => [],
+        open: () => {
+          const openListeners = new Map<string, () => void>();
+          const db = {
+            objectStoreNames: ['kv'],
+            createObjectStore: () => ({ createIndex: () => undefined }),
+            transaction: () => {
+              const txListeners = new Map<string, () => void>();
+              finishTransaction = (event) => txListeners.get(event)?.();
+              return {
+                error: new Error('commit failed'),
+                addEventListener: (type: string, fn: () => void) => void txListeners.set(type, fn),
+                objectStore: () => ({
+                  add: (value: unknown, key?: unknown) => {
+                    added.push({ key, value });
+                    const reqListeners = new Map<string, () => void>();
+                    queueMicrotask(() => {
+                      reqListeners.get('success')?.();
+                      notifyAdded?.();
+                    });
+                    return { result: undefined, addEventListener: (type: string, fn: () => void) => void reqListeners.set(type, fn) };
+                  },
+                }),
+              };
+            },
+            close: () => undefined,
+          };
+          queueMicrotask(() => {
+            openListeners.get('upgradeneeded')?.();
+            openListeners.get('success')?.();
+          });
+          return { result: db, addEventListener: (type: string, fn: () => void) => void openListeners.set(type, fn) };
+        },
+      };
+      const page = {
+        location: { origin: 'http://localhost:3000' },
+        localStorage: { clear: () => undefined, setItem: () => undefined },
+        sessionStorage: { clear: () => undefined },
+        indexedDB,
+      };
+      const fn = runInNewContext(`(${functionDeclaration})`, page) as (...values: unknown[]) => Promise<unknown>;
+      const decode = (value: unknown): unknown => (value as { value: unknown }).value;
+      try {
+        const returned = await fn(...args.map(decode));
+        return { type: 'success', realm: 'r', result: { type: 'boolean', value: returned } };
+      } catch (cause) {
+        return { type: 'exception', realm: 'r', exceptionDetails: { text: String(cause) } };
+      }
+    };
+
+    const record = {
+      key: 'shared',
+      valueEncoded: { o: [{ k: 'first', v: { o: [{ k: 'n', v: 1 }], id: 2 } }, { k: 'second', v: { ref: 2 } }], id: 1 },
+    };
+    const snapshot = {
+      cookies: [],
+      origins: [{ origin: 'http://localhost:3000', localStorage: [], indexedDB: [{ name: 'db', version: 1, stores: [{ name: 'kv', autoIncrement: false, indexes: [], records: [record] }] }] }],
+    };
+
+    // 1. Waits for 'complete' before resolving, and preserves shared-object identity.
+    let settled = false;
+    const firstAdded = deferred<void>();
+    notifyAdded = firstAdded.resolve;
+    const { connection } = fakeBrowser((command) => (command.method === 'script.callFunction' ? runWithTx(command) : {}));
+    const pending = restoreState(connection, 'user', snapshot, seedTabs()).then(() => {
+      settled = true;
+    });
+    await firstAdded.promise;
+    await Promise.resolve();
+    expect(added).toHaveLength(1);
+    expect(settled).toBe(false);
+    finishTransaction!('complete');
+    await pending;
+    expect(settled).toBe(true);
+    const restored = added[0]!.value as { first: object; second: object };
+    expect(restored.first).toBe(restored.second);
+
+    // 2. Rejects when the transaction aborts after add() succeeded.
+    const secondAdded = deferred<void>();
+    notifyAdded = secondAdded.resolve;
+    const { connection: aborting } = fakeBrowser((command) => (command.method === 'script.callFunction' ? runWithTx(command) : {}));
+    const failing = restoreState(aborting, 'user', snapshot, seedTabs());
+    await secondAdded.promise;
+    finishTransaction!('abort');
+    await expect(failing).rejects.toMatchObject({ code: 'INVALID_STATE' });
   });
 });
 

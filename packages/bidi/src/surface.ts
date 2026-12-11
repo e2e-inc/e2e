@@ -54,7 +54,7 @@ import { installPreloadScripts } from './page-lib.ts';
 import type { BidiConnection } from './protocol/connection.ts';
 import { observeShown } from './observation.ts';
 import { locateInTab, observeTab, type ReadContext } from './read.ts';
-import { captureState, loadedOrigin, readState, restoreState } from './state.ts';
+import { captureState, loadedOrigin, readState, restoreState, type SeedTabs } from './state.ts';
 import { ROOT_ID, Tab, type NodeHome } from './tab.ts';
 import { NO_TAB_OPEN, TabSet } from './tab-set.ts';
 import type { BidiWorker } from './worker.ts';
@@ -74,11 +74,19 @@ interface CreatedTab {
   readonly originalOpener?: string | undefined;
 }
 
+/** A navigation event observed for a held popup before it is adopted. */
+type HeldNavigation =
+  | { readonly kind: 'started'; readonly context: string; readonly navigation: string | null; readonly url: string | undefined }
+  | { readonly kind: 'loaded'; readonly context: string; readonly navigation: string | null; readonly url: string };
+
 /** A top-level context held while the engine creates its own, with the handle's tab it was opened from when there was one. */
 interface HeldCreation extends CreatedTab {
   readonly opener: Tab | undefined;
   /** The opener's browsing context, for an opener that was not a tab yet when the browser created this one: a popup held with it. */
   readonly openerContext: string | undefined;
+  readonly frames: Set<string>;
+  readonly navigations: HeldNavigation[];
+  closed: boolean;
 }
 export class BidiSurface implements EngineDisposable {
   private userContext: string | undefined;
@@ -137,6 +145,7 @@ export class BidiSurface implements EngineDisposable {
     const userContext = this.userContext;
     this.userContext = undefined;
     this.tabs.endAttempt();
+    this.heldCreations = [];
     this.ownContexts.clear();
     this.touchedOrigins.clear();
     this.dialogs.close();
@@ -192,9 +201,9 @@ export class BidiSurface implements EngineDisposable {
 
   // --- the browser's events, as the worker routes them ---
 
-  /** Whether a browsing context is one of the handle's tabs or a frame in one. */
+  /** Whether a browsing context is one of the handle's tabs, a frame in one, or a held popup not yet adopted. */
   holds(context: string): boolean {
-    return this.topLevelOf(context) !== undefined;
+    return this.topLevelOf(context) !== undefined || this.heldOf(context) !== undefined;
   }
 
   /** The handle's tab a browsing context belongs to, its own or a frame's. */
@@ -202,23 +211,36 @@ export class BidiSurface implements EngineDisposable {
     return this.tabs.open.find((tab) => tab.holds(context));
   }
 
+  /** The live held popup a browsing context belongs to, excluding engine-owned contexts. */
+  private heldOf(context: string): HeldCreation | undefined {
+    return this.heldCreations.find((held) => !held.closed && !this.ownContexts.has(held.context) && (held.context === context || held.frames.has(context)));
+  }
+
   frameCreated(parent: string, context: string): void {
-    this.topLevelOf(parent)?.addFrame(context);
+    const tab = this.topLevelOf(parent);
+    if (tab !== undefined) {
+      tab.addFrame(context);
+      return;
+    }
+    this.heldOf(parent)?.frames.add(context);
   }
 
   /** A top-level context created in some user context: one of this handle's is held while the engine creates its own, else adopted. */
   tabCreated(info: CreatedTab): void {
-    if (this.userContext === undefined || info.userContext !== this.userContext) return;
+    if (this.userContext === undefined || info.userContext !== this.userContext || this.ownContexts.has(info.context)) return;
     // The opener is looked up now: one that closes while the creation is held still leads its popup back up the chain.
     const openerContext = info.originalOpener;
     const opener = openerContext === undefined ? undefined : this.topLevelOf(openerContext);
-    const created: HeldCreation = { ...info, opener, openerContext };
+    const created: HeldCreation = { ...info, opener, openerContext, frames: new Set(), navigations: [], closed: false };
     if (this.creating > 0) this.heldCreations.push(created);
     else this.adoptPopup(created);
   }
 
   contextDestroyed(context: string): void {
-    this.heldCreations = this.heldCreations.filter((held) => held.context !== context);
+    for (const held of this.heldCreations) {
+      if (held.context === context) held.closed = true;
+      else held.frames.delete(context);
+    }
     this.ownContexts.delete(context);
     const tab = this.tabs.open.find((each) => each.context === context);
     if (tab === undefined) {
@@ -233,11 +255,21 @@ export class BidiSurface implements EngineDisposable {
   }
 
   navigationStarted(context: string, navigation: string | null, url?: string): void {
+    const held = this.heldOf(context);
+    if (held !== undefined) {
+      held.navigations.push({ kind: 'started', context, navigation, url });
+      return;
+    }
     if (url !== undefined) this.noteOrigin(context, url);
     this.tabs.open.find((tab) => tab.context === context)?.navigationStarted(navigation);
   }
 
   loaded(context: string, navigation: string | null, url: string): void {
+    const held = this.heldOf(context);
+    if (held !== undefined) {
+      held.navigations.push({ kind: 'loaded', context, navigation, url });
+      return;
+    }
     this.noteOrigin(context, url);
     const tab = this.tabs.open.find((each) => each.context === context);
     if (tab === undefined) {
@@ -251,10 +283,13 @@ export class BidiSurface implements EngineDisposable {
 
   /** Records the origin a tab or frame of the handle loaded, for a saved session to read. */
   private noteOrigin(context: string, url: string): void {
-    const origin = loadedOrigin(url);
-    if (origin !== undefined && this.topLevelOf(context) !== undefined) this.touchedOrigins.add(origin);
+    if (this.topLevelOf(context) !== undefined) this.noteUrl(url);
   }
 
+  private noteUrl(url: string): void {
+    const origin = loadedOrigin(url);
+    if (origin !== undefined) this.touchedOrigins.add(origin);
+  }
   /** A log entry of one of the handle's documents: the console's, or an error nothing in the page caught. */
   logged(entry: { readonly type: string; readonly level: string; readonly text: string }): void {
     if (entry.type === 'javascript') {
@@ -273,16 +308,33 @@ export class BidiSurface implements EngineDisposable {
   /** A top-level context nothing of the engine's created: a tab the app opened (window.open, a link with a target), shown only when asked. */
   private adoptPopup(info: HeldCreation): void {
     if (info.userContext !== this.userContext || this.ownContexts.has(info.context)) return;
+    if (info.closed) {
+      this.noteUrl(info.url);
+      for (const event of info.navigations) {
+        if (event.url !== undefined) this.noteUrl(event.url);
+      }
+      return;
+    }
     if (this.tabs.open.some((tab) => tab.context === info.context)) return;
     const tab = new Tab(this.connection(), info.context);
+    for (const frame of info.frames) tab.addFrame(frame);
     // A popup held with its opener was created before the opener was a tab; held popups are adopted in order, so the opener is one now.
     const opener = info.opener ?? (info.openerContext === undefined ? undefined : this.topLevelOf(info.openerContext));
     this.tabs.add(tab, 'app', opener);
-    this.noteOrigin(tab.context, info.url);
+    this.noteUrl(info.url);
     void this.sizeTab(tab).catch(() => undefined);
     this.emit({ type: 'navigation', line: `the app opened a new tab${info.url === '' || info.url === 'about:blank' ? '' : ` at ${info.url}`}` });
+    for (const event of info.navigations) {
+      if (event.url !== undefined) this.noteUrl(event.url);
+      if (event.kind === 'started') {
+        if (event.context === tab.context) tab.navigationStarted(event.navigation);
+      } else if (event.context !== tab.context) {
+        if (event.url !== 'about:blank' && event.url !== 'about:srcdoc' && !event.url.startsWith('data:')) this.emit({ type: 'navigation', line: `frame loaded ${event.url}` });
+      } else if (tab.loaded(event.navigation, event.url)) {
+        this.emit({ type: 'navigation', line: tab === this.tabs.shown ? `navigated to ${event.url}` : `a background tab navigated to ${event.url}` });
+      }
+    }
   }
-
   // --- the user context and its tabs ---
 
   /** Creates a top-level context in the handle's user context, holding the created events until it answered so it is not taken for a popup. */
@@ -292,6 +344,7 @@ export class BidiSurface implements EngineDisposable {
     try {
       const { context } = await this.connection().send('browsingContext.create', { type: 'tab', userContext: this.userContext, background });
       this.ownContexts.add(context);
+      this.heldCreations = this.heldCreations.filter((held) => held.context !== context);
       return context;
     } finally {
       this.creating -= 1;
@@ -392,6 +445,7 @@ export class BidiSurface implements EngineDisposable {
     const generation = (this.generation += 1);
     const old = this.userContext;
     this.tabs.dropAll();
+    this.heldCreations = [];
     this.ownContexts.clear();
     this.touchedOrigins.clear();
     this.userContext = undefined;
@@ -410,8 +464,9 @@ export class BidiSurface implements EngineDisposable {
   /** `back`: the previous history entry of the call's tab, once it loaded. */
   async back(call: EngineCall): Promise<void> {
     const tab = this.tabFor(call);
-    await withBudget(call, 'back', (budget) => tab.exclusive(() => tab.navigating(() => traverseHistory(() => this.connection(), tab, -1, budget))));
-    await this.traceScreen(tab);
+    const budget = new Budget(call, 'back');
+    await budget.run(() => tab.exclusive(() => tab.navigating(() => traverseHistory(() => this.connection(), tab, -1, budget))));
+    await this.traceScreen(tab, budget);
   }
 
   /** `restart`: closes every tab of the handle and opens a blank one, keeping cookies and storage. */
@@ -446,16 +501,18 @@ export class BidiSurface implements EngineDisposable {
   /** `resize`: the viewport of every open tab, and of each one that opens after it. */
   async resize(size: ViewportSize, call: EngineCall): Promise<void> {
     this.viewport = size;
-    await withBudget(call, 'resize', async (budget) => {
+    const budget = new Budget(call, 'resize');
+    await budget.run(async () => {
       for (const tab of this.tabs.open) await budget.send(() => this.sizeTab(tab));
     });
-    await this.traceShown();
+    await this.traceShown(budget);
   }
 
   /** `goto()` and `navigate`: the call's tab navigates to `url` and the step named `label` ends once the page loaded (`complete`) or its DOM is parsed (`interactive`). */
   async navigate(url: string, wait: 'complete' | 'interactive', call: EngineCall, label: string): Promise<void> {
     this.failOnDialog();
-    const tab = await withBudget(call, label, async (budget) => {
+    const budget = new Budget(call, label);
+    const tab = await budget.run(async () => {
       const going = await this.tabToNavigate(call, budget);
       await going.exclusive(() =>
         going.navigating(async () => {
@@ -470,7 +527,7 @@ export class BidiSurface implements EngineDisposable {
       );
       return going;
     });
-    await this.traceScreen(tab);
+    await this.traceScreen(tab, budget);
   }
 
   /** `context.reload()`: the tab's document loaded again. */
@@ -491,24 +548,12 @@ export class BidiSurface implements EngineDisposable {
   async getStorage(call: EngineCall): Promise<EngineStorageData> {
     const userContext = this.requireUserContext();
     const { generation } = this;
-    return await withBudget(call, 'state capture', () =>
+    return await withBudget(call, 'state capture', (budget) =>
       captureState(this.connection(), userContext, {
         contexts: this.tabs.open.filter((tab) => !tab.closed).map((tab) => tab.context),
         origins: [...this.touchedOrigins],
         browser: this.worker.options.browser,
-        tabs: {
-          // A capture that outlived its budget opens no seed tab in a context that replaced this one.
-          open: async () => {
-            if (generation !== this.generation) throw superseded();
-            return await this.createContext(true);
-          },
-          close: async (context) => {
-            await this.connection()
-              .send('browsingContext.close', { context, promptUnload: false })
-              .catch(() => undefined);
-            this.ownContexts.delete(context);
-          },
-        },
+        tabs: this.seedTabs(generation, budget),
       }),
     );
   }
@@ -516,25 +561,38 @@ export class BidiSurface implements EngineDisposable {
   /** `storage.set`: a fresh user context with the snapshot's cookies and storage, replacing everything of the handle's. */
   async setStorage(storage: EngineStorageData, call: EngineCall): Promise<void> {
     const data = readState(new Uint8Array(await storage.data.arrayBuffer()));
-    await withBudget(call, 'state restore', async () => {
+    await withBudget(call, 'state restore', async (budget) => {
       await this.replaceUserContext();
+      budget.check();
       const generation = this.generation;
       const userContext = this.requireUserContext();
       for (const { origin } of data.origins) this.touchedOrigins.add(origin);
-      await restoreState(this.connection(), userContext, data, {
-        // A restore that outlived its budget opens no seed tab in a context that replaced this one.
-        open: async () => {
-          if (generation !== this.generation) throw superseded();
-          return await this.createContext(true);
-        },
-        close: async (context) => {
-          await this.connection()
-            .send('browsingContext.close', { context, promptUnload: false })
-            .catch(() => undefined);
-          this.ownContexts.delete(context);
-        },
-      });
+      await restoreState(this.connection(), userContext, data, this.seedTabs(generation, budget));
     });
+  }
+
+  /** Seed tabs for a state capture or restore, stopping before opening or navigating once `budget` ended or `generation` moved on. */
+  private seedTabs(generation: number, budget: Budget): SeedTabs {
+    const check = (): void => {
+      budget.check();
+      if (generation !== this.generation) throw superseded();
+    };
+    return {
+      check,
+      open: async () => {
+        check();
+        return await this.createContext(true);
+      },
+      close: async (context) => {
+        try {
+          await this.connection().send('browsingContext.close', { context, promptUnload: false });
+        } catch {
+          // Best-effort cleanup of an engine-owned seed tab.
+        } finally {
+          this.ownContexts.delete(context);
+        }
+      },
+    };
   }
 
   // --- reading ---
@@ -583,17 +641,21 @@ export class BidiSurface implements EngineDisposable {
     });
   }
 
-  /** Hands the trace the screen an action left: bounded to a second, and never failing the action. */
-  private async traceScreen(tab: Tab): Promise<void> {
-    if (this.listeners.traced !== true || tab.closed) return;
-    const snapshot = await answerWithin(observeTab(tab, this.readContext(), Date.now() + TRACE_READ_MS), TRACE_READ_MS);
-    if (snapshot !== undefined) this.emit({ type: 'snapshot', snapshot });
+  /** Hands the trace the screen an action left: bounded to a second and the call's remaining budget, and never failing the action. */
+  private async traceScreen(tab: Tab, budget: Budget): Promise<void> {
+    if (this.listeners.traced !== true || tab.closed || !budget.live()) return;
+    const remaining = Math.min(TRACE_READ_MS, budget.deadline.remaining());
+    if (remaining <= 0) return;
+    const read = observeTab(tab, this.readContext(), Date.now() + remaining);
+    void read.catch(() => undefined);
+    const snapshot = await answerWithin(raceAbort(read, budget.call.signal, 'trace screen'), remaining);
+    if (snapshot !== undefined && !this.closed) this.emit({ type: 'snapshot', snapshot });
   }
 
   /** Hands the trace the screen the shown tab is left on, after a move of the session's (`resize`, a tab switch or close), as after an action. */
-  private async traceShown(): Promise<void> {
+  private async traceShown(budget: Budget): Promise<void> {
     const tab = this.tabs.shown;
-    if (tab !== undefined) await this.traceScreen(tab);
+    if (tab !== undefined) await this.traceScreen(tab, budget);
   }
 
   // --- acting ---
@@ -656,9 +718,10 @@ export class BidiSurface implements EngineDisposable {
    * the screen it left for the trace.
    */
   private async act(call: EngineCall, label: string, tab: Tab, input: (budget: Budget) => Promise<void>): Promise<void> {
-    await withBudget(call, label, (budget) => tab.exclusive(() => this.worker.foreground.hold(tab, () => this.worker.sharesFront(), budget, () => this.tabs.shown, () => input(budget))));
-    if (call.origin === 'agent' && this.worker.options.settleMs > 0) await sleep(Math.min(this.worker.options.settleMs, call.timeoutMs), call.signal).catch(() => undefined);
-    await this.traceScreen(tab);
+    const budget = new Budget(call, label);
+    await budget.run(() => tab.exclusive(() => this.worker.foreground.hold(tab, () => this.worker.sharesFront(), budget, () => this.tabs.shown, () => input(budget))));
+    if (call.origin === 'agent' && this.worker.options.settleMs > 0) await sleep(Math.min(this.worker.options.settleMs, budget.deadline.remaining()), call.signal).catch(() => undefined);
+    await this.traceScreen(tab, budget);
   }
 
   /** Runs one action on a node, or on the page for its root. */
@@ -733,7 +796,8 @@ export class BidiSurface implements EngineDisposable {
     this.failOnDialog();
     if (tab.closed) throw new TestError('ACTION_FAILED', `${name} has closed`);
     // In turn with the gestures: one on a hidden tab gives the front back to the tab shown as it ends, which must not be decided while this is moving both.
-    await withBudget(call, 'switch tab', (budget) =>
+    const budget = new Budget(call, 'switch tab');
+    await budget.run(() =>
       this.worker.foreground.inTurn(async () => {
         budget.check();
         // The engine acts on a tab by its context, so one the browser could not bring to the front can still be shown; one that closed cannot.
@@ -744,7 +808,7 @@ export class BidiSurface implements EngineDisposable {
         this.tabs.show(tab);
       }),
     );
-    await this.traceShown();
+    await this.traceShown(budget);
   }
 
   /** Opens a blank tab and shows it. */
@@ -764,8 +828,9 @@ export class BidiSurface implements EngineDisposable {
   async closeOne(tab: Tab, call: EngineCall): Promise<void> {
     this.failOnDialog();
     if (tab.closed) return;
-    await withBudget(call, 'close tab', () => this.closeContext(tab));
-    await this.traceShown();
+    const budget = new Budget(call, 'close tab');
+    await budget.run(() => this.closeContext(tab));
+    await this.traceShown(budget);
   }
 
   /** Runs `trigger` and waits for a tab the app opens, then shows it. */

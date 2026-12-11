@@ -1,5 +1,7 @@
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
+import { collectStorage } from '../../src/in-page/storage.ts';
 import { captureState, readState, type CaptureSources } from '../../src/state.ts';
 
 /** The bytes of a snapshot as `storage.get` hands it over. */
@@ -97,6 +99,35 @@ describe('captureState', () => {
     await expect(captureState(browserWith({ app: thrown }), 'user', only(['app']))).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     await expect(captureState(browserWith({ app: 'unknown error' }), 'user', only(['app']))).rejects.toThrow(/unknown error/);
   });
+
+  it('fails when a seed tab redirects to another origin, while still omitting a matching empty origin', async () => {
+    const closed: string[] = [];
+    const mismatched = browserWith({
+      app: storageRead('http://localhost:3000', []),
+      seed: storageRead('https://other.example', [['k', 'v']]),
+    });
+    await expect(
+      captureState(mismatched, 'user', {
+        contexts: ['app'],
+        origins: ['http://auth.localhost:4000'],
+        browser: 'chromium',
+        tabs: { open: async () => 'seed', close: async (context) => void closed.push(context) },
+      }),
+    ).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('ended on another origin') });
+    expect(closed).toEqual(['seed']);
+
+    const empty = browserWith({
+      app: storageRead('http://localhost:3000', []),
+      seed: storageRead('http://auth.localhost:4000', []),
+    });
+    const state = await captureState(empty, 'user', {
+      contexts: ['app'],
+      origins: ['http://auth.localhost:4000'],
+      browser: 'chromium',
+      tabs: { open: async () => 'seed', close: async () => undefined },
+    });
+    expect((JSON.parse(await state.data.text()) as { data: { origins: unknown[] } }).data.origins).toEqual([]);
+  });
 });
 
 const valid = {
@@ -168,5 +199,98 @@ describe('readState', () => {
     })();
     expect(error.message).not.toContain('secret-session');
     expect(error).toMatchObject({ code: 'INVALID_STATE' });
+  });
+});
+
+describe('collectStorage', () => {
+  interface FakeStore {
+    readonly name: string;
+    readonly keyPath?: string | string[] | null;
+    readonly entries: readonly (readonly [unknown, unknown])[];
+  }
+
+  interface FakeDatabase {
+    readonly name: string;
+    readonly listedVersion: number;
+    readonly openedVersion: number;
+    readonly stores: readonly FakeStore[];
+  }
+
+  async function runCollect(databases: readonly FakeDatabase[]): Promise<{ origin: string; localStorage: unknown[]; indexedDB: { name: string; version: number; stores: { name: string; records: Record<string, unknown>[] }[] }[] }> {
+    const request = <T>(result: T) => {
+      const listeners = new Map<string, () => void>();
+      queueMicrotask(() => listeners.get('success')?.());
+      return { result, addEventListener: (type: string, fn: () => void) => void listeners.set(type, fn) };
+    };
+    const indexedDB = {
+      databases: async () => databases.map((db) => ({ name: db.name, version: db.listedVersion })),
+      open: (name: string) => {
+        const spec = databases.find((db) => db.name === name)!;
+        return request({
+          version: spec.openedVersion,
+          objectStoreNames: spec.stores.map((store) => store.name),
+          transaction: () => ({
+            objectStore: (storeName: string) => {
+              const store = spec.stores.find((each) => each.name === storeName)!;
+              return {
+                keyPath: store.keyPath ?? null,
+                autoIncrement: false,
+                indexNames: [],
+                getAllKeys: () => request(store.entries.map(([key]) => key)),
+                get: (key: unknown) => request(store.entries.find(([k]) => k === key)?.[1]),
+              };
+            },
+          }),
+          close: () => undefined,
+        });
+      },
+    };
+    const page = {
+      location: { origin: 'http://localhost:3000' },
+      localStorage: { length: 0, key: () => null, getItem: () => null },
+      indexedDB,
+      Blob,
+      btoa,
+    };
+    const fn = runInNewContext(`(${collectStorage.toString()})`, page) as () => Promise<string>;
+    return JSON.parse(await fn()) as { origin: string; localStorage: unknown[]; indexedDB: { name: string; version: number; stores: { name: string; records: Record<string, unknown>[] }[] }[] };
+  }
+
+  it('fails explicitly rather than saving a Blob as an empty object', async () => {
+    await expect(
+      runCollect([{ name: 'files', listedVersion: 1, openedVersion: 1, stores: [{ name: 'blobs', entries: [['b1', new Blob(['hi'], { type: 'text/plain' })]] }] }]),
+    ).rejects.toThrow(/Blob.*cannot be serialized/);
+  });
+
+  it('encodes shared child objects by reference without expanding a deep DAG, while keeping trees as plain JSON', async () => {
+    const shared = { tag: 'same' };
+    let dag: Record<string, unknown> = { leaf: 1 };
+    for (let depth = 0; depth < 20; depth += 1) dag = { left: dag, right: dag };
+    const tree = { a: { x: 1 }, b: { x: 1 } };
+    const result = await runCollect([
+      {
+        name: 'app',
+        listedVersion: 1,
+        openedVersion: 1,
+        stores: [{ name: 'kv', entries: [['shared', { first: shared, second: shared }], ['dag', dag], ['tree', tree]] }],
+      },
+    ]);
+    const records = result.indexedDB[0]!.stores[0]!.records;
+    expect(records[0]).toHaveProperty('valueEncoded');
+    expect(records[0]).not.toHaveProperty('value');
+    expect(JSON.stringify(records[0]!['valueEncoded'])).toContain('"ref":');
+    expect(records[1]).toHaveProperty('valueEncoded');
+    expect(records[2]).toEqual({ key: 'tree', value: tree });
+  });
+
+  it('saves db.version from the opened connection rather than the stale enumerated version', async () => {
+    const result = await runCollect([
+      { name: 'empty', listedVersion: 1, openedVersion: 2, stores: [] },
+      { name: 'migrated', listedVersion: 1, openedVersion: 3, stores: [{ name: 'kv', entries: [['k', 'v']] }] },
+    ]);
+    expect(result.indexedDB.map((db) => ({ name: db.name, version: db.version }))).toEqual([
+      { name: 'empty', version: 2 },
+      { name: 'migrated', version: 3 },
+    ]);
   });
 });

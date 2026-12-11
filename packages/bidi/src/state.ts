@@ -82,6 +82,8 @@ export interface RestorableState {
 export interface SeedTabs {
   open(): Promise<string>;
   close(context: string): Promise<void>;
+  /** Throws once the owning call's budget ended or its context changed hands. */
+  check?(): void;
 }
 
 /** What a capture reads besides the cookies. */
@@ -101,6 +103,7 @@ export async function captureState(connection: BidiConnection, userContext: stri
   const origins = new Map<string, SavedOrigin>();
   const read = new Set<string>();
   for (const context of sources.contexts) {
+    sources.tabs.check?.();
     // A read that fails throws, since a snapshot missing a tab's storage would restore a session the setup test never saved; a tab that closed meanwhile shows nothing to save.
     const found = await readStorage(connection, context).catch((cause: unknown) => {
       if (cause instanceof BidiError && cause.error === 'no such frame') return undefined;
@@ -115,8 +118,10 @@ export async function captureState(connection: BidiConnection, userContext: stri
     if (!isOrigin(origin) || read.has(origin)) continue;
     read.add(origin);
     const found = await inSeedTab(connection, sources.tabs, origin, (context) => readStorage(connection, context));
-    // A frame's origin whose root ended elsewhere (a redirect when the page could not be served blank) has nothing this snapshot can put back.
-    if (found !== undefined && found.origin === origin && holdsStorage(found)) origins.set(origin, found);
+    if (found.origin !== origin) {
+      throw new EngineError('ENGINE_FAILURE', `the saved session's storage could not be read for ${origin}: loading ${origin}/ ended on another origin`, { retryable: false });
+    }
+    if (holdsStorage(found)) origins.set(origin, found);
   }
   const data = {
     cookies: cookies.map((cookie): SavedCookie => ({
@@ -168,7 +173,10 @@ export function readState(bytes: Uint8Array): RestorableState {
  */
 export async function restoreState(connection: BidiConnection, userContext: string, data: RestorableState, tabs: SeedTabs): Promise<void> {
   const partition = { type: 'storageKey', userContext } as const;
-  for (const cookie of data.cookies) await connection.send('storage.setCookie', { partition, cookie });
+  for (const cookie of data.cookies) {
+    tabs.check?.();
+    await connection.send('storage.setCookie', { partition, cookie });
+  }
   for (const saved of data.origins) {
     if (!holdsStorage(saved)) continue;
     const { origin } = saved;
@@ -196,7 +204,9 @@ export async function restoreState(connection: BidiConnection, userContext: stri
 async function inSeedTab<T>(connection: BidiConnection, tabs: SeedTabs, origin: string, work: (context: string) => Promise<T>): Promise<T> {
   const context = await tabs.open();
   try {
+    tabs.check?.();
     await loadBlank(connection, context, `${origin}/`);
+    tabs.check?.();
     return await work(context);
   } finally {
     await tabs.close(context);

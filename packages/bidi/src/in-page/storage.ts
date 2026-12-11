@@ -80,6 +80,11 @@ export async function collectStorage(): Promise<string> {
     if (tagOf(value) === '[object Map]') return { m: [...(value as Map<unknown, unknown>)].map(([key, item]) => ({ k: encode(key, visited, counter), v: encode(item, visited, counter) })), id };
     if (tagOf(value) === '[object Set]') return { s: [...(value as Set<unknown>)].map((item) => encode(item, visited, counter)), id };
     if (Array.isArray(value)) return { a: Array.from(value as unknown[], (item) => encode(item, visited, counter)), id };
+    const tag = tagOf(value);
+    const proto: unknown = Object.getPrototypeOf(value);
+    if (tag !== '[object Object]' || (proto !== null && Object.getPrototypeOf(proto) !== null)) {
+      throw new Error(`IndexedDB value of type ${tag} cannot be serialized in a saved session`);
+    }
     const fields: { k: string; v: unknown }[] = [];
     for (const name of Object.keys(value)) {
       let item: unknown;
@@ -93,20 +98,21 @@ export async function collectStorage(): Promise<string> {
     return { o: fields, id };
   };
   /**
-   * Whether a value is plain JSON throughout, which is kept as it is; a value
-   * that holds itself is not, nor an array with an empty slot, which reads as
-   * `undefined` the way Playwright's serializer visits every index.
+   * Whether a value is a plain JSON tree throughout, which is kept as it is;
+   * a value that holds or shares an object is not, nor an array with an empty
+   * slot, which reads as `undefined` the way Playwright's serializer visits every index.
    */
-  const plain = (value: unknown, path: Set<object>): boolean => {
+  const plain = (value: unknown, seen: Set<object>): boolean => {
     if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
     if (typeof value === 'number') return Number.isFinite(value) && !Object.is(value, -0);
-    if (typeof value !== 'object' || path.has(value)) return false;
+    if (typeof value !== 'object' || seen.has(value)) return false;
     const isArray = Array.isArray(value);
-    if (!isArray && Object.getPrototypeOf(value)?.constructor !== Object) return false;
-    path.add(value);
-    const every = (isArray ? Array.from(value as unknown[]) : Object.values(value)).every((item: unknown) => plain(item, path));
-    path.delete(value);
-    return every;
+    if (!isArray) {
+      const proto: unknown = Object.getPrototypeOf(value);
+      if (tagOf(value) !== '[object Object]' || proto === null || Object.getPrototypeOf(proto) !== null) return false;
+    }
+    seen.add(value);
+    return (isArray ? Array.from(value as unknown[]) : Object.values(value)).every((item: unknown) => plain(item, seen));
   };
   const keep = (value: unknown, raw: 'key' | 'value', encoded: 'keyEncoded' | 'valueEncoded'): Record<string, unknown> =>
     plain(value, new Set()) ? { [raw]: value } : { [encoded]: encode(value, new Map(), { last: 0 }) };
@@ -123,7 +129,7 @@ export async function collectStorage(): Promise<string> {
       if (info.name === undefined || info.version === undefined) throw new Error('an IndexedDB database has no name or version');
       const db = await ask(indexedDB.open(info.name));
       try {
-        if (db.objectStoreNames.length === 0) return { name: info.name, version: info.version, stores: [] };
+        if (db.objectStoreNames.length === 0) return { name: info.name, version: db.version, stores: [] };
         const transaction = db.transaction([...db.objectStoreNames], 'readonly');
         const stores = await Promise.all(
           [...db.objectStoreNames].map(async (storeName) => {
@@ -153,7 +159,7 @@ export async function collectStorage(): Promise<string> {
             };
           }),
         );
-        return { name: info.name, version: info.version, stores };
+        return { name: info.name, version: db.version, stores };
       } finally {
         db.close();
       }
@@ -280,8 +286,14 @@ export async function restoreStorage(origin: string, json: string): Promise<bool
       try {
         if (db.objectStoreNames.length === 0) return;
         const transaction = db.transaction([...db.objectStoreNames], 'readwrite');
-        await Promise.all(
-          info.stores.map(async (store) => {
+        const committed = new Promise<void>((resolve, reject) => {
+          transaction.addEventListener('complete', () => resolve());
+          transaction.addEventListener('abort', () => reject(transaction.error ?? new Error('the IndexedDB transaction aborted')));
+          transaction.addEventListener('error', () => reject(transaction.error ?? new Error('the IndexedDB transaction failed')));
+        });
+        await Promise.all([
+          committed,
+          ...info.stores.map(async (store) => {
             const objects = transaction.objectStore(store.name);
             await Promise.all(
               store.records.map(async (record) => {
@@ -291,7 +303,7 @@ export async function restoreStorage(origin: string, json: string): Promise<bool
               }),
             );
           }),
-        );
+        ]);
       } finally {
         db.close();
       }

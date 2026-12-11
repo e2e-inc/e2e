@@ -203,6 +203,42 @@ describe('BidiSurface handles', () => {
     await vi.waitFor(() => expect(surface.shownTab()!.context).toBe('first'));
   });
 
+  it('retains origins loaded by a held popup that navigates and closes before adoption, without adopting engine-owned seed tabs', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    const created = deferred<Answer>();
+    fake.answers.set('browsingContext.create', () => created.promise);
+    const opening = surface.openTab(operation());
+    await vi.waitFor(() => expect(fake.calls('browsingContext.create')).toHaveLength(2));
+    // Popup opens at about:blank while browsingContext.create is pending, navigates to an HTTP origin, and closes.
+    fake.emit('browsingContext.contextCreated', topLevel('popup', 'uc1', 'about:blank'));
+    fake.emit('browsingContext.navigationStarted', { context: 'popup', navigation: 'n1', timestamp: 0, url: 'https://idp.example/callback' });
+    fake.emit('browsingContext.load', { context: 'popup', navigation: 'n1', timestamp: 0, url: 'https://idp.example/callback' });
+    fake.emit('browsingContext.contextDestroyed', topLevel('popup', 'uc1', 'https://idp.example/callback'));
+    // Also a popup that stays open after navigating while held.
+    fake.emit('browsingContext.contextCreated', topLevel('stay', 'uc1', 'about:blank'));
+    fake.emit('browsingContext.load', { context: 'stay', navigation: 'n2', timestamp: 0, url: 'https://stay.example/page' });
+    created.resolve({ result: { context: 'mine' } });
+    fake.answers.delete('browsingContext.create');
+    await opening;
+    expect(surface.openTabs().map((tab) => tab.context)).toEqual(['tab2', 'stay', 'mine']);
+
+    // `getStorage` opens a seed tab for the closed popup's origin `https://idp.example`.
+    fake.answers.set('storage.getCookies', () => ({ result: { cookies: [], partitionKey: {} } }));
+    fake.answers.set('script.callFunction', (params) => {
+      const ctx = (params['target'] as { context: string }).context;
+      const origin = ctx === 'stay' ? 'https://stay.example' : ctx === 'tab2' || ctx === 'mine' ? 'null' : 'https://idp.example';
+      const payload = origin === 'https://idp.example' ? { origin, localStorage: [{ name: 'k', value: 'v' }], indexedDB: [] } : { origin, localStorage: [], indexedDB: [] };
+      return { result: { type: 'success', realm: 'r', result: { type: 'string', value: JSON.stringify(payload) } } };
+    });
+    const saved = await surface.getStorage(operation());
+    const navigated = fake.calls('browsingContext.navigate').map((each) => each.params['url']);
+    expect(navigated).toContain('https://idp.example/');
+    expect(JSON.parse(await saved.data.text())).toMatchObject({
+      data: { origins: [{ origin: 'https://idp.example', localStorage: [{ name: 'k', value: 'v' }] }] },
+    });
+  });
+
   it('runs two handles side by side on one browser, each with its own user context, tabs, and events', async () => {
     const fake = fakeBrowser();
     const worker = await startedWorker(fake);
@@ -415,6 +451,35 @@ describe('BidiSurface budgets', () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(fake.calls('browsingContext.setViewport')).toHaveLength(before + 1);
   });
+
+  it('opens no seed tab and starts no navigation after getStorage times out', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    // Record an origin that no open tab currently shows.
+    fake.emit('browsingContext.load', { context: 'tab2', navigation: 'n1', timestamp: 0, url: 'https://idp.example/login' });
+    fake.answers.set('storage.getCookies', () => ({ result: { cookies: [], partitionKey: {} } }));
+
+    // Case 1: current-tab read resolves after getStorage timed out -> no seed tab opened.
+    const read = deferred<Answer>();
+    fake.answers.set('script.callFunction', () => read.promise);
+    const createsBefore = fake.calls('browsingContext.create').length;
+    await expect(surface.getStorage(operation(BUDGET_MS))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    read.resolve({ result: { type: 'success', realm: 'r', result: { type: 'string', value: JSON.stringify({ origin: 'http://app.example', localStorage: [], indexedDB: [] }) } } });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fake.calls('browsingContext.create')).toHaveLength(createsBefore);
+
+    // Case 2: seed tab creation was pending at expiry -> no navigation starts and the late tab is closed.
+    fake.answers.set('script.callFunction', () => ({
+      result: { type: 'success', realm: 'r', result: { type: 'string', value: JSON.stringify({ origin: 'http://app.example', localStorage: [], indexedDB: [] }) } },
+    }));
+    const lateSeed = deferred<Answer>();
+    fake.answers.set('browsingContext.create', () => lateSeed.promise);
+    const navBefore = fake.calls('browsingContext.navigate').length;
+    await expect(surface.getStorage(operation(BUDGET_MS))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    lateSeed.resolve({ result: { context: 'late-seed' } });
+    await vi.waitFor(() => expect(fake.calls('browsingContext.close').map((each) => each.params['context'])).toContain('late-seed'));
+    expect(fake.calls('browsingContext.navigate')).toHaveLength(navBefore);
+  });
 });
 
 describe('BidiSurface history', () => {
@@ -544,6 +609,25 @@ describe('BidiSurface trace and evaluate', () => {
     });
     await surface.back(operation());
     expect(snapshots()).toHaveLength(5);
+  });
+
+  it('bounds the trace read to the operation remaining budget and stops on cancellation without failing the operation', async () => {
+    const fake = fakeBrowser();
+    const heard: Heard = { events: [], errors: [] };
+    const surface = await started(fake, {}, listening(heard, { traced: true }));
+    // Stall every script.callFunction (the trace read) so only the remaining budget / signal ends it.
+    fake.answers.set('script.callFunction', () => new Promise<Answer>(() => undefined));
+    const startedAt = Date.now();
+    await surface.navigate('http://localhost/', 'complete', operation(60), 'navigation');
+    expect(Date.now() - startedAt).toBeLessThan(400);
+
+    const controller = new AbortController();
+    const nav = surface.navigate('http://localhost/next', 'complete', { signal: controller.signal, timeoutMs: 5_000, origin: 'test' }, 'navigation');
+    await vi.waitFor(() => expect(fake.calls('browsingContext.navigate')).toHaveLength(2));
+    const cancelledAt = Date.now();
+    controller.abort();
+    await nav;
+    expect(Date.now() - cancelledAt).toBeLessThan(400);
   });
 
   it("includes the page's user agent in info(), and falls back to the browser alone when unavailable", async () => {

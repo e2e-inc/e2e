@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { screenshotPng } from '../../src/capture.ts';
 import type { MaskState } from '@e2e-dev/dom';
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
@@ -260,5 +260,56 @@ describe('a capture a navigation spoiled', () => {
   it('withholds a spoiled capture without a deadline to take it again by', async () => {
     const { tab } = navigatingTab(1);
     await expect(shoot(tab)).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+  });
+
+  it('starts the navigation watcher only when a queued capture takes its turn', async () => {
+    vi.useFakeTimers();
+    try {
+      let receive: (message: string) => void = () => undefined;
+      let shots = 0;
+      let releaseFirstShot: (() => void) | undefined;
+      const send = (payload: unknown): void => queueMicrotask(() => receive(JSON.stringify(payload)));
+      const transport: BidiTransport = {
+        send: (message) => {
+          const command = JSON.parse(message) as { id: number; method: string; params: { arguments?: { value: string }[] } };
+          const answer = (result: unknown): void => send({ type: 'success', id: command.id, result });
+          if (command.method === 'browsingContext.getTree') return answer({ contexts: [{ context: 'top', children: [] }] });
+          if (command.method === 'browsingContext.captureScreenshot') {
+            shots += 1;
+            if (shots === 1) {
+              releaseFirstShot = () => answer({ data: PNG.toString('base64') });
+              return;
+            }
+            setTimeout(() => answer({ data: PNG.toString('base64') }), 1_400);
+            return;
+          }
+          if (command.params.arguments === undefined) return answer({ type: 'success', realm: 'r', result: { type: 'undefined' } });
+          const name = command.params.arguments[0]?.value;
+          if (name === 'metrics') {
+            return answer({ type: 'success', realm: 'r', result: { type: 'string', value: JSON.stringify({ width: 1, height: 1, scrollX: 0, scrollY: 0, pageWidth: 1, pageHeight: 1, devicePixelRatio: 1 }) } });
+          }
+          answer({ type: 'success', realm: 'r', result: { type: 'string', value: JSON.stringify(CLEAN) } });
+        },
+        onMessage: (handler) => {
+          receive = handler;
+        },
+        onClose: () => undefined,
+        close: () => undefined,
+      };
+      const tab = new Tab(new BidiConnection(transport), 'top');
+      const first = shoot(tab, Date.now() + 5_000);
+      await vi.waitFor(() => expect(releaseFirstShot).toBeDefined());
+      // Queue capture B while capture A is still in flight, then emit a navigation during A.
+      const second = shoot(tab, Date.now() + 5_000);
+      send({ type: 'event', method: 'browsingContext.navigationStarted', params: { context: 'top', navigation: 'n1', timestamp: 0, url: 'http://localhost/next' } });
+      releaseFirstShot!();
+      await first;
+      // Capture B's screenshot takes 1.4s with no navigation under B; it must not be abandoned at 1s.
+      await vi.advanceTimersByTimeAsync(1_500);
+      await expect(second).resolves.toEqual(new Uint8Array(PNG));
+      expect(shots).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
