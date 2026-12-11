@@ -81,14 +81,18 @@ test.describe('device fixture', () => {
   });
 
   // A file's tests run in order on one worker, so this one starts on the
-  // device the test above changed, once e2e has restored its locale. Run
-  // alone (--grep, a rerun of failed tests) there is no starting locale to
-  // compare with and it skips: one test can't hold two device handles.
+  // device the test above changed, once e2e has restored its locale. A rerun
+  // of failed tests or a retry runs it alone, in a process with no starting
+  // locale to compare with; it then only checks that neither locale the test
+  // above sets is left behind, so a broken restore never passes as a skip.
   test('the next test returns to the locale the device started in', { platforms: ['ios'] }, async ({ screen }) => {
-    test.skip(startingLocale === undefined, 'needs the setLocale test to run first on this worker');
     const locale = screen.getByTestId('locale');
     await screen.getByTestId('tab-device').tap();
-    await expect(locale).toHaveText(startingLocale ?? '');
+    if (startingLocale === undefined) {
+      await expect(locale).not.toHaveText(/^locale: en-(FR|DE)$/);
+    } else {
+      await expect(locale).toHaveText(startingLocale);
+    }
   });
 
   test('home leaves the app, openApp brings it back where it was', async ({ context, screen }) => {
