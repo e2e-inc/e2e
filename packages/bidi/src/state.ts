@@ -258,6 +258,15 @@ async function readStorage(connection: BidiConnection, context: string): Promise
     resultOwnership: 'none',
   });
   const unreadable = new EngineError('ENGINE_FAILURE', "a tab's storage could not be read for the saved session", { retryable: false });
+  if (answer.type === 'exception') {
+    const text = answer.exceptionDetails.text;
+    const offset = text.indexOf('unsupported IndexedDB value ');
+    if (offset !== -1) {
+      const diagnostic = text.slice(offset).split('\n', 1)[0];
+      throw new EngineError('ENGINE_FAILURE', `session.save() cannot serialize ${diagnostic}`, { retryable: false });
+    }
+    throw unreadable;
+  }
   if (answer.type !== 'success' || answer.result.type !== 'string') throw unreadable;
   let parsed: unknown;
   try {

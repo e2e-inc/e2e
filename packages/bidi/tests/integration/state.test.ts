@@ -242,4 +242,30 @@ describe.each(['chromium', 'firefox'] as const)('saved storage on %s', (browserN
     const read = await browser.connection.send('script.evaluate', { expression: `typeof JSON + ' ' + localStorage.getItem('mode')`, target: { context: after }, awaitPromise: false });
     expect(read).toMatchObject({ type: 'success', result: { type: 'string', value: 'undefined light' } });
   });
+
+  it('surfaces origin, database name, and value type when IndexedDB holds an unsupported Blob', async () => {
+    const { userContext } = await browser.connection.send('browser.createUserContext', {});
+    const tab = await openTab(userContext);
+    await inPage(
+      tab,
+      `async () => JSON.stringify((await new Promise((resolve, reject) => {
+        const opening = indexedDB.open('media', 1);
+        opening.onupgradeneeded = () => opening.result.createObjectStore('kv');
+        opening.onerror = () => reject(opening.error);
+        opening.onsuccess = () => {
+          const db = opening.result;
+          const tx = db.transaction('kv', 'readwrite');
+          tx.objectStore('kv').put(new Blob(['hello'], { type: 'text/plain' }), 'b1');
+          tx.oncomplete = () => { db.close(); resolve(null); };
+          tx.onerror = () => reject(tx.error);
+        };
+      })) ?? null)`,
+    );
+    await expect(
+      captureState(browser.connection, userContext, { contexts: [tab], origins: [], tabs: seedTabs(userContext), browser: browserName }),
+    ).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: `session.save() cannot serialize unsupported IndexedDB value [object Blob] in database "media" on ${origin}`,
+    });
+  });
 });

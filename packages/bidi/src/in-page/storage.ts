@@ -43,7 +43,7 @@ export async function collectStorage(): Promise<string> {
   };
   const tagOf = (value: object): string => Object.prototype.toString.call(value);
   /** Playwright's serialized form of one value (`serializeAsCallArgument` with its extended serialization). */
-  const encode = (value: unknown, visited: Map<object, number>, counter: { last: number }): unknown => {
+  const encode = (value: unknown, visited: Map<object, number>, counter: { last: number }, dbName: string): unknown => {
     if (typeof value === 'symbol' || value === undefined) return { v: 'undefined' };
     if (value === null) return { v: 'null' };
     if (typeof value === 'number') {
@@ -76,13 +76,13 @@ export async function collectStorage(): Promise<string> {
     counter.last += 1;
     const id = counter.last;
     visited.set(value, id);
-    if (tagOf(value) === '[object Map]') return { m: [...(value as Map<unknown, unknown>)].map(([key, item]) => ({ k: encode(key, visited, counter), v: encode(item, visited, counter) })), id };
-    if (tagOf(value) === '[object Set]') return { s: [...(value as Set<unknown>)].map((item) => encode(item, visited, counter)), id };
-    if (Array.isArray(value)) return { a: Array.from(value as unknown[], (item) => encode(item, visited, counter)), id };
+    if (tagOf(value) === '[object Map]') return { m: [...(value as Map<unknown, unknown>)].map(([key, item]) => ({ k: encode(key, visited, counter, dbName), v: encode(item, visited, counter, dbName) })), id };
+    if (tagOf(value) === '[object Set]') return { s: [...(value as Set<unknown>)].map((item) => encode(item, visited, counter, dbName)), id };
+    if (Array.isArray(value)) return { a: Array.from(value as unknown[], (item) => encode(item, visited, counter, dbName)), id };
     const tag = tagOf(value);
     const proto: unknown = Object.getPrototypeOf(value);
     if (tag !== '[object Object]' || (proto !== null && Object.getPrototypeOf(proto) !== null)) {
-      throw new Error(`IndexedDB value of type ${tag} cannot be serialized in a saved session`);
+      throw new Error(`unsupported IndexedDB value ${tag} in database ${JSON.stringify(dbName)} on ${origin}`);
     }
     const fields: { k: string; v: unknown }[] = [];
     for (const name of Object.keys(value)) {
@@ -92,7 +92,7 @@ export async function collectStorage(): Promise<string> {
       } catch {
         continue;
       }
-      fields.push({ k: name, v: name === 'toJSON' && typeof item === 'function' ? { o: [], id: 0 } : encode(item, visited, counter) });
+      fields.push({ k: name, v: name === 'toJSON' && typeof item === 'function' ? { o: [], id: 0 } : encode(item, visited, counter, dbName) });
     }
     return { o: fields, id };
   };
@@ -113,8 +113,8 @@ export async function collectStorage(): Promise<string> {
     seen.add(value);
     return (isArray ? Array.from(value as unknown[]) : Object.values(value)).every((item: unknown) => plain(item, seen));
   };
-  const keep = (value: unknown, raw: 'key' | 'value', encoded: 'keyEncoded' | 'valueEncoded'): Record<string, unknown> =>
-    plain(value, new Set()) ? { [raw]: value } : { [encoded]: encode(value, new Map(), { last: 0 }) };
+  const keep = (value: unknown, raw: 'key' | 'value', encoded: 'keyEncoded' | 'valueEncoded', dbName: string): Record<string, unknown> =>
+    plain(value, new Set()) ? { [raw]: value } : { [encoded]: encode(value, new Map(), { last: 0 }, dbName) };
   const ask = <T>(request: IDBRequest<T>): Promise<T> =>
     new Promise((resolve, reject) => {
       request.addEventListener('success', () => resolve(request.result));
@@ -126,9 +126,10 @@ export async function collectStorage(): Promise<string> {
     databases.map(async (info) => {
       // `indexedDB.open('')` is a database like any other: only a missing name or version is an error.
       if (info.name === undefined || info.version === undefined) throw new Error('an IndexedDB database has no name or version');
-      const db = await ask(indexedDB.open(info.name));
+      const dbName = info.name;
+      const db = await ask(indexedDB.open(dbName));
       try {
-        if (db.objectStoreNames.length === 0) return { name: info.name, version: db.version, stores: [] };
+        if (db.objectStoreNames.length === 0) return { name: dbName, version: db.version, stores: [] };
         const transaction = db.transaction([...db.objectStoreNames], 'readonly');
         const stores = await Promise.all(
           [...db.objectStoreNames].map(async (storeName) => {
@@ -136,8 +137,8 @@ export async function collectStorage(): Promise<string> {
             const keys = await ask(store.getAllKeys());
             const records = await Promise.all(
               keys.map(async (key) => ({
-                ...(store.keyPath === null ? keep(key, 'key', 'keyEncoded') : {}),
-                ...keep(await ask(store.get(key)), 'value', 'valueEncoded'),
+                ...(store.keyPath === null ? keep(key, 'key', 'keyEncoded', dbName) : {}),
+                ...keep(await ask(store.get(key)), 'value', 'valueEncoded', dbName),
               })),
             );
             const indexes = [...store.indexNames].map((indexName) => {

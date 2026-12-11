@@ -115,12 +115,27 @@ describe('captureState', () => {
     });
   });
 
-  it("fails when a tab's storage cannot be read, rather than saving a session without it", async () => {
+  it("fails when a tab's storage cannot be read, and surfaces unsupported IndexedDB value diagnostics", async () => {
     const thrown = { type: 'exception', realm: 'r', exceptionDetails: { text: 'SecurityError', columnNumber: 0, lineNumber: 0, stackTrace: { callFrames: [] }, exception: { type: 'error' } } };
     await expect(captureState(browserWith({ app: thrown }), 'user', only(['app']))).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     await expect(captureState(browserWith({ app: 'unknown error' }), 'user', only(['app']))).rejects.toThrow(/unknown error/);
-  });
 
+    const unsupported = {
+      type: 'exception',
+      realm: 'r',
+      exceptionDetails: {
+        text: 'Error: unsupported IndexedDB value [object Blob] in database "files" on http://localhost:3000',
+        columnNumber: 0,
+        lineNumber: 0,
+        stackTrace: { callFrames: [] },
+        exception: { type: 'error' },
+      },
+    };
+    await expect(captureState(browserWith({ app: unsupported }), 'user', only(['app']))).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: 'session.save() cannot serialize unsupported IndexedDB value [object Blob] in database "files" on http://localhost:3000',
+    });
+  });
   it('fails when a seed tab redirects to another origin, while still omitting a matching empty origin', async () => {
     const closed: string[] = [];
     const mismatched = browserWith({
@@ -285,10 +300,10 @@ describe('collectStorage', () => {
     return JSON.parse(await fn()) as { origin: string; localStorage: unknown[]; indexedDB: { name: string; version: number; stores: { name: string; records: Record<string, unknown>[] }[] }[] };
   }
 
-  it('fails explicitly rather than saving a Blob as an empty object', async () => {
+  it('fails explicitly with origin, database, and type rather than saving a Blob as an empty object', async () => {
     await expect(
       runCollect([{ name: 'files', listedVersion: 1, openedVersion: 1, stores: [{ name: 'blobs', entries: [['b1', new Blob(['hi'], { type: 'text/plain' })]] }] }]),
-    ).rejects.toThrow(/Blob.*cannot be serialized/);
+    ).rejects.toThrow(/unsupported IndexedDB value \[object Blob\] in database "files" on http:\/\/localhost:3000/);
   });
 
   it('encodes shared child objects by reference without expanding a deep DAG, while keeping trees as plain JSON', async () => {
