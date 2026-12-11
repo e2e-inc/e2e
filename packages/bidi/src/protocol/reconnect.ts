@@ -113,6 +113,14 @@ const RESPONSE_ID = /"id":(\d+)/;
 /** Where an event lists the intercepts that hold its request. */
 const INTERCEPTS = '"intercepts":';
 
+/** Classified reason a command's gate stopped waiting, or undefined while still live. */
+function gateStopped(gate: SendGate | undefined): Error | undefined {
+  const reason = gate?.stopped?.();
+  if (reason !== undefined) return reason;
+  if (gate?.signal.aborted === true) return new Error('not sent: its caller stopped waiting while the browser connection was down');
+  return undefined;
+}
+
 export interface ReconnectingTransportOptions {
   /** Opens a new link to the same browser, with a session on it. */
   readonly reopen: (signal: AbortSignal) => Promise<BidiLink>;
@@ -175,16 +183,16 @@ export class ReconnectingTransport implements BidiTransport {
   /** Queues a message until a new link is up, and drops it once its gate aborts first. */
   private hold(message: string, gate: SendGate | undefined): Promise<void> {
     return new Promise<void>((resolve, reject) => {
-      const gaveUp = (): Error => new Error('not sent: its caller stopped waiting while the browser connection was down');
-      if (gate?.signal.aborted === true || gate?.expired?.() === true) {
-        reject(gaveUp());
+      const stopped = gateStopped(gate);
+      if (stopped !== undefined) {
+        reject(stopped);
         return;
       }
       const abandon = (): void => {
         const index = this.queued.indexOf(entry);
         if (index < 0) return;
         this.queued.splice(index, 1);
-        reject(gaveUp());
+        reject(gateStopped(gate) ?? new Error('not sent: its caller stopped waiting while the browser connection was down'));
       };
       const entry: Queued = {
         message,
@@ -306,11 +314,12 @@ export class ReconnectingTransport implements BidiTransport {
       this.renamed = new Map(this.state.flatMap((entry) => (entry.knownId !== undefined && entry.currentId !== undefined && entry.currentId !== entry.knownId ? [[entry.currentId, entry.knownId] as const] : [])));
       // The replacement mapper starts pointer sources at (0, 0) with no buttons pressed.
       this.stalePointers = new Map(this.pointers);
-      this.interruptedButtons = new Map(
-        [...this.pressedButtons.entries()]
-          .filter(([, buttons]) => buttons.size > 0)
-          .map(([key, buttons]) => [key, new Set(buttons)] as const),
-      );
+      for (const [key, buttons] of this.pressedButtons) {
+        if (buttons.size === 0) continue;
+        const existing = this.interruptedButtons.get(key) ?? new Set<number>();
+        for (const button of buttons) existing.add(button);
+        this.interruptedButtons.set(key, existing);
+      }
       this.pressedButtons.clear();
       this.link = undefined;
       this.adopt(opened);
@@ -320,8 +329,9 @@ export class ReconnectingTransport implements BidiTransport {
       this.queued = [];
       for (const entry of queued) {
         // A caller that gave up or crossed its deadline while the link was down (or during replay delivery) must not reach the page.
-        if (entry.gate?.signal.aborted === true || entry.gate?.expired?.() === true) {
-          entry.dropped(new Error('not sent: its caller stopped waiting while the browser connection was down'));
+        const stopped = gateStopped(entry.gate);
+        if (stopped !== undefined) {
+          entry.dropped(stopped);
           continue;
         }
         try {

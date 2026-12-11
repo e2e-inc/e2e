@@ -162,7 +162,20 @@ describe('attaching over an http: CDP endpoint', () => {
         timeoutMs: 5_000,
         signal: new AbortController().signal,
       }),
-    ).rejects.toThrow(/refusing to send CDP credentials over plaintext http:/);
+    ).rejects.toThrow(/must not contain a username or password/);
+    const httpsFailure = await attachBrowser({
+      target: { endpoint: 'https://user:super-secret@remote.example:9222' },
+      source: 'test',
+      timeoutMs: 5_000,
+      signal: new AbortController().signal,
+    }).then(
+      () => undefined,
+      (cause: unknown) => cause,
+    );
+    expect(httpsFailure).toBeInstanceOf(Error);
+    expect((httpsFailure as Error).message).toContain('must not contain a username or password');
+    expect((httpsFailure as Error).message).not.toContain('super-secret');
+    expect((httpsFailure as Error).message).not.toContain('remote.example');
     expect(chromiumMapper).not.toHaveBeenCalled();
   });
 

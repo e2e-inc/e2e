@@ -44,8 +44,8 @@ export class Budget {
 
   /** Throws once the call ended: its caller stopped waiting, and nothing more may reach the app. */
   check(): void {
-    if (this.call.signal.aborted) throw this.aborted();
-    if (this.ended || this.deadline.expired()) throw this.timedOut();
+    const reason = this.stopReason();
+    if (reason !== undefined) throw reason;
   }
 
   /**
@@ -77,7 +77,7 @@ export class Budget {
     };
     const gate: SendGate = {
       signal: this.gateSignal,
-      expired: () => !this.live(),
+      stopped: () => this.stopReason(),
       hold: () => {
         if (!earlier && !sentOnLink && !inputHeld) this.sent = false;
       },
@@ -92,6 +92,12 @@ export class Budget {
     } finally {
       starting = false;
     }
+  }
+
+  /** Runs `work` under this call's send gate without marking `sent`, so held commands expire while the link is down while already-dispatched failures keep their existing classification. */
+  gate<T>(work: () => T): T {
+    this.check();
+    return withSendGate({ signal: this.gateSignal, stopped: () => this.stopReason(), sent: () => undefined }, work);
   }
 
   /** Runs `work` within the budget and the call's signal, its failures translated into engine errors. */
@@ -117,6 +123,12 @@ export class Budget {
     this.ended = true;
     this.over.abort();
     return this.timedOut();
+  }
+
+  private stopReason(): Error | undefined {
+    if (this.call.signal.aborted) return this.aborted();
+    if (this.ended || this.deadline.expired()) return this.timedOut();
+    return undefined;
   }
 
   private timedOut(): EngineError {

@@ -429,23 +429,60 @@ describe('ReconnectingTransport', () => {
     expect(second.methods()).toEqual(['browsingContext.getTree']);
   });
 
-  it('drops a queued command whose gate deadline expires during synchronous replay event delivery', async () => {
+  it('reports OPERATION_TIMEOUT through withBudget when synchronous replay event delivery crosses the deadline before flush', async () => {
     const first = fakeLink('one');
-    let expired = false;
     const second = fakeLink('two', new Set(), (method) => {
       if (method === 'session.subscribe') second.emit('browsingContext.load', { context: 'tab', url: 'https://example.test/' });
     });
-    const { connection, transport } = connect(first, async () => second.link);
+    const { connection } = connect(first, async () => second.link);
     await connection.send('session.subscribe', { events: ['browsingContext.load'] });
     connection.on('browsingContext.load', () => {
-      // Simulate synchronous event delivery crossing the queued command's deadline before flush.
-      expired = true;
+      // Busy-wait synchronously past the 15ms call deadline so the timer callback cannot run before flush.
+      const end = Date.now() + 25;
+      while (Date.now() < end) {
+        // wait
+      }
     });
     first.drop('mapper exited');
-    const gate = { signal: new AbortController().signal, expired: () => expired, sent: () => undefined };
-    const queued = transport.send(JSON.stringify({ id: 99, method: 'browsingContext.navigate', params: { context: 'tab', url: 'https://example.test/', wait: 'complete' } }), gate);
-    await expect(queued).rejects.toThrow(/stopped waiting/);
+    const call: EngineCall = { signal: new AbortController().signal, timeoutMs: 15, origin: 'test' };
+    await expect(
+      withBudget(call, 'context.goto', (budget) =>
+        budget.send(() => connection.send('browsingContext.navigate', { context: 'tab', url: 'https://example.test/', wait: 'complete' })),
+      ),
+    ).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
     expect(second.methods()).toEqual(['session.subscribe']);
+  });
+
+  it('preserves interrupted pointer buttons across repeated reconnects until a fresh press succeeds', async () => {
+    const first = fakeLink('one');
+    const second = fakeLink('two');
+    const third = fakeLink('three');
+    const links = [second.link, third.link];
+    const { connection } = connect(first, async () => links.shift()!);
+    await connection.send('input.performActions', {
+      context: 'tab',
+      actions: [{ type: 'pointer', id: 'e2e-mouse', parameters: { pointerType: 'mouse' }, actions: [{ type: 'pointerDown', button: 0, pressure: 0.5 }] }],
+    });
+    first.drop('first drop');
+    await connection.send('browsingContext.getTree', {});
+    second.drop('second drop');
+    await expect(
+      connection.send('input.performActions', {
+        context: 'tab',
+        actions: [{ type: 'pointer', id: 'e2e-mouse', parameters: { pointerType: 'mouse' }, actions: [{ type: 'pointerUp', button: 0 }] }],
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_STATE', message: expect.stringContaining('pointer gesture was interrupted') });
+    // A fresh press clears the interruption and lets a subsequent release succeed normally.
+    await connection.send('input.performActions', {
+      context: 'tab',
+      actions: [{ type: 'pointer', id: 'e2e-mouse', parameters: { pointerType: 'mouse' }, actions: [{ type: 'pointerDown', button: 0, pressure: 0.5 }] }],
+    });
+    await expect(
+      connection.send('input.performActions', {
+        context: 'tab',
+        actions: [{ type: 'pointer', id: 'e2e-mouse', parameters: { pointerType: 'mouse' }, actions: [{ type: 'pointerUp', button: 0 }] }],
+      }),
+    ).resolves.toEqual({ on: 'three' });
   });
 
   it('preserves the pointer restore marker when a post-reconnect pointerMove is rejected by the mapper', async () => {

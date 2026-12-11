@@ -31,8 +31,10 @@ const DEFAULT_DISPOSE_MS = 5_000;
 /** One handle's recording at the provider, started and stopped by `artifacts.startVideo`/`stopVideo`. */
 export class ProviderVideo {
   private started: LeaseRecording | undefined;
-  /** An in-flight start (including any detached late discard after timeout), so retries never overlap two provider starts. */
+  /** An in-flight start (including any detached late discard after timeout), so concurrent and retried starts never overlap. */
   private starting: Promise<void> | undefined;
+  /** Set when a late recording's stop did not settle within `lateStopMs`; cleared if that stop eventually confirms. */
+  private unresolvedLateStop: EngineError | undefined;
   /** The stop in flight, shared: a stop or dispose that retries while a timed-out one still runs waits for it instead of stopping twice. */
   private stopping: Promise<readonly VideoSegment[]> | undefined;
   /** Set by `dispose`: a start that lands after it is stopped at once and never kept. */
@@ -40,7 +42,10 @@ export class ProviderVideo {
   /** Temp directory holding file-backed recordings until the handle disposes. */
   private dir: string | undefined;
 
-  constructor(private readonly record: (signal: AbortSignal) => Promise<LeaseRecording>) {}
+  constructor(
+    private readonly record: (signal: AbortSignal) => Promise<LeaseRecording>,
+    private readonly lateStopMs = LATE_STOP_MS,
+  ) {}
 
   /** Starts the provider's recording of the browser the handle rides; one that arrives after the call gave up or the handle closed is stopped at once and never kept. */
   async start(call: EngineCall): Promise<void> {
@@ -50,21 +55,27 @@ export class ProviderVideo {
         await raceAbort(this.starting, signal, 'video');
         if (this.abandoned) throw new EngineError('INVALID_STATE', 'the handle closed', { retryable: false });
       }
-      // A recording this handle started before is ended first: two never overlap. A stop that fails fails the start
-      // and keeps that recording's handle, which a new one would otherwise replace with nothing left to stop it.
-      await this.stopWithin(signal);
-      if (this.abandoned) throw new EngineError('INVALID_STATE', 'the handle closed', { retryable: false });
+      if (this.unresolvedLateStop !== undefined) throw this.unresolvedLateStop;
+      // Reserve the slot synchronously before the first await (`stopWithin`) so concurrent starts cannot overlap.
       let releaseSlot!: () => void;
       const slot = new Promise<void>((resolve) => {
         releaseSlot = resolve;
       });
       this.starting = slot;
+      const release = (): void => {
+        if (this.starting === slot) this.starting = undefined;
+        releaseSlot();
+      };
       let recordCall: Promise<LeaseRecording> | undefined;
       let recording: LeaseRecording;
       try {
+        // A recording this handle started before is ended first: two never overlap. A stop that fails fails the start
+        // and keeps that recording's handle, which a new one would otherwise replace with nothing left to stop it.
+        await this.stopWithin(signal);
+        if (this.abandoned) throw new EngineError('INVALID_STATE', 'the handle closed', { retryable: false });
         recording = await raceAbort(() => (recordCall = this.record(signal)), signal, 'video');
       } catch (cause) {
-        // Keep the slot occupied until the late start settles and any late recording is discarded.
+        // Keep the slot occupied until the late start settles and any late recording is discarded (or times out).
         if (recordCall !== undefined) {
           void recordCall
             .then(
@@ -72,13 +83,9 @@ export class ProviderVideo {
               () => undefined,
             )
             .catch(() => undefined)
-            .finally(() => {
-              if (this.starting === slot) this.starting = undefined;
-              releaseSlot();
-            });
+            .finally(release);
         } else {
-          if (this.starting === slot) this.starting = undefined;
-          releaseSlot();
+          release();
         }
         throw cause;
       }
@@ -89,8 +96,7 @@ export class ProviderVideo {
         }
         this.started = recording;
       } finally {
-        if (this.starting === slot) this.starting = undefined;
-        releaseSlot();
+        release();
       }
     });
   }
@@ -144,13 +150,40 @@ export class ProviderVideo {
   /** Stops a late recording nobody collects and removes whatever its stop wrote. */
   private async discard(late: LeaseRecording): Promise<void> {
     let dir: string | undefined;
+    let timedOut = false;
     try {
       dir = mkdtempSync(path.join(tmpdir(), 'e2e-bidi-late-video-'));
-      await this.end(late, dir, AbortSignal.timeout(LATE_STOP_MS)).catch(() => undefined);
+      const cleanupDir = dir;
+      const stopping = this.end(late, dir, AbortSignal.timeout(this.lateStopMs));
+      void stopping
+        .then(
+          () => {
+            if (timedOut) this.unresolvedLateStop = undefined;
+          },
+          () => undefined,
+        )
+        .finally(() => {
+          if (timedOut) void rm(cleanupDir, { recursive: true, force: true }).catch(() => undefined);
+        });
+      await withTimeout(stopping, this.lateStopMs, () => {
+        timedOut = true;
+        return new EngineError(
+          'INVALID_STATE',
+          `${late.provider} did not confirm stopping a timed-out recording of browser ${late.leaseId} within ${String(this.lateStopMs)}ms; cannot start another recording`,
+          { retryable: false },
+        );
+      }).catch((cause: unknown) => {
+        if (timedOut) {
+          this.unresolvedLateStop =
+            cause instanceof EngineError
+              ? cause
+              : new EngineError('INVALID_STATE', `${late.provider} did not confirm stopping a timed-out recording of browser ${late.leaseId}`, { retryable: false });
+        }
+      });
     } catch {
       // Best-effort late cleanup: do not surface an unhandled rejection when the temp directory is unavailable.
     } finally {
-      if (dir !== undefined) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      if (dir !== undefined && !timedOut) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
   }
 

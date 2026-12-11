@@ -195,8 +195,12 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
     // A relaunch that launched anyway closes its own browser (`run`); this waits for that, within the dispose's signal.
     const relaunching = this.relaunching;
     if (relaunching !== undefined) await raceAbort(relaunching, options.signal, 'stopping a browser relaunch').catch(() => undefined);
-    const tasks: (() => Promise<unknown>)[] = [
-      ...[...this.handles].map((handle) => () => handle.dispose(options)),
+    let failure: { cause: unknown } | undefined;
+    const handleResults = await Promise.allSettled([...this.handles].map((handle) => handle.dispose(options)));
+    for (const result of handleResults) {
+      if (result.status === 'rejected') failure ??= { cause: result.reason };
+    }
+    const afterHandles: (() => Promise<unknown>)[] = [
       async () => {
         this.stopFollowing();
         this.unremovedByInstance.clear();
@@ -206,8 +210,7 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
       },
       async () => this.remote?.dispose(options),
     ];
-    let failure: { cause: unknown } | undefined;
-    for (const task of tasks) {
+    for (const task of afterHandles) {
       try {
         await task();
       } catch (cause) {

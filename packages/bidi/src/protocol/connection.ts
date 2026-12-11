@@ -16,8 +16,8 @@ import type { Commands, Event as BidiEvent } from 'webdriver-bidi-protocol';
 export interface SendGate {
   /** Aborts once the caller stopped waiting: a command still held back then is never sent. */
   readonly signal: AbortSignal;
-  /** Deadline-aware check evaluated immediately before flushing a held command, catching expiration before timer callbacks fire. */
-  readonly expired?: () => boolean;
+  /** Returns the classified reason the caller stopped waiting (timeout or cancellation), or undefined while still live. */
+  readonly stopped?: () => Error | undefined;
   /** Called synchronously when a transport holds the command back while its link is down. */
   readonly hold?: () => void;
   /** Called once the command reached the browser's link. */

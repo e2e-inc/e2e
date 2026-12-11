@@ -68,6 +68,9 @@ async function webSocketUrl(target: CdpTarget, signal: AbortSignal): Promise<str
   }
   const hasHeaders = target.headers !== undefined && Object.keys(target.headers).length > 0;
   const hasUserInfo = url.username !== '' || url.password !== '';
+  if ((url.protocol === 'http:' || url.protocol === 'https:') && hasUserInfo) {
+    throw connectFailed('the CDP endpoint URL must not contain a username or password; pass credentials through headers instead');
+  }
   if ((url.protocol === 'http:' || url.protocol === 'ws:') && (hasHeaders || hasUserInfo) && !isLoopbackHost(url.hostname)) {
     throw connectFailed(
       `refusing to send CDP credentials over plaintext ${url.protocol} to non-loopback host ${url.hostname}; use https: or wss:`,

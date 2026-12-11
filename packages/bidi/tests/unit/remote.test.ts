@@ -13,6 +13,7 @@ import { attachBrowser } from '../../src/launch/attach.ts';
 import type { LaunchedBrowser } from '../../src/launch/launch.ts';
 import { resolveOptions } from '../../src/options.ts';
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
+import { ReconnectingTransport, type BidiLink } from '../../src/protocol/reconnect.ts';
 
 vi.mock('../../src/launch/attach.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/launch/attach.ts')>()),
@@ -527,5 +528,120 @@ describe('BidiWorker over remote browsers', () => {
     await worker.dispose(cleanup);
     expect(resolverSignal?.aborted).toBe(true);
     await expect(opening).rejects.toMatchObject({ code: 'INVALID_STATE' });
+  });
+
+  it('gates queued screens.close and screens.focus commands on their call budget while the link is down', async () => {
+    const firstSent: string[] = [];
+    const secondSent: string[] = [];
+    const makeLink = (log: string[]): { link: BidiLink; drop: () => void } => {
+      let receive: (m: string) => void = () => undefined;
+      const closeHandlers: ((r?: string) => void)[] = [];
+      const transport: BidiTransport = {
+        send: (text) => {
+          const { id, method } = JSON.parse(text) as { id: number; method: string };
+          log.push(method);
+          const result =
+            method === 'browsingContext.getTree'
+              ? { contexts: [{ context: 'first', userContext: 'default', url: 'https://example.test/', children: null, parent: null, originalOpener: null, clientWindow: 'w' }] }
+              : method === 'script.addPreloadScript'
+                ? { script: 'preload' }
+                : {};
+          void Promise.resolve().then(() => receive(JSON.stringify({ type: 'success', id, result })));
+        },
+        onMessage: (h) => {
+          receive = h;
+        },
+        onClose: (h) => {
+          closeHandlers.push(h);
+        },
+        close: () => undefined,
+      };
+      return {
+        link: { transport, close: () => undefined },
+        drop: () => {
+          for (const h of closeHandlers) h('dropped');
+        },
+      };
+    };
+    const link1 = makeLink(firstSent);
+    const link2 = makeLink(secondSent);
+    let releaseReopen!: () => void;
+    let connection!: BidiConnection;
+    const reconnecting = new ReconnectingTransport(link1.link, {
+      reopen: () =>
+        new Promise<BidiLink>((resolve) => {
+          releaseReopen = () => resolve(link2.link);
+        }),
+      timeoutMs: 5_000,
+      onDrop: (r) => connection.rejectPending(r),
+    });
+    connection = new BidiConnection(reconnecting);
+    vi.mocked(attachBrowser).mockResolvedValueOnce({
+      name: 'chromium',
+      version: '158.0.0.0',
+      connection,
+      lostReason: undefined,
+      get running() {
+        return !connection.closed;
+      },
+      close: async () => connection.close(),
+    });
+    const engine = bidi({ connect: { cdpEndpoint: () => 'ws://127.0.0.1:9/1', reconnectEndpoint: () => 'ws://127.0.0.1:9/1' } });
+    const worker = await engine.start(startOptions());
+    const handle = await worker.open({ signal });
+    const screens = await handle.screens!.list(call());
+    const id = screens[0]!.id;
+    link1.drop();
+    const closeController = new AbortController();
+    const closing = handle.screens!.close({ id }, { signal: closeController.signal, timeoutMs: 5_000, origin: 'test' });
+    const focusController = new AbortController();
+    const focusing = handle.screens!.focus({ id }, { signal: focusController.signal, timeoutMs: 5_000, origin: 'test' });
+    await expect.poll(() => releaseReopen).toBeTypeOf('function');
+    closeController.abort();
+    focusController.abort();
+    await expect(closing).rejects.toMatchObject({ code: 'CANCELLED' });
+    await expect(focusing).rejects.toMatchObject({ code: 'CANCELLED' });
+    releaseReopen();
+    await connection.send('browsingContext.getTree', {});
+    expect(secondSent).not.toContain('browsingContext.close');
+    expect(secondSent).not.toContain('browsingContext.activate');
+    await handle.dispose(cleanup);
+    await worker.dispose(cleanup);
+  });
+
+  it('disposes open handles concurrently so a stalled video stop on one does not starve another', async () => {
+    const released: string[] = [];
+    let releaseFirstVideoStop!: () => void;
+    const cloud = provider('attempt', {
+      release: async (lease) => {
+        released.push(lease.id);
+      },
+      record: async (lease) => ({
+        startedAt: '2026-12-08T00:00:00.000Z',
+        stop: async () => {
+          if (lease.id === 'lease-1') {
+            await new Promise<void>((resolve) => {
+              releaseFirstVideoStop = resolve;
+            });
+          }
+          return { url: `https://recordings.example/${lease.id}`, mediaType: 'video/mp4' };
+        },
+      }),
+    });
+    vi.mocked(attachBrowser).mockResolvedValueOnce(fakeBrowser().browser).mockResolvedValueOnce(fakeBrowser().browser);
+    const engine = bidi({ browser: cloud.impl });
+    const prepared = await engine.prepare!(prepareOptions(1));
+    const worker = await engine.start(startOptions(prepared.workers![0]));
+    const h1 = await worker.open({ signal });
+    await worker.open({ signal });
+    await h1.artifacts!.startVideo!(call());
+    const disposing = worker.dispose(cleanup);
+    // Handle 2 releases its lease while handle 1's video stop is still blocked.
+    await expect.poll(() => released).toEqual(['lease-2']);
+    await expect.poll(() => releaseFirstVideoStop).toBeTypeOf('function');
+    releaseFirstVideoStop();
+    await disposing;
+    expect(released).toEqual(['lease-2', 'lease-1']);
+    await prepared.dispose!(cleanup);
   });
 });

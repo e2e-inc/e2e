@@ -528,7 +528,7 @@ export class BidiSurface implements EngineDisposable {
   /** `storage.set`: a fresh user context with the snapshot's cookies and storage, replacing everything of the handle's. */
   async setStorage(storage: EngineStorageData, call: EngineCall): Promise<void> {
     const data = readState(new Uint8Array(await storage.data.arrayBuffer()));
-    await withBudget(call, 'state restore', async () => {
+    await withBudget(call, 'state restore', async (budget) => {
       await this.replaceUserContext();
       const generation = this.generation;
       const userContext = this.requireUserContext();
@@ -539,8 +539,8 @@ export class BidiSurface implements EngineDisposable {
           return await this.createContext(true);
         },
         close: async (context) => {
-          await this.connection()
-            .send('browsingContext.close', { context, promptUnload: false })
+          await budget
+            .gate(() => this.connection().send('browsingContext.close', { context, promptUnload: false }))
             .catch(() => undefined);
           this.ownContexts.delete(context);
         },
@@ -736,7 +736,7 @@ export class BidiSurface implements EngineDisposable {
       this.worker.foreground.inTurn(async () => {
         budget.check();
         // The engine acts on a tab by its context, so one the browser could not bring to the front can still be shown; one that closed cannot.
-        const fronted = await answerWithin(this.connection().send('browsingContext.activate', { context: tab.context }).then(() => true), budget.deadline.remaining());
+        const fronted = await answerWithin(budget.gate(() => this.connection().send('browsingContext.activate', { context: tab.context })).then(() => true), budget.deadline.remaining());
         // A tab the browser put in front is the one shown, however late in the step it said so.
         if (fronted !== true) budget.check();
         if (tab.closed) throw new TestError('ACTION_FAILED', `${name} closed while it was being shown`);
@@ -762,7 +762,7 @@ export class BidiSurface implements EngineDisposable {
   async closeOne(tab: Tab, call: EngineCall): Promise<void> {
     this.failOnDialog();
     if (tab.closed) return;
-    await withBudget(call, 'close tab', () => this.closeContext(tab));
+    await withBudget(call, 'close tab', (budget) => budget.gate(() => this.closeContext(tab)));
   }
 
   /** Runs `trigger` and waits for a tab the app opens, then shows it. */

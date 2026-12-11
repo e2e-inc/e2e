@@ -331,4 +331,95 @@ describe('ProviderVideo', () => {
     }
     await expect(video.stop(call())).resolves.toEqual([expect.objectContaining({ url: 'https://videos.example/after' })]);
   });
+
+  it('reserves the start slot synchronously before stopWithin so concurrent starts never overlap', async () => {
+    let starts = 0;
+    let active = 0;
+    let maxActive = 0;
+    let releaseFirstStart!: () => void;
+    const video = new ProviderVideo(async () => {
+      starts += 1;
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      const id = `lease-${starts}`;
+      if (starts === 1) {
+        await new Promise<void>((resolve) => {
+          releaseFirstStart = resolve;
+        });
+      }
+      return {
+        provider: 'browser provider "test"',
+        leaseId: id,
+        recording: {
+          startedAt: new Date().toISOString(),
+          stop: async () => {
+            active -= 1;
+            return { url: `https://videos.example/${id}`, mediaType: 'video/mp4' };
+          },
+        },
+      };
+    });
+    const first = video.start(call());
+    const second = video.start(call());
+    await expect.poll(() => releaseFirstStart).toBeTypeOf('function');
+    expect(starts).toBe(1);
+    releaseFirstStart();
+    await Promise.all([first, second]);
+    expect(starts).toBe(2);
+    expect(maxActive).toBe(1);
+    await expect(video.stop(call())).resolves.toEqual([expect.objectContaining({ url: 'https://videos.example/lease-2' })]);
+  });
+
+  it('bounds late-stop cleanup and reports INVALID_STATE to subsequent starts until the hanging stop confirms', async () => {
+    let arrive!: () => void;
+    let finishLateStop!: () => void;
+    let starts = 0;
+    const video = new ProviderVideo(() => {
+      starts += 1;
+      if (starts === 1) {
+        return new Promise((resolve) => {
+          arrive = () =>
+            resolve({
+              provider: 'browser provider "test"',
+              leaseId: 'stuck-late',
+              recording: {
+                startedAt: new Date().toISOString(),
+                stop: async () => {
+                  await new Promise<void>((resolveStop) => {
+                    finishLateStop = resolveStop;
+                  });
+                  return { url: 'https://videos.example/stuck', mediaType: 'video/mp4' };
+                },
+              },
+            });
+        });
+      }
+      return Promise.resolve({
+        provider: 'browser provider "test"',
+        leaseId: 'recovered',
+        recording: {
+          startedAt: new Date().toISOString(),
+          stop: () => Promise.resolve({ url: 'https://videos.example/recovered', mediaType: 'video/mp4' }),
+        },
+      });
+    }, 40);
+    await expect(video.start(call(20))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    arrive();
+    // Next start waits only through the 40ms lateStopMs deadline, then fails fast with INVALID_STATE without calling record() again.
+    const begun = Date.now();
+    await expect(video.start(call(5_000))).rejects.toMatchObject({ code: 'INVALID_STATE', message: expect.stringContaining('did not confirm stopping') });
+    expect(Date.now() - begun).toBeLessThan(1_000);
+    expect(starts).toBe(1);
+    // Once the hanging stop eventually confirms, subsequent starts recover cleanly.
+    finishLateStop();
+    await expect.poll(async () => {
+      try {
+        await video.start(call(2_000));
+        return true;
+      } catch {
+        return false;
+      }
+    }).toBe(true);
+    await expect(video.stop(call())).resolves.toEqual([expect.objectContaining({ url: 'https://videos.example/recovered' })]);
+  });
 });
