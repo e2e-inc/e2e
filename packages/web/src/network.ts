@@ -219,6 +219,12 @@ export function installNetworkTrace(
     });
   };
 
+  /** Runs `run` immediately when no body reads are in flight, or queues it in arrival order behind them. */
+  const runInOrder = (run: () => void): void => {
+    if (inFlight.size === 0) run();
+    else enqueue(run);
+  };
+
   const emitResponse = (
     request: Request,
     entry: Pick<PendingResponse, 'method' | 'url' | 'status' | 'resourceType' | 'contentType' | 'timing'>,
@@ -255,10 +261,12 @@ export function installNetworkTrace(
       if (entry?.isError === true) {
         const settled = timingOf(request);
         const durationMs = Math.max(entry.timing.durationMs, settled.durationMs);
-        if (inFlight.size === 0) emitResponse(request, entry, entry.declaredBytes, undefined, durationMs, 'terminal');
-        else enqueue(() => emitResponse(request, entry, entry.declaredBytes, undefined, durationMs, 'terminal'));
+        runInOrder(() => emitResponse(request, entry, entry.declaredBytes, undefined, durationMs, 'terminal'));
       } else {
-        reported.set(request, 'terminal');
+        // Queue behind any pending `'headers'` row for this request so an attachment or stream status is not dropped.
+        runInOrder(() => {
+          reported.set(request, 'terminal');
+        });
       }
       return;
     }
@@ -274,8 +282,7 @@ export function installNetworkTrace(
       startedAt: entry?.timing.startedAt ?? settled.startedAt,
       durationMs: Math.max(entry?.timing.durationMs ?? 0, settled.durationMs),
     };
-    if (inFlight.size === 0) emitOnce(request, event, 'terminal');
-    else enqueue(() => emitOnce(request, event, 'terminal'));
+    runInOrder(() => emitOnce(request, event, 'terminal'));
   });
 
   context.on('requestfinished', (request) => {
@@ -286,8 +293,7 @@ export function installNetworkTrace(
     const durationMs = Math.max(entry.timing.durationMs, settled.durationMs);
 
     if (!entry.bodyEligible || flushing) {
-      if (inFlight.size === 0) emitResponse(request, entry, entry.declaredBytes, undefined, durationMs, 'terminal');
-      else enqueue(() => emitResponse(request, entry, entry.declaredBytes, undefined, durationMs, 'terminal'));
+      runInOrder(() => emitResponse(request, entry, entry.declaredBytes, undefined, durationMs, 'terminal'));
       return;
     }
 
@@ -358,8 +364,7 @@ export function installNetworkTrace(
     };
 
     if (!options.traced || isAttachment || isStream) {
-      if (inFlight.size === 0) emitResponse(request, entry, declaredBytes, undefined, timing.durationMs, 'headers');
-      else enqueue(() => emitResponse(request, entry, declaredBytes, undefined, timing.durationMs, 'headers'));
+      runInOrder(() => emitResponse(request, entry, declaredBytes, undefined, timing.durationMs, 'headers'));
       return;
     }
 

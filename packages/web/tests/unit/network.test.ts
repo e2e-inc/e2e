@@ -234,4 +234,54 @@ describe('installNetworkTrace', () => {
     emitter.emit('requestfinished', req);
     expect(events).toHaveLength(1);
   });
+
+  it('preserves a queued attachment or stream status row when ERR_ABORTED fires while another body read is in flight', async () => {
+    const emitter = new EventEmitter();
+    const events: Extract<EngineEvent, { type: 'network' }>[] = [];
+    const handle = installNetworkTrace(emitter as unknown as BrowserContext, (event) => {
+      if (event.type === 'network') events.push(event);
+    }, { traced: true });
+
+    // Start an in-flight body read so subsequent events queue behind it (`inFlight.size > 0`).
+    let resolveBody!: (buf: Buffer) => void;
+    const slowReq = fakeRequest({ url: 'https://app.test/api/slow', responseEnd: 10 });
+    const slowRes = fakeResponse(slowReq, {
+      status: 200,
+      headers: { 'content-type': 'application/json', 'content-length': '11' },
+      body: () => new Promise<Buffer>((resolve) => {
+        resolveBody = resolve;
+      }),
+    });
+    emitter.emit('response', slowRes);
+    emitter.emit('requestfinished', slowReq);
+
+    // 503 attachment response arrives while `slowReq`'s body read is in flight, then synchronously aborts.
+    const dlReq = fakeRequest({ url: 'https://app.test/api/failing-export.csv', resourceType: 'fetch', responseStart: 6 });
+    const dlRes = fakeResponse(dlReq, {
+      status: 503,
+      headers: { 'content-disposition': 'attachment; filename="failing-export.csv"' },
+    });
+    emitter.emit('response', dlRes);
+    dlReq.setFailure('net::ERR_ABORTED');
+    emitter.emit('requestfailed', dlReq);
+
+    // SSE stream response also arrives while in flight, then synchronously resets with a non-cancellation error.
+    const sseReq = fakeRequest({ url: 'https://app.test/api/live', resourceType: 'eventsource', responseStart: 7 });
+    const sseRes = fakeResponse(sseReq, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    emitter.emit('response', sseRes);
+    sseReq.setFailure('net::ERR_INCOMPLETE_CHUNKED_ENCODING');
+    sseReq.setResponseEnd(40);
+    emitter.emit('requestfailed', sseReq);
+
+    resolveBody(Buffer.from('{"ok":true}'));
+    await handle.flush(new AbortController().signal);
+
+    expect(events).toEqual([
+      expect.objectContaining({ url: 'https://app.test/api/slow', status: 200, responseBody: '{"ok":true}' }),
+      expect.objectContaining({ url: 'https://app.test/api/failing-export.csv', status: 503 }),
+      expect.objectContaining({ url: 'https://app.test/api/live', status: 200 }),
+      expect.objectContaining({ url: 'https://app.test/api/live', error: 'net::ERR_INCOMPLETE_CHUNKED_ENCODING', durationMs: 40 }),
+    ]);
+    expect(events.some((event) => event.error === 'net::ERR_ABORTED')).toBe(false);
+  });
 });
