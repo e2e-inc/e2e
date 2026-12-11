@@ -1034,16 +1034,74 @@ function browserFromCallArgs(args: string): BidiBrowser | 'unknown' {
   return hasSpread ? 'unknown' : 'chromium';
 }
 
+/** Non-BiDi official engine factory names imported from `@e2e-dev/*` packages in comment-stripped `source`. */
+function nonBidiEngineCallees(source: string): ReadonlySet<string> {
+  const callees = new Set<string>();
+  const nonBidi = /['"]@e2e-dev\/(?:web|mobile|desktop|electron)(?:\/engine)?['"]/u;
+  for (const match of source.matchAll(/\bimport\s+(?:type\s+)?(?:(\w+)\s*,\s*)?\{([^}]*)\}\s*from\s*(['"][^'"]+['"])/gu)) {
+    if (!nonBidi.test(match[3]!)) continue;
+    if (match[1] !== undefined) callees.add(match[1]);
+    for (const part of match[2]!.split(',')) {
+      const trimmed = part.trim();
+      if (trimmed === '' || /^type\s+/u.test(trimmed)) continue;
+      const named = /^(\w+)(?:\s+as\s+(\w+))?$/u.exec(trimmed);
+      if (named !== null) callees.add(named[2] ?? named[1]!);
+    }
+  }
+  for (const match of source.matchAll(/\bimport\s+(?!type\b)(\w+)\s+from\s*(['"][^'"]+['"])/gu)) {
+    if (nonBidi.test(match[2]!)) callees.add(match[1]!);
+  }
+  return callees;
+}
+
+/** Whether `expr` is a direct call to one of `callees` (for example `bidi(...)` or `web(...)`). */
+function isDirectCalleeCall(expr: string, callees: ReadonlySet<string>): boolean {
+  const open = expr.indexOf('(');
+  if (open === -1) return false;
+  const callee = expr.slice(0, open).trim();
+  if (!callees.has(callee)) return false;
+  return matchingClose(expr, open) === expr.length - 1;
+}
+
+/**
+ * Whether every entry in a static `targets: [...]` literal has an inline
+ * `engine: <knownEngine>(...)` property, proving no imported or spread target
+ * can hide another BiDi browser.
+ */
+function targetsFullyVisible(clean: string, bidiNames: readonly string[]): boolean {
+  const known = new Set<string>([...bidiNames, ...nonBidiEngineCallees(clean)]);
+  const matches = [...clean.matchAll(/\btargets\s*:\s*\[/gu)];
+  if (matches.length !== 1) return false;
+  const m = matches[0]!;
+  const open = m.index + m[0].length - 1;
+  const close = matchingClose(clean, open);
+  if (close === -1) return false;
+  const entries = splitTopLevel(clean.slice(open + 1, close));
+  if (entries.length === 0) return false;
+  for (const entry of entries) {
+    if (!entry.startsWith('{') || !entry.endsWith('}') || matchingClose(entry, 0) !== entry.length - 1) return false;
+    let engineExpr: string | undefined;
+    for (const prop of splitTopLevel(entry.slice(1, -1))) {
+      if (prop.startsWith('...') || prop.startsWith('[')) return false;
+      if (prop === 'engine') return false;
+      const em = /^(?:engine|['"]engine['"])\s*:\s*([\s\S]+)$/u.exec(prop);
+      if (em !== null) engineExpr = em[1]!.trim();
+    }
+    if (engineExpr === undefined || !isDirectCalleeCall(engineExpr, known)) return false;
+  }
+  return true;
+}
+
 /**
  * The BiDi browsers an existing config configures in `bidi(...)` calls.
- * Returns both browsers when the config does not statically reveal them
+ * Returns both browsers when the config does not statically reveal all targets
  * (for example, dynamic `browser` values or targets imported from another file)
  * so CI installs every browser and system library the run may need.
  */
 export function bidiBrowsersInConfig(config: string): readonly BidiBrowser[] {
   const clean = stripJsComments(config);
   const callees = bidiCallees(clean);
-  if (callees.length === 0) return BIDI_BROWSERS;
+  if (callees.length === 0 || !targetsFullyVisible(clean, callees)) return BIDI_BROWSERS;
   const found = new Set<BidiBrowser>();
   let calls = 0;
   for (const callee of callees) {

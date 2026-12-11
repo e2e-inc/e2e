@@ -660,5 +660,10 @@ describe('reading an existing config', () => {
     expect(bidiBrowsersInConfig("import { bidi } from '@e2e-dev/bidi';\nexport default { targets: [{ engine: bidi({ browser: process.env.BROWSER }) }] };\n")).toEqual(['chromium', 'firefox']);
     expect(bidiBrowsersInConfig("import { bidi } from '@e2e-dev/bidi';\nexport default { targets: [{ engine: bidi(sharedOptions) }] };\n")).toEqual(['chromium', 'firefox']);
     expect(bidiBrowsersInConfig("export default { targets: [{ engine }] };\n")).toEqual(['chromium', 'firefox']);
+    // Partial local targets (imported or spread targets beside a local bidi() call) fall back to both browsers.
+    expect(bidiBrowsersInConfig("import { bidi } from '@e2e-dev/bidi';\nimport { firefoxTarget } from './targets';\nexport default { targets: [{ engine: bidi() }, firefoxTarget] };\n")).toEqual(['chromium', 'firefox']);
+    expect(bidiBrowsersInConfig("import { bidi } from '@e2e-dev/bidi';\nimport { extraTargets } from './targets';\nexport default { targets: [{ engine: bidi() }, ...extraTargets] };\n")).toEqual(['chromium', 'firefox']);
+    // Inline non-BiDi official engines beside a BiDi target still preserve exact BiDi browser detection.
+    expect(bidiBrowsersInConfig("import { web } from '@e2e-dev/web';\nimport { bidi } from '@e2e-dev/bidi';\nexport default { targets: [{ engine: web() }, { engine: bidi({ browser: 'firefox' }) }] };\n")).toEqual(['firefox']);
   });
 });
