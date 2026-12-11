@@ -1007,4 +1007,144 @@ describe('locateInTab', () => {
       vi.useRealTimers();
     }
   });
+
+  it('cancels queued nested-has scoped queries when a sibling candidate fails with NODE_STALE', async () => {
+    let receive: (message: string) => void = () => undefined;
+    const queryBatches: string[][] = [];
+    const meta = {
+      nodes: [
+        node({ parent: -1, role: 'document' }),
+        node({ parent: 0, role: 'region', name: 's1' }),
+        node({ parent: 1, role: 'generic', name: 'd1' }),
+        node({ parent: 0, role: 'region', name: 's2' }),
+      ],
+      ids: ['1', '2', '3', '4'],
+      truncated: false,
+      href: 'http://localhost/',
+      title: '',
+      baseURI: 'http://localhost/',
+      viewport: { width: 800, height: 600 },
+      selected: { section: ['2', '4'] },
+      counts: { section: 2 },
+      invalid: {},
+    };
+    const transport: BidiTransport = {
+      send: (message) => {
+        const { id, params } = JSON.parse(message) as { id: number; params: { arguments?: { value: unknown }[] } };
+        if (params.arguments === undefined) {
+          queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result: { type: 'success', realm: 'r', result: { type: 'object', handle: 'lib-top' } } })));
+          return;
+        }
+        const op = params.arguments[0]?.value;
+        if (op === 'queryWithin') {
+          const [pairs] = JSON.parse(String(params.arguments[1]?.value)) as [[string, string[]][]];
+          queryBatches.push(pairs.map(([sel]) => sel));
+          // Batch 1: div matches captured d1 in s1, unlisted new div in s2, plus empty validation calls.
+          const results = pairs.map(([sel, scopes]) => {
+            if (sel === 'div' && scopes[0] === '2') return { ids: ['3'], unlisted: 0, unread: 0, pinnedNew: 0 };
+            if (sel === 'div' && scopes[0] === '4') return { ids: [], unlisted: 1, unread: 0, pinnedNew: 0 };
+            return { ids: [], unlisted: 0, unread: 0, pinnedNew: 0 };
+          });
+          queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result: { type: 'success', realm: 'r', result: { type: 'string', value: JSON.stringify(results) } } })));
+          return;
+        }
+        queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result: { type: 'success', realm: 'r', result: { type: 'array', value: [{ type: 'string', value: JSON.stringify(meta) }] } } })));
+      },
+      onMessage: (handler) => {
+        receive = handler;
+      },
+      onClose: () => undefined,
+      close: () => undefined,
+    };
+    const expr: LocatorExpression = {
+      kind: 'filter',
+      source: { kind: 'custom', type: 'selector', value: 'section' },
+      has: {
+        kind: 'filter',
+        source: { kind: 'custom', type: 'selector', value: 'div' },
+        has: { kind: 'custom', type: 'selector', value: 'xpath=./canvas/span' },
+      },
+    };
+    await expect(locateInTab(new Tab(new BidiConnection(transport), 'top'), readContext(), expr, Date.now() + 5_000)).rejects.toMatchObject({ code: 'NODE_STALE' });
+    // Drain macrotasks to verify the queued nested xpath batch was cancelled and never sent.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(queryBatches).toHaveLength(1);
+  });
+
+  it('waits for an already-sent queryWithin to settle before sending releasePins', async () => {
+    let receive: (message: string) => void = () => undefined;
+    let releaseInFlight: (() => void) | undefined;
+    const events: string[] = [];
+    const topMeta = {
+      nodes: [
+        node({ parent: -1, role: 'document' }),
+        node({ parent: 0, role: 'iframe', ...IFRAME, frameSelector: '#f1', frame: 0 }),
+      ],
+      ids: ['1', '2'],
+      truncated: false,
+      href: 'http://localhost/',
+      title: '',
+      baseURI: 'http://localhost/',
+      viewport: { width: 800, height: 600 },
+      selected: { '#f1': ['2'] },
+      counts: { '#f1': 1 },
+      invalid: {},
+    };
+    const frameMeta = {
+      nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'list' })],
+      ids: ['10', '11'],
+      truncated: false,
+      href: 'http://localhost/f1',
+      title: '',
+      baseURI: 'http://localhost/f1',
+      viewport: { width: 300, height: 150 },
+      selected: { ul: ['11'] },
+      counts: { ul: 1 },
+      invalid: {},
+    };
+    const transport: BidiTransport = {
+      send: (message) => {
+        const { id, params } = JSON.parse(message) as { id: number; params: { target: { context: string }; arguments?: { value: unknown }[] } };
+        const ctx = params.target.context;
+        if (params.arguments === undefined) {
+          queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result: { type: 'success', realm: 'r', result: { type: 'object', handle: `lib-${ctx}` } } })));
+          return;
+        }
+        const op = params.arguments[0]?.value;
+        if (op === 'queryWithin') {
+          releaseInFlight = () => {
+            events.push('f1-query-settled');
+            receive(JSON.stringify({ type: 'success', id, result: { type: 'success', realm: 'r', result: { type: 'string', value: JSON.stringify([{ ids: [], unlisted: 0, unread: 1, pinnedNew: 1 }]) } } }));
+          };
+          return;
+        }
+        if (op === 'releasePins') {
+          events.push(`releasePins:${ctx}`);
+          queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result: { type: 'success', realm: 'r', result: { type: 'undefined' } } })));
+          return;
+        }
+        const meta = ctx === 'top' ? topMeta : frameMeta;
+        const windows = ctx === 'top' ? [{ type: 'window', value: { context: 'f1' } }] : [];
+        queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result: { type: 'success', realm: 'r', result: { type: 'array', value: [{ type: 'string', value: JSON.stringify(meta) }, ...windows] } } })));
+      },
+      onMessage: (handler) => {
+        receive = handler;
+      },
+      onClose: () => undefined,
+      close: () => undefined,
+    };
+    const expr: LocatorExpression = {
+      kind: 'custom',
+      type: 'frame',
+      value: '#f1',
+      source: { kind: 'custom', type: 'selector', value: 'li', scope: { kind: 'custom', type: 'selector', value: 'ul' } },
+    };
+    const pending = locateInTab(new Tab(new BidiConnection(transport), 'top'), readContext(), expr, Date.now() + 25);
+    await expect(pending).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    // Before f1's in-flight queryWithin settles, releasePins must not have fired yet.
+    expect(events).toEqual([]);
+    releaseInFlight?.();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(events).toEqual(['f1-query-settled', 'releasePins:f1']);
+  });
 });

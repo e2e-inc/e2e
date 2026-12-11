@@ -491,6 +491,11 @@ let nextPinKey = 0;
 /** Searches `selector` from each of `scopes`, the ids of elements a read stamped, in one document: the ids of its matches. */
 type ScopedSearch = (browsingContext: string, selector: string, scopes: readonly string[]) => Promise<ReadonlySet<string>>;
 
+interface ScopedSearchHandle {
+  readonly query: ScopedSearch;
+  readonly cancel: () => void;
+}
+
 /**
  * Scoped selector queries for one locate: the ids of the elements a
  * selector matches searched from each of its scopes, in one document. The
@@ -509,7 +514,8 @@ function scopedSearch(
   pinKey: string,
   onPinnedNew: () => void,
   onPinContext: (browsingContext: string) => void,
-): ScopedSearch {
+  trackFlight: (browsingContext: string, flight: Promise<void>) => void,
+): ScopedSearchHandle {
   interface Pending {
     readonly selector: string;
     readonly scopes: readonly string[];
@@ -517,9 +523,12 @@ function scopedSearch(
     readonly reject: (cause: unknown) => void;
   }
   const waiting = new Map<string, Pending[]>();
+  let stopped = false;
   const send = async (browsingContext: string, batch: readonly Pending[]): Promise<void> => {
-    if (!isLive()) {
-      const error = readTimeout('the locate ended before the scoped selector query was sent');
+    if (stopped || !isLive()) {
+      const error = stopped
+        ? stale('the locate ended before the scoped selector query was sent')
+        : readTimeout('the locate ended before the scoped selector query was sent');
       for (const each of batch) each.reject(error);
       return;
     }
@@ -529,26 +538,34 @@ function scopedSearch(
     let answers: readonly ScopedMatches[];
     const callMessage = top ? 'the page did not answer the scoped selector query in time' : 'a frame did not answer the scoped selector query in time';
     try {
-      answers = await by(
-        withInputWindow(
-          {
-            check: () => {
-              if (!isLive() || Date.now() >= callDeadline) throw readTimeout(callMessage);
-            },
-            hold: () => () => undefined,
+      const rawCall = withInputWindow(
+        {
+          check: () => {
+            if (stopped || !isLive() || Date.now() >= callDeadline) throw readTimeout(callMessage);
           },
-          () =>
-            pageCall(
-              tab.connection,
-              browsingContext,
-              'queryWithin',
-              batch.map(({ selector, scopes }) => [selector, scopes.map(toPage)] as const),
-              pinKey,
-            ),
-        ),
-        callDeadline,
-        callMessage,
+          hold: () => () => undefined,
+        },
+        () =>
+          pageCall(
+            tab.connection,
+            browsingContext,
+            'queryWithin',
+            batch.map(({ selector, scopes }) => [selector, scopes.map(toPage)] as const),
+            pinKey,
+          ),
       );
+      const flight = rawCall.then(
+        (res) => {
+          if (res?.some((answer) => (answer.unread ?? 0) > 0 || (answer.unreadIds?.length ?? 0) > 0)) {
+            onPinContext(browsingContext);
+          }
+        },
+        () => {
+          onPinContext(browsingContext);
+        },
+      );
+      trackFlight(browsingContext, flight);
+      answers = await by(rawCall, callDeadline, callMessage);
     } catch (cause) {
       onPinContext(browsingContext);
       const error = cause instanceof BidiClosedError || !(cause instanceof Error) || !/detached/i.test(cause.message) ? cause : stale('an element the selector searches from left the page', cause);
@@ -558,8 +575,10 @@ function scopedSearch(
     if (answers?.some((answer) => (answer.unread ?? 0) > 0 || (answer.unreadIds?.length ?? 0) > 0)) {
       onPinContext(browsingContext);
     }
-    if (!isLive()) {
-      const error = readTimeout('the locate ended before the scoped selector query answered');
+    if (stopped || !isLive()) {
+      const error = stopped
+        ? stale('the locate ended before the scoped selector query answered')
+        : readTimeout('the locate ended before the scoped selector query answered');
       for (const each of batch) each.reject(error);
       return;
     }
@@ -599,8 +618,14 @@ function scopedSearch(
     });
   };
   // A query with no scopes still goes to the page, which matches nothing but parses the selector: an invalid one is refused whether or not its scope matched, as Playwright parses the whole chain first.
-  return (browsingContext, selector, scopes) => {
-    if (!isLive()) return Promise.reject(readTimeout('the locate ended before the scoped selector query was sent'));
+  const query: ScopedSearch = (browsingContext, selector, scopes) => {
+    if (stopped || !isLive()) {
+      return Promise.reject(
+        stopped
+          ? stale('the locate ended before the scoped selector query was sent')
+          : readTimeout('the locate ended before the scoped selector query was sent'),
+      );
+    }
     return new Promise((resolve, reject) => {
       let batch = waiting.get(browsingContext);
       if (batch === undefined) {
@@ -610,12 +635,23 @@ function scopedSearch(
         // Every query the locate's pending work asks before it next waits on the browser joins this one call.
         setImmediate(() => {
           waiting.delete(browsingContext);
+          if (stopped) return;
           void send(browsingContext, made);
         });
       }
       batch.push({ selector, scopes, resolve, reject });
     });
   };
+  const cancel = (): void => {
+    if (stopped) return;
+    stopped = true;
+    const error = stale('the locate ended before the scoped selector query was sent');
+    for (const batch of waiting.values()) {
+      for (const each of batch) each.reject(error);
+    }
+    waiting.clear();
+  };
+  return { query, cancel };
 }
 
 /**
@@ -765,6 +801,19 @@ export async function locateInTab(
   const pinKey = String(nextPinKey);
   let previousKept = 0;
   const pinnedContexts = new Set<string>();
+  const inFlightByContext = new Map<string, Set<Promise<void>>>();
+  const trackFlight = (browsingContext: string, flight: Promise<void>): void => {
+    let set = inFlightByContext.get(browsingContext);
+    if (set === undefined) {
+      set = new Set();
+      inFlightByContext.set(browsingContext, set);
+    }
+    set.add(flight);
+    void flight.finally(() => {
+      set.delete(flight);
+      if (set.size === 0) inFlightByContext.delete(browsingContext);
+    });
+  };
   try {
     for (let refresh = 0; ; refresh += 1) {
       const read = await capture({ tab, context, mode: 'all', enterFrames: framed, selectors, roles, labels, deadline, live: isLive, pinKey }, tab.context, [], LOCATE_ID_BLOCK);
@@ -779,7 +828,7 @@ export async function locateInTab(
       };
       index(read.tree);
       let pinnedNewInPass = false;
-      const queryWithin = scopedSearch(
+      const search = scopedSearch(
         tab,
         deadline,
         isLive,
@@ -791,7 +840,9 @@ export async function locateInTab(
         (browsingContext) => {
           pinnedContexts.add(browsingContext);
         },
+        trackFlight,
       );
+      const queryWithin = search.query;
       const offTree = (node: SemanticNode): boolean => read.ariaHidden.has(node.ref.id);
   const answers = new Map<string, ReadonlySet<string>>();
   for (const [selector, ids] of read.selected) answers.set(selector, ids);
@@ -1057,6 +1108,8 @@ export async function locateInTab(
         if (cause instanceof NeedsRefresh && pinnedNewInPass && isLive()) continue;
         if (cause instanceof NeedsRefresh) throw stale('the page changed between the read and the scoped selector query');
         throw cause;
+      } finally {
+        search.cancel();
       }
       const nodes = resolveExpression(resolved, [read.tree], { textQuery: 'text', offTree, custom: answerIn(documentIn(resolved) ?? tab.context) });
       // A read that left a frame out (one that closed under it, stalled, or sits too deep) can leave the one match out: no match is not proof of absence, so the locator reads again until its deadline, unless the page counted no element its selectors match.
@@ -1067,6 +1120,19 @@ export async function locateInTab(
       return { nodes, screen };
     }
   } finally {
-    for (const ctx of pinnedContexts) void pageCall(tab.connection, ctx, 'releasePins', pinKey).catch(() => undefined);
+    const release = (ctx: string): void => {
+      void pageCall(tab.connection, ctx, 'releasePins', pinKey).catch(() => undefined);
+    };
+    const contexts = new Set([...pinnedContexts, ...inFlightByContext.keys()]);
+    for (const ctx of contexts) {
+      const flights = inFlightByContext.get(ctx);
+      if (flights === undefined || flights.size === 0) {
+        release(ctx);
+      } else {
+        void Promise.allSettled(flights).finally(() => {
+          if (pinnedContexts.has(ctx)) release(ctx);
+        });
+      }
+    }
   }
 }
