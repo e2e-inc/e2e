@@ -296,6 +296,7 @@ export class BidiSurface implements EngineDisposable {
     // From here the context is the surface's: whoever takes over removes it.
     this.userContext = userContext;
     await installPreloadScripts(this.connection(), userContext);
+    if (generation !== this.generation) throw superseded();
     await this.downloads.allow(this.connection(), userContext);
     if (generation !== this.generation) throw superseded();
     const tab = await this.newTab(generation);
