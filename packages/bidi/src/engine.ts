@@ -16,16 +16,20 @@ import {
   ConfigurationError,
   defineEngine,
   rejectUnknownKeys,
+  type BrowserWorkerData,
   type EngineAppDeclaration,
   type EngineDoctorCheck,
   type EngineDoctorOptions,
   type EngineHandle,
+  type EnginePrepareOptions,
+  type EnginePrepareResult,
   type EngineValidateOptions,
 } from '@e2e-dev/core/engine';
 import type { BidiExtension } from './fixtures.ts';
 import { describeBrowser, ensureBrowser } from './install/index.ts';
 import { isExecutableFile } from './launch/executable.ts';
 import { resolveOptions, type BidiOptions, type ResolvedBidiOptions } from './options.ts';
+import { doctorRemote, prepareRemote } from './remote.ts';
 import { BidiWorker } from './worker.ts';
 
 /**
@@ -33,7 +37,7 @@ import { BidiWorker } from './worker.ts';
  * names this package: a project sees `@e2e-dev/core` only through its
  * dependencies, and TypeScript cannot write that path in a declaration.
  */
-export interface BidiEngine extends EngineHandle<undefined, 'web', BidiExtension> {}
+export interface BidiEngine extends EngineHandle<BrowserWorkerData, 'web', BidiExtension> {}
 
 /** App fields that describe an installed native app, which a browser target cannot open. */
 const NATIVE_APP_KEYS = ['bundleId', 'appPath', 'launchArguments'] as const;
@@ -52,23 +56,29 @@ const APP_KEYS = ['url', 'basicAuth', 'identity', 'environment', 'command', 'rea
  */
 export function bidi(options: BidiOptions = {}): BidiEngine {
   const resolved = resolveOptions(options);
-  return defineEngine<undefined, 'web', BidiExtension>({
+  return defineEngine<BrowserWorkerData, 'web', BidiExtension>({
     name: 'bidi',
     version: ownVersion(),
     platform: 'web',
-    validate: (app, validateOptions) => validate(app, validateOptions),
+    validate: (app, validateOptions) => validate(app, validateOptions, resolved),
     doctor: (doctorOptions) => doctor(resolved, doctorOptions),
-    async prepare({ headed, signal, onEvent }) {
-      // The pinned build the run takes (Chromium's headless shell unless it is headed), unless `executablePath` names one.
-      if (resolved.executablePath === undefined) await ensureBrowser(resolved.browser, headed, { env: process.env, log: (message) => onEvent({ type: 'notice', message }), signal });
-      return {};
-    },
+    prepare: (prepareOptions) => prepare(resolved, prepareOptions),
     start: (startOptions) => BidiWorker.start(resolved, startOptions),
   });
 }
 
+/** Leases hosted browsers for a provider, or installs the pinned local browser build. */
+async function prepare(options: ResolvedBidiOptions, prepareOptions: EnginePrepareOptions): Promise<EnginePrepareResult<BrowserWorkerData>> {
+  if (options.remote !== undefined) return prepareRemote(options.remote, prepareOptions);
+  // The pinned build the run takes (Chromium's headless shell unless it is headed), unless `executablePath` names one.
+  if (options.executablePath === undefined) {
+    await ensureBrowser(options.browser, prepareOptions.headed, { env: process.env, log: (message) => prepareOptions.onEvent({ type: 'notice', message }), signal: prepareOptions.signal });
+  }
+  return {};
+}
+
 /** A bidi target opens its app at `app.url`, over http(s): it has no installed app, sets no permissions, and reads no local file yet. */
-function validate(app: EngineAppDeclaration, { fileApp }: EngineValidateOptions): void {
+function validate(app: EngineAppDeclaration, { fileApp }: EngineValidateOptions, options: ResolvedBidiOptions): void {
   for (const key of NATIVE_APP_KEYS) {
     if (app[key] !== undefined) throw new ConfigurationError('INVALID_CONFIG', `declares app.${key}, which describes an installed device app; a bidi() target opens app.url`);
   }
@@ -76,12 +86,27 @@ function validate(app: EngineAppDeclaration, { fileApp }: EngineValidateOptions)
   if (app['linkBase'] !== undefined) throw new ConfigurationError('INVALID_CONFIG', 'declares app.linkBase, which opens links on a device; a bidi() target opens paths against app.url');
   rejectUnknownKeys('app', app, APP_KEYS);
   if (app.url === undefined) throw new ConfigurationError('INVALID_CONFIG', "needs app.url: bidi() opens the app at a URL, such as app: { url: 'http://localhost:3000' }");
-  if (fileApp === true) throw new ConfigurationError('INVALID_CONFIG', 'names a file for app.url, which a bidi() target cannot open yet: serve it over http(s)');
+  if (fileApp === true) {
+    if (options.remote !== undefined) {
+      if ('provider' in options.remote) {
+        throw new ConfigurationError(
+          'INVALID_CONFIG',
+          `names a file for app.url, which browser provider "${options.remote.provider.name}" cannot read: its browsers run on another machine; serve the app over http(s), or launch the browser locally`,
+        );
+      }
+      throw new ConfigurationError(
+        'INVALID_CONFIG',
+        'names a file for app.url, and bidi({ connect }) attaches to a browser that may run on another machine, with another disk; serve the app over http(s), or let the engine launch the browser',
+      );
+    }
+    throw new ConfigurationError('INVALID_CONFIG', 'names a file for app.url, which a bidi() target cannot open yet: serve it over http(s)');
+  }
   if (app.basicAuth !== undefined) throw new ConfigurationError('INVALID_CONFIG', 'declares app.basicAuth, which a bidi() target cannot send yet');
 }
 
 /** For `e2e doctor`: whether a run has a browser to start. */
 async function doctor(options: ResolvedBidiOptions, { projectRoot, headed }: EngineDoctorOptions): Promise<readonly EngineDoctorCheck[]> {
+  if (options.remote !== undefined) return [doctorRemote(options.remote)];
   if (options.executablePath !== undefined) {
     const executable = path.resolve(projectRoot, options.executablePath);
     if (!isExecutableFile(executable)) return [{ id: 'browser', status: 'fail', message: `bidi({ executablePath }) names ${executable}, which is not an executable file` }];

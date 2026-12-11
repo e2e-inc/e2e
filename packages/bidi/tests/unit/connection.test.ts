@@ -7,7 +7,9 @@ function fakeTransport() {
   let receive: (message: string) => void = () => undefined;
   let closed: (reason?: string) => void = () => undefined;
   const transport: BidiTransport = {
-    send: (message) => sent.push(JSON.parse(message) as { id: number; method: string; params: unknown }),
+    send: (message) => {
+      sent.push(JSON.parse(message) as { id: number; method: string; params: unknown });
+    },
     onMessage: (handler) => {
       receive = handler;
     },

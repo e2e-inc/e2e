@@ -16,7 +16,7 @@ import type { BrowserName } from '../install/index.ts';
 import { BidiConnection, type BidiTransport } from '../protocol/connection.ts';
 import { openSocket, socketTransport } from '../protocol/socket.ts';
 import { chromiumArgs, firefoxArgs } from './flags.ts';
-import { MAPPER_READY } from './mapper-process.ts';
+import { MAPPER_HEADERS_ENV, MAPPER_READY, MAPPER_URL_ENV } from './mapper-process.ts';
 import { startWatchdog, type Watchdog } from './watchdog.ts';
 
 /** One launched browser with its open BiDi session. */
@@ -68,7 +68,7 @@ function installExitHook(): void {
 }
 
 /** Kills a process and, on POSIX, the process group it leads. */
-function killTree(child: ChildProcess): void {
+export function killTree(child: ChildProcess): void {
   if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
   try {
     if (process.platform === 'win32') child.kill('SIGKILL');
@@ -139,9 +139,22 @@ async function spawnBrowser(options: LaunchOptions, profile: string, watchdogs: 
   }
 }
 
-/** Starts the chromium-bidi mapper on Chromium's CDP endpoint and returns BiDi over its stdio. */
-async function chromiumMapper(cdpUrl: string, timeoutMs: number, signal: AbortSignal): Promise<{ transport: BidiTransport; child: ChildProcess }> {
-  const child = spawn(process.execPath, [MAPPER_ENTRY, cdpUrl], { stdio: ['pipe', 'pipe', 'pipe'] });
+/**
+ * Starts the chromium-bidi mapper on Chromium's CDP endpoint and returns BiDi
+ * over its stdio. The URL and `headers` (for the CDP handshake) reach the
+ * mapper through its environment, never its command line, which any process
+ * on the machine can read: a hosted browser's URL can carry its access key.
+ */
+export async function chromiumMapper(
+  cdpUrl: string,
+  timeoutMs: number,
+  signal: AbortSignal,
+  headers?: Readonly<Record<string, string>>,
+): Promise<{ transport: BidiTransport; child: ChildProcess }> {
+  const child = spawn(process.execPath, [MAPPER_ENTRY], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, [MAPPER_URL_ENV]: cdpUrl, ...(headers === undefined ? {} : { [MAPPER_HEADERS_ENV]: JSON.stringify(headers) }) },
+  });
   installExitHook();
   live.add(child);
   child.once('exit', () => live.delete(child));

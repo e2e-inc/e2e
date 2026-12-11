@@ -6,6 +6,7 @@
 import { Deadline, EngineError, isTimeoutReason, withTimeout, type EngineCall } from '@e2e-dev/core/engine';
 import { translate } from './errors.ts';
 import { withInputWindow, type InputWindow } from './input-window.ts';
+import { withSendGate, type SendGate } from './protocol/connection.ts';
 
 /** How long before the operation's end a wait inside it gives up, at most. */
 const WAIT_MARGIN_MS = 250;
@@ -24,12 +25,16 @@ export class Budget {
   private sent = false;
   /** Set when the timeout fired. The timer and the deadline read different clocks, so the timer can fire a millisecond before the deadline says it expired. */
   private ended = false;
+  /** Aborted when the timeout fired, so commands held while a link reconnects are dropped. */
+  private readonly over = new AbortController();
+  private readonly gateSignal: AbortSignal;
 
   constructor(call: EngineCall, label: string) {
     this.call = call;
     this.label = label;
     this.deadline = new Deadline(call.timeoutMs);
     this.waits = waitDeadline(call.timeoutMs);
+    this.gateSignal = AbortSignal.any([call.signal, this.over.signal]);
   }
 
   /** Whether the call still runs: not cancelled, and neither its timer nor its deadline says it ended. */
@@ -45,27 +50,44 @@ export class Budget {
 
   /**
    * Sends one input, through the check. From here on a timeout or a vanished
-   * node is `ACTION_MAY_HAVE_COMMITTED`, which the harness never retries.
+   * node is `ACTION_MAY_HAVE_COMMITTED`, which the harness never retries. A
+   * command held back while a reconnecting link is down is dropped when the
+   * call ends first, and never counts as sent.
    */
   send<T>(input: () => Promise<T>): Promise<T> {
     this.check();
     const earlier = this.sent;
     this.sent = true;
     let starting = true;
+    let inputHeld = false;
+    let sentOnLink = false;
     // A page call inside may wait for the page library's install first: the window lets it see the operation end meanwhile, and
     // holds the input as not sent until the call goes out.
     const window: InputWindow = {
       check: () => this.check(),
       hold: () => {
         if (!starting || earlier) return () => undefined;
+        inputHeld = true;
         this.sent = false;
         return () => {
+          inputHeld = false;
           this.sent = true;
         };
       },
     };
+    const gate: SendGate = {
+      signal: this.gateSignal,
+      hold: () => {
+        if (!earlier && !sentOnLink && !inputHeld) this.sent = false;
+      },
+      sent: () => {
+        if (inputHeld) return;
+        sentOnLink = true;
+        this.sent = true;
+      },
+    };
     try {
-      return withInputWindow(window, input);
+      return withInputWindow(window, () => withSendGate(gate, input));
     } finally {
       starting = false;
     }
@@ -84,6 +106,7 @@ export class Budget {
   private aborted(): EngineError {
     if (isTimeoutReason(this.call.signal.reason)) {
       this.ended = true;
+      this.over.abort();
       return this.timedOut();
     }
     return new EngineError('CANCELLED', `${this.label} was cancelled`, { retryable: false });
@@ -91,6 +114,7 @@ export class Budget {
 
   private end(): EngineError {
     this.ended = true;
+    this.over.abort();
     return this.timedOut();
   }
 

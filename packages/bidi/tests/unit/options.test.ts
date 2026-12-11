@@ -22,8 +22,12 @@ describe('resolveOptions', () => {
     expect(resolveOptions({ browser: undefined, executablePath: undefined, args: undefined, viewport: undefined, testIdAttribute: undefined, settle: undefined })).toEqual(resolveOptions({}));
   });
 
-  it.each(['browser', 'executablePath', 'args', 'viewport', 'testIdAttribute', 'settle'])('refuses %s: null rather than taking the default', (key) => {
+  it.each(['browser', 'executablePath', 'args', 'testIdAttribute', 'settle'])('refuses %s: null rather than taking the default', (key) => {
     expect(() => resolveOptions({ [key]: null } as unknown as BidiOptions)).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
+  });
+
+  it('accepts viewport: null for window-sized pages', () => {
+    expect(resolveOptions({ viewport: null }).viewport).toBeNull();
   });
 
   it.each(['-user-data-dir=/tmp/x', ' --user-data-dir=/tmp/x', '--USER-DATA-DIR=/tmp/x', '--profile', '-PROFILE', '-remote-debugging-port=9222', '--Remote-Debugging-Pipe', '-headless'])(
@@ -49,7 +53,7 @@ describe('resolveOptions', () => {
   });
 
   it.each([
-    [{ browser: 'webkit' }, /'chromium' or 'firefox'/],
+    [{ browser: 'webkit' }, /WebKit has no WebDriver BiDi endpoint/],
     [{ executablePath: ' ' }, /executablePath/],
     [{ args: ['--user-data-dir=/tmp/x'] }, /fresh profile/],
     [{ args: ['-profile'] }, /fresh profile/],
@@ -82,5 +86,8 @@ describe('bidi().validate', () => {
   it('refuses a file app and basic-auth credentials rather than open the one or drop the other', () => {
     expect(() => validate!({ url: 'file:///tmp/site/index.html' }, { fileApp: true })).toThrow(refused(/names a file for app\.url/));
     expect(() => validate!({ url, basicAuth: { username: 'ada', password: 'synthetic' } }, {})).toThrow(refused(/app\.basicAuth/));
+    const provider = { name: 'cloud', acquire: async () => ({ id: '1', cdpEndpoint: 'ws://127.0.0.1:9' }), release: async () => undefined };
+    expect(() => bidi({ browser: provider }).validate!({ url: 'file:///tmp/site/index.html' }, { fileApp: true })).toThrow(refused(/browser provider "cloud" cannot read/));
+    expect(() => bidi({ connect: { cdpEndpoint: () => 'ws://127.0.0.1:9' } }).validate!({ url: 'file:///tmp/site/index.html' }, { fileApp: true })).toThrow(refused(/bidi\(\{ connect \}\) attaches to a browser/));
   });
 });

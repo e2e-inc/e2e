@@ -39,13 +39,23 @@ export function sessionHandle(surface: BidiSurface): EngineSessionHandle<BidiExt
       close: ({ id }, call) => surface.closeScreen(id, call),
       open: (call) => surface.openScreen(call),
     },
-    storage: {
-      get: (call) => surface.getStorage(call),
-      set: (storage, call) => surface.setStorage(storage, call),
-    },
+    ...(surface.ownBrowser
+      ? {}
+      : {
+          storage: {
+            get: (call) => surface.getStorage(call),
+            set: (storage, call) => surface.setStorage(storage, call),
+          },
+        }),
     artifacts: {
       // Both browsers paint the whole page past the viewport, and the masks with it.
       screenshot: (options, call) => surface.screenshot(options, call),
+      ...(surface.video === undefined
+        ? {}
+        : {
+            startVideo: (call) => surface.video!.start(call),
+            stopVideo: (call) => surface.video!.stop(call),
+          }),
     },
     extend(step) {
       const { members, metadata, browser } = createBrowser(surface, step, resolveUrl);

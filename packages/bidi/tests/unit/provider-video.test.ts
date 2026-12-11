@@ -1,0 +1,181 @@
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import type { EngineCall, LeaseRecording } from '@e2e-dev/core/engine';
+import { ProviderVideo } from '../../src/provider-video.ts';
+
+function call(timeoutMs = 5_000, signal = new AbortController().signal): EngineCall {
+  return { signal, timeoutMs, origin: 'test' };
+}
+
+/** A recorder whose stops answer with `stops` in turn: a link, a file, or a failure. */
+function scriptedRecorder(stops: ('ok' | 'file' | 'fail')[]) {
+  const stopped: string[] = [];
+  let started = 0;
+  const record = (): Promise<LeaseRecording> => {
+    started += 1;
+    const leaseId = `lease-${String(started)}`;
+    return Promise.resolve({
+      provider: 'browser provider "test"',
+      leaseId,
+      recording: {
+        startedAt: new Date().toISOString(),
+        stop: ({ dir }) => {
+          stopped.push(leaseId);
+          const next = stops.shift();
+          if (next === 'fail') return Promise.reject(new Error('the service did not answer'));
+          if (next === 'file') {
+            writeFileSync(path.join(dir, 'clip.mp4'), 'mp4-bytes');
+            return Promise.resolve({ file: 'clip.mp4' });
+          }
+          return Promise.resolve({ url: `https://videos.example/${leaseId}`, mediaType: 'video/mp4' });
+        },
+      },
+    });
+  };
+  return { record, stopped, get started() { return started; } };
+}
+
+describe('ProviderVideo', () => {
+  it('tries a recording whose stop failed once more on dispose, then forgets it', async () => {
+    const state = scriptedRecorder(['fail', 'fail']);
+    const video = new ProviderVideo(state.record);
+    await video.start(call());
+    await expect(video.stop(call())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    await video.dispose({ signal: new AbortController().signal, timeoutMs: 5_000 });
+    expect(state.stopped).toEqual(['lease-1', 'lease-1']);
+    await expect(video.stop(call())).resolves.toEqual([]);
+  });
+
+  it('returns a Blob VideoFile when the provider writes a file into dir', async () => {
+    const state = scriptedRecorder(['file']);
+    const video = new ProviderVideo(state.record);
+    await video.start(call());
+    const segments = await video.stop(call());
+    expect(segments).toHaveLength(1);
+    const segment = segments[0]!;
+    expect('data' in segment).toBe(true);
+    if ('data' in segment) {
+      expect(segment.data.type).toBe('video/mp4');
+      expect(await segment.data.text()).toBe('mp4-bytes');
+    }
+    await video.dispose({ signal: new AbortController().signal, timeoutMs: 5_000 });
+  });
+
+  it('waits for a stop that timed out but still runs, on dispose, instead of stopping the recording twice', async () => {
+    let answer: () => void = () => undefined;
+    let stops = 0;
+    const record = (): Promise<LeaseRecording> =>
+      Promise.resolve({
+        provider: 'browser provider "test"',
+        leaseId: 'slow',
+        recording: {
+          startedAt: new Date().toISOString(),
+          stop: () => {
+            stops += 1;
+            return new Promise((resolve) => {
+              answer = () => resolve({ url: 'https://videos.example/slow', mediaType: 'video/mp4' });
+            });
+          },
+        },
+      });
+    const video = new ProviderVideo(record);
+    await video.start(call());
+    await expect(video.stop(call(50))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    const ended = video.dispose({ signal: new AbortController().signal, timeoutMs: 5_000 });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(stops).toBe(1);
+    answer();
+    await ended;
+    expect(stops).toBe(1);
+  });
+
+  it('keeps a recording whose stop failed within its handle, so a later stop still ends it', async () => {
+    const state = scriptedRecorder(['fail', 'ok']);
+    const video = new ProviderVideo(state.record);
+    await video.start(call());
+    await expect(video.stop(call())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    await expect(video.stop(call())).resolves.toEqual([expect.objectContaining({ url: 'https://videos.example/lease-1' })]);
+    expect(state.stopped).toEqual(['lease-1', 'lease-1']);
+  });
+
+  it('ends a start the provider does not answer at the call timeout, and stops the recording that arrives late', async () => {
+    let arrive: () => void = () => undefined;
+    let recordSignal: AbortSignal | undefined;
+    const stopped: string[] = [];
+    const late: LeaseRecording = {
+      provider: 'browser provider "test"',
+      leaseId: 'late',
+      recording: {
+        startedAt: new Date().toISOString(),
+        stop: () => {
+          stopped.push('late');
+          return Promise.resolve({ url: 'https://videos.example/late', mediaType: 'video/mp4' });
+        },
+      },
+    };
+    const record = (signal: AbortSignal): Promise<LeaseRecording> => {
+      recordSignal = signal;
+      return new Promise((resolve) => {
+        arrive = () => resolve(late);
+      });
+    };
+    const video = new ProviderVideo(record);
+    const begun = Date.now();
+    await expect(video.start(call(50))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    expect(Date.now() - begun).toBeLessThan(2_000);
+    expect(recordSignal?.aborted).toBe(true);
+    arrive();
+    await expect.poll(() => stopped).toEqual(['late']);
+    await expect(video.stop(call())).resolves.toEqual([]);
+  });
+
+  it('stops a late start that lands after dispose and refuses starts after dispose', async () => {
+    let arrive: () => void = () => undefined;
+    const stopped: string[] = [];
+    const late: LeaseRecording = {
+      provider: 'browser provider "test"',
+      leaseId: 'after-dispose',
+      recording: {
+        startedAt: new Date().toISOString(),
+        stop: () => {
+          stopped.push('after-dispose');
+          return Promise.resolve({ url: 'https://videos.example/after-dispose', mediaType: 'video/mp4' });
+        },
+      },
+    };
+    const video = new ProviderVideo(() => new Promise((resolve) => { arrive = () => resolve(late); }));
+    const controller = new AbortController();
+    const starting = video.start(call(5_000, controller.signal));
+    await video.dispose({ signal: new AbortController().signal, timeoutMs: 5_000 });
+    arrive();
+    await expect(starting).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    expect(stopped).toEqual(['after-dispose']);
+    await expect(video.start(call())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+  });
+
+  it('ends a stop the provider does not answer at the call timeout, and keeps the recording for the next stop', async () => {
+    let hang = true;
+    let stopSignal: AbortSignal | undefined;
+    const record = (): Promise<LeaseRecording> =>
+      Promise.resolve({
+        provider: 'browser provider "test"',
+        leaseId: 'slow',
+        recording: {
+          startedAt: new Date().toISOString(),
+          stop: ({ signal }: { readonly signal: AbortSignal }) => {
+            stopSignal = signal;
+            return hang
+              ? new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }))
+              : Promise.resolve({ url: 'https://videos.example/slow', mediaType: 'video/mp4' });
+          },
+        },
+      });
+    const video = new ProviderVideo(record);
+    await video.start(call());
+    await expect(video.stop(call(50))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    expect(stopSignal?.aborted).toBe(true);
+    hang = false;
+    await expect(video.stop(call())).resolves.toEqual([expect.objectContaining({ url: 'https://videos.example/slow' })]);
+  });
+});

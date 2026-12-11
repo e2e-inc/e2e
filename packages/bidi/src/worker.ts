@@ -6,6 +6,7 @@
  * handle whose user context or tab it names.
  */
 
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import {
   EngineError,
@@ -25,6 +26,7 @@ import { launchBrowser, type LaunchedBrowser } from './launch/launch.ts';
 import type { ResolvedBidiOptions } from './options.ts';
 import { Foreground } from './foreground.ts';
 import { BidiError } from './protocol/connection.ts';
+import { RemoteBrowsers, type OwnedBrowser } from './remote.ts';
 import { BidiSurface } from './surface.ts';
 
 /** How long launching the browser and opening its session may take. */
@@ -53,6 +55,8 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
   private relaunching: Promise<void> | undefined;
   private stopListening: (() => void)[] = [];
   private readonly handles = new Set<BidiSurface>();
+  /** Every handle opening or open, in the order each began: only the first on a shared browser records through the provider. */
+  private readonly members = new Set<BidiSurface>();
   /** User contexts asked to go that the browser has not confirmed gone: their tabs may still run, so every teardown asks again. */
   private readonly unremoved = new Set<string>();
   private disposed = false;
@@ -70,22 +74,38 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
     readonly app: EngineApp,
     readonly projectRoot: string,
     private readonly launch: (signal: AbortSignal) => Promise<LaunchedBrowser>,
+    readonly remote?: RemoteBrowsers,
   ) {
     this.foreground = new Foreground(options.browser === 'firefox');
   }
 
-  /** Launches the worker's browser: the pinned build, installed first when `prepare` did not run here, or `executablePath`. */
-  static async start(options: ResolvedBidiOptions, start: EngineStartOptions<undefined>): Promise<BidiWorker> {
+  /** Launches the worker's browser (or attaches to a remote one): the pinned build, `executablePath`, a provider's lease, or `connect`. */
+  static async start(options: ResolvedBidiOptions, start: EngineStartOptions<unknown>): Promise<BidiWorker> {
+    const notice = (message: string): void => start.onEvent({ type: 'notice', message });
+    if (options.remote !== undefined) {
+      const remote = new RemoteBrowsers(options.remote, start.worker, notice);
+      const launch = (signal: AbortSignal): Promise<LaunchedBrowser> => remote.attachShared(signal);
+      const worker = new BidiWorker(options, start.app, start.projectRoot, launch, remote);
+      if (!remote.perAttempt) {
+        try {
+          await worker.run(() => launch(start.signal));
+        } catch (cause) {
+          await worker.dispose({ signal: AbortSignal.timeout(LAUNCH_TIMEOUT_MS) }).catch(() => undefined);
+          throw cause;
+        }
+      }
+      return worker;
+    }
     const executable =
       options.executablePath !== undefined
         ? path.resolve(start.projectRoot, options.executablePath)
-        : (installedExecutable(options.browser, start.headed, process.env) ?? (await ensureBrowser(options.browser, start.headed, { env: process.env, log: (message) => start.onEvent({ type: 'notice', message }), signal: start.signal })));
+        : (installedExecutable(options.browser, start.headed, process.env) ?? (await ensureBrowser(options.browser, start.headed, { env: process.env, log: notice, signal: start.signal })));
     const launch = (signal: AbortSignal): Promise<LaunchedBrowser> =>
       launchBrowser({ browser: options.browser, executable, headed: start.headed, args: options.args, env: process.env, timeoutMs: LAUNCH_TIMEOUT_MS, signal });
     const worker = new BidiWorker(options, start.app, start.projectRoot, launch);
     const browser = await worker.run(() => launch(start.signal));
     if (options.executablePath === undefined && !browser.version.startsWith(pinnedVersion(options.browser).split('.')[0]!)) {
-      start.onEvent({ type: 'notice', message: `${options.browser} reports version ${browser.version}` });
+      notice(`${options.browser} reports version ${browser.version}`);
     }
     return worker;
   }
@@ -116,9 +136,27 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
   async openSurface(options: EngineOpenOptions): Promise<BidiSurface> {
     if (this.disposed) throw invalidState('the worker has closed');
     if (options.basicAuth !== undefined) throw unsupported('a bidi() target sends no HTTP Basic credentials yet: remove app.basicAuth');
-    await raceAbort(() => this.ensureRunning(), options.signal, 'relaunching the browser');
-    if (this.disposed) throw invalidState('the worker has closed');
-    const surface = new BidiSurface(this, options);
+    const handleId = randomUUID();
+    let own: OwnedBrowser | undefined;
+    if (this.remote?.perAttempt === true) {
+      if (this.remote.singlePersistentHandle && this.members.size > 0) {
+        throw unsupported(
+          'bidi({ connect: { reconnectEndpoint } }) drives one persistent browser per worker, and a handle is already open on it: close it before opening another context',
+        );
+      }
+      own = await this.remote.attachForHandle(handleId, options.signal);
+      if (this.disposed) {
+        await own.browser.close().catch(() => undefined);
+        if (own.lease !== undefined) await this.remote.releaseLease(own.lease, AbortSignal.timeout(5_000)).catch(() => undefined);
+        throw invalidState('the worker has closed');
+      }
+    } else {
+      await raceAbort(() => this.ensureRunning(), options.signal, 'relaunching the browser');
+      if (this.disposed) throw invalidState('the worker has closed');
+    }
+    const recordVideo = this.remote?.records === true && (own !== undefined || this.members.size === 0);
+    const surface = new BidiSurface(this, options, { handleId, ...(own === undefined ? {} : { own }), recordVideo });
+    this.members.add(surface);
     this.handles.add(surface);
     try {
       await raceAbort(() => surface.open(), options.signal, 'opening a browser context');
@@ -132,18 +170,32 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
     return surface;
   }
 
-  /** Closes every handle still open, then the browser. */
+  /** Closes every handle still open, then the browser and any lease this worker acquired. */
   async dispose(options: EngineDisposeOptions): Promise<void> {
     this.disposed = true;
     this.closing.abort(invalidState('the worker has closed'));
     // A relaunch that launched anyway closes its own browser (`run`); this waits for that, within the dispose's signal.
     const relaunching = this.relaunching;
     if (relaunching !== undefined) await raceAbort(relaunching, options.signal, 'stopping a browser relaunch').catch(() => undefined);
-    await Promise.allSettled([...this.handles].map((handle) => handle.dispose(options)));
-    this.stopFollowing();
-    const browser = this.browser;
-    this.browser = undefined;
-    await browser?.close();
+    const tasks: (() => Promise<unknown>)[] = [
+      ...[...this.handles].map((handle) => () => handle.dispose(options)),
+      async () => {
+        this.stopFollowing();
+        const browser = this.browser;
+        this.browser = undefined;
+        await browser?.close();
+      },
+      async () => this.remote?.dispose(options),
+    ];
+    let failure: { cause: unknown } | undefined;
+    for (const task of tasks) {
+      try {
+        await task();
+      } catch (cause) {
+        failure ??= { cause };
+      }
+    }
+    if (failure !== undefined) throw failure.cause;
   }
 
   /**
@@ -163,6 +215,7 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
 
   /** Forgets a handle that closed. */
   release(handle: BidiSurface): void {
+    this.members.delete(handle);
     this.handles.delete(handle);
   }
 
@@ -254,49 +307,65 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
 
   /** Subscribes to the events the worker follows and routes each to the handle it concerns. */
   private async follow(browser: LaunchedBrowser): Promise<void> {
-    const { connection } = browser;
-    await connection.send('session.subscribe', { events: EVENTS });
-    for (const events of OPTIONAL_EVENTS) await connection.send('session.subscribe', { events: [...events] }).catch(() => undefined);
-    this.stopListening.push(
-      connection.on('browsingContext.contextCreated', (info) => {
-        if (info.parent !== null && info.parent !== undefined) {
-          this.owner(info.parent)?.frameCreated(info.parent, info.context);
-          return;
-        }
-        for (const handle of this.handles) handle.tabCreated({ context: info.context, url: info.url, userContext: info.userContext });
-      }),
-      connection.on('browsingContext.contextDestroyed', (info) => {
-        for (const handle of this.handles) handle.contextDestroyed(info.context);
-      }),
-      connection.on('browsingContext.userPromptOpened', (info) => {
-        this.owner(info.context)?.promptOpened({
-          type: info.type,
-          message: info.message,
-          defaultValue: info.defaultValue ?? '',
-          answer: async (accept, text) => {
-            await connection.send('browsingContext.handleUserPrompt', { context: info.context, accept, ...(text === undefined ? {} : { userText: text }) });
-          },
-        });
-      }),
-      connection.on('browsingContext.navigationStarted', (info) => {
-        this.owner(info.context)?.navigationStarted(info.context, info.navigation);
-      }),
-      connection.on('browsingContext.load', (info) => {
-        this.owner(info.context)?.loaded(info.context, info.navigation, info.url);
-      }),
-      connection.on('log.entryAdded', (entry) => {
-        this.owner(entry.source.context)?.logged({ type: entry.type, level: entry.level, text: entry.text ?? '' });
-      }),
-      connection.on('network.fetchError', (event) => {
-        this.owner(event.context)?.emit({ type: 'network', method: event.request.method, url: event.request.url, error: event.errorText });
-      }),
-      connection.on('network.responseCompleted', (event) => {
-        if (event.response.status < 400) return;
-        this.owner(event.context)?.emit({ type: 'network', method: event.request.method, url: event.request.url, status: event.response.status });
-      }),
-      connection.onClose((reason) => {
-        for (const handle of this.handles) handle.browserLost(reason);
-      }),
-    );
+    this.stopListening.push(...(await subscribeBrowser(browser, { owner: (context) => this.owner(context), handles: () => this.handles })));
   }
+
+  /** Subscribes to the events of a handle's own browser and routes them to that handle alone. */
+  followOwn(browser: LaunchedBrowser, surface: BidiSurface): Promise<(() => void)[]> {
+    return subscribeBrowser(browser, {
+      owner: (context) => (context !== null && context !== undefined && surface.holds(context) ? surface : undefined),
+      handles: () => [surface],
+    });
+  }
+}
+
+/** Subscribes to the BiDi events the engine follows and routes each to its handle. */
+async function subscribeBrowser(
+  browser: LaunchedBrowser,
+  route: { readonly owner: (context: string | null | undefined) => BidiSurface | undefined; readonly handles: () => Iterable<BidiSurface> },
+): Promise<(() => void)[]> {
+  const { connection } = browser;
+  await connection.send('session.subscribe', { events: EVENTS });
+  for (const events of OPTIONAL_EVENTS) await connection.send('session.subscribe', { events: [...events] }).catch(() => undefined);
+  return [
+    connection.on('browsingContext.contextCreated', (info) => {
+      if (info.parent !== null && info.parent !== undefined) {
+        route.owner(info.parent)?.frameCreated(info.parent, info.context);
+        return;
+      }
+      for (const handle of route.handles()) handle.tabCreated({ context: info.context, url: info.url, userContext: info.userContext });
+    }),
+    connection.on('browsingContext.contextDestroyed', (info) => {
+      for (const handle of route.handles()) handle.contextDestroyed(info.context);
+    }),
+    connection.on('browsingContext.userPromptOpened', (info) => {
+      route.owner(info.context)?.promptOpened({
+        type: info.type,
+        message: info.message,
+        defaultValue: info.defaultValue ?? '',
+        answer: async (accept, text) => {
+          await connection.send('browsingContext.handleUserPrompt', { context: info.context, accept, ...(text === undefined ? {} : { userText: text }) });
+        },
+      });
+    }),
+    connection.on('browsingContext.navigationStarted', (info) => {
+      route.owner(info.context)?.navigationStarted(info.context, info.navigation);
+    }),
+    connection.on('browsingContext.load', (info) => {
+      route.owner(info.context)?.loaded(info.context, info.navigation, info.url);
+    }),
+    connection.on('log.entryAdded', (entry) => {
+      route.owner(entry.source.context)?.logged({ type: entry.type, level: entry.level, text: entry.text ?? '' });
+    }),
+    connection.on('network.fetchError', (event) => {
+      route.owner(event.context)?.emit({ type: 'network', method: event.request.method, url: event.request.url, error: event.errorText });
+    }),
+    connection.on('network.responseCompleted', (event) => {
+      if (event.response.status < 400) return;
+      route.owner(event.context)?.emit({ type: 'network', method: event.request.method, url: event.request.url, status: event.response.status });
+    }),
+    connection.onClose((reason) => {
+      for (const handle of route.handles()) handle.browserLost(reason);
+    }),
+  ];
 }
