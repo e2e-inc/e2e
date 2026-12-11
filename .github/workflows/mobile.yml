@@ -3,13 +3,9 @@ name: mobile
 # The mobile benchmark on an iOS simulator and an Android emulator, on every
 # pull request and push to main that can reach it (the `changes` job says
 # which): the second real engine the runner ships, gated the way the web
-# engine is by the testbed and the web benchmark. The merge queue runs no
-# suite: the pull request ran them, they are the queue's slowest check (up to
-# 45 minutes on a native rebuild), and a device's own flake removes an entry
-# from the queue and restarts every entry behind it. The push to main runs
-# them on the merged tree instead, so a break shows on main's next commit,
-# and saves the Expo app on a cache miss, since main's cache is the one every
-# run restores.
+# engine is by the testbed and the web benchmark. The push to main runs them
+# on the merged tree, so a break shows on main's next commit, and saves the
+# Expo app on a cache miss, since main's cache is the one every run restores.
 #
 # The Expo app is the expensive part (about twenty minutes of native build on
 # iOS). .github/actions/expo-app builds it once per native fingerprint and
@@ -58,7 +54,6 @@ on:
         type: string
         default: ''
   pull_request:
-  merge_group:
   push:
     branches: [main]
   workflow_dispatch:
@@ -69,8 +64,8 @@ env:
   # Turborepo's remote cache on Vercel: the `TURBO_TEAM` variable here, and
   # the `TURBO_TOKEN` secret only on the steps that run turbo, so installs and
   # tests never see it. Only a push to main writes to the cache; every other
-  # run (pull requests, the merge queue, schedules, dispatches, and the
-  # nightly agent-device run, which builds against another driver) only reads.
+  # run (pull requests, schedules, dispatches, and the nightly agent-device
+  # run, which builds against another driver) only reads.
   # A fork's pull request gets no token and keeps the runner's local cache.
   TURBO_TEAM: ${{ vars.TURBO_TEAM }}
   TURBO_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'local:rw,remote:rw' || 'local:rw,remote:r' }}
@@ -100,10 +95,9 @@ jobs:
   # Plans the run. A pull request or a push to main gets the suites when the
   # change reaches the runner, the engine, or the benchmark app
   # (.github/filters.yml says what does, and why a skip rather than a
-  # workflow-level `paths:` filter); a manual dispatch always gets them. A
-  # merge queue entry gets none, so the gate passes over them.
+  # workflow-level `paths:` filter); a manual dispatch always gets them.
   changes:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     outputs:
       suites: ${{ steps.plan.outputs.suites }}
@@ -113,7 +107,7 @@ jobs:
       # diffed against the commit before it, which the action fetches itself.
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
-        if: ${{ github.event_name != 'workflow_dispatch' && github.event_name != 'merge_group' && inputs.agent-device-version == '' }}
+        if: ${{ github.event_name != 'workflow_dispatch' && inputs.agent-device-version == '' }}
         with:
           filters: .github/filters.yml
           predicate-quantifier: some-with-excludes
@@ -199,6 +193,8 @@ jobs:
           IOS_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-26-5
         run: |
           set -euo pipefail
+          # The single quotes hold JavaScript, whose `${}` is its own.
+          # shellcheck disable=SC2016
           PICK="$(xcrun simctl list devices available -j | node -e '
             const payload = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
             const wanted = process.env.IOS_RUNTIME;
@@ -375,7 +371,7 @@ jobs:
     name: mobile gate
     needs: [changes, ios, android]
     if: ${{ always() }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
       - name: Require every job to pass or skip
