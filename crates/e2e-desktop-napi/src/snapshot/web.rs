@@ -28,9 +28,9 @@ pub(super) fn past_reach(level: usize, depth: usize, max_depth: usize) -> bool {
 
 /// Where a node sits: how many levels down, and whether in a web page.
 #[derive(Clone, Copy)]
-pub(super) struct At {
-    pub(super) depth: usize,
-    pub(super) web: bool,
+pub(crate) struct At {
+    pub(crate) depth: usize,
+    pub(crate) web: bool,
 }
 
 /// Whether a node of a web page is a wrapper nothing reads: a group with no name, value, description, id, or ref.

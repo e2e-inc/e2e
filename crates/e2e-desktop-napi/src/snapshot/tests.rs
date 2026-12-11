@@ -1,6 +1,23 @@
-use super::{content_name, expanded, inner_clip, level_of, missed, outside, selected, shown_value, undrawn_row};
+use super::{MAX_NODES, Request, Walk, content_name, expanded, inner_clip, level_of, missed, outside, selected, shown_value, undrawn_row};
 use crate::ax;
+use crate::refs::Home;
 use crate::windows::Rect;
+use std::time::{Duration, Instant};
+
+#[test]
+fn spends_a_walk_at_the_node_budget_as_a_cut_read_and_at_the_deadline_as_a_late_one() {
+    let request = |deadline| Request { pid: 0, max_depth: 8, interactive: false, offscreen_items: false, deadline };
+    let mut walk = Walk::focused_on(&request(Instant::now() + Duration::from_secs(60)), Home::StatusItems, None, false);
+    assert!(!walk.spent());
+    walk.nodes = MAX_NODES - 1;
+    assert!(!walk.spent());
+    walk.nodes = MAX_NODES;
+    assert!(walk.spent());
+    assert!(walk.truncated && !walk.timed_out);
+    let mut late = Walk::focused_on(&request(Instant::now()), Home::StatusItems, None, false);
+    assert!(late.spent());
+    assert!(late.timed_out && !late.complete && !late.truncated);
+}
 
 #[test]
 fn names_a_row_from_the_text_inside_it() {
