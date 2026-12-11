@@ -31,7 +31,7 @@ import { createScreen, type ScreenContext, type SecretResolver } from '../locato
 import { resolveAgentTools, resolveTools } from '../config/agent.ts';
 import type { ResolvedAgentConfig, ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
 import { launchesPinnedApp } from '../config/targets.ts';
-import type { AgentTool, App, AppScreenshotOptions, CommandConfig, Context, ContextOptions, FixtureScope, RecordingOptions, SetupSession, TestFixtures } from '../types.ts';
+import type { Agent, AgentTool, App, AppScreenshotOptions, CommandConfig, Context, FixtureScope, RecordingOptions, SetupSession, TestFixtures } from '../types.ts';
 import type { StepRecord, StepRecorder } from './steps.ts';
 
 export interface ArtifactSink {
@@ -136,7 +136,7 @@ export type ContextOwner =
   | { readonly kind: 'test'; readonly contexts: ContextMaker }
   | { readonly kind: 'made'; readonly contexts: ContextMaker; readonly name: string; readonly key: string; close(): Promise<void> }
   | { readonly kind: 'none' }
-  | ({ readonly kind: 'launched' } & ContextOwnerParts);
+  | ({ readonly kind: 'launched'; agent(runtime: AgentContext): Agent } & Omit<ContextOwnerParts<LaunchedContext>, 'agent'>);
 
 /** Builds the lazy fixture graph for one attempt. */
 export interface AttemptFixtures {
@@ -462,7 +462,7 @@ export const CORE_FIXTURES: { readonly [Name in keyof CoreFixtureValues]: CoreFi
   screen: { scope: 'test', create: ({ builtInScreen }) => builtInScreen().screen },
   context: {
     scope: 'test',
-    create({ environment, screenContext, fixtures, builtInScreen, extension, screenMembers, pinned }) {
+    create({ environment, screenContext, fixtures, builtInScreen, extension, screenMembers, pinned, agentRuntime }) {
       const owner = environment.contextOwner;
       const parts: ContextParts = {
         name: owner.kind === 'made' ? owner.name : DEFAULT_CONTEXT,
@@ -475,12 +475,12 @@ export const CORE_FIXTURES: { readonly [Name in keyof CoreFixtureValues]: CoreFi
         metadata: () => extension()?.metadata,
         screenMembers,
       };
-      if (owner.kind === 'launched') return createLaunchedContext(parts, owner, createContextStorage(environment, pinned.engine));
+      if (owner.kind === 'launched') return createLaunchedContext(parts, { ...owner, agent: () => owner.agent(agentRuntime) }, createContextStorage(environment, pinned.engine));
       return createContext(parts, {
         create: (options) =>
           owner.kind === 'none'
             ? Promise.reject(new ConfigurationError('UNSUPPORTED_CAPABILITY', 'context.create() makes a context of a test that `e2e run` runs, which closes it with the test: nothing here would own one'))
-            : owner.contexts.create(options as ContextOptions),
+            : owner.contexts.create(options),
         close: () =>
           owner.kind === 'made'
             ? owner.close()

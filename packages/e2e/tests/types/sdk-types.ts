@@ -2391,10 +2391,9 @@ void (true satisfies (Exclude<import('e2e/engine').LocatorActionKind, (typeof im
 
 // An engine's extension types its screens and app too, so launch() and a config's test.extend read them without a hand-written type.
 const webSession = await launch(webEngine());
-// launch() may be given no app.url, so its context's baseUrl may be undefined.
-void (webSession.app.baseUrl satisfies string | undefined);
-// @ts-expect-error not always a string
+// web() refuses a launch() without app.url, so its context's baseUrl is a string.
 void (webSession.app.baseUrl satisfies string);
+void new URL('/api', webSession.app.baseUrl);
 void ((await webSession.screens()) satisfies readonly WebScreen[]);
 void ((await webSession.newScreen()) satisfies WebScreen);
 void ((await webSession.waitForScreen({ title: 'Help' })) satisfies WebScreen);

@@ -221,7 +221,7 @@ describe('what an attempt offers the hosts and sessions a test opens', () => {
       ['STEP_NOT_AWAITED', expect.stringContaining('launch()')],
     ]);
     expect([opening.signal.aborted, launching.signal.aborted]).toEqual([true, true]);
-    const cancelled = new Error('opening the e2e session was cancelled');
+    const cancelled = new Error('opening the session was cancelled');
     guests.offer.gaveUp(cancelled);
     expect(isAbandonedRejection(cancelled)).toBe(true);
   });
@@ -255,7 +255,7 @@ describe('what an attempt offers the hosts and sessions a test opens', () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect([seat.signal.aborted, settled]).toEqual([true, false]);
     // The opening rejects as cancelled once its own cleanup is over: only then is the attempt's.
-    cancel(new Error('opening the e2e session was cancelled'));
+    cancel(new Error('opening the session was cancelled'));
     expect(await settling).toEqual([]);
   });
 
@@ -392,7 +392,9 @@ describe('what an attempt offers the hosts and sessions a test opens', () => {
       vi.resetModules();
       const copy = { internals: await import('@e2e-dev/core/lib/core/internals'), steps: await import('@e2e-dev/core/lib/run/steps') };
       expect(copy.steps.StepRecorder).not.toBe(StepRecorder);
-      const guest = copy.internals.sessionGuest('launch()');
+      const opener = copy.internals.currentGuests();
+      if (opener === undefined) throw new Error('the other copy found no attempt');
+      const guest = copy.internals.ownedGuest(opener, undefined, 'launch()');
       const theirs = new copy.steps.StepRecorder('other-copy', { mirror: guest.mirror });
       expect(guest.attach(session().session)).toBe(true);
       await theirs.run('app', 'app.open', '/from-the-other-copy', async () => undefined);

@@ -41,12 +41,47 @@ function storageStateOf(data: string): StorageState {
   return state;
 }
 
-/** True for the storage-state object shape; a string (a file path) or anything else is refused. */
+/**
+ * True for the storage-state object shape, down to each cookie and origin:
+ * Playwright reads it only once the handle's context is closed, so anything
+ * it would refuse must be refused here, while that context is still live. A
+ * string (a file path) or anything else is refused.
+ */
 function isStorageState(data: unknown): data is StorageState {
+  if (!isRecord(data)) return false;
+  const { cookies, origins } = data;
+  return Array.isArray(cookies) && cookies.every(isCookie) && Array.isArray(origins) && origins.every(isOrigin);
+}
+
+const SAME_SITE: ReadonlySet<unknown> = new Set(['Strict', 'Lax', 'None']);
+
+function isCookie(cookie: unknown): boolean {
+  if (!isRecord(cookie)) return false;
+  const { name, value, domain, path, expires, httpOnly, secure, sameSite, partitionKey } = cookie;
   return (
-    typeof data === 'object' &&
-    data !== null &&
-    Array.isArray((data as { cookies?: unknown }).cookies) &&
-    Array.isArray((data as { origins?: unknown }).origins)
+    typeof name === 'string' &&
+    typeof value === 'string' &&
+    typeof domain === 'string' &&
+    typeof path === 'string' &&
+    (expires === undefined || (typeof expires === 'number' && Number.isFinite(expires))) &&
+    (httpOnly === undefined || typeof httpOnly === 'boolean') &&
+    (secure === undefined || typeof secure === 'boolean') &&
+    (sameSite === undefined || SAME_SITE.has(sameSite)) &&
+    (partitionKey === undefined || typeof partitionKey === 'string')
   );
+}
+
+function isOrigin(entry: unknown): boolean {
+  if (!isRecord(entry)) return false;
+  const { origin, localStorage, indexedDB } = entry;
+  return (
+    typeof origin === 'string' &&
+    Array.isArray(localStorage) &&
+    localStorage.every((item) => isRecord(item) && typeof item['name'] === 'string' && typeof item['value'] === 'string') &&
+    (indexedDB === undefined || (Array.isArray(indexedDB) && indexedDB.every(isRecord)))
+  );
+}
+
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

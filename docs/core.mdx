@@ -104,8 +104,18 @@ try {
 | Devices | Each `mobile()` launch claims its own device session. See [Several launches on devices](#several-launches-on-devices). |
 | Timeouts | Actions, waits, and reads default to 30s; `app.open()` and `app.restart()` default to 120s. Override with `launch({ timeout })`. |
 | Cancellation | Pass an `AbortSignal` to `launch({ signal })` or `create({ signal })`. |
-| Ctrl-C | `launch` installs no signal handlers. Close the context in your own `SIGINT` handler so browsers and devices don't linger. |
+| Ctrl-C | `launch` installs no signal handlers. Abort its `signal` from your own `SIGINT` handler so browsers and devices don't linger (see below). |
 | Files | Screenshots and downloads go to a temp folder that's deleted on `close()`. Pass `artifactsDir` to keep them. |
+
+In a script, wire Ctrl-C to the signal. The aborted calls throw `CANCELLED`,
+and `await using` still closes the context:
+
+```ts
+const stop = new AbortController();
+process.once('SIGINT', () => stop.abort());
+process.once('SIGTERM', () => stop.abort());
+await using context = await launch(web(), { app: { url: 'https://shop.example.com' }, signal: stop.signal });
+```
 
 The [reference](/reference/core) lists every option.
 
@@ -303,7 +313,8 @@ import { z } from 'zod';
 await using context = await launch(web(), {
   app: { url: 'https://shop.example.com' },
   agents: { default: { model: gateway('anthropic/claude-sonnet-5-5') } },
-  cache: { dir: '.shop-bot/cache' },
+  // An explicit mode records in CI too, where a defaulted one only replays.
+  cache: { dir: '.shop-bot/cache', mode: 'read-write' },
 });
 await context.app.open('/products/A-1001');
 
@@ -332,8 +343,9 @@ timeout (override per call with `timeout`).
 For a second agent with another model or options, `createAgent(context, options)`
 from `@e2e-dev/core/agent` takes the same options as an
 [`agents` entry](/reference/config#agents) (`model`, `judge`, `maxSteps`,
-`context`), plus `cache`. Its `tools` take `defineTool` values only, since a
-program starts no services and tool factories work only in the config.
+`context`), plus `cache`, which takes what `launch`'s does and defaults to
+it. Its `tools` take `defineTool` values only, since a program starts no
+services and tool factories work only in the config.
 
 ### Replay recorded steps
 
@@ -342,7 +354,8 @@ steps and replay them on future runs with zero model calls. Recordings are
 keyed by instruction, params, app, agent, and how many times the context made
 that call. Pass `act(instruction, { cacheKey })` to keep one call's recording
 apart from another of the same instruction, such as one per test when a test
-runner drives the program.
+runner drives the program. Two `createAgent` agents with a different executor,
+model, tools, or `context` record apart, unless their calls share a `cacheKey`.
 
 Recordings are saved when the context is disposed of, as long as a check
 like `locator.waitFor()`, `agent.assert()`, or `agent.waitFor()` passed
@@ -352,8 +365,8 @@ See [Caching](/cache) for how replay and self-healing work.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `dir` | `.e2e/cache` | Cache directory (relative to `launch`'s `cwd`). |
-| `mode` | `read-write` | Set `read-only` to replay without writing. |
+| `dir` | `E2E_CACHE_DIR`, else `.e2e/cache` | Cache directory (relative to `launch`'s `cwd`). |
+| `mode` | `read-write`, `read-only` when `CI` is set | Set `read-only` to replay without writing, or `off`. Pass the mode alone as a string, as in `cache: 'read-write'`. |
 | `strict` | `false` | Fail on stale or missing recordings instead of calling the model. A missing one fails from `@e2e-dev/core` 0.27.0; earlier releases run it live. |
 | `store` | - | Custom [`CacheStore`](/cache) instead of local files. |
 
@@ -389,8 +402,8 @@ context per worker or test file.
       }, { scope: 'worker' }],
 
       device: async ({ e2eDevice }, use, testInfo) => {
+        // Clearing a device app's data relaunches it on its first screen: no app.open() after it.
         await e2eDevice.storage.clear();
-        await e2eDevice.app.open();
         await use(e2eDevice);
         if (testInfo.status !== testInfo.expectedStatus) {
           const shot = await e2eDevice.app.screenshot('failure');
@@ -504,7 +517,7 @@ The test's report covers the launched context:
 
 | In the report | Behavior |
 | --- | --- |
-| Steps | Each step of the context, under `launch-1`, `launch-2`, in the order the test opened them. |
+| Steps | Each step of the context, under `launch-1`, `launch-2`, in the order the test called `launch()`. A context `create()` made gets its `name`, or `context-1`, `context-2` without one. Two contexts open at once in a test can't share a name. |
 | Model usage | Counted with the test's. |
 | Screenshots | Attached to the test's attempt and the step that captured them, beside the test's own screenshots (also when `artifactsDir` is set). |
 | Video | Kept beside the test's when the test records one, as `video/launch-1.webm`. The context must be opened inside the test, and `app.startRecording()` on it fails while it records. |

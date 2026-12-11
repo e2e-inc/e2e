@@ -2,6 +2,13 @@
 'e2e': minor
 ---
 
-**Breaking:** `context.create({ name })` refuses `context-<n>`: a context a `launch()` context's `create()` opens unnamed inside a test is reported under that name. A context also gets `[Symbol.asyncDispose]()`, so `await using guest = await context.create({ name: 'guest' })` closes it at the end of the block; on the test's own context it does nothing.
+**Breaking:** Reserve `context-<n>` in `context.create({ name })`: a context that `create()` on a `launch()` context opens unnamed inside a test is reported under that name. Rename a context that used one.
 
-`agent.act(instruction, { cacheKey })` fails with `INVALID_ARGUMENT` in a test: a test's recordings are keyed by the test already.
+```diff
+- const reviewer = await context.create({ name: 'context-1' });
++ const reviewer = await context.create({ name: 'reviewer' });
+```
+
+A test's `context.create()` and `create()` on a `launch()` context now share names: two contexts open at once in one test can't have the same one, whatever its case.
+
+Close a context with `await using`: `await using guest = await context.create({ name: 'guest' })` closes it at the end of the block. On the test's own context it does nothing.

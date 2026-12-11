@@ -59,7 +59,8 @@ export class FailureWatch {
    * written nor evicted.
    */
   settlement(steps: StepRecorder): AttemptSettlement {
-    return { lastVerifiedStepIndex: steps.lastVerifiedStepIndex, implicatesUnconfirmed: false, survived: this.failures };
+    // A copy: a call the close cancels fails after this is read, and that failure is the close's, not the program's.
+    return { lastVerifiedStepIndex: steps.lastVerifiedStepIndex, implicatesUnconfirmed: false, survived: [...this.failures] };
   }
 }
 
@@ -89,7 +90,8 @@ export function waitedOut<T>(seat: Pick<GuestSeat<never, unknown>, 'wait'> | und
 /**
  * A session's part in the tests around it (`run/guest-steps.ts`): it tells a
  * test of each step it takes, so the test's report covers them. Which test
- * is decided once, when the session starts opening; see `sessionGuest`.
+ * is decided once, when the session starts opening: `ownedGuest` in a
+ * running test, else `visitingGuest`.
  */
 export interface SessionGuest {
   /** Whether the session records a video for the test it is part of. */
@@ -127,18 +129,6 @@ export interface OwnedGuest extends SessionGuest {
   verified(index: number): void;
   /** See `GuestSteps.placed`. Undefined before the session is attached. */
   placed(index: number): number | undefined;
-}
-
-/**
- * The guest of a session being opened now. Opened by a running test, it is
- * that test's for good: named now, recorded on video if the test keeps
- * videos, and closed with the test. Opened outside every test, on a host
- * from a hook or the top of a file, it visits whichever test is running
- * when it starts a step, and a step outside every test is told to nobody.
- */
-export function sessionGuest(call: GuestOpeningCall, made?: MadeGuest): SessionGuest {
-  const opener = currentGuests();
-  return opener === undefined ? visitingGuest() : ownedGuest(opener, made, call);
 }
 
 /** The screenshots, recordings, and downloads a guest's steps are still saving, which a session waits out before it closes. */

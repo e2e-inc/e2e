@@ -16,6 +16,7 @@ import { classifyError, classifyErrors, InfrastructureError, TestError, withHint
 import { keeps, type Keep } from '@e2e-dev/core/lib/internal/recording-modes';
 import { withTimeout } from '@e2e-dev/core/lib/internal/time';
 import type { ArtifactSink } from '@e2e-dev/core/lib/run/fixtures';
+import { ContextNames } from '@e2e-dev/core/lib/run/made-contexts';
 import { mirrorGuestSteps, type AttemptGuests, type GuestHost, type GuestMirror, type GuestSeat, type GuestSession, type GuestSteps } from '@e2e-dev/core/lib/run/guest-steps';
 import type { AttemptRecord, SessionDownload, SessionRecording, SessionRecordingLink, SessionScreenshot, SessionVideo } from '@e2e-dev/core/lib/run/records';
 import type { StepRecorder } from '@e2e-dev/core/lib/run/steps';
@@ -91,14 +92,19 @@ export class AttemptGuestSessions {
   constructor(private readonly steps: StepRecorder, private readonly artifacts: ArtifactSink, private readonly options: AttemptGuestOptions) {
     this.offer = {
       video: options.keep !== undefined,
+      names: new ContextNames(),
       host: () => this.seat('launch()', (host: GuestHost) => {
         this.hosts.push({ opened: host, label: 'the host the test opened with launch()' });
         return true as const;
       }),
+      launchName: () => {
+        const { actor, key } = this.nextLaunch();
+        return { name: actor, key };
+      },
       session: (made, call = 'context.create()') => {
         const name = made !== undefined ? { actor: made.name, key: made.key } : call === 'context.create()' ? this.nextUnnamed('context') : this.nextLaunch();
-        return this.seat(made === undefined ? call : 'context.create()', (session: GuestSession) => {
-          this.sessions.push({ opened: session, label: made === undefined ? `the context the test opened with ${call}` : `the context "${made.name}" the test made with context.create()` });
+        return this.seat(call, (session: GuestSession) => {
+          this.sessions.push({ opened: session, label: made === undefined || call === 'launch()' ? `the context the test opened with ${call}` : `the context "${made.name}" the test made with context.create()` });
           return this.mirror(name, session.root);
         });
       },

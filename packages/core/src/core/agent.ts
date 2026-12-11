@@ -7,19 +7,18 @@
  */
 
 import type { AgentContext, AgentSelection } from '../agent/invocation.ts';
-import { resolveAgentConfig } from '../config/agent.ts';
-import type { ResolvedCacheConfig } from '../config/resolve.ts';
+import { resolveAgentConfig, type ResolvedAgentConfig } from '../config/agent.ts';
+import { resolveProgramCache } from '../config/resolve.ts';
 import { AgentError } from '../agent/error.ts';
 import { TestError } from '../internal/errors.ts';
-import { rejectUnknownKeys } from '../internal/options.ts';
+import { sha256Hex } from '../internal/ids.ts';
 import { lazily, lazyBuiltInAgent } from '../run/fixtures.ts';
 import { WorkerModels } from '../run/worker-models.ts';
-import type { Agent, AgentConfig, AgentTool, CacheStore } from '../types.ts';
+import type { Agent, AgentConfig, AgentTool, CacheConfig, CacheMode } from '../types.ts';
 import type { AgentConfigEntry } from '../types/agent-config.ts';
 import { keyedAgent, keyedCaches } from './agent-cache.ts';
 import { contextInternals } from './internals.ts';
 import type { CoreContext } from './launch.ts';
-import path from 'node:path';
 
 export type {
   ActionEvent, ActionHook, ActionName, ActOptions, ActResult, Agent, AgentConfig, AgentErrorCode, AgentTool, AssertOptions,
@@ -36,30 +35,18 @@ export type { StepCacheInfo } from '../run/steps.ts';
 // The project tools and executor seam an agent is built from, as `e2e/agent` has them.
 export * from '../agent/public.ts';
 
-/** Where `act` keeps the flows it recorded, and whether it may write new ones. */
-export interface AgentCacheOptions {
-  /** The file store's directory, from the `launch` `cwd`; ignored with `store`. */
-  readonly dir?: string;
-  /** `read-write` (the default) replays and records; `read-only` replays and never writes. */
-  readonly mode?: 'read-write' | 'read-only';
-  /** A custom store in place of the file store, the seam a shared cache plugs into. */
-  readonly store?: CacheStore;
-  /**
-   * Replays only: `act` never calls the model. A recording that no longer
-   * replays fails its step with `REPLAY_STALE`, a step with no replayable
-   * recording with `REPLAY_MISSING`, and nothing is written.
-   */
-  readonly strict?: boolean;
-}
-
 /**
  * The agent's model, budgets, and context, as an `agents` entry of a config
  * takes them, plus what only a program sets. Each tool is a `defineTool`
  * value: a program starts no services for a tool factory to read.
  */
 export type CreateAgentOptions = AgentConfigEntry<AgentTool> & {
-  /** Replays recorded `act` flows. */
-  readonly cache?: AgentCacheOptions;
+  /**
+   * Replays recorded `act` flows, as `launch({ cache })` takes it: a mode
+   * such as `'read-write'`, or `{ dir, mode, store, strict }`. Left out, the
+   * agent uses the cache of the context's `launch()`.
+   */
+  readonly cache?: CacheConfig | CacheMode;
 };
 
 const AGENT_NAME = 'agent';
@@ -71,9 +58,9 @@ export function createAgent(context: CoreContext, options: CreateAgentOptions): 
   const { cache, ...entry } = options;
   const resolved = resolveAgentConfig(entry as AgentConfig, 'createAgent', { allowToolFactories: false });
   const { config, attempt, target } = internals;
-  const cacheConfig = cache === undefined ? undefined : resolveAgentCache(cache, config.projectRoot);
+  const cacheConfig = cache === undefined ? config.cache : resolveProgramCache(cache, config.projectRoot, process.env);
   // A missing model fails the first call that needs one, as `MODEL_UNAVAILABLE`, never the construction.
-  const models = new WorkerModels(() => undefined);
+  const models = new WorkerModels();
   const tools = () => attempt.agentRuntime.withEngineTools(resolved.tools, 'createAgent');
   const selection: AgentSelection = {
     name: AGENT_NAME,
@@ -99,23 +86,21 @@ export function createAgent(context: CoreContext, options: CreateAgentOptions): 
   };
 
   // One cache context per key; all settle when the context is disposed of.
-  const caches = keyedCaches(cacheConfig, config.projectRoot, target);
-  if (cacheConfig !== undefined) internals.closers.push(() => caches.settle(internals.settlement()));
+  const caches = keyedCaches(cacheConfig, config.projectRoot, target, recordingsOf(resolved));
+  if (cacheConfig.mode !== 'off') internals.closers.push(() => caches.settle(internals.settlement()));
   return keyedAgent(base, caches);
 }
 
-/** The cache options as the replay cache reads them: the file store under the project root unless a store replaces it. */
-function resolveAgentCache(cache: AgentCacheOptions, projectRoot: string): ResolvedCacheConfig {
-  if (typeof cache !== 'object' || cache === null) throw new TestError('INVALID_ARGUMENT', 'createAgent cache must be an object such as { dir: ".e2e/cache" }');
-  rejectUnknownKeys('createAgent cache', cache, ['dir', 'mode', 'store', 'strict'], 'INVALID_ARGUMENT');
-  const mode = cache.mode ?? 'read-write';
-  if (mode !== 'read-write' && mode !== 'read-only') throw new TestError('INVALID_ARGUMENT', 'createAgent cache.mode must be "read-write" or "read-only"');
-  if (cache.dir !== undefined && (typeof cache.dir !== 'string' || cache.dir.trim() === '')) throw new TestError('INVALID_ARGUMENT', 'createAgent cache.dir must be a non-empty path');
-  if (cache.strict !== undefined && typeof cache.strict !== 'boolean') throw new TestError('INVALID_ARGUMENT', 'createAgent cache.strict must be a boolean');
-  return {
-    mode,
-    store: cache.store,
-    dir: path.resolve(projectRoot, cache.dir ?? path.join('.e2e', 'cache')),
-    strict: cache.strict === true ? { config: true, flag: false } : false,
-  };
+/**
+ * The name this agent's `act` calls without a `cacheKey` record under: one
+ * of its executor, models, tools, and context, so another `createAgent`
+ * configured otherwise on the same app never replays its recordings, and a
+ * program run again finds them. Two agents alike in all of these share them;
+ * a `cacheKey` tells their calls apart.
+ */
+function recordingsOf(agent: ResolvedAgentConfig): string {
+  const model = (resolved: ResolvedAgentConfig['model']) => (resolved === undefined ? null : `${resolved.provider}/${resolved.id}`);
+  const executor = agent.executor === undefined ? null : `${agent.executor.name}@${agent.executor.version ?? ''}`;
+  const identity = [executor, model(agent.model), model(agent.judge), Object.keys(agent.tools).toSorted(), agent.context ?? null];
+  return `agent-${sha256Hex(JSON.stringify(identity)).slice(0, 16)}`;
 }

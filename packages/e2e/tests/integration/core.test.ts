@@ -16,6 +16,7 @@ import { DEFAULT_PASS_OPTIONS } from '@e2e-dev/core/lib/config/validate';
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import { openCoreHost } from '@e2e-dev/core/lib/run/standalone';
+import { ContextNames } from '@e2e-dev/core/lib/run/made-contexts';
 import { resolveProjectConfig } from '@e2e-dev/core/lib/config/resolve';
 import { createFakeEngine, FAKE_APP, FAKE_STORAGE, type FakeEngineHandle } from '../helpers/fake-engine.ts';
 
@@ -23,57 +24,10 @@ import { createFakeEngine, FAKE_APP, FAKE_STORAGE, type FakeEngineHandle } from 
 type FakeContext = CoreContext<FakeEngineHandle['engine']>;
 import { gate } from '../helpers/gate.ts';
 import { installFakeLoopModel, nodeIdFor } from '../helpers/fake-loop-model.ts';
+import { scripted, shop } from '../helpers/core-shop.ts';
 import type { ScriptedNode } from '../helpers/scripted-scene.ts';
 
 const PROJECTS = path.join(import.meta.dirname, '..', 'tmp-projects');
-
-/** A shop: a product page whose button leads to a cart with a coupon and a payment button. */
-function shop(): ScriptedNode[] {
-  const paid: ScriptedNode = { id: 'paid', role: 'status', name: 'Paid', states: { hidden: true } };
-  const cart: ScriptedNode = {
-    id: 'cart', role: 'region', name: 'Cart', states: { hidden: true },
-    children: [
-      { id: 'coupon', role: 'checkbox', name: 'Apply coupon SAVE10', states: { checked: false } },
-      { id: 'pay', role: 'button', name: 'Pay now', on: () => { paid.states = { hidden: false }; } },
-    ],
-  };
-  return [
-    { id: 'add', role: 'button', name: 'Add to cart', on: () => { cart.states = { hidden: false }; } },
-    { id: 'price', role: 'paragraph', name: '', text: '39,000', testId: 'sale-price' },
-    cart,
-    paid,
-  ];
-}
-
-/** The id of the first line naming `role "name"` in an executor observation. */
-function idOf(text: string, role: string, name: string): string {
-  const line = text.split('\n').find((candidate) => candidate.includes(` ${role} "${name}"`));
-  const id = line?.match(/#(\S+)/)?.[1];
-  if (id === undefined) throw new Error(`no ${role} "${name}" in:\n${text}`);
-  return id;
-}
-
-/** A scripted brain: adds to cart, checks the coupon, and pays. */
-function scripted(): StepExecutor & { calls: number } {
-  const brain = {
-    name: 'scripted',
-    version: '1',
-    calls: 0,
-    async runStep(context: StepExecutorContext) {
-      brain.calls += 1;
-      const tap = async (role: string, name: string): Promise<void> => {
-        const { text } = await context.observe();
-        await context.actions.tap({ id: idOf(text, role, name) });
-      };
-      await tap('button', 'Add to cart');
-      const { text } = await context.observe();
-      await context.actions.check({ id: idOf(text, 'checkbox', 'Apply coupon SAVE10') }, true);
-      await tap('button', 'Pay now');
-      return { status: 'passed' as const, summary: 'paid' };
-    },
-  };
-  return brain;
-}
 
 describe('e2e/core', { timeout: 60_000 }, () => {
   let dir = '';
@@ -433,7 +387,7 @@ test('needs db', async () => {});
       {
         attemptId: 'a1', testKind: 'test', assertionTimeout: 1_000, budget: new AttemptBudget(ended.signal, new Deadline(1_000)), soft: new SoftFailures(), toPass: DEFAULT_PASS_OPTIONS, recordSecondaryError: () => undefined,
         // The first worker and its first context are taken, a sibling is not; the second worker is not taken either.
-        guests: { video: false, host: () => ((seats += 1) === 1 ? kept : gaveUp), session: () => ((contexts += 1) === 1 ? keptContext : gaveUp), visit: () => steps, gaveUp: () => undefined },
+        guests: { video: false, names: new ContextNames(), launchName: () => ({ name: `launch-${seats + 1}`, key: `launch-${seats + 1}` }), host: () => ((seats += 1) === 1 ? kept : gaveUp), session: () => ((contexts += 1) === 1 ? keptContext : gaveUp), visit: () => steps, gaveUp: () => undefined },
       },
       ended.signal,
     );
@@ -565,7 +519,7 @@ test('needs db', async () => {});
             model: options.model,
             tools: options.tools(round),
             ...(options.maxSteps === undefined ? {} : { maxSteps: options.maxSteps }),
-            ...(options.cache === false ? {} : { cache: { dir: cacheDir, ...(strict ? { strict } : {}) } }),
+            ...(options.cache === false ? {} : { cache: { dir: cacheDir, mode: 'read-write', ...(strict ? { strict } : {}) } }),
           });
           const params = options.params?.(round);
           results.push(await agent.act(options.instruction, { ...(options.cache === false ? {} : { cacheKey: 'step' }), ...(params === undefined ? {} : { params }) }));
@@ -888,7 +842,7 @@ test('needs db', async () => {});
         const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP });
         const session = await opened.create();
         await session.app.open('/');
-        const failed = createAgent(session, { model, tools: { read_code: readCode }, cache: { dir: cacheDir } }).act('check out', { cacheKey: 'step' });
+        const failed = createAgent(session, { model, tools: { read_code: readCode }, cache: { dir: cacheDir, mode: 'read-write' } }).act('check out', { cacheKey: 'step' });
         await expect(failed).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('no code arrived') });
         await session.close();
         await opened.close();
@@ -983,7 +937,7 @@ test('needs db', async () => {});
         for (let round = 1; round <= 2; round += 1) {
           const session = await opened.create();
           await session.app.open('/');
-          results.push(await createAgent(session, { executor, cache: { dir: cacheDir } }).act('buy the book', { cacheKey: 'custom', tools: { lookup_item: stepLookup } }));
+          results.push(await createAgent(session, { executor, cache: { dir: cacheDir, mode: 'read-write' } }).act('buy the book', { cacheKey: 'custom', tools: { lookup_item: stepLookup } }));
           await session.screen.getByRole('status', 'Paid').waitFor();
           await session.close();
         }
@@ -1023,7 +977,7 @@ test('needs db', async () => {});
         for (let round = 1; round <= 2; round += 1) {
           const session = await opened.create();
           await session.app.open('/');
-          results.push(await createAgent(session, { executor, cache: { dir: cacheDir } }).act('buy the book and check it', { cacheKey: 'custom', tools: { slow_check: slowCheck, fast_check: fastCheck } }));
+          results.push(await createAgent(session, { executor, cache: { dir: cacheDir, mode: 'read-write' } }).act('buy the book and check it', { cacheKey: 'custom', tools: { slow_check: slowCheck, fast_check: fastCheck } }));
           await session.screen.getByRole('status', 'Paid').waitFor();
           await session.close();
         }
@@ -1353,7 +1307,7 @@ test('needs db', async () => {});
       for (const round of [1, 2]) {
         const session = await opened.create();
         await session.app.open('/');
-        const agent = createAgent(session, { executor: brain, cache: { dir: cacheDir } });
+        const agent = createAgent(session, { executor: brain, cache: { dir: cacheDir, mode: 'read-write' } });
         const result = await agent.act('checkout with the coupon', { cacheKey: 'checkout' });
         expect(await session.screen.getByRole('checkbox').isChecked()).toBe(true);
         // A check after the step confirms its recording.
@@ -1372,7 +1326,7 @@ test('needs db', async () => {});
         const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP });
         const session = await opened.create();
         await session.app.open('/');
-        const agent = createAgent(session, { executor: brain, cache: { dir: cacheDir } });
+        const agent = createAgent(session, { executor: brain, cache: { dir: cacheDir, mode: 'read-write' } });
         const result = await agent.act('checkout with the coupon', { cacheKey: 'checkout' });
         await session.screen.getByRole('status', 'Paid').waitFor();
         expect(result.cache?.mode).toBe(round === 1 ? 'missed' : 'self-finalized');
@@ -1389,7 +1343,7 @@ test('needs db', async () => {});
       const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP });
       const session = await opened.create();
       await session.app.open('/');
-      const agent = createAgent(session, { executor: brain, cache: { dir: cacheDir } });
+      const agent = createAgent(session, { executor: brain, cache: { dir: cacheDir, mode: 'read-write' } });
       await agent.act('checkout with the coupon', { cacheKey: 'checkout' });
       await session.screen.getByRole('button', 'Pay now').waitFor();
       await expect(session.screen.getByRole('button', 'Missing').waitFor({ timeout: 100 })).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
@@ -1414,7 +1368,7 @@ test('needs db', async () => {});
         await steps(agentOn(session), session);
         await session.close();
       };
-      const agentOn = (session: CoreContext) => createAgent(session, { executor: flaky, cache: { dir: cacheDir } });
+      const agentOn = (session: CoreContext) => createAgent(session, { executor: flaky, cache: { dir: cacheDir, mode: 'read-write' } });
       const fails = (agent: ReturnType<typeof agentOn>) => expect(agent.act('find the sale', { cacheKey: 'sale' })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
 
       // A recording made after a failure the program caught is confirmed by the check after it.
@@ -1450,7 +1404,7 @@ test('needs db', async () => {});
       const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP });
       const session = await opened.create();
       await session.app.open('/');
-      const caching = createAgent(session, { executor: scripted(), cache: { dir: path.join(dir, 'cache') } });
+      const caching = createAgent(session, { executor: scripted(), cache: { dir: path.join(dir, 'cache'), mode: 'read-write' } });
       await expect(caching.act('checkout', { cacheKey: '  ' })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
       expect((await caching.act('checkout')).cache?.mode).toBe('missed');
       // An agent with no cache takes a cacheKey too, and records nothing.

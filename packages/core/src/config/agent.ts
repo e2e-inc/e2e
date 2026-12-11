@@ -299,10 +299,10 @@ function looksLikeModel(value: unknown): boolean {
 
 /**
  * `MODEL_UNAVAILABLE` for the agent `name`, whose entry holds no model:
- * what needs it (`needs`, the agent fixture by default), and the entry to
+ * what needs it (`needs`, the agent by default), and the entry to
  * write, under that agent's own key.
  */
-export function missingModelError(name: string, needs = 'the agent fixture requires a model'): AgentError {
+export function missingModelError(name: string, needs = 'the agent requires a model'): AgentError {
   const key = /^[A-Za-z_$][\w$]*$/.test(name) ? name : JSON.stringify(name);
   return new AgentError(
     'MODEL_UNAVAILABLE',

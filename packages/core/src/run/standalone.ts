@@ -248,7 +248,10 @@ function hostOn(started: StartedWorker<WorkerEngine>, policy: WorkerPolicy): Sta
   };
 
   const openAttempt = (sessionOptions: StandaloneSessionOptions): Promise<StandaloneAttempt> => {
-    if (closing !== undefined || retired) return Promise.reject(new InfrastructureError('WORKER_PROTOCOL', 'the e2e host is closed'));
+    if (closing !== undefined) return Promise.reject(new InfrastructureError('WORKER_PROTOCOL', 'the worker is closed'));
+    if (retired) {
+      return Promise.reject(new InfrastructureError('WORKER_PROTOCOL', "the worker is retired: a context's cleanup failed, so another context on it may not be isolated; close the context launch() returned and launch again"));
+    }
     try {
       checkStandaloneOptions(worker, sessionOptions);
     } catch (cause) { return Promise.reject(cause); }

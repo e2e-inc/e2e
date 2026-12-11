@@ -51,6 +51,33 @@ test('opens two more sessions', async ({ app }) => {
   await other.close();
 });
 
+test('launches two at once, the first preparing longer', async ({ app }) => {
+  await app.open();
+  let release = () => undefined;
+  const held = new Promise((resolve) => { release = resolve; });
+  const slow = open({ preparedWorkers: 1, onPrepare: () => held });
+  const fast = await open();
+  release();
+  const first = await slow;
+  await fast.app.open('/fast');
+  await first.app.open('/slow');
+  await first.close();
+  await fast.close();
+});
+
+test('reserves a context name across both create() calls', async ({ app, context }) => {
+  await app.open();
+  const host = await open();
+  const buyer = await context.create({ name: 'buyer' });
+  const refused = await host.create({ name: 'Buyer' }).then(() => undefined, (error) => error);
+  if (refused?.code !== 'INVALID_ARGUMENT') throw new Error('a second open "Buyer" was not refused: ' + String(refused));
+  await buyer.close();
+  const again = await host.create({ name: 'buyer' });
+  await again.app.open('/again');
+  await again.close();
+  await host.close();
+});
+
 test('uses the host opened at the top of the file', async ({ app }) => {
   await app.open();
   const context = await shared.create();
@@ -399,6 +426,27 @@ describe('a launch() session opened inside a test, in the test\'s report', { tim
     ]);
   });
 
+  it('names two launches in the order they were called, not the order they opened', () => {
+    const attempt = attemptOf('launches two at once, the first preparing longer');
+    expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
+    expect(attempt.steps.map((step) => [step.actor, step.label])).toEqual([
+      [undefined, '/'],
+      ['launch-2', '/fast'],
+      ['launch-1', '/slow'],
+    ]);
+  });
+
+  it('refuses a launched context the name of one the test made while it is open, and keys a name taken again apart', () => {
+    const title = 'reserves a context name across both create() calls';
+    const attempt = attemptOf(title);
+    expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
+    expect(attempt.steps.map((step) => [step.actor, step.label])).toEqual([
+      [undefined, '/'],
+      ['buyer', '/again'],
+    ]);
+    expect(sessionVideos(title).map((video) => video.path?.split('/').at(-1))).toEqual(expect.arrayContaining([expect.stringContaining('buyer~2')]));
+  });
+
   it('keeps the session\'s video among the test\'s artifacts, under its name', () => {
     const attempt = attemptOf('drives a second session between its own steps');
     expect(attempt.artifacts.filter((artifact) => artifact.kind === 'video').map((video) => video.actor)).toEqual([undefined, 'launch-1']);
@@ -423,8 +471,10 @@ describe('a launch() session opened inside a test, in the test\'s report', { tim
     // Every session video still on disk is one some attempt kept.
     const { results: ordinary, serialGroups } = outcome.report.run;
     const artifacts = [...ordinary, ...serialGroups].flatMap((result) => result.attempts.flatMap((each) => each.artifacts));
-    const kept = new Set(artifacts.flatMap((artifact) => (artifact.kind !== 'video' || artifact.actor === undefined || artifact.path === undefined ? [] : [artifact.path])));
-    const onDisk = readdirSync(results(), { recursive: true, encoding: 'utf8' }).map((file) => file.split(path.sep).join('/')).filter((file) => /\/video\/[^/]*(?:launch|context)-\d/u.test(file));
+    // A session's, not a named context's: those are kept or dropped by the same rule, under their own names.
+    const ofSession = (file: string): boolean => /\/video\/[^/]*(?:launch|context)-\d/u.test(file);
+    const kept = new Set(artifacts.flatMap((artifact) => (artifact.kind !== 'video' || artifact.actor === undefined || artifact.path === undefined || !ofSession(artifact.path) ? [] : [artifact.path])));
+    const onDisk = readdirSync(results(), { recursive: true, encoding: 'utf8' }).map((file) => file.split(path.sep).join('/')).filter(ofSession);
     expect(onDisk.toSorted()).toEqual([...kept].toSorted());
   });
 

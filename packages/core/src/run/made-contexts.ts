@@ -6,7 +6,7 @@
  * record under its name, its video and screenshots among the test's
  * artifacts, and it closes with the test. Unlike one, it is built from the
  * attempt's own environment, so its `agent` is the test's, with a replay
- * cache keyed by the context's key (`MadeContexts.take`).
+ * cache keyed by the context's key (`ContextNames.take`).
  */
 
 import type { AgentCacheContext } from '../cache/context.ts';
@@ -14,11 +14,11 @@ import type { ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
 import { ownedGuest, type OwnedGuest } from '../core/internals.ts';
 import { ConfigurationError, E2EError, TestError, withHint } from '../internal/errors.ts';
 import { rejectUnknownOptions } from '../internal/options.ts';
-import type { Context, ContextOptions } from '../types.ts';
+import type { Context } from '../types.ts';
 import type { ContextMaker } from './context.ts';
 import { WorkerEngine, type RestoredState } from './worker-engine.ts';
 import { DEFAULT_CONTEXT, type AttemptEnvironment } from './fixtures.ts';
-import type { AttemptGuests, MadeGuest } from './guest-steps.ts';
+import type { AttemptGuests, ContextNameRegistry, NamedContext } from './guest-steps.ts';
 import { closeGuestSession, closeHost, openWithOutput, throwClosingErrors, type HostOutput } from './host-lifecycle.ts';
 import { openSingleAttempt, type SingleAttempt, type StandaloneHostOptions } from './standalone.ts';
 
@@ -68,83 +68,104 @@ export function checkContextName(name: unknown): asserts name is string {
   if (taken !== undefined) throw new TestError('INVALID_ARGUMENT', `context.create() cannot name a context "${name}": ${taken[1]}`);
 }
 
-/** The contexts of one attempt: none for most tests. */
-export class MadeContexts implements ContextMaker {
-  /** The names of the contexts open or opening, in lower case: two that differ only in case would share files. */
-  private readonly names = new Set<string>();
-  /** How many contexts the attempt made under each name, in lower case. */
+/**
+ * The names of the contexts one test made, whether through the test's own
+ * `context.create()` or `create()` on a context `launch()` returned: both
+ * name files beside each other, on a disk that may not tell case apart.
+ */
+export class ContextNames implements ContextNameRegistry {
+  /** The names of the contexts open or opening, in lower case. */
+  private readonly open = new Set<string>();
+  /** How many contexts the test made under each name, in lower case. */
   private readonly made = new Map<string, number>();
 
+  /**
+   * Takes `name` for a context opening now, with its key: the name, and from
+   * the second context of that name on, its count too. The agent's
+   * recordings, the unnamed screenshots, and the video are all named after
+   * the key, so a name taken again after its context closed starts apart
+   * from the first in each. `~` is in no name, so no key is another's.
+   */
+  take(name: string): NamedContext {
+    const lower = name.toLowerCase();
+    if (this.open.has(lower)) {
+      throw new TestError('INVALID_ARGUMENT', `context.create() already made a context named "${name}" in this test, and it is still open (case does not tell two names apart): give this one another name, or close that one first`);
+    }
+    this.open.add(lower);
+    const count = (this.made.get(lower) ?? 0) + 1;
+    this.made.set(lower, count);
+    let held = true;
+    let counted = true;
+    const release = (): void => {
+      if (!held) return;
+      held = false;
+      this.open.delete(lower);
+    };
+    return {
+      name,
+      key: count === 1 ? name : `${name}~${count}`,
+      release,
+      giveBack: () => {
+        release();
+        if (!counted) return;
+        counted = false;
+        // Only one context of a name opens at a time, so the last count is this one's.
+        this.made.set(lower, count - 1);
+      },
+    };
+  }
+}
+
+/** The contexts of one attempt: none for most tests. */
+export class MadeContexts implements ContextMaker {
   /** `environment` is the one the test's own fixtures are built from, without its owner, which holds this. */
   constructor(private readonly environment: Omit<AttemptEnvironment, 'contextOwner'>, private readonly hosting: ContextHosting) {}
 
-  create(options: ContextOptions): Promise<Context> {
-    let name: string;
+  create(options: unknown): Promise<Context> {
+    let checked: { readonly name: string; readonly session?: string };
+    let made: NamedContext;
     try {
-      name = this.checkOptions(options);
+      checked = this.checkOptions(options);
+      // Taken before anything is awaited, so a second create() of the same name is refused however long this one takes.
+      made = this.hosting.guests.names.take(checked.name);
     } catch (cause) {
       return Promise.reject(cause);
     }
-    // Taken before anything is awaited, so a second create() of the same name is refused however long this one takes.
-    this.names.add(name.toLowerCase());
     // The seat is reserved before anything is awaited too, so what opens is this test's however long it takes.
     // One seat for the host and its session: the context is both, and its close ends both.
-    const made = this.take(name);
     const guest = ownedGuest(this.hosting.guests, made);
-    return guest.opening(this.open(made, guest, options.session).catch((cause: unknown) => {
-      this.names.delete(name.toLowerCase());
-      // Nothing was recorded under the key of a context never seated, so the next of its name takes that key: a retry keeps its recordings' keys from run to run.
-      if (!guest.attached) this.giveBack(name);
+    return guest.opening(this.open(made, guest, checked.session).catch((cause: unknown) => {
+      // Nothing was recorded under the key of a context never seated.
+      if (guest.attached) made.release();
+      else made.giveBack();
       guest.failed(cause);
       throw cause;
     }));
   }
 
-  /**
-   * The context about to be made under `name`, with its key: the name, and
-   * from the second context of that name on, its count too. The agent's
-   * recordings, the unnamed screenshots, and the video are all named after
-   * the key, so a name taken again after its context closed starts apart
-   * from the first in each. `~` is in no name, so no key is another's.
-   */
-  private take(name: string): MadeGuest {
-    const count = (this.made.get(name.toLowerCase()) ?? 0) + 1;
-    this.made.set(name.toLowerCase(), count);
-    return { name, key: count === 1 ? name : `${name}~${count}` };
-  }
-
-  /** Uncounts the context `take` counted last under `name`. Only one of a name opens at a time, so it is the caller's. */
-  private giveBack(name: string): void {
-    const count = this.made.get(name.toLowerCase());
-    if (count !== undefined) this.made.set(name.toLowerCase(), count - 1);
-  }
-
-  private checkOptions(options: ContextOptions): string {
+  private checkOptions(options: unknown): { readonly name: string; readonly session?: string } {
     if (typeof options !== 'object' || options === null) {
       throw new TestError('INVALID_ARGUMENT', 'context.create() takes { name }, and { session } to start from a saved session');
     }
     rejectUnknownOptions('context.create', options, ['name', 'session']);
-    const { name, session } = options;
+    const name: unknown = Reflect.get(options, 'name');
+    const session: unknown = Reflect.get(options, 'session');
     checkContextName(name);
-    if (this.names.has(name.toLowerCase())) {
-      throw new TestError('INVALID_ARGUMENT', `context.create() already made a context named "${name}" in this test, and it is still open (case does not tell two names apart): give this one another name, or close that one first`);
+    if (session === undefined) return { name };
+    if (typeof session !== 'string' || session === '') throw new TestError('INVALID_ARGUMENT', 'context.create() session must be the name of a session a setup test saves');
+    if (!this.hosting.sessions.includes(session)) {
+      throw new ConfigurationError(
+        'INVALID_CONFIG',
+        withHint(
+          `context.create({ name: "${name}", session: "${session}" }) starts from a session the test does not list, so the setup test that saves it may not have run`,
+          `add sessions: ["${session}"] to the test's options`,
+        ),
+      );
     }
-    if (session !== undefined) {
-      if (typeof session !== 'string' || session === '') throw new TestError('INVALID_ARGUMENT', 'context.create() session must be the name of a session a setup test saves');
-      if (!this.hosting.sessions.includes(session)) {
-        throw new ConfigurationError(
-          'INVALID_CONFIG',
-          withHint(
-            `context.create({ name: "${name}", session: "${session}" }) starts from a session the test does not list, so the setup test that saves it may not have run`,
-            `add sessions: ["${session}"] to the test's options`,
-          ),
-        );
-      }
-    }
-    return name;
+    return { name, session };
   }
 
-  private async open(made: MadeGuest, guest: OwnedGuest, session: string | undefined): Promise<Context> {
+  private async open(made: NamedContext, guest: OwnedGuest, session: string | undefined): Promise<Context> {
     const { environment, hosting } = this;
     const { name } = made;
     // The app's processes run for the test's own target already; this host only drives the app.
@@ -176,7 +197,7 @@ export class MadeContexts implements ContextMaker {
   }
 
   /** Opens the context's one session on a worker of its own, and hands both to the attempt. Closes them itself when it fails. */
-  private async openSession(made: MadeGuest, hostOptions: StandaloneHostOptions, output: HostOutput, state: RestoredState | undefined, guest: OwnedGuest, release: () => void): Promise<Context> {
+  private async openSession(made: NamedContext, hostOptions: StandaloneHostOptions, output: HostOutput, state: RestoredState | undefined, guest: OwnedGuest, release: () => void): Promise<Context> {
     const { environment, hosting } = this;
     const { name, key } = made;
     let single: SingleAttempt | undefined;
@@ -195,7 +216,7 @@ export class MadeContexts implements ContextMaker {
             `context "${name}": `,
           );
         } finally {
-          this.names.delete(name.toLowerCase());
+          made.release();
         }
       })();
       return closing;

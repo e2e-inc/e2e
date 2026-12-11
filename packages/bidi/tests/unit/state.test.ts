@@ -67,6 +67,8 @@ describe('readState', () => {
 
   it.each([
     ['no cookies list', { origins: [] }],
+    ['a cookie that is null', { cookies: [null], origins: [] }],
+    ['an origin that is null', { cookies: [], origins: [null] }],
     ['a cookie with no value', { cookies: [{ name: 'a', domain: 'x' }], origins: [] }],
     ['an opaque origin', { cookies: [], origins: [{ origin: 'file:///etc', localStorage: [] }] }],
     ['a storage entry that is not a pair of strings', { cookies: [], origins: [{ origin: 'http://a', localStorage: [['k', 1]] }] }],

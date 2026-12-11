@@ -928,6 +928,26 @@ describe('web engine lifecycle', () => {
     });
   });
 
+  it('refuses a malformed cookie or origin before it replaces the live context', async () => {
+    const engine = web();
+    await withHandle(engine, app, async (handle) => {
+      await handle.navigate({ url: `${app.url}/state?set=kept` }, operation());
+      const malformed = (state: object) => ({ data: new Blob([JSON.stringify({ format: 'playwright-storage-state', version: 1, state })]) });
+      for (const state of [
+        { cookies: [null], origins: [] },
+        { cookies: [{ name: 'a', value: 'b', domain: 'localhost' }], origins: [] },
+        { cookies: [], origins: [{ origin: 'http://localhost', localStorage: [null] }] },
+      ]) {
+        await expect(handle.storage!.set(malformed(state), operation())).rejects.toMatchObject({ code: 'SESSION_INVALID' });
+      }
+      // The refused write left the context as it was: its storage still reads, and the app still shows what it set.
+      expect(JSON.parse(await (await handle.storage!.get(operation())).data.text())).toMatchObject({ format: 'playwright-storage-state', version: 1 });
+      await handle.navigate({ url: `${app.url}/state` }, operation());
+      const [heading] = await handle.locate(byRole('heading'), operation());
+      expect(heading?.name).toBe('kept');
+    });
+  });
+
   it('renders at deviceScaleFactor: app.screenshot() is at device pixels, the observation at CSS pixels', async () => {
     const engine = web({ viewport: { width: 400, height: 300 }, deviceScaleFactor: 2 });
     await withHandle(engine, app, async (handle) => {

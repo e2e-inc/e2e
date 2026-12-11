@@ -241,6 +241,8 @@ export function resolveProjectConfig(
     configPath?: string;
     env?: NodeJS.ProcessEnv;
     cli?: CliOverrides;
+    /** Whether an agent's tool may be a factory; false for a program, which starts no services for one to read. */
+    toolFactories?: boolean;
   },
 ): ResolvedConfig {
   const env = options.env ?? process.env;
@@ -311,9 +313,9 @@ export function resolveProjectConfig(
   const projectId = resolveProjectId(raw.projectId, options.projectRoot);
   const { credentials, secrets, allSecrets } = resolveSecrets(raw, env, basicAuthPasswords(targets));
   checkBasicAuthSecrets(targets, secrets, credentials);
-  const { agents, agentNames, agent } = resolveAgents(raw.agents, cli.agents);
+  const { agents, agentNames, agent } = resolveAgents(raw.agents, cli.agents, options.toolFactories ?? true);
   const limits = runLimits(agents.values());
-  const { cache, source: cacheSource } = resolveCacheConfig(raw, ci, options.projectRoot, cli, env);
+  const { cache, source: cacheSource } = resolveCacheConfig(raw.cache, ci, options.projectRoot, cli, env);
   const output = resolveOutput(raw.output, cli.output, options.projectRoot, cache.dir, cacheSource, tests);
 
   const resolved: ResolvedConfig = {
@@ -376,13 +378,12 @@ export function assignPorts<Config extends ResolvedConfig>(config: Config, ports
  * `resolveCacheDir`, with what named it.
  */
 function resolveCacheConfig(
-  raw: ProjectConfig,
+  value: ProjectConfig['cache'],
   ci: boolean,
   projectRoot: string,
   cli: CliOverrides,
   env: NodeJS.ProcessEnv,
 ): { readonly cache: ResolvedCacheConfig; readonly source: CacheDirSource } {
-  const value = raw.cache;
   let mode: CacheMode = 'read-write';
   /** Whether the config named a mode; only a defaulted mode is demoted in CI. */
   let explicit = false;
@@ -452,6 +453,16 @@ function resolveCacheConfig(
     cache: { mode, store, dir: cacheDir.dir, strict: strict || cliStrict ? { config: strict, flag: cliStrict } : false },
     source: cacheDir.source,
   };
+}
+
+/**
+ * A program's `cache` option, resolved as a config's `cache` is, so
+ * `createAgent({ cache })` and `launch({ cache })` read one alike: CI
+ * demotes a defaulted mode to `read-only`, and `E2E_CACHE_DIR` names the
+ * directory.
+ */
+export function resolveProgramCache(value: ProjectConfig['cache'], projectRoot: string, env: NodeJS.ProcessEnv): ResolvedCacheConfig {
+  return resolveCacheConfig(value, isCiMode(env), projectRoot, {}, env).cache;
 }
 
 /** What named the file store directory, for the errors that point at it. */
@@ -981,6 +992,7 @@ const AGENT_NAME_PATTERN = TARGET_NAME_PATTERN;
 function resolveAgents(
   raw: ProjectConfig['agents'],
   selected: readonly string[] | undefined,
+  allowToolFactories: boolean,
 ): { agents: ReadonlyMap<string, ResolvedAgentConfig>; agentNames: readonly string[]; agent: ResolvedAgentConfig } {
   if (raw !== undefined && (typeof raw !== 'object' || raw === null || Array.isArray(raw) || isStepExecutor(raw))) {
     throw new ConfigurationError(
@@ -1000,7 +1012,7 @@ function resolveAgents(
         `invalid agent name ${JSON.stringify(name)}: names are ASCII letters, numbers, "_", "-", or ".", and cannot be only dots`,
       );
     }
-    agents.set(name, resolveAgentConfig(value, `agents.${name}`));
+    agents.set(name, resolveAgentConfig(value, `agents.${name}`, { allowToolFactories }));
   }
   if (!agents.has(DEFAULT_AGENT_NAME)) {
     agents.set(DEFAULT_AGENT_NAME, resolveAgentConfig(undefined));

@@ -16,8 +16,8 @@ export const test = base.extend<{ device: Device }, { e2eDevice: Device }>({
   }, { scope: 'worker' }],
 
   device: async ({ e2eDevice }, use, testInfo) => {
+    // Clearing a device app's data relaunches it on its first screen: no app.open() after it.
     await e2eDevice.storage.clear();
-    await e2eDevice.app.open();
     await use(e2eDevice);
     if (testInfo.status !== testInfo.expectedStatus) {
       const shot = await e2eDevice.app.screenshot('failure');

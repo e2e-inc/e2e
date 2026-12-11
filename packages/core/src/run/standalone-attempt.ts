@@ -133,7 +133,7 @@ export interface AttemptClosed {
 /** Validates session opening options before reserving the worker's slot. */
 export function checkStandaloneOptions(worker: Pick<AttemptWorker, 'signal'>, options: StandaloneSessionOptions): void {
   if (worker.signal.aborted || options.signal.aborted) {
-    throw new InfrastructureError('CANCELLED', 'opening the e2e session was cancelled');
+    throw new InfrastructureError('CANCELLED', 'opening the session was cancelled');
   }
   if (options.timeoutMs !== undefined && (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0)) {
     throw new ConfigurationError('INVALID_CONFIG', 'session timeout must be a positive, finite number of milliseconds');
@@ -202,7 +202,7 @@ export async function launchAttempt(
   if (attemptSignal.aborted) {
     const record: ClosingRecord = { status: 'interrupted', cleanup: 'complete' };
     await closeOpened(record);
-    return failLaunch(new InfrastructureError('CANCELLED', 'opening the e2e session was cancelled'), record.cleanup);
+    return failLaunch(new InfrastructureError('CANCELLED', 'opening the session was cancelled'), record.cleanup);
   }
   opened.appLog.route((event, at) => steps.recordAppEvent(event, at));
   routeDownloads(opened, artifacts.sink, () => steps.captureAttachment(), () => sessionLedger(opened, config.allSecrets));

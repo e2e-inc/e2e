@@ -76,6 +76,7 @@ await using context = await launch(web(), {
   app: { url: 'https://shop.example.com' },
   secrets: { SHOP_PASSWORD: process.env.SHOP_PASSWORD ?? '' },
 });
+await context.app.open('/login');
 await context.screen.getByLabel('Password').fill(secrets.get('SHOP_PASSWORD'));
 // A Blob: restore it with launch's `storage` or create({ storage }). The same Blob object, in this
 // process, carries the secrets to redact, the engine and app that read it, and its expiry; bytes

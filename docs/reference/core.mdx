@@ -60,7 +60,7 @@ await using context = await launch(web(), {
 | Option | Type | Default |
 | --- | --- | --- |
 | [`app`](#app) | `LaunchApp` | - |
-| `secrets` | `Record<string, string>` | - |
+| `secrets` | `Record<string, SecretConfig>` | - |
 | `storage` | `Blob` | - |
 | `agents` | `AgentsConfig` | - |
 | `cache` | `CacheConfig \| CacheMode` | `'off'` |
@@ -71,8 +71,10 @@ await using context = await launch(web(), {
 | `cwd` | `string` | `process.cwd()` |
 | [`onEvent`](#onevent) | `(event: SessionEvent) => void` | - |
 
-- `secrets`: values by name, 6 characters or more each. Read one with
-  [`secrets.get(name)`](#secrets).
+- `secrets`: values by name, 6 characters or more each, or functions that
+  return one, as `config.secrets` takes them. Read one with
+  [`secrets.get(name)`](#secrets). A value given here wins over an
+  `E2E_SECRET_<NAME>` variable.
 - `storage`: what [`context.storage.get()`](#storage) read on a context of the
   same engine and app, restored into the first context. The same `Blob`
   object, in the same process, is checked as [`storage.set`](#storage) checks it.
@@ -213,7 +215,6 @@ members are flat on it: `context.cookies()` with `web()`,
 | [`close`](#close) | `Promise<void>` |
 
 - `platform` is `web`, `ios`, `android`, or a custom engine's own label.
-- `app.baseUrl` is `undefined` when `launch` got no `app.url`.
 - On an engine with tabs or windows, `screens()`, `waitForScreen()`, and
   `newScreen()` give the others. `context.screen` stays on the first.
 
@@ -287,15 +288,16 @@ await using second = await context.create({ storage, signal: AbortSignal.timeout
 
 `name` is what a context opened inside a test is called in the test's
 report: its steps and its video. It takes the names `context.create()` in a
-test takes.
+test takes, and two contexts open at once in one test can't share one,
+whichever `create()` made them. Outside a test it names nothing.
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | An option is unknown, `name` is not one `context.create()` takes, `storage` is not a `Blob`, or `signal` is not an `AbortSignal`. |
+| `INVALID_ARGUMENT` | An option is unknown, `name` is not one `context.create()` takes or is taken by an open context of the test, `storage` is not a `Blob`, or `signal` is not an `AbortSignal`. |
 | `SESSION_MISMATCH` | `storage` is a `Blob` this process read on another engine, engine version, or app. |
 | `SESSION_EXPIRED` | `storage` is a `Blob` this process read whose storage has expired. |
 | `SESSION_INVALID` | `storage` holds no storage the engine wrote. |
-| `CANCELLED` | The context `create()` was called on, or the one `launch` returned, is closed. |
+| `CANCELLED` | The context `create()` was called on, or the one `launch` returned, is closed, or a `signal` aborted. |
 | `UNSUPPORTED_CAPABILITY` | The engine can't open another context beside the open ones. |
 
 <a id="dispose" />
@@ -326,7 +328,7 @@ another agent for another configuration.
 ```ts
 const agent = createAgent(context, {
   model: gateway('anthropic/claude-sonnet-5-5'),
-  cache: { dir: '.shop-bot/cache' },
+  cache: { dir: '.shop-bot/cache', mode: 'read-write' },
 });
 const step = await agent.act('Add the item to the cart', { cacheKey: 'add-to-cart' });
 ```
@@ -334,7 +336,7 @@ const step = await agent.act('Add the item to the cart', { cacheKey: 'add-to-car
 | Option | Type | Default |
 | --- | --- | --- |
 | `model`, `judge`, `context`, and the rest | an [`agents` entry](/reference/config#agents) | - |
-| [`cache`](#cache) | `AgentCacheOptions` | no cache |
+| [`cache`](#cache) | `CacheConfig \| CacheMode` | the `launch` cache |
 
 The options type is `CreateAgentOptions`. Its `tools` take `defineTool` values
 only, since a program starts no services and tool factories work only in the
@@ -348,10 +350,14 @@ config. From `@e2e-dev/core` 0.27.0 it takes a context, and `act` with
 
 | Field | Type | Default |
 | --- | --- | --- |
-| `dir` | `string` | `.e2e/cache` |
-| `mode` | `'read-write' \| 'read-only'` | `'read-write'` |
+| `dir` | `string` | `E2E_CACHE_DIR`, else `.e2e/cache` |
+| `mode` | `'read-write' \| 'read-only' \| 'off'` | `'read-write'`, `'read-only'` when `CI` is set |
 | `strict` | `boolean` | `false` |
 | `store` | [`CacheStore`](/cache) | the file store |
+
+`cache` takes what `launch`'s [`cache`](#launch) takes, a mode string
+included, and resolves it the same way. Left out, the agent uses the cache
+the context was launched with.
 
 [Replay recorded steps](/core#replay-recorded-steps) says how a recording is
 keyed and when it is saved.
