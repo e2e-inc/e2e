@@ -1369,6 +1369,8 @@ export class DesktopSurface {
     // As for `tryRef`: a key still unsent once the call is given up is never sent.
     const inputId = this.requireDriver().inputId();
     const paste = this.copied;
+    // A Copy that answers after its handle closed must not fill the next handle's buffer.
+    const owner = this.handle;
     try {
       const optional = {
         ...(focusedRef === undefined ? {} : { focusedRef }),
@@ -1382,7 +1384,7 @@ export class DesktopSurface {
         timeoutMs: operation.timeoutMs,
         onCutOff: () => this.driver?.cancelInput(inputId),
       });
-      if (pressed.copied !== undefined) this.copied = pressed.copied;
+      if (pressed.copied !== undefined && this.handle === owner) this.copied = pressed.copied;
     } catch (cause) {
       if (cause instanceof DriverFailure && cause.notDelivered && cause.details.cause === 'exact_window_focus_unconfirmed') {
         throw notActionable(`${label}: the window is not the app's key window, so a key sent to the app would land in another; nothing was sent`);

@@ -1764,6 +1764,19 @@ describe('DesktopSurface: keys', () => {
     expect(paste(fake)).toBeUndefined();
   });
 
+  it('drops the text of a Copy that answers after its handle closed, so the next handle cannot paste it', async () => {
+    const paste = (fake: FakeDriver) => (last<{ paste?: string }>(fake, 'press') ?? {}).paste;
+    const { surface, fake } = await launched({ press: [{ ...ok({ copied: 'late' }), sleepMs: 300 }, ok({})] });
+    surface.open({});
+    const copy = surface.pressKey('ControlOrMeta+c', operation());
+    await surface.close(signal, 5_000);
+    surface.open({});
+    await surface.restart(operation());
+    await copy.catch(() => undefined);
+    await surface.pressKey('ControlOrMeta+v', operation());
+    expect(paste(fake)).toBeUndefined();
+  });
+
   it('presses keys through the real keyboard with physicalInput', async () => {
     const { surface, fake } = await launched({}, { options: { physicalInput: true } });
     await surface.pressKey('Enter', operation());
