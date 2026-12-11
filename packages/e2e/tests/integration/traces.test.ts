@@ -122,6 +122,7 @@ describe('traces', () => {
             method: 'POST',
             url: `${FAKE_APP_URL}/api/orders`,
             status: 422,
+            statusText: 'Unprocessable Entity',
             durationMs: 63,
             resourceType: 'fetch',
             contentType: 'application/json',
@@ -148,8 +149,10 @@ describe('traces', () => {
         expect(page).toContain('   - ⇄ `GET /api/poll` 200 ×3 (9ms)');
         expect(page).toContain('   - ⚠ `POST /api/orders` 422 (63ms)');
         expect(page).toContain('     - body: `{"error":"coupon expired"}`');
-        // No duplicated flat network line under the step itself.
+        // No duplicated flat network line under the step itself, even when statusText is present.
         expect(page).not.toContain('   - ⚠ network warning:');
+        const attempt = outcome.report.run.results[0]!.attempts[0]!;
+        expect(attempt.appLog?.some((line) => line.source === 'network' && line.text === `POST ${FAKE_APP_URL}/api/orders 422 Unprocessable Entity`)).toBe(true);
       } finally {
         project.cleanup();
       }

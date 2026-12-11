@@ -1211,12 +1211,8 @@ export class StepRecorder {
     if (event.kind === 'network') {
       const { network } = event;
       if (isNetworkErrorOrWarning(network)) {
-        const reason = network.statusText !== undefined && network.statusText !== '' ? ` ${network.statusText}` : '';
-        const outcome = network.error ?? (network.status === undefined ? '' : `${network.status}${reason}`);
         const level = network.error !== undefined || (network.status ?? 0) >= 500 ? 'error' : 'warning';
-        const method = this.redactMethod(network.method);
-        const line = `${method} ${stripUrlUserinfo(network.url)}${outcome === '' ? '' : ` ${outcome}`}`;
-        this.pushAppLog({ source: 'network', level, text: line }, at, target);
+        this.pushAppLog({ source: 'network', level, text: this.networkRawLine(network) }, at, target);
       }
       if (target === undefined) {
         const earlyCap = NETWORK_LOG_LIMITS.perStep * 2;
@@ -1304,12 +1300,20 @@ export class StepRecorder {
     });
   }
 
+  private networkRawLine(network: AppNetworkEvent): string {
+    const reason = network.statusText !== undefined && network.statusText !== '' ? ` ${network.statusText}` : '';
+    const outcome = network.error ?? (network.status === undefined ? '' : `${network.status}${reason}`);
+    const method = this.redactMethod(network.method);
+    return `${method} ${stripUrlUserinfo(network.url)}${outcome === '' ? '' : ` ${outcome}`}`.replace(/\s+/g, ' ').trim();
+  }
+
   private fileNetwork(target: StepRecord, raw: AppNetworkEvent, at: string): void {
     const isError = isNetworkErrorOrWarning(raw);
     const bucket = isError ? 'errors' : 'info';
     const redacted = this.redactNetwork(raw);
-    const outcome = redacted.error ?? (redacted.status === undefined ? '' : String(redacted.status));
-    const detail = bound(`${redacted.method} ${redacted.url}${outcome === '' ? '' : ` ${outcome}`}`, MAX_EVENT_DETAIL_CHARS);
+    // Keep the step event's `detail` byte-for-byte identical to the mirrored `appLog` text so renderers deduplicate cleanly.
+    const rawLine = this.networkRawLine(raw);
+    const detail = bound(this.redactText(rawLine), MAX_EVENT_DETAIL_CHARS);
     const durationMs = raw.durationMs ?? 0;
     const startedAt = raw.startedAt ?? at;
     const status: StepEvent['status'] = redacted.error !== undefined || (redacted.status ?? 0) >= 500 ? 'failed' : 'passed';
@@ -1321,7 +1325,7 @@ export class StepRecorder {
 
     // Fold consecutive identical requests (e.g. polling endpoints) before charging quotas.
     const last = lastNetworkEvent(target);
-    if (last?.network !== undefined && sameNetworkFold(last.network, redacted)) {
+    if (last?.network !== undefined && last.detail === detail && sameNetworkFold(last.network, redacted)) {
       foldInto(last);
       return;
     }
@@ -1337,7 +1341,7 @@ export class StepRecorder {
         storedNetwork = withoutBody;
       }
     }
-    if (storedNetwork !== redacted && last?.network !== undefined && sameNetworkFold(last.network, storedNetwork)) {
+    if (storedNetwork !== redacted && last?.network !== undefined && last.detail === detail && sameNetworkFold(last.network, storedNetwork)) {
       foldInto(last);
       return;
     }
@@ -1363,7 +1367,7 @@ export class StepRecorder {
 
     this.networkBodyChars[bucket] += bodyCharsCharged;
     this.networkCounts[bucket] += 1;
-    this.push(target, { kind: 'network', startedAt, durationMs, status, count: 1, detail, network: storedNetwork });
+    this.push(target, { kind: 'network', startedAt, durationMs, status, count: 1, detail: rawLine, network: storedNetwork });
   }
 
   /** Appends an event to a step, its prose redacted, within the per-step cap. */
