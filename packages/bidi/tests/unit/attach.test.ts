@@ -137,4 +137,68 @@ describe('attaching over an http: CDP endpoint', () => {
     await expect(pending).rejects.toThrow();
     expect(vi.mocked(chromiumMapper)).toHaveBeenCalledTimes(1);
   });
+
+  it('rejects plaintext http: and ws: endpoints carrying credentials to non-loopback hosts', async () => {
+    await expect(
+      attachBrowser({
+        target: { endpoint: 'http://remote.example:9222', headers: { 'x-api-key': 'secret' } },
+        source: 'test',
+        timeoutMs: 5_000,
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toThrow(/refusing to send CDP credentials over plaintext http:/);
+    await expect(
+      attachBrowser({
+        target: { endpoint: 'ws://remote.example:9222/devtools/browser/abc', headers: { authorization: 'Bearer token' } },
+        source: 'test',
+        timeoutMs: 5_000,
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toThrow(/refusing to send CDP credentials over plaintext ws:/);
+    await expect(
+      attachBrowser({
+        target: { endpoint: 'http://user:pass@remote.example:9222' },
+        source: 'test',
+        timeoutMs: 5_000,
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toThrow(/refusing to send CDP credentials over plaintext http:/);
+    expect(chromiumMapper).not.toHaveBeenCalled();
+  });
+
+  it('rejects attachment when the BiDi connection closes during Browser.getVersion', async () => {
+    const closeHandlers: ((reason?: string) => void)[] = [];
+    let deliver: (message: string) => void = () => undefined;
+    vi.mocked(chromiumMapper).mockResolvedValueOnce({
+      child: { exitCode: 0, signalCode: null, once: () => undefined } as unknown as Awaited<ReturnType<typeof chromiumMapper>>['child'],
+      transport: {
+        send: (text) => {
+          const parsed = JSON.parse(text) as { id: number; method: string };
+          if (parsed.method === 'session.new') {
+            void Promise.resolve().then(() => deliver(JSON.stringify({ type: 'success', id: parsed.id, result: { capabilities: { browserVersion: '158.0.0.0' } } })));
+            return;
+          }
+          // Mapper exits before answering Browser.getVersion.
+          void Promise.resolve().then(() => {
+            for (const handler of closeHandlers) handler('mapper exited early');
+          });
+        },
+        onMessage: (handler) => {
+          deliver = handler;
+        },
+        onClose: (handler) => {
+          closeHandlers.push(handler);
+        },
+        close: () => undefined,
+      },
+    });
+    await expect(
+      attachBrowser({
+        target: { endpoint: 'ws://127.0.0.1:9222/devtools/browser/1' },
+        source: 'test',
+        timeoutMs: 5_000,
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toThrow(/mapper exited early/);
+  });
 });

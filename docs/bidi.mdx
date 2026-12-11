@@ -105,7 +105,7 @@ export default {
 
 The provider must serve Chromium, so use Lightpanda and Moli with `web()`.
 To attach to a Chromium you started yourself, pass a `cdpEndpoint` resolver such as
-`connect: { cdpEndpoint: async () => 'ws://127.0.0.1:9222' }`. Add a
+`connect: { cdpEndpoint: async () => 'http://127.0.0.1:9222' }`. Add a
 `reconnectEndpoint` resolver when a persistent browser should reattach mid-attempt
 after a transport drop.
 [Hosted browsers](/reference/web#hosted-browsers) covers lease scopes and

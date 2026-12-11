@@ -31,6 +31,8 @@ const DEFAULT_DISPOSE_MS = 5_000;
 /** One handle's recording at the provider, started and stopped by `artifacts.startVideo`/`stopVideo`. */
 export class ProviderVideo {
   private started: LeaseRecording | undefined;
+  /** An in-flight start (including any detached late discard after timeout), so retries never overlap two provider starts. */
+  private starting: Promise<void> | undefined;
   /** The stop in flight, shared: a stop or dispose that retries while a timed-out one still runs waits for it instead of stopping twice. */
   private stopping: Promise<readonly VideoSegment[]> | undefined;
   /** Set by `dispose`: a start that lands after it is stopped at once and never kept. */
@@ -44,24 +46,52 @@ export class ProviderVideo {
   async start(call: EngineCall): Promise<void> {
     if (this.abandoned) throw new EngineError('INVALID_STATE', 'the handle closed', { retryable: false });
     await bounded(call, async (signal) => {
+      while (this.starting !== undefined) {
+        await raceAbort(this.starting, signal, 'video');
+        if (this.abandoned) throw new EngineError('INVALID_STATE', 'the handle closed', { retryable: false });
+      }
       // A recording this handle started before is ended first: two never overlap. A stop that fails fails the start
       // and keeps that recording's handle, which a new one would otherwise replace with nothing left to stop it.
       await this.stopWithin(signal);
       if (this.abandoned) throw new EngineError('INVALID_STATE', 'the handle closed', { retryable: false });
-      let starting: Promise<LeaseRecording> | undefined;
+      let releaseSlot!: () => void;
+      const slot = new Promise<void>((resolve) => {
+        releaseSlot = resolve;
+      });
+      this.starting = slot;
+      let recordCall: Promise<LeaseRecording> | undefined;
       let recording: LeaseRecording;
       try {
-        recording = await raceAbort(() => (starting = this.record(signal)), signal, 'video');
+        recording = await raceAbort(() => (recordCall = this.record(signal)), signal, 'video');
       } catch (cause) {
-        // The abort won the race: a recording whose start completes afterwards is stopped once it arrives, never left running.
-        void starting?.then((late) => this.discard(late), () => undefined);
+        // Keep the slot occupied until the late start settles and any late recording is discarded.
+        if (recordCall !== undefined) {
+          void recordCall
+            .then(
+              (late) => this.discard(late),
+              () => undefined,
+            )
+            .catch(() => undefined)
+            .finally(() => {
+              if (this.starting === slot) this.starting = undefined;
+              releaseSlot();
+            });
+        } else {
+          if (this.starting === slot) this.starting = undefined;
+          releaseSlot();
+        }
         throw cause;
       }
-      if (signal.aborted || this.abandoned) {
-        await this.discard(recording);
-        throw signal.aborted ? abortError(signal, call.timeoutMs) : new EngineError('INVALID_STATE', 'the handle closed', { retryable: false });
+      try {
+        if (signal.aborted || this.abandoned) {
+          await this.discard(recording);
+          throw signal.aborted ? abortError(signal, call.timeoutMs) : new EngineError('INVALID_STATE', 'the handle closed', { retryable: false });
+        }
+        this.started = recording;
+      } finally {
+        if (this.starting === slot) this.starting = undefined;
+        releaseSlot();
       }
-      this.started = recording;
     });
   }
 
@@ -77,20 +107,23 @@ export class ProviderVideo {
   async dispose(options: EngineDisposeOptions): Promise<void> {
     this.abandoned = true;
     const timeoutMs = Math.max(1, options.timeoutMs ?? DEFAULT_DISPOSE_MS);
-    if (this.started !== undefined) {
-      const signal = AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)]);
-      const stopping = this.stopWithin(signal);
-      stopping.catch(() => undefined);
-      await raceAbort(
-        withTimeout(stopping, timeoutMs, () => new Error('the recording did not stop in time')),
-        options.signal,
-        'stopping the recording',
-      ).catch(() => undefined);
+    try {
+      if (this.started !== undefined) {
+        const signal = AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)]);
+        const stopping = this.stopWithin(signal);
+        stopping.catch(() => undefined);
+        await raceAbort(
+          withTimeout(stopping, timeoutMs, () => new Error('the recording did not stop in time')),
+          options.signal,
+          'stopping the recording',
+        ).catch(() => undefined);
+      }
+    } finally {
       this.started = undefined;
+      const dir = this.dir;
+      this.dir = undefined;
+      if (dir !== undefined) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
-    const dir = this.dir;
-    this.dir = undefined;
-    if (dir !== undefined) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }
 
   /** Stops the recording, or joins the stop already in flight. */
@@ -110,11 +143,14 @@ export class ProviderVideo {
 
   /** Stops a late recording nobody collects and removes whatever its stop wrote. */
   private async discard(late: LeaseRecording): Promise<void> {
-    const dir = mkdtempSync(path.join(tmpdir(), 'e2e-bidi-late-video-'));
+    let dir: string | undefined;
     try {
+      dir = mkdtempSync(path.join(tmpdir(), 'e2e-bidi-late-video-'));
       await this.end(late, dir, AbortSignal.timeout(LATE_STOP_MS)).catch(() => undefined);
+    } catch {
+      // Best-effort late cleanup: do not surface an unhandled rejection when the temp directory is unavailable.
     } finally {
-      await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      if (dir !== undefined) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
   }
 

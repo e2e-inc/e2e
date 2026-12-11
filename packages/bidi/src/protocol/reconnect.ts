@@ -19,6 +19,7 @@
  * transport for good.
  */
 
+import { EngineError } from '@e2e-dev/core/engine';
 import { BidiError, type BidiTransport, type SendGate } from './connection.ts';
 
 /** One link to the browser with an open BiDi session: the transport, and how to end it with whatever process carries it. */
@@ -103,7 +104,6 @@ interface PreparedSend {
   readonly id?: number;
   readonly wire: string;
   readonly commit?: (result: Record<string, unknown>) => void;
-  readonly clearStalePointers?: readonly string[];
 }
 
 /** A message the connection sent, read from the start of its text: `BidiConnection` writes `{"id":…,"method":"…"` first. */
@@ -141,6 +141,10 @@ export class ReconnectingTransport implements BidiTransport {
   private readonly pointers = new Map<string, { readonly x: number; readonly y: number }>();
   /** Pointers whose position must be restored on the replacement link before dependent input runs. */
   private stalePointers = new Map<string, { readonly x: number; readonly y: number }>();
+  /** Pointer buttons currently held down on the active link per `(context, pointerId)`. */
+  private readonly pressedButtons = new Map<string, Set<number>>();
+  /** Pointer buttons that were held down when the link dropped and cannot be released on a fresh mapper. */
+  private interruptedButtons = new Map<string, Set<number>>();
   private readonly ownWaiters = new Map<number, Waiter>();
   /**
    * The ids the current link gave the adders sent again on it, to the ids
@@ -172,7 +176,7 @@ export class ReconnectingTransport implements BidiTransport {
   private hold(message: string, gate: SendGate | undefined): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       const gaveUp = (): Error => new Error('not sent: its caller stopped waiting while the browser connection was down');
-      if (gate?.signal.aborted === true) {
+      if (gate?.signal.aborted === true || gate?.expired?.() === true) {
         reject(gaveUp());
         return;
       }
@@ -300,8 +304,14 @@ export class ReconnectingTransport implements BidiTransport {
       if (lost !== undefined) throw new Error(lost);
       if (this.closing) throw new Error('the browser connection is closed');
       this.renamed = new Map(this.state.flatMap((entry) => (entry.knownId !== undefined && entry.currentId !== undefined && entry.currentId !== entry.knownId ? [[entry.currentId, entry.knownId] as const] : [])));
-      // The replacement mapper starts pointer sources at (0, 0); restore acknowledged coordinates before dependent input.
+      // The replacement mapper starts pointer sources at (0, 0) with no buttons pressed.
       this.stalePointers = new Map(this.pointers);
+      this.interruptedButtons = new Map(
+        [...this.pressedButtons.entries()]
+          .filter(([, buttons]) => buttons.size > 0)
+          .map(([key, buttons]) => [key, new Set(buttons)] as const),
+      );
+      this.pressedButtons.clear();
       this.link = undefined;
       this.adopt(opened);
       this.replaying = undefined;
@@ -309,13 +319,21 @@ export class ReconnectingTransport implements BidiTransport {
       const queued = this.queued;
       this.queued = [];
       for (const entry of queued) {
-        // A caller that gave up while the link was down may not have its input reach the page now; the abort listener normally removed it already.
-        if (entry.gate?.signal.aborted === true) {
+        // A caller that gave up or crossed its deadline while the link was down (or during replay delivery) must not reach the page.
+        if (entry.gate?.signal.aborted === true || entry.gate?.expired?.() === true) {
           entry.dropped(new Error('not sent: its caller stopped waiting while the browser connection was down'));
           continue;
         }
-        this.sendOn(opened, entry.message);
-        entry.sent();
+        try {
+          this.sendOn(opened, entry.message);
+          entry.sent();
+        } catch (cause) {
+          if (cause instanceof EngineError) {
+            entry.dropped(cause);
+            continue;
+          }
+          throw cause;
+        }
       }
     } catch (cause) {
       link?.close();
@@ -397,9 +415,6 @@ export class ReconnectingTransport implements BidiTransport {
       if (prepared.id !== undefined) this.pendingCommits.delete(prepared.id);
       throw cause;
     }
-    if (prepared.clearStalePointers !== undefined) {
-      for (const key of prepared.clearStalePointers) this.stalePointers.delete(key);
-    }
   }
 
   /**
@@ -439,6 +454,8 @@ export class ReconnectingTransport implements BidiTransport {
         commit: () => {
           for (const key of this.pointers.keys()) if (key.startsWith(prefix)) this.pointers.delete(key);
           for (const key of this.stalePointers.keys()) if (key.startsWith(prefix)) this.stalePointers.delete(key);
+          for (const key of this.pressedButtons.keys()) if (key.startsWith(prefix)) this.pressedButtons.delete(key);
+          for (const key of this.interruptedButtons.keys()) if (key.startsWith(prefix)) this.interruptedButtons.delete(key);
         },
       };
     }
@@ -502,7 +519,7 @@ export class ReconnectingTransport implements BidiTransport {
     };
   }
 
-  /** Tracks acknowledged viewport pointer positions and prepends an absolute move before dependent pointer input after a reconnect. */
+  /** Tracks acknowledged viewport pointer positions/buttons, prepends an absolute move before dependent pointer input after reconnect, and rejects releases of interrupted held buttons. */
   private preparePointerActions(
     parsed: { id: number; method: string; params: Record<string, unknown> },
     params: Record<string, unknown>,
@@ -514,11 +531,35 @@ export class ReconnectingTransport implements BidiTransport {
     let rewrote = false;
     const clearStalePointers: string[] = [];
     const updates: { readonly key: string; readonly pos: { readonly x: number; readonly y: number } | undefined }[] = [];
+    const buttonUpdates: { readonly key: string; readonly pressed: Set<number>; readonly interrupted: Set<number> }[] = [];
     const nextSources = sources.map((source) => {
       if (!isPlainRecord(source) || source.type !== 'pointer' || typeof source.id !== 'string' || !Array.isArray(source.actions) || source.actions.length === 0) {
         return source;
       }
       const key = `${context}\0${source.id}`;
+      const pressed = new Set(this.pressedButtons.get(key));
+      const interrupted = new Set(this.interruptedButtons.get(key));
+      let buttonsChanged = false;
+      for (const step of source.actions) {
+        if (!isPlainRecord(step) || typeof step.button !== 'number') continue;
+        if (step.type === 'pointerDown') {
+          interrupted.delete(step.button);
+          pressed.add(step.button);
+          buttonsChanged = true;
+        } else if (step.type === 'pointerUp') {
+          if (interrupted.has(step.button)) {
+            this.interruptedButtons.get(key)?.delete(step.button);
+            throw new EngineError(
+              'INVALID_STATE',
+              'the pointer gesture was interrupted when the browser connection reconnected; release cannot be delivered on the replacement session',
+              { retryable: false },
+            );
+          }
+          pressed.delete(step.button);
+          buttonsChanged = true;
+        }
+      }
+      if (buttonsChanged) buttonUpdates.push({ key, pressed, interrupted });
       const stale = this.stalePointers.get(key);
       const firstAction = source.actions.find((step) => isPlainRecord(step) && step.type !== 'pause');
       const startsWithViewportMove =
@@ -557,20 +598,27 @@ export class ReconnectingTransport implements BidiTransport {
       return outSource;
     });
     const wire = rewrote ? JSON.stringify({ ...parsed, params: { ...params, actions: nextSources } }) : message;
+    const needsCommit = clearStalePointers.length > 0 || updates.length > 0 || buttonUpdates.length > 0;
     return {
       id: parsed.id,
       wire,
-      ...(clearStalePointers.length === 0 ? {} : { clearStalePointers }),
-      ...(updates.length === 0
-        ? {}
-        : {
+      ...(needsCommit
+        ? {
             commit: () => {
+              for (const key of clearStalePointers) this.stalePointers.delete(key);
               for (const update of updates) {
                 if (update.pos === undefined) this.pointers.delete(update.key);
                 else this.pointers.set(update.key, update.pos);
               }
+              for (const update of buttonUpdates) {
+                if (update.pressed.size === 0) this.pressedButtons.delete(update.key);
+                else this.pressedButtons.set(update.key, update.pressed);
+                if (update.interrupted.size === 0) this.interruptedButtons.delete(update.key);
+                else this.interruptedButtons.set(update.key, update.interrupted);
+              }
             },
-          }),
+          }
+        : {}),
     };
   }
 

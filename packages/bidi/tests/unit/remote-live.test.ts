@@ -44,14 +44,21 @@ async function startChrome(): Promise<{ readonly child: ChildProcess; readonly h
       stdio: ['ignore', 'ignore', 'pipe'],
     },
   );
-  const ws = await new Promise<string>((resolve, reject) => {
-    createInterface({ input: child.stderr! }).on('line', (line) => {
-      const match = /DevTools listening on (ws:\/\/\S+)/.exec(line);
-      if (match?.[1] !== undefined) resolve(match[1]);
+  try {
+    const ws = await new Promise<string>((resolve, reject) => {
+      createInterface({ input: child.stderr! }).on('line', (line) => {
+        const match = /DevTools listening on (ws:\/\/\S+)/.exec(line);
+        if (match?.[1] !== undefined) resolve(match[1]);
+      });
+      child.once('error', (cause) => reject(cause));
+      child.once('exit', (code) => reject(new Error(`chrome exited (${String(code)})`)));
     });
-    child.once('exit', (code) => reject(new Error(`chrome exited (${String(code)})`)));
-  });
-  return { child, http: `http://${new URL(ws).host}`, profile };
+    return { child, http: `http://${new URL(ws).host}`, profile };
+  } catch (cause) {
+    child.kill('SIGKILL');
+    rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    throw cause;
+  }
 }
 
 /** Kills the chromium-bidi mapper processes this test process started: the link to the browser drops. */

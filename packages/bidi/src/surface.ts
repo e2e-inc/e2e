@@ -138,8 +138,8 @@ export class BidiSurface implements EngineDisposable {
   // --- the handle's lifecycle ---
 
   /** Opens the handle's user context and its first tab. */
-  async open(): Promise<void> {
-    if (this.own !== undefined) this.stopOwn.push(...(await this.worker.followOwn(this.own.browser, this)));
+  async open(signal: AbortSignal): Promise<void> {
+    if (this.own !== undefined) this.stopOwn.push(...(await this.worker.followOwn(this.own.browser, this, signal)));
     await this.openUserContext(this.generation);
   }
 
@@ -148,24 +148,36 @@ export class BidiSurface implements EngineDisposable {
     if (this.closed) return;
     this.closed = true;
     this.generation += 1;
-    await this.video?.dispose(options);
+    let videoFailure: { cause: unknown } | undefined;
+    try {
+      await this.video?.dispose(options);
+    } catch (cause) {
+      videoFailure = { cause };
+    }
     const userContext = this.userContext;
     this.userContext = undefined;
     this.tabs.endAttempt();
     this.ownContexts.clear();
     this.dialogs.close();
     this.worker.release(this);
-    if (this.own !== undefined) {
-      for (const stop of this.stopOwn) stop();
-      this.stopOwn = [];
-      try {
-        await this.own.browser.close();
-      } finally {
-        if (this.own.lease !== undefined) await this.worker.remote?.releaseLease(this.own.lease, options.signal);
+    let teardownFailure: { cause: unknown } | undefined;
+    try {
+      if (this.own !== undefined) {
+        for (const stop of this.stopOwn) stop();
+        this.stopOwn = [];
+        try {
+          await this.own.browser.close();
+        } finally {
+          if (this.own.lease !== undefined) await this.worker.remote?.releaseLease(this.own.lease, options.signal);
+        }
+      } else {
+        await this.worker.removeUserContexts(userContext, options.signal);
       }
-      return;
+    } catch (cause) {
+      teardownFailure = { cause };
     }
-    await this.worker.removeUserContexts(userContext, options.signal);
+    if (videoFailure !== undefined) throw videoFailure.cause;
+    if (teardownFailure !== undefined) throw teardownFailure.cause;
   }
 
   /** Waits for the dialog handlers still running, within the call's budget, then reports what a dialog left failed that no step took as an `error` event. */

@@ -244,4 +244,91 @@ describe('ProviderVideo', () => {
     hang = false;
     await expect(video.stop(call())).resolves.toEqual([expect.objectContaining({ url: 'https://videos.example/slow' })]);
   });
+
+  it('keeps the start slot occupied after timeout so a sequential retry waits for the in-flight start and its discard', async () => {
+    let starts = 0;
+    let resolveFirst!: (recording: LeaseRecording) => void;
+    const events: string[] = [];
+    const video = new ProviderVideo(() => {
+      starts += 1;
+      const num = starts;
+      events.push(`start-${num}`);
+      if (num === 1) {
+        return new Promise<LeaseRecording>((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return Promise.resolve({
+        provider: 'browser provider "test"',
+        leaseId: 'second',
+        recording: {
+          startedAt: new Date().toISOString(),
+          stop: () => {
+            events.push('stop-2');
+            return Promise.resolve({ url: 'https://videos.example/2', mediaType: 'video/mp4' });
+          },
+        },
+      });
+    });
+    await expect(video.start(call(30))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    // Retry while start-1 is still pending: it waits within its budget and never overlaps a second record() call.
+    await expect(video.start(call(30))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    expect(starts).toBe(1);
+    const retry = video.start(call(2_000));
+    resolveFirst({
+      provider: 'browser provider "test"',
+      leaseId: 'first-late',
+      recording: {
+        startedAt: new Date().toISOString(),
+        stop: () => {
+          events.push('discard-1');
+          return Promise.resolve({ url: 'https://videos.example/1', mediaType: 'video/mp4' });
+        },
+      },
+    });
+    await retry;
+    expect(events).toEqual(['start-1', 'discard-1', 'start-2']);
+    await expect(video.stop(call())).resolves.toEqual([expect.objectContaining({ url: 'https://videos.example/2' })]);
+  });
+
+  it('absorbs temp-dir failures during detached late cleanup without unhandled rejections', async () => {
+    let arrive!: () => void;
+    const late: LeaseRecording = {
+      provider: 'browser provider "test"',
+      leaseId: 'late-enoent',
+      recording: {
+        startedAt: new Date().toISOString(),
+        stop: () => Promise.resolve({ url: 'https://videos.example/late', mediaType: 'video/mp4' }),
+      },
+    };
+    let starts = 0;
+    const video = new ProviderVideo(() => {
+      starts += 1;
+      if (starts === 1) {
+        return new Promise((resolve) => {
+          arrive = () => resolve(late);
+        });
+      }
+      return Promise.resolve({
+        provider: 'browser provider "test"',
+        leaseId: 'after-enoent',
+        recording: {
+          startedAt: new Date().toISOString(),
+          stop: () => Promise.resolve({ url: 'https://videos.example/after', mediaType: 'video/mp4' }),
+        },
+      });
+    });
+    await expect(video.start(call(30))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    const previousTmp = process.env.TMPDIR;
+    process.env.TMPDIR = '/nonexistent-e2e-bidi-tmpdir-for-test';
+    try {
+      arrive();
+      // Waiting on a subsequent start waits for the detached discard() to finish and release the slot.
+      await video.start(call(2_000));
+    } finally {
+      if (previousTmp === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = previousTmp;
+    }
+    await expect(video.stop(call())).resolves.toEqual([expect.objectContaining({ url: 'https://videos.example/after' })]);
+  });
 });

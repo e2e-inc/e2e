@@ -49,6 +49,13 @@ function connectFailed(text: string, cause?: unknown): EngineError {
  * reason a redirect is refused, not followed: fetch would send a custom
  * header such as `x-api-key` to wherever it points.
  */
+function isLoopbackHost(hostname: string): boolean {
+  const host = (hostname.endsWith('.') ? hostname.slice(0, -1) : hostname).toLowerCase();
+  if (host === 'localhost' || host.endsWith('.localhost')) return true;
+  if (host === '::1' || host === '[::1]') return true;
+  return /^127(\.\d{1,3}){3}$/.test(host);
+}
+
 async function webSocketUrl(target: CdpTarget, signal: AbortSignal): Promise<string> {
   let url: URL;
   try {
@@ -56,10 +63,17 @@ async function webSocketUrl(target: CdpTarget, signal: AbortSignal): Promise<str
   } catch {
     throw connectFailed('the CDP endpoint is not a URL');
   }
-  if (url.protocol === 'ws:' || url.protocol === 'wss:') return target.endpoint;
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+  if (url.protocol !== 'ws:' && url.protocol !== 'wss:' && url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw connectFailed(`the CDP endpoint ${redactUrl(target.endpoint)} is not a ws:, wss:, http:, or https: URL`);
   }
+  const hasHeaders = target.headers !== undefined && Object.keys(target.headers).length > 0;
+  const hasUserInfo = url.username !== '' || url.password !== '';
+  if ((url.protocol === 'http:' || url.protocol === 'ws:') && (hasHeaders || hasUserInfo) && !isLoopbackHost(url.hostname)) {
+    throw connectFailed(
+      `refusing to send CDP credentials over plaintext ${url.protocol} to non-loopback host ${url.hostname}; use https: or wss:`,
+    );
+  }
+  if (url.protocol === 'ws:' || url.protocol === 'wss:') return target.endpoint;
   const versionUrl = new URL(url);
   versionUrl.pathname = `${url.pathname.replace(/\/$/, '')}/json/version`;
   let body: unknown;
@@ -113,7 +127,11 @@ function handshake(transport: BidiTransport, timeoutMs: number, signal: AbortSig
 }
 
 /** One link to the browser at `target`: a mapper on its DevTools endpoint, with a BiDi session open. */
-async function openLink(target: CdpTarget, timeoutMs: number, signal: AbortSignal): Promise<BidiLink & { readonly child: ChildProcess; readonly version: string | undefined }> {
+async function openLink(
+  target: CdpTarget,
+  timeoutMs: number,
+  signal: AbortSignal,
+): Promise<BidiLink & { readonly child: ChildProcess; readonly version: string | undefined; readonly instanceId: string }> {
   const started = Date.now();
   const left = (): number => Math.max(1, timeoutMs - (Date.now() - started));
   const discovery = new AbortController();
@@ -145,10 +163,12 @@ async function openLink(target: CdpTarget, timeoutMs: number, signal: AbortSigna
   const { child, transport } = mapper;
   try {
     const session = await handshake(transport, left(), signal);
+    const parsedWs = new URL(url);
     return {
       child,
       transport,
       version: session.capabilities.browserVersion,
+      instanceId: `${parsedWs.origin}${parsedWs.pathname}`,
       close: () => {
         transport.close();
         // The mapper exits once its stdin closes; one that does not is killed.
@@ -209,10 +229,15 @@ export async function attachBrowser(options: AttachOptions): Promise<LaunchedBro
     lost ??= reason === undefined || reason === '' ? 'the BiDi connection closed' : reason;
   });
   const version = await chromiumVersion(connection, first.version);
+  if (connection.closed) {
+    first.close();
+    throw connectFailed(`${lost ?? 'the BiDi connection closed'} (attached through ${options.source})`);
+  }
   let closing: Promise<void> | undefined;
   return {
     name: 'chromium',
     version,
+    instanceId: first.instanceId,
     connection,
     get lostReason() {
       return lost === undefined ? undefined : `${lost} (attached through ${options.source})`;

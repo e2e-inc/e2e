@@ -24,6 +24,8 @@ export interface LaunchedBrowser {
   readonly name: BrowserName;
   /** The browser's version, as the session reports it. */
   readonly version: string;
+  /** Stable identity of a remote browser instance when attached over CDP, used to retain pending cleanup across reattaches to the same browser. */
+  readonly instanceId?: string;
   readonly connection: BidiConnection;
   /** Why the browser or its connection went away, once it has: an exit code or signal, or the connection's close reason. */
   readonly lostReason: string | undefined;

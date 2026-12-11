@@ -408,4 +408,99 @@ describe('ReconnectingTransport', () => {
       actions: [{ type: 'pointer', id: 'e2e-mouse', parameters: { pointerType: 'mouse' }, actions: [{ type: 'pointerUp', button: 0 }] }],
     });
   });
+
+  it('rejects releasing a mouse button that was held across a mapper drop instead of succeeding silently', async () => {
+    const first = fakeLink('one');
+    const second = fakeLink('two');
+    const { connection } = connect(first, async () => second.link);
+    await connection.send('input.performActions', {
+      context: 'tab',
+      actions: [{ type: 'pointer', id: 'e2e-mouse', parameters: { pointerType: 'mouse' }, actions: [{ type: 'pointerDown', button: 0, pressure: 0.5 }] }],
+    });
+    first.drop('mapper exited');
+    await expect(
+      connection.send('input.performActions', {
+        context: 'tab',
+        actions: [{ type: 'pointer', id: 'e2e-mouse', parameters: { pointerType: 'mouse' }, actions: [{ type: 'pointerUp', button: 0 }] }],
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_STATE', message: expect.stringContaining('pointer gesture was interrupted') });
+    // The connection remains usable for fresh gestures after reporting the interruption.
+    await expect(connection.send('browsingContext.getTree', {})).resolves.toEqual({ on: 'two' });
+    expect(second.methods()).toEqual(['browsingContext.getTree']);
+  });
+
+  it('drops a queued command whose gate deadline expires during synchronous replay event delivery', async () => {
+    const first = fakeLink('one');
+    let expired = false;
+    const second = fakeLink('two', new Set(), (method) => {
+      if (method === 'session.subscribe') second.emit('browsingContext.load', { context: 'tab', url: 'https://example.test/' });
+    });
+    const { connection, transport } = connect(first, async () => second.link);
+    await connection.send('session.subscribe', { events: ['browsingContext.load'] });
+    connection.on('browsingContext.load', () => {
+      // Simulate synchronous event delivery crossing the queued command's deadline before flush.
+      expired = true;
+    });
+    first.drop('mapper exited');
+    const gate = { signal: new AbortController().signal, expired: () => expired, sent: () => undefined };
+    const queued = transport.send(JSON.stringify({ id: 99, method: 'browsingContext.navigate', params: { context: 'tab', url: 'https://example.test/', wait: 'complete' } }), gate);
+    await expect(queued).rejects.toThrow(/stopped waiting/);
+    expect(second.methods()).toEqual(['session.subscribe']);
+  });
+
+  it('preserves the pointer restore marker when a post-reconnect pointerMove is rejected by the mapper', async () => {
+    const first = fakeLink('one');
+    const secondReceived: { method: string; params: Record<string, unknown> }[] = [];
+    let secondReceive: (message: string) => void = () => undefined;
+    const second: BidiLink = {
+      transport: {
+        send: (text) => {
+          const { id, method, params } = JSON.parse(text) as { id: number; method: string; params: Record<string, unknown> };
+          secondReceived.push({ method, params });
+          const firstStep = ((params.actions as { actions?: { x?: number }[] }[] | undefined)?.[0]?.actions ?? [])[0];
+          const response =
+            method === 'input.performActions' && typeof firstStep?.x === 'number' && firstStep.x < 0
+              ? { type: 'error', id, error: 'invalid argument', message: 'negative coordinate' }
+              : { type: 'success', id, result: {} };
+          void Promise.resolve().then(() => secondReceive(JSON.stringify(response)));
+        },
+        onMessage: (handler) => {
+          secondReceive = handler;
+        },
+        onClose: () => undefined,
+        close: () => undefined,
+      },
+      close: () => undefined,
+    };
+    const { connection } = connect(first, async () => second);
+    await connection.send('input.performActions', {
+      context: 'tab',
+      actions: [{ type: 'pointer', id: 'e2e-mouse', parameters: { pointerType: 'mouse' }, actions: [{ type: 'pointerMove', x: 100, y: 100, origin: 'viewport' }] }],
+    });
+    first.drop('mapper exited');
+    await expect(
+      connection.send('input.performActions', {
+        context: 'tab',
+        actions: [{ type: 'pointer', id: 'e2e-mouse', parameters: { pointerType: 'mouse' }, actions: [{ type: 'pointerMove', x: -1, y: 0, origin: 'viewport' }] }],
+      }),
+    ).rejects.toThrow(/invalid argument/);
+    await connection.send('input.performActions', {
+      context: 'tab',
+      actions: [{ type: 'pointer', id: 'e2e-mouse', parameters: { pointerType: 'mouse' }, actions: [{ type: 'pointerDown', button: 0, pressure: 0.5 }] }],
+    });
+    expect(secondReceived.at(-1)?.params).toEqual({
+      context: 'tab',
+      actions: [
+        {
+          type: 'pointer',
+          id: 'e2e-mouse',
+          parameters: { pointerType: 'mouse' },
+          actions: [
+            { type: 'pointerMove', x: 100, y: 100, origin: 'viewport' },
+            { type: 'pointerDown', button: 0, pressure: 0.5 },
+          ],
+        },
+      ],
+    });
+  });
 });

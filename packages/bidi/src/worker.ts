@@ -59,6 +59,8 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
   private readonly members = new Set<BidiSurface>();
   /** User contexts asked to go that the browser has not confirmed gone: their tabs may still run, so every teardown asks again. */
   private readonly unremoved = new Set<string>();
+  /** Pending user-context removals retained per remote browser instance so reattaching to the same Chrome cleans them up without touching replacement browsers. */
+  private readonly unremovedByInstance = new Map<string, Set<string>>();
   /** Reserves the single persistent handle slot while `attachForHandle` is in flight for `connect.reconnectEndpoint`. */
   private persistentHandleReserved = false;
   private disposed = false;
@@ -90,7 +92,7 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
       const worker = new BidiWorker(options, start.app, start.projectRoot, launch, remote);
       if (!remote.perAttempt) {
         try {
-          await worker.run(() => launch(start.signal));
+          await worker.run(() => launch(start.signal), start.signal);
         } catch (cause) {
           await worker.dispose({ signal: AbortSignal.timeout(LAUNCH_TIMEOUT_MS) }).catch(() => undefined);
           throw cause;
@@ -105,7 +107,7 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
     const launch = (signal: AbortSignal): Promise<LaunchedBrowser> =>
       launchBrowser({ browser: options.browser, executable, headed: start.headed, args: options.args, env: process.env, timeoutMs: LAUNCH_TIMEOUT_MS, signal });
     const worker = new BidiWorker(options, start.app, start.projectRoot, launch);
-    const browser = await worker.run(() => launch(start.signal));
+    const browser = await worker.run(() => launch(start.signal), start.signal);
     if (options.executablePath === undefined && !browser.version.startsWith(pinnedVersion(options.browser).split('.')[0]!)) {
       notice(`${options.browser} reports version ${browser.version}`);
     }
@@ -151,10 +153,12 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
         this.persistentHandleReserved = true;
         reservedPersistent = true;
       }
+      const openSignal = AbortSignal.any([options.signal, this.closing.signal]);
       try {
-        own = await this.remote.attachForHandle(handleId, options.signal);
+        own = await this.remote.attachForHandle(handleId, openSignal);
       } catch (cause) {
         if (reservedPersistent) this.persistentHandleReserved = false;
+        if (this.disposed) throw invalidState('the worker has closed');
         throw cause;
       }
       if (this.disposed) {
@@ -173,7 +177,7 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
     this.handles.add(surface);
     if (reservedPersistent) this.persistentHandleReserved = false;
     try {
-      await raceAbort(() => surface.open(), options.signal, 'opening a browser context');
+      await raceAbort(() => surface.open(AbortSignal.any([options.signal, this.closing.signal])), options.signal, 'opening a browser context');
       // A dispose that ran while this opened has closed the browser under it: nothing to hand out.
       if (this.disposed) throw invalidState('the worker has closed');
     } catch (cause) {
@@ -195,6 +199,7 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
       ...[...this.handles].map((handle) => () => handle.dispose(options)),
       async () => {
         this.stopFollowing();
+        this.unremovedByInstance.clear();
         const browser = this.browser;
         this.browser = undefined;
         await browser?.close();
@@ -263,7 +268,7 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
   }
 
   /** Launches a browser and follows its events; a browser whose events cannot be followed is closed again. */
-  private async run(launch: () => Promise<LaunchedBrowser>): Promise<LaunchedBrowser> {
+  private async run(launch: () => Promise<LaunchedBrowser>, signal: AbortSignal): Promise<LaunchedBrowser> {
     const browser = await launch();
     // A launch or relaunch that finished after the worker was disposed: its browser is no one's to close but this.
     if (this.disposed) {
@@ -272,7 +277,7 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
     }
     this.browser = browser;
     try {
-      await this.follow(browser);
+      await this.follow(browser, signal);
       if (this.disposed) throw invalidState('the worker has closed');
     } catch (cause) {
       this.stopFollowing();
@@ -297,10 +302,23 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
       this.stopFollowing();
       await gone?.close();
       this.browser = undefined;
-      // The user contexts of the browser that went away went with it.
+      if (gone?.instanceId !== undefined && this.unremoved.size > 0) {
+        const saved = this.unremovedByInstance.get(gone.instanceId) ?? new Set<string>();
+        for (const id of this.unremoved) saved.add(id);
+        this.unremovedByInstance.set(gone.instanceId, saved);
+      }
       this.unremoved.clear();
       // The launch has its own timeout, and this bounds it as a whole.
-      await this.run(() => this.launch(AbortSignal.any([this.closing.signal, AbortSignal.timeout(LAUNCH_TIMEOUT_MS * 2)])));
+      const relaunchSignal = AbortSignal.any([this.closing.signal, AbortSignal.timeout(LAUNCH_TIMEOUT_MS * 2)]);
+      const next = await this.run(() => this.launch(relaunchSignal), relaunchSignal);
+      if (next.instanceId !== undefined) {
+        const pending = this.unremovedByInstance.get(next.instanceId);
+        if (pending !== undefined) {
+          this.unremovedByInstance.delete(next.instanceId);
+          for (const id of pending) this.unremoved.add(id);
+          await this.removeUserContexts(undefined, AbortSignal.any([this.closing.signal, AbortSignal.timeout(5_000)]));
+        }
+      }
     })().finally(() => {
       this.relaunching = undefined;
     });
@@ -320,16 +338,20 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
   }
 
   /** Subscribes to the events the worker follows and routes each to the handle it concerns. */
-  private async follow(browser: LaunchedBrowser): Promise<void> {
-    this.stopListening.push(...(await subscribeBrowser(browser, { owner: (context) => this.owner(context), handles: () => this.handles })));
+  private async follow(browser: LaunchedBrowser, signal: AbortSignal): Promise<void> {
+    this.stopListening.push(...(await subscribeBrowser(browser, { owner: (context) => this.owner(context), handles: () => this.handles }, signal)));
   }
 
   /** Subscribes to the events of a handle's own browser and routes them to that handle alone. */
-  followOwn(browser: LaunchedBrowser, surface: BidiSurface): Promise<(() => void)[]> {
-    return subscribeBrowser(browser, {
-      owner: (context) => (context !== null && context !== undefined && surface.holds(context) ? surface : undefined),
-      handles: () => [surface],
-    });
+  followOwn(browser: LaunchedBrowser, surface: BidiSurface, signal: AbortSignal): Promise<(() => void)[]> {
+    return subscribeBrowser(
+      browser,
+      {
+        owner: (context) => (context !== null && context !== undefined && surface.holds(context) ? surface : undefined),
+        handles: () => [surface],
+      },
+      signal,
+    );
   }
 }
 
@@ -337,10 +359,15 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
 async function subscribeBrowser(
   browser: LaunchedBrowser,
   route: { readonly owner: (context: string | null | undefined) => BidiSurface | undefined; readonly handles: () => Iterable<BidiSurface> },
+  signal: AbortSignal,
 ): Promise<(() => void)[]> {
   const { connection } = browser;
-  await connection.send('session.subscribe', { events: EVENTS });
-  for (const events of OPTIONAL_EVENTS) await connection.send('session.subscribe', { events: [...events] }).catch(() => undefined);
+  await raceAbort(() => connection.send('session.subscribe', { events: EVENTS }), signal, 'subscribing to browser events');
+  for (const events of OPTIONAL_EVENTS) {
+    await raceAbort(() => connection.send('session.subscribe', { events: [...events] }), signal, 'subscribing to browser events').catch((cause: unknown) => {
+      if (signal.aborted) throw cause;
+    });
+  }
   return [
     connection.on('browsingContext.contextCreated', (info) => {
       if (info.parent !== null && info.parent !== undefined) {

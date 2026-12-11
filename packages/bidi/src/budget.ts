@@ -77,6 +77,7 @@ export class Budget {
     };
     const gate: SendGate = {
       signal: this.gateSignal,
+      expired: () => !this.live(),
       hold: () => {
         if (!earlier && !sentOnLink && !inputHeld) this.sent = false;
       },

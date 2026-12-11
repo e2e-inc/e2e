@@ -402,4 +402,130 @@ describe('BidiWorker over remote browsers', () => {
     await plainWorker.dispose(cleanup);
     await plainPrepared.dispose!(cleanup);
   });
+
+  it('releases an attempt lease with a fresh non-aborted cleanup signal when acquire finishes after open cancels', async () => {
+    let finishAcquire!: () => void;
+    let releaseSignalAborted: boolean | undefined;
+    const cloud = provider('attempt', {
+      acquire: async () => {
+        await new Promise<void>((resolve) => {
+          finishAcquire = resolve;
+        });
+        return { id: 'late-lease', cdpEndpoint: 'ws://127.0.0.1:9/late' };
+      },
+      release: async (_lease, context) => {
+        releaseSignalAborted = context.signal.aborted;
+      },
+    });
+    const engine = bidi({ browser: cloud.impl });
+    const prepared = await engine.prepare!(prepareOptions(1));
+    const worker = await engine.start(startOptions(prepared.workers![0]));
+    const controller = new AbortController();
+    const opening = worker.open({ signal: controller.signal });
+    await expect.poll(() => finishAcquire).toBeTypeOf('function');
+    controller.abort();
+    await expect(opening).rejects.toMatchObject({ code: 'CANCELLED' });
+    finishAcquire();
+    await expect.poll(() => releaseSignalAborted).toBe(false);
+    await worker.dispose(cleanup);
+    await prepared.dispose!(cleanup);
+  });
+
+  it('still detaches the browser and releases the lease when video disposal fails, preserving the cleanup error', async () => {
+    const cloud = provider('attempt', {
+      record: async (lease) => ({
+        startedAt: '2026-12-08T00:00:00.000Z',
+        stop: async () => ({ url: `https://recordings.example/${lease.id}`, mediaType: 'video/mp4' }),
+      }),
+    });
+    const fake = fakeBrowser();
+    vi.mocked(attachBrowser).mockResolvedValueOnce(fake.browser);
+    const engine = bidi({ browser: cloud.impl });
+    const prepared = await engine.prepare!(prepareOptions(1));
+    const worker = await engine.start(startOptions(prepared.workers![0]));
+    const handle = await worker.open({ signal });
+    await handle.artifacts!.startVideo!(call());
+    const previousTmp = process.env.TMPDIR;
+    process.env.TMPDIR = '/nonexistent-e2e-bidi-tmpdir-for-dispose-test';
+    try {
+      await expect(handle.dispose(cleanup)).rejects.toThrow(/ENOENT/);
+    } finally {
+      if (previousTmp === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = previousTmp;
+    }
+    expect(fake.state.closed).toBe(1);
+    expect(cloud.released).toEqual(['lease-1']);
+    await worker.dispose(cleanup);
+    await prepared.dispose!(cleanup);
+  });
+
+  it('retains pending user-context removals when reattaching to the same browser instance, and skips them on a replacement instance', async () => {
+    const first = fakeBrowser();
+    const sameChrome = fakeBrowser();
+    const replacement = fakeBrowser();
+    const withId = (b: LaunchedBrowser, instanceId: string): LaunchedBrowser => Object.assign(b, { instanceId });
+    vi.mocked(attachBrowser)
+      .mockResolvedValueOnce(withId(first.browser, 'ws://127.0.0.1:9222/devtools/browser/same-uuid'))
+      .mockResolvedValueOnce(withId(sameChrome.browser, 'ws://127.0.0.1:9222/devtools/browser/same-uuid'))
+      .mockResolvedValueOnce(withId(replacement.browser, 'ws://127.0.0.1:9222/devtools/browser/new-uuid'));
+    const engine = bidi({ connect: { cdpEndpoint: () => 'http://127.0.0.1:9222' } });
+    const worker = await engine.start(startOptions());
+    const h1 = await worker.open({ signal });
+    // Mapper drops before h1 disposes, so uc1 stays unremoved on same-uuid.
+    first.state.running = false;
+    await h1.dispose(cleanup);
+    const h2 = await worker.open({ signal });
+    expect(sameChrome.calls('browser.removeUserContext').map((c) => c.params)).toEqual([{ userContext: 'uc1' }]);
+    // Now drop sameChrome before h2 disposes, then reattach to a different browser instance.
+    sameChrome.state.running = false;
+    await h2.dispose(cleanup);
+    const h3 = await worker.open({ signal });
+    expect(replacement.calls('browser.removeUserContext')).toEqual([]);
+    await h3.dispose(cleanup);
+    await worker.dispose(cleanup);
+  });
+
+  it('applies the startup signal to session.subscribe so hung subscriptions abort and close the browser', async () => {
+    const hanging = fakeBrowser();
+    const transport: BidiTransport = {
+      send: () => undefined,
+      onMessage: () => undefined,
+      onClose: () => undefined,
+      close: () => undefined,
+    };
+    let closed = 0;
+    vi.mocked(attachBrowser).mockResolvedValueOnce({
+      ...hanging.browser,
+      connection: new BidiConnection(transport),
+      close: async () => {
+        closed += 1;
+      },
+    });
+    const controller = new AbortController();
+    const engine = bidi({ connect: { cdpEndpoint: () => 'ws://127.0.0.1:9/1' } });
+    const starting = engine.start({ ...startOptions(), signal: controller.signal });
+    await expect.poll(() => vi.mocked(attachBrowser).mock.calls.length).toBe(1);
+    controller.abort();
+    await expect(starting).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(closed).toBe(1);
+  });
+
+  it('cancels a pending owned-browser open when worker.dispose() runs without aborting options.signal', async () => {
+    let resolverSignal: AbortSignal | undefined;
+    const engine = bidi({
+      connect: {
+        cdpEndpoint: (s) => {
+          resolverSignal = s;
+          return new Promise<string>(() => undefined);
+        },
+        reconnectEndpoint: () => 'ws://127.0.0.1:9/same',
+      },
+    });
+    const worker = await engine.start(startOptions());
+    const opening = worker.open({ signal });
+    await expect.poll(() => resolverSignal).toBeDefined();
+    await worker.dispose(cleanup);
+    expect(resolverSignal?.aborted).toBe(true);
+    await expect(opening).rejects.toMatchObject({ code: 'INVALID_STATE' });
+  });
 });
