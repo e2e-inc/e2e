@@ -47,7 +47,7 @@ const TOUCH_SHARE: Readonly<Record<Momentum, number>> = { none: 0.6, slow: 0.35,
 /** How many moves an unpaced touch drag makes: enough for the browser to read a pan and its speed. */
 const TOUCH_STEPS = 8;
 /** The shortest touch swipe the browser reads as a pan rather than a tap. */
-const MIN_TOUCH_SWIPE_PX = 12;
+const MIN_TOUCH_SWIPE_PX = 16;
 /** How long a swipe without `fast` momentum rests at its end before the finger lifts, so the browser adds no fling. */
 const SWIPE_SETTLE_MS = 60;
 
