@@ -1036,16 +1036,22 @@ export async function locateInTab(
         const roots = within === undefined ? rootsOf(document, root) : docRoots(document);
         const options = { textQuery: 'text', offTree, custom: answerIn(document) } as const;
         if (query.query.kind === 'label') {
-          // A label query reads a control's labels, as Playwright's getByLabel does, not its accessible name: a button is not labelled by its text.
+          // A label query reads each element's own labels, as Playwright's getByLabel does, not its accessible name: a button is not labelled by its text, and a nested control's match never drops an ancestor whose own label also matched.
           // An exact string matches any of them, as web()'s e2e-label engine does; a pattern only those Playwright's label precedence picks.
           const pattern = query.query.value;
           const sources = pattern.kind === 'string' && pattern.exact ? read.labels : read.patternLabels;
-          const labelled = (node: SemanticNode): SemanticNode => {
-            const label = sources.get(node.ref.id)?.find((each) => matchesText(each, pattern));
-            const { name: _name, ...rest } = node;
-            return { ...rest, ...(label === undefined ? {} : { name: label }), ...(node.children === undefined ? {} : { children: node.children.map(labelled) }) };
+          const visibleOnly = query.query.visible === true;
+          const scopeIds = within === undefined ? undefined : new Set(resolveExpression(within, roots, options).map((each) => each.ref.id));
+          const matched: SemanticNode[] = [];
+          const walk = (node: SemanticNode, inScope: boolean): void => {
+            if (inScope && !(visibleOnly && node.states?.hidden === true) && sources.get(node.ref.id)?.some((each) => matchesText(each, pattern)) === true) {
+              matched.push(node);
+            }
+            const next = inScope || (scopeIds !== undefined && scopeIds.has(node.ref.id));
+            for (const child of node.children ?? []) walk(child, next);
           };
-          return markOf(resolveExpression(query, roots.map(labelled), options), document);
+          for (const entry of roots) walk(entry, scopeIds === undefined);
+          return markOf(matched, document);
         }
         if (query.query.kind !== 'role') return markOf(resolveExpression(query, roots, options), document);
         // A role query reads hidden as Playwright's role selector does, and a mixed state as neither checked nor unchecked.

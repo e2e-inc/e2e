@@ -1174,4 +1174,34 @@ describe('locateInTab', () => {
     expect(await locate({ kind: 'filter', source: li, hasNot: { kind: 'custom', type: 'selector', value: ':scope' } })).toEqual([]);
     expect(await locate({ kind: 'filter', source: li, has: { kind: 'custom', type: 'selector', value: 'span', scope: { kind: 'custom', type: 'selector', value: ':scope' } } })).toEqual(['2']);
   });
+
+  it('keeps every element whose label matched, even when one contains another', async () => {
+    const hidden = { checked: null, disabled: false, selected: null, expanded: null, pressed: null, focused: false, hidden: true, secure: false, readonly: null, empty: null };
+    const page = fakePage({
+      top: {
+        nodes: [
+          node({ parent: -1, role: 'document' }),
+          node({ parent: 0, role: 'group', name: 'Account', labels: ['Account'] }),
+          node({ parent: 1, role: 'textbox', name: 'Account', labels: ['Account'] }),
+          node({ parent: 1, role: 'textbox', name: 'Account hidden', labels: ['Account'], states: hidden }),
+        ],
+        ids: ['1', '2', '3', '4'],
+        selected: { '#grp': ['2'] },
+        labels: { '2': ['Account'], '3': ['Account'], '4': ['Account'] },
+      },
+    });
+    const locate = async (expression: LocatorExpression): Promise<string[]> =>
+      (await locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), expression, Date.now() + 5_000)).nodes.map((found) => found.ref.id);
+    expect(await locate({ kind: 'query', query: { kind: 'label', value: { kind: 'regexp', source: 'Account', flags: '' } } })).toEqual(['2', '3', '4']);
+    expect(await locate({ kind: 'query', query: { kind: 'label', value: { kind: 'string', value: 'Account', exact: true } } })).toEqual(['2', '3', '4']);
+    expect(await locate({ kind: 'query', query: { kind: 'label', value: { kind: 'regexp', source: 'Account', flags: '' }, visible: true } })).toEqual(['2', '3']);
+    // Scoped to the group: only strict descendants match, not the group itself.
+    expect(
+      await locate({
+        kind: 'query',
+        scope: { kind: 'custom', type: 'selector', value: '#grp' },
+        query: { kind: 'label', value: { kind: 'regexp', source: 'Account', flags: '' }, visible: true },
+      }),
+    ).toEqual(['3']);
+  });
 });

@@ -328,4 +328,22 @@ describe.each(['chromium', 'firefox'] as const)('locate on %s', (name) => {
       await browser.connection.send('browsingContext.close', { context });
     }
   });
+
+  it('keeps both a labelled group and a nested labelled input for getByLabel', async () => {
+    const { context } = await browser.connection.send('browsingContext.create', { type: 'tab', userContext });
+    try {
+      await browser.connection.send('browsingContext.navigate', {
+        context,
+        url: `data:text/html,${encodeURIComponent('<div id="grp" role="group" aria-label="Account"><input id="inp" aria-label="Account" /></div>')}`,
+        wait: 'complete',
+      });
+      const pageTab = new Tab(browser.connection, context);
+      const byPattern = await locateInTab(pageTab, readContext(), { kind: 'query', query: { kind: 'label', value: { kind: 'regexp', source: 'Account', flags: '' } } }, Date.now() + 10_000);
+      expect(byPattern.nodes.map((node) => node.attributes?.['id'])).toEqual(['grp', 'inp']);
+      const byExact = await locateInTab(pageTab, readContext(), { kind: 'query', query: { kind: 'label', value: { kind: 'string', value: 'Account', exact: true } } }, Date.now() + 10_000);
+      expect(byExact.nodes.map((node) => node.attributes?.['id'])).toEqual(['grp', 'inp']);
+    } finally {
+      await browser.connection.send('browsingContext.close', { context });
+    }
+  });
 });
