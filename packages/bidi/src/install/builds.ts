@@ -25,7 +25,7 @@ export type BrowserName = 'chromium' | 'firefox';
 export type BuildName = 'chromium' | 'chromium-headless-shell' | 'firefox';
 
 /** How a build's archive is unpacked. */
-type ArchiveKind = 'zip' | 'tar.xz' | 'dmg';
+type ArchiveKind = 'zip' | 'tar.xz' | 'dmg' | 'exe';
 
 /** One pinned build for one host: where it comes from, its checksum, and where its executable lands. */
 export interface BuildRecord {
@@ -93,6 +93,27 @@ function firefoxLinux(platform: string, sha256: string, size: number): BuildReco
   };
 }
 
+/**
+ * The Windows Firefox full installer for one upstream platform. Mozilla
+ * publishes no zip for Windows; the installer unpacks itself without
+ * installing when given `/ExtractDir=`, as Puppeteer's installer does, and
+ * leaves the browser in `core/`.
+ */
+function firefoxWindows(platform: string, sha256: string, size: number): BuildRecord {
+  const version = PINNED_VERSIONS.firefox;
+  return {
+    browser: 'firefox',
+    product: FIREFOX,
+    version,
+    platform,
+    url: `https://archive.mozilla.org/pub/firefox/releases/${version}/${platform}/en-US/Firefox%20Setup%20${version}.exe`,
+    sha256,
+    size,
+    archive: 'exe',
+    executable: 'core/firefox.exe',
+  };
+}
+
 const MAC_CHROME = 'Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing';
 
 /** A Chrome for Testing `chrome-headless-shell` build, the same version as `chrome`, for one upstream platform. */
@@ -146,6 +167,8 @@ const BUILDS: Readonly<Record<BuildName, Readonly<Partial<Record<string, BuildRe
     'darwin-x64': FIREFOX_MAC,
     'linux-x64': firefoxLinux('linux-x86_64', '9ea2b36e5d7e5d2b73893d632dee3a74a6d3f35216a2f609b938cb1a8f5f91e9', 91_149_568),
     'linux-arm64': firefoxLinux('linux-aarch64', '8823be72d0b519f73061d3010728d6eaf2be49ab5c28b310c59cd9efbd391a6d', 81_525_144),
+    'win32-x64': firefoxWindows('win64', '49a1848f084113096369bb5ad24747a0adbc1aedc308218fd3b0af29349849c2', 96_453_600),
+    'win32-arm64': firefoxWindows('win64-aarch64', 'eec49e45799ab5b9849376aa8bf25e877c524b3c889617ce81dccc0377fa5cff', 92_401_824),
   },
 };
 
@@ -161,9 +184,9 @@ export function buildFor(name: BuildName, platform: NodeJS.Platform, arch: strin
   const browser: BrowserName = name === 'firefox' ? 'firefox' : 'chromium';
   const product = name === 'chromium' ? CHROME : name === 'chromium-headless-shell' ? HEADLESS_SHELL : FIREFOX;
   const version = PINNED_VERSIONS[browser];
-  if (browser === 'firefox' && platform === 'win32') {
+  if (browser === 'chromium' && platform === 'win32' && arch === 'arm64') {
     return {
-      unsupported: `${product} ${version} has no build for Windows the engine can install (Mozilla ships Windows Firefox as an installer only); install Firefox and set executablePath to its firefox.exe`,
+      unsupported: `${product} ${version} has no Windows arm64 build (Chrome for Testing publishes win64 only); install Chrome or Edge and set executablePath to it, or use bidi({ browser: 'firefox' })`,
     };
   }
   return {
@@ -346,6 +369,11 @@ async function unpack(build: BuildRecord, archive: string, staging: string, moun
     await run('tar', ['-xJf', archive, '-C', staging], what, build, signal);
     return;
   }
+  if (build.archive === 'exe') {
+    // The installer extracts itself into the directory and installs nothing; RunAsInvoker keeps Windows from asking to elevate it.
+    await run(archive, [`/ExtractDir=${staging}`], what, build, signal, { ...process.env, __COMPAT_LAYER: 'RunAsInvoker' });
+    return;
+  }
   const bundle = build.bundle ?? '';
   mkdirSync(mountPoint, { recursive: true });
   try {
@@ -366,9 +394,9 @@ const KILL_GRACE_MS = 5000;
  * and naming it when it is not on PATH. Settles only once the tool has exited,
  * cancelled too, so the caller never removes files the tool is still writing.
  */
-function run(command: string, args: readonly string[], what: string, build: BuildRecord, signal?: AbortSignal): Promise<void> {
+function run(command: string, args: readonly string[], what: string, build: BuildRecord, signal?: AbortSignal, env?: NodeJS.ProcessEnv): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, ...(signal === undefined ? {} : { signal }) });
+    const child = spawn(command, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, ...(signal === undefined ? {} : { signal }), ...(env === undefined ? {} : { env }) });
     let stderr = '';
     let failure: Error | undefined;
     child.stderr.setEncoding('utf8');

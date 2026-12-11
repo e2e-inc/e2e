@@ -23,7 +23,8 @@ import {
   type EngineValidateOptions,
 } from '@e2e-dev/core/engine';
 import type { BidiExtension } from './fixtures.ts';
-import { describeBrowser, ensureBrowser } from './install/index.ts';
+import { withLibraryCheck } from './install/host-libraries.ts';
+import { doctorBrowser, ensureBrowser } from './install/index.ts';
 import { isExecutableFile } from './launch/executable.ts';
 import { resolveOptions, type BidiOptions, type ResolvedBidiOptions } from './options.ts';
 import { BidiWorker } from './worker.ts';
@@ -81,14 +82,13 @@ function validate(app: EngineAppDeclaration, { fileApp }: EngineValidateOptions)
 }
 
 /** For `e2e doctor`: whether a run has a browser to start. */
-async function doctor(options: ResolvedBidiOptions, { projectRoot, headed }: EngineDoctorOptions): Promise<readonly EngineDoctorCheck[]> {
+async function doctor(options: ResolvedBidiOptions, { projectRoot, headed, signal }: EngineDoctorOptions): Promise<readonly EngineDoctorCheck[]> {
   if (options.executablePath !== undefined) {
     const executable = path.resolve(projectRoot, options.executablePath);
     if (!isExecutableFile(executable)) return [{ id: 'browser', status: 'fail', message: `bidi({ executablePath }) names ${executable}, which is not an executable file` }];
-    return [{ id: 'browser', status: 'pass', message: `${options.browser} at ${executable}` }];
+    return [await withLibraryCheck({ id: 'browser', status: 'pass', message: `${options.browser} at ${executable}` }, options.browser, executable, process.env, { signal })];
   }
-  const found = describeBrowser(options.browser, headed, process.env);
-  return [{ id: 'browser', status: found.status, message: found.message }];
+  return [await doctorBrowser(options.browser, headed, process.env, signal)];
 }
 
 /** This package's published version, read through require resolution. */

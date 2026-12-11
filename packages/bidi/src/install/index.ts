@@ -7,8 +7,9 @@
 import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { ConfigurationError } from '@e2e-dev/core/engine';
+import { ConfigurationError, type EngineDoctorCheck } from '@e2e-dev/core/engine';
 import { buildFor, buildName, cacheRoot, downloadAndExtract, installDir, installedExecutableIn, PINNED_VERSIONS, type BrowserName, type BuildLookup } from './builds.ts';
+import { withLibraryCheck } from './host-libraries.ts';
 import { holdInstallLock } from './lock.ts';
 
 export type { BrowserName } from './builds.ts';
@@ -80,4 +81,21 @@ export function describeBrowser(
     status: 'warn',
     message: `${build.product} ${build.version} is not installed; the first run downloads it (${build.platform}, ${Math.round(build.size / 1_000_000)} MB) into ${installDir(root, build)}`,
   };
+}
+
+/**
+ * The `browser` check of `e2e doctor` for the pinned build: `describeBrowser`'s
+ * verdict, and on Linux a `fail` naming the system libraries an installed
+ * build cannot resolve. Never downloads.
+ */
+export async function doctorBrowser(
+  browser: BrowserName,
+  headed: boolean,
+  env: Readonly<Record<string, string | undefined>>,
+  signal?: AbortSignal,
+): Promise<EngineDoctorCheck> {
+  const found = describeBrowser(browser, headed, env);
+  const check: EngineDoctorCheck = { id: 'browser', status: found.status, message: found.message };
+  const executable = found.status === 'pass' ? installedExecutable(browser, headed, env) : undefined;
+  return executable === undefined ? check : withLibraryCheck(check, browser, executable, env, signal === undefined ? undefined : { signal });
 }

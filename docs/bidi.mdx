@@ -40,7 +40,26 @@ bun add --dev e2e @e2e-dev/bidi
 The engine downloads its pinned browser build (Chrome for Testing 158 or
 Firefox 161) the first time a run needs it, checks the download's SHA-256,
 and caches it per user, or in `E2E_BIDI_BROWSERS_PATH` when you set it. Run
-`npx e2e doctor` to see whether it's installed.
+`npx e2e doctor` to see whether it's installed. In CI or a container image,
+install it as its own step:
+
+<CodeGroup>
+```bash npm
+npx @e2e-dev/bidi install chromium --with-deps
+```
+
+```bash pnpm
+pnpm exec e2e-bidi install chromium --with-deps
+```
+
+```bash bun
+bunx @e2e-dev/bidi install chromium --with-deps
+```
+</CodeGroup>
+
+Name `firefox` too if you run on it. Pass `--only-shell` to install only
+Chromium's headless shell, and `--with-deps` on Linux to install the system
+libraries the browsers need with `apt-get`.
 
 Unless you set `executablePath`, a headless Chromium run uses Chrome for
 Testing's `chrome-headless-shell`, as `@e2e-dev/web` does, and `--headed`
@@ -49,10 +68,8 @@ its macOS window code even when headless, and on macOS that sometimes
 crashes it a few seconds after launch. If `executablePath` points at full
 Chrome, a headless run there can lose the browser the same way.
 
-Firefox on Windows is the exception: Mozilla ships it there as an installer
-only, so the engine can't download it, and `e2e doctor` reports a failure.
-Install Firefox and set `executablePath` to its `firefox.exe`, or use
-Chromium.
+Windows arm64 has no Chrome for Testing download. Install Chrome or Edge and
+set `executablePath` to it, or run with `bidi({ browser: 'firefox' })`.
 
 ## Point at your app
 
