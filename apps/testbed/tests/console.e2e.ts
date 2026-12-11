@@ -7,7 +7,7 @@ const LOGGER = content(`<title>Console</title>
 <p id="status" role="status">Idle</p>`);
 
 test.describe('console output of the page', () => {
-  test('keeps the browser open after console calls whose arguments do not match their format', async ({ app, screen }) => {
+  test('keeps the browser open after console calls with more or fewer arguments than format specifiers', async ({ app, screen }) => {
     await app.open(LOGGER);
     await screen.getByRole('button', 'Log').tap();
     await expect(screen.getByRole('status')).toHaveText('Logged');
