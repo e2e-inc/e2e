@@ -107,7 +107,9 @@ export function resolveOptions(options: BidiOptions): ResolvedBidiOptions {
   const owned = args.map(ownedArgument).find((reason) => reason !== undefined);
   if (owned !== undefined) throw new ConfigurationError('INVALID_CONFIG', `bidi({ args }) ${owned}`);
   const viewport = options.viewport === undefined ? DEFAULT_VIEWPORT : options.viewport;
-  if (viewport !== null && !isSize(viewport)) throw new ConfigurationError('INVALID_CONFIG', 'bidi({ viewport }) takes { width, height }, whole CSS pixels above 0, or null');
+  if (viewport !== null && (!isSize(viewport) || Object.keys(viewport).some((key) => key !== 'width' && key !== 'height'))) {
+    throw new ConfigurationError('INVALID_CONFIG', 'bidi({ viewport }) takes { width, height }, whole CSS pixels above 0, or null');
+  }
   const testIdAttribute = options.testIdAttribute === undefined ? 'data-testid' : options.testIdAttribute;
   if (typeof testIdAttribute !== 'string' || !/^[A-Za-z_:][-A-Za-z0-9_:.]*$/.test(testIdAttribute)) throw new ConfigurationError('INVALID_CONFIG', 'bidi({ testIdAttribute }) takes an attribute name, such as "data-testid"');
   const settle = options.settle === undefined ? DEFAULT_SETTLE_MS : options.settle;
@@ -126,7 +128,6 @@ export function resolveOptions(options: BidiOptions): ResolvedBidiOptions {
 /** Whether a value is a size of whole CSS pixels above 0. */
 export function isSize(value: unknown): value is ViewportSize {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  if (Object.keys(value).some((key) => key !== 'width' && key !== 'height')) return false;
   const { width, height } = value as Record<string, unknown>;
   return Number.isInteger(width) && Number.isInteger(height) && (width as number) > 0 && (height as number) > 0;
 }

@@ -1,14 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { applyPermissions, validatePermissions } from '../../src/permissions.ts';
-import type { BidiConnection } from '../../src/protocol/connection.ts';
+import { BidiClosedError, BidiError, type BidiConnection } from '../../src/protocol/connection.ts';
 
 /** A connection that records what it was sent, refusing the names in `refuse`. */
-function recorder(refuse: readonly string[] = []) {
+function recorder(refuse: readonly string[] = [], fail?: (name: string) => Error) {
   const sent: Record<string, unknown>[] = [];
   const connection = {
-    send: (_method: string, params: { descriptor: { name: string } }) => {
+    send: (method: string, params: { descriptor: { name: string } }) => {
+      if (method !== 'permissions.setPermission') return Promise.reject(new Error(`unexpected BiDi method: ${method}`));
       sent.push(params);
-      return refuse.includes(params.descriptor.name) ? Promise.reject(new Error('invalid argument')) : Promise.resolve({});
+      if (fail !== undefined && refuse.includes(params.descriptor.name)) return Promise.reject(fail(params.descriptor.name));
+      return refuse.includes(params.descriptor.name) ? Promise.reject(new BidiError(method, 'invalid argument', `Unknown permission type: ${params.descriptor.name}`)) : Promise.resolve({});
     },
   } as unknown as BidiConnection;
   return { sent, connection };
@@ -50,7 +52,17 @@ describe('app.permissions', () => {
     const { connection } = recorder(['camera']);
     await expect(applyPermissions(connection, 'uc', 'chromium', { origin: 'http://a.test', declared: { permissions: { camera: 'grant' } } })).rejects.toMatchObject({
       code: 'INVALID_CONFIG',
-      message: 'app.permissions.camera could not be set on chromium: invalid argument',
+      message: expect.stringContaining('app.permissions.camera could not be set on chromium:'),
+    });
+  });
+
+  it('skips unknown names for all on older browsers, but still fails on connection loss', async () => {
+    const { sent, connection } = recorder(['local-network-access', 'local-fonts']);
+    await applyPermissions(connection, 'uc', 'chromium', { origin: 'http://a.test', declared: { permissions: 'all' } });
+    expect(sent.map((params) => (params['descriptor'] as { name: string }).name)).toContain('notifications');
+    const closed = recorder(['camera'], () => new BidiClosedError('eof'));
+    await expect(applyPermissions(closed.connection, 'uc', 'chromium', { origin: 'http://a.test', declared: { permissions: 'all' } })).rejects.toMatchObject({
+      code: 'INVALID_CONFIG',
     });
   });
 });

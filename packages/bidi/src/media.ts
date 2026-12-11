@@ -5,19 +5,19 @@
  * them (`packages/web/src/media.ts`).
  */
 
-/** User preferences a page reads through `@media` rules and `matchMedia`. */
-export interface BidiMedia {
-  /** `prefers-color-scheme`: `'light'`, `'dark'`, or `'no-preference'`. */
-  readonly colorScheme?: 'light' | 'dark' | 'no-preference';
-  /** `prefers-reduced-motion`: `'reduce'` or `'no-preference'`. */
-  readonly reducedMotion?: 'reduce' | 'no-preference';
-}
-
-/** Every emulated feature and the values it takes, kept equal to `BidiMedia` by the compiler. */
+/** Every emulated feature and the values it takes. */
 const MEDIA_VALUES = {
   colorScheme: ['light', 'dark', 'no-preference'],
   reducedMotion: ['reduce', 'no-preference'],
-} as const satisfies { readonly [Key in keyof BidiMedia]-?: readonly NonNullable<BidiMedia[Key]>[] };
+} as const;
+
+/** User preferences a page reads through `@media` rules and `matchMedia`. */
+export interface BidiMedia {
+  /** `prefers-color-scheme`: `'light'`, `'dark'`, or `'no-preference'`. */
+  readonly colorScheme?: (typeof MEDIA_VALUES.colorScheme)[number];
+  /** `prefers-reduced-motion`: `'reduce'` or `'no-preference'`. */
+  readonly reducedMotion?: (typeof MEDIA_VALUES.reducedMotion)[number];
+}
 
 /** The feature names `BidiMedia` takes, for unknown-key checks. */
 export const MEDIA_KEYS = Object.keys(MEDIA_VALUES) as readonly (keyof BidiMedia)[];

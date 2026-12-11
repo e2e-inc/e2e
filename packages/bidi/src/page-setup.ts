@@ -30,6 +30,8 @@ export class PageSetup {
   private readonly added: string[] = [];
   /** The media features this handle's pages report: the configured ones, then each `emulateMedia`. */
   private media: BidiMedia;
+  /** Serializes read/apply/commit of `emulateMedia` so concurrent calls keep every requested feature. */
+  private mediaQueue: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly options: ResolvedBidiOptions,
@@ -73,16 +75,26 @@ export class PageSetup {
    */
   async emulateMedia(media: BidiMedia, call: EngineCall): Promise<void> {
     checkMediaChange(media, this.options);
-    await withBudget(call, 'context.emulateMedia', async (budget) => {
-      const next: BidiMedia = { ...this.media, ...media };
-      const userContext = this.host.userContext();
-      if (userContext === undefined) {
-        this.media = next;
-        return;
-      }
-      await budget.send(() => applyMedia(this.host.connection(), userContext, next, this.options.browser));
-      this.media = next;
+    const previous = this.mediaQueue;
+    let release!: () => void;
+    this.mediaQueue = new Promise<void>((resolve) => {
+      release = resolve;
     });
+    await previous;
+    try {
+      await withBudget(call, 'context.emulateMedia', async (budget) => {
+        const next: BidiMedia = { ...this.media, ...media };
+        const userContext = this.host.userContext();
+        if (userContext === undefined) {
+          this.media = next;
+          return;
+        }
+        await budget.send(() => applyMedia(this.host.connection(), userContext, next, this.options.browser));
+        this.media = next;
+      });
+    } finally {
+      release();
+    }
   }
 
   /** A path a test names, relative to the project root. */

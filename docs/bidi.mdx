@@ -82,7 +82,7 @@ needs chromedriver, geckodriver, or Playwright.
 | `args` | `string[]`, extra browser arguments | `[]` |
 | `chromiumSandbox` | `boolean`, Chromium OS sandbox | `true` (`false` on Linux) |
 | `viewport` | `{ width, height }` in CSS pixels, or `null` for the window size | `1280` by `720` |
-| `deviceScaleFactor` | device pixels per CSS pixel (requires a viewport size) | `1` |
+| `deviceScaleFactor` | device pixels per CSS pixel (requires a viewport size) | the browser's native scale |
 | `locale` | BCP 47 language tag such as `'de-DE'` | the browser's own |
 | `timezoneId` | IANA time zone such as `'Europe/Berlin'` | the machine's |
 | `userAgent` | `User-Agent` string | the browser's own |

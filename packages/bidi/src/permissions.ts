@@ -10,7 +10,7 @@
 import { ConfigurationError, rejectUnknownKeys, type AppPermissionState, type EngineApp } from '@e2e-dev/core/engine';
 import type { Permissions } from 'webdriver-bidi-protocol';
 import type { BrowserName } from './install/index.ts';
-import type { BidiConnection } from './protocol/connection.ts';
+import { BidiError, type BidiConnection } from './protocol/connection.ts';
 
 /**
  * The permission names each browser takes over WebDriver BiDi: for Chromium,
@@ -62,14 +62,24 @@ function permissionStates(browser: BrowserName, declared: unknown): Readonly<Rec
   return Object.fromEntries(Object.entries(declared).filter((entry): entry is [string, AppPermissionState] => isPermissionState(entry[1])));
 }
 
+/** Whether `cause` is the browser refusing a permission name it does not recognize or support. */
+function isUnsupportedPermission(cause: unknown): boolean {
+  if (!(cause instanceof BidiError)) return false;
+  if (cause.error === 'invalid argument' || cause.error === 'unsupported operation') return true;
+  return cause.error === 'unknown error' && /unknown permission|not supported/i.test(cause.message);
+}
+
 /** Sets the app's permissions on a user context, for the app's origin; without an origin there is nothing to set them on. */
 export async function applyPermissions(connection: BidiConnection, userContext: string, browser: BrowserName, app: Pick<EngineApp, 'origin' | 'declared'>): Promise<void> {
   const { origin } = app;
   if (origin === undefined) return;
-  for (const [name, state] of Object.entries(permissionStates(browser, app.declared['permissions']))) {
+  const declared = app.declared['permissions'];
+  const skipUnknown = declared === 'all';
+  for (const [name, state] of Object.entries(permissionStates(browser, declared))) {
     try {
       await connection.send('permissions.setPermission', { descriptor: { name }, state: STATES[state], origin, userContext });
     } catch (cause) {
+      if (skipUnknown && isUnsupportedPermission(cause)) continue;
       throw new ConfigurationError('INVALID_CONFIG', `app.permissions.${name} could not be set on ${browser}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
     }
   }

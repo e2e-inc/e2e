@@ -67,6 +67,28 @@ describe('emulation', () => {
     ]);
   });
 
+  it('serializes concurrent emulateMedia calls so neither feature is lost on replay', async () => {
+    const sent: Record<string, unknown>[] = [];
+    let releaseFirst!: () => void;
+    const connection = {
+      send: (_method: string, params: Record<string, unknown>) => {
+        sent.push(params);
+        if (sent.length === 1) return new Promise<Record<string, unknown>>((resolve) => { releaseFirst = () => resolve({}); });
+        return Promise.resolve({});
+      },
+    } as unknown as BidiConnection;
+    const setup = new PageSetup(resolveOptions({}), { connection: () => connection, userContext: () => 'uc1' });
+    const both = Promise.all([
+      setup.emulateMedia({ colorScheme: 'dark' }, call),
+      setup.emulateMedia({ reducedMotion: 'reduce' }, call),
+    ]);
+    await Promise.resolve();
+    releaseFirst();
+    await both;
+    await setup.install(connection, 'uc2');
+    expect(sent.at(-1)).toEqual({ features: { 'prefers-color-scheme': 'dark', 'prefers-reduced-motion': 'reduce' }, userContexts: ['uc2'] });
+  });
+
   it('launches Firefox with the reduced-motion preference', () => {
     expect(firefoxPreferences(resolveOptions({ reducedMotion: 'reduce' }))).toEqual({ 'ui.prefersReducedMotion': 1 });
     expect(firefoxPreferences(resolveOptions({}))).toEqual({});

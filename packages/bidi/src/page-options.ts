@@ -33,8 +33,8 @@ export interface PageOptions {
   readonly reducedMotion?: BidiMedia['reducedMotion'] | undefined;
   /**
    * Device pixels per CSS pixel on every context's tabs, as
-   * `window.devicePixelRatio` reads it; default 1. Needs a viewport size, so
-   * `viewport: null` refuses it.
+   * `window.devicePixelRatio` reads it; defaults to the browser's native
+   * scale. Needs a viewport size, so `viewport: null` refuses it.
    */
   readonly deviceScaleFactor?: number | undefined;
   /**
