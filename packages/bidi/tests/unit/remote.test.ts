@@ -739,4 +739,49 @@ describe('BidiWorker over remote browsers', () => {
     await handle.dispose(cleanup);
     await worker.dispose(cleanup);
   });
+
+  it('does not advertise setInputFiles on remote handles and refuses path uploads before dispatch', async () => {
+    const sent: string[] = [];
+    let nextContext = 0;
+    let receive: (m: string) => void = () => undefined;
+    const transport: BidiTransport = {
+      send: (text) => {
+        const { id, method } = JSON.parse(text) as { id: number; method: string };
+        sent.push(method);
+        const result =
+          method === 'browser.createUserContext'
+            ? { userContext: `uc${(nextContext += 1)}` }
+            : method === 'browsingContext.create'
+              ? { context: `tab${(nextContext += 1)}` }
+              : method === 'script.addPreloadScript'
+                ? { script: 'preload' }
+                : {};
+        void Promise.resolve().then(() => receive(JSON.stringify({ type: 'success', id, result })));
+      },
+      onMessage: (h) => {
+        receive = h;
+      },
+      onClose: () => undefined,
+      close: () => undefined,
+    };
+    const connection = new BidiConnection(transport);
+    vi.mocked(attachBrowser).mockResolvedValueOnce({
+      name: 'chromium',
+      version: '158.0.0.0',
+      connection,
+      lostReason: undefined,
+      running: true,
+      close: async () => connection.close(),
+    });
+    const engine = bidi({ connect: { cdpEndpoint: () => 'ws://127.0.0.1:9/1' } });
+    const worker = await engine.start(startOptions());
+    const handle = await worker.open({ signal });
+    expect(handle.actions?.kinds).not.toContain('setInputFiles');
+    await expect(
+      handle.perform!({ id: 'root', revision: '' }, { kind: 'setInputFiles', paths: ['/etc/hosts'] }, { signal, timeoutMs: 1_000, origin: 'test' }),
+    ).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('setInputFiles') });
+    expect(sent).not.toContain('input.setFiles');
+    await handle.dispose(cleanup);
+    await worker.dispose(cleanup);
+  });
 });

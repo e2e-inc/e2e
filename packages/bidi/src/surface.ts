@@ -47,7 +47,7 @@ import { screenshotPng, withPixels } from './capture.ts';
 import { deleteCookies, storeCookies, storedCookies, type BrowserCookie } from './cookie-store.ts';
 import { DialogRouter, type DialogHandler, type OpenedDialog } from './dialogs.ts';
 import type { LocalValue } from './evaluation.ts';
-import { closedTab, invalidState, isGone, notActionable, stale, superseded, unreachable } from './errors.ts';
+import { closedTab, invalidState, isGone, notActionable, stale, superseded, unreachable, unsupported } from './errors.ts';
 import { traverseHistory } from './history.ts';
 import { installPreloadScripts } from './page-lib.ts';
 import { withSendGate, type BidiConnection } from './protocol/connection.ts';
@@ -114,6 +114,8 @@ export class BidiSurface implements EngineDisposable {
   private stopOwn: (() => void)[] = [];
   /** Whether this handle drives a dedicated browser of its own, in the browser's default user context. */
   readonly ownBrowser: boolean;
+  /** Whether this handle drives an attached remote browser rather than a locally launched one. */
+  readonly remote: boolean;
   /** The provider's video recorder for this handle, when the provider records and this handle records it. */
   readonly video: ProviderVideo | undefined;
 
@@ -125,6 +127,7 @@ export class BidiSurface implements EngineDisposable {
     this.viewport = worker.options.viewport;
     this.own = binding.own;
     this.ownBrowser = binding.own !== undefined;
+    this.remote = worker.remote !== undefined;
     this.dialogs = new DialogRouter((error) => this.emit({ type: 'error', error }));
     if (binding.recordVideo === true) {
       const record = worker.remote?.recorder(binding.handleId, () => this.own?.lease ?? worker.remote?.sharedLease());
@@ -627,7 +630,7 @@ export class BidiSurface implements EngineDisposable {
   // --- acting ---
 
   private actions(call: EngineCall): ActionContext {
-    return { projectRoot: this.worker.projectRoot, home: (ref) => this.home(ref, call) };
+    return { projectRoot: this.worker.projectRoot, remote: this.remote, home: (ref) => this.home(ref, call) };
   }
 
   /**
@@ -692,6 +695,9 @@ export class BidiSurface implements EngineDisposable {
   /** Runs one action on a node, or on the page for its root. */
   async perform(ref: NodeRef, action: LocatorAction, call: EngineCall): Promise<void> {
     this.failOnDialog();
+    if (this.remote && action.kind === 'setInputFiles') {
+      throw unsupported('setInputFiles(path) is unavailable on remote BiDi browsers: WebDriver BiDi input.setFiles reads paths on the browser host');
+    }
     if (ref.id === ROOT_ID) {
       const tab = this.tabFor(call);
       if (action.kind === 'scrollIntoView') return;

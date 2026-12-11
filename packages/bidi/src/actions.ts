@@ -45,6 +45,8 @@ const WHEEL_SHARE: Readonly<Record<Momentum, number>> = { none: 0.5, slow: 0.75,
 /** What every action reads beside its tab. */
 export interface ActionContext {
   readonly projectRoot: string;
+  /** Whether the browser is attached remotely (local file paths cannot be sent to `input.setFiles`). */
+  readonly remote?: boolean;
   /** Where another node of the attempt lives, for a drag's target. */
   home(ref: { readonly id: string }): NodeHome;
 }
@@ -436,8 +438,10 @@ async function selectOption(step: Step, action: ActionOf<'selectOption'>): Promi
  * control is tapped and the files go to the input the chooser was opened for.
  */
 async function setInputFiles(step: Step, action: ActionOf<'setInputFiles'>): Promise<void> {
+  if (step.context.remote === true) {
+    throw unsupported('setInputFiles(path) is unavailable on remote BiDi browsers: WebDriver BiDi input.setFiles reads paths on the browser host');
+  }
   const files = action.paths.map((file) => path.resolve(step.context.projectRoot, file));
-  // The protocol attaches a directory as a file named after it: only regular files go out.
   for (const file of files) {
     const stat = statOf(file);
     if (stat === undefined) throw new TestError('INVALID_ARGUMENT', `setInputFiles: no file at ${file}`);

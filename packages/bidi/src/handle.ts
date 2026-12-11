@@ -12,11 +12,14 @@ import type { BidiSurface } from './surface.ts';
 
 export function sessionHandle(surface: BidiSurface): EngineSessionHandle<BidiExtension> {
   const resolveUrl = urlResolver(surface.app);
+  const actionKinds = surface.remote
+    ? ([...LOCATOR_ACTION_KINDS.filter((kind) => kind !== 'setInputFiles'), 'blur', 'multiTap', 'scrollTo'] as const)
+    : ([...LOCATOR_ACTION_KINDS, 'blur', 'multiTap', 'scrollTo'] as const);
   return {
     observe: (options, call) => surface.observe(options, call),
     locate: (expression, call) => surface.locate(expression, call),
     perform: (ref, action, call) => surface.perform(ref, action, call),
-    actions: { kinds: [...LOCATOR_ACTION_KINDS, 'blur', 'multiTap', 'scrollTo'], modifiers: true },
+    actions: { kinds: actionKinds, modifiers: true },
     performAt: (point, action, call) => surface.performAt(point, action, call),
     pointerActions: { kinds: POINTER_ACTION_KINDS },
     readStyle: (ref, properties, call) => surface.readStyle(ref, properties, call),
