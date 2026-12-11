@@ -10,6 +10,8 @@ pnpm --filter @e2e-dev/bidi-testbed app
 
 The server listens on `http://127.0.0.1:4281` (override with `PORT`) and starts a second cross-origin listener on `http://127.0.0.1:4282` (override with `CROSS_PORT`) for cross-origin iframe tests.
 
+The test scripts start this server automatically, so ports `4281` and `4282` (or `PORT` / `CROSS_PORT`) must be free before running tests.
+
 ## Run the test suite
 
 Build the workspace packages first (`pnpm run build`), then run:
@@ -24,12 +26,14 @@ pnpm --filter @e2e-dev/bidi-testbed test:firefox
 # Both Chromium and Firefox in one run
 pnpm --filter @e2e-dev/bidi-testbed test:all
 
-# Headed mode
+# Headed mode (Chromium)
 pnpm --filter @e2e-dev/bidi-testbed test:headed
 
 # Agentic suite (requires AI_GATEWAY_API_KEY)
 AI_GATEWAY_API_KEY=... pnpm --filter @e2e-dev/bidi-testbed test:agent
 ```
+
+You can also pass `--target chromium` or `--target firefox` directly, or set `E2E_BIDI_BROWSER` to `chromium`, `firefox`, or `all`.
 
 ## Pages and BiDi surfaces covered
 

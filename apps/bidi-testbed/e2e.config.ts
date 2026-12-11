@@ -13,19 +13,20 @@ const app = {
   },
 };
 
-const browserSelection = process.env.E2E_BIDI_BROWSER ?? 'chromium';
+const rawBrowser = process.env.E2E_BIDI_BROWSER;
 
 function selectTargets(): E2EConfig['targets'] {
-  if (browserSelection === 'all') {
+  if (rawBrowser === undefined || rawBrowser === 'all') {
     return [
       { name: 'chromium', engine: bidi({ browser: 'chromium' }), app },
       { name: 'firefox', engine: bidi({ browser: 'firefox' }), app },
     ];
   }
-  const browser = browserSelection === 'firefox' ? 'firefox' : 'chromium';
-  return [{ name: browser, engine: bidi({ browser }), app }];
+  if (rawBrowser === 'chromium' || rawBrowser === 'firefox') {
+    return [{ name: rawBrowser, engine: bidi({ browser: rawBrowser }), app }];
+  }
+  throw new Error(`Invalid E2E_BIDI_BROWSER: ${JSON.stringify(rawBrowser)}. Expected "chromium", "firefox", or "all".`);
 }
-
 export default {
   projectId: 'dev.e2e.bidi-testbed',
   targets: selectTargets(),

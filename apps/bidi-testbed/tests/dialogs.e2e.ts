@@ -63,6 +63,36 @@ test.describe('native dialogs', () => {
     }
   });
 
+  test('handles beforeunload when armed: dismiss stays, accept navigates', async ({ screen, context }) => {
+    const seenTypes: string[] = [];
+    let shouldAccept = false;
+    const stop = await context.onDialog(async (dialog) => {
+      seenTypes.push(dialog.type);
+      if (shouldAccept) {
+        await dialog.accept();
+      } else {
+        await dialog.dismiss();
+      }
+    });
+
+    try {
+      await screen.getByRole('button', 'Arm beforeunload').tap();
+      await expect(screen.getByRole('status', 'Dialog result')).toHaveText('beforeunload:armed');
+
+      await screen.getByRole('link', 'Leave page').tap();
+      await expect.poll(() => seenTypes.length).toBe(1);
+      expect(seenTypes[0]).toBe('beforeunload');
+      await expect(context).toHaveURL('/dialogs');
+
+      shouldAccept = true;
+      await screen.getByRole('link', 'Leave page').tap();
+      await expect(context).toHaveURL('/navigation');
+      expect(seenTypes).toEqual(['beforeunload', 'beforeunload']);
+    } finally {
+      await stop();
+    }
+  });
+
   test('reports an unhandled dialog on the following step', async ({ screen }) => {
     await screen.getByRole('button', 'Open alert').tap();
     await expect(screen.getByRole('status', 'Dialog result').textContent()).rejects.toMatchObject({

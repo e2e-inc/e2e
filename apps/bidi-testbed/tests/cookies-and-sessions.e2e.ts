@@ -56,6 +56,9 @@ test.describe('cookies, saved sessions, and multi-context isolation', () => {
 
     const second = await context.create({ name: 'grace-user' });
     try {
+      await second.app.open('/cookies');
+      await expect(second.screen.getByTestId('storage-dump')).toHaveText('{}');
+
       const grace = credentials.user('grace');
       await second.app.open('/login');
       await second.screen.getByLabel('Username').fill(grace.username);
@@ -69,6 +72,10 @@ test.describe('cookies, saved sessions, and multi-context isolation', () => {
 
       expect((await second.cookies()).some((cookie) => cookie.name === 'owner')).toBe(false);
       expect((await context.cookies()).some((cookie) => cookie.name === 'bidi_session')).toBe(false);
+
+      await screen.getByRole('button', 'Refresh view').tap();
+      await expect(screen.getByTestId('storage-dump')).toContainText('"bidi.note":"hello"');
+      await expect(screen.getByTestId('storage-dump')).not.toContainText('ember');
     } finally {
       await second.close();
     }

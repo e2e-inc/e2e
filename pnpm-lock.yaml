@@ -179,6 +179,9 @@ importers:
         specifier: workspace:*
         version: link:../../packages/e2e
     devDependencies:
+      '@swc/anyfiles-image':
+        specifier: 0.2.5
+        version: 0.2.5
       '@types/node':
         specifier: 26.6.11
         version: 26.6.11

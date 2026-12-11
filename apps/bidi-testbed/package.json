@@ -7,11 +7,11 @@
   "scripts": {
     "app": "node app/server.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "tsc --noEmit && node node_modules/e2e/dist/cli/bin.js run",
-    "test:chromium": "tsc --noEmit && E2E_BIDI_BROWSER=chromium node node_modules/e2e/dist/cli/bin.js run",
-    "test:firefox": "tsc --noEmit && E2E_BIDI_BROWSER=firefox node node_modules/e2e/dist/cli/bin.js run",
-    "test:all": "tsc --noEmit && E2E_BIDI_BROWSER=all node node_modules/e2e/dist/cli/bin.js run",
-    "test:headed": "tsc --noEmit && node node_modules/e2e/dist/cli/bin.js run --headed",
+    "test": "tsc --noEmit && node node_modules/e2e/dist/cli/bin.js run --target chromium",
+    "test:chromium": "tsc --noEmit && node node_modules/e2e/dist/cli/bin.js run --target chromium",
+    "test:firefox": "tsc --noEmit && node node_modules/e2e/dist/cli/bin.js run --target firefox",
+    "test:all": "tsc --noEmit && node node_modules/e2e/dist/cli/bin.js run",
+    "test:headed": "tsc --noEmit && node node_modules/e2e/dist/cli/bin.js run --target chromium --headed",
     "test:agent": "node node_modules/e2e/dist/cli/bin.js run --config e2e.agent.config.ts"
   },
   "dependencies": {
@@ -19,6 +19,7 @@
     "e2e": "workspace:*"
   },
   "devDependencies": {
+    "@swc/anyfiles-image": "0.2.5",
     "@types/node": "26.6.11",
     "ai": "7.1.1",
     "typescript": "7.0.2"
