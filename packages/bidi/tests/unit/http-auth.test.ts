@@ -61,8 +61,8 @@ function ownerFor(basicAuth?: { readonly username: string; readonly password: st
 }
 
 describe('credential options', () => {
-  it('lowercases header names and keeps only what was given', () => {
-    expect(resolveCredentialOptions({ headers: { 'X-Token': 'a' } })).toEqual({ headers: { 'x-token': 'a' } });
+  it('lowercases header names, allows tabs and Latin-1 values, and keeps only what was given', () => {
+    expect(resolveCredentialOptions({ headers: { 'X-Token': 'a\tb', 'X-Cafe': 'café' } })).toEqual({ headers: { 'x-token': 'a\tb', 'x-cafe': 'café' } });
     expect(resolveCredentialOptions({})).toEqual({});
   });
 
@@ -70,6 +70,8 @@ describe('credential options', () => {
     [{ headers: 'x' }, 'bidi({ headers }) must be an object of header name to value'],
     [{ headers: { 'bad name': 'x' } }, 'bidi({ headers }) has an invalid header name: "bad name"'],
     [{ headers: { 'x-a': 'a\r\nb' } }, 'bidi({ headers }) header "x-a" must not contain a control character'],
+    [{ headers: { 'x-preview': '€ token' } }, 'bidi({ headers }) header "x-preview" must hold only Latin-1 characters; encode other text, such as with encodeURIComponent'],
+    [{ headers: { 'x-preview': '😀' } }, 'bidi({ headers }) header "x-preview" must hold only Latin-1 characters; encode other text, such as with encodeURIComponent'],
     [{ basicAuth: { username: 'a', password: 'p' } }, "bidi({ basicAuth }) moved to the target's app: app: { url, basicAuth: { username, password } }"],
     [{ headers: {}, credentialOrigins: ['https://a.example/path'] }, 'bidi({ credentialOrigins })[0] must be an origin such as "https://preview.example.com": an http or https URL with no path, query, or fragment, got "https://a.example/path"'],
     [{ headers: {}, credentialOrigins: ['https://*.example'] }, 'bidi({ credentialOrigins })[0] must be an exact origin, got "https://*.example": a wildcard matches no request, so list each origin'],
