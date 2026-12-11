@@ -1,10 +1,11 @@
 import { defineConfig } from 'vitest/config';
 
 /**
- * Unit tests run offline and fully in parallel. Integration tests launch the
- * engine's pinned Chromium and Firefox builds (downloading each once into the
- * engine's cache), so their concurrency is bounded, as the web engine's is.
- * The testbed runs the rest on real browsers: `pnpm --filter @e2e-dev/testbed test:bidi`.
+ * Unit tests run offline and fully in parallel (`pnpm test`). Integration
+ * tests launch the engine's pinned Chromium and Firefox builds (downloading
+ * each once into the engine's cache) and run via `pnpm test:integration` so
+ * default package test runs stay offline. The testbed runs the rest on real
+ * browsers: `pnpm --filter @e2e-dev/testbed test:bidi`.
  */
 export default defineConfig({
   test: {
