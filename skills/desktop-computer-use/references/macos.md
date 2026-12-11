@@ -70,6 +70,11 @@ open_session {engine: {package: "@e2e-dev/desktop", options: {attach: true}}, ap
   replaces it, and a clipboard manager can still record what was copied.
 - The arrow keys, alone or with `Shift` or `ControlOrMeta`, move the cursor
   and select text, in the background too.
+- An Electron app (Slack, VS Code) or a Chromium browser reads like a native
+  app, through the tree (`@e2e-dev/desktop` 0.2.0 or later). The first read
+  of such an app waits about 2.5 seconds while Chromium builds the tree; until
+  then a read is partial. `getByTestId` finds an element's HTML `id`.
+  Safari and a WebKit web view in another app get none of this.
 - The menu bar is not in the tree. Trigger a menu item by its key shortcut.
 - A row scrolled out of its list reads as hidden and empty: `getByText` and
   `getByTestId` don't find text or a control inside it until it is on
