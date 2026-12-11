@@ -376,7 +376,9 @@ values the config's services yield (topic `setup`); `browser` from
 `@e2e-dev/desktop`, `electron` from `@e2e-dev/electron`; `session` only in `test.setup`. `app` opens the app
 (`open(path?)`, `back()`, `restart()`, `clearState()`), takes screenshots,
 and records video. Full reference: docs/fixtures.mdx, docs/reference/app.mdx,
-docs/reference/request.mdx.
+docs/reference/request.mdx. A test whose body, hooks, and fixtures destructure
+only `request`, `platform`, or `services` opens no app: the run skips the
+engine's `prepare` and worker for it (docs/api-testing.mdx).
 
 ## Locators
 

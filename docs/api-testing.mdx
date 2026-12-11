@@ -74,8 +74,16 @@ of the browser.
 
 ## Without a browser
 
-On a web target, an API test still opens a browser context. To run API
-tests without a browser, use a target with an engine that drives nothing:
+From `e2e` 0.27.0, a test that destructures only `request`, `platform`, or
+`services`, in its body, its hooks, and the fixtures it sets up, opens no
+browser or device, even on a web target. The run skips the engine's
+`prepare` and starts no engine worker when no test on a target needs one.
+`screen`, `agent`, `context`, `app`, `session`, and the engine aliases
+(`browser`, `device`, `electron`, `desktop`) need the engine.
+
+Before 0.27.0, an API test on a web target opens a browser context. To run
+API tests without a browser there, use a target with an engine that drives
+nothing:
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
