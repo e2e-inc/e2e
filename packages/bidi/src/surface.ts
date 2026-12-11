@@ -132,13 +132,11 @@ export class BidiSurface implements EngineDisposable {
     this.dialogs.close();
     this.downloads.clear();
     this.worker.release(this);
-    let removed = false;
     try {
-      removed = await this.worker.removeUserContexts(userContext, options.signal);
+      await this.worker.removeUserContexts(userContext, options.signal);
     } finally {
-      // Removed only after the user context is confirmed gone, so the browser no longer writes into it.
-      if (removed) this.worker.sweepDownloadDirs(this.downloads.sweep());
-      else this.worker.deferDownloadDirs(this.downloads.retain());
+      // Each directory is swept only once its owning user context is confirmed gone, or when the browser closes.
+      this.worker.releaseDownloadDirs(this.downloads.takeEnded());
     }
   }
 

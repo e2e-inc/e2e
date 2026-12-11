@@ -61,8 +61,8 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
   private readonly handles = new Set<BidiSurface>();
   /** User contexts asked to go that the browser has not confirmed gone: their tabs may still run, so every teardown asks again. */
   private readonly unremoved = new Set<string>();
-  /** Download directories of ended handles still to remove once the browser releases them. */
-  private readonly unremovedDownloadDirs = new Set<string>();
+  /** Download directories of ended handles keyed by path to their owning user context, kept until that context is gone. */
+  private readonly unremovedDownloadDirs = new Map<string, string | undefined>();
   /** Why the browser refused download events, when it did; holds for every handle on this browser. */
   downloadEventsRefusal: unknown;
   private disposed = false;
@@ -157,7 +157,7 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
       await browser?.close();
     } finally {
       // The browser that could still write into an ended handle's download directory is gone.
-      this.sweepDownloadDirs();
+      this.sweepDownloadDirs(true);
     }
   }
 
@@ -202,28 +202,24 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
     this.unremoved.delete(userContext);
   }
 
-  /**
-   * Asks again for every user context an earlier removal left, and for
-   * `userContext`, within `signal`. Answers whether `userContext` is confirmed
-   * gone (or absent).
-   */
-  async removeUserContexts(userContext: string | undefined, signal: AbortSignal): Promise<boolean> {
+  /** Asks again for every user context an earlier removal left, and for `userContext`, within `signal`. */
+  async removeUserContexts(userContext: string | undefined, signal: AbortSignal): Promise<void> {
     if (userContext !== undefined) this.unremoved.add(userContext);
-    if (this.unremoved.size === 0 || this.browser?.running !== true) return userContext === undefined || !this.unremoved.has(userContext);
+    if (this.unremoved.size === 0 || this.browser?.running !== true) return;
     const removals = Promise.allSettled([...this.unremoved].map((each) => this.removeUserContext(each)));
     await raceAbort(removals, signal, 'removing the user context').catch(() => undefined);
-    return userContext === undefined || !this.unremoved.has(userContext);
   }
 
-  /** Retains download directories whose user context has not been confirmed removed yet, for sweeping on later teardown or browser close. */
-  deferDownloadDirs(dirs: readonly string[]): void {
-    for (const dir of dirs) this.unremovedDownloadDirs.add(dir);
+  /** Records ended download directories with their owning user context, sweeping only those whose context is confirmed gone. */
+  releaseDownloadDirs(entries: readonly { readonly dir: string; readonly userContext: string | undefined }[]): void {
+    for (const { dir, userContext } of entries) this.unremovedDownloadDirs.set(dir, userContext);
+    this.sweepDownloadDirs();
   }
 
-  /** Removes download directories of ended handles, keeping any the OS or browser still holds for the next sweep. */
-  sweepDownloadDirs(extra: readonly string[] = []): void {
-    for (const dir of extra) this.unremovedDownloadDirs.add(dir);
-    for (const dir of this.unremovedDownloadDirs) {
+  /** Removes ended download directories once their owning user context is confirmed gone (or once the browser closed). */
+  private sweepDownloadDirs(browserClosed = false): void {
+    for (const [dir, userContext] of this.unremovedDownloadDirs) {
+      if (!browserClosed && userContext !== undefined && this.unremoved.has(userContext)) continue;
       try {
         rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
         this.unremovedDownloadDirs.delete(dir);
@@ -270,6 +266,7 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
       this.browser = undefined;
       // The user contexts of the browser that went away went with it.
       this.unremoved.clear();
+      this.sweepDownloadDirs(true);
       // The launch has its own timeout, and this bounds it as a whole.
       await this.run(() => this.launch(AbortSignal.any([this.closing.signal, AbortSignal.timeout(LAUNCH_TIMEOUT_MS * 2)])));
     })().finally(() => {

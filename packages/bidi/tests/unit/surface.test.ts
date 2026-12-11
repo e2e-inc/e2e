@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -146,6 +147,50 @@ describe('BidiSurface handles', () => {
     await (await worker.open(listening())).dispose(cleanup);
     // Confirmed gone, it is not asked for again.
     expect(fake.calls('browser.removeUserContext').map((each) => each.params['userContext'])).toEqual(['uc1', 'uc1', 'uc3', 'uc5']);
+  });
+
+  it("keeps a failed context's download directory when another context is removed, and sweeps it once removed or closed", async () => {
+    const fake = fakeBrowser();
+    const worker = await startedWorker(fake);
+    const folderFor = (userContext: string): string => {
+      const call = fake.calls('browser.setDownloadBehavior').find((each) => (each.params['userContexts'] as string[] | undefined)?.includes(userContext));
+      return ((call?.params['downloadBehavior'] as { destinationFolder: string } | undefined) ?? { destinationFolder: '' }).destinationFolder;
+    };
+    let failA = true;
+    fake.answers.set('browser.removeUserContext', (params) => (failA && params['userContext'] === 'uc1' ? { error: 'unknown error' } : { result: {} }));
+
+    const first = await worker.open(listening());
+    const second = await worker.open(listening());
+    const dirA = folderFor('uc1');
+    const dirB = folderFor('uc3');
+    expect(existsSync(dirA)).toBe(true);
+    expect(existsSync(dirB)).toBe(true);
+
+    // Removing context A fails: its download directory must remain while A may still write into it.
+    await first.dispose(cleanup);
+    expect(existsSync(dirA)).toBe(true);
+
+    // Removing context B succeeds while retrying A fails again: B's directory is swept, A's stays intact.
+    await second.dispose(cleanup);
+    expect(existsSync(dirB)).toBe(false);
+    expect(existsSync(dirA)).toBe(true);
+
+    // Once a later teardown confirms A is gone, A's directory is swept.
+    failA = false;
+    const third = await worker.open(listening());
+    const dirC = folderFor('uc5');
+    await third.dispose(cleanup);
+    expect(existsSync(dirC)).toBe(false);
+    expect(existsSync(dirA)).toBe(false);
+
+    // A directory whose context never gets confirmed removed before shutdown is swept when the browser closes.
+    fake.answers.set('browser.removeUserContext', () => ({ error: 'unknown error' }));
+    const fourth = await worker.open(listening());
+    const dirD = folderFor('uc7');
+    await fourth.dispose(cleanup);
+    expect(existsSync(dirD)).toBe(true);
+    await worker.dispose(cleanup);
+    expect(existsSync(dirD)).toBe(false);
   });
 
   it('adopts no popup that closed while the engine opened a tab', async () => {

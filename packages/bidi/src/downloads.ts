@@ -78,11 +78,11 @@ interface Pending {
  * its user context when the event names one, else a context of its tabs.
  */
 export class DownloadTracker {
-  private dir: string | undefined;
+  private dir: { readonly path: string; readonly userContext: string } | undefined;
   /** Directories holding files returned to tests and report copies: kept until `dispose`. */
   private savedDirs: string[] = [];
-  /** Directories of ended handles still to remove: the browser can write into one until its user context is gone. */
-  private readonly ended = new Set<string>();
+  /** Directories of ended handles with their owning user context: each stays until its context is gone. */
+  private readonly ended = new Map<string, string | undefined>();
   private readonly pending = new Map<string, Pending>();
   private readonly watchers = new Set<(download: BrowserDownload) => void>();
   /** Why the browser cannot report downloads, once it refused the events: holds for the browser. */
@@ -107,7 +107,7 @@ export class DownloadTracker {
     // A download nobody waits for must not reject unheard.
     finished.catch(() => undefined);
     const download: BrowserDownload = { id: info.download, context: info.context, suggestedFilename: info.suggestedFilename, finished };
-    this.pending.set(info.download, { download, dir: this.dir, settle });
+    this.pending.set(info.download, { download, dir: this.dir?.path, settle });
     for (const watcher of this.watchers) watcher(download);
   }
 
@@ -138,9 +138,9 @@ export class DownloadTracker {
   async allow(connection: BidiConnection, userContext: string): Promise<void> {
     this.attemptRefusal = undefined;
     // Rotate the directory on every new user context so an older context whose removal failed cannot share it.
-    if (this.dir !== undefined) this.ended.add(this.dir);
+    if (this.dir !== undefined) this.ended.set(this.dir.path, this.dir.userContext);
     const destinationFolder = mkdtempSync(path.join(os.tmpdir(), 'e2e-bidi-downloads-'));
-    this.dir = destinationFolder;
+    this.dir = { path: destinationFolder, userContext };
     try {
       await connection.send('browser.setDownloadBehavior', { downloadBehavior: { type: 'allowed', destinationFolder }, userContexts: [userContext] });
     } catch (cause) {
@@ -201,8 +201,8 @@ export class DownloadTracker {
     this.pending.clear();
     this.watchers.clear();
     this.startedIn.clear();
-    if (this.dir !== undefined) this.ended.add(this.dir);
-    for (const dir of this.savedDirs) this.ended.add(dir);
+    if (this.dir !== undefined) this.ended.set(this.dir.path, this.dir.userContext);
+    for (const dir of this.savedDirs) this.ended.set(dir, undefined);
     this.dir = undefined;
     this.savedDirs = [];
   }
@@ -213,7 +213,7 @@ export class DownloadTracker {
    * keeping them for the next sweep rather than failing teardown.
    */
   sweep(): readonly string[] {
-    for (const dir of this.ended) {
+    for (const dir of this.ended.keys()) {
       try {
         rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
         this.ended.delete(dir);
@@ -221,12 +221,14 @@ export class DownloadTracker {
         // Asked again at the next teardown, and once the browser closes.
       }
     }
-    return [...this.ended];
+    return [...this.ended.keys()];
   }
 
-  /** Returns the directories of ended handles without removing them yet, for when a user context is still alive. */
-  retain(): readonly string[] {
-    return [...this.ended];
+  /** Hands ended directories with their owning user context to the worker, which sweeps each once its context is gone. */
+  takeEnded(): readonly { readonly dir: string; readonly userContext: string | undefined }[] {
+    const entries = [...this.ended.entries()].map(([dir, userContext]) => ({ dir, userContext }));
+    this.ended.clear();
+    return entries;
   }
 }
 
