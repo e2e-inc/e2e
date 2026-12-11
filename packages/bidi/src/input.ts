@@ -300,7 +300,9 @@ export class Keyboard {
     if (values.length === 0) return;
     await this.send(values.flatMap((value): KeyAction[] => [{ type: 'keyDown', value }, { type: 'keyUp', value }]));
     // Each keyUp released its key in the protocol, as a press does, even one the test held down before.
-    for (const value of values) this.held.delete(value);
+    const released = new Set(values);
+    for (const value of released) this.held.delete(value);
+    for (const [keyName, downValue] of this.downValues) if (released.has(downValue)) this.downValues.delete(keyName);
   }
 
   /** Forgets what was held: the protocol forgets it too when the tab's document is replaced. */
@@ -370,16 +372,26 @@ export class Keyboard {
     const code = codeOf(name);
     const typed = own(CODE_KEYS, name) ?? own(NUMPAD_KEYS, name);
     const key = typed === undefined ? name : typed[this.holds('Shift') ? 1 : 0];
+    // A printable CDP-owned key repeated after its editing modifiers are released needs `keyDown` with `text` so Chromium inserts the character.
+    const printable =
+      type === 'rawKeyDown' &&
+      commands === undefined &&
+      !DEVTOOLS_ONLY_KEYS.has(name) &&
+      key.length === 1 &&
+      !this.holds('Control') &&
+      !this.holds('Alt') &&
+      !this.holds('Meta');
     await cdpSend(
       this.connection,
       this.context(),
       'Input.dispatchKeyEvent',
       {
-        type,
+        type: printable ? 'keyDown' : type,
         key,
         code,
         windowsVirtualKeyCode: own(VIRTUAL_KEY_CODES, code) ?? 0,
         modifiers: this.modifierMask(),
+        ...(printable ? { text: key } : {}),
         ...(type === 'rawKeyDown' && autoRepeat ? { autoRepeat: true } : {}),
         ...(commands === undefined ? {} : { commands: [...commands] }),
       },

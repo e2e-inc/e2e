@@ -58,6 +58,11 @@ const NO_NATIVE_CONTEXT_MENU_PRELOAD = `() => {
     let pagePrevented = false;
     nativePrevent.call(event);
     Object.defineProperty(event, 'defaultPrevented', { configurable: true, get: () => pagePrevented });
+    Object.defineProperty(event, 'returnValue', {
+      configurable: true,
+      get: () => !pagePrevented,
+      set(value) { if (!value) { pagePrevented = true; nativePrevent.call(event); } },
+    });
     Object.defineProperty(event, 'preventDefault', {
       configurable: true,
       value() { pagePrevented = true; nativePrevent.call(event); },
