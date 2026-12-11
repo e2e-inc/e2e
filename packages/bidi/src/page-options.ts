@@ -14,7 +14,10 @@ export interface PageOptions {
   /**
    * Scripts every document runs before the page's own, in every tab and
    * frame: JavaScript source, a `{ path }` relative to the project root, or a
-   * function, which cannot close over test variables.
+   * function, which cannot close over test variables. String and `{ path }`
+   * scripts run inside a function wrapper, so top-level `var` and `function`
+   * declarations stay local instead of becoming globals (unlike `@e2e-dev/web`;
+   * assign to `globalThis` to expose them).
    */
   readonly initScripts?: readonly BidiInitScript[] | undefined;
   /**

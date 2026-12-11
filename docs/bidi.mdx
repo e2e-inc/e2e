@@ -94,8 +94,11 @@ needs chromedriver, geckodriver, or Playwright.
 
 `args` can't set the profile, the debugging endpoint, or headless mode: the
 engine owns those. `app.permissions` accepts `'all'` or a map of permission
-names to `'grant'`, `'deny'`, or `'reset'`. Run with `--headed` to see the
-browser.
+names to `'grant'`, `'deny'`, or `'reset'`. String and `{ path }` scripts in
+`initScripts` or `context.addInitScript` run inside a function wrapper, so
+top-level `var` and `function` declarations stay local instead of becoming
+globals (unlike `@e2e-dev/web`; assign to `globalThis` to expose them). Run
+with `--headed` to see the browser.
 
 ## Write a test
 

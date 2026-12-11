@@ -202,7 +202,10 @@ export interface BidiBrowser extends Expectable<BidiBrowserExpectation> {
   /**
    * Adds a script every document runs before the page's own, from the next
    * navigation on: JavaScript source, a `{ path }` relative to the project
-   * root, or a function.
+   * root, or a function. String and `{ path }` scripts run inside a function
+   * wrapper, so top-level `var` and `function` declarations stay local instead
+   * of becoming globals (unlike `@e2e-dev/web`; assign to `globalThis` to expose
+   * them).
    */
   addInitScript(script: string | { path: string } | (() => unknown)): Promise<void>;
   /** Adds an init script function called with one JSON argument. */

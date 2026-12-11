@@ -15,7 +15,10 @@ import { KEEP_NAMES_HELPER, pageFunctionSource } from './evaluation.ts';
 /**
  * One init script: a string of JavaScript source, a `{ path }` to a file of
  * it relative to the project root, or a function serialized into the page,
- * which can close over nothing from the test process.
+ * which can close over nothing from the test process. String and `{ path }`
+ * scripts run inside a function wrapper, so top-level `var` and `function`
+ * declarations stay local instead of becoming globals (assign to `globalThis`
+ * to expose them).
  */
 export type BidiInitScript = string | { readonly path: string } | (() => unknown);
 
