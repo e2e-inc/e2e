@@ -6,8 +6,8 @@ describe('dependencyRange', () => {
     expect(dependencyRange('0.7.0')).toBe('^0.7.0');
   });
 
-  it('takes the later patches of a 0.0.x engine, which a caret would pin', () => {
-    expect(dependencyRange('0.0.1')).toBe('~0.0.1');
+  it('pins a 0.0.x experimental engine to the exact version', () => {
+    expect(dependencyRange('0.0.1')).toBe('0.0.1');
   });
 
   it('pins a canary engine to the exact build recorded next to the runner', () => {

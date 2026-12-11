@@ -16,8 +16,8 @@ const SIBLING_VERSIONS = readJson(import.meta.url, './sibling-versions.json') as
  * can trail the tag the runner came from by several minors, so a bare `0.x`
  * installed engines whose peer range rejected the runner.
  *
- * On `0.0.x` a caret allows that one patch only, so init writes a tilde there,
- * which still takes the patches released after it.
+ * A `0.0.x` package is experimental whose options and behavior can change in
+ * any patch, so init pins it to the exact version rather than writing a range.
  *
  * A canary runner pins itself and the exact engine build it shipped with.
  * Every canary engine names one runner build in its peer range, and a caret on
@@ -26,8 +26,8 @@ const SIBLING_VERSIONS = readJson(import.meta.url, './sibling-versions.json') as
  */
 export function dependencyRange(version: string | undefined): string {
   if (version === undefined) return '0.x';
-  if (version.includes('-')) return version;
-  return version.startsWith('0.0.') ? `~${version}` : `^${version}`;
+  if (version.includes('-') || version.startsWith('0.0.')) return version;
+  return `^${version}`;
 }
 
 /** The range init writes for a sibling `@e2e-dev/*` package released alongside this runner. */
