@@ -93,6 +93,14 @@ describe.each(['chromium', 'firefox'] as const)('locate on %s', (name) => {
     expect(await ids({ kind: 'filter', source: items, hasNot: css('section b') })).toEqual(['outer-section', 'plain']);
   });
 
+  it('keeps self-matching :scope results inside filter({ has }) and filter({ hasNot })', async () => {
+    const items = css('li');
+    expect(await ids({ kind: 'filter', source: items, has: css(':scope') })).toEqual(['outer-section', 'inner-section', 'plain']);
+    expect(await ids({ kind: 'filter', source: items, has: css(':scope#plain') })).toEqual(['plain']);
+    expect(await ids({ kind: 'filter', source: items, hasNot: css(':scope') })).toEqual([]);
+    expect(await ids({ kind: 'filter', source: items, has: css('b', css(':scope')) })).toEqual(['outer-section', 'inner-section']);
+  });
+
   it('searches a filter({ has }) locator from 750 matches with one page call', async () => {
     const { context } = await browser.connection.send('browsingContext.create', { type: 'tab', userContext });
     try {
@@ -241,7 +249,7 @@ describe.each(['chromium', 'firefox'] as const)('locate on %s', (name) => {
       for (let i = 0; i < 34; i += 1) second = await locateInTab(pageTab, readContext(), css('#b'), Date.now() + 10_000);
       releaseQuery?.();
       const first = await firstPending;
-      expect(first.nodes.map((node) => node.attributes?.['id'])).toEqual(['h', 'bd']);
+      expect(first.nodes.map((node) => node.attributes?.['id'])).toEqual(['h']);
       expect(second.nodes.map((node) => node.attributes?.['id'])).toEqual(['b']);
     } finally {
       await browser.connection.send('browsingContext.close', { context });

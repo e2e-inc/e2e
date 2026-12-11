@@ -1147,4 +1147,31 @@ describe('locateInTab', () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(events).toEqual(['f1-query-settled', 'releasePins:f1']);
   });
+
+  it('keeps self-matching :scope results inside filter({ has }) and filter({ hasNot })', async () => {
+    const page = fakePage({
+      top: {
+        nodes: [
+          node({ parent: -1, role: 'document' }),
+          node({ parent: 0, role: 'listitem', name: 'first' }),
+          node({ parent: 1, role: 'generic', name: 'child' }),
+          node({ parent: 0, role: 'listitem', name: 'second' }),
+        ],
+        ids: ['1', '2', '3', '4'],
+        selected: { li: ['2', '4'] },
+        scoped: {
+          ':scope': (scopes) => ({ ids: [...scopes], unlisted: 0 }),
+          ':scope.first': (scopes) => ({ ids: scopes.filter((id) => id === '2'), unlisted: 0 }),
+          'span': (scopes) => ({ ids: scopes.includes('2') ? ['3'] : [], unlisted: 0 }),
+        },
+      },
+    });
+    const locate = async (expression: LocatorExpression): Promise<string[]> =>
+      (await locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), expression, Date.now() + 5_000)).nodes.map((found) => found.ref.id);
+    const li: LocatorExpression = { kind: 'custom', type: 'selector', value: 'li' };
+    expect(await locate({ kind: 'filter', source: li, has: { kind: 'custom', type: 'selector', value: ':scope' } })).toEqual(['2', '4']);
+    expect(await locate({ kind: 'filter', source: li, has: { kind: 'custom', type: 'selector', value: ':scope.first' } })).toEqual(['2']);
+    expect(await locate({ kind: 'filter', source: li, hasNot: { kind: 'custom', type: 'selector', value: ':scope' } })).toEqual([]);
+    expect(await locate({ kind: 'filter', source: li, has: { kind: 'custom', type: 'selector', value: 'span', scope: { kind: 'custom', type: 'selector', value: ':scope' } } })).toEqual(['2']);
+  });
 });
