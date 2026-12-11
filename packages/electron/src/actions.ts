@@ -55,7 +55,7 @@ const TOUCH_SHARE: Readonly<Record<Momentum, number>> = { none: 0.6, slow: 0.35,
 const TOUCH_STEPS = 8;
 
 /** The shortest swipe Chromium reads as a pan rather than a tap, in CSS pixels. */
-const MIN_TOUCH_SWIPE_PX = 12;
+const MIN_TOUCH_SWIPE_PX = 16;
 
 /** How long a finger rests for Chromium to take it to have stopped: past the 40ms after which it does. */
 const TOUCH_REST_MS = 60;
