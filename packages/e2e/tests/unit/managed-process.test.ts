@@ -4,8 +4,9 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { inspect } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
+import { InfrastructureError, serializeError } from '@e2e-dev/core/lib/internal/errors';
 import { ManagedProcess, stopsSettled } from '@e2e-dev/core/lib/run/managed-process';
 import { shareStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import type { SpawnedCommand } from '@e2e-dev/core/lib/config/command';
@@ -786,6 +787,54 @@ describe('ManagedProcess stall diagnostics', () => {
     const app = new ManagedProcess('service "compose"', stalled(script, { log, env: { TOKEN: 'tokenpart-A001-tokenpart-B002' } }), dir, { waitForExit: true });
     const failure = await failureOf(app, 'fatal: done');
     expect(failure.message.split('\n').slice(2)).toEqual(['  [startup output omitted]', '  fatal: done']);
+  });
+
+  it.each([
+    ['before the escape of a line feed', (block: string) => block.indexOf("\\n' +", block.indexOf('L2'))],
+    ['inside the escape of a line feed', (block: string) => block.indexOf("\\n' +", block.indexOf('L2')) + 1],
+    ['inside the indentation', (block: string) => block.indexOf("'L3") - 2],
+    ['inside a line', (block: string) => block.indexOf('L3') + 20],
+  ])('keeps a value util.inspect printed out of the quote when the read of the start stops %s', async (_stop, stopIn) => {
+    const keyLines = Array.from({ length: 6 }, (_, i) => `L${String(i)}${'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC'.repeat(2)}`);
+    const key = keyLines.join('\n');
+    // How console.log({ deployKey }) prints a key: each line a string continued on the next.
+    const block = inspect({ deployKey: key });
+    const stop = stopIn(block);
+    fs.writeFileSync(path.join(dir, 'start.txt'), `${'\n'.repeat(1_048_576 - stop)}${block}\n${'x'.repeat(1_100_000)}\nfatal: done\n`);
+    const script = [`process.stdout.write(require('node:fs').readFileSync('start.txt', 'utf8'))`, 'setInterval(() => {}, 1000)'].join('; ');
+    const app = new ManagedProcess('service "compose"', stalled(script, { log, env: { KEY: key } }), dir, { waitForExit: true });
+    const failure = await failureOf(app, 'fatal: done');
+    for (const line of keyLines) expect(failure.message).not.toContain(line.slice(2, 20));
+  });
+
+  it.each([
+    ['inside an OSC introducer', '\u001b]0;title\u0007', 1],
+    ['inside a CSI introducer', '\u001b[31m', 1],
+    ['inside a CSI sequence', '\u001b[31m', 2],
+  ])('keeps a value out of the quote when the read of the start stops %s inside it', async (_stop, sequence, into) => {
+    const keyLines = Array.from({ length: 6 }, (_, i) => `L${String(i)}${'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC'.repeat(2)}`);
+    // The key's fourth line opens with a sequence, and the read of the start stops `into` characters into it.
+    const block = [...keyLines.slice(0, 3), `${sequence}${keyLines[3]!}`, ...keyLines.slice(4)].join('\n');
+    const stop = block.indexOf(sequence) + into;
+    fs.writeFileSync(path.join(dir, 'start.txt'), `${'\n'.repeat(1_048_576 - stop)}${block}\n${'x'.repeat(1_100_000)}\nfatal: done\n`);
+    const script = [`process.stdout.write(require('node:fs').readFileSync('start.txt', 'utf8'))`, 'setInterval(() => {}, 1000)'].join('; ');
+    const app = new ManagedProcess('service "compose"', stalled(script, { log, env: { KEY: keyLines.join('\n') } }), dir, { waitForExit: true });
+    const failure = await failureOf(app, 'fatal: done');
+    // The sequence the stop cut short is left out, so nothing of it is left to withhold the quote for.
+    expect(failure.message.split('\n').slice(2)).toEqual(['  [startup output omitted]', '  fatal: done']);
+    for (const line of keyLines) expect(failure.message).not.toContain(line.slice(2, 20));
+  });
+
+  it.each([
+    ['whose introducer reads as a shorter sequence', '\\u001b]8;;https://example.test/'],
+    ['whose introducer reads as no sequence', '\\u001b]!'],
+  ])('withholds the quote when it holds an OSC sequence too long to strip %s, which leaves a value split', async (_kind, opener) => {
+    // Node strips the whole sequence, so a later strip (serializeError's) would join the value back up after redaction.
+    const script = `process.stdout.write('token=' + process.env.TOKEN.slice(0, 14) + '${opener}' + 'u'.repeat(2000) + '\\u0007' + process.env.TOKEN.slice(14) + '\\nfatal: done\\n'); setInterval(() => {}, 1000);`;
+    const app = new ManagedProcess('service "compose"', stalled(script, { log, env: { TOKEN: 'tokenpart-A001-tokenpart-B002' } }), dir, { waitForExit: true });
+    const failure = await failureOf(app, 'fatal: done');
+    expect(failure.message.split('\n').slice(2)).toEqual(['  [startup output withheld: it holds a terminal sequence that could not be stripped]']);
+    expect(serializeError(failure).message).not.toContain('tokenpart');
   });
 
   it('quotes a line whose trailing spaces alone run past the budget, and leaves out a line of nothing but spaces', async () => {

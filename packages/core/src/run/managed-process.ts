@@ -40,6 +40,8 @@ const READ_CHUNK_BYTES = 65_536;
 const LINE_BREAK = /\r\n|\n|\r/;
 /** Stands between the first and last lines of a log too long to quote whole. */
 const OUTPUT_OMITTED = '[startup output omitted]';
+/** Stands for the whole quote when a terminal sequence in it could not be stripped (`StrippedLines.unstripped`). */
+const OUTPUT_WITHHELD = '[startup output withheld: it holds a terminal sequence that could not be stripped]';
 /**
  * `command.env` and `inheritEnv` values this long are redacted from the quoted
  * output; shorter ones (a port, a flag) would blank ordinary text without
@@ -387,14 +389,16 @@ export class ManagedProcess {
       const end = fs.fstatSync(fd).size;
       const ledgers = this.quoteLedgers();
       const quote = new OutputQuote();
+      let stripped: boolean;
       if (end - offset <= OUTPUT_SCAN_BYTES * 2) {
-        readQuoted(fd, offset, end, ledgers, quote, 'whole');
+        stripped = readQuoted(fd, offset, end, ledgers, quote, 'whole');
       } else {
-        readQuoted(fd, offset, offset + OUTPUT_SCAN_BYTES, ledgers, quote, 'head');
+        stripped = readQuoted(fd, offset, offset + OUTPUT_SCAN_BYTES, ledgers, quote, 'head');
         quote.skip();
-        readQuoted(fd, end - OUTPUT_SCAN_BYTES, end, ledgers, quote, 'tail');
+        stripped = readQuoted(fd, end - OUTPUT_SCAN_BYTES, end, ledgers, quote, 'tail') && stripped;
       }
-      return quote.finish();
+      // What a sequence left in the text could hide, a later strip (serializeError's) would join back up after redaction.
+      return stripped ? quote.finish() : [OUTPUT_WITHHELD];
     } catch {
       return [];
     } finally {
@@ -508,7 +512,7 @@ export class ManagedProcess {
  * before it may still run, so redaction starts past its reach
  * (`alignedStart`).
  */
-function readQuoted(fd: number, from: number, to: number, ledgers: readonly SecretLedger[], quote: OutputQuote, part: 'whole' | 'head' | 'tail'): void {
+function readQuoted(fd: number, from: number, to: number, ledgers: readonly SecretLedger[], quote: OutputQuote, part: 'whole' | 'head' | 'tail'): boolean {
   const decoder = new StringDecoder('utf8');
   const lines = new StrippedLines();
   // Each ledger's redactor takes what the one before it released.
@@ -543,10 +547,11 @@ function readQuoted(fd: number, from: number, to: number, ledgers: readonly Secr
   // with it, which the quote drops (`OutputQuote.skip`). Held back for good, the lines before it would never be quoted.
   if (part === 'head') {
     quote.push(flushCut(lines.cut()));
-    return;
+    return !lines.unstripped;
   }
   take(lines.end(decoder.end()), true);
   if (unaligned === undefined) quote.push(flush());
+  return !lines.unstripped;
 }
 
 /**
@@ -640,6 +645,9 @@ const TERMINAL_CONTROL = new RegExp(
   `\\u001B\\][\\s\\S]{0,${String(CUT_SEQUENCE_SLACK)}}?(?:\\u0007|\\u001B\\\\|\\u009C)|[\\u001B\\u009B][[\\]()#;?]*(?:\\d{1,4}(?:[;:]\\d{0,4})*)?[\\dA-PR-TZcf-nq-uy=><~]`,
   'g',
 );
+/** A sequence a text ends inside, before its final character: an introducer and what parameters follow it. */
+// oxlint-disable-next-line no-control-regex -- the control characters are the point
+const UNFINISHED_CONTROL = /[\u001B\u009B][[\]()#;?]*(?:\d{1,4}(?:[;:]\d{0,4})*)?$/;
 
 /**
  * Text arriving in pieces, as whole lines with terminal controls stripped,
@@ -651,6 +659,8 @@ const TERMINAL_CONTROL = new RegExp(
  */
 class StrippedLines {
   private partial = '';
+  /** Whether stripping left part of a sequence in the text: an OSC sequence it could not strip whole (`OSC_LONGEST`), or an introducer it does not know. */
+  unstripped = false;
 
   push(text: string): string {
     const joined = this.partial + text;
@@ -659,34 +669,41 @@ class StrippedLines {
     const release = releasable(joined, whole);
     this.partial = joined.slice(release);
     if (release === 0) return '';
-    return `${stripped(joined.slice(0, release - lineBreakBefore(joined, release)))}\n`;
+    return `${this.strip(joined.slice(0, release - lineBreakBefore(joined, release)))}\n`;
   }
 
   /**
    * The unfinished line as it stands, where the read stops partway into the
    * log: no more of it will be read. A sequence still open there may close
    * past the stop and take everything after its introducer with it, so the
-   * text is cut short at the introducer.
+   * text is cut short at the introducer, as it is at a sequence the stop
+   * falls inside before its final character.
    */
   cut(): string {
     const open = oscSpans(this.partial).find(([, end]) => end === Infinity)?.[0];
-    const rest = stripped(open === undefined ? this.partial : this.partial.slice(0, open));
+    const rest = this.strip((open === undefined ? this.partial : this.partial.slice(0, open)).replace(UNFINISHED_CONTROL, ''));
     this.partial = '';
     return rest;
   }
 
   /** What is left once nothing more follows, the unfinished line included. */
   end(text: string): string {
-    const rest = stripped(this.partial + text);
+    const rest = this.strip(this.partial + text);
     this.partial = '';
     return rest;
   }
-}
 
-/** `text` with terminal controls stripped as one string (`TERMINAL_CONTROL`), then every line break written as `\n`. */
-function stripped(text: string): string {
-  const plain = text.includes('\u001b') || text.includes('\u009b') ? text.replace(TERMINAL_CONTROL, '') : text;
-  return plain.split(LINE_BREAK).join('\n');
+  /** `text` with terminal controls stripped as one string (`TERMINAL_CONTROL`), then every line break written as `\n`. */
+  private strip(text: string): string {
+    if (!text.includes('\u001b') && !text.includes('\u009b')) return text.split(LINE_BREAK).join('\n');
+    const plain = text.replace(TERMINAL_CONTROL, (sequence) => {
+      // An OSC sequence taken out short of a terminator, past `OSC_LONGEST` or never ended, leaves its payload in the text.
+      if (sequence.startsWith('\u001b]') && !OSC_TERMINATORS.some((terminator) => sequence.endsWith(terminator))) this.unstripped = true;
+      return '';
+    });
+    if (plain.includes('\u001b') || plain.includes('\u009b')) this.unstripped = true;
+    return plain.split(LINE_BREAK).join('\n');
+  }
 }
 
 /**
