@@ -69,6 +69,8 @@ interface CreatedTab {
 
 export class BidiSurface implements EngineDisposable {
   private userContext: string | undefined;
+  /** Created user context whose initial `setViewport` is still in flight; tracked for teardown without exposing an unsized context to `requireUserContext()`. */
+  private pendingUserContext: string | undefined;
   /** User-context replacement currently in flight (`clearState` / `setStorage`), so `resize` waits for the new context instead of failing mid-swap. */
   private replacing: Promise<void> | undefined;
   private readonly tabs = new TabSet();
@@ -121,8 +123,9 @@ export class BidiSurface implements EngineDisposable {
     if (this.closed) return;
     this.closed = true;
     this.generation += 1;
-    const userContext = this.userContext;
+    const userContext = this.userContext ?? this.pendingUserContext;
     this.userContext = undefined;
+    this.pendingUserContext = undefined;
     this.tabs.endAttempt();
     this.ownContexts.clear();
     this.dialogs.close();
@@ -268,14 +271,23 @@ export class BidiSurface implements EngineDisposable {
   private async openUserContext(generation: number): Promise<void> {
     if (generation !== this.generation || this.closed) throw superseded();
     const userContext = await this.worker.createUserContext();
+    if (generation !== this.generation || this.closed) {
+      await this.worker.removeUserContext(userContext).catch(() => undefined);
+      throw superseded();
+    }
+    // Tracked for teardown while sizing is in flight, without exposing an unsized context to `requireUserContext()`.
+    this.pendingUserContext = userContext;
     try {
-      if (generation !== this.generation || this.closed) throw superseded();
       await this.sizeUserContext(userContext, this.viewport);
       if (generation !== this.generation || this.closed) throw superseded();
     } catch (cause) {
-      await this.worker.removeUserContext(userContext).catch(() => undefined);
+      if (this.pendingUserContext === userContext) {
+        this.pendingUserContext = undefined;
+        await this.worker.removeUserContext(userContext).catch(() => undefined);
+      }
       throw cause;
     }
+    this.pendingUserContext = undefined;
     // From here the context is sized and owned by the surface: whoever takes over removes it.
     this.userContext = userContext;
     const tab = await this.newTab(generation);
@@ -349,10 +361,11 @@ export class BidiSurface implements EngineDisposable {
     // A handle that closed opens nothing again, however long the caller waited before it asked (`setStorage` reads its Blob first).
     if (this.closed) return Promise.reject(invalidState('the browser context has closed'));
     const generation = (this.generation += 1);
-    const old = this.userContext;
+    const old = this.userContext ?? this.pendingUserContext;
     this.tabs.dropAll();
     this.ownContexts.clear();
     this.userContext = undefined;
+    this.pendingUserContext = undefined;
     const work = (async () => {
       // A removal that fails stays in the worker's list, which the next teardown asks again.
       if (old !== undefined) await this.worker.removeUserContext(old).catch(() => undefined);

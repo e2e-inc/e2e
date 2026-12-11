@@ -448,6 +448,24 @@ describe('BidiSurface budgets', () => {
     // Subsequent tab creation cannot reuse the unsized context.
     await expect(surface.openTab(operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
   });
+
+  it('removes the created user context if open is cancelled while setViewport is still pending', async () => {
+    const fake = fakeBrowser();
+    const worker = await startedWorker(fake);
+    const stalled = deferred<Answer>();
+    fake.answers.set('browsingContext.setViewport', () => stalled.promise);
+    const controller = new AbortController();
+    const opening = worker.openSurface(listening(undefined, { signal: controller.signal }));
+    await vi.waitFor(() => expect(fake.calls('browsingContext.setViewport')).toHaveLength(1));
+    controller.abort(new Error('cancelled'));
+    await expect(opening).rejects.toMatchObject({ code: 'CANCELLED' });
+    // Even while `setViewport` never resolves, teardown removes the created user context.
+    expect(fake.calls('browser.removeUserContext').map((each) => each.params['userContext'])).toEqual(['uc1']);
+    // Resolving the stale `setViewport` later does not double-remove the context.
+    stalled.resolve({ result: {} });
+    await Promise.resolve();
+    expect(fake.calls('browser.removeUserContext')).toHaveLength(1);
+  });
 });
 
 describe('BidiSurface history', () => {
