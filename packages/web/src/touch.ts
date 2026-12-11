@@ -1,12 +1,11 @@
 /**
  * Touch input helpers for `web({ touchscreen: true })`: zero-input
- * visible-point actionability checks (including ARIA disabled, slotted and
- * recorded closed shadow DOM, and transformed ancestor-frame overlays),
- * multi-tap at one resolved point, press-and-hold, touch drags, and settled
- * touch swipes via CDP `Input.dispatchTouchEvent`. Every gesture cancels its
- * active touch point on error/abort and turns post-dispatch failures into
- * non-retryable `ACTION_MAY_HAVE_COMMITTED` so the runner never replays
- * committed touches.
+ * actionability checks (Playwright visibility/enabledness/stability plus
+ * ancestor overflow clipping, fixed-bar scroll retries, and 3D/perspective
+ * ancestor-frame hit-testing), multi-tap, press-and-hold, touch drags, and
+ * settled touch swipes via CDP `Input.dispatchTouchEvent`. Every gesture
+ * cancels its active touch point on error/abort and turns post-dispatch
+ * failures into non-retryable `ACTION_MAY_HAVE_COMMITTED`.
  */
 
 import { setTimeout } from 'node:timers/promises';
@@ -34,12 +33,18 @@ import {
 const DEFAULT_TOUCH_STEPS = 8;
 
 /** Minimum pixel travel needed for Chromium to recognize a pan instead of a tap. */
-const MIN_TOUCH_SWIPE_PX = 12;
+const MIN_TOUCH_SWIPE_PX = 16;
 
 /** Pause at the final swipe point before lifting so Chromium does not fling after return. */
 const SWIPE_SETTLE_MS = 60;
 
-/** Canonical modifier names tracked across `context.keyboard.down` / `up` / `press` matching Playwright's modifier bitmask so gesture modifiers preserve caller-held keys. */
+/** Scroll alignments tried when bringing a target or ancestor frame clear of a covering bar. */
+type ScrollBlock = 'nearest' | 'center' | 'end' | 'start';
+
+/** Scroll alignments tried on retries when an overlay covers the target at its initial scroll position. */
+const RETRY_SCROLL_BLOCKS: readonly ScrollBlock[] = ['center', 'end', 'start'];
+
+/** Canonical modifier names tracked across keyboard down/up/press calls matching Playwright's modifier bitmask. */
 type CanonicalModifier = 'Shift' | 'Control' | 'Alt' | 'Meta';
 
 const HELD_BY_CALLER = new WeakMap<Page, Set<CanonicalModifier>>();
@@ -69,7 +74,7 @@ function canonicalModifier(key: string): CanonicalModifier | undefined {
   }
 }
 
-/** Records a caller's `context.keyboard.down`, `up`, or `press` call (including chords like `Shift+a`) matching Playwright's modifier mask. */
+/** Records a caller's keyboard down, up, or press call (including chords like `Shift+a`) matching Playwright's modifier mask. */
 export function noteCallerKey(page: Page, key: string, down: boolean): void {
   const tokens = !down && key.includes('+') ? key.split('+') : [key];
   let set = HELD_BY_CALLER.get(page);
@@ -93,46 +98,88 @@ function touchSwipeRatio(momentum: Momentum): number {
   return momentum === 'fast' ? 0.85 : momentum === 'slow' ? 0.35 : 0.6;
 }
 
+interface ClipBox {
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+}
+
 type FramePointResult =
   | {
       readonly ok: true;
       readonly x: number;
       readonly y: number;
+      readonly rect?: ClipBox;
       readonly endX?: number;
       readonly endY?: number;
     }
-  | { readonly ok: false; readonly reason: string; readonly detached?: boolean };
+  | { readonly ok: false; readonly reason: string; readonly detached?: boolean; readonly intercepted?: boolean };
 
 /**
- * Page-side: optionally scrolls `element` minimally into view, picks one
- * visible point (or the actual swipe start/end points when `swipe` is set),
- * and hit-tests through open and recorded closed shadow roots and slots to
- * verify no overlay intercepts pointer events. Sends no mouse or touch input.
+ * Page-side: optionally scrolls `element` to clear a covering bar, clips its
+ * visible box against every ancestor overflow container and the viewport,
+ * picks one visible point (or the swipe start/end points), and hit-tests
+ * through open and recorded closed shadow roots and slots. Sends no input.
  */
 function visiblePointInFrame(
   element: Element,
   args: {
     readonly position: { readonly x: number; readonly y: number } | null;
-    readonly scroll: boolean;
+    readonly scrollBlock: 'nearest' | 'center' | 'end' | 'start' | null;
     readonly swipe: { readonly direction: ScrollDirection; readonly ratio: number; readonly minPx: number } | null;
   },
 ): FramePointResult {
   if (!element.isConnected) return { ok: false, reason: 'element is detached', detached: true };
 
-  if (args.scroll) element.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  const box = element.getBoundingClientRect();
+  if (args.scrollBlock !== null) {
+    element.scrollIntoView({ block: args.scrollBlock, inline: args.scrollBlock, behavior: 'instant' });
+  }
+
+  const parentStep = (node: Node): Node | null =>
+    (node instanceof Element ? node.assignedSlot : null) ??
+    node.parentNode ??
+    (node instanceof ShadowRoot ? node.host : null);
+
+  // Intersect the viewport with every ancestor container that clips overflow.
   const vw = window.innerWidth;
   const vh = window.innerHeight;
+  let clipLeft = 0;
+  let clipTop = 0;
+  let clipRight = vw;
+  let clipBottom = vh;
+  let curPos = getComputedStyle(element).position;
+  for (let node: Node | null = parentStep(element); node !== null && curPos !== 'fixed'; node = parentStep(node)) {
+    if (!(node instanceof Element)) continue;
+    const cs = getComputedStyle(node);
+    if (curPos !== 'absolute' || cs.position !== 'static') {
+      if (node !== document.documentElement && node !== document.body) {
+        const inner = node.getBoundingClientRect();
+        if (cs.overflowX !== 'visible') {
+          clipLeft = Math.max(clipLeft, inner.left + node.clientLeft);
+          clipRight = Math.min(clipRight, inner.left + node.clientLeft + node.clientWidth);
+        }
+        if (cs.overflowY !== 'visible') {
+          clipTop = Math.max(clipTop, inner.top + node.clientTop);
+          clipBottom = Math.min(clipBottom, inner.top + node.clientTop + node.clientHeight);
+        }
+      }
+      curPos = cs.position;
+    }
+  }
+
+  const box = element.getBoundingClientRect();
   let x: number | undefined;
   let y: number | undefined;
+  let chosenRect: ClipBox | undefined;
   let endX: number | undefined;
   let endY: number | undefined;
 
   if (args.swipe !== null) {
-    const left = Math.max(0, box.left);
-    const top = Math.max(0, box.top);
-    const right = Math.min(vw, box.right);
-    const bottom = Math.min(vh, box.bottom);
+    const left = Math.max(clipLeft, box.left);
+    const top = Math.max(clipTop, box.top);
+    const right = Math.min(clipRight, box.right);
+    const bottom = Math.min(clipBottom, box.bottom);
     const width = Math.max(0, right - left);
     const height = Math.max(0, bottom - top);
     const vertical = args.swipe.direction === 'up' || args.swipe.direction === 'down';
@@ -172,28 +219,40 @@ function visiblePointInFrame(
   } else if (args.position !== null) {
     const px = Math.floor(box.left + args.position.x);
     const py = Math.floor(box.top + args.position.y);
-    if (px >= 0 && px < vw && py >= 0 && py < vh) {
+    if (px >= clipLeft && px < clipRight && py >= clipTop && py < clipBottom) {
       x = px;
       y = py;
     }
   } else {
-    const rects = [...element.getClientRects()];
+    let rects = [...element.getClientRects()];
+    if (rects.length === 0 && getComputedStyle(element).display === 'contents') {
+      const descendants: DOMRect[] = [];
+      for (const child of element.querySelectorAll('*')) {
+        const childStyle = getComputedStyle(child);
+        if (childStyle.visibility === 'hidden' || childStyle.display === 'none') continue;
+        descendants.push(...child.getClientRects());
+      }
+      rects = descendants;
+    }
     if (rects.length === 0) return { ok: false, reason: 'element is not visible' };
     for (const rect of rects) {
-      const left = Math.max(0, rect.left);
-      const top = Math.max(0, rect.top);
-      const right = Math.min(vw, rect.right);
-      const bottom = Math.min(vh, rect.bottom);
+      const left = Math.max(clipLeft, rect.left);
+      const top = Math.max(clipTop, rect.top);
+      const right = Math.min(clipRight, rect.right);
+      const bottom = Math.min(clipBottom, rect.bottom);
       if (right - left >= 1 && bottom - top >= 1) {
         // Floor rather than round so a 1 px target at [99, 100) stays at 99 instead of spilling onto 100.
         x = Math.floor((left + right) / 2);
         y = Math.floor((top + bottom) / 2);
+        chosenRect = { left, top, right, bottom };
         break;
       }
     }
   }
 
-  if (x === undefined || y === undefined) return { ok: false, reason: 'element is outside of the viewport' };
+  if (x === undefined || y === undefined) {
+    return { ok: false, reason: 'element is outside of the viewport', intercepted: true };
+  }
 
   const closed: WeakMap<Element, ShadowRoot> | undefined = Reflect.get(globalThis, Symbol.for('e2e.closedShadowRoots'));
   let hit: Element | null = document.elementFromPoint(x, y);
@@ -207,51 +266,92 @@ function visiblePointInFrame(
   let cur: Node | null = hit;
   while (cur !== null) {
     if (cur === element) {
-      return endX !== undefined && endY !== undefined ? { ok: true, x, y, endX, endY } : { ok: true, x, y };
+      return {
+        ok: true,
+        x,
+        y,
+        ...(chosenRect === undefined ? {} : { rect: chosenRect }),
+        ...(endX !== undefined && endY !== undefined ? { endX, endY } : {}),
+      };
     }
-    cur = (cur instanceof Element ? cur.assignedSlot : null) ?? cur.parentNode ?? (cur instanceof ShadowRoot ? cur.host : null);
+    cur = parentStep(cur);
   }
   const blocker = hit === null ? 'another element' : `<${hit.tagName.toLowerCase()}>`;
-  return { ok: false, reason: `${blocker} intercepts pointer events` };
+  return { ok: false, reason: `${blocker} intercepts pointer events`, intercepted: true };
 }
 
 /**
- * Page-side: maps a point (and optional swipe end point) from an `<iframe>`'s
- * content viewport into its parent frame's viewport — accounting for CSS
- * `zoom`, `rotate`, `scale`, and `transform` across shadow boundaries — and
- * verifies no overlay in the parent document intercepts the mapped start point.
+ * Page-side: maps a point or clipped target rect (and optional swipe end point)
+ * from an `<iframe>`'s content viewport into its parent frame's viewport —
+ * accounting for ancestor `perspective`, CSS `zoom`, `rotate`, `scale`, and
+ * `transform` across shadow/slot boundaries with homogeneous `/ w` projection —
+ * clips projected target rects to the parent viewport, and verifies no overlay
+ * in the parent document intercepts the mapped point.
  */
 function hitTestFrameInParent(
   frameElement: Element,
   args: {
     readonly x: number;
     readonly y: number;
+    readonly rect?: ClipBox;
     readonly endX?: number;
     readonly endY?: number;
+    readonly scrollBlock: 'nearest' | 'center' | 'end' | 'start' | null;
   },
-):
-  | { readonly ok: true; readonly x: number; readonly y: number; readonly endX?: number; readonly endY?: number }
-  | { readonly ok: false; readonly reason: string; readonly detached?: boolean } {
+): FramePointResult {
   if (!frameElement.isConnected) return { ok: false, reason: 'frame is detached', detached: true };
+  if (args.scrollBlock !== null) {
+    frameElement.scrollIntoView({ block: args.scrollBlock, inline: args.scrollBlock, behavior: 'instant' });
+  }
   const parentStep = (node: Node): Node | null =>
     (node instanceof Element ? node.assignedSlot : null) ??
     node.parentNode ??
     (node instanceof ShadowRoot ? node.host : null);
 
+  const parseOrigin = (str: string, refW: number, refH: number): [number, number, number] => {
+    const parts = str.trim().split(/\s+/);
+    const parse = (tok: string | undefined, ref: number): number => {
+      if (tok === undefined || tok === '') return 0;
+      return tok.endsWith('%') ? (Number.parseFloat(tok) / 100) * ref : Number.parseFloat(tok) || 0;
+    };
+    return [parse(parts[0], refW), parse(parts[1], refH), parse(parts[2], 0)];
+  };
+
   const style = getComputedStyle(frameElement);
   const offsetX = frameElement.clientLeft + (Number.parseFloat(style.paddingLeft) || 0);
   const offsetY = frameElement.clientTop + (Number.parseFloat(style.paddingTop) || 0);
 
-  // Build the cumulative transform/zoom matrix from root down to `frameElement`,
-  // crossing slots and shadow hosts. Pure `translate` cancels out when anchoring
-  // to `getBoundingClientRect()` (and may hold `%` that `DOMMatrix` rejects).
+  // Build the cumulative 3D transform/zoom/perspective matrix from outermost
+  // ancestor down to `frameElement`, crossing slots and shadow hosts.
   const chain: Element[] = [];
   for (let node: Node | null = frameElement; node !== null; node = parentStep(node)) {
     if (node instanceof Element) chain.push(node);
   }
   let matrix = new DOMMatrix();
   for (let i = chain.length - 1; i >= 0; i -= 1) {
-    const cs = getComputedStyle(chain[i]!);
+    const el = chain[i]!;
+    const elHtml = el as HTMLElement;
+    const cs = getComputedStyle(el);
+    const parent = i + 1 < chain.length ? chain[i + 1]! : null;
+    if (parent !== null) {
+      const pcs = getComputedStyle(parent);
+      if (pcs.perspective && pcs.perspective !== 'none') {
+        const pVal = Number.parseFloat(pcs.perspective);
+        if (Number.isFinite(pVal) && pVal > 0) {
+          const parentHtml = parent as HTMLElement;
+          const [pox, poy] = parseOrigin(pcs.perspectiveOrigin, parentHtml.offsetWidth || 0, parentHtml.offsetHeight || 0);
+          const relLeft = elHtml.offsetParent === parent ? elHtml.offsetLeft : elHtml.offsetLeft - parentHtml.offsetLeft;
+          const relTop = elHtml.offsetParent === parent ? elHtml.offsetTop : elHtml.offsetTop - parentHtml.offsetTop;
+          const ox = pox - relLeft;
+          const oy = poy - relTop;
+          const pm = new DOMMatrix()
+            .translate(ox, oy)
+            .multiply(new DOMMatrix(`perspective(${pVal}px)`))
+            .translate(-ox, -oy);
+          matrix = matrix.multiply(pm);
+        }
+      }
+    }
     const zoom = Number.parseFloat(cs.zoom);
     if (Number.isFinite(zoom) && zoom > 0 && zoom !== 1) matrix = matrix.scale(zoom, zoom);
     const parts: string[] = [];
@@ -268,31 +368,87 @@ function hitTestFrameInParent(
       parts.push(vals.length === 3 ? `scale3d(${vals.join(', ')})` : `scale(${vals.join(', ')})`);
     }
     if (cs.transform && cs.transform !== 'none') parts.push(cs.transform);
-    if (parts.length > 0) matrix = matrix.multiply(new DOMMatrix(parts.join(' ')));
+    if (parts.length > 0) {
+      const [tox, toy, toz] = parseOrigin(cs.transformOrigin, elHtml.offsetWidth || 0, elHtml.offsetHeight || 0);
+      const lm = new DOMMatrix()
+        .translate(tox, toy, toz)
+        .multiply(new DOMMatrix(parts.join(' ')))
+        .translate(-tox, -toy, -toz);
+      matrix = matrix.multiply(lm);
+    }
   }
-  const elHtml = frameElement as HTMLElement;
-  const w = elHtml.offsetWidth;
-  const h = elHtml.offsetHeight;
-  const corners = [
-    matrix.transformPoint(new DOMPoint(0, 0)),
-    matrix.transformPoint(new DOMPoint(w, 0)),
-    matrix.transformPoint(new DOMPoint(0, h)),
-    matrix.transformPoint(new DOMPoint(w, h)),
-  ];
+
+  const project = (px: number, py: number): { readonly x: number; readonly y: number } => {
+    const p = matrix.transformPoint(new DOMPoint(px, py, 0, 1));
+    return p.w !== 0 ? { x: p.x / p.w, y: p.y / p.w } : { x: p.x, y: p.y };
+  };
+
+  const frameHtml = frameElement as HTMLElement;
+  const w = frameHtml.offsetWidth;
+  const h = frameHtml.offsetHeight;
+  const corners = [project(0, 0), project(w, 0), project(0, h), project(w, h)];
   const minX = Math.min(...corners.map((c) => c.x));
   const minY = Math.min(...corners.map((c) => c.y));
   const rect = frameElement.getBoundingClientRect();
   const mapPoint = (cx: number, cy: number): { readonly x: number; readonly y: number } => {
-    const mapped = matrix.transformPoint(new DOMPoint(offsetX + cx, offsetY + cy));
+    const mapped = project(offsetX + cx, offsetY + cy);
     return { x: rect.left + (mapped.x - minX), y: rect.top + (mapped.y - minY) };
   };
 
-  const mappedStart = mapPoint(args.x, args.y);
-  const mappedEnd = args.endX !== undefined && args.endY !== undefined ? mapPoint(args.endX, args.endY) : undefined;
-  const px = Math.floor(mappedStart.x);
-  const py = Math.floor(mappedStart.y);
+  let px: number;
+  let py: number;
+  let nextRect: ClipBox | undefined;
+  let mappedEnd: { readonly x: number; readonly y: number } | undefined;
+
+  if (args.rect !== undefined) {
+    // Project the target's 4 corners and clip the quad to the parent viewport
+    // (Sutherland-Hodgman), so perspective-rotated targets whose unclipped
+    // center falls off-screen still resolve to their visible on-screen center.
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    type Pt = { readonly x: number; readonly y: number };
+    const clipEdge = (poly: readonly Pt[], inside: (p: Pt) => boolean, intersect: (a: Pt, b: Pt) => Pt): Pt[] => {
+      const out: Pt[] = [];
+      for (let i = 0; i < poly.length; i += 1) {
+        const a = poly[i]!;
+        const b = poly[(i + 1) % poly.length]!;
+        const aIn = inside(a);
+        const bIn = inside(b);
+        if (aIn) out.push(a);
+        if (aIn !== bIn) out.push(intersect(a, b));
+      }
+      return out;
+    };
+    let poly: Pt[] = [
+      mapPoint(args.rect.left, args.rect.top),
+      mapPoint(args.rect.right, args.rect.top),
+      mapPoint(args.rect.right, args.rect.bottom),
+      mapPoint(args.rect.left, args.rect.bottom),
+    ];
+    poly = clipEdge(poly, (p) => p.x >= 0, (a, b) => ({ x: 0, y: a.y + ((b.y - a.y) * (0 - a.x)) / (b.x - a.x) }));
+    poly = clipEdge(poly, (p) => p.x <= vw, (a, b) => ({ x: vw, y: a.y + ((b.y - a.y) * (vw - a.x)) / (b.x - a.x) }));
+    poly = clipEdge(poly, (p) => p.y >= 0, (a, b) => ({ x: a.x + ((b.x - a.x) * (0 - a.y)) / (b.y - a.y), y: 0 }));
+    poly = clipEdge(poly, (p) => p.y <= vh, (a, b) => ({ x: a.x + ((b.x - a.x) * (vh - a.y)) / (b.y - a.y), y: vh }));
+    if (poly.length < 3) return { ok: false, reason: 'element is outside of the viewport', intercepted: true };
+    const cx = poly.reduce((sum, p) => sum + p.x, 0) / poly.length;
+    const cy = poly.reduce((sum, p) => sum + p.y, 0) / poly.length;
+    px = Math.floor(cx);
+    py = Math.floor(cy);
+    nextRect = {
+      left: Math.min(...poly.map((p) => p.x)),
+      top: Math.min(...poly.map((p) => p.y)),
+      right: Math.max(...poly.map((p) => p.x)),
+      bottom: Math.max(...poly.map((p) => p.y)),
+    };
+  } else {
+    const mappedStart = mapPoint(args.x, args.y);
+    mappedEnd = args.endX !== undefined && args.endY !== undefined ? mapPoint(args.endX, args.endY) : undefined;
+    px = Math.floor(mappedStart.x);
+    py = Math.floor(mappedStart.y);
+  }
+
   if (px < 0 || px >= window.innerWidth || py < 0 || py >= window.innerHeight) {
-    return { ok: false, reason: 'element is outside of the viewport' };
+    return { ok: false, reason: 'element is outside of the viewport', intercepted: true };
   }
   const closed: WeakMap<Element, ShadowRoot> | undefined = Reflect.get(globalThis, Symbol.for('e2e.closedShadowRoots'));
   let hit: Element | null = document.elementFromPoint(px, py);
@@ -306,21 +462,44 @@ function hitTestFrameInParent(
   let cur: Node | null = hit;
   while (cur !== null) {
     if (cur === frameElement) {
-      return mappedEnd === undefined
-        ? { ok: true, x: px, y: py }
-        : { ok: true, x: px, y: py, endX: mappedEnd.x, endY: mappedEnd.y };
+      return {
+        ok: true,
+        x: px,
+        y: py,
+        ...(nextRect === undefined ? {} : { rect: nextRect }),
+        ...(mappedEnd === undefined ? {} : { endX: mappedEnd.x, endY: mappedEnd.y }),
+      };
     }
     cur = parentStep(cur);
   }
   const blocker = hit === null ? 'another element' : `<${hit.tagName.toLowerCase()}>`;
-  return { ok: false, reason: `${blocker} intercepts pointer events` };
+  return { ok: false, reason: `${blocker} intercepts pointer events`, intercepted: true };
+}
+
+/** Scrolls every ancestor `<iframe>` of `handle` into view (outermost first) so off-screen cross-origin frames unthrottle before stability checks. */
+async function scrollAncestorFramesIntoView(handle: ElementHandle<Element>): Promise<void> {
+  const frames: ElementHandle<Node>[] = [];
+  try {
+    let frame = await handle.ownerFrame();
+    while (frame !== null && frame.parentFrame() !== null) {
+      frames.push(await frame.frameElement());
+      frame = frame.parentFrame();
+    }
+    for (let i = frames.length - 1; i >= 0; i -= 1) {
+      await frames[i]!.evaluate((node) => {
+        if (node instanceof Element) node.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+      }).catch(() => undefined);
+    }
+  } finally {
+    for (const fe of frames) void fe.dispose().catch(() => undefined);
+  }
 }
 
 /**
- * Waits until `target` (or `label` when provided) is visible, enabled (when
- * required), and unobstructed in its own document and every ancestor document,
- * then returns the verified top-page viewport point without sending any mouse
- * or touch input.
+ * Waits until `target` (or `label` when provided) is visible, stable, enabled
+ * (when required), and unobstructed in its own document and every ancestor
+ * document, then returns the verified top-page viewport point without sending
+ * any mouse or touch input.
  */
 export async function resolveActionableTouchPoint(
   target: ActionTarget,
@@ -337,24 +516,23 @@ export async function resolveActionableTouchPoint(
 ): Promise<{ readonly page: Page; readonly point: ViewportPoint; readonly end?: ViewportPoint }> {
   const remaining = (): number => Math.max(1, deadline.remaining());
   const requireEnabled = options.requireEnabled ?? true;
-  const args = {
-    position: options.position ?? null,
-    scroll: options.scroll ?? true,
-    swipe: options.swipe === undefined
-      ? null
-      : { direction: options.swipe.direction, ratio: touchSwipeRatio(options.swipe.momentum), minPx: MIN_TOUCH_SWIPE_PX },
-  };
+  const allowScroll = options.scroll ?? true;
+  const swipeArg = options.swipe === undefined
+    ? null
+    : { direction: options.swipe.direction, ratio: touchSwipeRatio(options.swipe.momentum), minPx: MIN_TOUCH_SWIPE_PX };
   let lastReason = 'element is not actionable';
   let resolvedPoint: ViewportPoint | undefined;
   let resolvedEnd: ViewportPoint | undefined;
-  let firstRead = true;
+  let attempt = 0;
+  let needsRetryScroll = false;
+  let retryScrollIndex = 0;
   await pollCondition({
     deadline,
     signal,
     negated: false,
     evaluate: async () => {
-      const first = firstRead;
-      firstRead = false;
+      const first = attempt === 0;
+      attempt += 1;
       let ownedHandle: ElementHandle<Element> | undefined;
       try {
         const handle: ElementHandle<Element> =
@@ -363,19 +541,44 @@ export async function resolveActionableTouchPoint(
             : target.kind === 'element'
               ? target.element
               : (ownedHandle = await target.locator.elementHandle({ timeout: remaining() }));
+        // Scroll ancestor iframes into view before waiting for stability so
+        // Chromium unthrottles animation frames in off-screen cross-origin frames.
+        if (allowScroll && first) {
+          await scrollAncestorFramesIntoView(handle);
+        }
+        if (!(await handle.isVisible())) {
+          lastReason = 'element is not visible';
+          return undefined;
+        }
         await handle.waitForElementState('stable', { timeout: remaining() });
+        if (!(await handle.isVisible())) {
+          lastReason = 'element is not visible';
+          return undefined;
+        }
         if (requireEnabled && !(await handle.isEnabled())) {
           lastReason = 'element is not enabled';
           return undefined;
         }
-        const result = await handle.evaluate(visiblePointInFrame, args);
+        const scrollBlock: ScrollBlock | null =
+          !allowScroll
+            ? null
+            : needsRetryScroll
+              ? RETRY_SCROLL_BLOCKS[retryScrollIndex++ % RETRY_SCROLL_BLOCKS.length]!
+              : 'nearest';
+        const result = await handle.evaluate(visiblePointInFrame, {
+          position: options.position ?? null,
+          scrollBlock,
+          swipe: swipeArg,
+        });
         if (!result.ok) {
           if (result.detached === true) throw new EngineError('NODE_STALE', result.reason, { retryable: true });
+          needsRetryScroll = result.intercepted === true;
           lastReason = result.reason;
           return undefined;
         }
         let x = result.x;
         let y = result.y;
+        let activeRect = result.rect;
         let endX = result.endX;
         let endY = result.endY;
         let frame = await handle.ownerFrame();
@@ -385,15 +588,19 @@ export async function resolveActionableTouchPoint(
             const parentHit = await iframeEl.evaluate(hitTestFrameInParent, {
               x,
               y,
+              ...(activeRect === undefined ? {} : { rect: activeRect }),
               ...(endX === undefined || endY === undefined ? {} : { endX, endY }),
+              scrollBlock,
             });
             if (!parentHit.ok) {
               if (parentHit.detached === true) throw new EngineError('NODE_STALE', parentHit.reason, { retryable: true });
+              needsRetryScroll = parentHit.intercepted === true;
               lastReason = parentHit.reason;
               return undefined;
             }
             x = parentHit.x;
             y = parentHit.y;
+            activeRect = parentHit.rect;
             endX = parentHit.endX;
             endY = parentHit.endY;
           } finally {
@@ -487,10 +694,12 @@ async function awaitSwipeFrame(page: Page, signal?: AbortSignal): Promise<void> 
 }
 
 /**
- * Holds any requested `modifiers` that the caller is not already holding via
- * `context.keyboard.down`, and releases only the keys this call pressed.
+ * Matches Playwright's `keyboard.ensureModifiers(modifiers)`: while `fn` runs,
+ * holds exactly `modifiers` by temporarily lifting any unrelated caller-held
+ * modifiers and pressing any missing requested modifiers, then restores the
+ * caller's modifier state afterward.
  */
-async function withHeldModifiers<T>(
+export async function withHeldModifiers<T>(
   page: Page,
   modifiers: readonly KeyModifier[] | undefined,
   verb: string,
@@ -500,14 +709,25 @@ async function withHeldModifiers<T>(
   signal?.throwIfAborted();
   if (modifiers === undefined || modifiers.length === 0) return fn();
   const alreadyHeld = HELD_BY_CALLER.get(page);
+  const wantedCanonical = new Set<CanonicalModifier>();
+  for (const modifier of modifiers) {
+    const canonical = canonicalModifier(modifier);
+    if (canonical !== undefined) wantedCanonical.add(canonical);
+  }
+  const toRelease = alreadyHeld === undefined ? [] : [...alreadyHeld].filter((mod) => !wantedCanonical.has(mod));
   const toPress = modifiers.filter((modifier) => {
     const canonical = canonicalModifier(modifier);
     return canonical === undefined || !(alreadyHeld?.has(canonical) ?? false);
   });
-  if (toPress.length === 0) return fn();
+  if (toRelease.length === 0 && toPress.length === 0) return fn();
+  const released: CanonicalModifier[] = [];
   const pressed: KeyModifier[] = [];
   let result: T;
   try {
+    for (const modifier of toRelease) {
+      await page.keyboard.up(modifier);
+      released.push(modifier);
+    }
     for (const modifier of toPress) {
       await page.keyboard.down(modifier);
       pressed.push(modifier);
@@ -515,18 +735,24 @@ async function withHeldModifiers<T>(
     result = await fn();
   } catch (cause) {
     for (const modifier of pressed.toReversed()) await page.keyboard.up(modifier).catch(() => undefined);
+    for (const modifier of released) await page.keyboard.down(modifier).catch(() => undefined);
     throw cause;
   }
   const failures: unknown[] = [];
-  for (const modifier of pressed.toReversed()) await page.keyboard.up(modifier).catch((cause: unknown) => { failures.push(cause); });
+  for (const modifier of pressed.toReversed()) {
+    await page.keyboard.up(modifier).catch((cause: unknown) => { failures.push(cause); });
+  }
+  for (const modifier of released) {
+    await page.keyboard.down(modifier).catch((cause: unknown) => { failures.push(cause); });
+  }
   if (failures.length > 0) throw postDispatchError(verb, failures[0], signal);
   return result;
 }
 
 /**
- * Sends `count` touch taps at one fixed viewport point. Once the first tap
- * lands, any failure surfaces as non-retryable `ACTION_MAY_HAVE_COMMITTED` so
- * the runner never replays the gesture.
+ * Sends `count` touch taps at one fixed viewport point. Any failure inside
+ * `touchscreen.tap` surfaces as non-retryable `ACTION_MAY_HAVE_COMMITTED` so
+ * the runner never replays a committed touch and closing tabs succeed cleanly.
  */
 export async function tapTouchPoints(
   page: Page,
@@ -542,7 +768,6 @@ export async function tapTouchPoints(
       try {
         await page.touchscreen.tap(point.x, point.y);
       } catch (cause) {
-        if (i === 0) throw cause;
         throw postDispatchError(verb, cause, options.signal);
       }
     }

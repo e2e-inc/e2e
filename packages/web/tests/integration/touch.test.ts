@@ -87,13 +87,41 @@ const ROUTES: Record<string, string> = {
   </script>`,
   '/nav': '<a href="/slow">Next</a>',
   '/slow': '<h1>Next</h1>',
+  '/form-enter': `<!doctype html><form action="/next"><label>Password <input name="pw" value="abc"></label></form>`,
+  '/next': '<h1>Submitted</h1>',
+  '/short-swipe': `<!doctype html><style>body{margin:0;height:2000px}</style><button style="margin-top:100px;width:120px;height:24px">Short</button><script>
+    window.clicks = 0;
+    document.querySelector('button').addEventListener('click', () => { window.clicks += 1; });
+  </script>`,
+  '/popup-opener': `<!doctype html><button onclick="window.open('/popup-close', '_blank')">Open</button>`,
+  '/popup-close': `<!doctype html><button id="close-click" onclick="window.close()">CloseClick</button><button id="close-down" onpointerdown="window.close()">CloseDown</button>`,
+  '/overflow-clipped': `<!doctype html><style>body{margin:0}</style><div style="height:100px;overflow:auto"><button style="width:120px;height:400px">Clipped</button></div>${LISTEN}`,
+  '/iframe-perspective': `<!doctype html><style>body{margin:0}</style><div style="perspective:250px"><iframe style="border:0;width:240px;height:120px;transform:rotateY(45deg)" srcdoc="<style>body{margin:0;display:flex}</style><button style='width:100px;height:60px' onclick='window.hits=(window.hits||[]).concat(&quot;go&quot;)'>Go</button><button style='width:100px;height:60px' onclick='window.hits=(window.hits||[]).concat(&quot;other&quot;)'>Other</button>"></iframe></div>`,
+  '/fixed-header': `<!doctype html><style>body{margin:0;height:2000px}#bar{position:fixed;top:0;left:0;width:100%;height:85px;background:rgba(0,0,0,0.5)}#go{margin-top:300px;width:120px;height:40px}</style><div id="bar">Bar</div><button id="go">Go</button>${LISTEN}`,
+  '/shift-moves': `<!doctype html><style>body{margin:0}</style><button id="other" style="position:fixed;left:20px;top:20px;width:120px;height:60px">Other</button><button id="go" style="position:fixed;left:20px;top:20px;width:120px;height:60px">Go</button><script>
+    window.hits = [];
+    document.addEventListener('keydown', (e) => { if (e.key === 'Shift') document.getElementById('go').style.left = '220px'; });
+    for (const id of ['go', 'other']) {
+      document.getElementById(id).addEventListener('click', (e) => {
+        window.hits.push(id + (e.ctrlKey ? '+ctrl' : '') + (e.shiftKey ? '+shift' : ''));
+      });
+    }
+  </script>`,
+  '/visibility-edge': `<!doctype html><style>body{margin:0}</style><button style="display:contents"><span>Contents</span></button><button id="hidden-parent" style="visibility:hidden"><span style="visibility:visible">Inner</span></button>${LISTEN}`,
 };
 
 describe('web({ touchscreen })', () => {
   const server = createServer((request, response) => {
     void (async () => {
-      if (request.url === '/slow') await sleep(400);
-      const html = ROUTES[request.url ?? '/'];
+      const pathname = (request.url ?? '/').split('?')[0] ?? '/';
+      if (pathname === '/slow') await sleep(400);
+      if (pathname === '/iframe-below-fold') {
+        const port = (server.address() as { port: number }).port;
+        response.writeHead(200, { 'content-type': 'text/html' });
+        response.end(`<!doctype html><style>body{margin:0}</style><div style="height:1500px"></div><iframe src="http://localhost:${port}/iframe-child" style="border:0;width:200px;height:120px"></iframe>`);
+        return;
+      }
+      const html = ROUTES[pathname];
       response.writeHead(html === undefined ? 404 : 200, { 'content-type': 'text/html' });
       response.end(html ?? 'not found');
     })();
@@ -436,5 +464,75 @@ describe('web({ touchscreen })', () => {
     await session.app.open('/');
     await session.screen.getByRole('button', 'Go').tap();
     expect(await session.screen.evaluate<string[]>('window.events')).toEqual(['click']);
+  });
+
+  it('allows press(Enter) to submit a form and navigate on default and touchscreen targets', async () => {
+    for (const host of [defaultHost, touchHost]) {
+      await using session = await host.newSession();
+      await session.app.open('/form-enter');
+      await session.screen.getByLabel('Password').press('Enter');
+      await expect.poll(() => session.screen.url()).toContain('/next?pw=abc');
+    }
+  });
+
+  it('refuses short touch swipes below Chromium pan slop instead of clicking the control', async () => {
+    await using session = await touchHost.newSession();
+    await session.app.open('/short-swipe');
+    await expect(session.screen.getByRole('button', 'Short').swipe({ direction: 'down', timeout: 400 })).rejects.toMatchObject({
+      code: 'ACTION_FAILED',
+      message: expect.stringContaining('not enough visible room'),
+    });
+    expect(await session.screen.evaluate<number>('window.clicks')).toBe(0);
+  });
+
+  it('treats touch gestures that close their own popup tab as succeeded', async () => {
+    await using session = await touchHost.newSession();
+    await session.app.open('/popup-opener');
+    const popup1 = await session.context.waitForScreen(() => session.screen.getByRole('button', 'Open').tap());
+    await popup1.getByRole('button', 'CloseClick').doubleTap();
+
+    const popup2 = await session.context.waitForScreen(() => session.screen.getByRole('button', 'Open').tap());
+    await popup2.getByRole('button', 'CloseDown').longPress({ duration: 200 });
+  });
+
+  it('handles overflow-clipped targets, fixed headers, below-the-fold cross-origin iframes, perspective iframes, and visibility rules', async () => {
+    await using session = await touchHost.newSession();
+
+    await session.app.open('/overflow-clipped');
+    await session.screen.getByRole('button', 'Clipped').doubleTap();
+    expect(await session.screen.evaluate<string[]>('window.events')).toContain('dblclick');
+    await session.screen.getByRole('button', 'Clipped').longPress({ duration: 100 });
+
+    await session.app.open('/fixed-header');
+    await session.screen.evaluate('window.scrollTo(0, 280)');
+    await session.screen.getByRole('button', 'Go').doubleTap({ timeout: 1500 });
+    expect(await session.screen.evaluate<string[]>('window.events')).toContain('dblclick');
+
+    await session.app.open('/iframe-below-fold');
+    await session.screen.frameLocator('iframe').getByRole('button', 'Inside').doubleTap();
+
+    await session.app.open('/iframe-perspective');
+    await session.screen.frameLocator('iframe').getByRole('button', 'Go').doubleTap();
+    expect(await session.screen.evaluate<string[]>('document.querySelector("iframe").contentWindow.hits')).toEqual(['go', 'go']);
+
+    await session.app.open('/visibility-edge');
+    await session.screen.getByRole('button', 'Contents').doubleTap();
+    expect(await session.screen.evaluate<string[]>('window.events')).toContain('dblclick');
+    await expect(session.screen.locator('#hidden-parent').doubleTap({ timeout: 300 })).rejects.toMatchObject({
+      code: 'ACTION_FAILED',
+      message: expect.stringContaining('not visible'),
+    });
+  });
+
+  it('resolves modified doubleTap after keydown and isolates unrelated caller-held modifiers', async () => {
+    await using session = await touchHost.newSession();
+    await session.app.open('/shift-moves');
+    await session.context.keyboard.down('Control');
+    try {
+      await session.screen.getByRole('button', 'Go').doubleTap({ modifiers: ['Shift'] });
+    } finally {
+      await session.context.keyboard.up('Control');
+    }
+    expect(await session.screen.evaluate<string[]>('window.hits')).toEqual(['go+shift', 'go+shift']);
   });
 });

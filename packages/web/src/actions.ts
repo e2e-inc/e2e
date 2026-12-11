@@ -32,6 +32,7 @@ import {
   performTouchPointSwipe,
   resolveActionableTouchPoint,
   tapTouchPoints,
+  withHeldModifiers,
 } from './touch.ts';
 
 /** How long a long press holds the button when the action names no duration. */
@@ -247,16 +248,16 @@ async function touchTapControlCount(
   options: { timeout: number; signal: AbortSignal; modifiers?: KeyModifier[] },
 ): Promise<void> {
   const deadline = new Deadline(options.timeout);
+  const page = await targetPage(target);
   const label = await resolveControlStandIn(target, verb, deadline, options.signal);
   try {
-    const position = label === undefined ? null : await label.evaluate(controlPoint);
-    const { page, point } = await resolveActionableTouchPoint(target, verb, deadline, options.signal, {
-      ...(label === undefined ? {} : { label }),
-      position,
-    });
-    await tapTouchPoints(page, point, count, verb, {
-      signal: options.signal,
-      ...(options.modifiers === undefined ? {} : { modifiers: options.modifiers }),
+    await withHeldModifiers(page, options.modifiers, verb, options.signal, async () => {
+      const position = label === undefined ? null : await label.evaluate(controlPoint);
+      const { point } = await resolveActionableTouchPoint(target, verb, deadline, options.signal, {
+        ...(label === undefined ? {} : { label }),
+        position,
+      });
+      await tapTouchPoints(page, point, count, verb, { signal: options.signal });
     });
   } finally {
     void label?.dispose().catch(() => undefined);
@@ -384,12 +385,16 @@ export async function dispatchLocatorAction(
     case 'clear':
       await locator.fill('', { timeout });
       return;
-    case 'press':
+    case 'press': {
+      // Capture the page before pressing: `press('Enter')` can submit a form
+      // and navigate or detach the frame before returning.
+      const page = await targetPage(target);
       // Playwright spells keys as the contract grammar does; the harness has
       // already refused anything outside it, so the key is pressed as given.
       await locator.press(action.key, { timeout });
-      noteCallerKey(await targetPage(target), action.key, false);
+      noteCallerKey(page, action.key, false);
       return;
+    }
     case 'check':
     case 'uncheck':
       await setChecked(target, action.kind === 'check', operation, touch);

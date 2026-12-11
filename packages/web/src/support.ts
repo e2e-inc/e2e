@@ -370,6 +370,7 @@ export const POST_DISPATCH_PATTERN =
  * page closing under the action.
  */
 export function dispatchedInput(cause: unknown): boolean {
+  if (cause instanceof EngineError && cause.code === 'ACTION_MAY_HAVE_COMMITTED') return true;
   const log = typeof cause === 'object' && cause !== null && 'log' in cause && Array.isArray(cause.log) ? cause.log : [];
   return POST_DISPATCH_PATTERN.test([message(cause), ...log.filter((line): line is string => typeof line === 'string')].join('\n'));
 }

@@ -415,8 +415,9 @@ web({ touchscreen: true }); // default: false
 - A touch `dragTo()` sends touch events and doesn't trigger native HTML
   drag-and-drop (`draggable="true"`). For apps that rely on HTML
   drag-and-drop, drag with `context.mouse`.
-- In Firefox, `navigator.maxTouchPoints` can still read `0` even though touch
-  events fire, and two touch taps don't fire `dblclick`.
+- In Firefox and WebKit, `navigator.maxTouchPoints` stays `0` even though touch
+  events fire, and `doubleTap()` and `doubleTapAt()` emit two touch clicks
+  without a `dblclick` event.
 
 | Throws | When |
 | --- | --- |

@@ -1134,7 +1134,8 @@ await screen.getByText('Design review').dragTo(screen.getByRole('region', 'Done'
 ```
 
 On a browser with touch emulation (`web({ touchscreen: true })`), `dragTo`
-sends touch events and doesn't start native HTML drag-and-drop
+sends touch events on Chromium (on Firefox and WebKit it throws
+`UNSUPPORTED_CAPABILITY`) and doesn't start native HTML drag-and-drop
 (`draggable="true"`). Use `context.mouse` for native HTML drag-and-drop.
 
 | Throws | When |
