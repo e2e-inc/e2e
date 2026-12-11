@@ -74,9 +74,10 @@ pub(super) fn in_background(
 ) -> Outcome<Option<Option<String>>> {
     let what = edit.label();
     let Some(text) = element_attribute(&Element::application(pid), "AXFocusedUIElement", what)? else { return Ok(None) };
-    // A text that names no window gets the key, whose route checks the key window again.
+    // A text that names no window gets the key, whose route checks the key window again. A sheet or alert on the window
+    // counts as it, as for the key window: some toolkits answer the sheet for a field in it.
     match element_attribute(&text, "AXWindow", what)? {
-        Some(own) if &own == window => {}
+        Some(own) if holds(&own, window, what)? => {}
         Some(_) => {
             return Err(Failure::refused(
                 codes::ACTION_FAILED,
