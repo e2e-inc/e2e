@@ -1211,7 +1211,8 @@ export class StepRecorder {
     if (event.kind === 'network') {
       const { network } = event;
       if (isNetworkErrorOrWarning(network)) {
-        const outcome = network.error ?? (network.status === undefined ? '' : String(network.status));
+        const reason = network.statusText !== undefined && network.statusText !== '' ? ` ${network.statusText}` : '';
+        const outcome = network.error ?? (network.status === undefined ? '' : `${network.status}${reason}`);
         const level = network.error !== undefined || (network.status ?? 0) >= 500 ? 'error' : 'warning';
         const method = this.redactMethod(network.method);
         const line = `${method} ${stripUrlUserinfo(network.url)}${outcome === '' ? '' : ` ${outcome}`}`;

@@ -162,7 +162,8 @@ export function appLogEntry(event: Extract<EngineEvent, { type: 'console' | 'pag
       return { source: 'system', level: event.level, text: event.text };
     case 'network': {
       if (typeof event.method !== 'string' || typeof event.url !== 'string') return undefined;
-      const outcome = typeof event.error === 'string' ? event.error : typeof event.status === 'number' ? String(event.status) : '';
+      const reason = typeof event.statusText === 'string' && event.statusText !== '' ? ` ${event.statusText}` : '';
+      const outcome = typeof event.error === 'string' ? event.error : typeof event.status === 'number' ? `${event.status}${reason}` : '';
       const level = typeof event.error === 'string' || (event.status ?? 0) >= 500 ? 'error' : (event.status ?? 0) >= 400 ? 'warning' : 'info';
       return { source: 'network', level, text: `${event.method} ${event.url}${outcome === '' ? '' : ` ${outcome}`}` };
     }
@@ -188,6 +189,7 @@ export function normalizeNetworkEvent(event: Extract<EngineEvent, { type: 'netwo
     method,
     url,
     status: nonNegInt(event.status),
+    statusText: nonEmpty(event.statusText),
     error: nonEmpty(event.error),
     resourceType: nonEmpty(event.resourceType),
     durationMs,

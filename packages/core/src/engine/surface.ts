@@ -202,6 +202,7 @@ export interface AppNetworkEvent {
   readonly method: string;
   readonly url: string;
   readonly status?: number;
+  readonly statusText?: string;
   readonly error?: string;
   readonly resourceType?: string;
   readonly durationMs?: number;

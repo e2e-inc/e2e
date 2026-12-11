@@ -62,12 +62,14 @@ function fakeResponse(
   request: Request,
   options: {
     readonly status: number;
+    readonly statusText?: string;
     readonly headers?: Record<string, string>;
     readonly body?: () => Promise<Buffer>;
   },
 ): Response {
   const response = {
     status: () => options.status,
+    statusText: () => options.statusText ?? '',
     url: () => request.url(),
     request: () => request,
     headers: () => options.headers ?? {},

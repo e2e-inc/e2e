@@ -161,6 +161,7 @@ interface PendingResponse {
   readonly method: string;
   readonly url: string;
   readonly status: number;
+  readonly statusText: string | undefined;
   readonly isError: boolean;
   readonly resourceType: string;
   readonly contentType: string | undefined;
@@ -227,7 +228,7 @@ export function installNetworkTrace(
 
   const emitResponse = (
     request: Request,
-    entry: Pick<PendingResponse, 'method' | 'url' | 'status' | 'resourceType' | 'contentType' | 'timing'>,
+    entry: Pick<PendingResponse, 'method' | 'url' | 'status' | 'statusText' | 'resourceType' | 'contentType' | 'timing'>,
     responseBytes: number | undefined,
     responseBody: string | undefined,
     finalDurationMs: number,
@@ -240,6 +241,7 @@ export function installNetworkTrace(
         method: entry.method,
         url: entry.url,
         status: entry.status,
+        statusText: entry.statusText,
         resourceType: entry.resourceType,
         startedAt: entry.timing.startedAt,
         durationMs: finalDurationMs,
@@ -348,11 +350,13 @@ export function installNetworkTrace(
       (declaredBytes === undefined || declaredBytes <= maxWireBytes) &&
       (isError ? contentType === undefined || isTextLikeMediaType(contentType) : isJsonMediaType(contentType));
 
+    const statusText = response.statusText();
     const entry: PendingResponse = {
       response,
       method,
       url,
       status,
+      statusText: statusText === '' ? undefined : statusText,
       isError,
       resourceType,
       contentType,
