@@ -7,7 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import type { Sandbox } from 'e2b';
-import { ConfigurationError } from 'e2e/engine';
+import { ConfigurationError } from '@e2e-dev/core/engine';
 
 /**
  * Where sandboxes are reached, every field from the run's environment. The

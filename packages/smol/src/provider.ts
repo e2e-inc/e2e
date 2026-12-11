@@ -3,7 +3,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:net';
 import path from 'node:path';
-import { ConfigurationError, type BrowserLease, type BrowserProvider, type BrowserProviderScope, type BrowserReleaseContext, type BrowserRequest } from 'e2e/engine';
+import { ConfigurationError, type BrowserLease, type BrowserProvider, type BrowserProviderScope, type BrowserReleaseContext, type BrowserRequest } from '@e2e-dev/core/engine';
 import { smolMachines, type SmolMachine, type SmolMachines } from './machines.ts';
 
 /**

@@ -6,7 +6,7 @@
  */
 
 import type { DeviceLease } from '@e2e-dev/mobile';
-import type { ProviderRecordContext } from 'e2e/engine';
+import type { ProviderRecordContext } from '@e2e-dev/core/engine';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { testmu, type TestmuOptions } from '../../src/index.ts';
 

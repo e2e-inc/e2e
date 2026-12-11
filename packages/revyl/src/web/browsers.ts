@@ -15,7 +15,7 @@ import {
   type BrowserRequest,
   type ProviderRecordContext,
   type ProviderRecording,
-} from 'e2e/engine';
+} from '@e2e-dev/core/engine';
 import { revylCredentials } from '../credentials.ts';
 import { DEFAULT_API_URL, RevylWebClient, type WebViewport } from './client.ts';
 import { forget, prune, remember, remembered } from './ledger.ts';

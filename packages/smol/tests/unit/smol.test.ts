@@ -6,7 +6,7 @@
  */
 
 import path from 'node:path';
-import type { BrowserReleaseContext, BrowserRequest } from 'e2e/engine';
+import type { BrowserReleaseContext, BrowserRequest } from '@e2e-dev/core/engine';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { smol } from '../../src/index.ts';
 

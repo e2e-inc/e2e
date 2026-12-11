@@ -6,7 +6,7 @@
  */
 
 import { setTimeout as sleep } from 'node:timers/promises';
-import { ConfigurationError } from 'e2e/engine';
+import { ConfigurationError } from '@e2e-dev/core/engine';
 import { tail, type ClientFor, type E2BCreateParams, type E2BSandbox } from './client.ts';
 import { openTunnel, type Tunnel } from './tunnel.ts';
 

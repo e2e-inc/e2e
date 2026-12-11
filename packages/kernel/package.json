@@ -52,9 +52,9 @@
     "test:unit": "vitest run tests/unit"
   },
   "peerDependencies": {
+    "@e2e-dev/core": ">=0.27.0 <1",
     "@e2e-dev/web": ">=0.11.0 <1",
-    "@onkernel/sdk": ">=0.113.0 <1",
-    "e2e": ">=0.27.0 <1"
+    "@onkernel/sdk": ">=0.113.0 <1"
   },
   "peerDependenciesMeta": {
     "@e2e-dev/web": {
@@ -62,10 +62,10 @@
     }
   },
   "devDependencies": {
+    "@e2e-dev/core": "workspace:*",
     "@e2e-dev/web": "workspace:*",
     "@onkernel/sdk": "0.160.0",
     "@types/node": "26.6.11",
-    "e2e": "workspace:*",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
   },

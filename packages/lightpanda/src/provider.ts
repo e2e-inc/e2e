@@ -1,6 +1,6 @@
 /** Lightpanda as a `BrowserProvider` for the web engine: one `lightpanda serve` per lease. */
 
-import type { BrowserLease, BrowserProvider, BrowserRequest } from 'e2e/engine';
+import type { BrowserLease, BrowserProvider, BrowserRequest } from '@e2e-dev/core/engine';
 import { findBinary } from './binary.ts';
 import { serve, type LightpandaResource, type LightpandaServer } from './server.ts';
 

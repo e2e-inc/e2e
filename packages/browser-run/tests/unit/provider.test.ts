@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BrowserRequest } from 'e2e/engine';
+import type { BrowserRequest } from '@e2e-dev/core/engine';
 import { browserRun } from '../../src/index.ts';
 import { LeaseJournal } from '../../src/journal.ts';
 

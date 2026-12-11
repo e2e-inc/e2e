@@ -5,7 +5,7 @@
  * carry the access key, and a release that calls nothing.
  */
 
-import type { BrowserReleaseContext, BrowserRequest } from 'e2e/engine';
+import type { BrowserReleaseContext, BrowserRequest } from '@e2e-dev/core/engine';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { testmuBrowsers, type TestmuBrowsersOptions } from '../../src/web.ts';
 

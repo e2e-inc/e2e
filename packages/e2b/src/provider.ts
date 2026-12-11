@@ -3,7 +3,7 @@
 import { randomBytes } from 'node:crypto';
 import { createAgentDeviceClient } from 'agent-device';
 import type { DeviceLease, DeviceProvider, DeviceReleaseContext, DeviceRequest } from '@e2e-dev/mobile';
-import { ConfigurationError, rejectUnknownKeys } from 'e2e/engine';
+import { ConfigurationError, rejectUnknownKeys } from '@e2e-dev/core/engine';
 import { sandboxClients, type E2BSandbox } from './client.ts';
 import { leaseMetadata, poll, sandboxLeases, templateOption, timeoutOption, withLog } from './lease.ts';
 

@@ -5,7 +5,7 @@
  * its video.
  */
 
-import { ConfigurationError } from 'e2e/engine';
+import { ConfigurationError } from '@e2e-dev/core/engine';
 import type { TestmuCredentials } from './credentials.ts';
 
 /** The API's base, as agent-device's `TESTMU_API_ENDPOINT` sets it. */

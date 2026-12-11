@@ -1,6 +1,6 @@
 /** TestMu AI's hosted Chrome and Edge as a `BrowserProvider` for the web engine. */
 
-import { ConfigurationError, obj, rejectUnknownKeys, validateJsonValue, type BrowserLease, type BrowserProvider, type BrowserRequest } from 'e2e/engine';
+import { ConfigurationError, obj, rejectUnknownKeys, validateJsonValue, type BrowserLease, type BrowserProvider, type BrowserRequest } from '@e2e-dev/core/engine';
 import { testmuCredentials } from './credentials.ts';
 import { DEFAULT_PROJECT, defaultSessionName } from './dashboard.ts';
 

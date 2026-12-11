@@ -51,9 +51,9 @@
     "test:unit": "vitest run tests/unit"
   },
   "peerDependencies": {
+    "@e2e-dev/core": ">=0.27.0 <1",
     "@e2e-dev/web": ">=0.16.1 <1",
-    "notte-sdk": ">=1.10.0 <2",
-    "e2e": ">=0.27.0 <1"
+    "notte-sdk": ">=1.10.0 <2"
   },
   "peerDependenciesMeta": {
     "@e2e-dev/web": {
@@ -61,9 +61,9 @@
     }
   },
   "devDependencies": {
+    "@e2e-dev/core": "workspace:*",
     "@e2e-dev/web": "workspace:*",
     "@types/node": "26.6.11",
-    "e2e": "workspace:*",
     "notte-sdk": "1.10.30",
     "typescript": "7.0.2",
     "vitest": "5.1.2"

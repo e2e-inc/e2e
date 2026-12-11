@@ -548,15 +548,15 @@ importers:
 
   packages/browser-run:
     devDependencies:
+      '@e2e-dev/core':
+        specifier: workspace:*
+        version: link:../core
       '@e2e-dev/web':
         specifier: workspace:*
         version: link:../web
       '@types/node':
         specifier: 26.6.11
         version: 26.6.11
-      e2e:
-        specifier: workspace:*
-        version: link:../e2e
       typescript:
         specifier: 7.0.2
         version: 7.0.2
@@ -700,6 +700,9 @@ importers:
         specifier: 0.21.48
         version: 0.21.48(ai@7.0.164(zod@4.6.7))
     devDependencies:
+      '@e2e-dev/core':
+        specifier: workspace:*
+        version: link:../core
       '@e2e-dev/mobile':
         specifier: workspace:*
         version: link:../mobile
@@ -712,9 +715,6 @@ importers:
       e2b:
         specifier: 2.67.1
         version: 2.67.1
-      e2e:
-        specifier: workspace:*
-        version: link:../e2e
       typescript:
         specifier: 7.0.2
         version: 7.0.2
@@ -937,6 +937,9 @@ importers:
 
   packages/kernel:
     devDependencies:
+      '@e2e-dev/core':
+        specifier: workspace:*
+        version: link:../core
       '@e2e-dev/web':
         specifier: workspace:*
         version: link:../web
@@ -946,9 +949,6 @@ importers:
       '@types/node':
         specifier: 26.6.11
         version: 26.6.11
-      e2e:
-        specifier: workspace:*
-        version: link:../e2e
       typescript:
         specifier: 7.0.2
         version: 7.0.2
@@ -958,15 +958,15 @@ importers:
 
   packages/lightpanda:
     devDependencies:
+      '@e2e-dev/core':
+        specifier: workspace:*
+        version: link:../core
       '@e2e-dev/web':
         specifier: workspace:*
         version: link:../web
       '@types/node':
         specifier: 26.6.11
         version: 26.6.11
-      e2e:
-        specifier: workspace:*
-        version: link:../e2e
       typescript:
         specifier: 7.0.2
         version: 7.0.2
@@ -1032,15 +1032,15 @@ importers:
 
   packages/moli:
     devDependencies:
+      '@e2e-dev/core':
+        specifier: workspace:*
+        version: link:../core
       '@e2e-dev/web':
         specifier: workspace:*
         version: link:../web
       '@types/node':
         specifier: 26.6.11
         version: 26.6.11
-      e2e:
-        specifier: workspace:*
-        version: link:../e2e
       typescript:
         specifier: 7.0.2
         version: 7.0.2
@@ -1050,15 +1050,15 @@ importers:
 
   packages/notte:
     devDependencies:
+      '@e2e-dev/core':
+        specifier: workspace:*
+        version: link:../core
       '@e2e-dev/web':
         specifier: workspace:*
         version: link:../web
       '@types/node':
         specifier: 26.6.11
         version: 26.6.11
-      e2e:
-        specifier: workspace:*
-        version: link:../e2e
       notte-sdk:
         specifier: 1.10.30
         version: 1.10.30(playwright-core@1.65.2)
@@ -1075,6 +1075,9 @@ importers:
         specifier: 0.21.48
         version: 0.21.48
     devDependencies:
+      '@e2e-dev/core':
+        specifier: workspace:*
+        version: link:../core
       '@e2e-dev/mobile':
         specifier: workspace:*
         version: link:../mobile
@@ -1084,9 +1087,6 @@ importers:
       '@types/node':
         specifier: 26.6.11
         version: 26.6.11
-      e2e:
-        specifier: workspace:*
-        version: link:../e2e
       typescript:
         specifier: 7.0.2
         version: 7.0.2
@@ -1096,15 +1096,15 @@ importers:
 
   packages/smol:
     devDependencies:
+      '@e2e-dev/core':
+        specifier: workspace:*
+        version: link:../core
       '@e2e-dev/web':
         specifier: workspace:*
         version: link:../web
       '@types/node':
         specifier: 26.6.11
         version: 26.6.11
-      e2e:
-        specifier: workspace:*
-        version: link:../e2e
       smolmachines:
         specifier: 1.40.5
         version: 1.40.5
@@ -1121,6 +1121,9 @@ importers:
         specifier: 0.21.48
         version: 0.21.48
     devDependencies:
+      '@e2e-dev/core':
+        specifier: workspace:*
+        version: link:../core
       '@e2e-dev/mobile':
         specifier: workspace:*
         version: link:../mobile
@@ -1130,9 +1133,6 @@ importers:
       '@types/node':
         specifier: 26.6.11
         version: 26.6.11
-      e2e:
-        specifier: workspace:*
-        version: link:../e2e
       typescript:
         specifier: 7.0.2
         version: 7.0.2
@@ -9465,7 +9465,7 @@ snapshots:
       chai: 6.3.0
       tinyrainbow: 3.2.0
 
-  '@vitest/mocker@5.1.2(vite@8.4.2(@types/node@26.6.11))':
+  '@vitest/mocker@5.1.2(vite@8.4.2(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7)(terser@5.51.4)(yaml@2.9.1))':
     dependencies:
       '@jridgewell/trace-mapping': 0.3.31
       '@vitest/spy': 5.1.2
@@ -12577,7 +12577,7 @@ snapshots:
   vitest@5.1.2(@opentelemetry/api@1.9.1)(@types/node@26.6.11)(vite@8.4.2(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7)(terser@5.51.4)(yaml@2.9.1)):
     dependencies:
       '@types/chai': 5.2.3
-      '@vitest/mocker': 5.1.2(vite@8.4.2(@types/node@26.6.11))
+      '@vitest/mocker': 5.1.2(vite@8.4.2(@types/node@26.6.11)(esbuild@0.28.2)(jiti@1.21.7)(terser@5.51.4)(yaml@2.9.1))
       chai: 6.3.0
       es-module-lexer: 2.3.2
       expect-type: 1.4.0
