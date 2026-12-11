@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { FIRST_SCREEN, readPngSize, type EngineCall, type EngineStepFactory, type EngineStepOptions, type SemanticNode } from '@e2e-dev/core/engine';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDesktop } from '../../src/desktop.ts';
 import type { RawSnapshot } from '../../src/nodes.ts';
 import { resolveOptions } from '../../src/options.ts';
@@ -1773,6 +1773,8 @@ describe('DesktopSurface: keys', () => {
     const { surface, fake } = await launched({ press: [{ ...ok({ copied: 'late' }), until: held }, ok({})] });
     surface.open({});
     const copy = surface.pressKey('ControlOrMeta+c', operation());
+    // Closed once the Copy reached the driver: a press whose handle closed before that sends nothing at all.
+    await vi.waitFor(() => expect(fake.of('press')).toHaveLength(1));
     await surface.close(signal, 5_000);
     surface.open({});
     await surface.restart(operation());
@@ -1781,6 +1783,29 @@ describe('DesktopSurface: keys', () => {
     await copy;
     await surface.pressKey('ControlOrMeta+v', operation());
     expect(paste(fake)).toBeUndefined();
+  });
+
+  it('sends no key for a press whose handle closed and reopened while it read the windows', async () => {
+    let held: Promise<void> | undefined;
+    let answer!: () => void;
+    // The one read after `held` is set waits until the test answers it; every other answers at once.
+    const heldOnce: Scripted = (fake) => {
+      const until = held;
+      held = undefined;
+      return { ...ok([{ id: 'w-mine', title: 'Spike Form', pid: fake.pid, is_focused: true }]), ...(until === undefined ? {} : { until }) };
+    };
+    const { surface, fake } = await launched({ listWindows: [heldOnce], press: [ok({ copied: 'late' }), ok({})] }, { observe: false });
+    surface.open({});
+    held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const copy = surface.pressKey('ControlOrMeta+c', operation());
+    await surface.close(signal, 5_000);
+    surface.open({});
+    await surface.restart(operation());
+    answer();
+    await expect(copy).rejects.toMatchObject({ code: 'INVALID_STATE', message: expect.stringMatching(/closed before it was sent; nothing was sent/) });
+    expect(fake.of('press')).toEqual([]);
   });
 
   it('presses keys through the real keyboard with physicalInput', async () => {

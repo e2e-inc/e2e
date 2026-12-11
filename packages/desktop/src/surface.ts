@@ -968,6 +968,8 @@ export class DesktopSurface {
 
   async perform(ref: NodeRef, action: LocatorAction, context: EngineCall): Promise<void> {
     const operation = withDeadline(context);
+    // Taken before the first wait: a key this call sends belongs to the handle open when it began.
+    const owner = this.handle;
     // Only a call that names a window lists them here: one that names none acts on the node's own window, as read.
     const listed = operation.screenId === undefined ? undefined : await this.ownWindows(operation, 'appMustRun');
     const where: CallWindow = listed === undefined ? { kind: 'active' } : this.named(operation, listed);
@@ -1060,7 +1062,7 @@ export class DesktopSurface {
             throw notActionable(`node ${binding.id} is in a window that cannot be shown to be the app's key window, so the key could land in another window`);
           }
           // Focusing can hand focus on (a dialog it opens): the driver sends the key only while the control's own element still holds it.
-          await this.sendKey(combo, window, `press ${action.key}`, operation, binding.ref);
+          await this.sendKey(combo, window, `press ${action.key}`, operation, owner, binding.ref);
         } catch (cause) {
           // The focus already moved: a retry of the whole press would focus the control a second time, which an app's focus handler sees.
           if (cause instanceof EngineError && cause.retryable) {
@@ -1272,6 +1274,7 @@ export class DesktopSurface {
     // Refused before anything is sent: with replace, the select-all and delete would already have emptied the field.
     if (text.includes('\0')) throw notActionable('a NUL character cannot be typed');
     const operation = withDeadline(context);
+    const owner = this.handle;
     // A call that names a window types into that one: it is made the key window before its focused field is read.
     const where = await this.keyWindow('type', operation);
     if (where.kind === 'pendingFirst') await this.noWindowForKey();
@@ -1291,10 +1294,10 @@ export class DesktopSurface {
     if (options.replace) {
       // Cleared as on a keyboard, select all and then delete: the app's key handlers see the delete, and a field that takes keys but refuses an accessibility write is cleared too.
       const window = focused.windowId;
-      await this.selectAll(focused, window, operation);
+      await this.selectAll(focused, window, operation, owner);
       // The app may move focus on select all, and the delete's handler on from an emptied field: the driver sends the
       // delete, and then types, only while the field's own element still holds the app's focus, and never focuses it back.
-      await afterChange('delete the selection', () => this.sendKey('backspace', window, 'delete the selection', operation, focused.ref));
+      await afterChange('delete the selection', () => this.sendKey('backspace', window, 'delete the selection', operation, owner, focused.ref));
       await afterChange('type', type);
     } else await type().catch((cause: unknown) => Promise.reject(translate(cause, 'type', true)));
     await this.settle(operation);
@@ -1308,7 +1311,7 @@ export class DesktopSurface {
    * selection cannot be set gets the key only with `physicalInput`, through
    * the real keyboard; without it, nothing is sent.
    */
-  private async selectAll(focused: NodeBinding, window: string, operation: EngineCall): Promise<void> {
+  private async selectAll(focused: NodeBinding, window: string, operation: EngineCall, owner: OpenHandle | undefined): Promise<void> {
     try {
       await this.tryRef('selectAll', focused, operation);
     } catch (cause) {
@@ -1316,18 +1319,19 @@ export class DesktopSurface {
       if (!this.options.physicalInput) {
         throw notActionable("the focused field's text cannot be selected through accessibility, and Select All sent to an app in the background selects nothing; use fill(), or set desktop({ physicalInput: true })");
       }
-      await this.sendKey(toCombo('ControlOrMeta+a', this.platform), window, 'select all', operation, focused.ref);
+      await this.sendKey(toCombo('ControlOrMeta+a', this.platform), window, 'select all', operation, owner, focused.ref);
     }
   }
 
   /** One key to whatever holds focus in the app's window. */
   async pressKey(key: string, context: EngineCall): Promise<void> {
     const operation = withDeadline(context);
+    const owner = this.handle;
     const combo = toCombo(key, this.platform);
     const where = await this.keyWindow(`press ${key}`, operation);
     const window = where.kind === 'window' ? where.id : where.kind === 'active' ? (await this.ownWindow(operation))?.id : undefined;
     if (window === undefined) await this.noWindowForKey();
-    else await this.sendKey(combo, window, `press ${key}`, operation);
+    else await this.sendKey(combo, window, `press ${key}`, operation, owner);
     // As after every other agent action: the app reacts to the key before the agent reads the screen again.
     await this.settle(operation);
   }
@@ -1361,16 +1365,20 @@ export class DesktopSurface {
    * On macOS without `physicalInput`, Select All, Copy, Cut, and Paste into an app in the background are done on its
    * focused text through accessibility: the text a Copy or Cut takes is kept in `copied`, and a Paste inserts it. A Copy
    * or Cut sent as a key first saves the user's clipboard, which `releaseClipboard` puts back.
+   *
+   * `owner` is the handle open when the call began, taken before its first wait: once another handle took its place,
+   * nothing is sent.
    */
-  private async sendKey(combo: string, window: string, label: string, operation: EngineCall, focusedRef?: string): Promise<void> {
+  private async sendKey(combo: string, window: string, label: string, operation: EngineCall, owner: OpenHandle | undefined, focusedRef?: string): Promise<void> {
     const pid = this.appProcess.pid;
     if (pid === undefined) throw invalidState('the app is not running; open it with app.open()');
     const physical = this.options.physicalInput;
     // As for `tryRef`: a key still unsent once the call is given up is never sent.
     const inputId = this.requireDriver().inputId();
+    // The handle the call began under closed during its reads: its key, and a Paste of its text, must not reach the
+    // app the next handle uses, nor a Copy fill that handle's buffer.
+    if (this.handle !== owner) throw invalidState(`${label}: the handle that asked for the key closed before it was sent; nothing was sent`);
     const paste = this.copied;
-    // A Copy that answers after its handle closed must not fill the next handle's buffer.
-    const owner = this.handle;
     try {
       const optional = {
         ...(focusedRef === undefined ? {} : { focusedRef }),
