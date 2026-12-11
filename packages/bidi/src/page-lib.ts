@@ -15,8 +15,8 @@
 
 import { BidiError, type BidiConnection, type BidiEventParams } from './protocol/connection.ts';
 import { checkInputWindow, holdInput } from './input-window.ts';
-import { activeUnder, nextFrame, nodeOp, type NodeOps } from './in-page/node-ops.ts';
-import { actionPoint, framePoint, scrollNodeIntoView, type PointAnswer, type ScrollMode } from './in-page/actionability.ts';
+import { activeUnder, nextFrame, nodeOp, type NodeOps, type Readiness } from './in-page/node-ops.ts';
+import { actionPoint, actionScroll, framePoint, scrollNodeIntoView, scrollStable, type PointAnswer, type ScrollMode } from './in-page/actionability.ts';
 import { scrollJump, type Edge, type JumpAnswer } from './in-page/scroll-to.ts';
 import {
   CLOSED_SHADOW_ROOTS_KEY,
@@ -80,13 +80,16 @@ export interface PageLibrary {
   read(options: ReadOptions, selectors: readonly string[]): ReadAnswer;
   /** Runs one node operation on the element a read stamped with `id`. */
   op<K extends keyof NodeOps>(id: string, name: K, args: Parameters<NodeOps[K]>): ReturnType<NodeOps[K]>;
-  /** The point a pointer action on the element goes to, once it holds still, scrolled as `scroll` says (`in-page/actionability.ts`). */
-  actionPoint(id: string, enabled: boolean, scroll: ScrollMode): PointAnswer;
+  /** Synchronously scrolls the element into view as `scroll` says before checking stability (`in-page/actionability.ts`). */
+  actionScroll(id: string, enabled: boolean, scroll: ScrollMode): Readiness;
+  /** Read-only stability and hit-test probe answering the point a pointer action goes to (`in-page/actionability.ts`). */
+  actionPoint(id: string, enabled: boolean): PointAnswer;
   /** One jump of `scrollTo` toward an edge, from the element with `id` or, for null, the page (`in-page/scroll-to.ts`). */
   scrollJump(id: string | null, edge: Edge, key: string): JumpAnswer;
-  /** Scrolls the element into view once it holds still (`in-page/actionability.ts`). */
-  scrollNodeIntoView(id: string): 'scrolled' | 'moving' | 'no-box';
-  /** Runs one node operation on the focused element, through open and recorded shadow roots; null when nothing holds focus. */
+  /** Read-only stability check for `scrollIntoView` (`in-page/actionability.ts`). */
+  scrollStable(id: string): 'ready' | 'moving' | 'unframed' | 'no-box';
+  /** Synchronously scrolls the element into view once stable (`in-page/actionability.ts`). */
+  scrollNodeIntoView(id: string): 'scrolled' | 'no-box';
   focused<K extends keyof NodeOps>(name: K, args: Parameters<NodeOps[K]>): ReturnType<NodeOps[K]> | null;
   /** The window of the iframe that holds this document's focus, which answers as that frame's browsing context; null when focus is in this document. */
   focusedFrame(): Window | null;
@@ -157,7 +160,9 @@ const LIBRARY = `(() => {
   const placeMasks = ${placeMasks.toString()};
   const removeMasks = ${removeMasks.toString()};
   const nextFrame = ${nextFrame.toString()};
+  const actionScroll = ${actionScroll.toString()};
   const actionPoint = ${actionPoint.toString()};
+  const scrollStable = ${scrollStable.toString()};
   const scrollNodeIntoView = ${scrollNodeIntoView.toString()};
   const framePoint = ${framePoint.toString()};
   const scrollJump = ${scrollJump.toString()};
@@ -245,11 +250,17 @@ const LIBRARY = `(() => {
     op(id, name, args) {
       return nodeOp(element(id), name, args);
     },
-    actionPoint(id, enabled, scroll) {
-      return actionPoint(element(id), enabled, scroll, nodeOp);
+    actionScroll(id, enabled, scroll) {
+      return actionScroll(element(id), enabled, scroll, nodeOp);
+    },
+    actionPoint(id, enabled) {
+      return actionPoint(element(id), enabled, nodeOp);
     },
     scrollJump(id, edge, key) {
       return scrollJump(() => (id === null ? document.documentElement : element(id)), edge, id === null, key, closedRoots);
+    },
+    scrollStable(id) {
+      return scrollStable(element(id));
     },
     scrollNodeIntoView(id) {
       return scrollNodeIntoView(element(id), nodeOp);

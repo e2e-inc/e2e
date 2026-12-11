@@ -441,7 +441,10 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       // As Chromium's own "if needed" scroll, which the web engine gets: an axis the box is wholly off is centred, one it is partly on moves only to its nearest edge, so a box larger than the window that already shows stays where it is.
       const offY = rect.bottom <= 0 || rect.top >= innerHeight;
       const offX = rect.right <= 0 || rect.left >= innerWidth;
-      if (!inside || clipped) {
+      // Inside a subframe, a box that fits the frame's own viewport may still sit offscreen in an ancestor frame.
+      const view = element.ownerDocument?.defaultView ?? null;
+      const framed = view !== null && view.top !== undefined && view !== view.top;
+      if (!inside || clipped || framed) {
         element.scrollIntoView({ block: offY ? 'center' : 'nearest', inline: offX ? 'center' : 'nearest', behavior: 'instant' });
         // Firefox can stop at a fractional offset (the page's end): it paints at a whole pixel but measures boxes from the fraction, so a box cut from a screenshot would miss a row.
         if (!Number.isInteger(scrollX) || !Number.isInteger(scrollY)) scrollTo({ left: Math.floor(scrollX), top: Math.floor(scrollY), behavior: 'instant' });

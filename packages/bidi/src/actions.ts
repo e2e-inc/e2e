@@ -253,8 +253,12 @@ async function actionablePoint(target: WaitTarget, enabled: boolean): Promise<Vi
   const probe = async (): Promise<ViewportPoint | string> => {
     // A wait that gave up sends no scroll: the operation has ended, and nothing more may reach the app.
     if (target.deadline.expired() || target.call.signal.aborted) return reason;
-    // The probe may wait for the page library's install first, and goes out only while the wait still runs.
-    const answer = await whileWaiting(target, () => pageCall(home.tab.connection, home.context, 'actionPoint', home.pageId, enabled, SCROLL_MODES[tries % SCROLL_MODES.length] ?? 'if-needed'));
+    // Scroll runs in its own synchronous guarded call before stability so cancellation blocks late scrolls and offscreen iframes receive frames.
+    const scrolled = await whileWaiting(target, () => pageCall(home.tab.connection, home.context, 'actionScroll', home.pageId, enabled, SCROLL_MODES[tries % SCROLL_MODES.length] ?? 'if-needed'));
+    if (scrolled === ENDED) return reason;
+    if (!scrolled.ok) return scrolled.reason;
+    if (target.deadline.expired() || target.call.signal.aborted) return reason;
+    const answer = await whileWaiting(target, () => pageCall(home.tab.connection, home.context, 'actionPoint', home.pageId, enabled));
     if (answer === ENDED) return reason;
     if (!answer.ok) {
       if (answer.scrolled === true) tries += 1;
@@ -323,11 +327,26 @@ async function scrollIntoView(step: Step): Promise<void> {
     signal: step.call.signal,
     negated: false,
     evaluate: async () => {
-      // A poll's scroll may wait for the page library's install first, and goes out only while the wait still runs.
+      if (step.deadline.expired() || step.call.signal.aborted) return false;
+      // Stability runs read-only first so a timeout during the two-frame wait never scrolls the page.
+      const ready = await whileWaiting(step, () => pageCall(step.home.tab.connection, step.home.context, 'scrollStable', step.home.pageId));
+      if (ready === ENDED) return false;
+      if (ready === 'unframed') {
+        // An out-of-view subframe receives no animation frames while offscreen: bring it into view under a fresh cancellation check, then recheck stability.
+        if (step.deadline.expired() || step.call.signal.aborted) return false;
+        await whileWaiting(step, () => pageCall(step.home.tab.connection, step.home.context, 'scrollNodeIntoView', step.home.pageId));
+        reason = 'it is not stable: it is still moving';
+        return false;
+      }
+      if (ready !== 'ready') {
+        reason = ready === 'moving' ? 'it is not stable: it is still moving' : 'it lays out no box (display: none, or not in the page)';
+        return false;
+      }
+      if (step.deadline.expired() || step.call.signal.aborted) return false;
       const outcome = await whileWaiting(step, () => pageCall(step.home.tab.connection, step.home.context, 'scrollNodeIntoView', step.home.pageId));
       if (outcome === ENDED) return false;
       if (outcome === 'scrolled') return true;
-      reason = outcome === 'moving' ? 'it is not stable: it is still moving' : 'it lays out no box (display: none, or not in the page)';
+      reason = 'it lays out no box (display: none, or not in the page)';
       return false;
     },
     onTimeout: () => notActionable(`the element cannot be scrolled into view: ${reason}`),

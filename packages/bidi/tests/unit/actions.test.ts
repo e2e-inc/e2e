@@ -105,6 +105,7 @@ function replacedCheckbox(): (name: string) => PageAnswer {
     }
     const answers: Record<string, unknown> = {
       isNativeRadio: false,
+      actionScroll: { ok: true },
       actionPoint: { ok: true, x: 20, y: 20 },
     };
     return { value: answers[name] ?? null };
@@ -131,18 +132,25 @@ describe('check', () => {
 describe('the actionable point', () => {
   const home = (tab: Tab) => ({ tab, context: 'top', pageId: 'n1' });
 
-  it('asks the page once per try and scrolls another way after a try that found the node covered', async () => {
+  it('scrolls before stability on each try and scrolls another way after a try that found the node covered', async () => {
+    const events: string[] = [];
     const scrolls: unknown[] = [];
     const { tab, inputs } = scriptedTab(
       (name, args) => {
+        if (name === 'actionScroll') {
+          events.push(`scroll:${String(args[2])}`);
+          scrolls.push(args[2]);
+          return { value: { ok: true } };
+        }
         if (name !== 'actionPoint') return { value: null };
-        scrolls.push(args[2]);
+        events.push('point');
         return { value: scrolls.length < 3 ? { ok: false, reason: 'another element (div) would receive the click', scrolled: true } : { ok: true, x: 8, y: 8 } };
       },
       () => ({ type: 'null' }),
     );
     await performOnNode({ projectRoot: '.', home: () => home(tab) }, home(tab), { kind: 'tap' }, budgetFor('tap'));
     expect(scrolls).toEqual(['if-needed', 'end', 'center']);
+    expect(events).toEqual(['scroll:if-needed', 'point', 'scroll:end', 'point', 'scroll:center', 'point']);
     expect(inputs).toHaveLength(1);
   });
 
@@ -151,8 +159,11 @@ describe('the actionable point', () => {
     const inputsAtProbe: number[] = [];
     const { tab, inputs } = scriptedTab(
       (name, args) => {
+        if (name === 'actionScroll') {
+          scrolls.push(args[2]);
+          return { value: { ok: true } };
+        }
         if (name !== 'actionPoint') return { value: null };
-        scrolls.push(args[2]);
         inputsAtProbe.push(inputs.length);
         return { value: scrolls.length < 3 ? { ok: false, reason: 'it is not stable: it is still moving' } : { ok: true, x: 8, y: 8 } };
       },
@@ -162,6 +173,64 @@ describe('the actionable point', () => {
     expect(scrolls).toEqual(['if-needed', 'if-needed', 'if-needed']);
     expect(inputsAtProbe).toEqual([0, 0, 0]);
     expect(inputs).toHaveLength(1);
+  });
+
+  it('sends no scroll after cancellation during the stability wait of tap or scrollIntoView', async () => {
+    const runCancelled = async (kind: 'tap' | 'scrollIntoView', waitCall: string, scrollCall: string) => {
+      let receive: (message: string) => void = () => undefined;
+      let releaseWait: () => void = () => undefined;
+      const calls: string[] = [];
+      const controller = new AbortController();
+      const transport: BidiTransport = {
+        send: (message) => {
+          const { id, params } = JSON.parse(message) as { id: number; params: { functionDeclaration?: string; arguments?: { value: string }[] } };
+          const reply = (value: unknown): void => queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result: { type: 'success', realm: 'r', result: { type: 'string', value: JSON.stringify(value) } } })));
+          if (params.arguments === undefined) return void queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result: { type: 'success', realm: 'r', result: { type: 'object', handle: 'lib' } } })));
+          const name = params.arguments[0]!.value;
+          calls.push(name);
+          if (name === waitCall) {
+            releaseWait = () => reply(kind === 'tap' ? { ok: false, reason: 'it is not stable: it is still moving' } : 'ready');
+            controller.abort();
+            return;
+          }
+          reply(name === 'actionScroll' ? { ok: true } : 'scrolled');
+        },
+        onMessage: (handler) => {
+          receive = handler;
+        },
+        onClose: () => undefined,
+        close: () => undefined,
+      };
+      const tab = new Tab(new BidiConnection(transport), 'top');
+      const budget = new Budget({ signal: controller.signal, timeoutMs: 1000, origin: 'test' }, kind);
+      const pending = budget.run(() => performOnNode({ projectRoot: '.', home: () => home(tab) }, home(tab), { kind }, budget));
+      await expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });
+      const beforeRelease = calls.filter((each) => each === scrollCall).length;
+      releaseWait();
+      for (let tick = 0; tick < 5; tick += 1) await Promise.resolve();
+      expect(calls.filter((each) => each === scrollCall).length).toBe(beforeRelease);
+    };
+    await runCancelled('tap', 'actionPoint', 'actionScroll');
+    await runCancelled('scrollIntoView', 'scrollStable', 'scrollNodeIntoView');
+  });
+
+  it('brings an unframed subframe into view during scrollIntoView and rechecks stability before succeeding', async () => {
+    const calls: string[] = [];
+    let scrolledOnce = false;
+    const { tab } = scriptedTab(
+      (name) => {
+        calls.push(name);
+        if (name === 'scrollStable') return { value: scrolledOnce ? 'ready' : 'unframed' };
+        if (name === 'scrollNodeIntoView') {
+          scrolledOnce = true;
+          return { value: 'scrolled' };
+        }
+        return { value: null };
+      },
+      () => ({ type: 'null' }),
+    );
+    await performOnNode({ projectRoot: '.', home: () => home(tab) }, home(tab), { kind: 'scrollIntoView' }, budgetFor('scrollIntoView'));
+    expect(calls).toEqual(['scrollStable', 'scrollNodeIntoView', 'scrollStable', 'scrollNodeIntoView']);
   });
 });
 

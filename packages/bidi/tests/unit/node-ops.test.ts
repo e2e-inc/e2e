@@ -348,6 +348,16 @@ describe('scrolling', () => {
     expect(nodeOp(asNode(hidden), 'scrollIntoViewIfNeeded', [])).toBe(false);
     expect(hidden.scrolledIntoView).toBe(false);
   });
+
+  it('scrolls a box inside a subframe even when it fits the subframe viewport, so an offscreen iframe comes into view', () => {
+    const frameDoc = new FakeDocument();
+    Object.assign(frameDoc, { defaultView: { top: {} } });
+    const row = new FakeBox(frameDoc);
+    row.rect = { left: 0, top: 20, width: 100, height: 20 };
+    expect(nodeOp(asNode(row), 'scrollIntoViewIfNeeded', [])).toBe(true);
+    expect(row.scrolledIntoView).toBe(true);
+    expect(row.scrolledTo).toMatchObject({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+  });
 });
 
 describe('activeUnder', () => {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { actionPoint, framePoint } from '../../src/in-page/actionability.ts';
+import { actionPoint, actionScroll, framePoint, scrollNodeIntoView, scrollStable } from '../../src/in-page/actionability.ts';
 
 // The page functions run in a browser; these tests give them the few DOM members each case reaches.
 
@@ -68,21 +68,34 @@ describe('actionPoint', () => {
     });
     return node as unknown as Element;
   }
-  const ready = <K extends string>(answers: Record<K, unknown>) => ((_node: unknown, name: K) => answers[name] ?? null) as Parameters<typeof actionPoint>[3];
+  const ready = <K extends string>(answers: Record<K, unknown>) => ((_node: unknown, name: K) => answers[name] ?? null) as Parameters<typeof actionPoint>[2];
 
   it('answers a whole pixel inside a box whose centre falls on a half pixel', async () => {
-    const answer = await actionPoint(element(rect(8, 8, 1, 1)), true, 'if-needed', ready({ checkEnabled: { ok: true }, hitTest: { ok: true }, scrollIntoViewIfNeeded: true }));
+    const answer = await actionPoint(element(rect(8, 8, 1, 1)), true, ready({ checkEnabled: { ok: true }, hitTest: { ok: true } }));
     expect(answer).toEqual({ ok: true, x: 8, y: 8 });
   });
 
   it('clips the box to the viewport the document measures', async () => {
-    const answer = await actionPoint(element(rect(700, 500, 200, 200), 800, 600), true, 'if-needed', ready({ checkEnabled: { ok: true }, hitTest: { ok: true }, scrollIntoViewIfNeeded: true }));
+    const answer = await actionPoint(element(rect(700, 500, 200, 200), 800, 600), true, ready({ checkEnabled: { ok: true }, hitTest: { ok: true } }));
     expect(answer).toEqual({ ok: true, x: 750, y: 550 });
   });
 
   it('marks a covered node as scrolled, so the next try scrolls another way', async () => {
-    const answer = await actionPoint(element(rect(0, 0, 10, 10)), true, 'end', (_node, name) => (name === 'hitTest' ? { ok: false, reason: 'covered' } : name === 'checkEnabled' ? { ok: true } : null) as never);
+    const answer = await actionPoint(element(rect(0, 0, 10, 10)), true, (_node, name) => (name === 'hitTest' ? { ok: false, reason: 'covered' } : name === 'checkEnabled' ? { ok: true } : null) as never);
     expect(answer).toEqual({ ok: false, reason: 'covered', scrolled: true });
+  });
+
+  it('never scrolls inside actionPoint itself, keeping stability read-only', async () => {
+    const calls: string[] = [];
+    const node = element(rect(0, 0, 10, 10));
+    Object.assign(node, { scrollIntoView: () => calls.push('scrollIntoView') });
+    const answer = await actionPoint(node, true, ((_node: unknown, name: string) => {
+      calls.push(name);
+      return name === 'checkEnabled' || name === 'hitTest' ? { ok: true } : null;
+    }) as Parameters<typeof actionPoint>[2]);
+    expect(answer).toEqual({ ok: true, x: 5, y: 5 });
+    expect(calls).not.toContain('scrollIntoViewIfNeeded');
+    expect(calls).not.toContain('scrollIntoView');
   });
 
   /** An element in a shown window, with a frame or none within the wait (a loaded machine draws none); its one animation runs or is pending as asked. */
@@ -110,18 +123,18 @@ describe('actionPoint', () => {
     vi.stubGlobal('ShadowRoot', FakeShadowRoot);
     return node as unknown as Element;
   }
-  const settled = ready({ checkEnabled: { ok: true }, hitTest: { ok: true }, scrollIntoViewIfNeeded: true });
+  const settled = ready({ checkEnabled: { ok: true }, hitTest: { ok: true } });
 
   it('takes an animated node for moving when no frame came between the two measures', async () => {
-    expect(await actionPoint(animatedNode(true), true, 'if-needed', settled)).toEqual({ ok: false, reason: 'it is not stable: it is still moving' });
+    expect(await actionPoint(animatedNode(true), true, settled)).toEqual({ ok: false, reason: 'it is not stable: it is still moving' });
   });
 
   it('takes a node whose animation has not started for moving, as a transition holds its start value until the next frame', async () => {
-    expect(await actionPoint(animatedNode(false, true, true), true, 'if-needed', settled)).toEqual({ ok: false, reason: 'it is not stable: it is still moving' });
+    expect(await actionPoint(animatedNode(false, true, true), true, settled)).toEqual({ ok: false, reason: 'it is not stable: it is still moving' });
   });
 
   it('takes a running animation that left the box where it was across a frame for stable', async () => {
-    expect(await actionPoint(animatedNode(true, true), true, 'if-needed', settled)).toEqual({ ok: true, x: 5, y: 5 });
+    expect(await actionPoint(animatedNode(true, true), true, settled)).toEqual({ ok: true, x: 5, y: 5 });
   });
 
   it('checks the node is enabled again after the frames it waits, as Playwright checks it once the node is stable', async () => {
@@ -136,11 +149,55 @@ describe('actionPoint', () => {
     const disabledInAFrame = ((_node: unknown, name: string) => {
       if (name !== 'checkEnabled') return name === 'hitTest' ? { ok: true } : true;
       return disabled ? { ok: false, reason: 'it is disabled' } : { ok: true };
-    }) as Parameters<typeof actionPoint>[3];
-    expect(await actionPoint(node as unknown as Element, true, 'if-needed', disabledInAFrame)).toEqual({ ok: false, reason: 'it is disabled' });
+    }) as Parameters<typeof actionPoint>[2];
+    expect(await actionPoint(node as unknown as Element, true, disabledInAFrame)).toEqual({ ok: false, reason: 'it is disabled' });
   });
 
   it('takes a node no animation moves for stable without a frame', async () => {
-    expect(await actionPoint(animatedNode(false), true, 'if-needed', settled)).toEqual({ ok: true, x: 5, y: 5 });
+    expect(await actionPoint(animatedNode(false), true, settled)).toEqual({ ok: true, x: 5, y: 5 });
+  });
+
+  it('scrolls synchronously in actionScroll without waiting for frames, and skips scroll when disabled', () => {
+    const scrolls: string[] = [];
+    const node = animatedNode(true, false);
+    Object.assign(node, { scrollIntoView: (opts: { block: string }) => scrolls.push(opts.block) });
+    const run = ((_node: unknown, name: string) => {
+      if (name === 'scrollIntoViewIfNeeded') {
+        scrolls.push('if-needed');
+        return true;
+      }
+      return { ok: true };
+    }) as Parameters<typeof actionScroll>[3];
+    expect(actionScroll(node, true, 'if-needed', run)).toEqual({ ok: true });
+    expect(actionScroll(node, true, 'end', run)).toEqual({ ok: true });
+    expect(scrolls).toEqual(['if-needed', 'end']);
+
+    scrolls.length = 0;
+    const disabled = ((_node: unknown, name: string) => (name === 'checkEnabled' ? { ok: false, reason: 'it is disabled' } : true)) as Parameters<typeof actionScroll>[3];
+    expect(actionScroll(node, true, 'if-needed', disabled)).toEqual({ ok: false, reason: 'it is disabled' });
+    expect(scrolls).toEqual([]);
+  });
+
+  it('reports unframed for an out-of-view subframe with a running animation and no frames, and scrolls synchronously in scrollNodeIntoView', async () => {
+    const subframeNode = animatedNode(true, false) as unknown as {
+      getBoundingClientRect: () => DOMRect;
+      ownerDocument: { defaultView: Record<string, unknown> };
+    };
+    subframeNode.getBoundingClientRect = () => rect(0, 0, 10, 10);
+    subframeNode.ownerDocument.defaultView.top = {};
+    expect(await scrollStable(subframeNode as unknown as Element)).toBe('unframed');
+
+    // Top-level unframed animated node still reports moving.
+    subframeNode.ownerDocument.defaultView.top = subframeNode.ownerDocument.defaultView;
+    expect(await scrollStable(subframeNode as unknown as Element)).toBe('moving');
+
+    const ops: string[] = [];
+    expect(
+      scrollNodeIntoView(subframeNode as unknown as Element, ((_node: unknown, name: string) => {
+        ops.push(name);
+        return true;
+      }) as Parameters<typeof scrollNodeIntoView>[1]),
+    ).toBe('scrolled');
+    expect(ops).toEqual(['scrollIntoViewIfNeeded']);
   });
 });
