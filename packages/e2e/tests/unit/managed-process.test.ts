@@ -4,7 +4,6 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { ManagedProcess, stopsSettled } from '@e2e-dev/core/lib/run/managed-process';
@@ -602,14 +601,19 @@ describe('ManagedProcess stall diagnostics', () => {
     }
   });
 
-  it('keeps a value util.inspect printed with deep indentation out of the quote when the read of the end starts inside it', async () => {
+  it.each([
+    ['at the first indentation', 0],
+    ['on the line break before it', -1],
+    ['inside the opener before it', -3],
+    ['at the opener before it', -5],
+  ])('keeps a value util.inspect printed with deep indentation out of the quote when the read of the end starts %s', async (_start, delta) => {
     const keyLines = Array.from({ length: 6 }, (_, i) => `L${String(i)}${'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC'.repeat(2)}`);
     // How util.inspect continues a long string, here far deeper than the 130 spaces maxFormLength counts per break.
     const indent = ' '.repeat(3000);
     const block = keyLines.map((line, i) => `'${line}${i < keyLines.length - 1 ? "\\n' +" : "'"}`).join(`\n${indent}`);
-    // The tail read starts at the first indentation: the key's lines after it fit the quote, and the reach
-    // maxFormLength and the room for a cut terminal sequence give ends inside the indentation before its last line.
-    const offset = block.indexOf(indent);
+    // The tail read starts at or just before the first indentation, the opener before it cut: the key's lines after it fit the
+    // quote, and the reach maxFormLength and the room for a cut terminal sequence give ends inside the indentation before its last line.
+    const offset = block.indexOf(indent) + delta;
     const empty = 1_048_576 + offset - block.length - 13;
     // The rest of the output comes from a file: a command.env value would be redacted too.
     fs.writeFileSync(path.join(dir, 'tail.txt'), `${block}\n${'\n'.repeat(empty)}fatal: done\n`);
@@ -647,8 +651,7 @@ describe('ManagedProcess stall diagnostics', () => {
     for (const line of keyLines) expect(failure.message).not.toContain(line.slice(2, 20));
   });
 
-  // Node 26.14 strips an OSC sequence whose payload holds a line break, so the text around it reads as one; earlier versions keep it.
-  it.runIf(stripVTControlCharacters('a\u001b]0;x\ny\u0007b') === 'ab').each([
+  it.each([
     ['inside one read', 0],
     ['across two reads, the first ending in its payload', 65_490],
     ['across two reads, the first ending past its terminator', 65_474],
@@ -666,7 +669,7 @@ describe('ManagedProcess stall diagnostics', () => {
     expect(failure.message).not.toContain('tokenpart');
   });
 
-  it.runIf(stripVTControlCharacters('a\u001b]0;x\ny\u0007b') === 'ab')('keeps the rest of a value out of the quote when the read of the end starts inside an OSC sequence holding a line break that splits it', async () => {
+  it('keeps the rest of a value out of the quote when the read of the end starts inside an OSC sequence holding a line break that splits it', async () => {
     const block = 'token=tokenpart-A001\u001b]0;build phase\nwaiting on fixture\u0007-tokenpart-B002';
     // The tail read starts after "build", inside the sequence's payload: its introducer is not read.
     const offset = block.indexOf('build') + 5;
@@ -688,7 +691,10 @@ describe('ManagedProcess stall diagnostics', () => {
     expect(failure.message).not.toContain('tokenpart');
   });
 
-  it('matches a command.env value whole when it holds the marker text of a secret the run shares, and still redacts that secret', async () => {
+  it.each([
+    ['as the ledger writes it', '<secret:deployKey>'],
+    ['in another case', '<SECRET:deployKey>'],
+  ])('matches a command.env value whole when it holds the marker text of a secret the run shares %s, and still redacts that secret', async (_, marker) => {
     const key = ['-----BEGIN PRIVATE KEY-----', 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7', '-----END PRIVATE KEY-----'].join('\n');
     fs.writeFileSync(path.join(dir, 'key.pem'), key);
     const withdraw = shareStaticSecrets(new Map([['deployKey', { name: 'deployKey', purpose: 'generic-secret', value: key }]]));
@@ -696,8 +702,9 @@ describe('ManagedProcess stall diagnostics', () => {
       const app = new ManagedProcess(
         'service "compose"',
         stalled(
-          `process.stdout.write('token=' + process.env.TOKEN + '\\n' + require('node:fs').readFileSync('key.pem', 'utf8') + '\\n'); setInterval(() => {}, 1000);`,
-          { log, env: { TOKEN: 'prefix-4410 <secret:deployKey> suffix-9921' } },
+          // The app prints the marker as the ledger writes it, whatever case the value holds it in.
+          `process.stdout.write('token=' + process.env.TOKEN.replace('<SECRET:', '<secret:') + '\\n' + require('node:fs').readFileSync('key.pem', 'utf8') + '\\n'); setInterval(() => {}, 1000);`,
+          { log, env: { TOKEN: `prefix-4410 ${marker} suffix-9921` } },
         ),
         dir,
         { waitForExit: true },
@@ -768,6 +775,24 @@ describe('ManagedProcess stall diagnostics', () => {
     const failure = await failureOf(app, 'fatal: done');
     expect(failure.message.split('\n').slice(-2)).toEqual(['  [startup output omitted]', '  fatal: done']);
     for (const line of keyLines) expect(failure.message).not.toContain(line.slice(2, 20));
+  });
+
+  it('keeps a value out of the quote when the read of the start stops inside an OSC sequence holding a line break that splits it', async () => {
+    const block = 'token=tokenpart-A001\u001b]0;build phase\nwaiting on fixture\u0007-tokenpart-B002';
+    // The read of the start stops after "waiting", inside the sequence's payload: its terminator is not read.
+    const stop = block.indexOf('waiting') + 7;
+    fs.writeFileSync(path.join(dir, 'start.txt'), `${'\n'.repeat(1_048_576 - stop)}${block}\n${'x'.repeat(1_100_000)}\nfatal: done\n`);
+    const script = [`process.stdout.write(require('node:fs').readFileSync('start.txt', 'utf8'))`, 'setInterval(() => {}, 1000)'].join('; ');
+    const app = new ManagedProcess('service "compose"', stalled(script, { log, env: { TOKEN: 'tokenpart-A001-tokenpart-B002' } }), dir, { waitForExit: true });
+    const failure = await failureOf(app, 'fatal: done');
+    expect(failure.message.split('\n').slice(2)).toEqual(['  [startup output omitted]', '  fatal: done']);
+  });
+
+  it('quotes a line whose trailing spaces alone run past the budget, and leaves out a line of nothing but spaces', async () => {
+    const script = `process.stdout.write('first\\n' + ' '.repeat(8500) + '\\nwarn' + ' '.repeat(8500) + '\\nlast\\n'); setInterval(() => {}, 1000);`;
+    const app = new ManagedProcess('service "compose"', stalled(script, { log }), dir, { waitForExit: true });
+    const failure = await failureOf(app, 'last');
+    expect(failure.message.split('\n').slice(2)).toEqual(['  first', '  warn', '  last']);
   });
 
   it('quotes a last line with no line break after it whole when it fills the 8 KiB budget', async () => {

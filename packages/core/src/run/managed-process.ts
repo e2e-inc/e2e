@@ -4,7 +4,6 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { stripVTControlCharacters } from 'node:util';
 import type { Readiness, SpawnedCommand } from '../config/command.ts';
 import { InfrastructureError } from '../internal/errors.ts';
 import { SecretLedger, StreamRedactor, type SecretList } from '../internal/redact.ts';
@@ -33,7 +32,7 @@ const OUTPUT_WINDOW_BYTES = 4_096;
 const OUTPUT_SCAN_BYTES = 1_048_576;
 /** What a read that has ended is looked past as: a noncharacter, which no value is spelled with, so no occurrence runs into it. */
 const ENDED = '\uffff';
-/** Room for a terminal sequence a read starts inside, which stripping no longer recognizes, so it stays as text; an OSC payload runs on to its terminator. */
+/** The longest OSC payload stripped whole (`TERMINAL_CONTROL`), and the room for a sequence a read starts inside, which stripping no longer recognizes, so it stays as text. */
 const CUT_SEQUENCE_SLACK = 1_024;
 /** How much of the log one read takes in as the quote streams through it. */
 const READ_CHUNK_BYTES = 65_536;
@@ -414,7 +413,8 @@ export class ManagedProcess {
    */
   private quoteLedgers(): readonly SecretLedger[] {
     const all = new SecretLedger([...this.envSecrets, ...processSecrets.entries()], processSecretsBeside);
-    const marked = this.envSecrets.filter(([, value]) => value.includes('<secret:'));
+    // The ledger matches values whatever their case, marker text included.
+    const marked = this.envSecrets.filter(([, value]) => value.toLowerCase().includes('<secret:'));
     return marked.length === 0 ? [all] : [new SecretLedger(marked), all];
   }
 
@@ -577,7 +577,7 @@ function alignedStart(ledgers: readonly SecretLedger[], text: string, ended: boo
  * `maxFormLength` characters, past any deeper indentation of a continued
  * string (`reachFrom`), plus whatever the read cut into that stripping no
  * longer recognizes (part of a terminal sequence, through its terminator
- * however long, or half a character): the cut is the earliest past that
+ * (`cutSequenceEnd`), or half a character): the cut is the earliest past that
  * which no occurrence runs across (`holdFrom` of a prefix holds whatever
  * follows it), wherever lines break. Once the read has `ended`, nothing
  * follows the text, so it is looked past as `ENDED`.
@@ -596,7 +596,7 @@ function alignedFor(ledger: SecretLedger, text: string, from: number, ended: boo
     if (nextEnd !== -1) return nextEnd + 1;
     return ended ? text.length : undefined;
   }
-  const cutSequence = Math.max(CUT_SEQUENCE_SLACK, sequenceEnd);
+  const cutSequence = Math.max(OSC_LONGEST, sequenceEnd);
   const reach = ledger.maxFormLength;
   const least = Math.max(from, ledger.reachFrom(text, reach + cutSequence));
   if (ended && least >= text.length) return text.length;
@@ -613,24 +613,41 @@ function alignedFor(ledger: SecretLedger, text: string, from: number, ended: boo
  * Where a terminal sequence the read may have begun inside ends at the
  * latest, or 0 when nothing shows one: it lost its introducer, so its rest
  * stayed as text up to its terminator (BEL, ST, or `ESC \\`), on the read's
- * first line, or within `CUT_SEQUENCE_SLACK` where its payload runs across
- * lines (`StrippedLines`).
+ * first line, or within `OSC_LONGEST` where its payload runs across lines.
  */
 function cutSequenceEnd(text: string, firstLine: number): number {
-  const within = Math.max(firstLine, CUT_SEQUENCE_SLACK);
-  return Math.max(0, ...['\u0007', '\u009c', '\u001b\\'].map((terminator) => {
+  const within = Math.max(firstLine, OSC_LONGEST);
+  return Math.max(0, ...OSC_TERMINATORS.map((terminator) => {
     const at = text.indexOf(terminator);
     return at !== -1 && at < within ? at + terminator.length : 0;
   }));
 }
 
+/** What ends an OSC sequence: BEL, the one-byte ST, or `ESC \`. */
+const OSC_TERMINATORS = ['\u0007', '\u009c', '\u001b\\'];
+/** The most an OSC sequence that is stripped whole spans: its introducer, `CUT_SEQUENCE_SLACK` of payload, and the longest terminator. */
+const OSC_LONGEST = CUT_SEQUENCE_SLACK + 4;
+/**
+ * Terminal control sequences as Node 26.14's `stripVTControlCharacters`
+ * reads them, but with an OSC payload of at most `CUT_SEQUENCE_SLACK`
+ * characters. Node's runs on to the next terminator however far, through
+ * line breaks, which earlier versions never cross, and costs the rest of the
+ * text for each `ESC ]` no terminator follows. This one reads the same on
+ * every Node, in time linear in the text.
+ */
+// oxlint-disable-next-line no-control-regex -- the control characters are the point
+const TERMINAL_CONTROL = new RegExp(
+  `\\u001B\\][\\s\\S]{0,${String(CUT_SEQUENCE_SLACK)}}?(?:\\u0007|\\u001B\\\\|\\u009C)|[\\u001B\\u009B][[\\]()#;?]*(?:\\d{1,4}(?:[;:]\\d{0,4})*)?[\\dA-PR-TZcf-nq-uy=><~]`,
+  'g',
+);
+
 /**
  * Text arriving in pieces, as whole lines with terminal controls stripped,
  * each ended by `\n`; an unfinished line waits for its end. Lines go out
- * stripped as one block, never one by one: some Node versions strip an OSC
- * sequence whose payload holds line breaks, and a value it sits inside reads
- * whole only once the sequence is gone. So lines an OSC sequence spans wait
- * for its terminator too, while it stays within `CUT_SEQUENCE_SLACK`.
+ * stripped as one block, never one by one: an OSC sequence whose payload
+ * holds line breaks is stripped whole (`TERMINAL_CONTROL`), and a value it
+ * sits inside reads whole only once the sequence is gone. So the lines such a
+ * sequence spans wait for its terminator too (`oscSpans`).
  */
 class StrippedLines {
   private partial = '';
@@ -645,9 +662,15 @@ class StrippedLines {
     return `${stripped(joined.slice(0, release - lineBreakBefore(joined, release)))}\n`;
   }
 
-  /** The unfinished line as it stands, where the read stops partway into the log: no more of it will be read. */
+  /**
+   * The unfinished line as it stands, where the read stops partway into the
+   * log: no more of it will be read. A sequence still open there may close
+   * past the stop and take everything after its introducer with it, so the
+   * text is cut short at the introducer.
+   */
   cut(): string {
-    const rest = stripped(this.partial);
+    const open = oscSpans(this.partial).find(([, end]) => end === Infinity)?.[0];
+    const rest = stripped(open === undefined ? this.partial : this.partial.slice(0, open));
     this.partial = '';
     return rest;
   }
@@ -660,45 +683,60 @@ class StrippedLines {
   }
 }
 
-/** `text` with terminal controls stripped as one string, then every line break written as `\n`. */
+/** `text` with terminal controls stripped as one string (`TERMINAL_CONTROL`), then every line break written as `\n`. */
 function stripped(text: string): string {
-  return stripVTControlCharacters(text).split(LINE_BREAK).join('\n');
+  const plain = text.includes('\u001b') || text.includes('\u009b') ? text.replace(TERMINAL_CONTROL, '') : text;
+  return plain.split(LINE_BREAK).join('\n');
 }
 
 /**
  * How much of `text`'s first `whole` characters can be stripped now: up to
  * the last line break, or the start of the line an OSC sequence that runs
- * past it opens on. The sequence runs from `ESC ]` to its first terminator,
- * as stripping reads it, or to the end of the text while none has come; one
- * longer than `CUT_SEQUENCE_SLACK` is stripped where its pieces fall.
+ * past it opens on (`oscSpans`).
  */
 function releasable(text: string, whole: number): number {
-  let release = Math.max(text.lastIndexOf('\n', whole - 1), text.lastIndexOf('\r', whole - 1)) + 1;
-  const spans: Array<readonly [number, number]> = [];
-  const terminatorEnd = terminatorEnds(text);
-  for (let open = text.indexOf('\u001b]'); open !== -1; ) {
-    const end = terminatorEnd(open + 2);
-    if (end === -1) {
-      if (text.length - open <= CUT_SEQUENCE_SLACK) spans.push([open, Infinity]);
-      break;
-    }
-    if (end - open <= CUT_SEQUENCE_SLACK) spans.push([open, end]);
-    open = text.indexOf('\u001b]', end);
-  }
-  for (const [open, end] of spans.toReversed()) {
+  let release = whole === 0 ? 0 : Math.max(text.lastIndexOf('\n', whole - 1), text.lastIndexOf('\r', whole - 1)) + 1;
+  for (const [open, end] of oscSpans(text).toReversed()) {
     if (open < release && end > release) release = Math.max(text.lastIndexOf('\n', open - 1), text.lastIndexOf('\r', open - 1)) + 1;
   }
   return release;
 }
 
 /**
- * Finds the end of the first OSC terminator (BEL, ST, or `ESC \\`) at or
- * after `from` in `text`, or -1 when none has come. Asked with `from` that
- * only grows, it looks for each terminator again only once passed, so many
- * sequences in one text cost one scan per terminator.
+ * The OSC sequences in `text` that `TERMINAL_CONTROL` strips whole, as
+ * `[start, end)`: from `ESC ]` to the first terminator after it, within
+ * `OSC_LONGEST`. One no terminator has ended yet, while it is still that
+ * short, ends at `Infinity`: what follows may close it.
+ */
+function oscSpans(text: string): Array<readonly [number, number]> {
+  const spans: Array<readonly [number, number]> = [];
+  const terminatorEnd = terminatorEnds(text);
+  for (let open = text.indexOf('\u001b]'); open !== -1; ) {
+    const end = terminatorEnd(open + 2);
+    if (end === -1) {
+      if (text.length - open <= OSC_LONGEST) {
+        spans.push([open, Infinity]);
+        break;
+      }
+    } else if (end - open <= OSC_LONGEST) {
+      spans.push([open, end]);
+      open = text.indexOf('\u001b]', end);
+      continue;
+    }
+    // Too long to be stripped whole: a later introducer may still start a sequence that is.
+    open = text.indexOf('\u001b]', open + 2);
+  }
+  return spans;
+}
+
+/**
+ * Finds the end of the first OSC terminator at or after `from` in `text`, or
+ * -1 when none has come. Asked with `from` that only grows, it looks for
+ * each terminator again only once passed, so many sequences in one text cost
+ * one scan per terminator.
  */
 function terminatorEnds(text: string): (from: number) => number {
-  const terminators = ['\u0007', '\u009c', '\u001b\\'].map((terminator) => ({ terminator, at: -2 }));
+  const terminators = OSC_TERMINATORS.map((terminator) => ({ terminator, at: -2 }));
   return (from) => {
     let end = -1;
     for (const next of terminators) {
@@ -745,7 +783,8 @@ class OutputQuote {
       if (index > 0) this.endLine();
       if (this.lineTooLong) return;
       this.line += part;
-      if (this.line.length > OUTPUT_WINDOW_BYTES * 2) {
+      // Trailing whitespace is trimmed when the line ends, so only what stays counts toward a line too long to quote.
+      if (this.line.length > OUTPUT_WINDOW_BYTES * 2 && this.line.trimEnd().length > OUTPUT_WINDOW_BYTES * 2) {
         this.line = '';
         this.lineTooLong = true;
       }

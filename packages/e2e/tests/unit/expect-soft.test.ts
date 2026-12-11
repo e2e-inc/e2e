@@ -125,6 +125,25 @@ describe('expect.soft', () => {
     }
   });
 
+  it('carries no line of the first failure\'s message into the stack when that failure kept no frames', () => {
+    const live = attempt();
+    const limit = Error.stackTraceLimit;
+    try {
+      // With no frames, the first failure's stack is its header alone.
+      Error.stackTraceLimit = 0;
+      const failure = new TestError('ASSERTION_FAILED', 'msg line 1\n    at fakeFrame (x.ts:1:1)\nmsg line 3');
+      Error.stackTraceLimit = limit;
+      live.soft.keep(failure);
+      const stack = live.soft.close(String)?.stack ?? '';
+      vexpect(stack).toContain('1. msg line 1');
+      // Once, in the message the summary quotes, and not again as a frame under it.
+      vexpect(stack.split('\n').filter((line) => line.includes('fakeFrame'))).toHaveLength(1);
+    } finally {
+      Error.stackTraceLimit = limit;
+      live.end();
+    }
+  });
+
   it('unwinds through the first failure, so the error points at the first expect.soft line', () => {
     const live = attempt();
     try {

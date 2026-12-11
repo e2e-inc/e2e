@@ -101,6 +101,8 @@ export function soften<E extends object>(expectation: E): E {
 function framesOf(error: Error, redact: (text: string) => string): string[] {
   const stack = error.stack ?? '';
   const header = error.message === '' ? error.name : `${error.name}: ${error.message}`;
+  // A stack of the header alone (`Error.stackTraceLimit = 0`) has no frames, whatever its message holds.
+  if (stack === header) return [];
   if (stack.startsWith(`${header}\n`)) return stack.slice(header.length + 1).split('\n');
   return redact(stack).split('\n').filter((line) => /^\s+at\s/.test(line));
 }
