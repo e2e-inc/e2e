@@ -33,7 +33,7 @@ import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 import fs from 'node:fs';
 import path from 'node:path';
-import { asset, content, PREFIX } from './helpers.ts';
+import { asset, content, onBidiFirefox, PREFIX } from './helpers.ts';
 
 /** `/respond` answering with `headers` and `body`. */
 function respond(headers: Record<string, string>, body = 'Hello world'): string {
@@ -116,6 +116,7 @@ test.describe('download event', { platforms: ['web'], tags: ['playwright'] }, ()
   });
 
   test('should report alt-click downloads', async ({ screen, context }) => {
+    test.fail(onBidiFirefox, 'an Alt+click on a link follows it on Firefox, where Chromium downloads its target');
     await context.goto('/empty.html');
     await context.goto(content(`<a href="${PREFIX}${respond({ 'content-type': 'application/octet-stream' })}">download</a>`));
     const download = await context.waitForDownload(() => screen.locator('a').tap({ modifiers: ['Alt'] }));
@@ -141,6 +142,7 @@ test.describe('download event', { platforms: ['web'], tags: ['playwright'] }, ()
   });
 
   test('should report downloads with interception', async ({ screen, context }) => {
+    test.skip(typeof context.route !== 'function', 'the engine does not support context.route() yet');
     await context.route(/.*/, (route) => route.continue());
     await context.goto(content(`<a href="${PREFIX}/download">download</a>`));
     const download = await context.waitForDownload(() => screen.locator('a').tap());
@@ -167,6 +169,7 @@ test.describe('download', { platforms: ['web'], tags: ['playwright'] }, () => {
   });
 
   test('should be able to download a inline PDF file via response interception', async ({ screen, context }) => {
+    test.skip(typeof context.route !== 'function', 'the engine does not support context.route() yet');
     await context.goto('/empty.html');
     await context.route('**/empty.pdf', async (route) => {
       const response = await route.fetch();
@@ -208,6 +211,7 @@ test.describe('download', { platforms: ['web'], tags: ['playwright'] }, () => {
   });
 
   test('should download successfully when routing', async ({ screen, context }) => {
+    test.skip(typeof context.route !== 'function', 'the engine does not support context.route() yet');
     await context.route('**/*', (route) => route.continue());
     await context.goto('/empty.html');
     await context.goto(content(`<a href="${PREFIX}/chromium-linux.zip" download="foo.zip">download</a>`));

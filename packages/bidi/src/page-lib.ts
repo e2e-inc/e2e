@@ -28,12 +28,49 @@ import {
   type SemanticMode,
 } from '@e2e-dev/dom';
 
+/** Where the preload script keeps the page's built-ins as they were before its own scripts ran: a string key, so finding the copy needs none of the built-ins a page can replace (`Symbol` among them). */
+const PRISTINE_KEY = 'e2e.pristine';
+
+/**
+ * A page expression for the preload script's copy of the built-ins
+ * (`PRISTINE_GLOBALS`), or the page's own where no preload ran: page code
+ * sent outside the library destructures what it uses from it, so a page
+ * that replaces a built-in does not break that code either.
+ */
+export const PRISTINE = `(globalThis[${JSON.stringify(PRISTINE_KEY)}] ?? globalThis)`;
+
+/**
+ * The globals the library names, which a page can replace (`window.Map = 1`,
+ * `window.Event = null`): the library reads each from the preload script's
+ * copy, so a page that replaces one does not break a locate or an action.
+ */
+const PRISTINE_GLOBALS = [
+  'Array', 'Object', 'JSON', 'Math', 'Number', 'String', 'Symbol', 'Reflect', 'RegExp', 'Error', 'Promise',
+  'Map', 'Set', 'WeakMap', 'WeakSet', 'WeakRef', 'URL', 'Event', 'DragEvent', 'DataTransfer', 'File', 'Uint8Array', 'atob', 'CSSStyleSheet',
+  'Node', 'Document', 'DocumentFragment', 'ShadowRoot', 'Element', 'HTMLElement', 'HTMLAnchorElement', 'HTMLButtonElement',
+  'HTMLImageElement', 'HTMLInputElement', 'HTMLOptionElement', 'HTMLSelectElement', 'HTMLSlotElement', 'HTMLTextAreaElement',
+  'SVGElement', 'SVGAElement', 'SVGTitleElement', 'MathMLElement',
+] as const;
+
+/**
+ * The preload script that copies `PRISTINE_GLOBALS` before the page's own
+ * scripts run, onto a property the page cannot enumerate.
+ */
+const PRISTINE_PRELOAD = `() => {
+  const key = ${JSON.stringify(PRISTINE_KEY)};
+  if (Object.prototype.hasOwnProperty.call(globalThis, key)) return;
+  const pristine = Object.create(null);
+  for (const name of ${JSON.stringify(PRISTINE_GLOBALS)}) pristine[name] = globalThis[name];
+  Object.defineProperty(globalThis, key, { value: Object.freeze(pristine), enumerable: false, configurable: false, writable: false });
+}`;
+
 /**
  * Registers the scripts every page of `userContext` runs before its own. The
  * engine opens each attempt's user context through this, and so does anything
  * that reads a page as the engine does, so a script added here reaches both.
  */
 export async function installPreloadScripts(connection: BidiConnection, userContext: string): Promise<void> {
+  await connection.send('script.addPreloadScript', { functionDeclaration: PRISTINE_PRELOAD, userContexts: [userContext] });
   for (const script of READER_INIT_SCRIPTS) await connection.send('script.addPreloadScript', { functionDeclaration: `() => { ${script} }`, userContexts: [userContext] });
 }
 
@@ -284,11 +321,15 @@ const LIBRARY = `(() => {
  * that gets hold of the dispatcher holds only what it could build itself.
  */
 const LIBRARY_INSTALL = `function () {
-  const lib = ${LIBRARY};
-  return async (name, json) => {
-    const value = await lib[name](...JSON.parse(json));
-    return name === 'read' || name === 'focusedFrame' ? value : JSON.stringify(value === undefined ? null : value);
-  };
+  const pristine = ${PRISTINE};
+  {
+    const { ${PRISTINE_GLOBALS.join(', ')} } = pristine;
+    const lib = ${LIBRARY};
+    return async (name, json) => {
+      const value = await lib[name](...JSON.parse(json));
+      return name === 'read' || name === 'focusedFrame' ? value : JSON.stringify(value === undefined ? null : value);
+    };
+  }
 }`;
 
 /**

@@ -9,6 +9,7 @@
 import type { App, WindowContext, WindowScreen } from '@e2e-dev/core';
 import type { EngineExtension, Expectable, JsonValue, Locator, Screen, TextMatch } from '@e2e-dev/core/engine';
 import type { DialogHandler } from './dialogs.ts';
+import type { Download } from './downloads.ts';
 import type { BrowserName } from './install/index.ts';
 
 /** `app` on a bidi target. A `bidi()` target always declares `app.url`, so `baseUrl` is always set. */
@@ -53,7 +54,7 @@ export interface BidiScreen extends WindowScreen, BidiScreenMembers {}
  */
 export type BidiBrowserMembers = Omit<BidiBrowser, 'name' | 'version' | 'tabs' | 'newTab' | 'waitForPopup'>;
 
-/** What a bidi target adds to `context`: its navigation, cookies, dialogs, keyboard, and mouse, and `expect(context)`'s matchers. */
+/** What a bidi target adds to `context`: its navigation, cookies, dialogs, downloads, keyboard, and mouse, and `expect(context)`'s matchers. */
 export type BidiContextMembers = BidiBrowserMembers;
 
 /** What `context.metadata` reads on a bidi target. */
@@ -227,6 +228,10 @@ export interface BidiBrowser extends Expectable<BidiBrowserExpectation> {
    * @deprecated Use `context.newScreen()`, and `activate()` on the screen it gives. Removed no earlier than June 7, 2027.
    */
   newTab(): Promise<BidiBrowserTab>;
+  /** Runs a trigger and waits for its download, in whichever tab it starts. */
+  waitForDownload(trigger: () => Promise<void>, options?: { timeout?: number }): Promise<Download>;
+  /** Runs one trigger and waits for the requested number of completed downloads, in whichever tabs they start. */
+  waitForDownloads(trigger: () => Promise<void>, options: { count: number; timeout?: number }): Promise<readonly Download[]>;
   /** Viewport-level keyboard, for whatever has focus. */
   readonly keyboard: {
     /** Sends one key, with its modifiers: `'Escape'`, `'ControlOrMeta+A'`, `'Shift+Tab'`. */

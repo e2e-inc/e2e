@@ -82,7 +82,7 @@ describe('page library', () => {
       close: () => undefined,
     };
     await installPreloadScripts(new BidiConnection(transport), 'user');
-    expect(declarations).toHaveLength(READER_INIT_SCRIPTS.length);
+    expect(declarations).toHaveLength(READER_INIT_SCRIPTS.length + 1);
 
     class Element {
       attachShadow(init: { mode: string }): { mode: string } {
@@ -97,6 +97,8 @@ describe('page library', () => {
     const record = (key: string): unknown => vm.runInContext(`globalThis[Symbol.for(${JSON.stringify(key)})]`, page);
     expect(record(CLOSED_SHADOW_ROOTS_KEY)).toBeInstanceOf(vm.runInContext('WeakMap', page) as WeakMapConstructor);
     expect(record('e2e.modalDialogOrder')).toBeInstanceOf(vm.runInContext('WeakMap', page) as WeakMapConstructor);
+    expect(vm.runInContext('Object.isFrozen(globalThis["e2e.pristine"])', page)).toBe(true);
+    expect(vm.runInContext('globalThis["e2e.pristine"].Element', page)).toBe(Element);
   });
 });
 

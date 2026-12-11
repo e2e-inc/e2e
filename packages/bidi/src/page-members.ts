@@ -34,7 +34,7 @@ export function timeoutOption(options: unknown): number | undefined {
   return typeof options === 'object' && options !== null ? (options as { readonly timeout?: number }).timeout : undefined;
 }
 
-/** Resolves a URL a test wrote against the app's: relative to `app.url` on the run's port, refused for a scheme the harness refuses. */
+/** Resolves a URL a test wrote against the app's: relative to `app.url` on the run's port, refused for a scheme or a file the harness refuses. */
 export function urlResolver(app: EngineApp): (url: string) => string {
   return (url) => resolveNavigationUrl(url, app.base).url;
 }

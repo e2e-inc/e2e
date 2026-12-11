@@ -20,7 +20,6 @@ import {
   type EngineDoctorCheck,
   type EngineDoctorOptions,
   type EngineHandle,
-  type EngineValidateOptions,
 } from '@e2e-dev/core/engine';
 import type { BidiExtension } from './fixtures.ts';
 import { describeBrowser, ensureBrowser } from './install/index.ts';
@@ -56,7 +55,7 @@ export function bidi(options: BidiOptions = {}): BidiEngine {
     name: 'bidi',
     version: ownVersion(),
     platform: 'web',
-    validate: (app, validateOptions) => validate(app, validateOptions),
+    validate: (app) => validate(app),
     doctor: (doctorOptions) => doctor(resolved, doctorOptions),
     async prepare({ headed, signal, onEvent }) {
       // The pinned build the run takes (Chromium's headless shell unless it is headed), unless `executablePath` names one.
@@ -67,8 +66,8 @@ export function bidi(options: BidiOptions = {}): BidiEngine {
   });
 }
 
-/** A bidi target opens its app at `app.url`, over http(s): it has no installed app, sets no permissions, and reads no local file yet. */
-function validate(app: EngineAppDeclaration, { fileApp }: EngineValidateOptions): void {
+/** A bidi target opens its app at `app.url` (http(s) or a local `file:`): it has no installed app, sets no permissions, and sends no HTTP Basic credentials yet. */
+function validate(app: EngineAppDeclaration): void {
   for (const key of NATIVE_APP_KEYS) {
     if (app[key] !== undefined) throw new ConfigurationError('INVALID_CONFIG', `declares app.${key}, which describes an installed device app; a bidi() target opens app.url`);
   }
@@ -76,7 +75,6 @@ function validate(app: EngineAppDeclaration, { fileApp }: EngineValidateOptions)
   if (app['linkBase'] !== undefined) throw new ConfigurationError('INVALID_CONFIG', 'declares app.linkBase, which opens links on a device; a bidi() target opens paths against app.url');
   rejectUnknownKeys('app', app, APP_KEYS);
   if (app.url === undefined) throw new ConfigurationError('INVALID_CONFIG', "needs app.url: bidi() opens the app at a URL, such as app: { url: 'http://localhost:3000' }");
-  if (fileApp === true) throw new ConfigurationError('INVALID_CONFIG', 'names a file for app.url, which a bidi() target cannot open yet: serve it over http(s)');
   if (app.basicAuth !== undefined) throw new ConfigurationError('INVALID_CONFIG', 'declares app.basicAuth, which a bidi() target cannot send yet');
 }
 

@@ -6,6 +6,7 @@
  * handle whose user context or tab it names.
  */
 
+import { rmSync } from 'node:fs';
 import path from 'node:path';
 import {
   EngineError,
@@ -17,6 +18,7 @@ import {
   type EngineStartOptions,
   type EngineWorker,
 } from '@e2e-dev/core/engine';
+import { DOWNLOAD_EVENTS } from './downloads.ts';
 import { invalidState, unsupported } from './errors.ts';
 import type { BidiExtension } from './fixtures.ts';
 import { sessionHandle } from './handle.ts';
@@ -36,6 +38,8 @@ const EVENTS: [string, ...string[]] = [
   'browsingContext.contextDestroyed',
   'browsingContext.userPromptOpened',
   'browsingContext.navigationStarted',
+  'browsingContext.domContentLoaded',
+  'browsingContext.fragmentNavigated',
   'browsingContext.load',
   'log.entryAdded',
 ];
@@ -46,6 +50,8 @@ const OPTIONAL_EVENTS: readonly (readonly [string, ...string[]])[] = [
   ['input.fileDialogOpened'],
   // A request that failed or was answered with an error status, for the handle's log.
   ['network.fetchError', 'network.responseCompleted'],
+  // Document requests and redirect hops, so a navigation that turns into a download matches only its own URLs.
+  ['network.beforeRequestSent'],
 ];
 
 export class BidiWorker implements EngineWorker<BidiExtension> {
@@ -55,6 +61,10 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
   private readonly handles = new Set<BidiSurface>();
   /** User contexts asked to go that the browser has not confirmed gone: their tabs may still run, so every teardown asks again. */
   private readonly unremoved = new Set<string>();
+  /** Download directories of ended handles still to remove once the browser releases them. */
+  private readonly unremovedDownloadDirs = new Set<string>();
+  /** Why the browser refused download events, when it did; holds for every handle on this browser. */
+  downloadEventsRefusal: unknown;
   private disposed = false;
   /** Aborted by `dispose`, so a relaunch under way stops rather than outlive the worker. */
   private readonly closing = new AbortController();
@@ -143,7 +153,12 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
     this.stopFollowing();
     const browser = this.browser;
     this.browser = undefined;
-    await browser?.close();
+    try {
+      await browser?.close();
+    } finally {
+      // The browser that could still write into an ended handle's download directory is gone.
+      this.sweepDownloadDirs();
+    }
   }
 
   /**
@@ -193,6 +208,19 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
     if (this.unremoved.size === 0 || this.browser?.running !== true) return;
     const removals = Promise.allSettled([...this.unremoved].map((each) => this.removeUserContext(each)));
     await raceAbort(removals, signal, 'removing the user context').catch(() => undefined);
+  }
+
+  /** Removes download directories of ended handles, keeping any the OS or browser still holds for the next sweep. */
+  sweepDownloadDirs(extra: readonly string[] = []): void {
+    for (const dir of extra) this.unremovedDownloadDirs.add(dir);
+    for (const dir of this.unremovedDownloadDirs) {
+      try {
+        rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+        this.unremovedDownloadDirs.delete(dir);
+      } catch {
+        // Asked again at the next handle teardown, and when the worker closes the browser.
+      }
+    }
   }
 
   /** Launches a browser and follows its events; a browser whose events cannot be followed is closed again. */
@@ -257,6 +285,10 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
     const { connection } = browser;
     await connection.send('session.subscribe', { events: EVENTS });
     for (const events of OPTIONAL_EVENTS) await connection.send('session.subscribe', { events: [...events] }).catch(() => undefined);
+    this.downloadEventsRefusal = undefined;
+    await connection.send('session.subscribe', { events: DOWNLOAD_EVENTS }).catch((cause: unknown) => {
+      this.downloadEventsRefusal = cause;
+    });
     this.stopListening.push(
       connection.on('browsingContext.contextCreated', (info) => {
         if (info.parent !== null && info.parent !== undefined) {
@@ -293,6 +325,12 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
       connection.on('network.responseCompleted', (event) => {
         if (event.response.status < 400) return;
         this.owner(event.context)?.emit({ type: 'network', method: event.request.method, url: event.request.url, status: event.response.status });
+      }),
+      connection.on('browsingContext.downloadWillBegin', (info) => {
+        for (const handle of this.handles) handle.downloadWillBegin(info);
+      }),
+      connection.on('browsingContext.downloadEnd', (info) => {
+        for (const handle of this.handles) handle.downloadEnd(info);
       }),
       connection.onClose((reason) => {
         for (const handle of this.handles) handle.browserLost(reason);

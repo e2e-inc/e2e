@@ -79,8 +79,10 @@ describe('bidi().validate', () => {
     expect(() => validate!({ url, ulr: 'http://localhost:3001' }, {})).toThrow(refused(/app has unknown key "ulr"/));
   });
 
-  it('refuses a file app and basic-auth credentials rather than open the one or drop the other', () => {
-    expect(() => validate!({ url: 'file:///tmp/site/index.html' }, { fileApp: true })).toThrow(refused(/names a file for app\.url/));
+  it('allows a file app and still refuses basic-auth credentials and permissions', () => {
+    expect(() => validate!({ url: 'file:///tmp/site/index.html' }, { fileApp: true })).not.toThrow();
+    expect(() => validate!({ url: 'file:///tmp/site/index.html', permissions: { geolocation: 'grant' } }, { fileApp: true })).toThrow(refused(/app\.permissions/));
+    expect(() => validate!({ url: 'file:///tmp/site/index.html', basicAuth: { username: 'ada', password: 'synthetic' } }, { fileApp: true })).toThrow(refused(/app\.basicAuth/));
     expect(() => validate!({ url, basicAuth: { username: 'ada', password: 'synthetic' } }, {})).toThrow(refused(/app\.basicAuth/));
   });
 });

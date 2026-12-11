@@ -196,6 +196,68 @@ describe('observeTab and frames', () => {
     expect(snapshot.root.children?.map((child) => child.role)).toEqual(['list', 'button']);
     expect(snapshot.root.children?.[0]?.children?.map((child) => child.name)).toEqual(['a', 'b']);
   });
+
+  it('in a file app, admits srcdoc and page-written frames, refuses frames showing local files, and vouches location with the browser', async () => {
+    const appHref = 'file:///tmp/site/index.html';
+    const secretHref = 'file:///tmp/secret.txt';
+    const fileContext: ReadContext = { ...readContext(), site: undefined };
+    const page = fakePage(
+      {
+        top: {
+          nodes: [
+            node({ parent: -1, role: 'document' }),
+            node({ parent: 0, role: 'iframe', frameSelector: '#secret', frame: 0, frameInset: IFRAME.frameInset }),
+            node({ parent: 0, role: 'iframe', frameSelector: '#srcdoc', frame: 1, frameInset: IFRAME.frameInset }),
+            node({ parent: 0, role: 'iframe', frameSelector: '#written', frame: 2, frameInset: IFRAME.frameInset }),
+            node({ parent: 0, role: 'iframe', frameSelector: '#raced', frame: 3, frameInset: IFRAME.frameInset }),
+          ],
+          ids: ['1', '2', '3', '4', '5'],
+          href: appHref,
+          frames: ['f-secret', 'f-srcdoc', 'f-written', 'f-raced'],
+        },
+        'f-secret': { nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'paragraph', name: 'secret' })], ids: ['10', '11'], href: secretHref },
+        'f-srcdoc': { nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'paragraph', name: 'inline' })], ids: ['12', '13'], href: 'about:srcdoc' },
+        'f-written': { nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'paragraph', name: 'written' })], ids: ['14', '15'], href: appHref },
+        // Forged about:blank during read while browser shows another file afterward.
+        'f-raced': { nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'paragraph', name: 'forged' })], ids: ['16', '17'], href: 'about:blank' },
+      },
+      { top: appHref, 'f-secret': secretHref, 'f-srcdoc': 'about:srcdoc', 'f-written': 'about:blank', 'f-raced': 'about:blank' },
+    );
+    // Flip f-raced's browser-reported URL to secretHref on the post-read getTree check.
+    let racedCalls = 0;
+    const wrapped: BidiTransport = {
+      ...page,
+      send: (message) => {
+        const parsed = JSON.parse(message) as { id: number; method: string; params?: { root?: string } };
+        if (parsed.method === 'browsingContext.getTree' && parsed.params?.root === 'f-raced') {
+          racedCalls += 1;
+          if (racedCalls >= 2) {
+            // Intercept through a fresh message to fakePage with secretHref via f-secret's URL.
+            page.send(JSON.stringify({ ...parsed, params: { ...parsed.params, root: 'f-secret' } }));
+            return;
+          }
+        }
+        page.send(message);
+      },
+    };
+    const snapshot = await observeTab(new Tab(new BidiConnection(wrapped), 'top'), fileContext, Date.now() + 5_000);
+    expect(snapshot.location).toBe(appHref);
+    expect(snapshot.truncated).toBeUndefined();
+    const [secret, srcdoc, written, raced] = snapshot.root.children ?? [];
+    expect(secret?.children).toBeUndefined();
+    expect(srcdoc?.children?.[0]?.children?.[0]?.name).toBe('inline');
+    expect(written?.children?.[0]?.children?.[0]?.name).toBe('written');
+    expect(raced?.children).toBeUndefined();
+  });
+
+  it('in a file app, fails stale when the main page moves to another local file during its read', async () => {
+    const fileContext: ReadContext = { ...readContext(), site: undefined };
+    const page = fakePage(
+      { top: { nodes: [node({ parent: -1, role: 'document' })], ids: ['1'], href: 'file:///tmp/site/a.html' } },
+      { top: 'file:///tmp/site/b.html' },
+    );
+    await expect(observeTab(new Tab(new BidiConnection(page), 'top'), fileContext, Date.now() + 5_000)).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
+  });
 });
 
 describe('locateInTab', () => {

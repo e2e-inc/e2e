@@ -26,6 +26,7 @@ import { waitDeadline, type Budget } from './budget.ts';
 import { cookieMatchesUrl, cookieUrlsLabel, resolveCookieUrl, resolveCookieUrls, validateCookies } from './cookies.ts';
 import type { BrowserCookie } from './cookie-store.ts';
 import type { DialogHandler } from './dialogs.ts';
+import { collectDownloads } from './downloads.ts';
 import type { BidiBrowser, BidiBrowserExpectation, BidiBrowserMembers, BidiBrowserTab, BidiMetadata, Cookie, CookieFilter } from './fixtures.ts';
 import { hasKey } from './input.ts';
 import { unsupported } from './errors.ts';
@@ -282,6 +283,27 @@ export function createBrowser(surface: BidiSurface, step: EngineStepFactory, res
       },
     ),
     newTab: step({ name: 'browser.newTab' }, async (call) => handle(await surface.openTab(call))),
+    waitForDownload: step(
+      { name: 'context.waitForDownload', timeout: (_trigger, options) => timeoutOption(options) },
+      async (call, trigger: () => Promise<void>, options?: Options) => {
+        rejectUnknownOptions('context.waitForDownload', options, ['timeout']);
+        surface.failOnDialog();
+        const [file] = await collectDownloads({ tracker: surface.downloads, emit: (event) => surface.emit(event) }, trigger, 1, call, 'context.waitForDownload');
+        return file!;
+      },
+    ),
+    waitForDownloads: step(
+      { name: 'context.waitForDownloads', timeout: (_trigger, options) => timeoutOption(options) },
+      async (call, trigger: () => Promise<void>, options: { count: number; timeout?: number }) => {
+        rejectUnknownOptions('context.waitForDownloads', options, ['count', 'timeout']);
+        const count = options?.count;
+        if (!Number.isSafeInteger(count) || count < 1) {
+          throw new TestError('INVALID_ARGUMENT', 'waitForDownloads: count must be a positive safe integer');
+        }
+        surface.failOnDialog();
+        return await collectDownloads({ tracker: surface.downloads, emit: (event) => surface.emit(event) }, trigger, count, call, 'context.waitForDownloads');
+      },
+    ),
     keyboard: {
       press: step({ name: 'context.keyboard.press', label: (key) => String(key) }, (call, key: string) => surface.pressKey(plainText(key, 'press'), call)),
       down: input('keyboard.down', (key: string) => String(key), (tab, budget, key) => {

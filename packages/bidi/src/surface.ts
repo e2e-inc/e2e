@@ -45,11 +45,12 @@ import { Budget, answerOr, answerWithin, withBudget } from './budget.ts';
 import { screenshotPng, withPixels } from './capture.ts';
 import { deleteCookies, storeCookies, storedCookies, type BrowserCookie } from './cookie-store.ts';
 import { DialogRouter, type DialogHandler, type OpenedDialog } from './dialogs.ts';
+import { DownloadTracker, downloadStarting, withoutFragment } from './downloads.ts';
 import type { LocalValue } from './evaluation.ts';
 import { closedTab, invalidState, isGone, notActionable, stale, superseded, unreachable } from './errors.ts';
 import { traverseHistory } from './history.ts';
 import { installPreloadScripts } from './page-lib.ts';
-import type { BidiConnection } from './protocol/connection.ts';
+import type { BidiConnection, BidiEventParams } from './protocol/connection.ts';
 import { locateInTab, observeTab, type ReadContext } from './read.ts';
 import { captureState, readState, restoreState } from './state.ts';
 import { ROOT_ID, Tab, type NodeHome } from './tab.ts';
@@ -83,6 +84,8 @@ export class BidiSurface implements EngineDisposable {
   /** Tabs the engine opened for itself (a restore's storage seeding): never the handle's. */
   private readonly ownContexts = new Set<string>();
   private readonly dialogs: DialogRouter;
+  /** The handle's downloads: those of its user context, or of its tabs when an event names no user context. */
+  readonly downloads: DownloadTracker;
   private nextId = 1;
   private viewport: ViewportSize;
   /**
@@ -101,6 +104,8 @@ export class BidiSurface implements EngineDisposable {
   ) {
     this.viewport = worker.options.viewport;
     this.dialogs = new DialogRouter((error) => this.emit({ type: 'error', error }));
+    this.downloads = new DownloadTracker((origin) => (origin.userContext === undefined ? this.holds(origin.context) : origin.userContext === this.userContext));
+    if (worker.downloadEventsRefusal !== undefined) this.downloads.refuseEvents(worker.downloadEventsRefusal);
   }
 
   /** The app the worker was started for. */
@@ -125,8 +130,14 @@ export class BidiSurface implements EngineDisposable {
     this.tabs.endAttempt();
     this.ownContexts.clear();
     this.dialogs.close();
+    this.downloads.clear();
     this.worker.release(this);
-    await this.worker.removeUserContexts(userContext, options.signal);
+    try {
+      await this.worker.removeUserContexts(userContext, options.signal);
+    } finally {
+      // Removed only after the user context is gone, so the browser no longer writes into it.
+      this.worker.sweepDownloadDirs(this.downloads.sweep());
+    }
   }
 
   /** Waits for the dialog handlers still running, within the call's budget, then reports what a dialog left failed that no step took as an `error` event. */
@@ -198,6 +209,14 @@ export class BidiSurface implements EngineDisposable {
 
   promptOpened(dialog: OpenedDialog): void {
     this.dialogs.dispatch(dialog);
+  }
+
+  downloadWillBegin(info: BidiEventParams<'browsingContext.downloadWillBegin'>): void {
+    this.downloads.downloadWillBegin(info);
+  }
+
+  downloadEnd(info: BidiEventParams<'browsingContext.downloadEnd'>): void {
+    this.downloads.downloadEnd(info);
   }
 
   navigationStarted(context: string, navigation: string | null): void {
@@ -275,6 +294,8 @@ export class BidiSurface implements EngineDisposable {
     // From here the context is the surface's: whoever takes over removes it.
     this.userContext = userContext;
     await installPreloadScripts(this.connection(), userContext);
+    await this.downloads.allow(this.connection(), userContext);
+    if (generation !== this.generation) throw superseded();
     const tab = await this.newTab(generation);
     if (generation !== this.generation) throw superseded();
     this.tabs.startOver(tab);
@@ -413,10 +434,43 @@ export class BidiSurface implements EngineDisposable {
       const tab = await this.tabToNavigate(call, budget);
       await tab.exclusive(() =>
         tab.navigating(async () => {
+          const connection = this.connection();
+          const since = Date.now();
+          const committed = new Set<string>();
+          const note = (info: { readonly context: string; readonly navigation: string | null }): void => {
+            if (info.context === tab.context && info.navigation !== null) committed.add(info.navigation);
+          };
+          const target = withoutFragment(url);
+          const hops = new Set([target]);
+          /** The ids of the tab's document requests for `url`: a redirect keeps the id, so each hop of one is this navigation's. */
+          const requests = new Set<string>();
+          const hop = (event: BidiEventParams<'network.beforeRequestSent'>): void => {
+            if (event.context !== tab.context || event.navigation === null) return;
+            const hopUrl = withoutFragment(event.request.url);
+            if (event.redirectCount === 0 && hopUrl === target) requests.add(event.request.request);
+            if (requests.has(event.request.request)) hops.add(hopUrl);
+          };
+          const stop = [
+            connection.on('browsingContext.domContentLoaded', note),
+            connection.on('browsingContext.load', note),
+            connection.on('browsingContext.fragmentNavigated', note),
+            connection.on('network.beforeRequestSent', hop),
+          ];
           try {
-            await budget.send(() => this.connection().send('browsingContext.navigate', { context: tab.context, url, wait }));
-          } catch (cause) {
-            throw unreachable(cause);
+            let navigation: string | null;
+            try {
+              ({ navigation } = await budget.send(() => connection.send('browsingContext.navigate', { context: tab.context, url, wait })));
+            } catch (cause) {
+              if (await this.downloads.turnedIntoDownload(tab.context, since, cause, { urls: hops })) throw downloadStarting(url, cause);
+              throw unreachable(cause);
+            }
+            if (navigation === null || !committed.has(navigation)) {
+              if (await this.downloads.turnedIntoDownload(tab.context, since, undefined, { waitMs: 0, navigation: navigation ?? undefined, urls: hops })) {
+                throw downloadStarting(url, undefined);
+              }
+            }
+          } finally {
+            for (const each of stop) each();
           }
           tab.keyboard.reset();
           tab.mouse.reset();

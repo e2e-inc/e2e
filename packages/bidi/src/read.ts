@@ -41,6 +41,13 @@ export interface ReadContext {
   reserveIds(count: number): number;
 }
 
+/**
+ * A child frame's read found a document off the app's site: the frame
+ * navigated after its URL was checked. Thrown before any of the document's
+ * nodes are remembered, so nothing of it is published or stitched in.
+ */
+class OffSiteDocument extends Error {}
+
 /** One document read and stitched. */
 interface Captured {
   readonly tree: SemanticNode;
@@ -48,6 +55,8 @@ interface Captured {
   readonly truncated: boolean;
   /** The main document's read, for its location and viewport. */
   readonly answer: ReadAnswer;
+  /** Where the main document was when it was read (`observedLocation`); a frame's own `location.href`. */
+  readonly location: string;
   /** Ids each selector matched, across every document read. */
   readonly selected: Map<string, Set<string>>;
   /** The ids of the nodes under `aria-hidden`, across every document read. */
@@ -69,7 +78,7 @@ interface Walk {
 }
 
 /** Reads the tab's document and the frames the walk enters. */
-async function capture(walk: Walk, browsingContext: string, framePath: readonly string[], budget: number): Promise<Captured> {
+async function capture(walk: Walk, browsingContext: string, framePath: readonly string[], budget: number, mainDocument?: string): Promise<Captured> {
   const options: ReadOptions = {
     testIdAttribute: walk.context.testIdAttribute,
     secureFieldSelector: SECURE_FIELD_SELECTOR,
@@ -81,6 +90,23 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
   const answer = await pageRead(walk.tab.connection, browsingContext, options, walk.selectors);
   const invalid = Object.entries(answer.invalid)[0];
   if (invalid !== undefined) throw new EngineError('INVALID_STATE', `the selector ${JSON.stringify(invalid[0])} is not one the page can read: ${invalid[1]}`, { retryable: false });
+  if (typeof answer.href !== 'string') throw new EngineError('ENGINE_FAILURE', 'observation names no document', { retryable: false });
+  // Decided right after the read, while the browser still shows the document read.
+  let location = answer.href;
+  if (walk.mode === 'tree') {
+    if (framePath.length === 0) {
+      if (walk.context.site === undefined) location = observedLocation(answer.href, await frameUrl(walk.tab, browsingContext), undefined);
+    } else {
+      // A frame can navigate between the check on its URL and its read: it stays
+      // in only if the document read is the app's and the browser still shows it
+      // on the site, blank, or `srcdoc`.
+      const afterUrl = await frameUrl(walk.tab, browsingContext);
+      if (!(admitsFrame(answer.href, walk.context.site, mainDocument ?? '') && isOnSiteFrame(afterUrl, walk.context.site))) {
+        throw new OffSiteDocument();
+      }
+    }
+  }
+  const main = mainDocument ?? documentUrl(location);
   const { nodes } = answer;
   const ids = [...answer.ids];
   if (!Array.isArray(ids) || ids.length !== nodes.length || nodes.length === 0) throw stale('the page had no document to read');
@@ -123,15 +149,15 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
     }
     let read: Captured;
     try {
-      read = await capture(walk, child, [...framePath, raw.frameSelector], budget - nodeCount);
+      read = await capture(walk, child, [...framePath, raw.frameSelector], budget - nodeCount, main);
     } catch (cause) {
+      // Off the site by the time it was read: a boundary like any off-site frame.
+      if (cause instanceof OffSiteDocument) continue;
       // Only a frame that navigated or closed under the read leaves the tree incomplete, not wrong; a lost connection or any other failure fails the read at any depth.
       if (cause instanceof BidiClosedError || !frameGone(cause)) throw cause;
       truncated = true;
       continue;
     }
-    // The frame can navigate between the URL check and the read, and a read answers for the document it found: an off-site one stays a boundary.
-    if (walk.mode === 'tree' && !isOnSiteFrame(read.answer.href, walk.context.site)) continue;
     children.set(index, { tree: read.tree, inset: raw.frameInset });
     frameContexts.set(ids[index]!, child);
     for (const [id, document] of read.documentOf) documentOf.set(id, document);
@@ -146,13 +172,46 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
       selected.set(selector, into);
     }
   }
-  return { tree: assembleTree(nodes, ids, framePath, children), nodeCount, truncated, answer, selected, ariaHidden, documentOf, frameContexts };
+  return { tree: assembleTree(nodes, ids, framePath, children), nodeCount, truncated, answer, location, selected, ariaHidden, documentOf, frameContexts };
 }
 
 /** The URL a frame's browsing context shows, as the browser reports it. */
 async function frameUrl(tab: Tab, context: string): Promise<string> {
   const { contexts } = await tab.connection.send('browsingContext.getTree', { root: context, maxDepth: 0 });
   return contexts[0]?.url ?? '';
+}
+
+/**
+ * Where the main document was when it was read: the browser's URL `shown`,
+ * unless a file app's read walked a local file the browser no longer shows.
+ * Then it names that file, so the app's directory bound judges what was read;
+ * a page on a site never reads a file. When the browser shows another file,
+ * the read cannot say which one it walked.
+ */
+function observedLocation(href: string, shown: string, site: string | undefined): string {
+  if (site !== undefined || !href.startsWith('file:') || documentUrl(href) === documentUrl(shown)) return shown;
+  if (shown.startsWith('file:')) throw stale('the page moved to another file while it was read');
+  return href;
+}
+
+/**
+ * True when the document a frame's read walked is the app's own: on its site,
+ * or the main document again, as a blank frame the page wrote into is. The
+ * browser's URL for the frame is held to `isOnSiteFrame` alone, so a frame
+ * showing a file is never admitted by it.
+ */
+function admitsFrame(url: string, site: string | undefined, mainDocument: string): boolean {
+  return isOnSiteFrame(url, site) || documentUrl(url) === mainDocument;
+}
+
+/**
+ * The part of a URL that names its document: without the fragment, and for a
+ * local file without the query too, since a file app's bound judges the
+ * file's path alone and the page can change its query without a navigation.
+ */
+function documentUrl(url: string): string {
+  const end = url.search(url.startsWith('file:') ? /[?#]/ : /#/);
+  return end === -1 ? url : url.slice(0, end);
 }
 
 /**
@@ -171,7 +230,7 @@ function isOnSiteFrame(url: string, site: string | undefined): boolean {
 export async function observeTab(tab: Tab, context: ReadContext, deadline: number): Promise<EngineSnapshot> {
   const read = await capture({ tab, context, mode: 'tree', enterFrames: true, selectors: [], deadline }, tab.context, [], MAX_OBSERVED_NODES);
   return {
-    location: read.answer.href,
+    location: read.location,
     root: read.tree,
     viewport: read.answer.viewport,
     ...(read.truncated ? { truncated: true } : {}),
