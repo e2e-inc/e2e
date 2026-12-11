@@ -411,8 +411,8 @@ describe('AttemptClock', () => {
       if (method === 'script.callFunction') {
         const fn = String(params['functionDeclaration']);
         const ctx = (params['target'] as { context: string }).context;
-        if (fn.includes('holdForPause')) return Promise.resolve({ type: 'success', result: { type: 'string', value: ctx === 'tab' ? 'ok' : 'past' } });
-        if (fn.includes('abortPause')) {
+        if (fn.includes('clock.holdForPause(')) return Promise.resolve({ type: 'success', result: { type: 'string', value: ctx === 'tab' ? 'ok' : 'past' } });
+        if (fn.includes('clock.abortPause()')) {
           aborted.push(ctx);
           return Promise.resolve({ type: 'success', result: { type: 'undefined' } });
         }
@@ -427,14 +427,17 @@ describe('AttemptClock', () => {
     connection.send = ((method: string, params: Record<string, unknown>) => {
       if (method === 'script.callFunction') {
         const fn = String(params['functionDeclaration']);
-        if (fn.includes('holdForPause')) return Promise.resolve({ type: 'success', result: { type: 'string', value: 'ok' } });
-        if (fn.includes('runStructured')) {
+        if (fn.includes('clock.holdForPause(')) return Promise.resolve({ type: 'success', result: { type: 'string', value: 'ok' } });
+        if (fn.includes('clock.runStructured(')) {
           return Promise.resolve({ type: 'success', result: { type: 'string', value: JSON.stringify({ kind: 'error', text: 'Error: Cannot fast-forward to the past' }) } });
         }
       }
       return origSend(method as never, params as never);
     }) as typeof connection.send;
-    await expect(clock.call({ method: 'pauseAt', ms: T + 200 }, call)).rejects.toMatchObject({ code: 'EVALUATE_FAILED' });
+    await expect(clock.call({ method: 'pauseAt', ms: T + 200 }, call)).rejects.toMatchObject({
+      code: 'EVALUATE_FAILED',
+      message: expect.stringContaining('Error: Cannot fast-forward to the past'),
+    });
     expect(preloads).toHaveLength(preloadsAfterInstall + 1);
   });
 
