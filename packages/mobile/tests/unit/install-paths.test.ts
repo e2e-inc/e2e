@@ -185,6 +185,6 @@ it('sends the coordinateDensity a provider lease sets with every Android command
 
   await session.context.unstable_raw.client.apps.list(session.context.unstable_raw.selection);
 
-  expect(daemon.requests.map((request) => request.command)).toContain('open');
+  expect(daemon.requests.map((request) => request.command)).toContain('boot');
   expect(daemon.requests.map((request) => request.meta)).toEqual(daemon.requests.map(() => expect.objectContaining({ coordinateUnit: 'dp', coordinateDensity: 2.625 })));
 });
