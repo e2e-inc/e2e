@@ -142,14 +142,39 @@ describe.skipIf(process.platform === 'win32')('Recorder', () => {
     }
   });
 
-  it('asks the DevTools screencast for frames of the size and quality given', async () => {
+  it('asks the DevTools screencast for frames of the size and quality given, encodes them, and acknowledges each frame', async () => {
     let receive: (message: string) => void = () => undefined;
     const started: unknown[] = [];
+    const acked: unknown[] = [];
     const transport: BidiTransport = {
       send: (message) => {
-        const { id, method, params } = JSON.parse(message) as { id: number; method: string; params: { method?: string; params?: unknown } };
-        if (method === 'goog:cdp.sendCommand' && params.method === 'Page.startScreencast') started.push(params.params);
-        const result = method === 'goog:cdp.getSession' ? { session: 'cdp-1' } : method === 'browsingContext.captureScreenshot' ? { data: Buffer.from('<frame>').toString('base64') } : {};
+        const { id, method, params } = JSON.parse(message) as { id: number; method: string; params: { method?: string; params?: unknown; session?: string } };
+        if (method === 'goog:cdp.sendCommand' && params.method === 'Page.startScreencast') {
+          started.push(params.params);
+          setTimeout(() => {
+            receive(JSON.stringify({ type: 'success', id, result: {} }));
+            // Frame for another session must be ignored; matching session frame must be encoded and acked.
+            receive(
+              JSON.stringify({
+                type: 'event',
+                method: 'goog:cdp.Page.screencastFrame',
+                params: { session: 'cdp-other', params: { data: Buffer.from('<wrong-session>').toString('base64'), sessionId: 99 } },
+              }),
+            );
+            receive(
+              JSON.stringify({
+                type: 'event',
+                method: 'goog:cdp.Page.screencastFrame',
+                params: { session: 'cdp-1', params: { data: Buffer.from('<cdp-frame>').toString('base64'), sessionId: 7 } },
+              }),
+            );
+          }, 5);
+          return;
+        }
+        if (method === 'goog:cdp.sendCommand' && params.method === 'Page.screencastFrameAck') {
+          acked.push({ session: params.session, params: params.params });
+        }
+        const result = method === 'goog:cdp.getSession' ? { session: 'cdp-1' } : method === 'browsingContext.captureScreenshot' ? { data: Buffer.from('<snap>').toString('base64') } : {};
         setTimeout(() => receive(JSON.stringify({ type: 'success', id, result })), 5);
       },
       onMessage: (handler) => {
@@ -160,11 +185,17 @@ describe.skipIf(process.platform === 'win32')('Recorder', () => {
     };
     const connection = new BidiConnection(transport);
     const tab = new Tab(connection, 'tab');
-    const recorder = new Recorder(fakeFfmpeg(), { connection, shown: () => tab, screencast: true }, tempDir(), 'video/video.webm', { width: 641, height: 360 }, 55);
+    const dir = tempDir();
+    const recorder = new Recorder(fakeFfmpeg(), { connection, shown: () => tab, screencast: true }, dir, 'video/video.webm', { width: 641, height: 360 }, 55);
     recorder.start();
     await sleep(150);
-    await recorder.stop();
+    const segments = await recorder.stop();
     expect(started).toEqual([{ format: 'jpeg', quality: 55, maxWidth: 640, maxHeight: 360 }]);
+    expect(acked).toEqual([{ session: 'cdp-1', params: { sessionId: 7 } }]);
+    expect(segments).toHaveLength(1);
+    const written = readFileSync(segments[0]!.file, 'utf8');
+    expect(written).toContain('<cdp-frame>');
+    expect(written).not.toContain('<wrong-session>');
   });
 
   it('writes nothing when no tab was shown', async () => {
