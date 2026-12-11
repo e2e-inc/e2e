@@ -268,7 +268,8 @@ class TakenDevice extends Error {
 
 interface SessionClose {
   readonly session: string;
-  reason: string | undefined;
+  /** Null while pending, undefined on success, or the daemon's refusal. */
+  reason: string | undefined | null;
   readonly done: Promise<void>;
 }
 
@@ -324,7 +325,7 @@ class PreparedRun implements PreparedRunLedger {
   private track(session: string, closing: Promise<string | undefined>): Promise<void> {
     const close: SessionClose = {
       session,
-      reason: 'the close did not finish in time',
+      reason: null,
       done: closing.then((reason) => {
         close.reason = reason;
         if (reason !== undefined) this.info.log(`a warmed session did not close: ${reason}`);
@@ -347,7 +348,14 @@ class PreparedRun implements PreparedRunLedger {
     const finishes = this.finishes.splice(0);
     const outcomes = await Promise.allSettled([closed, ...finishes.map(async (finish) => finish({ ...this.info, signal, timeoutMs }))]);
     const failed = outcomes.find((outcome) => outcome.status === 'rejected');
-    const open = closes.filter((close) => close.reason !== undefined).map(({ session, reason }) => `"${session}" (${reason})`).join(', ');
+    if (failed === undefined && !this.reportHeldDevices) {
+      for (const { session, reason } of closes) {
+        if (reason === null) this.info.log(`agent-device close timed out for session "${session}"`);
+      }
+      return;
+    }
+    const open = closes.filter((close) => close.reason !== undefined)
+      .map(({ session, reason }) => `"${session}" (${reason ?? 'the close did not finish in time'})`).join(', ');
     if (open === '') {
       if (failed !== undefined) throw failed.reason;
       return;
@@ -360,7 +368,7 @@ class PreparedRun implements PreparedRunLedger {
       if (cause instanceof ConfigurationError) throw new ConfigurationError(cause.code, summary, { cause });
       throw new EngineError('ENGINE_FAILURE', summary, { retryable: false, cause });
     }
-    if (this.reportHeldDevices) throw new EngineError('ENGINE_FAILURE', detail + recovery, { retryable: false });
+    throw new EngineError('ENGINE_FAILURE', detail + recovery, { retryable: false });
   }
 }
 

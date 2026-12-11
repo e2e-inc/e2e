@@ -407,6 +407,22 @@ describe('prepare', () => {
     expect(lines).toContain('a warmed session did not close: daemon refused');
   });
 
+  it('logs a timed-out close with a custom session prefix and reports each refusal only once', async () => {
+    const h = harness({ session: 'mine' });
+    h.fake.respond('devices.list', () => [booted('A'), booted('B')]);
+    const lines: string[] = [];
+    const prepared = await h.prepare({ maxWorkers: 2, onEvent: (event) => lines.push(event.message) });
+    const beforeDispose = lines.length;
+    h.fake.respond('sessions.close', vi.fn()
+      .mockRejectedValueOnce(new AppError('COMMAND_FAILED', 'daemon refused'))
+      .mockImplementationOnce(() => new Promise(() => undefined)));
+    await prepared.dispose!({ signal: new AbortController().signal, timeoutMs: 50 });
+    expect(lines.slice(beforeDispose)).toEqual([
+      'a warmed session did not close: daemon refused',
+      `agent-device close timed out for session "${prepared.workers![1]!.session}"`,
+    ]);
+  });
+
   it('closes what a prepare that fails part-way warmed', async () => {
     const failing = harness({ device: undefined });
     failing.fake.respond('devices.list', () => [booted('E'), booted('F')]);
