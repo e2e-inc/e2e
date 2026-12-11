@@ -126,7 +126,7 @@ export async function captureState(connection: BidiConnection, userContext: stri
   const state = {
     cookies: cookies.map((cookie): SavedCookie => ({
       name: cookie.name,
-      value: cookie.value.type === 'string' ? cookie.value.value : Buffer.from(cookie.value.value, 'base64').toString('utf8'),
+      value: decodeCookieValue(cookie),
       domain: cookie.domain,
       path: cookie.path,
       expires: cookie.expiry ?? -1,
@@ -249,6 +249,16 @@ async function loadBlank(connection: BidiConnection, context: string, url: strin
     stop();
     if (intercept !== undefined) await connection.send('network.removeIntercept', { intercept }).catch(() => undefined);
     if (subscription !== undefined) await connection.send('session.unsubscribe', { subscriptions: [subscription] }).catch(() => undefined);
+  }
+}
+
+/** Decodes a BiDi cookie value to UTF-8, failing explicitly instead of silently corrupting non-UTF-8 bytes with U+FFFD. */
+function decodeCookieValue(cookie: Network.Cookie): string {
+  if (cookie.value.type === 'string') return cookie.value.value;
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(cookie.value.value, 'base64'));
+  } catch {
+    throw new EngineError('ENGINE_FAILURE', `cookie "${cookie.name}" on ${cookie.domain} holds non-UTF-8 bytes that cannot be saved in ${STATE_FORMAT}`, { retryable: false });
   }
 }
 

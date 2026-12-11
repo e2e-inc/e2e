@@ -78,7 +78,7 @@ describe('captureState', () => {
     expect((JSON.parse(await state.data.text()) as { state: unknown }).state).toMatchObject({ origins: [{ origin: 'http://auth.localhost:4000', localStorage: [{ name: 'refresh', value: 'r1' }] }] });
   });
 
-  it('writes cookies the way the web engine saves them', async () => {
+  it('writes cookies the way the web engine saves them and rejects non-UTF-8 base64 cookies', async () => {
     const connection = browserWith({});
     const cookies = [
       { name: 'sid', value: { type: 'string', value: 's' }, domain: 'localhost', path: '/', size: 4, httpOnly: true, secure: false, sameSite: 'default', expiry: 2_000_000_000 },
@@ -91,6 +91,14 @@ describe('captureState', () => {
         { name: 'bin', value: 'é', domain: '.example.test', path: '/a', expires: -1, httpOnly: false, secure: true, sameSite: 'None' },
       ],
       origins: [],
+    });
+
+    const invalidUtf8 = [
+      { name: 'raw', value: { type: 'base64', value: Buffer.from([0xff, 0xfe]).toString('base64') }, domain: '.example.test', path: '/', size: 2, httpOnly: true, secure: true, sameSite: 'lax' },
+    ];
+    await expect(captureState(withCookies(connection, invalidUtf8), 'user', only([]))).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: expect.stringContaining('non-UTF-8'),
     });
   });
 
