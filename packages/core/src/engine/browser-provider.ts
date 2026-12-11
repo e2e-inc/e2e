@@ -493,7 +493,7 @@ export class WorkerLeases {
     }
     const lease = await this.acquire(signal);
     if (signal.aborted || this.disposed) {
-      await this.provider.release(lease, this.releaseContext(signal)).catch(discard);
+      await this.releaseLease(lease, AbortSignal.timeout(PARTIAL_RELEASE_MS)).catch(discard);
       throw new EngineError('CANCELLED', `browser lease from "${this.provider.name}" arrived after the worker gave up; released`, { retryable: false });
     }
     this.current = { lease, owned: true };
@@ -526,7 +526,7 @@ export class WorkerLeases {
     if (signal.aborted || this.disposed) throw new EngineError('CANCELLED', `browser lease from "${this.provider.name}" cancelled`, { retryable: false });
     const lease = await this.acquire(signal, attemptId);
     if (signal.aborted || this.disposed) {
-      await this.provider.release(lease, this.releaseContext(signal)).catch(discard);
+      await this.releaseLease(lease, AbortSignal.timeout(PARTIAL_RELEASE_MS)).catch(discard);
       throw new EngineError('CANCELLED', `browser lease from "${this.provider.name}" arrived after the attempt ended; released`, { retryable: false });
     }
     return lease;

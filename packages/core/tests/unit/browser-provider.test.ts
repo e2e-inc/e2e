@@ -140,4 +140,78 @@ describe('WorkerLeases', () => {
     await expect(initial).rejects.toMatchObject({ code: 'CANCELLED' });
     expect(released).toEqual([]);
   });
+
+  it('releases a cancelled-in-flight replacement lease under a fresh cleanup signal', async () => {
+    const caller = new AbortController();
+    const cleanup = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(cleanup.signal);
+
+    const acquired = deferred<BrowserLease>();
+    let releaseSignal: AbortSignal | undefined;
+    const released: string[] = [];
+
+    const provider: BrowserProvider = {
+      name: 'late-replacement',
+      async acquire() {
+        return acquired.promise;
+      },
+      async release(item, context) {
+        releaseSignal = context.signal;
+        released.push(item.id);
+      },
+    };
+
+    const leases = new WorkerLeases(
+      provider,
+      { runId: 'run-1', targetName: 'default', slot: 0, slots: 1, lease: lease('lease-0') },
+      () => undefined,
+    );
+
+    await leases.endpoint(new AbortController().signal);
+    const pending = leases.endpoint(caller.signal);
+    caller.abort();
+    acquired.resolve(lease('lease-late'));
+
+    await expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(released).toEqual(['lease-late']);
+    expect(releaseSignal).toBe(cleanup.signal);
+    expect(releaseSignal?.aborted).toBe(false);
+  });
+
+  it('releases a cancelled-in-flight attempt lease under a fresh cleanup signal', async () => {
+    const caller = new AbortController();
+    const cleanup = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(cleanup.signal);
+
+    const acquired = deferred<BrowserLease>();
+    let releaseSignal: AbortSignal | undefined;
+    const released: string[] = [];
+
+    const provider: BrowserProvider = {
+      name: 'late-attempt',
+      scope: 'attempt',
+      async acquire() {
+        return acquired.promise;
+      },
+      async release(item, context) {
+        releaseSignal = context.signal;
+        released.push(item.id);
+      },
+    };
+
+    const leases = new WorkerLeases(
+      provider,
+      { runId: 'run-1', targetName: 'default', slot: 0, slots: 1 },
+      () => undefined,
+    );
+
+    const pending = leases.leaseFor('attempt-1', caller.signal);
+    caller.abort();
+    acquired.resolve(lease('lease-attempt'));
+
+    await expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(released).toEqual(['lease-attempt']);
+    expect(releaseSignal).toBe(cleanup.signal);
+    expect(releaseSignal?.aborted).toBe(false);
+  });
 });
