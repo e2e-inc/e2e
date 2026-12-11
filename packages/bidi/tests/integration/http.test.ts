@@ -192,15 +192,54 @@ describe.each(['chromium', 'firefox'] as const)('%s', (browser) => {
     expect(await inPage(surface, 'document.body.innerText')).toBe('unauthorized');
   });
 
-  it('shows the 401 page of a redirect out of scope, without sending the credentials there', async () => {
-    // The first hop challenges, so the credentials are in hand when the redirect leaves the scope.
+  it('shows the 401 page of a redirect out of scope, without sending credentials or headers there', async () => {
+    // The first hop challenges, so credentials and headers are in hand when the redirect leaves the scope.
     paths.set('/r', protectedPage(() => `${otherOrigin()}/private`));
     paths.set('/private', protectedPage());
-    const surface = await started({}, { username: 'preview', password: 'pw' });
+    const surface = await started({ headers: { 'x-gate': 'open' } }, { username: 'preview', password: 'pw' });
     await surface.navigate(`${origin}/r`, 'complete', call(), 'navigation');
     expect(await inPage(surface, 'document.body.innerText')).toBe('unauthorized');
-    expect(hits.filter((hit) => hit.startsWith('/r '))).toContainEqual(expect.stringContaining(PREVIEW_CREDENTIALS));
-    expect(hits.filter((hit) => hit.startsWith('/private '))).not.toContainEqual(expect.stringContaining(PREVIEW_CREDENTIALS));
+    expect(hits.filter((hit) => hit.startsWith('/r '))).toContainEqual(`/r open ${PREVIEW_CREDENTIALS}`);
+    expect(hits.filter((hit) => hit.startsWith('/private '))).toEqual(['/private - -']);
+  });
+
+  it('keeps configured headers off cross-origin redirects and direct other-origin requests, with and without routes', async () => {
+    paths.set('/stay', (_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/html' });
+      response.end('<p>stay</p>');
+    });
+    paths.set('/leave', (_request, response) => {
+      response.writeHead(302, { location: `${otherOrigin()}/landed` });
+      response.end();
+    });
+    paths.set('/landed', (_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/html' });
+      response.end('<p>landed</p>');
+    });
+    paths.set('/direct', (_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/html' });
+      response.end('<p>direct</p>');
+    });
+    const surface = await started({ headers: { 'x-gate': 'open' } });
+
+    for (const withRoute of [false, true]) {
+      hits.length = 0;
+      if (withRoute) {
+        await route(surface, async (each) => {
+          await each.continue();
+        });
+      }
+      await surface.navigate(`${origin}/stay`, 'complete', call(), 'navigation');
+      await surface.navigate(`${origin}/leave`, 'complete', call(), 'navigation');
+      expect(await inPage(surface, 'location.href')).toBe(`${otherOrigin()}/landed`);
+      await surface.navigate(`${otherOrigin()}/direct`, 'complete', call(), 'navigation');
+      expect(await inPage(surface, 'document.body.innerText')).toBe('direct');
+
+      expect(hits.filter((hit) => hit.startsWith('/stay '))).toEqual(['/stay open -']);
+      expect(hits.filter((hit) => hit.startsWith('/leave '))).toEqual(['/leave open -']);
+      expect(hits.filter((hit) => hit.startsWith('/landed '))).toEqual(['/landed - -']);
+      expect(hits.filter((hit) => hit.startsWith('/direct '))).toEqual(['/direct - -']);
+    }
   });
 
   it('fulfills a route with the response route.fetch() read from a server that compresses it', async () => {
