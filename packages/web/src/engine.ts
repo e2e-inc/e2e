@@ -113,6 +113,9 @@ export function web(options: WebOptions = {}): WebEngine {
   if (options.credentialOrigins !== undefined) validateCredentialOrigins(options.credentialOrigins);
   if (options.testIdAttribute !== undefined) validateTestIdAttribute(options.testIdAttribute);
   if (options.chromiumSandbox !== undefined) validateChromiumSandbox(options.chromiumSandbox);
+  if (options.touchscreen !== undefined && typeof options.touchscreen !== 'boolean') {
+    throw new ConfigurationError('INVALID_CONFIG', `web({ touchscreen }) must be a boolean, got ${kindOf(options.touchscreen)}`);
+  }
   if (options.userAgent !== undefined) validateUserAgent(options.userAgent, options.headers);
   if (options.locale !== undefined) validateLocale(options.locale, options.headers);
   if (options.timezoneId !== undefined) validateTimezoneId(options.timezoneId);
@@ -125,7 +128,7 @@ export function web(options: WebOptions = {}): WebEngine {
   const settings = webSettings(options, provider);
   // A per-attempt lease rides the same persistent context as `reconnectEndpoint`, with the same limits.
   const mode = persistentMode(settings);
-  const creationOptions = CREATION_OPTION_KEYS.filter((key) => options[key] !== undefined);
+  const creationOptions = CREATION_OPTION_KEYS.filter((key) => (key === 'touchscreen' ? options.touchscreen === true : options[key] !== undefined));
   if (mode !== undefined && creationOptions.length > 0) {
     throw new ConfigurationError(
       'INVALID_CONFIG',
@@ -156,6 +159,7 @@ const WEB_OPTION_KEYS: readonly string[] = Object.keys({
   headers: true,
   credentialOrigins: true,
   testIdAttribute: true,
+  touchscreen: true,
   userAgent: true,
   locale: true,
   timezoneId: true,
@@ -166,7 +170,7 @@ const WEB_OPTION_KEYS: readonly string[] = Object.keys({
 } satisfies Record<keyof WebOptions, true>);
 
 /** The options applied when the engine creates a browser context, which a persistent context never is. */
-const CREATION_OPTION_KEYS = ['headers', 'userAgent', 'locale', 'timezoneId', 'deviceScaleFactor'] as const satisfies readonly (keyof WebOptions)[];
+const CREATION_OPTION_KEYS = ['headers', 'touchscreen', 'userAgent', 'locale', 'timezoneId', 'deviceScaleFactor'] as const satisfies readonly (keyof WebOptions)[];
 
 /** True for a plain object; the shape both options take. Config runs as JavaScript, so the types alone are no guard. */
 function isRecord(value: unknown): value is Record<string, unknown> {

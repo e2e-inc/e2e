@@ -40,9 +40,11 @@ import {
   type EngineStorage,
   type EngineTypeOptions,
   type LocatorAction,
+  type LocatorActionKind,
   type LocatorExpression,
   type NodeRef,
   type PointerAction,
+  type PointerActionKind,
   type SemanticNode,
   type ViewportIntersection,
   type ViewportPoint,
@@ -50,6 +52,7 @@ import {
 } from '@e2e-dev/core/engine';
 import { matchesText } from '@e2e-dev/core/engine';
 import { classifyActionError, classifyInputError, dispatchLocatorAction, dispatchPointerAction } from './actions.ts';
+import { noteCallerKey, performTouchViewportSwipe } from './touch.ts';
 import { isBrowserName, type BrowserName } from './browser-connection.ts';
 import { grantedPermissions, grantPermissions } from './permissions.ts';
 import { pressCharacter, pressCharacterOn, requireCharacterPress } from './press-character.ts';
@@ -129,13 +132,24 @@ const WEB_ACTIONS: EngineActions = { kinds: [...LOCATOR_ACTION_KINDS, 'blur', 's
 /** A page takes every pointer action of the contract at a bare point too. */
 const WEB_POINTER_ACTIONS: EnginePointerActions = { kinds: POINTER_ACTION_KINDS };
 
+/** Touch gestures that need CDP `Input.dispatchTouchEvent`, which Firefox and WebKit do not expose. */
+const CDP_TOUCH_ACTIONS: ReadonlySet<LocatorActionKind> = new Set(['longPress', 'dragTo', 'swipe']);
+const CDP_TOUCH_POINTER_ACTIONS: ReadonlySet<PointerActionKind> = new Set(['longPress', 'dragTo', 'swipe', 'swipeTo']);
+const NON_CHROMIUM_TOUCH_ACTIONS: EngineActions = {
+  kinds: WEB_ACTIONS.kinds.filter((kind) => !CDP_TOUCH_ACTIONS.has(kind)),
+  modifiers: true,
+};
+const NON_CHROMIUM_TOUCH_POINTER_ACTIONS: EnginePointerActions = {
+  kinds: WEB_POINTER_ACTIONS.kinds.filter((kind) => !CDP_TOUCH_POINTER_ACTIONS.has(kind)),
+};
+
 /**
  * The handle `WebWorker.open` returns: every operation of the contract is a
  * member, and the members `extend` adds read the same live state.
  */
 export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
-  readonly actions = WEB_ACTIONS;
-  readonly pointerActions = WEB_POINTER_ACTIONS;
+  readonly actions: EngineActions;
+  readonly pointerActions: EnginePointerActions;
   readonly keyboard: EngineKeyboard = {
     type: (options, call) => this.typeText(options, call),
     press: (options, call) => this.pressKey(options, call),
@@ -193,6 +207,9 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   /** `dir` is the handle's own directory for its video segments and downloads, removed when it closes. */
   private constructor(readonly worker: WebWorker, options: EngineOpenOptions, readonly dir: string) {
     const { settings } = worker;
+    const cdpTouchUnavailable = settings.touchscreen && settings.browserName !== 'chromium';
+    this.actions = cdpTouchUnavailable ? NON_CHROMIUM_TOUCH_ACTIONS : WEB_ACTIONS;
+    this.pointerActions = cdpTouchUnavailable ? NON_CHROMIUM_TOUCH_POINTER_ACTIONS : WEB_POINTER_ACTIONS;
     this.browserName = settings.browserName;
     this.testIdAttribute = settings.testIdAttribute;
     this.latch = new ErrorLatch((error) => this.emit({ type: 'error', error }));
@@ -247,6 +264,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
         ...(settings.deviceScaleFactor === undefined ? {} : { deviceScaleFactor: settings.deviceScaleFactor }),
         acceptDownloads: true,
         ...(credentials === undefined ? {} : { httpCredentials: credentials }),
+        ...(settings.touchscreen ? { hasTouch: true } : {}),
         ...(settings.userAgent === undefined ? {} : { userAgent: settings.userAgent }),
         ...(settings.locale === undefined ? {} : { locale: settings.locale }),
         ...(settings.timezoneId === undefined ? {} : { timezoneId: settings.timezoneId }),
@@ -931,6 +949,9 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
         const { refs, page } = tab;
         if (action.kind === 'swipe' && ref.id === ROOT_NODE_ID) {
           tab.requireObservation();
+          if (this.worker.settings.touchscreen) {
+            return performTouchViewportSwipe(page, action.direction, action.momentum ?? 'none', currentOperation.signal);
+          }
           return performViewportSwipe(page, action.direction, action.momentum ?? 'none');
         }
         if (action.kind === 'scrollTo' && ref.id === ROOT_NODE_ID) {
@@ -941,7 +962,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
         const target = await refs.lookup(ref);
         currentOperation.signal.throwIfAborted();
         try {
-          if (character === undefined) await dispatchLocatorAction(target, action, currentOperation, (other) => refs.lookup(other));
+          if (character === undefined) await dispatchLocatorAction(target, action, currentOperation, (other) => refs.lookup(other), this.worker.settings.touchscreen);
           else await pressCharacterOn(target, page, character, currentOperation, tab.checkpoint(currentOperation.signal, action.kind));
         } catch (cause) {
           // The input went out and its own tab closed: closing was what it did.
@@ -957,7 +978,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   performAt(point: ViewportPoint, action: PointerAction, operation: EngineCall): Promise<void> {
     return this.acted(operation, this.guard(operation, `${action.kind} at point`, (currentOperation) => this.onTab(currentOperation, async (tab) => {
       tab.requireObservation();
-      return dispatchPointerAction(tab.page, point, action, currentOperation.signal);
+      return dispatchPointerAction(tab.page, point, action, currentOperation.signal, this.worker.settings.touchscreen);
     }), classifyInputError));
   }
 
@@ -977,6 +998,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       checkpoint();
       if (replace === true) {
         await page.keyboard.press('ControlOrMeta+A');
+        noteCallerKey(page, 'ControlOrMeta+A', false);
         checkpoint();
         await page.keyboard.press('Delete');
         checkpoint();
@@ -992,7 +1014,9 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       tab.requireObservation();
       const character = requireCharacterPress(key, this.browserName);
       const { page } = tab;
-      return character === undefined ? page.keyboard.press(key) : pressCharacter(page, character, tab.checkpoint(currentOperation.signal, 'keyboard.press'));
+      if (character === undefined) await page.keyboard.press(key);
+      else await pressCharacter(page, character, tab.checkpoint(currentOperation.signal, 'keyboard.press'));
+      noteCallerKey(page, key, false);
     }), classifyInputError));
   }
 

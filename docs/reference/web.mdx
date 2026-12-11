@@ -57,6 +57,7 @@ web({ viewport: { width: 390, height: 844 }, locale: 'de-DE' });
 | [`headers`](#headers) | `Record<string, string>` | - |
 | [`credentialOrigins`](#credentialorigins) | `string[]` | - |
 | [`testIdAttribute`](#testidattribute) | `string` | `'data-testid'` |
+| [`touchscreen`](#touchscreen) | `boolean` | `false` |
 | [`userAgent`](#useragent) | `string` | the browser's own |
 | [`locale`](#locale) | `string` | the browser's own |
 | [`timezoneId`](#timezoneid) | `string` | the machine's |
@@ -75,7 +76,7 @@ web({ viewport: { width: 390, height: 844 }, locale: 'de-DE' });
 | --- | --- |
 | `INVALID_CONFIG` | An option `web()` does not take (`url`, `basicAuth`, or any other app key included), or an unknown key inside `connect`. The message names the nearest known key for a likely typo (`viewprt` is `viewport`), or lists every key. |
 | `INVALID_CONFIG` | A browser provider, `connect`, `headers`, or `app.basicAuth` on a target whose [`app.url` is a file](/reference/config#a-file-as-the-app). |
-| `INVALID_CONFIG` | `headers`, `app.basicAuth`, `userAgent`, `locale`, `timezoneId`, or `deviceScaleFactor` on a [persistent context](#recovering-a-cdp-transport) (`connect.reconnectEndpoint`, or a provider with `scope: 'attempt'`). |
+| `INVALID_CONFIG` | `headers`, `app.basicAuth`, `touchscreen: true`, `userAgent`, `locale`, `timezoneId`, or `deviceScaleFactor` on a [persistent context](#recovering-a-cdp-transport) (`connect.reconnectEndpoint`, or a provider with `scope: 'attempt'`). |
 
 #### `browser`
 
@@ -275,13 +276,13 @@ To reuse one sign-in across files, keep isolated contexts (no
 [sign in once in a setup test](/authentication#reuse-authenticated-sessions).
 
 <Note>
-A persistent context does not support `headers`, `basicAuth`, `userAgent`,
-`locale`, `timezoneId`, `deviceScaleFactor` (see [Options](#options)),
-`app.clearState`, or session state capture and restore. `app.clearState`
-fails with `UNSUPPORTED_CAPABILITY`. With `reconnectEndpoint`,
-[`context.create()`](/reference/context#create) does too; a provider with
-`scope: 'attempt'` leases a fresh browser for each context instead.
-`app.restart` remains available.
+A persistent context does not support `headers`, `basicAuth`,
+`touchscreen: true`, `userAgent`, `locale`, `timezoneId`, `deviceScaleFactor`
+(see [Options](#options)), `app.clearState`, or session state capture and
+restore. `app.clearState` fails with `UNSUPPORTED_CAPABILITY`. With
+`reconnectEndpoint`, [`context.create()`](/reference/context#create) does
+too; a provider with `scope: 'attempt'` leases a fresh browser for each
+context instead. `app.restart` remains available.
 </Note>
 
 #### `headers`
@@ -383,6 +384,45 @@ The attribute that carries an element's test id: what the `testId` query
 ```ts
 web({ testIdAttribute: 'data-test' }); // default: 'data-testid'
 ```
+
+#### `touchscreen`
+
+Available from `@e2e-dev/web` 0.18.0 with `e2e` 0.27.0.
+
+Emulates a touchscreen in every attempt's context, for testing touch
+handlers.
+
+```ts
+web({ touchscreen: true }); // default: false
+```
+
+- Tap operations (`tap()`, `doubleTap()`, `check()`, `uncheck()`,
+  `screen.tapAt()`, `screen.doubleTapAt()`, file-chooser taps, and agent/MCP
+  taps) dispatch touch input on Chromium, Firefox, and WebKit.
+- On Chromium, `longPress()`, `dragTo()`, and `swipe()` (locator, viewport,
+  path, `scrollUntilVisible`, and agent/MCP gestures) also dispatch native
+  touch events (`touchstart`, `touchmove`, `touchend`). On Firefox and WebKit
+  those gestures throw `UNSUPPORTED_CAPABILITY` instead of falling back to
+  mouse input.
+- `click()` (any `count` or `position`), `dblclick()`, `hover()`,
+  `secondaryTap()`, and `context.mouse` stay mouse input, so one test can
+  exercise both pointing devices.
+- Touch taps don't wait for navigations they trigger; wait with
+  [`toHaveURL`](/reference/expect#tohaveurl). `click()` on a node still waits
+  for navigation.
+- Touch operations don't move the mouse pointer (`context.mouse` keeps its
+  previous position).
+- A touch `dragTo()` sends touch events and doesn't trigger native HTML
+  drag-and-drop (`draggable="true"`). For apps that rely on HTML
+  drag-and-drop, drag with `context.mouse`.
+- In Firefox and WebKit, `navigator.maxTouchPoints` stays `0` even though touch
+  events fire, and `doubleTap()` and `doubleTapAt()` emit two touch clicks
+  without a `dblclick` event.
+
+| Throws | When |
+| --- | --- |
+| `INVALID_CONFIG` | A value that is not a boolean, or `touchscreen: true` on a persistent context (`connect.reconnectEndpoint`, or a `scope: 'attempt'` provider). |
+| `ACTION_FAILED` | A touch swipe is too short to read as a pan, or another element covers where the swipe starts. |
 
 #### `userAgent`
 
@@ -1912,6 +1952,7 @@ export interface WebOptions {
   readonly headers?: Readonly<Record<string, string>>;
   readonly credentialOrigins?: readonly string[];
   readonly testIdAttribute?: string;
+  readonly touchscreen?: boolean;
   readonly userAgent?: string;
   readonly locale?: string;
   readonly timezoneId?: string;

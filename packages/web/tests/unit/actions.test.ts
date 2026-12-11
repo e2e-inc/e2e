@@ -497,4 +497,84 @@ describe('dispatchPointerAction', () => {
     await swipe;
     expect(done).toBe(true);
   });
+
+  it('classifies a second-tap failure as non-retryable ACTION_MAY_HAVE_COMMITTED on touchscreen doubleTap', async () => {
+    let taps = 0;
+    const page = {
+      mouse: {},
+      touchscreen: {
+        tap: vi.fn(async () => {
+          taps += 1;
+          if (taps === 2) throw new Error('Target page, context or browser has been closed');
+        }),
+      },
+    } as unknown as Page;
+
+    await expect(dispatchPointerAction(page, { x: 10, y: 20 }, { kind: 'doubleTap' }, undefined, true)).rejects.toMatchObject({
+      code: 'ACTION_MAY_HAVE_COMMITTED',
+      retryable: false,
+    });
+    expect(taps).toBe(2);
+  });
+
+  it('sends touchCancel when a paced touch swipeTo is aborted mid-gesture', async () => {
+    vi.useFakeTimers();
+    try {
+      const sent: string[] = [];
+      const detach = vi.fn(async () => undefined);
+      const page = {
+        mouse: {},
+        context: () => ({
+          newCDPSession: async () => ({
+            send: async (_method: string, params: { type: string }) => {
+              sent.push(params.type);
+            },
+            detach,
+          }),
+        }),
+      } as unknown as Page;
+      const controller = new AbortController();
+      const promise = dispatchPointerAction(
+        page,
+        { x: 10, y: 20 },
+        { kind: 'swipeTo', target: { x: 110, y: 20 }, durationMs: 80 },
+        controller.signal,
+        true,
+      );
+      await vi.advanceTimersByTimeAsync(16);
+      controller.abort();
+      await expect(promise).rejects.toThrow();
+      expect(sent[0]).toBe('touchStart');
+      expect(sent.at(-1)).toBe('touchCancel');
+      expect(detach).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['firefox', 'webkit'] as const)('throws UNSUPPORTED_CAPABILITY for CDP-only touch gestures on %s', async (browserName) => {
+    const page = {
+      mouse: {},
+      viewportSize: () => ({ width: 400, height: 600 }),
+      context: () => ({
+        browser: () => ({ browserType: () => ({ name: () => browserName }) }),
+        newCDPSession: vi.fn(async () => {
+          throw new Error('CDP session is only supported on Chromium');
+        }),
+      }),
+    } as unknown as Page;
+
+    await expect(dispatchPointerAction(page, { x: 100, y: 200 }, { kind: 'longPress', durationMs: 200 }, undefined, true)).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+    });
+    await expect(dispatchPointerAction(page, { x: 100, y: 200 }, { kind: 'dragTo', target: { x: 200, y: 200 } }, undefined, true)).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+    });
+    await expect(dispatchPointerAction(page, { x: 100, y: 200 }, { kind: 'swipeTo', target: { x: 200, y: 200 } }, undefined, true)).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+    });
+    await expect(dispatchPointerAction(page, { x: 100, y: 300 }, { kind: 'swipe', direction: 'down' }, undefined, true)).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+    });
+  });
 });

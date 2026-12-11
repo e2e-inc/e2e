@@ -1,5 +1,5 @@
 /**
- * The `headers`, `credentialOrigins`, `testIdAttribute`, `userAgent`, `locale`, `timezoneId`, `colorScheme`, `reducedMotion`, `initScripts`, and `screencast` options are checked at
+ * The `headers`, `credentialOrigins`, `testIdAttribute`, `touchscreen`, `userAgent`, `locale`, `timezoneId`, `colorScheme`, `reducedMotion`, `initScripts`, and `screencast` options are checked at
  * config load, so a header the browser could never send or an attribute no
  * element could carry fails the run before a browser launches. What the
  * browser does with valid ones is in tests/integration. `app.basicAuth` is
@@ -85,6 +85,20 @@ describe('web({ testIdAttribute })', () => {
         /testIdAttribute.*must be an attribute name/,
       );
     }
+  });
+});
+
+describe('web({ touchscreen })', () => {
+  it('rejects a value that is not a boolean as INVALID_CONFIG', () => {
+    expect(() => web({ touchscreen: 'yes' as unknown as boolean })).toThrow(
+      expect.objectContaining({ code: 'INVALID_CONFIG', message: 'web({ touchscreen }) must be a boolean, got a string' }),
+    );
+  });
+
+  it('accepts touchscreen: true on chromium, firefox, and webkit', () => {
+    expect(() => web({ browser: 'chromium', touchscreen: true })).not.toThrow();
+    expect(() => web({ browser: 'firefox', touchscreen: true })).not.toThrow();
+    expect(() => web({ browser: 'webkit', touchscreen: true })).not.toThrow();
   });
 });
 
@@ -270,7 +284,7 @@ describe('web() option keys', () => {
       refused('web() has unknown key "viewprt"; did you mean "viewport"?'),
     );
     expect(() => web({ launchOptions: {} } as unknown as Parameters<typeof web>[0])).toThrow(
-      refused('web() has unknown key "launchOptions"; expected one of browser, chromiumSandbox, viewport, deviceScaleFactor, screencast, connect, headers, credentialOrigins, testIdAttribute, userAgent, locale, timezoneId, colorScheme, reducedMotion, initScripts, webmcp'),
+      refused('web() has unknown key "launchOptions"; expected one of browser, chromiumSandbox, viewport, deviceScaleFactor, screencast, connect, headers, credentialOrigins, testIdAttribute, touchscreen, userAgent, locale, timezoneId, colorScheme, reducedMotion, initScripts, webmcp'),
     );
   });
 

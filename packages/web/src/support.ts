@@ -59,6 +59,7 @@ interface Rect {
 type Actionable = Pick<
   PwLocator,
   | 'click'
+  | 'tap'
   | 'dblclick'
   | 'fill'
   | 'press'
@@ -369,6 +370,7 @@ export const POST_DISPATCH_PATTERN =
  * page closing under the action.
  */
 export function dispatchedInput(cause: unknown): boolean {
+  if (cause instanceof EngineError && cause.code === 'ACTION_MAY_HAVE_COMMITTED') return true;
   const log = typeof cause === 'object' && cause !== null && 'log' in cause && Array.isArray(cause.log) ? cause.log : [];
   return POST_DISPATCH_PATTERN.test([message(cause), ...log.filter((line): line is string => typeof line === 'string')].join('\n'));
 }
@@ -603,7 +605,7 @@ async function wheelRendered(page: Page, deltaX: number, deltaY: number): Promis
  * replaces the timers, so it takes the native ones the clock keeps: a paused
  * clock would otherwise hold every scroll until its timeout.
  */
-function nextRenderedFrame(): Promise<void> {
+export function nextRenderedFrame(): Promise<void> {
   if (document.visibilityState === 'hidden') return Promise.resolve();
   // oxlint-disable-next-line no-underscore-dangle -- Playwright's name for its page clock, which keeps the native timers
   const native = (window as ClockHost).__pwClock?.builtins ?? window;
