@@ -399,13 +399,40 @@ async function fetchUpstream(record: RequestRecord, postBody: Buffer | undefined
   };
 }
 
-/** The content codings Node's `fetch` (undici) decodes in this runtime. */
+/** Whether a dot-separated version string is at least `minMajor.minMinor.minPatch`. */
+function versionAtLeast(version: string | undefined, minMajor: number, minMinor: number, minPatch = 0): boolean {
+  if (version === undefined) return false;
+  const match = /^(\d+)\.(\d+)(?:\.(\d+))?/.exec(version);
+  if (match === null) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3] ?? '0');
+  if (major !== minMajor) return major > minMajor;
+  if (minor !== minMinor) return minor > minMinor;
+  return patch >= minPatch;
+}
+
+/**
+ * Whether this runtime's `fetch` decodes `zstd` responses: Bun >= 1.2.14, or
+ * Node's bundled undici >= 7.11.0 with `zlib.createZstdDecompress`. Node 22.15+
+ * exposes `zlib.createZstdDecompress` while still bundling undici 6.x, whose
+ * `fetch` leaves `zstd` bodies encoded.
+ */
+export function fetchDecodesZstd(
+  versions: Readonly<Record<string, string | undefined>> = process.versions,
+  hasZstdZlib = typeof zlib.createZstdDecompress === 'function',
+): boolean {
+  if (versions.bun !== undefined) return versionAtLeast(versions.bun, 1, 2, 14);
+  return hasZstdZlib && versionAtLeast(versions.undici, 7, 11, 0);
+}
+
+/** The content codings this runtime's `fetch` decodes. */
 const FETCH_DECODES = new Set([
   'gzip',
   'x-gzip',
   'deflate',
   'br',
-  ...(typeof zlib.createZstdDecompress === 'function' ? ['zstd'] : []),
+  ...(fetchDecodesZstd() ? ['zstd'] : []),
 ]);
 /** Statuses whose response has no body, which `fetch` never decodes. */
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);

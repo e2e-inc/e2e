@@ -10,7 +10,7 @@ import { BidiNetwork, type NetworkHost, type RequestRecord, type ResponseRecord 
 import { networkMembers } from '../../src/network-fixture.ts';
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
 import { toRoutePattern } from '../../src/route-pattern.ts';
-import { RouteTable, storedRoute } from '../../src/routes.ts';
+import { fetchDecodesZstd, RouteTable, storedRoute } from '../../src/routes.ts';
 import { Tab } from '../../src/tab.ts';
 
 /** A command the fake browser received. */
@@ -998,35 +998,56 @@ describe('network edge cases', () => {
     expect(cacheCalls).toEqual([true, false]);
   });
 
-  it.runIf(typeof zlib.zstdCompressSync === 'function')('strips content-encoding: zstd even when decoded bytes start with zstd magic bytes', async () => {
-    const inner = Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x01, 0x02, 0x03]);
-    const compressed = zlib.zstdCompressSync(inner);
-    const server = createServer((_request, response) => {
-      response.writeHead(200, { 'content-encoding': 'zstd', 'content-length': String(compressed.length) });
-      response.end(compressed);
-    });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    try {
-      const { network, emit } = await setup();
-      let resultHeaders: Record<string, string> | undefined;
-      let resultBody: Buffer | undefined;
-      await new RouteTable(network).add(
-        route(network, '**/*', async (each) => {
-          const response = await each.fetch();
-          resultHeaders = response.headers;
-          resultBody = await response.body();
-          await each.fulfill({ status: response.status, headers: response.headers, body: resultBody });
-        }),
-      );
-      emit('network.beforeRequestSent', requestEvent('r1', `http://127.0.0.1:${String((server.address() as AddressInfo).port)}/`, { blocked: true }));
-      await waitUntil(() => resultBody !== undefined);
-      expect(resultBody!.equals(inner)).toBe(true);
-      expect(resultHeaders!['content-encoding']).toBeUndefined();
-      expect(resultHeaders!['content-length']).toBeUndefined();
-    } finally {
-      server.close();
-    }
+  it('detects whether fetch decodes zstd from runtime versions and zlib support', () => {
+    expect(fetchDecodesZstd({ undici: '6.24.1' }, true)).toBe(false);
+    expect(fetchDecodesZstd({ undici: '7.10.0' }, true)).toBe(false);
+    expect(fetchDecodesZstd({ undici: '7.11.0' }, true)).toBe(true);
+    expect(fetchDecodesZstd({ undici: '7.14.0' }, false)).toBe(false);
+    expect(fetchDecodesZstd({ undici: '8.12.4' }, true)).toBe(true);
+    expect(fetchDecodesZstd({ bun: '1.2.13' }, false)).toBe(false);
+    expect(fetchDecodesZstd({ bun: '1.2.14' }, false)).toBe(true);
+    expect(fetchDecodesZstd({ bun: '1.4.3' }, false)).toBe(true);
+    expect(fetchDecodesZstd({}, true)).toBe(false);
   });
+
+  it.runIf(typeof zlib.zstdCompressSync === 'function')(
+    'matches fetch zstd decoding for content-encoding headers even when decoded bytes start with zstd magic bytes',
+    async () => {
+      const inner = Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x01, 0x02, 0x03]);
+      const compressed = zlib.zstdCompressSync(inner);
+      const server = createServer((_request, response) => {
+        response.writeHead(200, { 'content-encoding': 'zstd', 'content-length': String(compressed.length) });
+        response.end(compressed);
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      try {
+        const { network, emit } = await setup();
+        let resultHeaders: Record<string, string> | undefined;
+        let resultBody: Buffer | undefined;
+        await new RouteTable(network).add(
+          route(network, '**/*', async (each) => {
+            const response = await each.fetch();
+            resultHeaders = response.headers;
+            resultBody = await response.body();
+            await each.fulfill({ status: response.status, headers: response.headers, body: resultBody });
+          }),
+        );
+        emit('network.beforeRequestSent', requestEvent('r1', `http://127.0.0.1:${String((server.address() as AddressInfo).port)}/`, { blocked: true }));
+        await waitUntil(() => resultBody !== undefined);
+        if (fetchDecodesZstd()) {
+          expect(resultBody!.equals(inner)).toBe(true);
+          expect(resultHeaders!['content-encoding']).toBeUndefined();
+          expect(resultHeaders!['content-length']).toBeUndefined();
+        } else {
+          expect(resultBody!.equals(compressed)).toBe(true);
+          expect(resultHeaders!['content-encoding']).toBe('zstd');
+          expect(resultHeaders!['content-length']).toBe(String(compressed.length));
+        }
+      } finally {
+        server.close();
+      }
+    },
+  );
 
   it('keeps retired intercepts out of route dispatch while a replacement route is installing', async () => {
     let nextAdd = 0;
