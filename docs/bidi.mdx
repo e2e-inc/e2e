@@ -157,12 +157,17 @@ later releases, and direct commands are not recorded as steps.
 ```ts
 import { bidi, surfaceOf } from '@e2e-dev/bidi';
 
+// Export `engine` from your config and call `surfaceOf(engine)` while a test runs on it.
 const engine = bidi();
-const live = surfaceOf(engine); // BidiLiveSurface | undefined
-live!.context();                // active browsing context id
-live!.userContext();            // user context id
-await live!.send('browsingContext.getTree', { root: live!.context() });
-const stop = live!.on('script.message', (params) => console.log(params));
+
+async function inspectActiveTab() {
+  const live = surfaceOf(engine)!; // BidiLiveSurface | undefined
+  const contextId = live.context(); // active browsing context id
+  const userContextId = live.userContext(); // user context id
+  await live.send('browsingContext.getTree', { root: contextId });
+  const stop = live.on('script.message', (params) => console.log(userContextId, params));
+  stop();
+}
 ```
 
 - Each surface stays bound to the handle that was open when `surfaceOf` created
