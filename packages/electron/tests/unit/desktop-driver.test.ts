@@ -76,6 +76,17 @@ describe('driverCall', () => {
     expect(hidden).toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('not on screen') });
   });
 
+  it('tells how an Electron test brings the app forward when a shortcut\'s menu item is disabled in the background', async () => {
+    const details = { cause: 'menu_item_disabled_in_background', menuItem: ['File', 'Close'] };
+    const message = 'the shortcut\'s menu item "File › Close" is disabled while the app is in the background, so the key would do nothing; nothing was sent. Bring the app to the front (open it headed, or with physicalInput) and press again';
+    const refused = await driverCall(fakeDriver(), new Budget(operation(), 'keyboard.press'), true, () =>
+      Promise.resolve({ ok: false as const, error: { code: 'ACTION_FAILED', message, disposition: { delivery: 'not_delivered' }, details } }),
+    ).catch((error: unknown) => error);
+    expect(refused).toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('"File › Close" is disabled while the app is in the background') });
+    expect(refused).toMatchObject({ message: expect.stringContaining('app.focus({ steal: true })') });
+    expect(refused).not.toMatchObject({ message: expect.stringMatching(/headed|physicalInput/) });
+  });
+
   it('cancels an input once the operation is cancelled, so it sends nothing more', async () => {
     const driver = fakeDriver();
     const controller = new AbortController();

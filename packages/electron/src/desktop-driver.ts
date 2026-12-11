@@ -22,6 +22,7 @@ interface DriverError {
   readonly code: string;
   readonly message: string;
   readonly disposition?: { readonly delivery?: string };
+  readonly details?: Readonly<Record<string, unknown>>;
 }
 
 /** What a call resolves with. */
@@ -188,6 +189,16 @@ export async function driverCall<T>(
 
 const UNSUPPORTED_CODES = new Set(['ACTION_NOT_SUPPORTED', 'POLICY_DENIED']);
 
+/**
+ * Why the driver refused a native press to an app in the background, told
+ * with what an Electron test can do about it: the driver's own text names
+ * the desktop engine's options, which an Electron target has none of.
+ */
+function backgroundRefusal(menuItem: unknown): string {
+  const item = Array.isArray(menuItem) && menuItem.every((title) => typeof title === 'string') ? `"${menuItem.join(' › ')}"` : 'of the shortcut';
+  return `the menu item ${item} is disabled while the app is in the background, so the key would do nothing; nothing was sent. Bring the app to the front, as context.evaluate(({ app }) => app.focus({ steal: true })) does, and press again`;
+}
+
 /** The engine error for a failure the driver reported. */
 function driverError(error: DriverError, label: string, input: boolean): EngineError {
   const text = `${label}: ${error.message}`;
@@ -197,6 +208,7 @@ function driverError(error: DriverError, label: string, input: boolean): EngineE
   if (error.code === 'PERM_DENIED') return new EngineError('ENGINE_FAILURE', `${text}. Grant Accessibility to the app that starts e2e, such as your terminal, then run again`, { retryable: false });
   if (error.code === 'APP_NOT_FOUND') return new EngineError('INVALID_STATE', `${label}: the app quit (${error.message})`, { retryable: false });
   if (error.code === 'INTERNAL') return new EngineError('ENGINE_FAILURE', text, { retryable: false });
+  if (error.details?.['cause'] === 'menu_item_disabled_in_background') return new EngineError('NOT_ACTIONABLE', `${label}: ${backgroundRefusal(error.details['menuItem'])}`, { retryable: false });
   // The OS lists no hidden or minimized window, and the app may not show one at all.
   if (error.code === 'WINDOW_NOT_FOUND') return new EngineError('NOT_ACTIONABLE', `${text}: the window is not on screen, and a native key goes to a shown window`, { retryable: false });
   return new EngineError('NOT_ACTIONABLE', text, { retryable: false });

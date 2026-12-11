@@ -669,7 +669,7 @@ await context.keyboard.type('hello', { delay: 20 });
 | `UNSUPPORTED_CAPABILITY` | The keyboard has no such key: only named keys and the characters of a US keyboard have one. |
 | `INVALID_ARGUMENT` | `native` is not a boolean. |
 | `UNSUPPORTED_CAPABILITY` | A native press off macOS, of a key the native driver has no name for (`Insert`, `+`, a character with no key on a US keyboard), or of a shortcut that quits, logs out, or force-quits (`Meta+Q`, `Meta+Alt+Escape`, `Meta+Shift+Backspace`). Also a native press in an app whose main process opened no inspector. |
-| `ACTION_FAILED` | A native press to a window that is hidden, minimized, not the app's key window, or a view with no OS window of its own. |
+| `ACTION_FAILED` | A native press to a window that is hidden, minimized, not the app's key window, or a view with no OS window of its own. Also a native press of a shortcut whose menu item is disabled while the app is in the background, as macOS disables Close or Save in an app with no key window: nothing is sent. Bring the app to the front first, as `context.evaluate(({ app }) => app.focus({ steal: true }))` does. |
 | `INVALID_STATE` | The app quit before or during a native press. |
 | `ENGINE_FAILURE` | A native press without Accessibility permission, or with the native driver not installed. |
 
