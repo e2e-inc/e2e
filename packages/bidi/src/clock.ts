@@ -99,28 +99,39 @@ export class AttemptClock {
     await withBudget(engineCall, label, async (budget) => {
       const connection = this.host.connection();
       const heldContexts: string[] = [];
+      let abandoned = false;
       const releaseHeld = async (): Promise<void> => {
+        abandoned = true;
         if (heldContexts.length === 0) return;
         const toRelease = heldContexts.splice(0);
         await Promise.all(toRelease.map((context) => abortPause(connection, context)));
       };
-      if (call.method === 'pauseAt') {
-        // Phase 1: validate and hold every live realm steady before committing preloads or running callbacks.
-        const preContexts = await this.contexts();
-        if (preContexts.length > 0 && this.entries.length > 0) {
-          const holds = await budget.send(() => Promise.all(preContexts.map(async (context) => ({ context, status: await holdForPause(connection, context, this.browser, call.ms) }))));
-          for (const hold of holds) {
-            if (hold.status === 'ok') heldContexts.push(hold.context);
-          }
-          if (holds.some((hold) => hold.status === 'past')) {
-            await releaseHeld();
-            throw pausedInThePast(label);
+      try {
+        if (call.method === 'pauseAt') {
+          // Phase 1: validate and hold every live realm steady before committing preloads or running callbacks.
+          const preContexts = await this.contexts();
+          if (preContexts.length > 0 && this.entries.length > 0) {
+            const holds = await budget.send(() =>
+              Promise.all(
+                preContexts.map(async (context) => {
+                  const status = await holdForPause(connection, context, this.browser, call.ms);
+                  if (status === 'ok') {
+                    // If preflight already failed or timed out while this hold was pending, resume immediately.
+                    if (abandoned) void abortPause(connection, context);
+                    else heldContexts.push(context);
+                  }
+                  return { context, status };
+                }),
+              ),
+            );
+            if (holds.some((hold) => hold.status === 'past')) {
+              await releaseHeld();
+              throw pausedInThePast(label);
+            }
           }
         }
-      }
-      const entry: ClockEntry = { method: call.method, ms: 'ms' in call ? call.ms : 0, at: Date.now(), seq: this.nextSeq++ };
-      let removeEntryPreload: (() => Promise<void>) | undefined;
-      try {
+        const entry: ClockEntry = { method: call.method, ms: 'ms' in call ? call.ms : 0, at: Date.now(), seq: this.nextSeq++ };
+        let removeEntryPreload: (() => Promise<void>) | undefined;
         // The preload scripts first, so a document that starts while the call runs gets the entry from them.
         await budget.send(async () => {
           if (!this.installed) {
@@ -218,16 +229,19 @@ function literalNumber(value: number): string {
   return Number.isFinite(value) ? String(value) : '0';
 }
 
-/** The preload script that installs the page clock in a document before its own scripts run. */
+/**
+ * The base preload script: stores a lazy factory without replacing `Date` or
+ * timers until the first committed `entryPreload` invokes it, so a timed-out
+ * first call leaves future documents untouched.
+ */
 function clockPreload(browser: BrowserName): string {
-  return `() => { (${pageClock.toString()})(${literalBrowser(browser)}); }`;
+  return `() => { globalThis[Symbol.for('e2e.bidi.clock.factory')] = () => (${pageClock.toString()})(${literalBrowser(browser)}); }`;
 }
 
-/** The preload script that hands a document one entry of the log, which its clock replays on its next read. */
+/** The preload script that installs the page clock (if not yet active) and hands a document one entry of the log. */
 function entryPreload(entry: ClockEntry): string {
-  return `() => { globalThis[Symbol.for('e2e.bidi.clock')].log({"method":${literalMethod(entry.method)},"ms":${literalNumber(entry.ms)},"at":${literalNumber(entry.at)},"seq":${literalNumber(entry.seq)}}); }`;
+  return `() => { const clock = globalThis[Symbol.for('e2e.bidi.clock')] ?? globalThis[Symbol.for('e2e.bidi.clock.factory')]?.(); clock?.log({"method":${literalMethod(entry.method)},"ms":${literalNumber(entry.ms)},"at":${literalNumber(entry.at)},"seq":${literalNumber(entry.seq)}}); }`;
 }
-
 /**
  * The function that runs one entry in a document, installing the clock there
  * first if needed: a JSON-encoded structured outcome distinguishing past-time

@@ -242,6 +242,16 @@ describe('the page clock', () => {
     runFirst.run('globalThis.fired = false; setTimeout(() => { globalThis.fired = true; }, 500);');
     await runFirst.clock.run(entry('pauseAt', 5000));
     expect(runFirst.run('globalThis.fired')).toBe(true);
+
+    // fractional pauseAt stops at the exact target without firing timers due later
+    const frac = realm();
+    await frac.clock.run(entry('pauseAt', 0));
+    frac.run('globalThis.lateFired = false; setTimeout(() => { globalThis.lateFired = true; }, 1);');
+    await frac.clock.run(entry('pauseAt', 0.5));
+    expect(frac.run('globalThis.lateFired')).toBe(false);
+    expect(frac.run('performance.now()')).toBe(0.5);
+    await frac.clock.run(entry('pauseAt', 1));
+    expect(frac.run('globalThis.lateFired')).toBe(true);
   });
 });
 describe('clock arguments', () => {

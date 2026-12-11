@@ -186,8 +186,8 @@ export function pageClock(browser: string): PageClock {
     }
   };
 
-  const runTo = async (target: number): Promise<void> => {
-    const to = Math.ceil(target);
+  const runTo = async (target: number, exact = false): Promise<void> => {
+    const to = exact ? target : Math.ceil(target);
     if (ticks > to) return;
     let failure: { readonly error: unknown } | undefined;
     for (;;) {
@@ -250,12 +250,12 @@ export function pageClock(browser: string): PageClock {
     }
   };
 
-  const fastForwardTo = async (to: number): Promise<void> => {
+  const fastForwardTo = async (to: number, exact = false): Promise<void> => {
     if (to < ticks) throw new Error('Cannot fast-forward to the past');
     for (const timer of timers.values()) {
       if (to > timer.callAt) timer.callAt = to;
     }
-    await runTo(to);
+    await runTo(to, exact);
   };
 
   const install = (to: number): void => {
@@ -473,7 +473,7 @@ export function pageClock(browser: string): PageClock {
       lastSeq = entry.seq;
       started = true;
       fixed = false;
-      await fastForwardTo(ticks + (entry.ms - time));
+      await fastForwardTo(ticks + (entry.ms - time), true);
       setTime(entry.ms);
       return 'ok';
     }
