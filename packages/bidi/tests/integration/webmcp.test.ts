@@ -6,7 +6,7 @@
 
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { EngineCall, EngineEvent, EngineStepFactory } from '@e2e-dev/core/engine';
+import type { EngineCall, EngineEvent, EngineStepFactory, Screen } from '@e2e-dev/core/engine';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { bidi, surfaceOf } from '../../src/index.ts';
 
@@ -79,7 +79,7 @@ describe('bidi({ webmcp: true }) integration', () => {
       },
     });
     try {
-      const ctx = handle.extend!(stepFactory(), { create: () => Promise.reject(new Error('unused')) }).context!;
+      const ctx = handle.extend!(stepFactory(), {} as Screen).context!;
       await handle.navigate!({ url: `${baseUrl}/` }, makeCall());
 
       // Listing tools must not flip navigator.userActivation.hasBeenActive.
@@ -100,7 +100,7 @@ describe('bidi({ webmcp: true }) integration', () => {
       await expect(ctx.webmcp.callTool('missing')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
 
       // A hanging tool times out with ACTION_MAY_HAVE_COMMITTED and releases tab.navigating().
-      const shortCtx = handle.extend!(stepFactory(300), { create: () => Promise.reject(new Error('unused')) }).context!;
+      const shortCtx = handle.extend!(stepFactory(300), {} as Screen).context!;
       await expect(shortCtx.webmcp.callTool('hang')).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
 
       // Subsequent app-initiated navigation must still emit a navigation event.
