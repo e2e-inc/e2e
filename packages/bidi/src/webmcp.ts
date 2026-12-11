@@ -16,7 +16,7 @@
  */
 
 import { EngineError, sleep, TestError, validateJsonValue, type EngineStepFactory, type JsonValue } from '@e2e-dev/core/engine';
-import { withBudget, type Budget } from './budget.ts';
+import { Budget, withBudget } from './budget.ts';
 import { isGone } from './errors.ts';
 import type { BrowserName } from './install/index.ts';
 import type { BidiSurface } from './surface.ts';
@@ -296,18 +296,21 @@ export function createWebMcp(surface: BidiSurface, step: EngineStepFactory): Web
       surface.failOnDialog();
       const tab = surface.tabFor(call);
       const pageCall: PageCall = { name, input: input ?? {} };
-      const answer = await withBudget(call, label, async (budget) => {
-        const listed = await ask(surface, tab, label, null, budget, false);
-        if (!listed.tools.some((tool) => tool.name === name)) throw missingTool(label, name, listed.tools);
-        try {
-          return await tab.navigating(() => ask(surface, tab, label, pageCall, budget, true));
-        } catch (cause) {
-          // A tool may send the page elsewhere; that document loads before the call fails, so the next step does not race it.
-          if (!isGone(cause)) throw cause;
-          await settle(surface, tab, budget);
-          throw new EngineError('ACTION_MAY_HAVE_COMMITTED', `${label}: the page navigated before the tool ${JSON.stringify(name)} answered; the tool may have run`, { retryable: false, cause });
-        }
-      });
+      const budget = new Budget(call, label);
+      const listed = await budget.run(() => ask(surface, tab, label, null, budget, false));
+      if (!listed.tools.some((tool) => tool.name === name)) throw missingTool(label, name, listed.tools);
+      const answer = await tab.navigating(() =>
+        budget.run(async () => {
+          try {
+            return await ask(surface, tab, label, pageCall, budget, true);
+          } catch (cause) {
+            // A tool may send the page elsewhere; that document loads before the call fails, so the next step does not race it.
+            if (!isGone(cause)) throw cause;
+            await settle(surface, tab, budget);
+            throw new EngineError('ACTION_MAY_HAVE_COMMITTED', `${label}: the page navigated before the tool ${JSON.stringify(name)} answered; the tool may have run`, { retryable: false, cause });
+          }
+        }),
+      );
       // The page dropped the tool between the listing and the call.
       if (answer.outcome === undefined) throw missingTool(label, name, answer.tools);
       if ('threw' in answer.outcome) throw new TestError('ACTION_FAILED', `${label}: the tool ${JSON.stringify(name)} failed: ${answer.outcome.threw}`);

@@ -1,6 +1,6 @@
 /** `context.webmcp` and `bidi({ webmcp: true })`: launch flags, tool listing, tool calls, and error handling. */
 
-import type { EngineStepFactory, JsonValue } from '@e2e-dev/core/engine';
+import type { EngineCall, EngineStepFactory, JsonValue } from '@e2e-dev/core/engine';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { bidi } from '../../src/index.ts';
 import { launchBrowser } from '../../src/launch/launch.ts';
@@ -134,6 +134,25 @@ describe('context.webmcp', () => {
     fake.answers.set('script.evaluate', () => ({ result: { type: 'success', result: { type: 'string', value: 'complete' } } }));
 
     await expect(webmcp.callTool('go')).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+    await surface.dispose(cleanup);
+  });
+
+  it('releases tab.navigating() when a hanging tool call times out', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    const shortStep: EngineStepFactory = ((_meta: unknown, fn: (call: EngineCall, ...args: unknown[]) => Promise<unknown>) =>
+      (...args: unknown[]) => fn(operation(50), ...args)) as EngineStepFactory;
+    const webmcp = createWebMcp(surface, shortStep);
+    const tools = [{ name: 'hang', description: 'Never resolves' }];
+    fake.answers.set('script.callFunction', (params) => {
+      const args = params.arguments as { type: string; value: string }[];
+      const parsed = JSON.parse(args[0]!.value) as { name: string } | null;
+      if (parsed === null) return { result: { type: 'success', result: { type: 'string', value: JSON.stringify({ state: 'ready', tools }) } } };
+      return new Promise(() => undefined);
+    });
+
+    await expect(webmcp.callTool('hang')).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+    expect(surface.shownTab()!.loaded('nav-after', 'http://localhost/after')).toBe(true);
     await surface.dispose(cleanup);
   });
 });
