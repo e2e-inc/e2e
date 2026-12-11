@@ -1411,10 +1411,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
 
   async observe(operation: EngineCall, options: EngineObserveOptions | undefined, budget: InputBudget): Promise<EngineSnapshot> {
     if (options?.pixels === true && options.fullPage === true) throw unsupported('a device observation captures the screen; there is no page beyond it to capture');
-    const raw = await this.snapshotOrEmpty(operation, this.interactiveSnapshots, budget);
     const needsFullMask = this.options.platform === 'harmonyos' && options?.pixels === true && this.interactiveSnapshots;
-    const maskRaw = needsFullMask ? await this.snapshotOrEmpty(operation, false, budget) : raw;
-    const maskProjection = needsFullMask ? this.project(maskRaw) : undefined;
+    const fullMaskRaw = needsFullMask ? await this.snapshotOrEmpty(operation, false, budget) : undefined;
+    const raw = await this.snapshotOrEmpty(operation, this.interactiveSnapshots, budget);
+    const maskRaw = fullMaskRaw ?? raw;
+    const maskProjection = fullMaskRaw === undefined ? undefined : this.project(fullMaskRaw);
     const projected = this.project(raw);
     this.generation = new Map(projected.index.map((entry) => [entry.id, this.bind(entry, projected)]));
     const viewport = await this.viewportFor(projected.viewport, operation.signal, budget);

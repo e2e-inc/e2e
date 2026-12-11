@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync } from 'node:fs';
+import { formatPinnedRef } from 'agent-device';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DevicePool } from '../../src/pool.ts';
 import { createFakeClient } from '../helpers/fake-client.ts';
@@ -82,15 +83,26 @@ describe('local HarmonyOS target', () => {
   it.each([undefined, 'interactive'] as const)('masks an ArkUI password input with snapshot %s', async (snapshot) => {
     const h = harness({ platform: 'harmonyos', device: phone.id, snapshot });
     h.fake.respond('devices.list', () => [phone]);
+    let generation = 0;
     const field = { index: 1, parentIndex: 0, depth: 1, type: 'TextInput', value: 'secret-password' };
     const root = { index: 0, depth: 0, type: 'Application', rect: { x: 0, y: 0, width: 2, height: 2 } };
-    h.fake.respond('capture.snapshot', (args) => ({
-      nodes: (args as { interactiveOnly?: boolean }).interactiveOnly ? [root] : [
-        root,
-        { ...field, rect: { x: 0, y: 0, width: 1, height: 1 } },
-        { index: 2, parentIndex: 0, depth: 1, type: 'Text', value: 'static caption' },
-      ],
-    }));
+    const button = { ref: '@e3', index: 3, parentIndex: 0, depth: 1, type: 'Button', value: 'Continue', rect: { x: 1, y: 1, width: 1, height: 1 } };
+    h.fake.respond('capture.snapshot', (args) => {
+      generation += 1;
+      return {
+        refsGeneration: generation,
+        nodes: (args as { interactiveOnly?: boolean }).interactiveOnly ? [root, button] : [
+          root,
+          { ...field, rect: { x: 0, y: 0, width: 1, height: 1 } },
+          { index: 2, parentIndex: 0, depth: 1, type: 'Text', value: 'static caption' },
+          button,
+        ],
+      };
+    });
+    h.fake.respond('interactions.press', (args) => {
+      expect((args as { ref: string }).ref).toBe(formatPinnedRef(button.ref, generation));
+      return {};
+    });
     const jpeg = readFileSync(new URL('../fixtures/square.jpg', import.meta.url));
     h.fake.respond('capture.screenshot', (args) => {
       const { path } = args as { path: string };
@@ -105,6 +117,9 @@ describe('local HarmonyOS target', () => {
     expect(JSON.stringify(treeOnly.root).includes('static caption')).toBe(snapshot !== 'interactive');
     expect(JSON.stringify(observation.root)).not.toContain(field.value);
     expect(observation.maskedRegionCount).toBe(1);
+    const target = observation.root.children!.flatMap((node) => [node, ...(node.children ?? [])]).find((node) => node.name === 'Continue')!;
+    await h.handle.perform!(target.ref, { kind: 'tap' }, operation());
+    expect(h.fake.methods()).toContain('interactions.press');
     const artifact = await h.handle.artifacts!.screenshot({}, operation());
     for (const bytes of [observation.pixels!.data, new Uint8Array(await artifact.arrayBuffer())]) {
       expect([...decodePng(bytes).pixels.subarray(0, 8)]).toEqual([0, 0, 0, 255, 255, 255, 255, 255]);
