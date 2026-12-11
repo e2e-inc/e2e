@@ -26,10 +26,11 @@ const BROWSER_PERMISSIONS = {
   ],
   firefox: ['camera', 'geolocation', 'microphone', 'midi', 'notifications', 'persistent-storage', 'push', 'screen-wake-lock'],
 } as const satisfies Record<BrowserName, readonly string[]>;
+/** Chromium maps all four sensor names to one underlying `SENSORS` permission, so conflicting states are refused. */
+const CHROMIUM_SENSOR_PERMISSIONS = ['accelerometer', 'ambient-light-sensor', 'gyroscope', 'magnetometer'] as const;
 
 /** What each app permission state sets. */
 const STATES: Readonly<Record<AppPermissionState, Permissions.PermissionState>> = { grant: 'granted', deny: 'denied', reset: 'prompt' };
-
 /** True for a state `app.permissions` maps a name to. */
 function isPermissionState(state: unknown): state is AppPermissionState {
   return state === 'grant' || state === 'deny' || state === 'reset';
@@ -53,6 +54,16 @@ export function validatePermissions(browser: BrowserName, declared: unknown): vo
     }
   }
   rejectUnknownKeys(`${where} on ${browser}`, permissions, BROWSER_PERMISSIONS[browser]);
+  if (browser === 'chromium') {
+    const sensors = CHROMIUM_SENSOR_PERMISSIONS.flatMap((name) => {
+      const state = permissions[name];
+      return state === undefined ? [] : [[name, state] as const];
+    });
+    if (sensors.length > 1 && new Set(sensors.map(([, state]) => state)).size > 1) {
+      const list = sensors.map(([name, state]) => `${name}=${state}`).join(', ');
+      throw new ConfigurationError('INVALID_CONFIG', `${where} on chromium: sensor permissions share one browser setting and cannot conflict (${list})`);
+    }
+  }
 }
 
 /** The permissions a user context on `browser` holds, by name: each one it takes for `'all'`, else the target's map. */

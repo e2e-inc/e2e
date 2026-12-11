@@ -26,13 +26,12 @@ export interface PageSetupHost {
 
 /** One handle's document setup, replayed on every user context it opens. */
 export class PageSetup {
-  /** The preload scripts this handle added after the configured ones, in order. */
-  private readonly added: string[] = [];
+  /** The preload scripts this handle added after the configured ones, tracking which user contexts each has registered on. */
+  private readonly added: { readonly declaration: string; readonly contexts: Set<string> }[] = [];
   /** The media features this handle's pages report: the configured ones, then each `emulateMedia`. */
   private media: BidiMedia;
-  /** Serializes read/apply/commit of `emulateMedia` so concurrent calls keep every requested feature. */
+  /** Serializes read/apply/commit of `emulateMedia` and replacement replay so concurrent updates keep every requested feature. */
   private mediaQueue: Promise<void> = Promise.resolve();
-
   constructor(
     private readonly options: ResolvedBidiOptions,
     private readonly host: PageSetupHost,
@@ -48,16 +47,27 @@ export class PageSetup {
 
   /** Registers the handle's setup on a user context it just opened, before any tab of it loads a page. */
   async install(connection: BidiConnection, userContext: string): Promise<void> {
-    for (const declaration of [...this.configured.map(initScriptPreload), ...this.added]) {
+    for (const declaration of this.configured.map(initScriptPreload)) {
       await connection.send('script.addPreloadScript', { functionDeclaration: declaration, userContexts: [userContext] });
+    }
+    for (const entry of this.added.slice()) {
+      if (entry.contexts.has(userContext)) continue;
+      entry.contexts.add(userContext);
+      try {
+        await connection.send('script.addPreloadScript', { functionDeclaration: entry.declaration, userContexts: [userContext] });
+      } catch (cause) {
+        entry.contexts.delete(userContext);
+        throw cause;
+      }
     }
     await applyEmulation(connection, userContext, this.options);
     await applyPermissions(connection, userContext, this.options.browser, this.app);
-    if (this.media.colorScheme !== undefined || this.media.reducedMotion !== undefined) {
-      await applyMedia(connection, userContext, this.media, this.options.browser);
-    }
+    await this.serializeMedia(async () => {
+      if (this.media.colorScheme !== undefined || this.media.reducedMotion !== undefined) {
+        await applyMedia(connection, userContext, this.media, this.options.browser);
+      }
+    });
   }
-
   /** Sizes one tab: `viewport` in CSS pixels at the configured device pixel ratio, or the window's own size for null. */
   async sizeTab(context: string, viewport: ViewportSize | null): Promise<void> {
     if (viewport === null) return;
@@ -75,14 +85,8 @@ export class PageSetup {
    */
   async emulateMedia(media: BidiMedia, call: EngineCall): Promise<void> {
     checkMediaChange(media, this.options);
-    const previous = this.mediaQueue;
-    let release!: () => void;
-    this.mediaQueue = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    await previous;
-    try {
-      await withBudget(call, 'context.emulateMedia', async (budget) => {
+    await this.serializeMedia(() =>
+      withBudget(call, 'context.emulateMedia', async (budget) => {
         const next: BidiMedia = { ...this.media, ...media };
         const userContext = this.host.userContext();
         if (userContext === undefined) {
@@ -91,12 +95,24 @@ export class PageSetup {
         }
         await budget.send(() => applyMedia(this.host.connection(), userContext, next, this.options.browser));
         this.media = next;
-      });
+      }),
+    );
+  }
+
+  /** Runs one media read/apply/commit step after any earlier media update or context replay finishes. */
+  private async serializeMedia(work: () => Promise<void>): Promise<void> {
+    const previous = this.mediaQueue;
+    let release!: () => void;
+    this.mediaQueue = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await previous;
+    try {
+      await work();
     } finally {
       release();
     }
   }
-
   /** A path a test names, relative to the project root. */
   projectPath(file: string): string {
     return path.resolve(this.projectRoot, file);
@@ -118,12 +134,15 @@ export class PageSetup {
    */
   async addPreload(declaration: string): Promise<void> {
     const userContext = this.host.userContext();
-    this.added.push(declaration);
+    const entry = { declaration, contexts: new Set<string>() };
+    this.added.push(entry);
     if (userContext === undefined) return;
+    entry.contexts.add(userContext);
     try {
       await this.host.connection().send('script.addPreloadScript', { functionDeclaration: declaration, userContexts: [userContext] });
     } catch (cause) {
-      const index = this.added.lastIndexOf(declaration);
+      entry.contexts.delete(userContext);
+      const index = this.added.indexOf(entry);
       if (index >= 0) this.added.splice(index, 1);
       throw cause;
     }

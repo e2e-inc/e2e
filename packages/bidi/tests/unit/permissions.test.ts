@@ -23,6 +23,8 @@ describe('app.permissions', () => {
     expect(() => validatePermissions('firefox', { 'clipboard-read': 'grant' })).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('app.permissions on firefox') }));
     expect(() => validatePermissions('chromium', { 'midi-sysex': 'grant' })).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
     expect(() => validatePermissions('chromium', { camera: 'allow' })).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('grant, deny, or reset') }));
+    expect(() => validatePermissions('chromium', { accelerometer: 'deny', gyroscope: 'grant' })).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('sensor permissions') }));
+    expect(() => validatePermissions('chromium', { accelerometer: 'deny', gyroscope: 'deny' })).not.toThrow();
     expect(() => validatePermissions('chromium', ['camera'])).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
   });
 
