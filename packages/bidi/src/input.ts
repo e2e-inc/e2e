@@ -258,6 +258,7 @@ export class Mouse {
     this.y = to.y;
     if (to.x === 0 && to.y === 0) this.onPointerMove?.(true);
   }
+
   async down(button: MouseButton = 'left'): Promise<void> {
     const code = BUTTONS[button];
     await this.pointer([{ type: 'pointerDown', button: code, pressure: PRESSED }]);

@@ -36,6 +36,7 @@ export class Foreground {
   needsPointerReset(): boolean {
     return this.frontTakesInput && (this.alwaysResetPointer || !this.pointerAtOrigin);
   }
+
   /** Records whether a pointer move left the window pointer at `(0, 0)`. */
   notePointer(atOrigin: boolean): void {
     this.pointerAtOrigin = atOrigin;
@@ -45,6 +46,7 @@ export class Foreground {
   resetPointer(): void {
     this.pointerAtOrigin = false;
   }
+
   /**
    * Runs `work` once everything that took a turn before it has ended,
    * however it ended. A gesture that moves the front and a call that shows
