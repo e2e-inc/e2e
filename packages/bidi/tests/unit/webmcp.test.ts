@@ -33,7 +33,7 @@ describe('webmcpLaunch', () => {
       const worker = await engine.start!({ projectRoot: process.cwd(), app: { declared: {} }, headed: false, signal, onEvent: () => undefined });
       const call = vi.mocked(launchBrowser).mock.calls.at(-1)![0];
       if (browser === 'chromium') {
-        expect(call.args).toEqual(['--enable-features=CDPScreenshotNewSurface,WebMCP', '--extra']);
+        expect(call.args).toEqual(['--extra', '--enable-features=CDPScreenshotNewSurface,WebMCP']);
         expect(call.firefoxPrefs).toBeUndefined();
       } else {
         expect(call.args).toEqual(['--extra']);
@@ -41,6 +41,16 @@ describe('webmcpLaunch', () => {
       }
       await worker.dispose(cleanup);
     }
+  });
+
+  it('merges WebMCP into a user-supplied --enable-features switch on Chromium', async () => {
+    const fake = fakeBrowser('chromium');
+    vi.mocked(launchBrowser).mockResolvedValueOnce(fake.browser);
+    const engine = bidi({ browser: 'chromium', executablePath: '/opt/browser', webmcp: true, args: ['--enable-features=CustomFeature'] });
+    const worker = await engine.start!({ projectRoot: process.cwd(), app: { declared: {} }, headed: false, signal, onEvent: () => undefined });
+    const call = vi.mocked(launchBrowser).mock.calls.at(-1)![0];
+    expect(call.args).toEqual(['--enable-features=CustomFeature,CDPScreenshotNewSurface,WebMCP']);
+    await worker.dispose(cleanup);
   });
 });
 

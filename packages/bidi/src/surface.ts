@@ -188,7 +188,8 @@ export class BidiSurface implements EngineDisposable {
 
   /** Subscribes `handler` to `event` on the session until unsubscribed or this handle disposes. */
   followForHandle<E extends BidiEventName>(event: E, handler: (params: BidiEventParams<E>) => void): () => void {
-    const stop = this.liveConnection().on(event, handler);
+    const wrapped = (params: BidiEventParams<E>): void => handler(params);
+    const stop = this.liveConnection().on(event, wrapped);
     const release = (): void => {
       this.externalListeners.delete(release);
       stop();

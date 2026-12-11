@@ -49,10 +49,10 @@ export interface WebMcp {
    * `content` array; a result with `isError: true` comes back as it is,
    * and a tool that resolves with nothing gives `null`.
    * Rejects with `ACTION_FAILED` when the page registers no tool of that
-   * name, naming the ones it does, when the tool throws or resolves with
-   * something JSON cannot hold, and when the call ends before the tool
-   * answers, because the tool navigated the page or the time ran out; the
-   * tool may have run then.
+   * name, naming the ones it does, or when the tool throws or resolves with
+   * something JSON cannot hold; rejects with `ACTION_MAY_HAVE_COMMITTED`
+   * when the page navigates before the tool answers, since the tool may
+   * have run.
    */
   callTool(name: string, input?: { readonly [key: string]: JsonValue } | null): Promise<JsonValue>;
 }
@@ -70,6 +70,30 @@ export function webmcpLaunch(browser: BrowserName): { readonly args: readonly st
   return browser === 'firefox'
     ? { args: [], firefoxPrefs: { 'dom.modelcontext.enabled': true, 'dom.modelcontext.testing.enabled': true } }
     : { args: ['--enable-features=CDPScreenshotNewSurface,WebMCP'], firefoxPrefs: {} };
+}
+
+/** Merges WebMCP launch flags with user `args`, keeping WebMCP on even when `args` passes `--enable-features=...`. */
+export function mergeWebMcpArgs(browser: BrowserName, args: readonly string[]): readonly string[] {
+  const webmcp = webmcpLaunch(browser);
+  if (browser !== 'chromium') return [...webmcp.args, ...args];
+  const out = [...args];
+  let lastIndex = -1;
+  for (let i = 0; i < out.length; i += 1) {
+    if (/^--enable-features=/i.test(out[i]!)) lastIndex = i;
+  }
+  if (lastIndex === -1) return [...out, ...webmcp.args];
+  const prefix = out[lastIndex]!.slice(0, out[lastIndex]!.indexOf('=') + 1);
+  const existing = out[lastIndex]!
+    .slice(prefix.length)
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== '');
+  const merged = [...existing];
+  for (const required of ['CDPScreenshotNewSurface', 'WebMCP']) {
+    if (!merged.includes(required)) merged.push(required);
+  }
+  out[lastIndex] = `${prefix}${merged.join(',')}`;
+  return out;
 }
 
 /** A tool as the page's `modelContext` lists it. */

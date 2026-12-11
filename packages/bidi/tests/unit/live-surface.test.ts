@@ -111,4 +111,47 @@ describe('surfaceOf', () => {
     await handle.dispose(cleanup);
     await worker.dispose(cleanup);
   });
+
+  it('keeps identical listener references isolated across handles', async () => {
+    const fake = fakeBrowser();
+    const { worker } = await startEngine(fake);
+    const first = await worker.open(listening());
+    const second = await worker.open(listening());
+    const seen: unknown[] = [];
+    const handler = (params: unknown): void => {
+      seen.push(params);
+    };
+    surfaceOf(first)!.on('script.message', handler);
+    surfaceOf(second)!.on('script.message', handler);
+
+    await first.dispose(cleanup);
+    fake.emit('script.message', { channel: 'only-second' });
+    expect(seen).toEqual([{ channel: 'only-second' }]);
+    await second.dispose(cleanup);
+    await worker.dispose(cleanup);
+  });
+
+  it('selects a newly opened handle after a browser drop and relaunch instead of a stale dead handle', async () => {
+    const firstFake = fakeBrowser();
+    const secondFake = fakeBrowser();
+    vi.mocked(launchBrowser).mockResolvedValueOnce(firstFake.browser).mockResolvedValueOnce(secondFake.browser);
+    const engine = bidi({ executablePath: '/opt/browser' });
+    const worker = await engine.start!({ projectRoot: process.cwd(), app: { declared: {} }, headed: false, signal, onEvent: () => undefined });
+    const stale = await worker.open(listening());
+    const staleLive = surfaceOf(engine)!;
+    expect(staleLive.context()).toBe('tab2');
+
+    // Browser connection closes before `stale` is disposed; worker relaunches for the next open.
+    firstFake.browser.connection.close();
+    Reflect.set(firstFake.browser, 'running', false);
+    const fresh = await worker.open(listening());
+    expect(surfaceOf(engine)!.context()).toBe('tab2');
+    expect(() => staleLive.context()).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
+    await expect(surfaceOf(engine)!.send('browsingContext.getTree', {})).resolves.toEqual({});
+    expect(secondFake.sent.some((cmd) => cmd.method === 'browsingContext.getTree')).toBe(true);
+
+    await stale.dispose(cleanup);
+    await fresh.dispose(cleanup);
+    await worker.dispose(cleanup);
+  });
 });

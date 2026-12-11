@@ -27,7 +27,7 @@ import { Foreground } from './foreground.ts';
 import { BidiError } from './protocol/connection.ts';
 import { BidiSurface } from './surface.ts';
 import { registerOpenHandle, unregisterOpenHandle } from './live-surface.ts';
-import { webmcpLaunch } from './webmcp.ts';
+import { mergeWebMcpArgs, webmcpLaunch } from './webmcp.ts';
 /** How long launching the browser and opening its session may take. */
 const LAUNCH_TIMEOUT_MS = 60_000;
 
@@ -82,7 +82,7 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
         ? path.resolve(start.projectRoot, options.executablePath)
         : (installedExecutable(options.browser, start.headed, process.env) ?? (await ensureBrowser(options.browser, start.headed, { env: process.env, log: (message) => start.onEvent({ type: 'notice', message }), signal: start.signal })));
     const webmcp = options.webmcp ? webmcpLaunch(options.browser) : undefined;
-    const launchArgs = webmcp === undefined ? options.args : [...webmcp.args, ...options.args];
+    const launchArgs = options.webmcp ? mergeWebMcpArgs(options.browser, options.args) : options.args;
     const launch = (signal: AbortSignal): Promise<LaunchedBrowser> =>
       launchBrowser({
         browser: options.browser,
@@ -309,7 +309,10 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
         this.owner(event.context)?.emit({ type: 'network', method: event.request.method, url: event.request.url, status: event.response.status });
       }),
       connection.onClose((reason) => {
-        for (const handle of this.handles) handle.browserLost(reason);
+        for (const handle of this.handles) {
+          unregisterOpenHandle(this.options, handle);
+          handle.browserLost(reason);
+        }
       }),
     );
   }
