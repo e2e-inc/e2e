@@ -43,6 +43,7 @@ import {
 import { performAtPoint, performOnNode, pressKey, scrollTabTo, swipeTab, typeText, type ActionContext } from './actions.ts';
 import { Budget, answerOr, answerWithin, withBudget } from './budget.ts';
 import { screenshotPng, withPixels } from './capture.ts';
+import { AttemptClock } from './clock.ts';
 import { deleteCookies, storeCookies, storedCookies, type BrowserCookie } from './cookie-store.ts';
 import { DialogRouter, type DialogHandler, type OpenedDialog } from './dialogs.ts';
 import { environmentFacts } from './environment.ts';
@@ -91,6 +92,8 @@ export class BidiSurface implements EngineDisposable {
   private viewport: ViewportSize | null;
   /** The handle's document setup: init scripts, emulation, media, and permissions, replayed on each user context. */
   readonly setup: PageSetup;
+  /** The handle's fake page clock: preloads live in `setup`, so it survives navigations and `clearState()`. */
+  readonly clock: AttemptClock;
   /**
    * Bumped whenever the handle's user context changes hands: its close and
    * every replacement. Work that outlived its budget sees a newer count and
@@ -114,6 +117,11 @@ export class BidiSurface implements EngineDisposable {
       worker.projectRoot,
       worker.app,
     );
+    this.clock = new AttemptClock(worker.options.browser, {
+      connection: () => this.connection(),
+      userContext: () => this.userContext,
+      addPreload: (declaration) => this.setup.addPreload(declaration),
+    });
   }
 
   /** The app the worker was started for. */

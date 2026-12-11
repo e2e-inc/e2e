@@ -529,6 +529,9 @@ export function activeUnder(root: Node, closed?: WeakMap<Element, ShadowRoot>): 
 /** Resolves after the next frame renders, or at once in a hidden window, which renders none. Sent as source text: self-contained. */
 export function nextFrame(): Promise<void> {
   if (document.visibilityState === 'hidden') return Promise.resolve();
-  return new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+  // Under `context.clock` the page's own timers are fake and may be paused: the clock keeps the native ones.
+  const clock = Reflect.get(globalThis, Symbol.for('e2e.bidi.clock')) as { natives?: Pick<Window, 'requestAnimationFrame' | 'setTimeout'> } | undefined;
+  const timers = clock?.natives ?? window;
+  return new Promise((resolve) => timers.requestAnimationFrame(() => timers.setTimeout(resolve, 0)));
 }
 

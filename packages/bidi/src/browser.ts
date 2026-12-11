@@ -23,6 +23,7 @@ import {
   type Locator,
 } from '@e2e-dev/core/engine';
 import { waitDeadline, type Budget } from './budget.ts';
+import { clockInstallLabel, clockTicks, clockTicksLabel, clockTime, clockTimeLabel, type ClockCall } from './clock.ts';
 import { cookieMatchesUrl, cookieUrlsLabel, resolveCookieUrl, resolveCookieUrls, validateCookies } from './cookies.ts';
 import type { BrowserCookie } from './cookie-store.ts';
 import type { DialogHandler } from './dialogs.ts';
@@ -192,6 +193,14 @@ export function createBrowser(surface: BidiSurface, step: EngineStepFactory, res
       await run(shown(call), call);
     });
 
+  /** One checked clock call as a step. */
+  const clockStep = <Args extends unknown[]>(method: ClockCall['method'], label: ((...args: Args) => string) | undefined, build: (...args: Args) => ClockCall) =>
+    step<Args, void>({ name: `context.clock.${method}`, ...(label === undefined ? {} : { label }) }, async (call, ...args) => {
+      const clockCall = build(...args);
+      surface.failOnDialog();
+      await surface.clock.call(clockCall, call);
+    });
+
   const members: Omit<BidiBrowser, 'name' | 'version' | keyof Expectable<BidiBrowserExpectation>> = {
     ...pageMembers(surface, step, resolveUrl, 'context'),
     reload: navigation('reload', (tab, call) => surface.reload(tab, call)),
@@ -326,6 +335,19 @@ export function createBrowser(surface: BidiSurface, step: EngineStepFactory, res
       }),
       down: input('mouse.down', undefined, (tab, budget) => budget.send(() => tab.mouse.down())),
       up: input('mouse.up', undefined, (tab, budget) => budget.send(() => tab.mouse.up())),
+    },
+    clock: {
+      install: clockStep('install', (value) => clockInstallLabel(value), (options?: { time?: number | string | Date }) => {
+        rejectUnknownOptions('context.clock.install', options, ['time']);
+        const time = options?.time;
+        return { method: 'install', ms: time === undefined ? Date.now() : clockTime('context.clock.install', time) };
+      }),
+      fastForward: clockStep('fastForward', (value) => clockTicksLabel(value), (ticks: number | string) => ({ method: 'fastForward', ms: clockTicks('context.clock.fastForward', ticks) })),
+      runFor: clockStep('runFor', (value) => clockTicksLabel(value), (ticks: number | string) => ({ method: 'runFor', ms: clockTicks('context.clock.runFor', ticks) })),
+      pauseAt: clockStep('pauseAt', (value) => clockTimeLabel(value), (time: number | string | Date) => ({ method: 'pauseAt', ms: clockTime('context.clock.pauseAt', time) })),
+      resume: clockStep('resume', undefined, () => ({ method: 'resume' })),
+      setFixedTime: clockStep('setFixedTime', (value) => clockTimeLabel(value), (time: number | string | Date) => ({ method: 'setFixedTime', ms: clockTime('context.clock.setFixedTime', time) })),
+      setSystemTime: clockStep('setSystemTime', (value) => clockTimeLabel(value), (time: number | string | Date) => ({ method: 'setSystemTime', ms: clockTime('context.clock.setSystemTime', time) })),
     },
   };
   const metadata: BidiMetadata = {

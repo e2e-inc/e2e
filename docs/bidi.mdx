@@ -132,6 +132,7 @@ members below.
 | Dialogs | `onDialog` |
 | Screens | Each tab is a screen of the test's [`context`](/reference/context), as on the web engine: `context.screens()`, `waitForScreen()`, `newScreen()`, and `context.create()` for a second user |
 | Viewport and media | `setViewport`, `emulateMedia` |
+| Time | `clock` |
 | Matchers | `expect(context).toHaveURL`, `toHaveTitle`, `toHaveClass` |
 
 Sessions work too: a setup test's `session.save()` keeps the user context's
@@ -140,8 +141,7 @@ See [Authentication](/authentication).
 
 ### Not supported yet
 
-- `context.route()` and other network interception, `context.clock`, video,
-  and downloads
+- `context.route()` and other network interception, video, and downloads
 - `app.basicAuth`, geolocation emulation, and hosted browser providers
 - An HTML drag starts in the page: the drag events it fires aren't trusted,
   so an app that checks `event.isTrusted` on them ignores the drop
