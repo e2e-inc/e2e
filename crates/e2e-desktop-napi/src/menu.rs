@@ -164,21 +164,13 @@ fn menu_bar(pid: i32) -> Outcome<Element> {
 }
 
 /// The items of a menu bar, or of the menu an item opens: the menu bar's own children, or the items of an item's one `AXMenu` child.
-/// The menu bar leaves out its first menu when it is the system's Apple menu (Restart, Shut Down, Log Out), which
-/// belongs to no app.
+/// The menu bar leaves out its first menu, the system's Apple menu (Restart, Shut Down, Log Out), which belongs to no
+/// app. AppKit puts it first in every app's menu bar, so its place names it, whatever the title reads in the system's
+/// language; `actions/menus.rs` skips it the same way.
 fn items_of(element: &Element, menu_bar: bool) -> Outcome<Vec<Element>> {
-    let mut children = all_children(element)?;
+    let children = all_children(element)?;
     if menu_bar {
-        // A title read that fails is no answer: the Apple menu would stay in the list, and be pressable.
-        let apple = match children.first().map(|first| first.attribute("AXTitle")) {
-            Some(Ok(title)) => title.text() == Some("Apple"),
-            None | Some(Err(ax::AX_NO_VALUE | ax::AX_ATTRIBUTE_UNSUPPORTED)) => false,
-            Some(Err(error)) => return Err(unread(error, "read the menu bar's first menu")),
-        };
-        if apple {
-            children.remove(0);
-        }
-        return Ok(children);
+        return Ok(children.into_iter().skip(1).collect());
     }
     match children.into_iter().next() {
         Some(menu) => all_children(&menu),
