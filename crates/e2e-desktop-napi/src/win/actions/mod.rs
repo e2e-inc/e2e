@@ -481,7 +481,7 @@ fn click(entry: &Entry, guard: &Guard) -> Outcome<()> {
         guard.go("click")?;
         return pressed(
             element,
-            window_list::handle(entry.window),
+            window_list::handle(entry.home.window()),
             guard,
             |element| unsafe { element.raw().GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId) },
             |legacy| unsafe { legacy.DoDefaultAction() },
@@ -491,7 +491,7 @@ fn click(entry: &Entry, guard: &Guard) -> Outcome<()> {
         guard.go("click")?;
         return pressed(
             element,
-            window_list::handle(entry.window),
+            window_list::handle(entry.home.window()),
             guard,
             |element| unsafe { element.raw().GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) },
             |invoke| unsafe { invoke.Invoke() },
@@ -804,7 +804,7 @@ fn holds_focus(element: &Element) -> bool {
 fn type_into(entry: &Entry, text: &str, physical: bool, guard: &Guard) -> Outcome<()> {
     let element = &entry.element;
     require_enabled(element, "type")?;
-    let window = window_list::find(entry.pid, entry.window)?;
+    let window = window_list::find(entry.pid, entry.home.window())?;
     guard.go("type")?;
     if physical {
         bring_forward(window, guard)?;
@@ -839,7 +839,19 @@ fn type_into(entry: &Entry, text: &str, physical: bool, guard: &Guard) -> Outcom
 /// such a combo is refused even when the window happens to be in front, so a test does the same wherever it runs. `focused_ref` names a control that must still hold the focus when the key goes.
 /// The key is queued for the app when this returns, not yet handled; the engine's reads poll for its effect, as they
 /// do on macOS, where events posted to an app are handled later too.
-pub fn press(pid: i32, window: u32, combo: &str, physical: bool, focused_ref: Option<&str>, input_id: Option<u32>, deadline: Instant) -> Outcome<()> {
+/// `_paste` is for macOS, where a Paste into an app in the background is done through accessibility; this answers no
+/// copied text, since a Copy here goes through the keyboard.
+#[allow(clippy::too_many_arguments)]
+pub fn press(
+    pid: i32,
+    window: u32,
+    combo: &str,
+    physical: bool,
+    focused_ref: Option<&str>,
+    _paste: Option<&str>,
+    input_id: Option<u32>,
+    deadline: Instant,
+) -> Outcome<Option<String>> {
     let guard = Guard::new(input_id, deadline);
     let combo: Combo = input::parse_combo(combo)?;
     let hwnd = window_list::find(pid, window)?;
@@ -879,7 +891,7 @@ pub fn press(pid: i32, window: u32, combo: &str, physical: bool, focused_ref: Op
         let target = window_list::focus_window(window_list::owner_thread(hwnd)).filter(|focus| window_list::root(*focus) == hwnd).unwrap_or(hwnd);
         input::post_key(target, &combo)?;
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Whether the window, or a window of its app it owns or is owned by, is the one in front, the one physical keys go to.

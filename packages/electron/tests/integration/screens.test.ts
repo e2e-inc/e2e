@@ -7,8 +7,9 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { decodeSync } from '@swc/anyfiles-image';
 import { afterEach, describe, expect, it } from 'vitest';
-import { FIRST_SCREEN, readPngSize } from '@e2e-dev/core/engine';
+import { FIRST_SCREEN } from '@e2e-dev/core/engine';
 import type { EngineCall, EngineScreen, EngineSessionHandle, EngineSnapshot, LocatorExpression, Screen, SemanticNode } from '@e2e-dev/core/engine';
 import { AppProcess, type AppEvents } from '../../src/app-process.ts';
 import { DevTools } from '../../src/devtools.ts';
@@ -140,6 +141,16 @@ describe('screens', () => {
     // A ref the first window gave is the first window's, whatever is shown: acted on there with the screen named.
     await handle.perform!((await find('button', FIRST_SCREEN)).ref, { kind: 'tap' }, call(FIRST_SCREEN));
     await expect(handle.perform!((await find('button', FIRST_SCREEN)).ref, { kind: 'tap' }, call())).rejects.toMatchObject({ code: 'NODE_STALE', message: expect.stringMatching(/not shown now/) });
+  });
+
+  it('places the window an observation read among the open ones, a background one or the first, not the focused one', async () => {
+    const { handle, call, screens } = await launchApp();
+    const [, second, third] = await screens(3);
+    expect((await handle.observe!({}, call())).screens).toEqual({ count: 3, active: 0 });
+    expect((await handle.observe!({}, call(second!.id))).screens).toEqual({ count: 3, active: 1 });
+    await handle.screens!.focus({ id: third!.id }, call());
+    expect((await handle.observe!({}, call())).screens).toEqual({ count: 3, active: 2 });
+    expect((await handle.observe!({}, call(FIRST_SCREEN))).screens).toEqual({ count: 3, active: 0 });
   });
 
   it('reads and drives a named background window without showing it', async () => {
@@ -292,7 +303,7 @@ describe('screens', () => {
     expect(shot.type).toBe('image/png');
     // Match the window's content width (Windows subtracts frame chrome from BrowserWindow width).
     const contentWidth = await members(FIRST_SCREEN).evaluate(() => window.innerWidth);
-    expect(readPngSize(new Uint8Array(await shot.arrayBuffer()))?.width).toBe(contentWidth);
+    expect(decodeSync(Buffer.from(await shot.arrayBuffer())).width).toBe(contentWidth);
 
     await handle.artifacts!.startVideo!(call());
     await new Promise((resolve) => setTimeout(resolve, 500));

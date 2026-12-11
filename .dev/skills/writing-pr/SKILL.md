@@ -9,44 +9,43 @@ metadata:
 
 The reader is about to review this PR and knows nothing about it yet. The
 body is the context they cannot get from the diff, in this order of
-importance: why the change exists, what it does to the public API and to
-existing users, and which trade-offs you took. It is not a review, not the
-diff retold, and not a log of your work. Everything else is one click away
-in a fold.
+importance: why the change exists, and what it does to the public API and
+to existing users. It is not a review, not the diff retold, and not a log
+of your work. Everything else is one click away in a fold.
 
 ## Fewest words
 
-A crowded body does not get read. The budget is at most 180 words a reader
+A crowded body does not get read. The budget is at most 120 words a reader
 sees: everything outside code blocks and `<details>` folds, tables and fold
-labels included. The template's section headings and checklist are not
-counted, and neither is a summary a review bot appended to the body.
+labels included. The template's section headings are not counted, and
+neither is a summary a review bot appended to the body.
 
-- One line per bullet, three visible bullets per section at most. A cap is a
-  ceiling, not a target: one bullet is normal.
-- One fact has one home. A behavior change is under `## What`, its reason
-  or cost under `## Trade-offs`. No other section repeats it.
+- Short, scannable bullets: ~15-20 words max per bullet, three visible
+  bullets per section at most. Never pack multiple parentheticals or
+  comma-chained clauses into one bullet.
+- One fact has one home. Do not repeat in `## Why` what `## What` already
+  shows.
 - Plain words. A term from inside the codebase is explained in passing or
   left out.
 - No tables above the fold, except the `| main | this PR |` table.
   Three facts read faster as three bullets.
-- The body is not an inventory of the diff. Tests, docs pages, changesets,
-  synced files, helpers, and hardening are never listed.
+- The body is not an inventory of the diff. Never add a `## How it works`
+  file/flow list, a `## Checklist`, or lists of tests, docs, changesets,
+  synced files, helpers, or hardening.
 - No adjectives, no hedges on something you checked.
 - Detail that is still worth keeping goes in a fold: the full list of
-  behavior changes, the flow and file paths, exact commands and output.
+  behavior changes, exact commands and output.
 - Over budget after cutting means the PR is two PRs. Say that instead of
   writing more.
 
 ## Source of truth
 
-- The body describes the head commit. A push that changes behavior, API,
-  scope, or a measured number updates the body in the same step.
+- The body describes the head commit. Update it when a push changes
+  behavior, public API, or scope.
 - Every change a user or caller meets is under `## What`, visible or in its
-  fold, and the body claims nothing the diff does not do. Either gap is a
-  review finding.
-- Evidence comes from the head. When a push could change a benchmark, a
-  recording, or pasted output, capture it again or delete it.
-- A decision made in review is folded into the body, not left in a thread.
+  fold, and the body claims nothing the diff does not do.
+- When a push changes the behavior a benchmark, recording, or pasted output
+  showed, capture it again or delete it.
 
 ## Title
 
@@ -77,22 +76,32 @@ small fix is one sentence per section with no folds.
 ### `## Why`
 
 First, because it is what the reviewer needs most and what the diff cannot
-tell them. Two to four plain sentences for someone who has never seen this
-code: the problem, one concrete example of who hits it ("the agent could
-not read a one-time code from an inbox"), and what the PR does about it.
-When the PR changes more than its title says, the last sentence says so.
+tell them. State the actual root cause, bug, or goal directly in 1-2 short
+sentences: what is broken or missing today, and what breaks because of it.
 
-Link the issue, the ticket, or the PR this builds on instead of retelling
-them.
+- Describe the underlying problem, **not** a single contrived test snippet
+  or toy DOM example (save concrete code examples for `## What`).
+  - Bad: "On `bidi()` and `electron()`, `getByLabel('Contacts')` also
+    matched `<button>Contacts</button>`, which has no label."
+  - Good: "`bidi()` and `electron()` resolved `getByLabel()` against every
+    element's accessible name instead of associated labels, so tests
+    passing on `web()` failed with ambiguous matches."
+- Do not just restate the PR title ("X had no Y, so this PR adds Y") or
+  repeat the example in `## What`.
+- Link the issue, the ticket, or the PR this builds on instead of retelling
+  them.
 
 ### `## What`
 
-1. **Public API as user examples.** Show how a user writes, calls, or
-   configures the new or changed API, never internal types, signatures, or
-   implementation details. New API: a fenced block with the call or config
-   a user now writes, cut to the new lines with `/* ... */` for the rest.
-   Changed API: a short before-and-after example (`// Before` / `// After`
-   or a `diff` of user code) showing how user code changes.
+1. **Public API changes.** Show every changed public surface. For test,
+   config, or CLI APIs, show how a user writes, calls, or configures it
+   (new API: a fenced block cut to the new lines with `/* ... */`; changed
+   API: a short `// Before` / `// After` or `diff` of user code - never
+   private or internal implementation types). For public contract APIs
+   (`e2e/engine`, `@e2e-dev/core/engine`, `e2e/agent`, `e2e/runner`,
+   `e2e/reporters`, wire schemas), show the exported type or signature
+   change directly: those are public API for engine and integration
+   authors, not internal types.
 2. **Changes for existing users**: what behaves differently for someone who
    upgrades and changes nothing. The three that matter most, one line each,
    before and after in the same line. None: "Nothing changes for existing
@@ -105,40 +114,6 @@ them.
 
 No public change: "No API or behavior change." and one sentence on what
 moved.
-
-### `## Trade-offs`
-
-The decisions you made, so the reviewer does not have to rediscover them or
-ask. Each is one line: `**Chose X, not Y.** The reason, or what it costs.`
-Only real alternatives you considered. Something a reader would expect and
-will not find goes in a `<details><summary>Not in this PR</summary>` fold
-so scope boundaries stay clear without eating the 180-word budget.
-
-Drop the section when there was only one way to do it and nothing needs to
-be explicitly fenced out.
-
-### `## How it works`
-
-A fold under the heading, because the reviewer who wants it is about to
-open the diff:
-
-```markdown
-## How it works
-
-<details><summary>Flow and files</summary>
-
-Two or three sentences on the flow, in the order the code runs.
-
-- What happens. `path/file.ts:42`
-- What happens next. `path/other.ts:10`
-
-</details>
-```
-
-Six entries at most, one per moving part, not one per file. Add a mermaid
-`flowchart LR` only when the flow has a real branch, a loop, or two actors,
-and then drop the sentences. A one-line fix skips the fold: one visible
-sentence with its `path:line`.
 
 ### `## Issue`
 
@@ -161,9 +136,7 @@ Required on every PR.
 - A `<details><summary>Commands and output</summary>` fold with the exact
   commands, exit codes, and the lines of output that matter as fenced
   `text` blocks, exact enough that a reviewer or a CI job can run them
-  again. Its first line names the commit the evidence came from
-  (`At 3f2a9c1:`), so a later push that did not touch the behavior does not
-  make it look stale. A PR body is public: write a secret in a command as
+  again. A PR body is public: write a secret in a command as
   the variable that holds it (`$API_TOKEN`), so the command still runs, and
   replace any token, key, password, or private URL in the output with
   `<redacted>`.
@@ -184,18 +157,14 @@ Required on every PR.
   paths in the body: attached videos are appended at the end and render as
   players. Record a `.gif` when the recording belongs inside a table.
 
-### `## Checklist`
-
-Keep the template's checklist and tick what applies. It does not count
-toward the budget, and the examples below leave it out for space.
-
 ## Leave out
 
+- `## Trade-offs`, `## How it works`, file lists, and `## Checklist`. The
+  diff and CI cover them.
 - "I ran lint/tests" lists. CI reports that.
 - Intermediate history: what was squashed, refactored twice, or renamed
   midway. Only the final squash commit exists.
-- The diff retold, and file lists outside the `## How it works` fold.
-- Docs, skills, and changeset edits. The checklist covers them.
+- The diff retold, or long bullets packed with parentheticals.
 - Questions for the reviewer. Those go to the human in the handoff.
 - Sign-offs and filler.
 
@@ -208,20 +177,20 @@ This applies to every push, whichever skill or task produced it.
    summary at the end, between `auto-generated comment` markers: leave it
    where it is.
 2. Read each section against `git diff <previous head>..HEAD` and fix what
-   the push made untrue: the reason, a behavior change, a trade-off, a
-   `path:line`, any output, benchmark, or recording the push could have
-   changed, and the title (`!` if the push made the change breaking).
+   the push made untrue: the reason, a behavior change, any output,
+   benchmark, or recording the push invalidated, and the title (`!` if the
+   push made the change breaking).
 3. Edit in place. A line replaces a line. Never append a paragraph, an
    "Updates" section, or a note about a review round. A body that grows
    with every push is how it becomes unreadable.
-4. Check the 180 words again, then run the
+4. Check the 120 words again, then run the
    [unslop](../../../.claude/skills/unslop/SKILL.md) pass on what you
    changed.
 5. `gh pr edit <pr> --body-file "$body"`, with `--attach` for new media,
    before replying on review threads.
 
-Nothing the body describes changed (a typo, a lint fix, a test tweak)?
-Leave it.
+Nothing the body describes changed (a typo, a lint fix, a test tweak, or
+small review fixes)? Leave it.
 
 ## Templates
 
@@ -230,9 +199,8 @@ A feature. This is as long as a body gets:
 ````markdown
 ## Why
 
-Saving a test and its page object in one editor action made `--watch` run
-the test twice, and the second run printed over the first one's summary.
-The watcher now waits a moment and reruns once.
+Saving a test and its page object together made `--watch` run the test
+twice, with the second run printing over the first summary.
 
 ## What
 
@@ -240,34 +208,7 @@ The watcher now waits a moment and reruns once.
 e2e run --watch --debounce 200
 ```
 
-**Changes for existing users**
-
-- A watch rerun waits 50 ms, also without the flag. It used to start at once.
-
-## Trade-offs
-
-- **Wait, then run once, not cancel the first run.** A cancelled run leaves
-  a half-printed summary.
-- **On by default at 50 ms.** Format-on-save hits everyone.
-
-<details><summary>Not in this PR</summary>
-
-- A debounce per project.
-
-</details>
-
-## How it works
-
-<details><summary>Flow and files</summary>
-
-The watcher buffers file events for the window, keys pending runs by test
-file, and drops a second event for a file that is already queued.
-
-- Buffer events. `packages/e2e/src/watch/queue.ts:31`
-- Key pending runs by test file. `packages/e2e/src/watch/schedule.ts:58`
-- Clear the summary only when a run starts. `packages/e2e/src/reporters/list.ts:140`
-
-</details>
+- Watch reruns now wait 50 ms by default instead of starting at once.
 
 ## Issue
 
@@ -288,8 +229,6 @@ Not run: Windows file events, no Windows machine.
 
 <details><summary>Commands and output</summary>
 
-At 3f2a9c1:
-
 ```text
 $ e2e run tests/todos.e2e.ts --watch
 ...
@@ -305,17 +244,12 @@ A small fix:
 ````markdown
 ## Why
 
-Running `e2e init` twice in one folder wrote `"type": "module"` into
-`package.json` a second time, and npm then refused the file.
+Running `e2e init` twice wrote `"type": "module"` into `package.json` a
+second time, making npm refuse the file.
 
 ## What
 
 `e2e init` is safe to run again. No API change.
-
-## How it works
-
-`writeManifest` merges into the parsed JSON instead of appending text
-(`packages/e2e/src/init/manifest.ts:44`).
 
 ## Issue
 
@@ -340,7 +274,8 @@ tells to catch:
   "leverages", "enhances".
 - Bold label lists that restate the line (`**Performance:** Performance...`).
 - Em dashes. Use a comma, a colon, or a new sentence.
-- A `## Why` that sells the change, or that only makes sense to whoever
-  wrote the code. State the bug or the number in a newcomer's words.
+- A `## Why` that sells the change, restates the title, or picks one
+  contrived test snippet instead of stating the actual problem or root
+  cause.
 - "now", "also", and "additionally" marking what changed since the last
   push.

@@ -24,8 +24,9 @@ import {
 } from '../internal/errors.ts';
 import { baseMediaType, writeBlob } from '../internal/blob.ts';
 import { requireKey } from '../internal/keys.ts';
-import { MAX_TIMER_MS, pollDelay, sleep } from '../internal/time.ts';
+import { MAX_TIMER_MS, pollDelay, sleep, withAbort } from '../internal/time.ts';
 import { pixelsProvenMasked } from '../run/secrecy.ts';
+import { screenPixels } from './screen-pixels.ts';
 import type {
   EngineDisposeOptions,
   EngineEvent,
@@ -96,6 +97,8 @@ export type SessionEvent = Extract<
 
 /** What `HandleSession.open` hands `EngineWorker.open` besides the session's own callbacks. */
 export interface HandleSessionOpenOptions {
+  /** See `EngineOpenOptions.attemptId`. */
+  readonly attemptId?: string;
   readonly basicAuth?: { readonly username: string; readonly password: string };
   readonly signal: AbortSignal;
 }
@@ -283,10 +286,11 @@ function declaredVerbs(engine: EngineSessionHandle): ReadonlySet<GrammarVerb> {
   return verbs;
 }
 
-/** The tab count of a screen listing: two or more screens, the focused one among them; undefined otherwise. */
-function observedTabs(listed: readonly EngineScreen[]): { readonly count: number; readonly active: number } | undefined {
-  const active = listed.findIndex((screen) => screen.focused);
-  return listed.length >= 2 && active >= 0 ? { count: listed.length, active } : undefined;
+/** The tabs an observation reports: two or more screens, the observed one among them; undefined otherwise. */
+function observedTabs(screens: EngineSnapshot['screens']): { readonly count: number; readonly active: number } | undefined {
+  if (typeof screens !== 'object' || screens === null) return undefined;
+  const { count, active } = screens;
+  return Number.isSafeInteger(count) && count >= 2 && Number.isSafeInteger(active) && active >= 0 && active < count ? { count, active } : undefined;
 }
 
 /** A label as a file name: the filename alphabet only, at most 64 characters. */
@@ -446,6 +450,36 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     return checkScreen(screen);
   };
 
+  /**
+   * The end of the `closeTab` queue. Closes take turns, so each lists the open
+   * tabs after the one before it closed its own: two closes at once never both
+   * see a second tab and leave none open.
+   */
+  let tabCloses: Promise<void> = Promise.resolve();
+  const closeTab = async (index: number, operation: EngineCall): Promise<void> => {
+    const startedMs = Date.now();
+    const ahead = tabCloses;
+    const turn = (async () => {
+      const { call, done } = engineCall(operation);
+      try {
+        // Past its budget the queued close times out, as the engine call it never made would have.
+        const { signal } = call;
+        await withAbort(ahead, signal, () => (signal.reason instanceof EngineError ? signal.reason : new EngineError('CANCELLED', 'closing a tab cancelled', { retryable: false })));
+      } finally {
+        done();
+      }
+      const listed = await listScreensRaw(leftSince(operation, startedMs));
+      if (listed.length <= 1) throw new TestError('ACTION_FAILED', 'the last open tab cannot be closed');
+      const screen = Number.isSafeInteger(index) ? listed[index] : undefined;
+      if (screen === undefined) throw new TestError('ACTION_FAILED', `there is no tab ${String(index + 1)}: ${String(listed.length)} are open`);
+      await closeScreenRaw(leftSince(operation, startedMs), { id: checkScreen(screen).id });
+      memories.delete(screen.id);
+    })();
+    // A close that gave up in the queue still holds the next one behind those ahead of it.
+    tabCloses = Promise.allSettled([ahead, turn]).then(() => undefined);
+    await turn;
+  };
+
   const restart = guard('app restart', (h) => h.restart, (h, call) => h.restart?.(call));
   const app: SessionApp = {
     open: (url, operation) => navigateRaw(operation, { url }),
@@ -456,15 +490,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       const { id } = await screenAt(index, operation);
       await focusScreenRaw(leftSince(operation, startedMs), { id });
     },
-    async closeTab(index, operation) {
-      const startedMs = Date.now();
-      const listed = await listScreensRaw(operation);
-      if (listed.length <= 1) throw new TestError('ACTION_FAILED', 'the last open tab cannot be closed');
-      const screen = Number.isSafeInteger(index) ? listed[index] : undefined;
-      if (screen === undefined) throw new TestError('ACTION_FAILED', `there is no tab ${String(index + 1)}: ${String(listed.length)} are open`);
-      await closeScreenRaw(leftSince(operation, startedMs), { id: checkScreen(screen).id });
-      memories.delete(screen.id);
-    },
+    closeTab,
     // Present only while the open handle declares it.
     get restart() {
       return handle?.restart === undefined ? undefined : restart;
@@ -616,20 +642,6 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     return first <= 0 ? listed : [listed[first]!, ...listed.slice(0, first), ...listed.slice(first + 1)];
   };
 
-  /**
-   * The tabs an observation reports, read off the screens in what is left
-   * of the observation's budget since `startedMs`; undefined without screens,
-   * when reading them fails, or when the observation spent the budget.
-   */
-  const tabsOf = async (operation: EngineCall, startedMs: number): Promise<{ readonly count: number; readonly active: number } | undefined> => {
-    if (handle?.screens === undefined) return undefined;
-    try {
-      return observedTabs(await listScreensRaw(leftSince(operation, startedMs)));
-    } catch {
-      return undefined;
-    }
-  };
-
   const captureState = (operation: EngineCall): Promise<EngineStorageData> => storageGetRaw(operation);
   const restoreState = (state: EngineStorageData, operation: EngineCall): Promise<void> => storageSetRaw(operation, state);
 
@@ -669,14 +681,13 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       return handle?.storage === undefined ? undefined : restoreState;
     },
     async observe(operation, observeOptions) {
-      const startedMs = Date.now();
       const snapshot = await observeRaw(operation, {
         ...(observeOptions?.pixels === true ? { pixels: true } : {}),
         ...(observeOptions?.pixelFallback === true ? { pixelFallback: true } : {}),
         ...(observeOptions?.comparable === true ? { comparable: true } : {}),
         ...(observeOptions?.fullPage === true ? { fullPage: true } : {}),
       });
-      const tabs = await tabsOf(operation, startedMs);
+      const tabs = observedTabs(snapshot.screens);
       const minted = `${OBSERVE_REVISION_PREFIX}${revision + 1}`;
       const metadata = {
         root: { ...snapshot.root.ref, revision: minted },
@@ -697,13 +708,12 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         if (Object.keys(snapshot.root).some((key) => key !== 'ref')) {
           throw new EngineError('INVALID_STATE', 'an unavailable semantic tree must contain only the stable root reference', { retryable: false });
         }
+        const pixels = screenPixels(snapshot.pixels, snapshot.viewport);
         memory(operation).located.clear();
         revision += 1;
         memory(operation).root = metadata.root;
-        return { ...metadata, kind: 'pixels', pixels: snapshot.pixels };
+        return { ...metadata, kind: 'pixels', pixels };
       }
-      revision += 1;
-      memory(operation).root = metadata.root;
       // Pixels stay only when their masked regions cover every secure node.
       // Pixels or a count the engine answered a pixels request with, short of
       // that proof, are marked instead, so no reader of the observation checks
@@ -713,13 +723,16 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       // to count, so its fallback pixels rest on the engine's own proof.
       const captured = observeOptions?.pixels === true && (snapshot.pixels !== undefined || snapshot.maskedRegionCount !== undefined);
       const proven = snapshot.pixels !== undefined && pixelsProvenMasked(metadata.redaction);
+      const pixels = proven ? screenPixels(snapshot.pixels, snapshot.viewport) : undefined;
+      revision += 1;
+      memory(operation).root = metadata.root;
       const observation: Observation = {
         ...metadata,
         kind: 'semantic',
         tree: stampRevision(snapshot.root, minted),
         truncated: snapshot.truncated === true,
         ...(snapshot.keyboardVisible === undefined ? {} : { keyboardVisible: snapshot.keyboardVisible }),
-        ...(snapshot.pixels === undefined || !proven ? {} : { pixels: snapshot.pixels }),
+        ...(pixels === undefined ? {} : { pixels }),
         ...(captured && !proven ? { pixelsWithheld: 'MASKING_UNPROVEN' as const } : {}),
       };
       showScreen(observation);
@@ -871,6 +884,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       let opened: unknown;
       try {
         opened = await worker.open({
+          ...(openOptions.attemptId === undefined ? {} : { attemptId: openOptions.attemptId }),
           ...(openOptions.basicAuth === undefined ? {} : { basicAuth: openOptions.basicAuth }),
           ...(traced ? { traced: true } : {}),
           onEvent: route,
