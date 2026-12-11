@@ -168,8 +168,8 @@ export async function harmonyPhone(client: AgentDeviceClient, binding: Pick<Slot
   const selected = binding?.deviceId ?? binding?.device;
   const inventory = await runCommand('devices', () => client.devices.list({ platform: 'harmonyos' }), signal);
   const connected = inventory.filter((item) => item.platform === 'harmonyos' && item.kind === 'device' && item.target === 'mobile' && item.booted);
-  const byId = connected.find((item) => item.id === selected);
-  const matches = byId ? [byId] : connected.filter((item) => binding?.deviceId === undefined && (selected === undefined || item.name === selected));
+  const serialMatch = connected.find((item) => item.id === selected);
+  const matches = serialMatch ? [serialMatch] : connected.filter((item) => binding?.deviceId === undefined && (selected === undefined || item.name === selected));
   if (matches.length !== 1) {
     const reason = matches.length === 0 ? 'No connected HarmonyOS phone matches' : 'Multiple connected HarmonyOS phones match';
     throw new EngineError('ENGINE_FAILURE', `${reason} ${selected ?? 'this target'}. Check hdc list targets and select one HDC serial with --device.`, { retryable: false });
