@@ -1377,7 +1377,7 @@ export class DesktopSurface {
     const inputId = this.requireDriver().inputId();
     // The handle the call began under closed during its reads: its key, and a Paste of its text, must not reach the
     // app the next handle uses, nor a Copy fill that handle's buffer.
-    if (this.handle !== owner) throw invalidState(`${label}: the handle that asked for the key closed before it was sent; nothing was sent`);
+    if (this.handle !== owner) throw invalidState(`${label}: the context that asked for the key closed before the key went to the driver; nothing was sent`);
     const paste = this.copied;
     try {
       const optional = {

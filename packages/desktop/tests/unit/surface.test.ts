@@ -1804,7 +1804,7 @@ describe('DesktopSurface: keys', () => {
     surface.open({});
     await surface.restart(operation());
     answer();
-    await expect(copy).rejects.toMatchObject({ code: 'INVALID_STATE', message: expect.stringMatching(/closed before it was sent; nothing was sent/) });
+    await expect(copy).rejects.toMatchObject({ code: 'INVALID_STATE', message: expect.stringMatching(/closed before the key went to the driver; nothing was sent/) });
     expect(fake.of('press')).toEqual([]);
   });
 
