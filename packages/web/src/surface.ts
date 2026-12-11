@@ -63,6 +63,7 @@ import type { BrowserLease, LeaseDownloads } from './provider.ts';
 import { installAppLog } from './app-log.ts';
 import { environmentFacts, TraceFeed } from './trace-feed.ts';
 import { DialogRouter } from './dialogs.ts';
+import { RequestTrackerHub } from './request-tracker.ts';
 import { applyPostSteps, frameSelectors, projectExpression } from './locators.ts';
 import { ROOT_NODE_ID } from './observation.ts';
 import { captureObservation } from './observation-capture.ts';
@@ -156,6 +157,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
    */
   readonly latch: ErrorLatch;
   readonly dialogs: DialogRouter;
+  readonly requestTrackers: RequestTrackerHub;
   readonly browserName: BrowserName;
   readonly testIdAttribute: string;
   /** The attempt's id, or an opaque one: the provider's per-handle lease and recording are named by it. */
@@ -200,6 +202,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     this.attemptId = options.attemptId ?? randomUUID();
     this.latch = new ErrorLatch((error) => this.emit({ type: 'error', error }));
     this.dialogs = new DialogRouter(this.latch);
+    this.requestTrackers = new RequestTrackerHub(this.latch);
     this.documentSetup = worker.configuredInitScripts().map((script) => ({ script }));
     const onEvent = options.onEvent;
     this.emit = (event) => {
@@ -281,9 +284,17 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
           { traced: this.trace !== undefined },
         );
         this.networkTraces.add(network);
+        this.requestTrackers.attach(target);
         await installConfiguredHeaders(target, worker.credentialScope, settings.headers);
         if (granted.length > 0) await grantPermissions(target, granted, permissions === 'all');
-        for (const stored of routes) await target.route(stored.predicate, stored.handler);
+        // Snapshot `routes` so a one-shot route finishing during replay cannot shift indices
+        // and skip the next route; unroute any entry that detached while its replay was in flight.
+        for (const stored of Array.from(routes)) {
+          await target.route(stored.predicate, stored.handler);
+          if (!routes.includes(stored)) {
+            await target.unroute(stored.predicate, stored.handler).catch(() => undefined);
+          }
+        }
       },
       clockUsed: () => clockState.used,
       ...(persistent === undefined ? {} : { persistent }),
@@ -314,6 +325,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     try {
       if (session !== undefined) await session.close(options.signal);
     } finally {
+      this.requestTrackers.dispose();
       this.networkTraces.clear();
       try {
         if (lease !== undefined) await this.worker.leases?.releaseLease(lease, options.signal);
@@ -431,6 +443,24 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     );
     if (index !== -1) this.routes.splice(index, 1);
     await context.unroute(predicate, handler);
+  }
+
+  /**
+   * Detaches an exhausted `{ times }` route without reading `this.latch`:
+   * calling `unroute()` from a route handler's cleanup would consume and
+   * swallow any error the handler just latched.
+   */
+  async detachRoute(predicate: RoutePredicate, handler: RouteHandler): Promise<void> {
+    const index = this.routes.findIndex(
+      (stored) => stored.predicate === predicate && stored.handler === handler,
+    );
+    if (index !== -1) this.routes.splice(index, 1);
+    try {
+      const context = this.session?.current().context;
+      if (context !== undefined) await context.unroute(predicate, handler);
+    } catch {
+      // Context already closed or replacing; the route is already removed from `this.routes`.
+    }
   }
 
   // --- page access shared with the browser fixture ---
