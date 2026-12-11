@@ -12,7 +12,7 @@ import { Deadline, EngineError, InfrastructureError, sleep, TestError, withTimeo
 import type { Network } from 'webdriver-bidi-protocol';
 import { cdpSend } from './cdp.ts';
 import { cookieMatchesUrl } from './cookies.ts';
-import { unsupported } from './errors.ts';
+import { invalidState, unsupported } from './errors.ts';
 import { BidiError, type BidiConnection, type BidiEventParams } from './protocol/connection.ts';
 import type { Tab } from './tab.ts';
 
@@ -151,6 +151,13 @@ interface InFlight {
   ended: boolean;
 }
 
+/** One running `waitForIdle` call: notified on flight changes, and rejected if its tab or handle closes. */
+interface IdleWait {
+  readonly tab: Tab;
+  onFlight(flight: InFlight): void;
+  fail(cause: Error): void;
+}
+
 /** How one hop of a request ended: the response it completed with, or why it failed. */
 type HopEnd = { readonly response: ResponseData } | { readonly failure: string };
 
@@ -169,8 +176,8 @@ interface Hop {
 export class BidiNetwork {
   private sequence = 0;
   private readonly inFlight = new Map<string, InFlight>();
-  /** The idle waits running, each told when a request starts or ends. */
-  private readonly idleWaits = new Set<(flight: InFlight) => void>();
+  /** The idle waits running, each told when a request starts or ends or when its tab closes. */
+  private readonly idleWaits = new Set<IdleWait>();
   /** The hops whose response started and has not ended, by `hopKey`: a redirect keeps the request id, so the id alone names the last hop only. */
   private readonly hops = new Map<string, Hop>();
   private readonly requestListeners = new Set<(record: RequestRecord) => void>();
@@ -251,6 +258,8 @@ export class BidiNetwork {
     this.offline = false;
     this.dispatcher = undefined;
     this.requestListeners.clear();
+    for (const wait of Array.from(this.idleWaits)) wait.fail(invalidState('the browser context has closed'));
+    this.idleWaits.clear();
     this.responseListeners.clear();
     this.inFlight.clear();
     for (const hop of this.hops.values()) hop.finish({ failure: 'the handle closed' });
@@ -560,30 +569,35 @@ export class BidiNetwork {
    * then.
    */
   async waitForIdle(tab: Tab, since: number, deadline: Deadline, signal: AbortSignal, api: string): Promise<void> {
+    if (tab.closed) throw invalidState(`the tab closed while waiting for the network to go idle in ${api}`);
     const counted = (flight: InFlight): boolean => flight.record.tab === tab && flight.record.sequence > since;
     const open = new Map<string, InFlight>();
     for (const [id, flight] of this.inFlight) {
       if (!flight.ended && counted(flight)) open.set(id, flight);
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let quiet: () => void = () => undefined;
-    const idle = new Promise<void>((resolve) => {
-      quiet = resolve;
-    });
+    const { promise: idle, resolve: quiet, reject: failIdle } = Promise.withResolvers<void>();
     const restart = (quietFor = 0): void => {
       clearTimeout(timer);
       timer = open.size === 0 ? setTimeout(quiet, Math.max(0, IDLE_MS - quietFor)) : undefined;
     };
-    const onFlight = (flight: InFlight): void => {
-      if (!counted(flight)) return;
-      if (flight.ended) {
-        if (open.get(flight.record.id) === flight) open.delete(flight.record.id);
-      } else {
-        open.set(flight.record.id, flight);
-      }
-      restart();
+    const wait: IdleWait = {
+      tab,
+      onFlight: (flight) => {
+        if (!counted(flight)) return;
+        if (flight.ended) {
+          if (open.get(flight.record.id) === flight) open.delete(flight.record.id);
+        } else {
+          open.set(flight.record.id, flight);
+        }
+        restart();
+      },
+      fail: (cause) => {
+        clearTimeout(timer);
+        failIdle(cause);
+      },
     };
-    this.idleWaits.add(onFlight);
+    this.idleWaits.add(wait);
     const stop = new AbortController();
     try {
       const ended = this.lastEnded.get(tab);
@@ -602,10 +616,11 @@ export class BidiNetwork {
       });
       // The race's loser settles unwatched: the deadline's sleep rejects once it is stopped.
       outOfTime.catch(() => undefined);
+      idle.catch(() => undefined);
       await Promise.race([idle, outOfTime]);
     } finally {
       clearTimeout(timer);
-      this.idleWaits.delete(onFlight);
+      this.idleWaits.delete(wait);
       stop.abort();
     }
   }
@@ -790,7 +805,7 @@ export class BidiNetwork {
     if (!isEventStream(event.request)) {
       const flight: InFlight = { record, ended: false };
       this.inFlight.set(record.id, flight);
-      for (const wait of Array.from(this.idleWaits)) wait(flight);
+      for (const wait of Array.from(this.idleWaits)) wait.onFlight(flight);
     }
     // A copy: a listener that removes itself must not skip the next one.
     for (const listener of Array.from(this.requestListeners)) listener(record);
@@ -925,9 +940,17 @@ export class BidiNetwork {
   }
 
   handleContextDestroyed(context: string): void {
-    // A frame or tab that went away takes its requests with it, whether or not the browser says they failed.
+    // Reject idle waits whose top-level tab closed before clearing its requests; destroyed child frames drop requests silently.
+    for (const wait of Array.from(this.idleWaits)) {
+      if (wait.tab.context === context) wait.fail(invalidState('the tab closed while waiting for the network to go idle'));
+    }
     for (const [id, flight] of this.inFlight) {
-      if (flight.record.context === context || flight.record.tab.context === context) this.forget(id);
+      if (flight.record.tab.context === context) {
+        flight.ended = true;
+        this.inFlight.delete(id);
+      } else if (flight.record.context === context) {
+        this.forget(id);
+      }
     }
   }
 
@@ -971,7 +994,7 @@ export class BidiNetwork {
     const document = this.documents.get(tab);
     // A request of a document the tab no longer shows ends no quiet period of the current one.
     if (document === undefined || sequence >= document) this.lastEnded.set(tab, { sequence, at: Date.now() });
-    for (const wait of Array.from(this.idleWaits)) wait(flight);
+    for (const wait of Array.from(this.idleWaits)) wait.onFlight(flight);
   }
 
   // --- the app log ---

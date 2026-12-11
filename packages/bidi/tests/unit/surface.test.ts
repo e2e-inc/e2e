@@ -793,4 +793,51 @@ describe('BidiSurface network and teardown edge cases', () => {
     await surface.flush(operation(30));
     expect(heard.errors).toHaveLength(1);
   });
+
+  it('rejects goto({ waitUntil: "networkidle" }) when the top-level tab closes, while dropping destroyed child frame requests silently', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    const tab = surface.shownTab()!;
+    fake.answers.set('browsingContext.navigate', () => {
+      // Keep a top-level request in flight when `navigate` finishes so `waitForIdle` is actively waiting.
+      fake.emit('network.beforeRequestSent', {
+        context: tab.context,
+        isBlocked: false,
+        navigation: null,
+        redirectCount: 0,
+        timestamp: 0,
+        request: { request: 'slow-top', url: 'http://app.test/slow', method: 'GET', headers: [], cookies: [], headersSize: 0, bodySize: null, destination: '', initiatorType: null, timings: {} },
+      });
+      return { result: { navigation: 'nav1', url: 'http://app.test/' } };
+    });
+
+    const pending = gotoNetworkIdle(surface, 'http://app.test/', operation(5_000), 'context.goto');
+    await vi.waitFor(() => expect(fake.calls('browsingContext.navigate')).toHaveLength(1));
+    await Promise.resolve();
+    fake.emit('browsingContext.contextDestroyed', topLevel(tab.context, 'uc1'));
+    await expect(pending).rejects.toMatchObject({ code: 'INVALID_STATE' });
+
+    // A destroyed child frame drops its outstanding request without failing the top-level tab's idle wait.
+    const fake2 = fakeBrowser();
+    const surface2 = await started(fake2);
+    const tab2 = surface2.shownTab()!;
+    fake2.emit('browsingContext.contextCreated', { context: 'child1', parent: tab2.context, url: 'http://app.test/frame', userContext: 'uc1', children: null, clientWindow: 'w', originalOpener: null });
+    fake2.answers.set('browsingContext.navigate', () => {
+      fake2.emit('network.beforeRequestSent', {
+        context: 'child1',
+        isBlocked: false,
+        navigation: null,
+        redirectCount: 0,
+        timestamp: 0,
+        request: { request: 'child-req', url: 'http://app.test/child', method: 'GET', headers: [], cookies: [], headersSize: 0, bodySize: null, destination: '', initiatorType: null, timings: {} },
+      });
+      return { result: { navigation: 'nav2', url: 'http://app.test/' } };
+    });
+
+    const childIdle = gotoNetworkIdle(surface2, 'http://app.test/', operation(5_000), 'context.goto');
+    await vi.waitFor(() => expect(fake2.calls('browsingContext.navigate')).toHaveLength(1));
+    await Promise.resolve();
+    fake2.emit('browsingContext.contextDestroyed', { context: 'child1', parent: tab2.context, url: 'http://app.test/frame', userContext: 'uc1', children: null, clientWindow: 'w', originalOpener: null });
+    await expect(childIdle).resolves.toBeUndefined();
+  });
 });
