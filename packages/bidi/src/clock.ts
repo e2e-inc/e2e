@@ -13,6 +13,7 @@ import { TestError, type EngineCall } from '@e2e-dev/core/engine';
 import { withBudget } from './budget.ts';
 import { frameGone } from './errors.ts';
 import { pageClock, type ClockEntry } from './in-page/clock.ts';
+import type { BrowserName } from './install/index.ts';
 import type { BidiConnection } from './protocol/connection.ts';
 
 /** A point in time: epoch milliseconds, a string `Date` parses, or a `Date`. */
@@ -60,11 +61,8 @@ export type ClockCall =
 export interface ClockHost {
   connection(): BidiConnection;
   userContext(): string | undefined;
-  addPreload(declaration: string): Promise<void>;
+  addPreload(declaration: string): Promise<(() => Promise<void>) | void>;
 }
-
-/** The key the page clock is kept under on each realm's `globalThis`. */
-const CLOCK_KEY = 'e2e.bidi.clock';
 
 /** The calls that run the page's timers while they move the clock. */
 const RUNS_TIMERS: ReadonlySet<ClockCall['method']> = new Set(['runFor', 'fastForward', 'pauseAt']);
@@ -72,11 +70,15 @@ const RUNS_TIMERS: ReadonlySet<ClockCall['method']> = new Set(['runFor', 'fastFo
 /** The handle's clock: its log, and the calls that run an entry in every document of the handle. */
 export class AttemptClock {
   private readonly entries: ClockEntry[] = [];
+  /** Whether the base `pageClock` preload script has been registered on the handle. */
+  private installed = false;
+  /** Monotonic sequence counter so rolling back a failed entry never reuses a sequence number. */
+  private nextSeq = 0;
   /** The call running now, if any: calls run one at a time, so each takes the next sequence number and every document runs them in call order. */
   private running: Promise<void> = Promise.resolve();
 
   constructor(
-    private readonly browser: string,
+    private readonly browser: BrowserName,
     private readonly host: ClockHost,
   ) {}
 
@@ -96,28 +98,44 @@ export class AttemptClock {
     const label = `context.clock.${call.method}`;
     await withBudget(engineCall, label, async (budget) => {
       if (call.method === 'pauseAt' && call.ms < ((await this.now()) ?? -Infinity)) throw pausedInThePast(label);
-      const entry: ClockEntry = { method: call.method, ms: 'ms' in call ? call.ms : 0, at: Date.now(), seq: this.entries.length };
+      const entry: ClockEntry = { method: call.method, ms: 'ms' in call ? call.ms : 0, at: Date.now(), seq: this.nextSeq++ };
+      let removeEntryPreload: (() => Promise<void>) | undefined;
       // The preload scripts first, so a document that starts while the call runs gets the entry from them.
       await budget.send(async () => {
-        if (this.entries.length === 0) {
+        if (!this.installed) {
           await this.host.addPreload(clockPreload(this.browser));
+          this.installed = true;
           // The step may have ended while the browser took the clock: add nothing to the log once it did.
           budget.check();
         }
         this.entries.push(entry);
         try {
-          await this.host.addPreload(entryPreload(entry));
+          const undo = await this.host.addPreload(entryPreload(entry));
+          if (typeof undo === 'function') removeEntryPreload = undo;
         } catch (cause) {
-          this.entries.pop();
+          this.dropEntry(entry);
           throw cause;
         }
       });
+      budget.check();
       const connection = this.host.connection();
       const contexts = await this.contexts();
-      const failures = await Promise.all(contexts.map((context) => runEntry(connection, context, this.browser, entry)));
+      const failures = await budget.send(() => Promise.all(contexts.map((context) => runEntry(connection, context, this.browser, entry))));
       const failure = failures.find((text) => text !== undefined);
-      if (failure !== undefined) throw clockFailure(label, call.method, failure);
+      if (failure !== undefined) {
+        if (call.method === 'pauseAt' && failure.includes('Cannot fast-forward to the past')) {
+          this.dropEntry(entry);
+          await removeEntryPreload?.();
+        }
+        throw clockFailure(label, call.method, failure);
+      }
     });
+  }
+
+  /** Removes one log entry by identity, safe even when another call has already appended after it. */
+  private dropEntry(entry: ClockEntry): void {
+    const index = this.entries.indexOf(entry);
+    if (index !== -1) this.entries.splice(index, 1);
   }
 
   /** The latest time a page clock of the handle reads, across every document; undefined before the clock is installed. */
@@ -146,14 +164,44 @@ export class AttemptClock {
   }
 }
 
+/** Literal browser name for preload code generation, from the closed set of supported browsers. */
+function literalBrowser(browser: BrowserName): '"chromium"' | '"firefox"' {
+  return browser === 'firefox' ? '"firefox"' : '"chromium"';
+}
+
+/** Literal method name for preload code generation, from the closed set of clock methods. */
+function literalMethod(method: ClockEntry['method']): string {
+  switch (method) {
+    case 'install':
+      return '"install"';
+    case 'pauseAt':
+      return '"pauseAt"';
+    case 'setFixedTime':
+      return '"setFixedTime"';
+    case 'setSystemTime':
+      return '"setSystemTime"';
+    case 'fastForward':
+      return '"fastForward"';
+    case 'runFor':
+      return '"runFor"';
+    case 'resume':
+      return '"resume"';
+  }
+}
+
+/** Finite numeric literal for preload code generation. */
+function literalNumber(value: number): string {
+  return Number.isFinite(value) ? String(value) : '0';
+}
+
 /** The preload script that installs the page clock in a document before its own scripts run. */
-function clockPreload(browser: string): string {
-  return `() => { (${pageClock.toString()})(${JSON.stringify(browser)}); }`;
+function clockPreload(browser: BrowserName): string {
+  return `() => { (${pageClock.toString()})(${literalBrowser(browser)}); }`;
 }
 
 /** The preload script that hands a document one entry of the log, which its clock replays on its next read. */
 function entryPreload(entry: ClockEntry): string {
-  return `() => { globalThis[Symbol.for(${JSON.stringify(CLOCK_KEY)})].log(${JSON.stringify(entry)}); }`;
+  return `() => { globalThis[Symbol.for('e2e.bidi.clock')].log({"method":${literalMethod(entry.method)},"ms":${literalNumber(entry.ms)},"at":${literalNumber(entry.at)},"seq":${literalNumber(entry.seq)}}); }`;
 }
 
 /**
@@ -178,7 +226,7 @@ const RUN_ENTRY = `async function (browser, entry) {
 
 /** The function that reads a document's clock, or null where it has none. */
 const READ_NOW = `function () {
-  const clock = globalThis[Symbol.for(${JSON.stringify(CLOCK_KEY)})];
+  const clock = globalThis[Symbol.for('e2e.bidi.clock')];
   return clock === undefined ? null : clock.now();
 }`;
 

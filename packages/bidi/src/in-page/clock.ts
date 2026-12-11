@@ -47,6 +47,7 @@ export function pageClock(browser: string): PageClock {
     readonly delay: number;
     readonly createdAt: number;
     readonly id: number;
+    readonly didTimeout?: boolean;
     callAt: number;
   }
   interface RealTimeTimer {
@@ -146,15 +147,20 @@ export function pageClock(browser: string): PageClock {
     const timer = firstTimer(before);
     if (timer === undefined) return { found: false };
     advanceTo(timer.callAt);
-    if (timer.type === 'Interval') timer.callAt += timer.delay;
+    if (timer.type === 'Interval') timer.callAt += Math.max(1, timer.delay);
     else timers.delete(timer.id);
     duringTick = true;
     try {
-      const args = timer.type === 'AnimationFrame' ? [ticks] : timer.type === 'IdleCallback' ? [{ didTimeout: false, timeRemaining: () => 0 }] : timer.args;
+      const args =
+        timer.type === 'AnimationFrame'
+          ? [ticks]
+          : timer.type === 'IdleCallback'
+            ? [{ didTimeout: timer.didTimeout === true, timeRemaining: () => 0 }]
+            : timer.args;
       let threw = false;
       let error: unknown;
       try {
-        if (typeof timer.func === 'function') Reflect.apply(timer.func, null, args);
+        if (typeof timer.func === 'function') Reflect.apply(timer.func, g, args);
         // A string timer is the page's own code, which it asked the timer to run.
         // oxlint-disable-next-line no-eval -- what a native timer does with a string
         else (0, eval)(String(timer.func));
@@ -259,6 +265,10 @@ export function pageClock(browser: string): PageClock {
       else if (entry.method === 'fastForward' || entry.method === 'runFor') advanceTo(ticks + entry.ms);
       else if (entry.method === 'pauseAt') {
         paused = true;
+        if (origin >= 0) {
+          const jump = entry.ms - time;
+          if (jump > 0) ticks += jump;
+        }
         setTime(entry.ms);
       } else if (entry.method === 'resume') paused = false;
       else if (entry.method === 'setFixedTime') {
@@ -292,8 +302,9 @@ export function pageClock(browser: string): PageClock {
     return ticks;
   };
 
-  const addTimer = (type: TimerType, func: unknown, args: readonly unknown[], requested: unknown): number => {
+  const addTimer = (type: TimerType, func: unknown, args: readonly unknown[], requested: unknown, didTimeout?: boolean): number => {
     replay();
+    syncRealTime();
     if ((type === 'AnimationFrame' || type === 'IdleCallback') && typeof func !== 'function') {
       throw new TypeError(`Callback must be provided to request${type} calls`);
     }
@@ -302,7 +313,7 @@ export function pageClock(browser: string): PageClock {
     delay = Math.max(0, delay > MAX_DELAY ? 1 : delay);
     const id = nextId++;
     // A timer of no delay set from a timer's callback waits a millisecond, so a timer that sets itself again cannot run forever within one tick.
-    timers.set(id, { type, func, args, delay, createdAt: ticks, id, callAt: ticks + (delay || (duringTick ? 1 : 0)) });
+    timers.set(id, { type, func, args, delay, createdAt: ticks, id, ...(didTimeout === true ? { didTimeout: true } : {}), callAt: ticks + (delay || (duringTick ? 1 : 0)) });
     if (real !== undefined) armRealTime();
     return id;
   };
@@ -405,7 +416,9 @@ export function pageClock(browser: string): PageClock {
     define(g, 'requestIdleCallback', (callback: unknown, options?: { timeout?: number }) => {
       // The page is idle once no timer is due; with timers waiting, the next idle period starts 50ms out.
       const idle = timers.size > 0 ? 50 : 0;
-      return addTimer('IdleCallback', callback, [], options?.timeout ? Math.min(options.timeout, idle) : idle);
+      const timeout = options?.timeout;
+      const didTimeout = typeof timeout === 'number' && timeout > 0 && timeout <= idle;
+      return addTimer('IdleCallback', callback, [], didTimeout ? timeout : idle, didTimeout);
     });
     define(g, 'cancelIdleCallback', (id: unknown) => clearTimer(id, 'IdleCallback'));
   }
@@ -427,15 +440,38 @@ export function pageClock(browser: string): PageClock {
     async run(entry) {
       replay();
       if (entry.seq <= lastSeq) return;
+      if (entry.method === 'pauseAt') {
+        if (origin < 0) {
+          lastSeq = entry.seq;
+          await pause();
+          install(entry.ms);
+          return;
+        }
+        syncRealTime();
+        if (entry.ms < time) throw new Error('Cannot fast-forward to the past');
+        const wasRunning = real !== undefined;
+        await pause();
+        if (entry.ms < time) {
+          if (wasRunning) resume();
+          throw new Error('Cannot fast-forward to the past');
+        }
+        lastSeq = entry.seq;
+        fixed = false;
+        await fastForwardTo(ticks + (entry.ms - time));
+        setTime(entry.ms);
+        return;
+      }
       lastSeq = entry.seq;
       switch (entry.method) {
         case 'install':
           install(entry.ms);
           return;
         case 'setSystemTime':
+          syncRealTime();
           setTime(entry.ms);
           return;
         case 'setFixedTime':
+          syncRealTime();
           setTime(entry.ms);
           fixed = true;
           return;
@@ -447,10 +483,6 @@ export function pageClock(browser: string): PageClock {
           return;
         case 'fastForward':
           await withRealTimePaused(() => fastForwardTo(ticks + Math.trunc(entry.ms)));
-          return;
-        case 'pauseAt':
-          await pause();
-          await fastForwardTo(ticks + (entry.ms - time));
           return;
       }
     },

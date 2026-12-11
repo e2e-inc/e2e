@@ -157,22 +157,40 @@ export class PageSetup {
 
   /**
    * Adds one preload script to the handle: on its user context now, and on
-   * each one that replaces it. One the browser did not take is not kept for
-   * the next user context either.
+   * each one that replaces it. Returns a callback that removes the preload
+   * again (used when a speculative clock entry rejects on the live page). One
+   * the browser did not take is not kept for the next user context either.
    */
-  async addPreload(declaration: string): Promise<void> {
+  async addPreload(declaration: string): Promise<() => Promise<void>> {
     const userContext = this.host.userContext();
     const entry = { declaration, contexts: new Set<string>() };
     this.added.push(entry);
-    if (userContext === undefined) return;
+    const dropLocal = (): void => {
+      if (userContext !== undefined) entry.contexts.delete(userContext);
+      const index = this.added.indexOf(entry);
+      if (index >= 0) this.added.splice(index, 1);
+    };
+    if (userContext === undefined) {
+      return async () => {
+        dropLocal();
+      };
+    }
     const ids = this.preloadIds(userContext);
     entry.contexts.add(userContext);
     try {
-      await this.registerPreload(this.host.connection(), userContext, ids, declaration);
+      const script = await this.registerPreload(this.host.connection(), userContext, ids, declaration);
+      return async () => {
+        dropLocal();
+        if (script !== undefined && ids.delete(script)) {
+          try {
+            await this.host.connection().send('script.removePreloadScript', { script }).catch(() => undefined);
+          } catch {
+            // The surface or browser connection is already gone.
+          }
+        }
+      };
     } catch (cause) {
-      entry.contexts.delete(userContext);
-      const index = this.added.indexOf(entry);
-      if (index >= 0) this.added.splice(index, 1);
+      dropLocal();
       throw cause;
     }
   }

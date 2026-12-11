@@ -323,27 +323,31 @@ const pages = {
        <div style="height: 150vh"></div>
        <button id="renew">Renew session</button>
        <script>
-         document.getElementById('renew').addEventListener('click', () => {
-           document.querySelector('output[aria-label="Session"]').textContent = 'Session renewed';
-         });
-         document.querySelector('output[aria-label="Today"]').textContent =
-           new Date().toLocaleDateString('en-US', { dateStyle: 'long', timeZone: 'UTC' });
-         const offer = document.querySelector('output[aria-label="Offer"]');
-         const claim = document.getElementById('claim');
-         let left = 10;
-         const showOffer = () => {
-           offer.textContent = left > 0 ? 'Offer ends in ' + left + 's' : 'Offer expired';
-           claim.disabled = left === 0;
-         };
-         showOffer();
-         const countdown = setInterval(() => {
-           left -= 1;
-           showOffer();
-           if (left === 0) clearInterval(countdown);
-         }, 1000);
-         setTimeout(() => {
-           document.querySelector('output[aria-label="Session"]').textContent = 'Session expired';
-         }, 30 * 60 * 1000);
+        const armSessionExpiry = () =>
+          setTimeout(() => {
+            document.querySelector('output[aria-label="Session"]').textContent = 'Session expired';
+          }, 30 * 60 * 1000);
+        let sessionTimer = armSessionExpiry();
+        document.getElementById('renew').addEventListener('click', () => {
+          clearTimeout(sessionTimer);
+          sessionTimer = armSessionExpiry();
+          document.querySelector('output[aria-label="Session"]').textContent = 'Session renewed';
+        });
+        document.querySelector('output[aria-label="Today"]').textContent =
+          new Date().toLocaleDateString('en-US', { dateStyle: 'long', timeZone: 'UTC' });
+        const offer = document.querySelector('output[aria-label="Offer"]');
+        const claim = document.getElementById('claim');
+        let left = 10;
+        const showOffer = () => {
+          offer.textContent = left > 0 ? 'Offer ends in ' + left + 's' : 'Offer expired';
+          claim.disabled = left === 0;
+        };
+        showOffer();
+        const countdown = setInterval(() => {
+          left -= 1;
+          showOffer();
+          if (left === 0) clearInterval(countdown);
+        }, 1000);
          const progress = document.querySelector('output[aria-label="Progress"]');
          const started = performance.now();
          const draw = (now) => {

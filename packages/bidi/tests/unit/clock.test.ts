@@ -19,16 +19,19 @@ class UnrefChannel extends NodeMessageChannel {
 }
 
 /** One realm with the page clock installed: native timers that never fire, and a real time the test sets. */
-function realm(): { readonly clock: PageClock; run(source: string): unknown; nativeClears: number[] } {
+function realm(): { readonly clock: PageClock; run(source: string): unknown; setRealNow(ms: number): void; nativeClears: number[] } {
   const nativeClears: number[] = [];
+  let perfNow = 0;
   const context = vm.createContext({
-    performance: { now: () => 0 },
+    performance: { now: () => perfNow },
     setTimeout: () => 1,
     clearTimeout: (id: number) => nativeClears.push(id),
     setInterval: () => 1,
     clearInterval: (id: number) => nativeClears.push(id),
     requestAnimationFrame: () => 1,
     cancelAnimationFrame: (id: number) => nativeClears.push(id),
+    requestIdleCallback: () => 1,
+    cancelIdleCallback: (id: number) => nativeClears.push(id),
     MessageChannel: UnrefChannel,
     Event: class Event {
       readonly type = 'event';
@@ -39,7 +42,7 @@ function realm(): { readonly clock: PageClock; run(source: string): unknown; nat
     console,
   });
   const clock = vm.runInContext(`(${pageClock.toString()})('chromium')`, context) as PageClock;
-  return { clock, run: (source) => vm.runInContext(source, context), nativeClears };
+  return { clock, run: (source) => vm.runInContext(source, context), setRealNow: (ms) => { perfNow = ms; }, nativeClears };
 }
 
 let seq = 0;
@@ -171,6 +174,58 @@ describe('the page clock', () => {
     await (vm.runInContext(`(${nextFrame.toString()})()`, context) as Promise<void>);
     expect(nativeCalls).toEqual(['rAF', 'setTimeout']);
   });
+
+  it('advances zero-delay intervals by at least 1ms, passes global this, and reports idle didTimeout', async () => {
+    const { clock, run } = realm();
+    await clock.run(entry('install', T));
+    await clock.run(entry('pauseAt', T));
+    run(`
+      globalThis.ticks = 0;
+      globalThis.receivers = [];
+      globalThis.idleTimeouts = [];
+      setInterval(function () { 'use strict'; globalThis.ticks += 1; globalThis.receivers.push(this === globalThis); }, 0);
+      requestIdleCallback((deadline) => { globalThis.idleTimeouts.push(deadline.didTimeout); }, { timeout: 10 });
+    `);
+    await clock.run(entry('runFor', 15));
+    expect(run('globalThis.ticks')).toBe(16);
+    expect(run('globalThis.receivers.every(Boolean)')).toBe(true);
+    expect(run('globalThis.idleTimeouts')).toEqual([true]);
+  });
+
+  it('synchronizes running clock on timer scheduling, setSystemTime, pauseAt rejection, fixed-time pauseAt, and replay', async () => {
+    const { clock, run, setRealNow } = realm();
+    await clock.run(entry('install', T));
+    run('globalThis.order = []; setTimeout(() => globalThis.order.push("first"), 100);');
+    setRealNow(90);
+    run('setTimeout(() => globalThis.order.push("second"), 50);');
+    await clock.run(entry('pauseAt', T + 90));
+    await clock.run(entry('runFor', 60));
+    expect(run('globalThis.order')).toEqual(['first', 'second']);
+
+    // setSystemTime accounts for elapsed real time without double-adding it
+    await clock.run(entry('resume'));
+    setRealNow(140);
+    await clock.run(entry('setSystemTime', T + 5000));
+    expect(clock.now()).toBe(T + 5000);
+
+    // rejected pauseAt leaves a running clock running
+    setRealNow(200);
+    await expect(clock.run(entry('pauseAt', T + 5010))).rejects.toThrow('Cannot fast-forward to the past');
+    setRealNow(250);
+    expect(clock.now()).toBe(T + 5110);
+
+    // pauseAt after setFixedTime reaches the requested wall time, matching replay
+    await clock.run(entry('setFixedTime', T + 6000));
+    await clock.run(entry('pauseAt', T + 7000));
+    expect(clock.now()).toBe(T + 7000);
+
+    // replayed pauseAt includes the monotonic jump
+    const replayed = realm();
+    replayed.clock.log({ method: 'install', ms: T, at: 1000, seq: 0 });
+    replayed.clock.log({ method: 'pauseAt', ms: T + 1200, at: 1000, seq: 1 });
+    expect(replayed.clock.now()).toBe(T + 1200);
+    expect(replayed.run('performance.now()')).toBe(1200);
+  });
 });
 
 describe('clock arguments', () => {
@@ -294,5 +349,31 @@ describe('AttemptClock', () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(preloads).toHaveLength(1);
     expect(await clock.now()).toBeUndefined();
+  });
+
+  it('rolls back a rejected pauseAt preload and checks budget before live dispatch', async () => {
+    const { connection, sent } = browser();
+    let removed = 0;
+    const clock = new AttemptClock('chromium', {
+      connection: () => connection,
+      userContext: () => 'mine',
+      addPreload: async () => async () => {
+        removed += 1;
+      },
+    });
+    await clock.call({ method: 'install', ms: T }, call);
+    // Force live runEntry to report past-time rejection (race between preflight and live page)
+    const origSend = connection.send.bind(connection);
+    let callIndex = 0;
+    connection.send = ((method: string, params: Record<string, unknown>) => {
+      if (method === 'script.callFunction') {
+        callIndex += 1;
+        if (callIndex > 2) return Promise.resolve({ result: { type: 'string', value: 'Error: Cannot fast-forward to the past' } });
+      }
+      return origSend(method as never, params as never);
+    }) as typeof connection.send;
+    await expect(clock.call({ method: 'pauseAt', ms: T + 100 }, call)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(removed).toBe(1);
+    expect(sent.length).toBeGreaterThan(0);
   });
 });
