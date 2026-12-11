@@ -217,6 +217,16 @@ jobs:
         with:
           path: ~/.cache/e2e-bidi
           key: bidi-firefox-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/bidi/src/install/builds.ts') }}
+      # The bidi engine's integration tests launch its pinned Chromium and
+      # Firefox builds from its cache directory.
+      - name: Restore the bidi engine's browsers
+        if: ${{ matrix.suite == 'packages' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/e2e-bidi
+          key: bidi-browsers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/bidi/src/install/builds.ts') }}
+          restore-keys: |
+            bidi-firefox-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/bidi/src/install/builds.ts') }}
       - name: Build
         run: pnpm run build
         env:
