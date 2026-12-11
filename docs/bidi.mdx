@@ -89,32 +89,48 @@ needs chromedriver, geckodriver, or Playwright.
 engine owns those. Run with `--headed` to see the browser.
 
 ## Use a hosted browser
-Pass a `BrowserProvider` as `browser` to run on hosted Chromium. It's the
-same provider `web({ browser })` takes, so the Chromium
-[browser integrations](/integrations) work here without `@e2e-dev/web`
-installed:
+
+Pass a Chromium `BrowserProvider` as `browser`, or a `connect` resolver to attach
+to a Chromium you started yourself:
 
 ```ts title="e2e.config.ts"
+import type { E2EConfig } from 'e2e';
 import { bidi } from '@e2e-dev/bidi';
-import { kernel } from '@e2e-dev/kernel';
 
 export default {
-  targets: [{ name: 'kernel', engine: bidi({ browser: kernel() }), app: { url: 'https://staging.example.com' } }],
-};
+  targets: [
+    {
+      name: 'remote',
+      engine: bidi({ connect: { cdpEndpoint: async () => 'http://127.0.0.1:9222' } }),
+      app: { url: 'https://staging.example.com' },
+    },
+  ],
+} satisfies E2EConfig;
 ```
 
-The provider must serve Chromium, so use Lightpanda and Moli with `web()`.
-To attach to a Chromium you started yourself, pass a `cdpEndpoint` resolver such as
-`connect: { cdpEndpoint: async () => 'http://127.0.0.1:9222' }`. Add a
-`reconnectEndpoint` resolver when a persistent browser should reattach mid-attempt
-after a transport drop.
-[Hosted browsers](/reference/web#hosted-browsers) covers lease scopes and
-provider recording.
+The browser must be Chromium, so use Lightpanda and Moli with `web()`. Add a
+`reconnectEndpoint` resolver when a persistent browser should reattach
+mid-attempt after a transport drop. [Hosted browsers](/reference/web#hosted-browsers)
+covers lease scopes and provider recording.
+
+Remote modes carry these limits:
+
+- Attempt-scope providers (`scope: 'attempt'`) and `connect.reconnectEndpoint`
+  run in the browser's `'default'` user context: they don't support saved
+  sessions (`storage`), refuse `app.clearState()`, and `connect.reconnectEndpoint`
+  allows one open context per worker at a time.
+- Handshake headers require `wss:` or `https:` for non-loopback hosts: plaintext
+  `ws:` and `http:` endpoints with headers to non-loopback hosts, and URLs with
+  embedded userinfo credentials, are refused.
+- `setInputFiles()` is unavailable on remote browsers because WebDriver BiDi
+  `input.setFiles` reads paths on the browser host.
 
 ## Write a test
 
-Import `test` from `@e2e-dev/bidi`. Each attempt gets its own user context,
-so it starts with no cookies, storage, or tabs from another test.
+Import `test` from `@e2e-dev/bidi`. In local, worker-scope provider, and plain
+`connect` modes, each attempt gets its own user context, so it starts with no
+cookies, storage, or tabs from another test. Attempt-scope providers and
+`connect.reconnectEndpoint` isolate each attempt in a browser of its own instead.
 
 ```ts title="tests/sign-in.e2e.ts"
 import { test } from '@e2e-dev/bidi';
@@ -145,15 +161,17 @@ members below.
 | Viewport | `setViewport` |
 | Matchers | `expect(context).toHaveURL`, `toHaveTitle`, `toHaveClass` |
 
-Sessions work too: a setup test's `session.save()` keeps the user context's
-cookies and each open origin's `localStorage`, and a restore replaces them.
-See [Authentication](/authentication).
+Sessions work in local, worker-scope provider, and plain `connect` modes: a
+setup test's `session.save()` keeps the user context's cookies and each open
+origin's `localStorage`, and a restore replaces them. Attempt-scope providers
+and `connect.reconnectEndpoint` don't support saved sessions or
+`app.clearState()`. See [Authentication](/authentication).
 
 ### Not supported yet
 
 - `context.route()` and other network interception, `context.clock`, local
   video recording (hosted providers that implement `record` still record
-  video), and downloads
+  video), downloads, and `setInputFiles()` on remote browsers
 - `app.permissions`, `app.basicAuth`, and emulation (geolocation, locale,
   color scheme)
 - An HTML drag starts in the page: the drag events it fires aren't trusted,
