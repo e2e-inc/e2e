@@ -376,6 +376,45 @@ describe('BidiSurface budgets', () => {
   });
 });
 
+describe('BidiSurface touchscreen', () => {
+  it('makes every user context it opens report a touchscreen, a cleared one too', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake, { touchscreen: true });
+    await surface.reset(operation());
+    expect(fake.calls('emulation.setTouchOverride').map((each) => each.params)).toEqual([
+      { maxTouchPoints: 1, userContexts: ['uc1'] },
+      { maxTouchPoints: 1, userContexts: ['uc3'] },
+    ]);
+    await surface.dispose(cleanup);
+  });
+
+  it('removes a cleared user context the touchscreen could not be emulated in, and opens no tab in it', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake, { touchscreen: true });
+    fake.answers.set('emulation.setTouchOverride', () => ({ error: 'unknown error' }));
+    await expect(surface.reset(operation())).rejects.toThrow();
+    expect(fake.calls('browser.removeUserContext').map((each) => each.params['userContext'])).toEqual(['uc1', 'uc3']);
+    expect(fake.calls('browsingContext.create').map((each) => each.params['userContext'])).not.toContain('uc3');
+    await expect(surface.openTab(operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await surface.dispose(cleanup);
+  });
+
+  it('emulates no touchscreen by default', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    expect(fake.calls('emulation.setTouchOverride')).toEqual([]);
+    await surface.dispose(cleanup);
+  });
+
+  it('fails the attempt on a browser that cannot emulate a touchscreen, and removes its user context', async () => {
+    const fake = fakeBrowser('firefox');
+    fake.answers.set('emulation.setTouchOverride', () => ({ error: 'unknown command' }));
+    const worker = await startedWorker(fake, { browser: 'firefox', touchscreen: true });
+    await expect(worker.openSurface(listening())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringMatching(/firefox 1 cannot: use browser: 'chromium'/) });
+    expect(fake.calls('browser.removeUserContext').map((each) => each.params)).toEqual([{ userContext: 'uc1' }]);
+  });
+});
+
 describe('BidiSurface history', () => {
   it('waits until the tab shows another entry, not for the document it leaves', async () => {
     const fake = fakeBrowser();

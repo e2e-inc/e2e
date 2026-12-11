@@ -299,3 +299,56 @@ export class Mouse {
     });
   }
 }
+
+/** The touchscreen of one tab: one finger, sent as a `touch` pointer, which the page reads as touch events. */
+export class Touchscreen {
+  private pressed = false;
+
+  constructor(
+    private readonly connection: BidiConnection,
+    private readonly context: () => string,
+  ) {}
+
+  /** Taps the point `count` times in a row, in one call, so the browser counts them as one multi-tap. */
+  async tap(x: number, y: number, count = 1): Promise<void> {
+    const steps: PointerStep[] = [{ type: 'pointerMove', x: Math.round(x), y: Math.round(y), origin: 'viewport' }];
+    for (let index = 0; index < count; index += 1) steps.push({ type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 });
+    await this.pointer(steps);
+  }
+
+  /**
+   * Puts the finger down at the point. The finger counts as down before the
+   * call goes out: a call that times out or loses the connection after the
+   * browser took it still leaves the finger down, and `up()` must lift it.
+   */
+  async down(x: number, y: number): Promise<void> {
+    this.pressed = true;
+    await this.pointer([
+      { type: 'pointerMove', x: Math.round(x), y: Math.round(y), origin: 'viewport' },
+      { type: 'pointerDown', button: 0 },
+    ]);
+  }
+
+  async move(x: number, y: number): Promise<void> {
+    await this.pointer([{ type: 'pointerMove', x: Math.round(x), y: Math.round(y), origin: 'viewport' }]);
+  }
+
+  /** Lifts the finger, when it is down. */
+  async up(): Promise<void> {
+    if (!this.pressed) return;
+    this.pressed = false;
+    await this.pointer([{ type: 'pointerUp', button: 0 }]);
+  }
+
+  /** Forgets the finger: the protocol forgets it too when the tab's document is replaced. */
+  reset(): void {
+    this.pressed = false;
+  }
+
+  private async pointer(actions: PointerStep[]): Promise<void> {
+    await this.connection.send('input.performActions', {
+      context: this.context(),
+      actions: [{ type: 'pointer', id: 'e2e-touch', parameters: { pointerType: 'touch' }, actions }],
+    });
+  }
+}

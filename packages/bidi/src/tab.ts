@@ -1,13 +1,13 @@
 /**
- * One tab of an attempt: a top-level browsing context with its keyboard and
- * mouse, and the node ids reads minted in it and in its frames. Ids live in
- * the page (the reader in `@e2e-dev/dom` stamps each element and keeps it in a
- * registry); the tab only remembers which browsing context, the tab's own
- * document or a frame's, holds each one.
+ * One tab of an attempt: a top-level browsing context with its keyboard,
+ * mouse, and touchscreen, and the node ids reads minted in it and in its
+ * frames. Ids live in the page (the reader in `@e2e-dev/dom` stamps each
+ * element and keeps it in a registry); the tab only remembers which browsing
+ * context, the tab's own document or a frame's, holds each one.
  */
 
 import { frameGone, stale } from './errors.ts';
-import { Keyboard, Mouse } from './input.ts';
+import { Keyboard, Mouse, Touchscreen } from './input.ts';
 import type { NodeOps } from './in-page/node-ops.ts';
 import { focusedFrame, pageCall, type PageLibrary } from './page-lib.ts';
 import type { BidiConnection } from './protocol/connection.ts';
@@ -34,6 +34,7 @@ interface FrameLink {
 export class Tab {
   readonly keyboard: Keyboard;
   readonly mouse: Mouse;
+  readonly touchscreen: Touchscreen;
   /** Set once the browser says the tab closed. */
   closed = false;
   /** The page id of the document element the root id stands for, from the newest read. */
@@ -54,6 +55,7 @@ export class Tab {
   ) {
     this.keyboard = new Keyboard(connection, () => this.context);
     this.mouse = new Mouse(connection, () => this.context);
+    this.touchscreen = new Touchscreen(connection, () => this.context);
   }
 
   /** Runs `work` after every earlier piece of work on this tab: one gesture at a time. */

@@ -468,7 +468,7 @@ await screen.doubleTapAt({ x: 120, y: 240 }, { timeout: 1_000 });
 ```
 
 - Takes a `ScreenPoint`, pixels or percentages, as [`tapAt`](#screen-tapat) does.
-- The page or device decides what receives the gesture. On web and Electron, this sends two touch taps under `web({ touchscreen: true })` or `electron({ touchscreen: true })` and a primary-button double-click otherwise.
+- The page or device decides what receives the gesture. On web, BiDi, and Electron, this sends two touch taps under `web({ touchscreen: true })`, `electron({ touchscreen: true })`, or `bidi({ touchscreen: true })` and a primary-button double-click otherwise.
 - On a device, this sends two presses at the point, as `doubleTap()` does on a node. See [Known device limitations](/mobile#known-device-limitations) for their timing on iOS.
 - Defaults to `config.actionTimeout`.
 
@@ -871,10 +871,13 @@ await screen.getByText('Shipping address').tap({ count: 3 });
 ```
 
 On a browser with touch emulation (`web({ touchscreen: true })`, available from
-`e2e` 0.27.0 with `@e2e-dev/web` 0.18.0, or `electron({ touchscreen: true })`,
-available from `@e2e-dev/electron` 0.2.0), `tap` sends touch input and `click`
-sends a mouse click. Without touch emulation both send a mouse click, and on
-touch-only engines both send a tap. The options are [`TapOptions`](#types):
+`e2e` 0.27.0 with `@e2e-dev/web` 0.18.0, `electron({ touchscreen: true })`,
+available from `@e2e-dev/electron` 0.2.0, or `bidi({ touchscreen: true })` on
+Chromium, available from `@e2e-dev/bidi` 0.0.1), `tap` sends touch input and
+`click` sends a mouse click. On Firefox, `bidi({ touchscreen: true })` fails
+every attempt with `UNSUPPORTED_CAPABILITY`. Without touch emulation both send
+a mouse click, and on touch-only engines both send a tap. The options are
+[`TapOptions`](#types):
 
 - `count`: how many taps in a row, a positive safe integer, default 1. In a
   browser, mouse clicks arrive as one multi-click (so a triple click selects a
@@ -912,8 +915,8 @@ dblclick(options?: ClickOptions): Promise<void>;
 await screen.getByRole('cell', 'Q3 budget').doubleTap();
 ```
 
-On a browser with touch emulation (`web({ touchscreen: true })` or
-`electron({ touchscreen: true })`), `doubleTap` sends two touch taps and `dblclick` sends a mouse double-click. Takes `timeout`
+On a browser with touch emulation (`web({ touchscreen: true })`,
+`electron({ touchscreen: true })`, or `bidi({ touchscreen: true })`), `doubleTap` sends two touch taps and `dblclick` sends a mouse double-click. Takes `timeout`
 and `modifiers`, with the same rules and errors as [`tap`](#tap).
 
 #### `secondaryTap`
@@ -1134,11 +1137,16 @@ dragTo(target: Locator, options?: ActionOptions): Promise<void>;
 await screen.getByText('Design review').dragTo(screen.getByRole('region', 'Done'));
 ```
 
-On a browser with touch emulation (`web({ touchscreen: true })` or
-`electron({ touchscreen: true })`), `dragTo` sends touch events and doesn't
-start native HTML drag-and-drop (`draggable="true"`). Use `context.mouse` for
-native HTML drag-and-drop. On Firefox and WebKit with touch emulation, `dragTo`
-throws `UNSUPPORTED_CAPABILITY`.
+On a browser with touch emulation (`web({ touchscreen: true })`,
+`electron({ touchscreen: true })`, or `bidi({ touchscreen: true })`), `dragTo`
+sends touch events and doesn't start native HTML drag-and-drop
+(`draggable="true"`). With `web()` on Firefox and WebKit, `dragTo` under touch
+emulation throws `UNSUPPORTED_CAPABILITY`.
+
+For native HTML drag-and-drop on `web()` and `electron()`, use
+`context.mouse`. On `bidi()`, use a target without `touchscreen: true`. There
+`dragTo()` fires synthetic drag events in the page, so `event.isTrusted` is
+`false` and an app that checks it ignores the drop.
 
 | Throws | When |
 | --- | --- |

@@ -46,10 +46,10 @@ import { screenshotPng, withPixels } from './capture.ts';
 import { deleteCookies, storeCookies, storedCookies, type BrowserCookie } from './cookie-store.ts';
 import { DialogRouter, type DialogHandler, type OpenedDialog } from './dialogs.ts';
 import type { LocalValue } from './evaluation.ts';
-import { closedTab, invalidState, isGone, notActionable, stale, superseded, unreachable } from './errors.ts';
+import { closedTab, invalidState, isGone, notActionable, stale, superseded, unreachable, unsupported } from './errors.ts';
 import { traverseHistory } from './history.ts';
 import { installPreloadScripts } from './page-lib.ts';
-import type { BidiConnection } from './protocol/connection.ts';
+import { BidiError, type BidiConnection } from './protocol/connection.ts';
 import { locateInTab, observeTab, type ReadContext } from './read.ts';
 import { captureState, readState, restoreState } from './state.ts';
 import { ROOT_ID, Tab, type NodeHome } from './tab.ts';
@@ -268,16 +268,36 @@ export class BidiSurface implements EngineDisposable {
   private async openUserContext(generation: number): Promise<void> {
     if (generation !== this.generation || this.closed) throw superseded();
     const userContext = await this.worker.createUserContext();
-    if (generation !== this.generation || this.closed) {
+    try {
+      if (generation !== this.generation || this.closed) throw superseded();
+      // Set up before the handle takes it: a navigation in a context that reports no touchscreen would run without touch.
+      await installPreloadScripts(this.connection(), userContext);
+      if (this.worker.options.touchscreen) await this.emulateTouch(userContext);
+      if (generation !== this.generation || this.closed) throw superseded();
+    } catch (cause) {
       await this.worker.removeUserContext(userContext).catch(() => undefined);
-      throw superseded();
+      throw cause;
     }
     // From here the context is the surface's: whoever takes over removes it.
     this.userContext = userContext;
-    await installPreloadScripts(this.connection(), userContext);
     const tab = await this.newTab(generation);
     if (generation !== this.generation) throw superseded();
     this.tabs.startOver(tab);
+  }
+
+  /**
+   * Makes every tab of the user context report a touchscreen. A browser with
+   * no `emulation.setTouchOverride` (Firefox) fails the attempt: its touch
+   * input reaches a page that reports no touchscreen.
+   */
+  private async emulateTouch(userContext: string): Promise<void> {
+    try {
+      await this.connection().send('emulation.setTouchOverride', { maxTouchPoints: 1, userContexts: [userContext] });
+    } catch (cause) {
+      if (!(cause instanceof BidiError) || cause.error !== 'unknown command') throw cause;
+      const { name, version } = this.worker.identity();
+      throw unsupported(`bidi({ touchscreen: true }) needs a browser that emulates a touchscreen over WebDriver BiDi, which ${name} ${version} cannot: use browser: 'chromium'`);
+    }
   }
 
   /**
@@ -420,6 +440,7 @@ export class BidiSurface implements EngineDisposable {
           }
           tab.keyboard.reset();
           tab.mouse.reset();
+          tab.touchscreen.reset();
         }),
       );
     });
@@ -520,7 +541,7 @@ export class BidiSurface implements EngineDisposable {
   // --- acting ---
 
   private actions(call: EngineCall): ActionContext {
-    return { projectRoot: this.worker.projectRoot, home: (ref) => this.home(ref, call) };
+    return { projectRoot: this.worker.projectRoot, touch: this.worker.options.touchscreen, home: (ref) => this.home(ref, call) };
   }
 
   /**
@@ -588,7 +609,7 @@ export class BidiSurface implements EngineDisposable {
     if (ref.id === ROOT_ID) {
       const tab = this.tabFor(call);
       if (action.kind === 'scrollIntoView') return;
-      if (action.kind === 'swipe') return await this.act(call, 'swipe', tab, (budget) => swipeTab(tab, action, budget));
+      if (action.kind === 'swipe') return await this.act(call, 'swipe', tab, (budget) => swipeTab(tab, action, budget, this.worker.options.touchscreen));
       if (action.kind === 'scrollTo') return await this.act(call, 'scrollTo', tab, (budget) => scrollTabTo(tab, action.edge, budget));
       throw notActionable(`the page takes swipe, scrollTo, and scrollIntoView only, not ${action.kind}; act on a node`);
     }
@@ -599,7 +620,7 @@ export class BidiSurface implements EngineDisposable {
   /** Runs one pointer action at a point of the viewport of the call's tab. */
   async performAt(point: ViewportPoint, action: PointerAction, call: EngineCall): Promise<void> {
     const tab = this.tabFor(call);
-    await this.act(call, action.kind, tab, (budget) => performAtPoint(tab, point, action, budget));
+    await this.act(call, action.kind, tab, (budget) => performAtPoint(tab, point, action, budget, this.worker.options.touchscreen));
   }
 
   /** Types text into the focused element of the call's tab. */
