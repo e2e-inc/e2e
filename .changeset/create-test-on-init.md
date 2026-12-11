@@ -1,11 +1,18 @@
 ---
-"@e2e-dev/core": patch
-"@e2e-dev/desktop": patch
-"e2e": patch
+'e2e': patch
 ---
 
-Add `createTest(config)` to infer target, platform, and service fixture types directly from `e2e.config.ts`, and generate `tests/e2e.ts` during `e2e init`.
+Add `createTest(config)` to infer target, platform, and service fixture types from `e2e.config.ts`, and generate `tests/e2e.ts` in `e2e init`.
 
-- `createTest(config)` returns a `test` API typed from the config's targets and services, chains `.extend(...)`, and throws `COLLECTION_ERROR` if a fixture created for one config file is collected under a different `--config` file.
-- Through `createTest(config)` and `test.extend<{}, {}, typeof config>()`, `context.create()` returns each engine's own context type, and on desktop targets calling `context.create()` is a type error.
-- `e2e init` writes `e2e.config.ts` with `defineConfig`, scaffolds `tests/e2e.ts`, and imports `test` from `./e2e.js` and `expect` from `e2e` in example tests.
+`e2e init` now writes `e2e.config.ts` with `defineConfig`, creates `tests/e2e.ts`, and imports `test` from `./e2e.js` in generated tests. Existing test files importing `test` from `e2e` or an engine package keep working.
+
+```ts
+// tests/e2e.ts
+import { createTest } from 'e2e';
+import config from '../e2e.config.js';
+
+export const test = createTest(config);
+export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
+```
+
+See [`createTest`](https://e2e.com/docs/reference/test#createtest).
