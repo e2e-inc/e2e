@@ -34,6 +34,7 @@ Pick the smallest real check that proves the behavior a user sees - don't run an
   - Runner / CLI / locator / config / reporters: `cd apps/testbed && node node_modules/e2e/dist/cli/bin.js run tests/<file>.e2e.ts`
   - `@e2e-dev/web` or agent changes: relevant `apps/web-benchmark` test (build the Next app once if scenarios changed; committed recordings replay read-only under `CI=1`; inspect `--ai-trace` with `npx unbox-ai`).
   - `e2e mcp`: drive `.mcp.json` on the testbed (restart the MCP server after rebuilding `dist/`).
+  - `e2e init` or packaging: verify `init` with packed tarballs in a scratch project under `/tmp`.
   - Exercise the failure path too, read actual CLI output and artifacts (`.e2e/report.json`, `trace.md`), and `grep -r` secrets under `.e2e/` for secret changes. On `APP_ALREADY_RUNNING`, wait or ask - never kill another process.
 - Capture only the evidence [writing-pr](../writing-pr/SKILL.md) calls for: main-vs-branch comparison for fixes (temporary worktree `/tmp/e2e-main` if already edited; remove when done), `pnpm bench:ab` for perf claims or runner/agent/engine changes, `pnpm record:terminal` for terminal output/UI changes, `--video` for on-screen engine/locator/agent behavior.
 
@@ -51,7 +52,7 @@ If you can't spawn a subagent, re-read the diff cold against the prompt yourself
 
 ## 5. Babysit
 
-Run [babysit](../babysit/SKILL.md) until `Ready for Human Review` is on (from a fork, comment `/ready`). After any later push that changes behavior, API, or scope, update the PR body in place per [writing-pr](../writing-pr/SKILL.md#after-pushing-to-an-open-pr) and babysit again.
+Run [babysit](../babysit/SKILL.md) until `Ready for Human Review` is on (from a fork, comment `/ready`). After any later push, babysit again to restore the label, and update the PR body in place per [writing-pr](../writing-pr/SKILL.md#after-pushing-to-an-open-pr) if behavior, API, or scope changed.
 
 ## Handoff
 

@@ -73,6 +73,6 @@ Attach media with `gh pr create|edit --body-file body.md --attach <file>` (`gh` 
 ## After pushing to an open PR
 
 When a push changes behavior, API, scope, or verified results:
-1. Fetch the current body (`gh pr view --json body -q .body > "$body"`), keeping any appended bot summary intact.
+1. Fetch the current body (`body=$(mktemp) && gh pr view --json body -q .body > "$body"`), keeping any appended bot summary intact.
 2. Edit in place (never append an "Updates" section), update `!` if breaking, and refresh or drop stale media/benchmarks.
 3. Re-check the word budget and [unslop](../../../.claude/skills/unslop/SKILL.md), then `gh pr edit <pr> --body-file "$body"` before replying on threads.

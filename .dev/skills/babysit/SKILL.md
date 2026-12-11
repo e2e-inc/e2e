@@ -44,7 +44,7 @@ On `CHANGES_REQUESTED`, fix clear in-scope blockers, reply, and re-request revie
       - `check` failures (`fallow`, `docs:check-errors`, `check:peer-ranges`): fix the root cause, never silence the check.
    4. **PR comments / review summaries**: skip status reports (`e2e-github`, docs deploys); answer findings without threads in one attributed PR comment.
    5. **`needs:maintainer-decision`**: clear everything else, then stop and hand off without adding `Ready for Human Review`.
-3. **Re-verify** behavioral fixes against built `dist/` before pushing.
+3. **Rebuild and re-verify** behavioral fixes (`pnpm build`, then test against `dist/`) before pushing.
 4. **Push**, then update the PR body in place per [writing-pr](../writing-pr/SKILL.md#after-pushing-to-an-open-pr) if behavior, API, scope, or evidence changed.
 5. **Reply and resolve** threads after pushing so replies can cite the commit.
 6. **Wait** for the new head's checks and repeat.

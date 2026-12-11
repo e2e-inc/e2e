@@ -97,5 +97,5 @@ gh api repos/e2e-inc/e2e/pulls/<number>/reviews --input review.json
 - Set `📦 **Public API:** changed (<packages/entry points>)` when public surfaces change.
 - Omit `[!WARNING]` unless `packages/core/src/` or `packages/e2e/src/engine/` changed (max 3 paths + `+N more`).
 - Sync risk label (`risk:low`, `risk:medium`, or `risk:high`, removing the other two).
-- **Re-review**: reply `fixed`, `open`, or `withdrawn` in your earlier threads, resolve fixed/withdrawn ones, and flag only lines changed since. After 3 reviews with a must-fix still open, ask a maintainer to take over or close.
+- **Re-review**: reply `fixed`, `open`, or `withdrawn` in your earlier threads, resolve fixed/withdrawn ones, re-check earlier summary findings, and flag only lines changed since. After 3 reviews with a must-fix still open, ask a maintainer to take over or close.
 - Add `Ready for Human Review` iff verdict is `yes` and the `babysit` Ready gate holds; otherwise remove it. Never merge or push.

@@ -62,5 +62,5 @@ Don't hide a required step inside an `Accordion` or `ShowMore`. Indent bullet li
 - **Vendor pages** (`docs/integrations/`, `docs/ci/`, `docs/migrate/`, except `index.mdx`): require the vendor's real SVG logo on every linking card plus an overview card.
 - **Unreleased APIs**: mark any pending API or behavior change with `Available from <pkg> <x.y.z>.` from `pnpm changeset status --verbose` ([references/unreleased-apis.md](references/unreleased-apis.md)).
 - **Copy agent prompt**: add when an agent can complete the task end to end ([references/copy-agent-prompt.md](references/copy-agent-prompt.md)).
-- **Translations**: English is source of truth; only touch `docs/<lang>/` when moving/deleting pages or renaming anchors ([references/translations.md](references/translations.md)).
+- **Translations**: English is source of truth; normal English edits don't require updating `docs/<lang>/` unless you move/delete a page or rename a linked anchor ([references/translations.md](references/translations.md)).
 - **Code examples**: full examples live in `docs/examples/`, registered in `scripts/check-docs-examples.ts`, and must pass `pnpm --filter @e2e-dev/docs typecheck` and `pnpm docs:check`.
