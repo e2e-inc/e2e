@@ -272,6 +272,14 @@ interface SessionClose {
   readonly done: Promise<void>;
 }
 
+async function closeWarmed(client: AgentDeviceClient): Promise<string | undefined> {
+  try {
+    await client.sessions.close();
+  } catch (cause) {
+    if (!isNoSession(cause)) return message(cause);
+  }
+}
+
 /**
  * What one run's `prepare` holds until its result is disposed: the sessions
  * it warmed, and how to give back what its source acquired.
@@ -281,7 +289,7 @@ class PreparedRun implements PreparedRunLedger {
   readonly warmed = new Map<string, AgentDeviceClient>();
   /** What the source registered to give back, in order. */
   private readonly finishes: ((info: PoolFinishInfo) => Promise<void>)[] = [];
-  /** One outcome per close, including an abandoned slot whose name was reused. */
+  /** One final close outcome per warm-up, including an abandoned slot whose name was reused. */
   private readonly closes: SessionClose[] = [];
 
   constructor(
@@ -298,17 +306,18 @@ class PreparedRun implements PreparedRunLedger {
     const client = this.warmed.get(session);
     this.warmed.delete(session);
     if (client === undefined) return;
-    const closing = this.track(session, this.closeWarmed(client));
+    const closing = this.track(session, closeWarmed(client));
     await untilAborted(closing, signal);
   }
 
   /**
-   * Closes `client`'s session again once a boot the run stopped waiting for
-   * settles: agent-device opens the session when the boot lands, after any
-   * close before it, which would leave the device claimed under a live pid.
+   * Abandons a cancelled boot immediately. The boot can still claim the
+   * device, so only the close on this client after the boot settles counts.
    */
-  closeAfter(boot: Promise<unknown>, client: AgentDeviceClient, session: string): void {
-    const close = () => this.closeWarmed(client);
+  abandonBoot(boot: Promise<unknown>, client: AgentDeviceClient, session: string): void {
+    this.warmed.delete(session);
+    const close = () => closeWarmed(client);
+    void close();
     this.track(session, boot.then(close, close));
   }
 
@@ -316,22 +325,13 @@ class PreparedRun implements PreparedRunLedger {
     const close: SessionClose = {
       session,
       reason: 'the close did not finish in time',
-      done: closing.then((reason) => { close.reason = reason; }),
+      done: closing.then((reason) => {
+        close.reason = reason;
+        if (reason !== undefined) this.info.log(`a warmed session did not close: ${reason}`);
+      }),
     };
     this.closes.push(close);
     return close.done;
-  }
-
-  private async closeWarmed(client: AgentDeviceClient): Promise<string | undefined> {
-    try {
-      await client.sessions.close();
-    } catch (cause) {
-      if (!isNoSession(cause)) {
-        const reason = message(cause);
-        this.info.log(`a warmed session did not close: ${reason}`);
-        return reason;
-      }
-    }
   }
 
   /**
@@ -340,7 +340,7 @@ class PreparedRun implements PreparedRunLedger {
    * A session that is gone was closed by its worker first.
    */
   async dispose(signal: AbortSignal, timeoutMs: number | undefined): Promise<void> {
-    for (const [session, client] of this.warmed) this.track(session, this.closeWarmed(client));
+    for (const [session, client] of this.warmed) this.track(session, closeWarmed(client));
     this.warmed.clear();
     const closes = this.closes.splice(0);
     const closed = waitForCloses(Promise.all(closes.map((close) => close.done)), signal, timeoutMs);
@@ -708,7 +708,7 @@ export class DevicePool {
       booted = true;
       if (this.options.platform === 'ios') await timed(took, 'iOS runner', () => prepareRunner(client, where, info, at, movable));
     } catch (cause) {
-      if (!booted && boot !== undefined && info.signal.aborted) run.closeAfter(boot, client, session);
+      if (!booted && boot !== undefined && info.signal.aborted) run.abandonBoot(boot, client, session);
       const holder = movable ? deviceHolder(cause) : undefined;
       if (holder === undefined || binding.deviceId === undefined || !(cause instanceof Error)) throw cause;
       // A short-lived command's claim after the boot ends with that command, so the worker's start may try the device again.

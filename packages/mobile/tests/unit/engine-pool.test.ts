@@ -442,7 +442,12 @@ describe('prepare', () => {
     expect(h.fake.methods().filter((method) => method === 'sessions.close')).toHaveLength(1);
   });
 
-  it.each([false, true])('closes a boot that lands after prepare was cancelled and reports a refusal (refused: %s)', async (refused) => {
+  it.each([
+    [false, 'closed'],
+    [false, 'refused'],
+    [true, 'closed'],
+    [true, 'gone'],
+  ] as const)('uses the post-boot close when prepare was cancelled (early refusal: %s, post-boot: %s)', async (earlyRefusal, postBoot) => {
     const h = harness({ device: undefined });
     h.fake.respond('devices.list', () => [booted('A')]);
     const boot = deferred<object>();
@@ -454,7 +459,9 @@ describe('prepare', () => {
     const closedAfterBoot: boolean[] = [];
     h.fake.respond('sessions.close', () => {
       closedAfterBoot.push(landed);
-      if (landed && refused) throw new AppError('COMMAND_FAILED', 'late close refused');
+      if (!landed && earlyRefusal) throw new AppError('COMMAND_FAILED', 'early close refused');
+      if (landed && postBoot === 'refused') throw new AppError('COMMAND_FAILED', 'late close refused');
+      if (landed && postBoot === 'gone') throw new AppError('SESSION_NOT_FOUND', 'no such session');
       return {};
     });
     const cancel = new AbortController();
@@ -464,10 +471,11 @@ describe('prepare', () => {
     cancel.abort(new Error('cancelled'));
     await vi.waitFor(() => expect(closedAfterBoot).toEqual([false]));
     boot.resolve({});
-    await expect(preparing).rejects.toThrow();
+    await expect(preparing).rejects.toThrow(/cancelled/);
     expect(closedAfterBoot).toEqual([false, true]);
+    expect(lines).not.toContain('a warmed session did not close: early close refused');
     const rollback = lines.filter((line) => line.startsWith('cleanup after failed prepare:'));
-    expect(rollback).toEqual(refused ? [expect.stringContaining(`"e2e-${OWNER}-run_1-${IOS_TARGET}-0" (late close refused)`)] : []);
+    expect(rollback).toEqual(postBoot === 'refused' ? [expect.stringContaining(`"e2e-${OWNER}-run_1-${IOS_TARGET}-0" (late close refused)`)] : []);
   });
 
   it('closes the session of a boot that lands after its start was cancelled, so the device is not left claimed under this process', async () => {
