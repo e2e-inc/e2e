@@ -19,6 +19,7 @@ import path from 'node:path';
 import { formatPinnedRef, type CaptureSnapshotResult } from 'agent-device';
 import {
   EngineError,
+  obj,
   raceAbort,
   rejectUnknownKeys,
   stopProviderRecording,
@@ -46,7 +47,7 @@ import {
   ConfigurationError,
   TestError,
 } from '@e2e-dev/core/engine';
-import type { MobileApp } from './app.ts';
+import type { MobileAppDeclaration } from './app.ts';
 import { isAppNotRunning, isSnapshotPresentationFailure, isUnreadableCapture, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr } from './errors.ts';
 import { pointerInteraction, DEFAULT_LONG_PRESS_MS, MAX_TAP_COUNT } from './actions.ts';
 import { resolveExpression } from './locate.ts';
@@ -110,7 +111,17 @@ export interface InstalledApp {
 }
 
 /** Why nothing is pinned with `appPath` alone: the install is the suite's. */
-const UNINSTALLED_BUILD = "the build the target's `app.appPath` names installed first with `context.installApp()`";
+const UNINSTALLED_BUILD = "the build the target's `app.appPath` names installed first with `app.install()`";
+
+/** What `app.open()` takes on a device, beside its timeout. */
+export interface OpenPinnedAppOptions {
+  /** Relaunch the app when it runs, keeping its data. */
+  readonly restart?: boolean | undefined;
+  /** Arguments a fresh launch hands the app, in place of the target's `app.launchArguments`. */
+  readonly launchArguments?: LaunchArguments | undefined;
+  /** Permissions the app holds before a fresh launch, in place of the target's `app.permissions`. */
+  readonly permissions?: LaunchPermissions | undefined;
+}
 
 /** How `context.openApp` launches an app. */
 export interface OpenAppOptions {
@@ -298,6 +309,8 @@ interface OpenHandle {
   videoDir: string | undefined;
   /** Every recording started on the handle, whose stops the close waits for before it removes the directory. */
   readonly recordings: Recording[];
+  /** The apps this handle launched and has not closed since, by the id the test named each: `app.open()` brings the pinned one forward rather than starting it again. */
+  readonly launched: Set<string>;
 }
 
 /** One recording of the device: agent-device's screen recording, or the device provider's own. */
@@ -508,7 +521,7 @@ export function surfaceSettings(options: MobileOptions): SurfaceSettings {
 
 /** What a surface starts on: the device and the session it drives. */
 export interface SurfaceStart {
-  readonly app: MobileApp;
+  readonly app: MobileAppDeclaration;
   readonly projectRoot: string;
   /** The device and session, from `prepare` or from the pool's `acquire`. */
   readonly worker: MobileWorkerData;
@@ -532,7 +545,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   /** The app the build `appPath` installed, once `start` has, itself or through a lease. */
   private installedApp: string | undefined;
   /** The target's app, as `start` received it. */
-  private app: MobileApp = {};
+  private app: MobileAppDeclaration = {};
   /** Where relative build paths resolve; the run's project root once `start` has told us. */
   private projectRoot = process.cwd();
   /** The session and device this surface drives, for the error messages whose recovery is per device; set in `start`. */
@@ -724,7 +737,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * worker's own, which `prepare` warmed, or another the pool acquired.
    * Nothing is installed here: a device provider that installed the build
    * from `appPath` says so on the binding, and otherwise the suite installs
-   * it where it wants to, with `context.installApp()`.
+   * it where it wants to, with `app.install()`.
    */
   async start({ app, projectRoot, worker, signal }: SurfaceStart): Promise<void> {
     this.projectRoot = projectRoot;
@@ -788,6 +801,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       onTiming: options.onTiming,
       videoDir: undefined,
       recordings: [],
+      launched: new Set(),
     };
     this.generation = new Map();
     this.located.clear();
@@ -1063,7 +1077,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   /**
    * Opens an app in the session, remembering its identity for the path
    * anchor. A link is refused before the device sees it: agent-device would
-   * open it as a URL, and `openLink` is the path that carries the
+   * open it as a URL, and `screen.navigate` is the path that carries the
    * navigation rule.
    */
   async openApp(app: string, options: OpenAppOptions, signal: AbortSignal): Promise<void> {
@@ -1096,6 +1110,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         }),
       signal,
     );
+    this.handle?.launched.add(app);
     this.launched(result.appBundleId ?? result.appName ?? app);
   }
 
@@ -1149,16 +1164,16 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * no identity, and the package that took the link as its bundle id when
    * the OS told it; the next snapshot names the foreground app either way.
    */
-  async openLink(url: URL, app: string | undefined, signal: AbortSignal, input?: InputBudget): Promise<void> {
+  async deliverLink(url: URL, app: string | undefined, signal: AbortSignal, input?: InputBudget): Promise<void> {
     const target = app ?? this.pinnedApp;
     if (target === undefined && this.options.platform === 'ios') {
       throw new TestError(
         'INVALID_ARGUMENT',
-        "openLink needs an app on iOS: pass `app`, or pin one with the target's app.bundleId or app.appPath; the session observes the app a link is opened into",
+        "screen.navigate() needs an app on iOS: pass { app }, or pin one with the target's app.bundleId or app.appPath; the session observes the app a link is opened into",
       );
     }
     const result = await this.command(
-      'context.openLink',
+      'screen.navigate',
       (client) => {
         const open = () => client.apps.open({
           ...this.selection(),
@@ -1170,6 +1185,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       },
       signal,
     );
+    if (target !== undefined) this.handle?.launched.add(target);
     this.launched(result.appBundleId ?? (target === undefined ? undefined : (result.appName ?? target)));
   }
 
@@ -1206,8 +1222,39 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    */
   async closeApp(signal: AbortSignal): Promise<void> {
     const app = this.appIdentity ?? this.pinnedApp;
-    await this.command('context.closeApp', (client) => client.apps.close({ ...this.selection(), ...(app === undefined ? {} : { app }) }), signal);
+    await this.command('context.close', (client) => client.apps.close({ ...this.selection(), ...(app === undefined ? {} : { app }) }), signal);
+    // The session ended with it: whatever the handle launched starts fresh on the next `app.open()`.
+    this.handle?.launched.clear();
     this.screenReplaced();
+  }
+
+  /**
+   * `app.open()`: starts the pinned app fresh unless this handle launched it
+   * and has not closed it since, else brings it forward as it is, as after
+   * `context.home()`; `restart` relaunches it either way, keeping its data.
+   * A fresh launch carries the target's launch arguments and permissions
+   * unless the call gives its own; a running app takes none.
+   */
+  async openPinnedApp(options: OpenPinnedAppOptions, signal: AbortSignal): Promise<void> {
+    const app = this.pinnedApp;
+    if (app === undefined) throw unsupported(`app.open() needs the target's \`app.bundleId\`, or ${UNINSTALLED_BUILD}`);
+    const running = this.handle?.launched.has(app) === true;
+    if (running && options.restart !== true && (options.launchArguments !== undefined || options.permissions !== undefined)) {
+      throw new TestError('INVALID_ARGUMENT', 'the app is already running; pass { restart: true } or call app.close() first');
+    }
+    await this.openApp(app, obj({ relaunch: !running || options.restart === true, launchArguments: options.launchArguments, permissions: options.permissions }), signal);
+  }
+
+  /**
+   * `screen.navigate()`: opens `url` into `app` (the pinned one by default).
+   * A pinned app this handle has not launched yet starts fresh first, with
+   * the target's permissions and launch arguments, so the link reaches a
+   * clean process rather than one an earlier test left behind.
+   */
+  async navigate(url: URL, app: string | undefined, signal: AbortSignal): Promise<void> {
+    const target = app ?? this.pinnedApp;
+    if (target !== undefined && target === this.pinnedApp && this.handle?.launched.has(target) !== true) await this.openApp(target, { relaunch: true }, signal);
+    await this.deliverLink(url, app, signal);
   }
 
   /**
@@ -1225,7 +1272,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     // path to the leased daemon. Relative paths belong to the project root.
     const daemonCanResolve = this.device?.daemon !== undefined && path.isAbsolute(build);
     if (appPath !== undefined && (appPath.trim() === '' || (!daemonCanResolve && !existsSync(resolved)))) {
-      throw new TestError('INVALID_ARGUMENT', `context.installApp(${JSON.stringify(appPath)}): no build at ${resolved}; the path resolves against the project root`);
+      throw new TestError('INVALID_ARGUMENT', `app.install(${JSON.stringify(appPath)}): no build at ${resolved}; the path resolves against the project root`);
     }
     const selection = this.selection();
     const engineBuild = appPath === undefined || (this.app.appPath !== undefined && resolved === path.resolve(this.projectRoot, this.app.appPath));
@@ -1263,6 +1310,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     // The identity may be a display name no id comparison matches, so it always goes: the next snapshot fills it again.
     this.appIdentity = undefined;
     this.launching = false;
+    // A screen read after removing the pinned app shows what is left, the home screen, not a launch of the app the test
+    // just removed. Removing another app leaves the pinned one to launch as it would have.
+    this.handle?.launched.delete(target);
+    this.handle?.launched.delete(removed);
     this.screenReplaced();
     if (target === this.installedApp || removed === this.installedApp) this.installedApp = undefined;
     return result['wasInstalled'] === true;
@@ -2184,7 +2235,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     await this.openApp(app, { relaunch: true }, operation.signal);
   }
 
-  /** Clears the pinned app's persisted state and relaunches it: the device equivalent of a fresh context. */
+  /** Clears the pinned app's persisted state and leaves it closed: the device equivalent of a fresh context. */
   async reset(operation: EngineCall): Promise<void> {
     const app = this.pinnedApp;
     if (app === undefined) throw unsupported(`app.clearState needs the target's \`app.bundleId\`, or ${UNINSTALLED_BUILD}`);
@@ -2193,7 +2244,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       (client) => client.settings.update({ ...this.selection(), setting: 'clear-app-state', state: 'clear', app }),
       operation.signal,
     );
-    await this.openApp(app, { relaunch: true }, operation.signal);
+    // Cleared state is closed: the next `app.open()` launches it fresh.
+    this.handle?.launched.delete(app);
+    this.screenReplaced();
   }
 
   /**
