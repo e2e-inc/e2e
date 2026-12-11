@@ -280,6 +280,59 @@ describe('BidiSurface handles', () => {
     expect(heard.events).toContainEqual({ type: 'system', level: 'error', text: 'the browser went away: the browser crashed' });
     await expect(surface.openTab(operation())).rejects.toMatchObject({ code: 'INVALID_STATE', message: /the browser crashed/ });
   });
+
+  it('isolates routes per handle across two open handles and flushes in-flight route handlers', async () => {
+    const fake = fakeBrowser();
+    fake.answers.set('network.addIntercept', () => ({ result: { intercept: 'i1' } }));
+    fake.answers.set('network.addDataCollector', () => ({ result: { collector: 'c1' } }));
+    const worker = await startedWorker(fake);
+    const heardFirst: Heard = { events: [], errors: [] };
+    const heardSecond: Heard = { events: [], errors: [] };
+    const first = await worker.openSurface(listening(heardFirst));
+    const second = await worker.openSurface(listening(heardSecond));
+    const steps: EngineStepFactory = (_options, run) => (...args) => run(operation(), ...args);
+    const firstBrowser = createBrowser(first, steps, (url) => new URL(url, 'http://app/').href).members;
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await firstBrowser.route('**/fail', async () => {
+      await gate;
+      throw new Error('route exploded');
+    });
+
+    // A blocked request in the second handle (which has no routes) is continued by the worker instead of hanging.
+    fake.emit('network.beforeRequestSent', {
+      context: 'tab4',
+      isBlocked: true,
+      intercepts: ['i1'],
+      navigation: null,
+      redirectCount: 0,
+      timestamp: 0,
+      request: { request: 'r-other', url: 'http://app/fail', method: 'GET', headers: [], cookies: [], headersSize: 0, bodySize: null, destination: '', initiatorType: null, timings: {} },
+    });
+    await vi.waitFor(() => expect(fake.calls('network.continueRequest').map((each) => each.params['request'])).toEqual(['r-other']));
+
+    // A blocked request in the first handle runs its route handler; `flush` waits for it and reports its failure.
+    fake.emit('network.beforeRequestSent', {
+      context: 'tab2',
+      isBlocked: true,
+      intercepts: ['i1'],
+      navigation: null,
+      redirectCount: 0,
+      timestamp: 0,
+      request: { request: 'r-own', url: 'http://app/fail', method: 'GET', headers: [], cookies: [], headersSize: 0, bodySize: null, destination: '', initiatorType: null, timings: {} },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    const flushing = first.flush(operation());
+    release();
+    await flushing;
+    expect(heardFirst.errors).toMatchObject([{ message: 'route exploded' }]);
+    expect(heardSecond.errors).toEqual([]);
+    await first.dispose(cleanup);
+    await second.dispose(cleanup);
+  });
 });
 
 describe('BidiSurface tabs', () => {

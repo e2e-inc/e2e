@@ -6,7 +6,7 @@
  * for one reads the same on the other.
  */
 
-import type { App, WindowContext, WindowScreen } from '@e2e-dev/core';
+import type { ActionOptions, App, WebResponse, WindowContext, WindowScreen } from '@e2e-dev/core';
 import type { EngineExtension, Expectable, JsonValue, Locator, Screen, TextMatch } from '@e2e-dev/core/engine';
 import type { DialogHandler } from './dialogs.ts';
 import type { BrowserName } from './install/index.ts';
@@ -180,14 +180,18 @@ export interface BidiBrowser extends Expectable<BidiBrowserExpectation> {
   readonly name: BrowserName;
   /** The version the running browser reports, such as `158.0.8127.107`. */
   readonly version: string;
-  /** Navigates to an allowed URL; resolves once the page loaded, or once its DOM is parsed with `waitUntil: 'domcontentloaded'`. */
-  goto(url: string, options?: { waitUntil?: 'load' | 'domcontentloaded'; timeout?: number }): Promise<void>;
-  /** Reloads the current document. */
-  reload(options?: { timeout?: number }): Promise<void>;
-  /** Navigates browser history back once. */
-  back(options?: { timeout?: number }): Promise<void>;
-  /** Navigates browser history forward once. */
-  forward(options?: { timeout?: number }): Promise<void>;
+  /**
+   * Navigates to an allowed URL; resolves once the page loaded, once its DOM
+   * is parsed with `waitUntil: 'domcontentloaded'`, or once it loaded and no
+   * request of the tab has been in flight for 500ms with `'networkidle'`.
+   */
+  goto(url: string, options?: { waitUntil?: 'load' | 'domcontentloaded' | 'networkidle'; timeout?: number }): Promise<void>;
+  /** Reloads the current document. With no `timeout`, the limit is the test timeout, not the action timeout. */
+  reload(options?: ActionOptions): Promise<void>;
+  /** Navigates browser history back once. With no `timeout`, the limit is the test timeout, not the action timeout. */
+  back(options?: ActionOptions): Promise<void>;
+  /** Navigates browser history forward once. With no `timeout`, the limit is the test timeout, not the action timeout. */
+  forward(options?: ActionOptions): Promise<void>;
   /** Returns the current URL. */
   url(): Promise<string>;
   /** Returns the current title. */
@@ -227,6 +231,41 @@ export interface BidiBrowser extends Expectable<BidiBrowserExpectation> {
    * @deprecated Use `context.newScreen()`, and `activate()` on the screen it gives. Removed no earlier than June 7, 2027.
    */
   newTab(): Promise<BidiBrowserTab>;
+  /**
+   * Adds a context-scoped network route, optionally narrowed to one HTTP
+   * method. Routes run newest first; `fallback` hands the request to the
+   * one registered before.
+   */
+  route(pattern: string | RegExp | RouteMatcher, handler: (route: WebRoute) => void | Promise<void>): Promise<void>;
+  /**
+   * Removes the routes registered with the same pattern: the same string or
+   * `RegExp` source and flags, and the same method for a `{ method, url }`
+   * pattern. It does not URL-match registered routes.
+   */
+  unroute(pattern: string | RegExp | RouteMatcher): Promise<void>;
+  /** Removes every route the context registered. */
+  unrouteAll(): Promise<void>;
+  /**
+   * Waits for a response in any tab matching a URL pattern, a
+   * `{ method, url }` matcher, or a predicate. The predicate runs per response
+   * until one returns or resolves to a truthy value; throwing fails the wait
+   * with the predicate's own error.
+   */
+  waitForResponse(pattern: string | RegExp | RouteMatcher | ((response: PageResponse) => boolean | Promise<boolean>), options?: { timeout?: number }): Promise<PageResponse>;
+  /**
+   * Waits for a request from any tab matching a URL pattern, a
+   * `{ method, url }` matcher, or a predicate, and resolves when the page sends
+   * it. Predicate matching and errors work the same way as in
+   * `waitForResponse`.
+   */
+  waitForRequest(pattern: string | RegExp | RouteMatcher | ((request: WebRequest) => boolean | Promise<boolean>), options?: { timeout?: number }): Promise<WebRequest>;
+  /**
+   * Takes the context offline or back online for the rest of the context:
+   * every tab and every tab opened after. Offline, a request that reaches
+   * the network fails as it does with no connection, and
+   * `navigator.onLine` is `false`. Every context starts online.
+   */
+  setNetwork(state: 'online' | 'offline'): Promise<void>;
   /** Viewport-level keyboard, for whatever has focus. */
   readonly keyboard: {
     /** Sends one key, with its modifiers: `'Escape'`, `'ControlOrMeta+A'`, `'Shift+Tab'`. */
@@ -250,3 +289,82 @@ export interface BidiBrowser extends Expectable<BidiBrowserExpectation> {
     up(): Promise<void>;
   };
 }
+
+/**
+ * One of `json`, `body`, or `path`, or none for an empty body. `path` names a
+ * file relative to the project root; its `Content-Type` follows its
+ * extension unless `contentType` or a `content-type` header sets one.
+ */
+export type RouteFulfillResponse = {
+  status?: number;
+  /** Response headers; `set-cookie` may join several cookies with `\n`, as `route.fetch()` reports them. */
+  headers?: Record<string, string>;
+  /** Sets the `Content-Type` response header. */
+  contentType?: string;
+} & (
+  | { json: JsonValue; body?: never; path?: never }
+  | { body: string | Uint8Array; json?: never; path?: never }
+  | { path: string; json?: never; body?: never }
+  | { body?: never; json?: never; path?: never }
+);
+
+/** What `continue` changes about the request before it goes to the network. */
+export interface RouteContinueOverrides {
+  /** Resolved against the base URL like `goto`; must keep the request's scheme. Chromium only: Firefox refuses a new URL. */
+  url?: string;
+  /** Request method. */
+  method?: string;
+  /** Replaces every request header; `undefined` drops one. The browser sends its own cookies whatever `cookie` says. */
+  headers?: Record<string, string | undefined>;
+  /** Request body. */
+  postData?: string;
+}
+
+/** A request the page made: what a route handler reads as `route.request` and `waitForRequest` returns. */
+export interface WebRequest {
+  /** Request URL. */
+  readonly url: string;
+  /** HTTP method, as the page sent it. */
+  readonly method: string;
+  /** Request headers, lower-cased names, with the cookies the browser sends as `cookie`. */
+  readonly headers: Readonly<Record<string, string>>;
+  /** Request body as text; absent when the request has none, or the browser did not hand it over. */
+  readonly postData?: string;
+}
+
+/** What `waitForResponse` returns and its predicate reads: a `WebResponse` and the request it answers. */
+export interface PageResponse extends WebResponse {
+  /** The request this response answers. */
+  readonly request: WebRequest;
+}
+
+/** An intercepted request and the one decision a route handler takes for it. */
+export interface WebRoute {
+  /** The intercepted request. */
+  readonly request: WebRequest;
+  /** Reads the upstream response without deciding the route or following redirects. */
+  fetch(): Promise<WebResponse>;
+  /** Fulfills the intercepted request once. */
+  fulfill(response: RouteFulfillResponse): Promise<void>;
+  /** Sends the intercepted request to the network once, skipping every other route. */
+  continue(overrides?: RouteContinueOverrides): Promise<void>;
+  /** Hands the intercepted request to the route registered before this one, or the network when none matches. */
+  fallback(): Promise<void>;
+  /** Aborts the intercepted request once. */
+  abort(): Promise<void>;
+}
+
+/** A URL pattern narrowed to one HTTP method. */
+export interface RouteMatcher {
+  /** The HTTP method to match, case-insensitive: `'POST'` and `'post'` are the same. */
+  readonly method: string;
+  /**
+   * The URL pattern: a string using the same grammar as a plain `route`
+   * pattern, or a `RegExp`. `route`, `waitForResponse`, and `waitForRequest`
+   * match requests against it; `unroute` compares it structurally.
+   */
+  readonly url: string | RegExp;
+}
+
+/** The response type `route.fetch()` returns too, defined in core so the shapes cannot drift. */
+export type { WebResponse } from '@e2e-dev/core';

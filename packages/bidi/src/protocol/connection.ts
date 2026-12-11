@@ -104,6 +104,11 @@ export class BidiConnection {
     return () => set.delete(listener);
   }
 
+  /** Sends one command of a vendor extension the protocol's types do not name, such as the chromium-bidi mapper's `goog:cdp.sendCommand`. */
+  sendExtension(method: `${string}:${string}`, params: object): Promise<unknown> {
+    return this.send(method as BidiMethod, params as never);
+  }
+
   /** Calls `handler` once, when the transport closes. */
   onClose(handler: (reason: string | undefined) => void): () => void {
     if (this.isClosed) {

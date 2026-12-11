@@ -17,6 +17,7 @@ import {
   type EngineStartOptions,
   type EngineWorker,
 } from '@e2e-dev/core/engine';
+import { CacheBypass } from './cache-behavior.ts';
 import { invalidState, unsupported } from './errors.ts';
 import type { BidiExtension } from './fixtures.ts';
 import { sessionHandle } from './handle.ts';
@@ -24,7 +25,8 @@ import { ensureBrowser, installedExecutable, pinnedVersion } from './install/ind
 import { launchBrowser, type LaunchedBrowser } from './launch/launch.ts';
 import type { ResolvedBidiOptions } from './options.ts';
 import { Foreground } from './foreground.ts';
-import { BidiError } from './protocol/connection.ts';
+import { isGoneRequest, NETWORK_EVENTS, withHeaders } from './network.ts';
+import { BidiError, type BidiEventParams } from './protocol/connection.ts';
 import { BidiSurface } from './surface.ts';
 
 /** How long launching the browser and opening its session may take. */
@@ -38,14 +40,13 @@ const EVENTS: [string, ...string[]] = [
   'browsingContext.navigationStarted',
   'browsingContext.load',
   'log.entryAdded',
+  ...NETWORK_EVENTS,
 ];
 
 /** What a browser may lack; each is subscribed on its own, and one it refuses leaves its feature out. */
 const OPTIONAL_EVENTS: readonly (readonly [string, ...string[]])[] = [
   // A file chooser a control opens, which `setInputFiles` waits for.
   ['input.fileDialogOpened'],
-  // A request that failed or was answered with an error status, for the handle's log.
-  ['network.fetchError', 'network.responseCompleted'],
 ];
 
 export class BidiWorker implements EngineWorker<BidiExtension> {
@@ -64,6 +65,12 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
    * that shows another's take turns across handles.
    */
   readonly foreground: Foreground;
+  /** The browser's HTTP cache: bypassed while any handle has routes active (or headers configured). */
+  readonly cache: CacheBypass;
+  /** Route intercepts removed on the current browser, so late blocked events from them are still continued. */
+  private readonly removedIntercepts = new Set<string>();
+  /** Blocked requests received while a handle's `network.addIntercept` was in flight, replayed once it settles. */
+  private earlyBlocked: BidiEventParams<'network.beforeRequestSent'>[] = [];
 
   private constructor(
     readonly options: ResolvedBidiOptions,
@@ -72,6 +79,7 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
     private readonly launch: (signal: AbortSignal) => Promise<LaunchedBrowser>,
   ) {
     this.foreground = new Foreground(options.browser === 'firefox');
+    this.cache = new CacheBypass(() => this.connection());
   }
 
   /** Launches the worker's browser: the pinned build, installed first when `prepare` did not run here, or `executablePath`. */
@@ -166,6 +174,72 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
     this.handles.delete(handle);
   }
 
+  /** Records an intercept removed by a handle so late blocked events from it are still continued. */
+  noteInterceptRemoved(id: string): void {
+    this.removedIntercepts.add(id);
+  }
+
+  /** Replays any blocked requests buffered while a handle was adding a route intercept. */
+  flushEarlyBlocked(): void {
+    if (this.earlyBlocked.length === 0) return;
+    const pending = this.earlyBlocked;
+    this.earlyBlocked = [];
+    for (const event of pending) this.handleBeforeRequestSent(event);
+  }
+
+  /** Whether an intercept belongs to the worker's shared layer (none in this layer). */
+  isSharedIntercept(_id: string): boolean {
+    return false;
+  }
+
+  /** Extra headers configured on the worker for `url` (none in this layer). */
+  protected configuredHeadersFor(_url: string): Readonly<Record<string, string>> | undefined {
+    return undefined;
+  }
+
+  /** Whether a request belongs to any open handle of this worker (its tabs/frames, or its user context's worker). */
+  private ownsRequest(event: BidiEventParams<'network.beforeRequestSent'>): boolean {
+    if (event.context !== null) return this.owner(event.context) !== undefined;
+    if (event.userContext === undefined || event.userContext === null) return false;
+    for (const handle of this.handles) if (handle.userContextId() === event.userContext) return true;
+    return false;
+  }
+
+  /** Whether `id` is a route intercept owned by any open handle or removed on the current browser. */
+  private isRouteIntercept(id: string): boolean {
+    if (this.removedIntercepts.has(id)) return true;
+    for (const handle of this.handles) if (handle.network.ownsIntercept(id)) return true;
+    return false;
+  }
+
+  /** Whether any open handle currently has a `network.addIntercept` in flight. */
+  private anyPendingIntercept(): boolean {
+    for (const handle of this.handles) if (handle.network.pendingIntercept) return true;
+    return false;
+  }
+
+  /** Routes `network.beforeRequestSent` to the owning handle and continues unowned requests blocked only by route intercepts. */
+  private handleBeforeRequestSent(event: BidiEventParams<'network.beforeRequestSent'>): void {
+    if (event.isBlocked && this.anyPendingIntercept() && event.intercepts?.some((id) => !this.isRouteIntercept(id) && !this.isSharedIntercept(id)) === true) {
+      this.earlyBlocked.push(event);
+      return;
+    }
+    const owner = event.context === null ? undefined : this.owner(event.context);
+    const decided = owner?.network.handleBeforeRequestSent(event) ?? false;
+    if (decided || !event.isBlocked) return;
+    const intercepts = event.intercepts;
+    if (intercepts === undefined || intercepts.length === 0) return;
+    if (!intercepts.some((id) => this.isRouteIntercept(id))) return;
+    if (!intercepts.every((id) => this.isRouteIntercept(id) || this.isSharedIntercept(id))) return;
+    const added = this.ownsRequest(event) ? this.configuredHeadersFor(event.request.url) : undefined;
+    const headers = added === undefined ? undefined : withHeaders(event.request.headers, added);
+    void this.connection()
+      .send('network.continueRequest', { request: event.request.request, ...(headers === undefined ? {} : { headers }) })
+      .catch((cause: unknown) => {
+        if (!isGoneRequest(cause)) return;
+      });
+  }
+
   /** Makes a user context. */
   async createUserContext(): Promise<string> {
     const { userContext } = await this.connection().send('browser.createUserContext', {});
@@ -204,8 +278,12 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
       throw invalidState('the worker has closed');
     }
     this.browser = browser;
+    this.removedIntercepts.clear();
+    this.earlyBlocked = [];
     try {
       await this.follow(browser);
+      this.cache.browserStarted();
+      await this.cache.sync();
       if (this.disposed) throw invalidState('the worker has closed');
     } catch (cause) {
       this.stopFollowing();
@@ -285,14 +363,19 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
         this.owner(info.context)?.loaded(info.context, info.navigation, info.url);
       }),
       connection.on('log.entryAdded', (entry) => {
-        this.owner(entry.source.context)?.logged({ type: entry.type, level: entry.level, text: entry.text ?? '' });
+        this.owner(entry.source.context)?.logged(entry);
       }),
-      connection.on('network.fetchError', (event) => {
-        this.owner(event.context)?.emit({ type: 'network', method: event.request.method, url: event.request.url, error: event.errorText });
+      connection.on('network.beforeRequestSent', (event) => {
+        this.handleBeforeRequestSent(event);
+      }),
+      connection.on('network.responseStarted', (event) => {
+        this.owner(event.context)?.network.handleResponseStarted(event);
       }),
       connection.on('network.responseCompleted', (event) => {
-        if (event.response.status < 400) return;
-        this.owner(event.context)?.emit({ type: 'network', method: event.request.method, url: event.request.url, status: event.response.status });
+        for (const handle of this.handles) handle.network.handleResponseCompleted(event);
+      }),
+      connection.on('network.fetchError', (event) => {
+        for (const handle of this.handles) handle.network.handleFetchError(event);
       }),
       connection.onClose((reason) => {
         for (const handle of this.handles) handle.browserLost(reason);

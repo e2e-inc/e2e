@@ -112,12 +112,12 @@ members below.
 
 | Area | Members |
 | --- | --- |
-| Navigation | `goto`, `reload`, `back`, `forward`, `url`, `title`, `waitForURL` |
+| Navigation | `goto` (`load`, `domcontentloaded`, `networkidle`), `reload`, `back`, `forward`, `url`, `title`, `waitForURL` |
 | Page | `evaluate`, and `screen.locator` and `screen.frameLocator` on each screen |
+| Network | `route`, `unroute`, `unrouteAll`, `waitForResponse`, `waitForRequest`, `setNetwork` |
 | Input | `keyboard.press`, `down`, `up`, `type`; `mouse.move`, `wheel`, `down`, `up` |
 | Cookies | `cookies`, `setCookies`, `clearCookies` |
 | Dialogs | `onDialog` |
-| Screens | Each tab is a screen of the test's [`context`](/reference/context), as on the web engine: `context.screens()`, `waitForScreen()`, `newScreen()`, and `context.create()` for a second user |
 | Viewport | `setViewport` |
 | Matchers | `expect(context).toHaveURL`, `toHaveTitle`, `toHaveClass` |
 
@@ -127,8 +127,7 @@ See [Authentication](/authentication).
 
 ### Not supported yet
 
-- `context.route()` and other network interception, `context.clock`, video,
-  and downloads
+- `context.clock`, video, and downloads
 - `app.permissions`, `app.basicAuth`, emulation (geolocation, locale, color
   scheme), and hosted browser providers
 - An HTML drag starts in the page: the drag events it fires aren't trusted,
@@ -143,6 +142,7 @@ Chromium can see a different result there:
 - After a tap opens a `<select>`, the next tap closes its list and reaches
   nothing else.
 - A key pressed while Alt is held still types its character.
+- `route.continue({ url })` fails with `UNSUPPORTED_CAPABILITY`: Firefox refuses URL overrides on intercepted requests.
 
 ## Next
 

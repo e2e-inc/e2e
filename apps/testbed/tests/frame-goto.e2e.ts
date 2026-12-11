@@ -14,10 +14,11 @@
 
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
-import { PREFIX } from './helpers.ts';
+import { onBidiFirefox, PREFIX } from './helpers.ts';
 
 test.describe('frame goto', { platforms: ['web'], tags: ['playwright'] }, () => {
   test('should continue after client redirect', async ({ context }) => {
+    test.fail(onBidiFirefox, 'Firefox refuses route.continue({ url }) (Bugzilla 2014825) and aborts the script with NS_ERROR_ABORT, so nothing stalls the navigation');
     await context.route('**/frames/script.js', (route) => route.continue({ url: `${PREFIX}/never` }));
     const url = `${PREFIX}/frames/child-redirect.html`;
     const error = await context.goto(url, { timeout: 5000, waitUntil: 'networkidle' }).catch((caught: unknown) => caught);

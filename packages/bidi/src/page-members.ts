@@ -23,6 +23,7 @@ import {
 } from '@e2e-dev/core/engine';
 import { decodeEvaluation, evaluationDeclaration, localValue, pageFunctionSource } from './evaluation.ts';
 import type { BidiBrowser, BidiScreenMembers, FrameScreen } from './fixtures.ts';
+import { gotoNetworkIdle } from './network-fixture.ts';
 import type { BidiSurface } from './surface.ts';
 
 export type PageMembers = Pick<BidiBrowser, 'url' | 'goto' | 'evaluate'>;
@@ -53,10 +54,12 @@ export function pageMembers(surface: BidiSurface, step: EngineStepFactory, resol
         const api = `${owner}.goto`;
         rejectUnknownOptions(api, options, ['waitUntil', 'timeout']);
         const waitUntil = options?.waitUntil ?? 'load';
-        if (waitUntil !== 'load' && waitUntil !== 'domcontentloaded') {
-          throw new TestError('INVALID_ARGUMENT', `${api}({ waitUntil }) takes 'load' or 'domcontentloaded' on a bidi() target, not ${JSON.stringify(waitUntil)}`);
+        if (waitUntil !== 'load' && waitUntil !== 'domcontentloaded' && waitUntil !== 'networkidle') {
+          throw new TestError('INVALID_ARGUMENT', `${api}({ waitUntil }) takes 'load', 'domcontentloaded', or 'networkidle', not ${JSON.stringify(waitUntil)}`);
         }
-        await surface.navigate(resolveUrl(url), waitUntil === 'load' ? 'complete' : 'interactive', call, api);
+        const target = resolveUrl(url);
+        if (waitUntil === 'networkidle') await gotoNetworkIdle(surface, target, call, api);
+        else await surface.navigate(target, waitUntil === 'load' ? 'complete' : 'interactive', call, api);
       },
     ),
     url: step({ name: `${owner}.url` }, async (call) => await surface.currentUrl(surface.tabFor(call), call)),

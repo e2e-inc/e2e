@@ -15,6 +15,9 @@ import base from './e2e.config.ts';
  * unchanged.
  */
 const browser = process.env.E2E_BIDI_BROWSER === 'firefox' ? 'firefox' : 'chromium';
+// Lets a test that meets a Firefox limit of bidi() mark itself (`onBidiFirefox` in tests/helpers.ts); the workers inherit both.
+process.env.E2E_TESTBED_ENGINE = 'bidi';
+process.env.E2E_TESTBED_BROWSER = browser;
 
 export default {
   projectId: base.projectId,
@@ -55,6 +58,16 @@ export default {
     'tests/wait-for-navigation.e2e.ts',
     'tests/parallel.e2e.ts',
     'tests/screenshot.e2e.ts',
+    'tests/network.e2e.ts',
+    'tests/route.e2e.ts',
+    'tests/request-continue.e2e.ts',
+    'tests/request-fallback.e2e.ts',
+    'tests/request-fulfill.e2e.ts',
+    'tests/network-idle.e2e.ts',
+    'tests/wait-for-request.e2e.ts',
+    'tests/wait-for-response.e2e.ts',
+    'tests/frame-goto.e2e.ts',
+    'tests/value-matchers.e2e.ts',
     'tests/context.e2e.ts',
   ],
   // The target keeps the name `web`: tests/screenshot.e2e.ts writes the stored screenshots it compares against under `-web-`.

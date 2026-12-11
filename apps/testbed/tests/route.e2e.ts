@@ -26,9 +26,11 @@
 
 import { test, type WebRoute } from '@e2e-dev/web';
 import { expect } from 'e2e';
-import { content, CROSS, PREFIX } from './helpers.ts';
+import { content, CROSS, onBidiFirefox, PREFIX } from './helpers.ts';
 
 const EMPTY_PAGE = `${PREFIX}/empty.html`;
+/** What a refused `fetch()` rejects with: Firefox words it its own way (docs/bidi.mdx, On Firefox). */
+const REFUSED_FETCH = onBidiFirefox ? 'NetworkError when attempting to fetch resource.' : 'Failed to fetch';
 
 /** A promise with its resolver, for a route handler the test holds open. */
 function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T) => void } {
@@ -260,6 +262,7 @@ test.describe('page route', { platforms: ['web'], tags: ['playwright'] }, () => 
   });
 
   test('should fail navigation when aborting main resource', async ({ context }) => {
+    test.fail(onBidiFirefox, 'Firefox reports an aborted navigation as NS_ERROR_ABORT, not net::ERR_FAILED');
     await context.route('**/*', (route) => route.abort());
     const error = await context.goto(EMPTY_PAGE).catch((caught: Error) => caught);
     expect(error).toBeTruthy();
@@ -414,7 +417,7 @@ test.describe('page route', { platforms: ['web'], tags: ['playwright'] }, () => 
     const resp = await context.evaluate("async () => (await fetch('https://example.com/cars?allow', { mode: 'cors' })).json()");
     expect(resp).toEqual(['electric', 'gas']);
     const error = await context.evaluate("async () => (await fetch('https://example.com/cars?reject', { mode: 'cors' })).json()").catch((caught: Error) => caught);
-    expect((error as Error).message).toContain('Failed');
+    expect((error as Error).message).toContain(REFUSED_FETCH);
   });
 
   test('should add Access-Control-Allow-Origin by default when fulfill', async ({ context }) => {
@@ -463,7 +466,7 @@ test.describe('page route', { platforms: ['web'], tags: ['playwright'] }, () => 
       const data = await fetch(url, { method: 'GET', headers: { 'X-PINGOTHER': 'pingpong' } });
       return data.text();
     }`, `${CROSS}/something`).catch((caught: Error) => caught);
-    expect((error as Error).message).toContain('Failed to fetch');
+    expect((error as Error).message).toContain(REFUSED_FETCH);
   });
 
   test('should not auto-intercept non-preflight OPTIONS without network interception', async ({ context }) => {

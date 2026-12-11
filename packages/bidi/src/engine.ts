@@ -46,9 +46,10 @@ const APP_KEYS = ['url', 'basicAuth', 'identity', 'environment', 'command', 'rea
  * pinned build the engine downloads (or `executablePath`), and one user
  * context per handle, so every context starts with no cookies, storage, or
  * tabs of another and runs beside the others on the same browser.
- * Experimental: its `context` members cover navigation, reads, `evaluate`, the
- * keyboard and mouse, cookies, the viewport, dialogs, and tabs; routes, the
- * clock, downloads, and video are not implemented yet.
+ * Experimental: its `context` members cover navigation, reads, `evaluate`,
+ * network routing and waits, offline mode, the keyboard and mouse, cookies,
+ * the viewport, dialogs, and tabs; the clock, downloads, and video are not
+ * implemented yet.
  */
 export function bidi(options: BidiOptions = {}): BidiEngine {
   const resolved = resolveOptions(options);

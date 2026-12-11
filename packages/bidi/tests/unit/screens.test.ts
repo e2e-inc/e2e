@@ -663,7 +663,8 @@ describe('the screen members', () => {
       { context: other, url: 'http://app/later', wait: 'interactive' },
     ]);
     expect(surface.shownTab()!.context).toBe(first);
-    await expect(behind.goto('/next', { waitUntil: 'networkidle' as never })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringMatching(/^screen\.goto/) });
+    await behind.goto('/idle', { waitUntil: 'networkidle' });
+    await expect(behind.goto('/next', { waitUntil: 'commit' as never })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringMatching(/^screen\.goto/) });
     await expect(behind.goto('/next', { referer: 'x' } as never)).rejects.toThrow(/screen\.goto/);
   });
 

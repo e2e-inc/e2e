@@ -15,6 +15,7 @@ import {
   Deadline,
   FIRST_SCREEN,
   pollCondition,
+  raceAbort,
   sleep,
   TestError,
   validateComputedStyleProperties,
@@ -41,6 +42,7 @@ import {
   type ViewportSize,
 } from '@e2e-dev/core/engine';
 import { performAtPoint, performOnNode, pressKey, scrollTabTo, swipeTab, typeText, type ActionContext } from './actions.ts';
+import { appLogEvent } from './app-log.ts';
 import { Budget, answerOr, answerWithin, withBudget } from './budget.ts';
 import { screenshotPng, withPixels } from './capture.ts';
 import { deleteCookies, storeCookies, storedCookies, type BrowserCookie } from './cookie-store.ts';
@@ -49,7 +51,9 @@ import type { LocalValue } from './evaluation.ts';
 import { closedTab, invalidState, isGone, notActionable, stale, superseded, unreachable } from './errors.ts';
 import { traverseHistory } from './history.ts';
 import { installPreloadScripts } from './page-lib.ts';
-import type { BidiConnection } from './protocol/connection.ts';
+import { BidiNetwork } from './network.ts';
+import type { BidiConnection, BidiEventParams } from './protocol/connection.ts';
+import { RouteTable } from './routes.ts';
 import { locateInTab, observeTab, type ReadContext } from './read.ts';
 import { captureState, readState, restoreState } from './state.ts';
 import { ROOT_ID, Tab, type NodeHome } from './tab.ts';
@@ -83,6 +87,12 @@ export class BidiSurface implements EngineDisposable {
   /** Tabs the engine opened for itself (a restore's storage seeding): never the handle's. */
   private readonly ownContexts = new Set<string>();
   private readonly dialogs: DialogRouter;
+  /** Unique key under which this handle holds the worker's HTTP cache bypass while its routes are active. */
+  private readonly cacheKey = Symbol('routes');
+  /** This handle's network state: requests, responses, routes, offline mode, and idle tracking. */
+  readonly network: BidiNetwork;
+  /** This handle's registered routes, shared across `extend()` calls. */
+  readonly routes: RouteTable;
   private nextId = 1;
   private viewport: ViewportSize;
   /**
@@ -101,11 +111,38 @@ export class BidiSurface implements EngineDisposable {
   ) {
     this.viewport = worker.options.viewport;
     this.dialogs = new DialogRouter((error) => this.emit({ type: 'error', error }));
+    this.network = new BidiNetwork({
+      connection: () => this.connection(),
+      tabOf: (context) => this.topLevelOf(context),
+      userContext: () => this.userContext,
+      browserName: () => this.worker.options.browser,
+      emit: (event) => this.emit(event),
+      sharedIntercept: (id) => this.worker.isSharedIntercept(id),
+      bypassCache: (bypass) => (bypass ? this.worker.cache.hold(this.cacheKey) : this.worker.cache.release(this.cacheKey)),
+      onInterceptRemoved: (id) => this.worker.noteInterceptRemoved(id),
+      onInterceptSettled: () => this.worker.flushEarlyBlocked(),
+    });
+    this.routes = new RouteTable(this.network);
   }
 
   /** The app the worker was started for. */
   get app(): EngineApp {
     return this.worker.app;
+  }
+
+  /** The browser this handle drives (`chromium` or `firefox`). */
+  browserName(): string {
+    return this.worker.options.browser;
+  }
+
+  /** The project root relative paths resolve against. */
+  projectRoot(): string {
+    return this.worker.projectRoot;
+  }
+
+  /** This handle's open user context id, if any. */
+  userContextId(): string | undefined {
+    return this.userContext;
   }
 
   // --- the handle's lifecycle ---
@@ -125,20 +162,26 @@ export class BidiSurface implements EngineDisposable {
     this.tabs.endAttempt();
     this.ownContexts.clear();
     this.dialogs.close();
+    this.routes.clear();
+    await raceAbort(() => this.network.detach(), options.signal, 'detaching network').catch(() => undefined);
     this.worker.release(this);
     await this.worker.removeUserContexts(userContext, options.signal);
   }
 
-  /** Waits for the dialog handlers still running, within the call's budget, then reports what a dialog left failed that no step took as an `error` event. */
+  /** Waits for the dialog and route handlers still running, within the call's budget, then reports what they left failed that no step took as `error` events. */
   async flush(call: EngineCall): Promise<void> {
-    await answerWithin(this.dialogs.settled(), call.timeoutMs);
+    const deadline = new Deadline(call.timeoutMs);
+    await answerWithin(this.dialogs.settled(), deadline.remaining());
+    await this.network.settled(deadline.remaining());
     this.dialogs.report();
+    this.network.report();
   }
 
-  /** Fails the step that follows a dialog nothing answered, or whose handler failed. */
+  /** Fails the step that follows a dialog nothing answered, or whose handler or route handler failed. */
   failOnDialog(): void {
     const unhandled = this.dialogs.take();
     if (unhandled !== undefined) throw unhandled;
+    this.network.failOnLatched();
   }
 
   /** Facts about the browser, for the trace page. */
@@ -186,6 +229,7 @@ export class BidiSurface implements EngineDisposable {
   }
 
   contextDestroyed(context: string): void {
+    this.network.handleContextDestroyed(context);
     this.heldCreations = this.heldCreations.filter((held) => held.context !== context);
     this.ownContexts.delete(context);
     const tab = this.tabs.open.find((each) => each.context === context);
@@ -216,12 +260,9 @@ export class BidiSurface implements EngineDisposable {
   }
 
   /** A log entry of one of the handle's documents: the console's, or an error nothing in the page caught. */
-  logged(entry: { readonly type: string; readonly level: string; readonly text: string }): void {
-    if (entry.type === 'javascript') {
-      this.emit({ type: 'pageError', text: entry.text });
-      return;
-    }
-    this.emit({ type: 'console', level: entry.level === 'error' ? 'error' : entry.level === 'warn' ? 'warning' : 'info', text: entry.text });
+  logged(entry: BidiEventParams<'log.entryAdded'>): void {
+    const event = appLogEvent(entry);
+    if (event !== undefined) this.emit(event);
   }
 
   /** The browser's connection closed: every call of the handle fails from now on. */
@@ -275,6 +316,7 @@ export class BidiSurface implements EngineDisposable {
     // From here the context is the surface's: whoever takes over removes it.
     this.userContext = userContext;
     await installPreloadScripts(this.connection(), userContext);
+    await this.network.attach(userContext);
     const tab = await this.newTab(generation);
     if (generation !== this.generation) throw superseded();
     this.tabs.startOver(tab);
@@ -407,21 +449,24 @@ export class BidiSurface implements EngineDisposable {
   }
 
   /** `goto()` and `navigate`: the call's tab navigates to `url` and the step named `label` ends once the page loaded (`complete`) or its DOM is parsed (`interactive`). */
-  async navigate(url: string, wait: 'complete' | 'interactive', call: EngineCall, label: string): Promise<void> {
+  async navigate(url: string, wait: 'complete' | 'interactive', call: EngineCall, label: string): Promise<Tab> {
     this.failOnDialog();
-    await withBudget(call, label, async (budget) => {
+    return await withBudget(call, label, async (budget) => {
       const tab = await this.tabToNavigate(call, budget);
-      await tab.exclusive(() =>
-        tab.navigating(async () => {
-          try {
-            await budget.send(() => this.connection().send('browsingContext.navigate', { context: tab.context, url, wait }));
-          } catch (cause) {
-            throw unreachable(cause);
-          }
-          tab.keyboard.reset();
-          tab.mouse.reset();
-        }),
+      await this.network.navigating(tab, () =>
+        tab.exclusive(() =>
+          tab.navigating(async () => {
+            try {
+              await budget.send(() => this.connection().send('browsingContext.navigate', { context: tab.context, url, wait }));
+            } catch (cause) {
+              throw unreachable(cause);
+            }
+            tab.keyboard.reset();
+            tab.mouse.reset();
+          }),
+        ),
       );
+      return tab;
     });
   }
 

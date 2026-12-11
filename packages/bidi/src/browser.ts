@@ -4,6 +4,7 @@
  * action timeout, or by the test's for a navigation.
  */
 
+import type { ActionOptions } from '@e2e-dev/core';
 import {
   ConfigurationError,
   describePattern,
@@ -29,6 +30,7 @@ import type { DialogHandler } from './dialogs.ts';
 import type { BidiBrowser, BidiBrowserExpectation, BidiBrowserMembers, BidiBrowserTab, BidiMetadata, Cookie, CookieFilter } from './fixtures.ts';
 import { hasKey } from './input.ts';
 import { unsupported } from './errors.ts';
+import { networkMembers } from './network-fixture.ts';
 import { isSize } from './options.ts';
 import { pageMembers, timeoutOption } from './page-members.ts';
 import type { BidiSurface } from './surface.ts';
@@ -185,13 +187,24 @@ export function createBrowser(surface: BidiSurface, step: EngineStepFactory, res
     step<Args, void>({ name: `context.${name}`, ...(label === undefined ? {} : { label }) }, (call, ...args) => surface.input(name, (tab, budget) => send(tab, budget, ...args), call));
   /** A navigation step of the shown tab: the test's budget unless its options name one. */
   const navigation = (name: 'reload' | 'back' | 'forward', run: (tab: Tab, call: EngineCall) => Promise<void>) =>
-    step<[options?: Options], void>({ name: `context.${name}`, timeout: (options) => timeoutOption(options) ?? 'test' }, async (call, options) => {
+    step<[options?: ActionOptions], void>({ name: `context.${name}`, timeout: (options) => timeoutOption(options) ?? 'test' }, async (call, options) => {
       rejectUnknownOptions(`context.${name}`, options, ['timeout']);
       await run(shown(call), call);
     });
 
   const members: Omit<BidiBrowser, 'name' | 'version' | keyof Expectable<BidiBrowserExpectation>> = {
     ...pageMembers(surface, step, resolveUrl, 'context'),
+    ...networkMembers(
+      {
+        network: surface.network,
+        routes: surface.routes,
+        browserName: () => surface.browserName(),
+        projectRoot: () => surface.projectRoot(),
+        failOnDialog: () => surface.failOnDialog(),
+      },
+      step,
+      resolveUrl,
+    ),
     reload: navigation('reload', (tab, call) => surface.reload(tab, call)),
     back: navigation('back', (tab, call) => surface.traverse(tab, -1, call)),
     forward: navigation('forward', (tab, call) => surface.traverse(tab, 1, call)),
