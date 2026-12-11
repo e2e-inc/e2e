@@ -426,4 +426,23 @@ describe('querySelectorAll in the page', () => {
     const matching = build([['html', {}, ['section', { id: 's' }, inner]]]);
     expect(query('section div div div div div div div div div span', matching)).toEqual(['leaf']);
   });
+
+  it('validates text engine regexes at parse time even when scopes are empty or a preceding part matches nothing', () => {
+    for (const selector of ['text=/[/', 'internal:text=/[/', 'internal:has-text=/[/', 'internal:has-not-text=/[/']) {
+      expect(() => query(selector, sections, []), selector).toThrow(/^invalid: /);
+      expect(() => query(`.absent >> ${selector}`, sections), selector).toThrow(/^invalid: /);
+    }
+  });
+
+  it('memoizes general sibling (~) scans so thousands of siblings finish in linear time', () => {
+    const count = 5_000;
+    const siblings: Spec[] = Array.from({ length: count }, (_, i) => ['p', { id: `p${i}` }]);
+    const none = build([['html', {}, ['div', { id: 'wrap' }, ...siblings]]]);
+    expect(query('span ~ p', none)).toEqual([]);
+    const withMatch = build([['html', {}, ['div', { id: 'wrap' }, ...siblings.slice(0, 2_500), ['span', { id: 'mid' }], ...siblings.slice(2_500)]]]);
+    const found = query('span ~ p', withMatch);
+    expect(found).toHaveLength(2_500);
+    expect(found[0]).toBe('p2500');
+    expect(found[found.length - 1]).toBe(`p${count - 1}`);
+  });
 });

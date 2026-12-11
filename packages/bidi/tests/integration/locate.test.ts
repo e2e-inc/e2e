@@ -168,6 +168,23 @@ describe.each(['chromium', 'firefox'] as const)('locate on %s', (name) => {
     expect(await ids(titleWithinHead)).toEqual(['']);
   });
 
+  it('resolves deeply nested unread scoped matches (>4 levels) without a fixed refresh cap', async () => {
+    const { context } = await browser.connection.send('browsingContext.create', { type: 'tab', userContext });
+    try {
+      await browser.connection.send('browsingContext.navigate', {
+        context,
+        url: `data:text/html,${encodeURIComponent('<script>let parent = document.head; for (let i = 1; i <= 6; i += 1) { const d = document.createElement("div"); d.id = `u${i}`; parent.appendChild(d); parent = d; }</script>')}`,
+        wait: 'complete',
+      });
+      let deep: LocatorExpression = css('head');
+      for (let i = 1; i <= 6; i += 1) deep = css(`#u${i}`, deep);
+      const { nodes } = await locateInTab(new Tab(browser.connection, context), readContext(), deep, Date.now() + 10_000);
+      expect(nodes.map((node) => node.attributes?.['id'])).toEqual(['u6']);
+    } finally {
+      await browser.connection.send('browsingContext.close', { context });
+    }
+  });
+
   it('orders selector matches inside a form with an input named children', async () => {
     const { context } = await browser.connection.send('browsingContext.create', { type: 'tab', userContext });
     try {
@@ -188,7 +205,7 @@ describe.each(['chromium', 'firefox'] as const)('locate on %s', (name) => {
     try {
       await browser.connection.send('browsingContext.navigate', {
         context,
-        url: `data:text/html,${encodeURIComponent('<script>window.XPathResult = undefined;</script><div id="panel"><button id="btn">Go</button></div>')}`,
+        url: `data:text/html,${encodeURIComponent('<script>window.XPathResult = undefined; document.createExpression = () => { throw new Error("hijacked"); };</script><div id="panel"><button id="btn">Go</button></div>')}`,
         wait: 'complete',
       });
       const { nodes } = await locateInTab(new Tab(browser.connection, context), readContext(), css('xpath=.//button', css('#panel')), Date.now() + 10_000);

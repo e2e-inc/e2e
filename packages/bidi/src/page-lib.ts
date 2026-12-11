@@ -146,6 +146,8 @@ export interface ScopedMatches {
   readonly unlisted: number;
   /** Matches omitted by the read only because they sit under skipped or opaque tags (such as `<title>` under `<head>`), pinned for a refresh read. */
   readonly unread?: number;
+  /** How many of `unread` were newly added to `pinned` during this query (progress signal for refresh). */
+  readonly pinnedNew?: number;
   readonly invalid?: string;
 }
 
@@ -176,6 +178,8 @@ export interface ReadAnswer {
   readonly roles?: { readonly hidden: string[]; readonly mixedChecked: string[]; readonly mixedPressed: string[] };
   /** With `labels`, the labels of each element the reader found labelled, by id, in Playwright's label precedence (`in-page/label-precedence.ts`). */
   readonly labels?: Record<string, string[]>;
+  /** With `keepPinned`, how many connected pinned elements were passed to `readSemantics` in `keep`. */
+  readonly keptPinned?: number;
 }
 
 /** The library as one expression. */
@@ -244,9 +248,15 @@ const LIBRARY = `(() => {
       const matched = Object.create(null);
       const invalid = Object.create(null);
       const keep = new Set();
+      let keptPinned = 0;
       if (options.mode.kind === 'all') {
         if (keepPinned === true) {
-          for (const el of pinned) if (el.isConnected) keep.add(el);
+          for (const el of pinned) {
+            if (el.isConnected) {
+              keep.add(el);
+              keptPinned += 1;
+            }
+          }
         } else pinned.clear();
       }
       for (const selector of selectors) {
@@ -277,6 +287,7 @@ const LIBRARY = `(() => {
         selected,
         counts,
         invalid,
+        ...(keepPinned === true ? { keptPinned } : {}),
       };
       const registry = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})];
       if (roles) {
@@ -299,6 +310,7 @@ const LIBRARY = `(() => {
         const ids = [];
         let unlisted = 0;
         let unread = 0;
+        let pinnedNew = 0;
         const from = scopes.map(element);
         let found;
         try {
@@ -311,11 +323,14 @@ const LIBRARY = `(() => {
           const id = el[REF_KEY];
           if (id !== undefined && (lastListed === null || lastListed.has(id))) ids.push(id);
           else if (isUnread(el)) {
-            pinned.add(el);
+            if (!pinned.has(el)) {
+              pinned.add(el);
+              pinnedNew += 1;
+            }
             unread += 1;
           } else unlisted += 1;
         }
-        return unread > 0 ? { ids, unlisted, unread } : { ids, unlisted };
+        return unread > 0 ? { ids, unlisted, unread, pinnedNew } : { ids, unlisted };
       });
     },
     op(id, name, args) {
@@ -548,6 +563,7 @@ async function callFunction(connection: BidiConnection, context: string, name: s
   for (let tries = 0; tries < 2; tries += 1) {
     let install = kept.get(context);
     if (install === undefined) {
+      checkInputWindow();
       install = installLibrary(connection, context);
       kept.set(context, install);
       // An install that failed leaves nothing behind for the next call to reuse.

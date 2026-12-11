@@ -47,6 +47,8 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
     readonly nested?: Parsed;
     /** A `css=` part's selector list, parsed once with the selector. */
     readonly css?: Complex[];
+    /** A text engine part's matcher, compiled once when parsed so invalid regexes fail even when nothing matches. */
+    readonly text?: { readonly matcher: TextMatcher; readonly kind: 'regex' | 'strict' | 'lax' };
   }
   interface Parsed {
     readonly parts: Part[];
@@ -105,31 +107,103 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
    * selectors and parses each CSS part: a part after one that matches
    * nothing is still refused. Returns a `css=` part's parsed selector list.
    */
+  const normalizeWhiteSpace = (text: string): string => text.replace(/[​­]/g, '').trim().replace(/\s+/g, ' ');
+
+  /** A quoted `text=` body's value, as Playwright's `cssUnquote` reads it: its quotes removed and each escaped character kept, a hex escape too. */
+  const unquoteCss = (text: string): string => {
+    const inner = text.substring(1, text.length - 1);
+    let out = '';
+    for (let index = 0; index < inner.length; index += 1) {
+      if (inner[index] === '\\' && index + 1 < inner.length) index += 1;
+      out += inner[index];
+    }
+    return out;
+  };
+
+  /** A text selector's body as Playwright's `createTextMatcher` reads it. */
+  const textMatcher = (body: string, internal: boolean): { readonly matcher: TextMatcher; readonly kind: 'regex' | 'strict' | 'lax' } => {
+    if (body[0] === '/' && body.lastIndexOf('/') > 0) {
+      const slash = body.lastIndexOf('/');
+      let re: RegExp;
+      try {
+        re = new RegExp(body.substring(1, slash), body.substring(slash + 1));
+      } catch (error) {
+        throw invalid(`${body} is not a valid regular expression: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      return {
+        kind: 'regex',
+        matcher: (text) => {
+          re.lastIndex = 0;
+          return re.test(text.full);
+        },
+      };
+    }
+    const unquote = (text: string): string => {
+      if (!internal) return unquoteCss(text);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        throw invalid(`malformed text selector: ${body}`);
+      }
+      if (typeof parsed !== 'string') throw invalid(`malformed text selector: ${body}`);
+      return parsed;
+    };
+    let text = body;
+    let strict = false;
+    if (text.length > 1 && text[0] === '"' && text[text.length - 1] === '"') {
+      text = unquote(text);
+      strict = true;
+    } else if (internal && text.length > 2 && text[0] === '"' && text[text.length - 2] === '"' && (text[text.length - 1] === 'i' || text[text.length - 1] === 's')) {
+      strict = text[text.length - 1] === 's';
+      text = unquote(text.substring(0, text.length - 1));
+    } else if (text.length > 1 && text[0] === "'" && text[text.length - 1] === "'") {
+      text = unquote(text);
+      strict = true;
+    }
+    const wanted = normalizeWhiteSpace(text);
+    if (strict) {
+      if (internal) return { kind: 'strict', matcher: (value) => value.normalized === wanted };
+      return {
+        kind: 'strict',
+        matcher: (value) => (wanted === '' && value.immediate.length === 0) || value.immediate.some((piece) => normalizeWhiteSpace(piece) === wanted),
+      };
+    }
+    const lower = wanted.toLowerCase();
+    return { kind: 'lax', matcher: (value) => value.normalized.toLowerCase().indexOf(lower) !== -1 };
+  };
+
   const validateXPath = (body: string): void => {
     const doc = root.ownerDocument ?? (root as Document);
-    if (typeof doc.createExpression === 'function') {
+    const nativeDoc = typeof Document !== 'undefined' && doc instanceof Document;
+    const createExpr = nativeDoc ? Document.prototype.createExpression : doc.createExpression;
+    if (typeof createExpr === 'function') {
       try {
-        doc.createExpression(body, null);
+        createExpr.call(doc, body, null);
       } catch (error) {
         throw invalid(`${JSON.stringify(body)} is not a valid XPath expression: ${error instanceof Error ? error.message : String(error)}`);
       }
       return;
     }
+    const evalXPath = nativeDoc ? Document.prototype.evaluate : doc.evaluate;
     try {
-      doc.evaluate(body, doc.createDocumentFragment(), null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+      evalXPath.call(doc, body, doc.createDocumentFragment(), null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
     } catch (error) {
       throw invalid(`${JSON.stringify(body)} is not a valid XPath expression: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
 
-  const checkPart = (name: string, body: string): Complex[] | undefined => {
+  const checkPart = (name: string, body: string): Pick<Part, 'css' | 'text'> => {
     const light = name.endsWith(':light');
     const engine = light ? name.substring(0, name.length - ':light'.length) : name;
     if (UNSUPPORTED_ENGINES.indexOf(engine) !== -1) throw unsupported(`the "${engine}" selector engine is not supported`);
     if (light ? LIGHT_ENGINES.indexOf(engine) === -1 : ENGINES.indexOf(engine) === -1) throw invalid(`unknown selector engine "${name}"`);
-    if (engine === 'css') return parseCss(body);
+    if (engine === 'css') return { css: parseCss(body) };
     if (engine === 'xpath') validateXPath(body);
-    return undefined;
+    if (engine === 'text' || engine === 'internal:text' || engine === 'internal:has-text' || engine === 'internal:has-not-text') {
+      return { text: textMatcher(body, engine !== 'text') };
+    }
+    return {};
   };
 
   /** A selector string's parts, split at each `>>` outside quotes, as Playwright's `parseSelectorString` splits them. */
@@ -174,8 +248,8 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
         if (!Array.isArray(inner) || inner.length !== 1 || typeof inner[0] !== 'string') throw invalid(`malformed selector: ${name}=${body}`);
         parts.push({ name, body, nested: parseSelector(inner[0]) });
       } else {
-        const css = checkPart(name, body);
-        parts.push(css === undefined ? { name, body } : { name, body, css });
+        const compiled = checkPart(name, body);
+        parts.push({ name, body, ...compiled });
       }
     };
     if (source.indexOf('>>') === -1) {
@@ -278,17 +352,6 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
       const after = inner[index];
       if (after === '\r' && inner[index + 1] === '\n') index += 2;
       else if (after === ' ' || after === '\t' || after === '\n' || after === '\r' || after === '\f') index += 1;
-    }
-    return out;
-  };
-
-  /** A quoted `text=` body's value, as Playwright's `cssUnquote` reads it: its quotes removed and each escaped character kept, a hex escape too. */
-  const unquoteCss = (text: string): string => {
-    const inner = text.substring(1, text.length - 1);
-    let out = '';
-    for (let index = 0; index < inner.length; index += 1) {
-      if (inner[index] === '\\' && index + 1 < inner.length) index += 1;
-      out += inner[index];
     }
     return out;
   };
@@ -549,7 +612,6 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
   };
 
   const textCache = new Map<Node, ElementText>();
-  const normalizeWhiteSpace = (text: string): string => text.replace(/[​­]/g, '').trim().replace(/\s+/g, ' ');
   const skipsText = (el: Element): boolean =>
     el.nodeName === 'SCRIPT' || el.nodeName === 'NOSCRIPT' || el.nodeName === 'STYLE' || (el.ownerDocument.head !== null && el.ownerDocument.head.contains(el));
   /** An element's text as Playwright's text engines read it: text nodes and child elements in order, an open shadow root's after. */
@@ -589,58 +651,6 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
     }
     if (el.shadowRoot !== null && matcher(elementText(el.shadowRoot))) return 'selfAndChildren';
     return 'self';
-  };
-  /** A text selector's body as Playwright's `createTextMatcher` reads it. */
-  const textMatcher = (body: string, internal: boolean): { readonly matcher: TextMatcher; readonly kind: 'regex' | 'strict' | 'lax' } => {
-    if (body[0] === '/' && body.lastIndexOf('/') > 0) {
-      const slash = body.lastIndexOf('/');
-      let re: RegExp;
-      try {
-        re = new RegExp(body.substring(1, slash), body.substring(slash + 1));
-      } catch (error) {
-        throw invalid(`${body} is not a valid regular expression: ${error instanceof Error ? error.message : String(error)}`);
-      }
-      return {
-        kind: 'regex',
-        matcher: (text) => {
-          re.lastIndex = 0;
-          return re.test(text.full);
-        },
-      };
-    }
-    const unquote = (text: string): string => {
-      if (!internal) return unquoteCss(text);
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(text);
-      } catch {
-        throw invalid(`malformed text selector: ${body}`);
-      }
-      if (typeof parsed !== 'string') throw invalid(`malformed text selector: ${body}`);
-      return parsed;
-    };
-    let text = body;
-    let strict = false;
-    if (text.length > 1 && text[0] === '"' && text[text.length - 1] === '"') {
-      text = unquote(text);
-      strict = true;
-    } else if (internal && text.length > 2 && text[0] === '"' && text[text.length - 2] === '"' && (text[text.length - 1] === 'i' || text[text.length - 1] === 's')) {
-      strict = text[text.length - 1] === 's';
-      text = unquote(text.substring(0, text.length - 1));
-    } else if (text.length > 1 && text[0] === "'" && text[text.length - 1] === "'") {
-      text = unquote(text);
-      strict = true;
-    }
-    const wanted = normalizeWhiteSpace(text);
-    if (strict) {
-      if (internal) return { kind: 'strict', matcher: (value) => value.normalized === wanted };
-      return {
-        kind: 'strict',
-        matcher: (value) => (wanted === '' && value.immediate.length === 0) || value.immediate.some((piece) => normalizeWhiteSpace(piece) === wanted),
-      };
-    }
-    const lower = wanted.toLowerCase();
-    return { kind: 'lax', matcher: (value) => value.normalized.toLowerCase().indexOf(lower) !== -1 };
   };
 
   /** Whether a text node paints: its range has a box. */
@@ -736,12 +746,29 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
       const previous = el === context.scope ? null : el.previousElementSibling;
       matched = previous !== null && matchesCompound(previous, compound, context) && matchesBefore(previous, complex, index - 1, context, memo);
     } else if (relation === '~') {
+      const trail: Element[] = [];
       for (let previous = el === context.scope ? null : el.previousElementSibling; previous !== null; previous = previous.previousElementSibling) {
         if (matchesCompound(previous, compound, context) && matchesBefore(previous, complex, index - 1, context, memo)) {
           matched = true;
           break;
         }
         if (previous === context.scope) break;
+        const known = memo?.get(previous)?.get(index);
+        if (known !== undefined) {
+          matched = known;
+          break;
+        }
+        trail.push(previous);
+      }
+      if (memo !== undefined) {
+        for (const node of trail) {
+          let perNode = memo.get(node);
+          if (perNode === undefined) {
+            perNode = new Map<number, boolean>();
+            memo.set(node, perNode);
+          }
+          perNode.set(index, matched);
+        }
       }
     } else {
       for (let parent = parentOf(el, context); parent !== null; parent = parentOf(parent, context)) {
@@ -765,11 +792,13 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
   const widen = (scope: Document | Element): Element | null =>
     scope.nodeType === 1 ? (scope as Element).parentElement ?? ((scope as Element).parentNode as ShadowRoot | null)?.host ?? null : null;
 
+  const needsMemo = (complex: Complex): boolean => complex.length > 2 || complex.some((compound, idx) => idx > 0 && (compound.combinator === '' || compound.combinator === '~'));
+
   /** Whether `el` matches one complex selector in the context, as Playwright's evaluator `matches` does: `:scope` in it can match the scope itself. */
   const matchesComplex = (el: Element, complex: Complex, context: Context): boolean => {
     const widened = hasScopeClause(complex) ? widen(context.scope) : null;
     const inner: Context = widened === null ? context : { ...context, scope: widened };
-    const memo = complex.length > 2 ? new Map<Element, Map<number, boolean>>() : undefined;
+    const memo = needsMemo(complex) ? new Map<Element, Map<number, boolean>>() : undefined;
     return matchesCompound(el, complex[complex.length - 1]!, inner) && matchesBefore(el, complex, complex.length - 2, inner, memo);
   };
 
@@ -836,7 +865,7 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
   const queryIn = (outer: Context, complex: Complex): Element[] => {
     const widened = hasScopeClause(complex) ? widen(outer.scope) : null;
     const context: Context = widened === null ? outer : { ...outer, scope: widened };
-    const memo = complex.length > 2 ? new Map<Element, Map<number, boolean>>() : undefined;
+    const memo = needsMemo(complex) ? new Map<Element, Map<number, boolean>>() : undefined;
     return candidatesOf(context, complex[complex.length - 1]!).filter((el) => matchesBefore(el, complex, complex.length - 2, context, memo));
   };
 
@@ -850,10 +879,11 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
 
   const queryXPath = (scope: Document | Element, body: string): Element[] => {
     const expression = body.startsWith('/') && scope.nodeType !== 9 ? `.${body}` : body;
-    const document = scope.ownerDocument ?? (scope as Document);
+    const doc = scope.ownerDocument ?? (scope as Document);
+    const evalXPath = typeof Document !== 'undefined' && doc instanceof Document ? Document.prototype.evaluate : doc.evaluate;
     let result: XPathResult;
     try {
-      result = document.evaluate(expression, scope, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+      result = evalXPath.call(doc, expression, scope, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
     } catch (error) {
       throw invalid(`${JSON.stringify(body)} is not a valid XPath expression: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -865,8 +895,8 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
     return found;
   };
 
-  const queryText = (scope: Document | Element, body: string, pierce: boolean, internal: boolean): Element[] => {
-    const { matcher, kind } = textMatcher(body, internal);
+  const queryText = (scope: Document | Element, compiled: NonNullable<Part['text']>, pierce: boolean, internal: boolean): Element[] => {
+    const { matcher, kind } = compiled;
     const found: Element[] = [];
     let outside: Element | null = null;
     const append = (el: Element): void => {
@@ -891,9 +921,9 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
       case 'xpath':
         return queryXPath(at, part.body);
       case 'text':
-        return queryText(at, part.body, !light, false);
+        return queryText(at, part.text!, !light, false);
       case 'internal:text':
-        return queryText(at, part.body, true, true);
+        return queryText(at, part.text!, true, true);
       case 'id':
       case 'data-testid':
       case 'data-test-id':
@@ -902,7 +932,7 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
       case 'internal:has-text':
       case 'internal:has-not-text': {
         if (at.nodeType !== 1) return [];
-        const matched = !skipsText(at as Element) && textMatcher(part.body, true).matcher(elementText(at as Element));
+        const matched = !skipsText(at as Element) && part.text!.matcher(elementText(at as Element));
         return matched === (engine === 'internal:has-text') ? [at as Element] : [];
       }
       case 'visible':

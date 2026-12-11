@@ -805,7 +805,7 @@ describe('locateInTab', () => {
     }
   });
 
-  it('bounds scoped selector queries in a frame by the frame read deadline and stops after cancellation', async () => {
+  it('stops sending follow-up scoped selector queries once the locate is no longer live', async () => {
     let queryCalls = 0;
     let releaseFirst: (() => void) | undefined;
     let receive: (message: string) => void = () => undefined;
@@ -857,5 +857,154 @@ describe('locateInTab', () => {
     await expect(pending).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
     await new Promise((resolve) => setImmediate(resolve));
     expect(queryCalls).toBe(1);
+  });
+
+  it('bounds a pending scoped selector query in a child frame by the 3-second frame deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setImmediate', 'Date'] });
+    try {
+      let receive: (message: string) => void = () => undefined;
+      const topMeta = {
+        nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'iframe', ...IFRAME, frameSelector: '#f', frame: 0 })],
+        ids: ['1', '2'],
+        truncated: false,
+        href: 'http://localhost/',
+        title: '',
+        baseURI: 'http://localhost/',
+        viewport: { width: 800, height: 600 },
+        selected: { '#f': ['2'] },
+        counts: { '#f': 1 },
+        invalid: {},
+      };
+      const frameMeta = {
+        nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'list' })],
+        ids: ['3', '4'],
+        truncated: false,
+        href: 'http://localhost/frame',
+        title: '',
+        baseURI: 'http://localhost/frame',
+        viewport: { width: 300, height: 150 },
+        selected: { ul: ['4'] },
+        counts: { ul: 1 },
+        invalid: {},
+      };
+      const transport: BidiTransport = {
+        send: (message) => {
+          const { id, params } = JSON.parse(message) as { id: number; params: { target: { context: string }; arguments?: { value: string }[] } };
+          if (params.arguments === undefined) {
+            queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result: { type: 'success', realm: 'r', result: { type: 'object', handle: `lib-${params.target.context}` } } })));
+            return;
+          }
+          if (params.arguments[0]?.value === 'queryWithin') return;
+          const meta = params.target.context === 'top' ? topMeta : frameMeta;
+          const windows = params.target.context === 'top' ? [{ type: 'window', value: { context: 'frame-1' } }] : [];
+          queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result: { type: 'success', realm: 'r', result: { type: 'array', value: [{ type: 'string', value: JSON.stringify(meta) }, ...windows] } } })));
+        },
+        onMessage: (handler) => {
+          receive = handler;
+        },
+        onClose: () => undefined,
+        close: () => undefined,
+      };
+      const expr: LocatorExpression = {
+        kind: 'custom',
+        type: 'frame',
+        value: '#f',
+        source: { kind: 'custom', type: 'selector', value: 'li', scope: { kind: 'custom', type: 'selector', value: 'ul' } },
+      };
+      const pending = locateInTab(new Tab(new BidiConnection(transport), 'top'), readContext(), expr, Date.now() + 15_000);
+      let settled = false;
+      void pending.then(
+        () => (settled = true),
+        () => (settled = true),
+      );
+      await vi.advanceTimersByTimeAsync(2_900);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(200);
+      await expect(pending).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not send queryWithin after a stale-handle library reinstall finishes past the frame deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setImmediate', 'Date'] });
+    try {
+      let receive: (message: string) => void = () => undefined;
+      let querySent = 0;
+      let releaseReinstall: (() => void) | undefined;
+      let frameInstalls = 0;
+      const topMeta = {
+        nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'iframe', ...IFRAME, frameSelector: '#f', frame: 0 })],
+        ids: ['1', '2'],
+        truncated: false,
+        href: 'http://localhost/',
+        title: '',
+        baseURI: 'http://localhost/',
+        viewport: { width: 800, height: 600 },
+        selected: { '#f': ['2'] },
+        counts: { '#f': 1 },
+        invalid: {},
+      };
+      const frameMeta = {
+        nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'list' })],
+        ids: ['3', '4'],
+        truncated: false,
+        href: 'http://localhost/frame',
+        title: '',
+        baseURI: 'http://localhost/frame',
+        viewport: { width: 300, height: 150 },
+        selected: { ul: ['4'] },
+        counts: { ul: 1 },
+        invalid: {},
+      };
+      const transport: BidiTransport = {
+        send: (message) => {
+          const { id, params } = JSON.parse(message) as { id: number; params: { target: { context: string }; arguments?: { value: string }[] } };
+          if (params.arguments === undefined) {
+            if (params.target.context === 'frame-1') {
+              frameInstalls += 1;
+              if (frameInstalls === 2) {
+                releaseReinstall = () => receive(JSON.stringify({ type: 'success', id, result: { type: 'success', realm: 'r', result: { type: 'object', handle: 'lib-frame-2' } } }));
+                return;
+              }
+            }
+            queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result: { type: 'success', realm: 'r', result: { type: 'object', handle: `lib-${params.target.context}` } } })));
+            return;
+          }
+          if (params.arguments[0]?.value === 'queryWithin') {
+            querySent += 1;
+            if (querySent === 1) {
+              queueMicrotask(() => receive(JSON.stringify({ type: 'error', id, error: 'no such handle', message: 'Handle is gone' })));
+            }
+            return;
+          }
+          const meta = params.target.context === 'top' ? topMeta : frameMeta;
+          const windows = params.target.context === 'top' ? [{ type: 'window', value: { context: 'frame-1' } }] : [];
+          queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result: { type: 'success', realm: 'r', result: { type: 'array', value: [{ type: 'string', value: JSON.stringify(meta) }, ...windows] } } })));
+        },
+        onMessage: (handler) => {
+          receive = handler;
+        },
+        onClose: () => undefined,
+        close: () => undefined,
+      };
+      const expr: LocatorExpression = {
+        kind: 'custom',
+        type: 'frame',
+        value: '#f',
+        source: { kind: 'custom', type: 'selector', value: 'li', scope: { kind: 'custom', type: 'selector', value: 'ul' } },
+      };
+      const pending = locateInTab(new Tab(new BidiConnection(transport), 'top'), readContext(), expr, Date.now() + 15_000);
+      const outcome = expect(pending).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+      await vi.advanceTimersByTimeAsync(3_100);
+      await outcome;
+      expect(querySent).toBe(1);
+      // Reinstall finishes after the frame deadline: callFunction must not send a second queryWithin.
+      releaseReinstall?.();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(querySent).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

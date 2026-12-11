@@ -26,6 +26,7 @@ import {
   type TextPattern,
 } from '@e2e-dev/core/engine';
 import { frameGone, stale, unsupported } from './errors.ts';
+import { withInputWindow } from './input-window.ts';
 import { assembleTree, SECURE_FIELD_SELECTOR, type FrameChild } from '@e2e-dev/dom';
 import { pageCall, pageRead, type ReadAnswer, type ReadOptions, type ScopedMatches } from './page-lib.ts';
 import { MAX_FRAME_DEPTH, ROOT_ID, type Tab } from './tab.ts';
@@ -75,6 +76,8 @@ interface Captured {
   readonly labels: Map<string, readonly string[]>;
   /** With `Walk.labels`, each labelled node's labels in Playwright's label precedence (`ReadAnswer.labels`), for a label query for a pattern. */
   readonly patternLabels: Map<string, readonly string[]>;
+  /** How many pinned unread elements were kept across every document read in this capture. */
+  readonly keptPinned: number;
 }
 
 /** The ids of the nodes Playwright's role selector reads as hidden, and as `mixed` checked or pressed. */
@@ -119,6 +122,8 @@ function isReadTimeout(cause: unknown): boolean {
 
 /** `pending`, or a read timeout once `deadline` (epoch ms) passed. */
 function by<T>(pending: Promise<T>, deadline: number, message: string): Promise<T> {
+  // Suppress a late rejection after the timeout wins the race (e.g. a window check rejecting after an install finishes late).
+  void pending.catch(() => undefined);
   return withTimeout(pending, Math.max(1, deadline - Date.now()), () => readTimeout(message));
 }
 
@@ -135,10 +140,19 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
         ? { kind: 'tree', maxNodes: budget, idSeed: walk.context.reserveIds(budget), nameLimit: OBSERVED_NAME_LIMIT, textLimit: OBSERVED_TEXT_LIMIT }
         : { kind: 'all', maxNodes: budget, idSeed: walk.context.reserveIds(budget) },
   };
+  const readMessage = framePath.length === 0 ? 'the page did not answer the read in time' : 'a frame did not answer the read in time';
   const answer = await by(
-    pageRead(walk.tab.connection, browsingContext, options, walk.selectors, walk.roles === true, walk.labels === true, walk.keepPinned === true),
+    withInputWindow(
+      {
+        check: () => {
+          if (!isLive() || Date.now() >= documentDeadline) throw readTimeout(readMessage);
+        },
+        hold: () => () => undefined,
+      },
+      () => pageRead(walk.tab.connection, browsingContext, options, walk.selectors, walk.roles === true, walk.labels === true, walk.keepPinned === true),
+    ),
     documentDeadline,
-    framePath.length === 0 ? 'the page did not answer the read in time' : 'a frame did not answer the read in time',
+    readMessage,
   );
   const invalid = Object.entries(answer.invalid)[0];
   if (invalid !== undefined) throw selectorError(invalid[0], invalid[1]);
@@ -169,6 +183,7 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
   const frameContexts = new Map<string, string>();
   let nodeCount = nodes.length;
   let truncated = answer.truncated;
+  let keptPinned = answer.keptPinned ?? 0;
   const children = new Map<number, FrameChild>();
   for (let index = 0; index < nodes.length; index += 1) {
     const raw = nodes[index]!;
@@ -216,6 +231,7 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
     for (const [id, document] of read.frameContexts) frameContexts.set(id, document);
     nodeCount += read.nodeCount;
     truncated ||= read.truncated;
+    keptPinned += read.keptPinned;
     // A frame under aria-hidden is out of the accessibility tree with everything in it.
     for (const id of raw.ariaHidden === true ? read.documentOf.keys() : read.ariaHidden) ariaHidden.add(id);
     for (const key of ['hidden', 'mixedChecked', 'mixedPressed'] as const) for (const id of read.roles[key]) roles[key].add(id);
@@ -227,7 +243,7 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
       selected.set(selector, into);
     }
   }
-  return { tree: assembleTree(nodes, ids, framePath, children), nodeCount, truncated, answer, selected, ariaHidden, documentOf, frameContexts, roles, labels, patternLabels };
+  return { tree: assembleTree(nodes, ids, framePath, children), nodeCount, truncated, answer, selected, ariaHidden, documentOf, frameContexts, roles, labels, patternLabels, keptPinned };
 }
 
 /**
@@ -469,9 +485,6 @@ class NeedsRefresh extends Error {
   }
 }
 
-/** How many refresh reads one locate may perform for nested scoped unread elements before treating the mismatch as stale. */
-const MAX_UNREAD_REFRESHES = 4;
-
 /** Searches `selector` from each of `scopes`, the ids of elements a read stamped, in one document: the ids of its matches. */
 type ScopedSearch = (browsingContext: string, selector: string, scopes: readonly string[]) => Promise<ReadonlySet<string>>;
 
@@ -508,16 +521,26 @@ function scopedSearch(
     const callDeadline = Math.min(deadline, Date.now() + (top ? DOCUMENT_READ_MS : FRAME_READ_MS));
     const toPage = (id: string): string => (top && id === ROOT_ID ? (tab.rootPageId ?? id) : id);
     let answers: readonly ScopedMatches[];
+    const callMessage = top ? 'the page did not answer the scoped selector query in time' : 'a frame did not answer the scoped selector query in time';
     try {
       answers = await by(
-        pageCall(
-          tab.connection,
-          browsingContext,
-          'queryWithin',
-          batch.map(({ selector, scopes }) => [selector, scopes.map(toPage)] as const),
+        withInputWindow(
+          {
+            check: () => {
+              if (!isLive() || Date.now() >= callDeadline) throw readTimeout(callMessage);
+            },
+            hold: () => () => undefined,
+          },
+          () =>
+            pageCall(
+              tab.connection,
+              browsingContext,
+              'queryWithin',
+              batch.map(({ selector, scopes }) => [selector, scopes.map(toPage)] as const),
+            ),
         ),
         callDeadline,
-        top ? 'the page did not answer the scoped selector query in time' : 'a frame did not answer the scoped selector query in time',
+        callMessage,
       );
     } catch (cause) {
       const error = cause instanceof BidiClosedError || !(cause instanceof Error) || !/detached/i.test(cause.message) ? cause : stale('an element the selector searches from left the page', cause);
@@ -534,7 +557,7 @@ function scopedSearch(
       if (answer === undefined) each.reject(stale('the page answered the scoped selector queries in part'));
       else if (answer.invalid !== undefined) each.reject(selectorError(each.selector, answer.invalid));
       else if (answer.unlisted > 0) each.reject(stale('the page changed between the read and the scoped selector query'));
-      else if ((answer.unread ?? 0) > 0) each.reject(new NeedsRefresh());
+      else if ((answer.unread ?? 0) > 0) each.reject((answer.pinnedNew ?? 0) > 0 ? new NeedsRefresh() : stale('the page changed between the read and the scoped selector query'));
       else {
         const normalized = answer.ids.map((id) => (top && id === tab.rootPageId ? ROOT_ID : id));
         if (normalized.some((id) => !hasCaptured(browsingContext, id))) {
@@ -708,8 +731,13 @@ export async function locateInTab(
   const selectors = [...readSelectors(expression, new Set())];
   const roles = anyPart(expression, isRoleQuery);
   const labels = anyPart(expression, isLabelPatternQuery);
+  let previousKept = 0;
   for (let refresh = 0; ; refresh += 1) {
     const read = await capture({ tab, context, mode: 'all', enterFrames: framed, selectors, roles, labels, deadline, live: isLive, keepPinned: refresh > 0 }, tab.context, [], LOCATE_ID_BLOCK);
+    if (refresh > 0 && read.keptPinned <= previousKept) {
+      throw stale('the page changed between the read and the scoped selector query');
+    }
+    previousKept = read.keptPinned;
     const byId = new Map<string, SemanticNode>();
     const index = (node: SemanticNode): void => {
       byId.set(node.ref.id, node);
@@ -979,7 +1007,7 @@ export async function locateInTab(
     try {
       resolved = anyPart(expression, needsRewrite) ? await rewrite(expression, tab.context) : expression;
     } catch (cause) {
-      if (cause instanceof NeedsRefresh && refresh < MAX_UNREAD_REFRESHES && isLive()) continue;
+      if (cause instanceof NeedsRefresh && isLive()) continue;
       if (cause instanceof NeedsRefresh) throw stale('the page changed between the read and the scoped selector query');
       throw cause;
     }
