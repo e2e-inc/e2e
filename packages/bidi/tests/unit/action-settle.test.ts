@@ -1,3 +1,4 @@
+import { EngineError } from '@e2e-dev/core/engine';
 import { describe, expect, it } from 'vitest';
 import { NavigationWatch } from '../../src/action-settle.ts';
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
@@ -109,5 +110,18 @@ describe('the wait after an agent action', () => {
     const settled = watch.settle('tab', since, 10, 5_000, stop.signal);
     stop.abort();
     await expect(settled).rejects.toMatchObject({ code: expect.any(String) });
+  });
+
+  it('resolves cleanly when the signal aborts at the call deadline after input already landed', async () => {
+    const { watch, emit } = await watched();
+    const since = watch.mark();
+    emit('browsingContext.navigationStarted', navigation('tab', 'n1'));
+    const deadline = new AbortController();
+    const settled = watch.settle('tab', since, 10, 5_000, deadline.signal);
+    deadline.abort(new EngineError('OPERATION_TIMEOUT', 'the operation exceeded its 100ms budget', { retryable: false }));
+    await expect(settled).resolves.toBeUndefined();
+
+    // Also resolves immediately when the deadline already expired before settle began.
+    await expect(watch.settle('tab', since, 10, 5_000, deadline.signal)).resolves.toBeUndefined();
   });
 });

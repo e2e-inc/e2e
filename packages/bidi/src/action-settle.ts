@@ -8,7 +8,7 @@
  * `@e2e-dev/web` waits for `domcontentloaded` before it reads a page.
  */
 
-import { sleep } from '@e2e-dev/core/engine';
+import { isTimeoutReason, sleep } from '@e2e-dev/core/engine';
 import type { BidiConnection } from './protocol/connection.ts';
 
 /** The longest the engine waits for a navigation's DOM, as web's observation settle. */
@@ -63,18 +63,25 @@ export class NavigationWatch {
   /**
    * Waits up to `graceMs` for a navigation of `context` that started after
    * `since`, then for each such navigation's DOM, until the latest one is
-   * parsed or `limitMs` passed. Resolves early once nothing is pending;
-   * rejects only when `signal` aborts.
+   * parsed or `limitMs` passed. Resolves early once nothing is pending or when
+   * `signal` aborts at the call's deadline (input already committed); rejects
+   * only on caller cancellation.
    */
   async settle(context: string, since: number, graceMs: number, limitMs: number, signal: AbortSignal): Promise<void> {
+    if (signal.aborted) {
+      if (isTimeoutReason(signal.reason)) return;
+      await sleep(0, signal);
+    }
     const deadline = Date.now() + Math.min(limitMs, DOM_WAIT_MS + graceMs);
     if (!this.startedSince(context, since)) await this.startWithin(context, since, Math.min(graceMs, deadline - Date.now()), signal);
     for (;;) {
+      if (signal.aborted && isTimeoutReason(signal.reason)) return;
       const started = this.latest.get(context);
       if (started === undefined || started.sequence <= since) return;
       const left = deadline - Date.now();
       if (left <= 0) return;
       await raced(started.done, left, signal);
+      if (signal.aborted && isTimeoutReason(signal.reason)) return;
       if (this.latest.get(context) === started) return;
     }
   }
@@ -112,10 +119,13 @@ export class NavigationWatch {
   }
 }
 
-/** Resolves when `pending` does or after `ms`, whichever comes first; rejects when `signal` aborts. */
+/** Resolves when `pending` does, after `ms`, or when `signal` aborts with a deadline timeout; rejects on caller cancellation. */
 async function raced(pending: Promise<void>, ms: number, signal: AbortSignal): Promise<void> {
-  // An abort before the wait fires no listener: it fails at once, as one during the wait does.
-  if (signal.aborted) await sleep(0, signal);
+  // An abort before the wait fires no listener: resolve on deadline timeout, reject on caller cancellation.
+  if (signal.aborted) {
+    if (isTimeoutReason(signal.reason)) return;
+    await sleep(0, signal);
+  }
   const stop = new AbortController();
   const onAbort = (): void => {
     stop.abort(signal.reason);
@@ -123,8 +133,8 @@ async function raced(pending: Promise<void>, ms: number, signal: AbortSignal): P
   signal.addEventListener('abort', onAbort, { once: true });
   try {
     await Promise.race([pending, sleep(ms, stop.signal).catch(() => undefined)]);
-    // Rejects with the engine's own cancellation error, as the fixed pause did.
-    if (signal.aborted) await sleep(0, signal);
+    // Rejects with the engine's own cancellation error on caller cancellation, never on a call-deadline timeout after committed input.
+    if (signal.aborted && !isTimeoutReason(signal.reason)) await sleep(0, signal);
   } finally {
     stop.abort();
     signal.removeEventListener('abort', onAbort);

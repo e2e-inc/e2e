@@ -1,7 +1,7 @@
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { EngineStepFactory } from '@e2e-dev/core/engine';
+import { EngineError, type EngineStepFactory } from '@e2e-dev/core/engine';
 import { createBrowser } from '../../src/browser.ts';
 import { bidi } from '../../src/engine.ts';
 import { launchBrowser } from '../../src/launch/launch.ts';
@@ -373,6 +373,26 @@ describe('BidiSurface budgets', () => {
     stalled.resolve({ result: {} });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(fake.calls('browsingContext.setViewport')).toHaveLength(before + 1);
+  });
+
+  it('does not fail a committed agent action when the call deadline expires during navigation settle', async () => {
+    const fake = fakeBrowser();
+    const worker = await startedWorker(fake, { settle: 50 });
+    const surface = await worker.openSurface(listening());
+    const tab = surface.shownTab()!;
+    const controller = new AbortController();
+    fake.answers.set('input.performActions', () => {
+      fake.emit('browsingContext.navigationStarted', { context: tab.context, navigation: 'n1', timestamp: 0, url: 'http://app/next' });
+      return { result: {} };
+    });
+    const originalSettle = worker.navigations.settle.bind(worker.navigations);
+    vi.spyOn(worker.navigations, 'settle').mockImplementation((...args) => {
+      const pending = originalSettle(...args);
+      controller.abort(new EngineError('OPERATION_TIMEOUT', 'the operation exceeded its 200ms budget', { retryable: false }));
+      return pending;
+    });
+    await expect(surface.performAt({ x: 10, y: 10 }, { kind: 'tap' }, { signal: controller.signal, timeoutMs: 200, origin: 'agent' })).resolves.toBeUndefined();
+    await surface.dispose(cleanup);
   });
 });
 

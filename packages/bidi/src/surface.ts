@@ -581,7 +581,7 @@ export class BidiSurface implements EngineDisposable {
     const began = Date.now();
     await withBudget(call, label, (budget) => tab.exclusive(() => this.worker.foreground.hold(tab, () => this.worker.sharesFront(), budget, () => this.tabs.shown, () => input(budget))));
     if (call.origin === 'agent' && this.worker.options.settleMs > 0) {
-      await this.worker.navigations.settle(tab.context, since, this.worker.options.settleMs, call.timeoutMs - (Date.now() - began), call.signal);
+      await this.worker.navigations.settle(tab.context, since, this.worker.options.settleMs, Math.max(0, call.timeoutMs - (Date.now() - began)), call.signal);
     }
     await this.traceScreen(tab);
   }
