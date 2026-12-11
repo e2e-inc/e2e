@@ -47,8 +47,6 @@ export default {
 } satisfies E2EConfig;
 ```
 
-The [BiDi engine](/bidi) takes it too, as `bidi({ browser: kernel() })`, with no `@e2e-dev/web` installed. Available from `@e2e-dev/kernel` 0.3.0.
-
 Set `KERNEL_API_KEY` in the environment that `e2e run` starts in, such as a
 CI secret. `workers` sets how many browsers run at the same time.
 
