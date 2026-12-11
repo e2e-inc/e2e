@@ -162,6 +162,47 @@ describe('BidiSurface handles', () => {
     expect(surface.openTabs().map((tab) => tab.context)).toEqual(['tab2', 'mine']);
   });
 
+  it('keeps the opener chain of a popup whose opener closed while the engine opened a tab', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    const popup = (context: string, opener: string): Record<string, unknown> => ({ context, parent: null, url: 'about:blank', userContext: 'uc1', children: null, clientWindow: 'w', originalOpener: opener });
+    fake.emit('browsingContext.contextCreated', popup('first', 'tab2'));
+    const tabOf = (context: string) => surface.openTabs().find((tab) => tab.context === context)!;
+    await vi.waitFor(() => expect(surface.openTabs().map((tab) => tab.context)).toContain('first'));
+    await surface.showTab(tabOf('first'), operation());
+    const created = deferred<Answer>();
+    fake.answers.set('browsingContext.create', () => created.promise);
+    const opening = surface.openTab(operation());
+    await vi.waitFor(() => expect(fake.calls('browsingContext.create')).toHaveLength(2));
+    fake.emit('browsingContext.contextCreated', popup('second', 'first'));
+    fake.emit('browsingContext.contextDestroyed', popup('first', 'tab2'));
+    created.resolve({ result: { context: 'mine' } });
+    await opening;
+    await surface.showTab(tabOf('second'), operation());
+    fake.emit('browsingContext.contextDestroyed', popup('second', 'first'));
+    // The closed opener's own opener, not the tab shown most recently before the popup.
+    await vi.waitFor(() => expect(surface.shownTab()!.context).toBe('tab2'));
+  });
+
+  it('keeps the opener of a popup opened by another popup while the engine opened a tab', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    const popup = (context: string, opener: string): Record<string, unknown> => ({ context, parent: null, url: 'about:blank', userContext: 'uc1', children: null, clientWindow: 'w', originalOpener: opener });
+    const tabOf = (context: string) => surface.openTabs().find((tab) => tab.context === context)!;
+    const created = deferred<Answer>();
+    fake.answers.set('browsingContext.create', () => created.promise);
+    const opening = surface.openTab(operation());
+    await vi.waitFor(() => expect(fake.calls('browsingContext.create')).toHaveLength(2));
+    fake.emit('browsingContext.contextCreated', popup('first', 'tab2'));
+    fake.emit('browsingContext.contextCreated', popup('second', 'first'));
+    created.resolve({ result: { context: 'mine' } });
+    await opening;
+    await surface.showTab(tabOf('second'), operation());
+    fake.emit('browsingContext.contextDestroyed', popup('second', 'first'));
+    // The popup that opened it, which was still held when the nested one was created.
+    await vi.waitFor(() => expect(surface.shownTab()!.context).toBe('first'));
+  });
+
   it('runs two handles side by side on one browser, each with its own user context, tabs, and events', async () => {
     const fake = fakeBrowser();
     const worker = await startedWorker(fake);
@@ -420,5 +461,105 @@ describe('bidi().doctor', () => {
     expect(headless?.message).toContain('headless shell');
     const [headed] = await engine.doctor!(doctorOptions(true));
     expect(headed?.message).not.toContain('headless shell');
+  });
+});
+
+describe('BidiSurface dialogs on reads', () => {
+  /** A surface whose tab opened an alert nothing answered. */
+  async function withUnansweredDialog(): Promise<BidiSurface> {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    fake.emit('browsingContext.userPromptOpened', { context: 'tab2', type: 'alert', message: 'Saved', handler: 'dismiss', userContext: 'uc1' });
+    await vi.waitFor(() => expect(fake.calls('browsingContext.handleUserPrompt')).toHaveLength(1));
+    return surface;
+  }
+
+  it('fails the observation after a dialog nothing answered, as the web engine does', async () => {
+    const surface = await withUnansweredDialog();
+    await expect(surface.observe({}, operation())).rejects.toThrow(/unhandled alert dialog/);
+  });
+
+  it('fails a style read, a viewport measure, and a screenshot after a dialog nothing answered', async () => {
+    const style = await withUnansweredDialog();
+    await expect(style.readStyle({ id: 'n1', revision: 'r' }, ['color'], operation())).rejects.toThrow(/unhandled alert dialog/);
+    const viewport = await withUnansweredDialog();
+    await expect(viewport.measureViewportIntersection({ id: 'n1', revision: 'r' }, operation())).rejects.toThrow(/unhandled alert dialog/);
+    const shot = await withUnansweredDialog();
+    await expect(shot.screenshot({}, operation())).rejects.toThrow(/unhandled alert dialog/);
+  });
+});
+
+describe('BidiSurface trace and evaluate', () => {
+  /** A page whose read answers one document node, and whose user agent is `UA/1`. */
+  function readablePage(fake: ReturnType<typeof fakeBrowser>): void {
+    const meta = {
+      nodes: [{ parent: -1, role: 'document', name: null, labels: null, text: null, value: null, selection: null, inputPurpose: 'none', states: { checked: null, disabled: false, selected: null, expanded: null, pressed: null, focused: false, hidden: false, secure: false, readonly: null, empty: null }, level: null, attributes: {}, testId: null, rect: { x: 0, y: 0, width: 800, height: 600 }, origin: null }],
+      ids: ['1'],
+      truncated: false,
+      href: 'http://localhost/',
+      title: '',
+      baseURI: 'http://localhost/',
+      viewport: { width: 800, height: 600 },
+      selected: {},
+      invalid: {},
+    };
+    fake.answers.set('script.callFunction', (params) => {
+      const args = params['arguments'] as { value?: unknown }[] | undefined;
+      if (args === undefined) return { result: { type: 'success', realm: 'r', result: { type: 'undefined' } } };
+      if (args.length === 1) return { result: { type: 'success', realm: 'r', result: { type: 'string', value: JSON.stringify({ ok: true, value: 1 }) } } };
+      return { result: { type: 'success', realm: 'r', result: { type: 'array', value: [{ type: 'string', value: JSON.stringify(meta) }] } } };
+    });
+    fake.answers.set('script.evaluate', () => ({ result: { type: 'success', realm: 'r', result: { type: 'string', value: 'UA/1' } } }));
+  }
+
+  it('hands the trace the screen after navigate, back, resize, focusScreen, and closeScreen', async () => {
+    const fake = fakeBrowser();
+    readablePage(fake);
+    const heard: Heard = { events: [], errors: [] };
+    const surface = await started(fake, {}, listening(heard, { traced: true }));
+    const snapshots = () => heard.events.filter((each) => each.type === 'snapshot');
+    await surface.navigate('http://localhost/', 'complete', operation(), 'navigation');
+    expect(snapshots()).toHaveLength(1);
+    await surface.resize({ width: 640, height: 480 }, operation());
+    expect(snapshots()).toHaveLength(2);
+    const second = await surface.openScreen(operation());
+    await surface.focusScreen(second.id, operation());
+    expect(snapshots()).toHaveLength(3);
+    await surface.closeScreen(second.id, operation());
+    expect(snapshots()).toHaveLength(4);
+    // `back` traces the screen once history moved.
+    const original = fake.answers.get('script.callFunction')!;
+    fake.answers.set('script.callFunction', (params) => {
+      const target = params['target'];
+      const sandbox = typeof target === 'object' && target !== null && 'sandbox' in target ? target.sandbox : undefined;
+      if (sandbox !== undefined) {
+        const declaration = String(params['functionDeclaration']);
+        return declaration.includes('popstate')
+          ? { result: { type: 'success', realm: 'r', result: { type: 'undefined' } } }
+          : { result: { type: 'success', realm: 'r', result: { type: 'string', value: 'complete' } } };
+      }
+      const args = params['arguments'] as { value?: unknown }[] | undefined;
+      if (args?.[0]?.value === 'readyState') return { result: { type: 'success', realm: 'r', result: { type: 'string', value: JSON.stringify('complete') } } };
+      return original(params);
+    });
+    await surface.back(operation());
+    expect(snapshots()).toHaveLength(5);
+  });
+
+  it("includes the page's user agent in info(), and falls back to the browser alone when unavailable", async () => {
+    const fake = fakeBrowser();
+    readablePage(fake);
+    const surface = await started(fake);
+    expect(await surface.info(operation())).toEqual({ browser: 'chromium 1', 'user agent': 'UA/1' });
+    fake.answers.set('script.evaluate', () => ({ error: 'unknown error' }));
+    expect(await surface.info(operation())).toEqual({ browser: 'chromium 1' });
+  });
+
+  it('sends userActivation: false for evaluate, matching the web engine', async () => {
+    const fake = fakeBrowser();
+    readablePage(fake);
+    const surface = await started(fake);
+    await surface.evaluate(surface.shownTab()!, '(x) => x', { type: 'number', value: 1 }, operation(), 'context.evaluate');
+    expect(fake.calls('script.callFunction').at(-1)?.params).toMatchObject({ userActivation: false });
   });
 });

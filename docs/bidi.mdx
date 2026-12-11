@@ -122,8 +122,9 @@ members below.
 | Matchers | `expect(context).toHaveURL`, `toHaveTitle`, `toHaveClass` |
 
 Sessions work too: a setup test's `session.save()` keeps the user context's
-cookies and each open origin's `localStorage`, and a restore replaces them.
-See [Authentication](/authentication).
+cookies and the `localStorage` and IndexedDB of every origin its tabs and
+frames loaded, and a restore replaces them. See
+[Authentication](/authentication).
 
 ### Not supported yet
 

@@ -82,7 +82,7 @@ describe('page library', () => {
       close: () => undefined,
     };
     await installPreloadScripts(new BidiConnection(transport), 'user');
-    expect(declarations).toHaveLength(READER_INIT_SCRIPTS.length);
+    expect(declarations).toHaveLength(READER_INIT_SCRIPTS.length + 1);
 
     class Element {
       attachShadow(init: { mode: string }): { mode: string } {

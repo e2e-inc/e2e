@@ -263,7 +263,7 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
           this.owner(info.parent)?.frameCreated(info.parent, info.context);
           return;
         }
-        for (const handle of this.handles) handle.tabCreated({ context: info.context, url: info.url, userContext: info.userContext });
+        for (const handle of this.handles) handle.tabCreated({ context: info.context, url: info.url, userContext: info.userContext, originalOpener: info.originalOpener ?? undefined });
       }),
       connection.on('browsingContext.contextDestroyed', (info) => {
         for (const handle of this.handles) handle.contextDestroyed(info.context);
@@ -279,7 +279,7 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
         });
       }),
       connection.on('browsingContext.navigationStarted', (info) => {
-        this.owner(info.context)?.navigationStarted(info.context, info.navigation);
+        this.owner(info.context)?.navigationStarted(info.context, info.navigation, info.url);
       }),
       connection.on('browsingContext.load', (info) => {
         this.owner(info.context)?.loaded(info.context, info.navigation, info.url);

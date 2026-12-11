@@ -29,11 +29,57 @@ import {
 } from '@e2e-dev/dom';
 
 /**
+ * What a read, a measure, or a mask placement throws in a document with no
+ * root element: a frame between two documents (Firefox runs a call there
+ * while a navigation replaces it). `errors.ts` reads it as a document that
+ * is gone, so a locate reads again, an observation leaves the frame out, and
+ * a screenshot is taken again.
+ */
+export const NO_ROOT_ELEMENT = 'the document has no root element: it is between two documents';
+
+/** Where the preload script keeps the page's built-ins as they were before its own scripts ran: a string key, so finding the copy needs none of the built-ins a page can replace (`Symbol` among them). */
+const PRISTINE_KEY = 'e2e.pristine';
+
+/**
+ * A page expression for the preload script's copy of the built-ins
+ * (`PRISTINE_GLOBALS`), or the page's own where no preload ran: page code
+ * sent outside the library destructures what it uses from it, so a page
+ * that replaces a built-in does not break that code either.
+ */
+export const PRISTINE = `(globalThis[${JSON.stringify(PRISTINE_KEY)}] ?? globalThis)`;
+
+/**
+ * The globals the library names, which a page can replace (`window.Map = 1`,
+ * `window.Event = null`): the library reads each from the preload script's
+ * copy, so a page that replaces one does not break a locate or an action.
+ */
+const PRISTINE_GLOBALS = [
+  'Array', 'Object', 'JSON', 'Math', 'Number', 'String', 'Symbol', 'Reflect', 'RegExp', 'Error', 'Promise',
+  'Map', 'Set', 'WeakMap', 'WeakSet', 'WeakRef', 'URL', 'Event', 'DragEvent', 'DataTransfer', 'File', 'Uint8Array', 'atob', 'CSSStyleSheet',
+  'Node', 'Document', 'DocumentFragment', 'ShadowRoot', 'Element', 'HTMLElement', 'HTMLAnchorElement', 'HTMLButtonElement',
+  'HTMLImageElement', 'HTMLInputElement', 'HTMLOptionElement', 'HTMLSelectElement', 'HTMLSlotElement', 'HTMLTextAreaElement',
+  'SVGElement', 'SVGAElement', 'SVGTitleElement', 'MathMLElement',
+] as const;
+
+/**
+ * The preload script that copies `PRISTINE_GLOBALS` before the page's own
+ * scripts run, onto a property the page cannot enumerate.
+ */
+const PRISTINE_PRELOAD = `() => {
+  const key = ${JSON.stringify(PRISTINE_KEY)};
+  if (Object.prototype.hasOwnProperty.call(globalThis, key)) return;
+  const pristine = Object.create(null);
+  for (const name of ${JSON.stringify(PRISTINE_GLOBALS)}) pristine[name] = globalThis[name];
+  Object.defineProperty(globalThis, key, { value: Object.freeze(pristine), enumerable: false, configurable: false, writable: false });
+}`;
+
+/**
  * Registers the scripts every page of `userContext` runs before its own. The
  * engine opens each attempt's user context through this, and so does anything
  * that reads a page as the engine does, so a script added here reaches both.
  */
 export async function installPreloadScripts(connection: BidiConnection, userContext: string): Promise<void> {
+  await connection.send('script.addPreloadScript', { functionDeclaration: PRISTINE_PRELOAD, userContexts: [userContext] });
   for (const script of READER_INIT_SCRIPTS) await connection.send('script.addPreloadScript', { functionDeclaration: `() => { ${script} }`, userContexts: [userContext] });
 }
 
@@ -162,9 +208,10 @@ const LIBRARY = `(() => {
     return found;
   };
   const REF_KEY = Symbol.for('e2e.observation.ref');
+  const NO_ROOT = ${JSON.stringify(NO_ROOT_ELEMENT)};
   return {
     read(options, selectors) {
-      // No prototype: __proto__ is a selector too, and an entry like any other.
+      if (document.documentElement === null) throw new Error(NO_ROOT);
       const matched = Object.create(null);
       const invalid = Object.create(null);
       const keep = new Set();
@@ -224,10 +271,15 @@ const LIBRARY = `(() => {
       }
       return { x: left, y: top, hit: at === frame };
     },
-    placeMasks,
+    placeMasks(selector) {
+      // A document still loading has nowhere to hang the masks: the capture is taken again of the one that replaces it.
+      if (document.documentElement === null) throw new Error(NO_ROOT);
+      return placeMasks(selector);
+    },
     removeMasks,
     metrics() {
       const root = document.scrollingElement ?? document.documentElement;
+      if (root === null) throw new Error(NO_ROOT);
       return { width: innerWidth, height: innerHeight, scrollX, scrollY, pageWidth: Math.max(root.scrollWidth, innerWidth), pageHeight: Math.max(root.scrollHeight, innerHeight), devicePixelRatio };
     },
     nextFrame,
@@ -284,11 +336,15 @@ const LIBRARY = `(() => {
  * that gets hold of the dispatcher holds only what it could build itself.
  */
 const LIBRARY_INSTALL = `function () {
-  const lib = ${LIBRARY};
-  return async (name, json) => {
-    const value = await lib[name](...JSON.parse(json));
-    return name === 'read' || name === 'focusedFrame' ? value : JSON.stringify(value === undefined ? null : value);
-  };
+  const pristine = ${PRISTINE};
+  {
+    const { ${PRISTINE_GLOBALS.join(', ')} } = pristine;
+    const lib = ${LIBRARY};
+    return async (name, json) => {
+      const value = await lib[name](...JSON.parse(json));
+      return name === 'read' || name === 'focusedFrame' ? value : JSON.stringify(value === undefined ? null : value);
+    };
+  }
 }`;
 
 /**
@@ -352,9 +408,12 @@ async function installLibrary(connection: BidiConnection, context: string): Prom
   return typeof handle === 'string' ? handle : undefined;
 }
 
-/** A page call that threw: its message is the page's exception text. */
-class PageCallError extends Error {
-  constructor(message: string) {
+/** A page call that threw: its message is the page's exception text, and `realm` the document's global it threw in. */
+export class PageCallError extends Error {
+  constructor(
+    message: string,
+    readonly realm?: string,
+  ) {
     super(message);
     this.name = 'PageCallError';
   }
@@ -372,10 +431,24 @@ export async function pageCall<K extends Exclude<keyof PageLibrary, 'read' | 'fo
   name: K,
   ...args: Parameters<PageLibrary[K]>
 ): Promise<ReturnType<PageLibrary[K]>> {
-  const result = await callFunction(connection, context, name, args);
-  if (result.type !== 'string' || typeof result.value !== 'string') return null as ReturnType<PageLibrary[K]>;
+  return (await pageCallInRealm(connection, context, name, ...args)).value;
+}
+
+/**
+ * `pageCall`, with the realm that answered: the global of the document the
+ * call ran in, which a navigation replaces, so two calls answered in two
+ * realms ran in two documents.
+ */
+export async function pageCallInRealm<K extends Exclude<keyof PageLibrary, 'read' | 'focusedFrame'>>(
+  connection: BidiConnection,
+  context: string,
+  name: K,
+  ...args: Parameters<PageLibrary[K]>
+): Promise<{ readonly value: ReturnType<PageLibrary[K]>; readonly realm: string }> {
+  const { result, realm } = await callFunctionInRealm(connection, context, name, args);
+  if (result.type !== 'string' || typeof result.value !== 'string') return { value: null as ReturnType<PageLibrary[K]>, realm };
   // oxlint-disable-next-line e2e/no-unchecked-json -- the library's own JSON answer
-  return JSON.parse(result.value) as ReturnType<PageLibrary[K]>;
+  return { value: JSON.parse(result.value) as ReturnType<PageLibrary[K]>, realm };
 }
 
 /** The browsing context of the iframe that holds a document's focus; null when focus is in the document itself. */
@@ -408,6 +481,10 @@ export async function pageRead(connection: BidiConnection, context: string, opti
  * the call arrives, as a call that sends the whole library does.
  */
 async function callFunction(connection: BidiConnection, context: string, name: string, args: readonly unknown[]): Promise<RemoteValue> {
+  return (await callFunctionInRealm(connection, context, name, args)).result;
+}
+
+async function callFunctionInRealm(connection: BidiConnection, context: string, name: string, args: readonly unknown[]): Promise<{ readonly result: RemoteValue; readonly realm: string }> {
   const kept = librariesOf(connection);
   const json = JSON.stringify(args);
   // Taken before the first await: an input whose operation ends during the install reached nothing in the page.
@@ -443,7 +520,15 @@ async function callFunction(connection: BidiConnection, context: string, name: s
  * reaches the page after the caller stopped waiting. Otherwise the input
  * counts as sent from here (`sending`).
  */
-async function sendCall(connection: BidiConnection, context: string, sending: () => void, declaration: string, name: string, json: string, handle?: string): Promise<RemoteValue> {
+async function sendCall(
+  connection: BidiConnection,
+  context: string,
+  sending: () => void,
+  declaration: string,
+  name: string,
+  json: string,
+  handle?: string,
+): Promise<{ readonly result: RemoteValue; readonly realm: string }> {
   checkInputWindow();
   sending();
   const answer = await connection.send('script.callFunction', {
@@ -458,6 +543,6 @@ async function sendCall(connection: BidiConnection, context: string, sending: ()
     resultOwnership: 'none',
     serializationOptions: { maxObjectDepth: 1, maxDomDepth: 0 },
   });
-  if (answer.type === 'exception') throw new PageCallError(answer.exceptionDetails.text);
-  return answer.result as RemoteValue;
+  if (answer.type === 'exception') throw new PageCallError(answer.exceptionDetails.text, answer.realm);
+  return { result: answer.result as RemoteValue, realm: answer.realm };
 }

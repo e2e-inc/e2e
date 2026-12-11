@@ -9,6 +9,7 @@
 import { FIRST_SCREEN, TestError } from '@e2e-dev/core/engine';
 import { invalidState } from './errors.ts';
 import type { Tab } from './tab.ts';
+import { TabHistory } from './tab-history.ts';
 
 /** What a call with no open tab fails with, in the words of `@e2e-dev/web`. */
 export const NO_TAB_OPEN = 'no app page is open; call app.open() or context.goto() first';
@@ -30,6 +31,8 @@ export class TabSet {
   /** Kept once it has closed, so a call naming it fails instead of reading another tab. */
   private first: Tab | undefined;
   private current: Tab | undefined;
+  /** Openers and showing order, for the tab shown once the shown one closes. */
+  private readonly history = new TabHistory<Tab>();
 
   /** The open tabs, in the order they opened. */
   get open(): readonly Tab[] {
@@ -53,8 +56,10 @@ export class TabSet {
    * is the browser's event order, which decides nothing here.
    * Nor is a `blank` one, which `context.newScreen()` opened behind the
    * others: the tab it opened behind can close while it opens.
+   * `opener` is the tab of the attempt the app opened it from, if any.
    */
-  add(tab: Tab, origin: TabOrigin): void {
+  add(tab: Tab, origin: TabOrigin, opener?: Tab): void {
+    this.history.opened(tab, opener);
     if (origin === 'attempt' && (this.first === undefined || !this.anyOpen)) this.first = tab;
     this.ordinal += 1;
     const id = `tab-${String(this.ordinal)}`;
@@ -67,6 +72,7 @@ export class TabSet {
   show(tab: Tab): void {
     if (!this.ids.has(tab)) throw notOpen();
     this.current = tab;
+    this.history.shown(tab);
   }
 
   /** Shows a tab as the first of a fresh start: a restart's, which closes the ones before it. */
@@ -75,7 +81,12 @@ export class TabSet {
     this.first = tab;
   }
 
-  /** Forgets a tab that closed, or is being closed. When it was shown, the one before it is shown next. */
+  /**
+   * Forgets a tab that closed, or is being closed. When it was shown, the
+   * tab that opened it is shown next, or that tab's opener when it closed
+   * too, else the open tab shown most recently (`TabHistory`), as on
+   * `@e2e-dev/web`.
+   */
   drop(tab: Tab): void {
     tab.closed = true;
     tab.forget();
@@ -83,9 +94,10 @@ export class TabSet {
     if (id === undefined) return;
     this.ids.delete(tab);
     this.byId.delete(id);
-    const index = this.list.indexOf(tab);
-    this.list.splice(index, 1);
-    if (this.current === tab) this.current = this.list[Math.max(0, index - 1)];
+    this.list.splice(this.list.indexOf(tab), 1);
+    if (this.current !== tab) return;
+    this.current = this.history.returnTo(tab, this.list);
+    this.history.shown(this.current);
   }
 
   /** Forgets every tab: the user context they were in is going away. */

@@ -167,6 +167,15 @@ const FIREFOX_PREFS: Readonly<Record<string, string | number | boolean>> = {
    * instead of failing stale. `back` and `forward` load the page again.
    */
   'browser.sessionhistory.max_total_viewers': 0,
+  /**
+   * Cookies and storage are not partitioned by the top-level site, as in
+   * Chromium, which launches with `ThirdPartyStoragePartitioning` off. A
+   * saved session reads and writes one storage per origin from a tab of that
+   * origin, so a cross-site frame's storage keyed by the page's site too
+   * (Firefox's default, `5`) would be left out of it. The content-blocking
+   * line above does not set it: a profile with only that line partitions.
+   */
+  'network.cookie.cookieBehavior': 0,
 };
 
 /** The arguments Chromium launches with on `profile`: the switches above, and its DevTools endpoint on a free port. */

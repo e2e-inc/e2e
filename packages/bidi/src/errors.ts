@@ -2,6 +2,7 @@
 
 import { ConfigurationError, EngineError, InfrastructureError, TestError } from '@e2e-dev/core/engine';
 import { BidiClosedError, BidiError } from './protocol/connection.ts';
+import { NO_ROOT_ELEMENT } from './page-lib.ts';
 
 export function stale(message: string, cause?: unknown): EngineError {
   return new EngineError('NODE_STALE', message, { retryable: true, ...(cause === undefined ? {} : { cause }) });
@@ -60,7 +61,8 @@ function kindOf(cause: unknown): FailureKind {
     return 'other';
   }
   const message = cause instanceof Error ? cause.message : String(cause);
-  if (GONE.test(message)) return 'gone';
+  // The page library's own text for a document with no root element, a frame between two documents, is one too.
+  if (GONE.test(message) || message.includes(NO_ROOT_ELEMENT)) return 'gone';
   return CLOSED.test(message) ? 'closed' : 'other';
 }
 

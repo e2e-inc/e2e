@@ -57,4 +57,21 @@ describe('TabSet', () => {
     expect(() => tabs.idOf(tab('unknown'))).toThrow(expect.objectContaining({ code: 'ACTION_FAILED' }));
     expect(tabs.open).toEqual([first]);
   });
+
+  it('shows the opener of a shown tab that closed, else the tab shown most recently', () => {
+    const tabs = new TabSet();
+    const [own, other, popup] = [tab('own'), tab('other'), tab('popup')];
+    tabs.add(own, 'attempt');
+    tabs.add(other, 'attempt');
+    tabs.add(popup, 'app', own);
+    tabs.show(other);
+    tabs.show(popup);
+    tabs.drop(popup);
+    // Not the tab before it in the list: the page that opened it.
+    expect(tabs.shown).toBe(own);
+    tabs.show(other);
+    tabs.show(own);
+    tabs.drop(own);
+    expect(tabs.shown).toBe(other);
+  });
 });

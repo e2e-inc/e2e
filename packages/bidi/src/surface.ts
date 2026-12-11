@@ -13,8 +13,10 @@
 
 import {
   Deadline,
+  EngineError,
   FIRST_SCREEN,
   pollCondition,
+  raceAbort,
   sleep,
   TestError,
   validateComputedStyleProperties,
@@ -42,7 +44,7 @@ import {
 } from '@e2e-dev/core/engine';
 import { performAtPoint, performOnNode, pressKey, scrollTabTo, swipeTab, typeText, type ActionContext } from './actions.ts';
 import { Budget, answerOr, answerWithin, withBudget } from './budget.ts';
-import { screenshotPng, withPixels } from './capture.ts';
+import { screenshotPng } from './capture.ts';
 import { deleteCookies, storeCookies, storedCookies, type BrowserCookie } from './cookie-store.ts';
 import { DialogRouter, type DialogHandler, type OpenedDialog } from './dialogs.ts';
 import type { LocalValue } from './evaluation.ts';
@@ -50,8 +52,9 @@ import { closedTab, invalidState, isGone, notActionable, stale, superseded, unre
 import { traverseHistory } from './history.ts';
 import { installPreloadScripts } from './page-lib.ts';
 import type { BidiConnection } from './protocol/connection.ts';
+import { observeShown } from './observation.ts';
 import { locateInTab, observeTab, type ReadContext } from './read.ts';
-import { captureState, readState, restoreState } from './state.ts';
+import { captureState, loadedOrigin, readState, restoreState } from './state.ts';
 import { ROOT_ID, Tab, type NodeHome } from './tab.ts';
 import { NO_TAB_OPEN, TabSet } from './tab-set.ts';
 import type { BidiWorker } from './worker.ts';
@@ -60,14 +63,23 @@ import type { BidiWorker } from './worker.ts';
 const TRACE_READ_MS = 1_000;
 /** How long a tab gets to say its document's title, as a window of `@e2e-dev/electron` does. */
 const TITLE_MS = 1_000;
+/** How long the page may take to report its user agent before `info` names the browser alone. */
+const USER_AGENT_MS = 1_000;
 
 /** A top-level browsing context the browser reported created. */
 interface CreatedTab {
   readonly context: string;
   readonly url: string;
   readonly userContext: string | undefined;
+  readonly originalOpener?: string | undefined;
 }
 
+/** A top-level context held while the engine creates its own, with the handle's tab it was opened from when there was one. */
+interface HeldCreation extends CreatedTab {
+  readonly opener: Tab | undefined;
+  /** The opener's browsing context, for an opener that was not a tab yet when the browser created this one: a popup held with it. */
+  readonly openerContext: string | undefined;
+}
 export class BidiSurface implements EngineDisposable {
   private userContext: string | undefined;
   private readonly tabs = new TabSet();
@@ -77,13 +89,15 @@ export class BidiSurface implements EngineDisposable {
    * events wait in `heldCreations` and are judged once it answered.
    */
   private creating = 0;
-  private heldCreations: CreatedTab[] = [];
+  private heldCreations: HeldCreation[] = [];
   /** The tab being opened for a navigation that had none to go to, shared by the calls that wait for it. */
   private pendingTab: Promise<Tab> | undefined;
   /** Tabs the engine opened for itself (a restore's storage seeding): never the handle's. */
   private readonly ownContexts = new Set<string>();
   private readonly dialogs: DialogRouter;
   private nextId = 1;
+  /** Every http(s) origin the handle's tabs and frames loaded, or a restore put storage in: a saved session keeps the storage of each. */
+  private readonly touchedOrigins = new Set<string>();
   private viewport: ViewportSize;
   /**
    * Bumped whenever the handle's user context changes hands: its close and
@@ -124,6 +138,7 @@ export class BidiSurface implements EngineDisposable {
     this.userContext = undefined;
     this.tabs.endAttempt();
     this.ownContexts.clear();
+    this.touchedOrigins.clear();
     this.dialogs.close();
     this.worker.release(this);
     await this.worker.removeUserContexts(userContext, options.signal);
@@ -141,10 +156,23 @@ export class BidiSurface implements EngineDisposable {
     if (unhandled !== undefined) throw unhandled;
   }
 
-  /** Facts about the browser, for the trace page. */
-  info(): Readonly<Record<string, string>> {
-    const { name, version } = this.worker.identity();
-    return { browser: `${name} ${version}` };
+  /** Facts about the browser and, when a tab is open, the user agent its page reports, for the trace page. */
+  async info(call?: EngineCall): Promise<Readonly<Record<string, string>>> {
+    let facts: Record<string, string> = {};
+    try {
+      const { name, version } = this.worker.identity();
+      facts = { browser: `${name} ${version}` };
+    } catch {
+      return facts;
+    }
+    const tab = this.tabs.shown;
+    if (this.closed || this.lostReason !== undefined || tab === undefined || tab.closed || call?.signal.aborted === true) return facts;
+    const timeoutMs = Math.min(USER_AGENT_MS, call?.timeoutMs ?? USER_AGENT_MS);
+    const asked = this.connection()
+      .send('script.evaluate', { expression: 'navigator.userAgent', target: { context: tab.context }, awaitPromise: false, resultOwnership: 'none' })
+      .then((answer) => (answer.type === 'success' && answer.result.type === 'string' ? answer.result.value : undefined));
+    const userAgent = await answerWithin(call === undefined ? asked : raceAbort(asked, call.signal, 'user agent'), timeoutMs);
+    return userAgent === undefined || userAgent === '' ? facts : { ...facts, 'user agent': userAgent };
   }
 
   /** One event to the handle's listener, which never fails what reported it. */
@@ -181,8 +209,12 @@ export class BidiSurface implements EngineDisposable {
   /** A top-level context created in some user context: one of this handle's is held while the engine creates its own, else adopted. */
   tabCreated(info: CreatedTab): void {
     if (this.userContext === undefined || info.userContext !== this.userContext) return;
-    if (this.creating > 0) this.heldCreations.push(info);
-    else this.adoptPopup(info);
+    // The opener is looked up now: one that closes while the creation is held still leads its popup back up the chain.
+    const openerContext = info.originalOpener;
+    const opener = openerContext === undefined ? undefined : this.topLevelOf(openerContext);
+    const created: HeldCreation = { ...info, opener, openerContext };
+    if (this.creating > 0) this.heldCreations.push(created);
+    else this.adoptPopup(created);
   }
 
   contextDestroyed(context: string): void {
@@ -200,11 +232,13 @@ export class BidiSurface implements EngineDisposable {
     this.dialogs.dispatch(dialog);
   }
 
-  navigationStarted(context: string, navigation: string | null): void {
+  navigationStarted(context: string, navigation: string | null, url?: string): void {
+    if (url !== undefined) this.noteOrigin(context, url);
     this.tabs.open.find((tab) => tab.context === context)?.navigationStarted(navigation);
   }
 
   loaded(context: string, navigation: string | null, url: string): void {
+    this.noteOrigin(context, url);
     const tab = this.tabs.open.find((each) => each.context === context);
     if (tab === undefined) {
       // A frame's load, as @e2e-dev/web tells it; a blank or data: document is no place.
@@ -213,6 +247,12 @@ export class BidiSurface implements EngineDisposable {
     }
     if (!tab.loaded(navigation, url)) return;
     this.emit({ type: 'navigation', line: tab === this.tabs.shown ? `navigated to ${url}` : `a background tab navigated to ${url}` });
+  }
+
+  /** Records the origin a tab or frame of the handle loaded, for a saved session to read. */
+  private noteOrigin(context: string, url: string): void {
+    const origin = loadedOrigin(url);
+    if (origin !== undefined && this.topLevelOf(context) !== undefined) this.touchedOrigins.add(origin);
   }
 
   /** A log entry of one of the handle's documents: the console's, or an error nothing in the page caught. */
@@ -231,11 +271,14 @@ export class BidiSurface implements EngineDisposable {
   }
 
   /** A top-level context nothing of the engine's created: a tab the app opened (window.open, a link with a target), shown only when asked. */
-  private adoptPopup(info: CreatedTab): void {
+  private adoptPopup(info: HeldCreation): void {
     if (info.userContext !== this.userContext || this.ownContexts.has(info.context)) return;
     if (this.tabs.open.some((tab) => tab.context === info.context)) return;
     const tab = new Tab(this.connection(), info.context);
-    this.tabs.add(tab, 'app');
+    // A popup held with its opener was created before the opener was a tab; held popups are adopted in order, so the opener is one now.
+    const opener = info.opener ?? (info.openerContext === undefined ? undefined : this.topLevelOf(info.openerContext));
+    this.tabs.add(tab, 'app', opener);
+    this.noteOrigin(tab.context, info.url);
     void this.sizeTab(tab).catch(() => undefined);
     this.emit({ type: 'navigation', line: `the app opened a new tab${info.url === '' || info.url === 'about:blank' ? '' : ` at ${info.url}`}` });
   }
@@ -350,6 +393,7 @@ export class BidiSurface implements EngineDisposable {
     const old = this.userContext;
     this.tabs.dropAll();
     this.ownContexts.clear();
+    this.touchedOrigins.clear();
     this.userContext = undefined;
     // A removal that fails stays in the worker's list, which the next teardown asks again.
     if (old !== undefined) await this.worker.removeUserContext(old).catch(() => undefined);
@@ -367,6 +411,7 @@ export class BidiSurface implements EngineDisposable {
   async back(call: EngineCall): Promise<void> {
     const tab = this.tabFor(call);
     await withBudget(call, 'back', (budget) => tab.exclusive(() => tab.navigating(() => traverseHistory(() => this.connection(), tab, -1, budget))));
+    await this.traceScreen(tab);
   }
 
   /** `restart`: closes every tab of the handle and opens a blank one, keeping cookies and storage. */
@@ -404,25 +449,28 @@ export class BidiSurface implements EngineDisposable {
     await withBudget(call, 'resize', async (budget) => {
       for (const tab of this.tabs.open) await budget.send(() => this.sizeTab(tab));
     });
+    await this.traceShown();
   }
 
   /** `goto()` and `navigate`: the call's tab navigates to `url` and the step named `label` ends once the page loaded (`complete`) or its DOM is parsed (`interactive`). */
   async navigate(url: string, wait: 'complete' | 'interactive', call: EngineCall, label: string): Promise<void> {
     this.failOnDialog();
-    await withBudget(call, label, async (budget) => {
-      const tab = await this.tabToNavigate(call, budget);
-      await tab.exclusive(() =>
-        tab.navigating(async () => {
+    const tab = await withBudget(call, label, async (budget) => {
+      const going = await this.tabToNavigate(call, budget);
+      await going.exclusive(() =>
+        going.navigating(async () => {
           try {
-            await budget.send(() => this.connection().send('browsingContext.navigate', { context: tab.context, url, wait }));
+            await budget.send(() => this.connection().send('browsingContext.navigate', { context: going.context, url, wait }));
           } catch (cause) {
             throw unreachable(cause);
           }
-          tab.keyboard.reset();
-          tab.mouse.reset();
+          going.keyboard.reset();
+          going.mouse.reset();
         }),
       );
+      return going;
     });
+    await this.traceScreen(tab);
   }
 
   /** `context.reload()`: the tab's document loaded again. */
@@ -439,10 +487,30 @@ export class BidiSurface implements EngineDisposable {
 
   // --- saved sessions ---
 
-  /** `storage.get`: the handle's cookies and the storage of the origins its tabs show. */
+  /** `storage.get`: the handle's cookies and the storage of every origin its tabs and frames loaded. */
   async getStorage(call: EngineCall): Promise<EngineStorageData> {
     const userContext = this.requireUserContext();
-    return await withBudget(call, 'state capture', () => captureState(this.connection(), userContext, this.tabs.open.filter((tab) => !tab.closed).map((tab) => tab.context)));
+    const { generation } = this;
+    return await withBudget(call, 'state capture', () =>
+      captureState(this.connection(), userContext, {
+        contexts: this.tabs.open.filter((tab) => !tab.closed).map((tab) => tab.context),
+        origins: [...this.touchedOrigins],
+        browser: this.worker.options.browser,
+        tabs: {
+          // A capture that outlived its budget opens no seed tab in a context that replaced this one.
+          open: async () => {
+            if (generation !== this.generation) throw superseded();
+            return await this.createContext(true);
+          },
+          close: async (context) => {
+            await this.connection()
+              .send('browsingContext.close', { context, promptUnload: false })
+              .catch(() => undefined);
+            this.ownContexts.delete(context);
+          },
+        },
+      }),
+    );
   }
 
   /** `storage.set`: a fresh user context with the snapshot's cookies and storage, replacing everything of the handle's. */
@@ -452,6 +520,7 @@ export class BidiSurface implements EngineDisposable {
       await this.replaceUserContext();
       const generation = this.generation;
       const userContext = this.requireUserContext();
+      for (const { origin } of data.origins) this.touchedOrigins.add(origin);
       await restoreState(this.connection(), userContext, data, {
         // A restore that outlived its budget opens no seed tab in a context that replaced this one.
         open: async () => {
@@ -490,11 +559,15 @@ export class BidiSurface implements EngineDisposable {
 
   /** Reads the screen of the call's tab, with its pixels when asked. */
   async observe(options: EngineObserveOptions, call: EngineCall): Promise<EngineSnapshot> {
+    this.failOnDialog();
     return await withBudget(call, 'observe', async (budget) => {
       const tab = this.readTab(call);
       if (tab === undefined) return { root: { ref: { id: ROOT_ID, revision: '' }, role: 'document' }, viewport: this.viewport };
-      const snapshot = await observeTab(tab, this.readContext(), Date.now() + budget.deadline.remaining());
-      return options.pixels === true ? await withPixels(tab, snapshot, options.fullPage === true) : snapshot;
+      return await observeShown(
+        tab,
+        { context: this.readContext(), deadline: Date.now() + budget.deadline.remaining(), viewport: this.viewport, location: () => this.urlOf(tab) },
+        options,
+      );
     });
   }
 
@@ -515,6 +588,12 @@ export class BidiSurface implements EngineDisposable {
     if (this.listeners.traced !== true || tab.closed) return;
     const snapshot = await answerWithin(observeTab(tab, this.readContext(), Date.now() + TRACE_READ_MS), TRACE_READ_MS);
     if (snapshot !== undefined) this.emit({ type: 'snapshot', snapshot });
+  }
+
+  /** Hands the trace the screen the shown tab is left on, after a move of the session's (`resize`, a tab switch or close), as after an action. */
+  private async traceShown(): Promise<void> {
+    const tab = this.tabs.shown;
+    if (tab !== undefined) await this.traceScreen(tab);
   }
 
   // --- acting ---
@@ -625,12 +704,14 @@ export class BidiSurface implements EngineDisposable {
   /** Reads computed style properties of a node. */
   async readStyle(ref: NodeRef, properties: readonly ComputedStyleProperty[], call: EngineCall): Promise<ComputedStyleValues> {
     const requested = validateComputedStyleProperties(properties);
+    this.failOnDialog();
     const home = this.home(ref, call);
     return await withBudget(call, 'read computed style', () => home.tab.op(home, 'readStyle', requested) as Promise<ComputedStyleValues>);
   }
 
   /** Measures how much of a node is inside its tab's viewport. */
   async measureViewportIntersection(ref: NodeRef, call: EngineCall): Promise<ViewportIntersection> {
+    this.failOnDialog();
     const home = this.home(ref, call);
     return await withBudget(call, 'measure viewport intersection', () => home.tab.op(home, 'viewportIntersection'));
   }
@@ -663,6 +744,7 @@ export class BidiSurface implements EngineDisposable {
         this.tabs.show(tab);
       }),
     );
+    await this.traceShown();
   }
 
   /** Opens a blank tab and shows it. */
@@ -678,11 +760,12 @@ export class BidiSurface implements EngineDisposable {
     });
   }
 
-  /** Closes one tab, any one: the shown one next is the one before it. */
+  /** Closes one tab, any one: the shown one next is its opener, else the tab shown most recently. */
   async closeOne(tab: Tab, call: EngineCall): Promise<void> {
     this.failOnDialog();
     if (tab.closed) return;
     await withBudget(call, 'close tab', () => this.closeContext(tab));
+    await this.traceShown();
   }
 
   /** Runs `trigger` and waits for a tab the app opens, then shows it. */
@@ -721,9 +804,12 @@ export class BidiSurface implements EngineDisposable {
     try {
       // A tab whose page is busy does not say its title, and holds back no listing of the others: its title is empty, as a window's of `@e2e-dev/electron` is.
       const said = this.readTitle(tab).catch((cause: unknown) => (isGone(cause) ? '' : Promise.reject(cause)));
-      const [location, title] = await Promise.all([this.urlOf(tab), answerOr(said, Math.min(TITLE_MS, call.timeoutMs), '')]);
+      const window = Math.min(TITLE_MS, call.timeoutMs);
+      const [location, title] = await Promise.all([this.urlOf(tab), answerOr<string | undefined>(said, window, undefined)]);
       if (tab.closed) return undefined;
-      return { id, title, location, focused: this.tabs.shown === tab, first: this.tabs.isFirst(tab) };
+      // Cut by the listing's own end, not by `TITLE_MS`: the tab is not known to be busy, so this listing is unread, as when the budget ends first. A poll keeps the last one it read.
+      if (title === undefined && window < TITLE_MS) throw new EngineError('OPERATION_TIMEOUT', `screens timed out after ${String(call.timeoutMs)}ms before a tab said its title`, { retryable: false });
+      return { id, title: title ?? '', location, focused: this.tabs.shown === tab, first: this.tabs.isFirst(tab) };
     } catch (cause) {
       if (tab.closed || closedTab(cause)) return undefined;
       throw cause;
@@ -795,7 +881,7 @@ export class BidiSurface implements EngineDisposable {
           arguments: [arg],
           awaitPromise: true,
           resultOwnership: 'none',
-          userActivation: true,
+          userActivation: false,
         }),
       );
       if (answer.type === 'exception') throw new TestError('EVALUATE_FAILED', `${api}: ${answer.exceptionDetails.text}`);
@@ -835,9 +921,10 @@ export class BidiSurface implements EngineDisposable {
 
   /** The screenshot of the call's tab, as a PNG: the viewport, or the page `options` asks for. */
   async screenshot(options: EngineScreenshotOptions, call: EngineCall): Promise<Blob> {
+    this.failOnDialog();
     const tab = this.tabFor(call);
     const region = options.fullPage === true || options.clip !== undefined ? options : undefined;
-    const png = await withBudget(call, 'screenshot', () => screenshotPng(tab, region));
+    const png = await withBudget(call, 'screenshot', (budget) => screenshotPng(tab, region, Date.now() + budget.waits.remaining()));
     return new Blob([png], { type: 'image/png' });
   }
 }
