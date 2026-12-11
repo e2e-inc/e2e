@@ -644,4 +644,56 @@ describe('BidiWorker over remote browsers', () => {
     expect(released).toEqual(['lease-2', 'lease-1']);
     await prepared.dispose!(cleanup);
   });
+
+  it('closes the storage seed tab with its own bounded cleanup even after the restore budget expires', async () => {
+    const closedContexts: string[] = [];
+    let releaseNavigate!: () => void;
+    let nextContext = 0;
+    let receive: (m: string) => void = () => undefined;
+    const transport: BidiTransport = {
+      send: (text) => {
+        const { id, method, params } = JSON.parse(text) as { id: number; method: string; params: Record<string, unknown> };
+        if (method === 'browsingContext.navigate' && params.url === 'https://seed.example/') {
+          releaseNavigate = () => receive(JSON.stringify({ type: 'error', id, error: 'unknown error', message: 'aborted' }));
+          return;
+        }
+        if (method === 'browsingContext.close') {
+          closedContexts.push(String(params.context));
+        }
+        const result =
+          method === 'browser.createUserContext'
+            ? { userContext: `uc${(nextContext += 1)}` }
+            : method === 'browsingContext.create'
+              ? { context: `tab${(nextContext += 1)}` }
+              : method === 'script.addPreloadScript'
+                ? { script: 'preload' }
+                : {};
+        void Promise.resolve().then(() => receive(JSON.stringify({ type: 'success', id, result })));
+      },
+      onMessage: (h) => {
+        receive = h;
+      },
+      onClose: () => undefined,
+      close: () => undefined,
+    };
+    const connection = new BidiConnection(transport);
+    vi.mocked(attachBrowser).mockResolvedValueOnce({
+      name: 'chromium',
+      version: '158.0.0.0',
+      connection,
+      lostReason: undefined,
+      running: true,
+      close: async () => connection.close(),
+    });
+    const engine = bidi({ connect: { cdpEndpoint: () => 'ws://127.0.0.1:9/1' } });
+    const worker = await engine.start(startOptions());
+    const handle = await worker.open({ signal });
+    const payload = new Blob([JSON.stringify({ format: 'e2e-bidi-storage', version: 1, data: { cookies: [], origins: [{ origin: 'https://seed.example', localStorage: [['k', 'v']] }] } })]);
+    await expect(handle.storage!.set({ data: payload }, { signal, timeoutMs: 30, origin: 'test' })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    // Once the in-flight navigation finishes, restoreState's finally block still closes the seed tab despite the expired restore budget.
+    releaseNavigate();
+    await expect.poll(() => closedContexts).toHaveLength(1);
+    await handle.dispose(cleanup);
+    await worker.dispose(cleanup);
+  });
 });

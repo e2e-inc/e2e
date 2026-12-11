@@ -50,7 +50,7 @@ import type { LocalValue } from './evaluation.ts';
 import { closedTab, invalidState, isGone, notActionable, stale, superseded, unreachable } from './errors.ts';
 import { traverseHistory } from './history.ts';
 import { installPreloadScripts } from './page-lib.ts';
-import type { BidiConnection } from './protocol/connection.ts';
+import { withSendGate, type BidiConnection } from './protocol/connection.ts';
 import { ProviderVideo } from './provider-video.ts';
 import { locateInTab, observeTab, type ReadContext } from './read.ts';
 import { clearStateLimit, type OwnedBrowser } from './remote.ts';
@@ -63,6 +63,8 @@ import type { BidiWorker } from './worker.ts';
 const TRACE_READ_MS = 1_000;
 /** How long a tab gets to say its document's title, as a window of `@e2e-dev/electron` does. */
 const TITLE_MS = 1_000;
+/** Bounded cleanup budget for closing the temporary seed tab opened by `setStorage`. */
+const SEED_CLOSE_MS = 5_000;
 /** WebDriver BiDi's id of a browser's default user context, the one a browser of the handle's own runs it in. */
 const DEFAULT_USER_CONTEXT = 'default';
 /** Fallback viewport reported when no tab is open under `viewport: null`. */
@@ -528,7 +530,7 @@ export class BidiSurface implements EngineDisposable {
   /** `storage.set`: a fresh user context with the snapshot's cookies and storage, replacing everything of the handle's. */
   async setStorage(storage: EngineStorageData, call: EngineCall): Promise<void> {
     const data = readState(new Uint8Array(await storage.data.arrayBuffer()));
-    await withBudget(call, 'state restore', async (budget) => {
+    await withBudget(call, 'state restore', async () => {
       await this.replaceUserContext();
       const generation = this.generation;
       const userContext = this.requireUserContext();
@@ -539,10 +541,21 @@ export class BidiSurface implements EngineDisposable {
           return await this.createContext(true);
         },
         close: async (context) => {
-          await budget
-            .gate(() => this.connection().send('browsingContext.close', { context, promptUnload: false }))
-            .catch(() => undefined);
-          this.ownContexts.delete(context);
+          // Close the temporary seed tab with its own bounded gate so an expired restore budget never leaves it behind,
+          // and retain `ownContexts` bookkeeping until the browser confirms closure or the user context is removed.
+          const closeSignal = AbortSignal.timeout(SEED_CLOSE_MS);
+          const gate = {
+            signal: closeSignal,
+            stopped: () => (closeSignal.aborted ? new Error('closing storage seed tab timed out') : undefined),
+            sent: () => undefined,
+          };
+          const closed = await answerWithin(
+            withSendGate(gate, () => this.connection().send('browsingContext.close', { context, promptUnload: false }))
+              .then(() => true)
+              .catch((cause: unknown) => (closedTab(cause) ? true : Promise.reject(cause))),
+            SEED_CLOSE_MS,
+          );
+          if (closed === true) this.ownContexts.delete(context);
         },
       });
     });

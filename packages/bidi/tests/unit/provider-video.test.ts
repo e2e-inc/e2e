@@ -291,14 +291,18 @@ describe('ProviderVideo', () => {
     await expect(video.stop(call())).resolves.toEqual([expect.objectContaining({ url: 'https://videos.example/2' })]);
   });
 
-  it('absorbs temp-dir failures during detached late cleanup without unhandled rejections', async () => {
+  it('absorbs temp-dir failures during detached late cleanup without unhandled rejections and retries stop once temp dir recovers', async () => {
     let arrive!: () => void;
+    let lateStops = 0;
     const late: LeaseRecording = {
       provider: 'browser provider "test"',
       leaseId: 'late-enoent',
       recording: {
         startedAt: new Date().toISOString(),
-        stop: () => Promise.resolve({ url: 'https://videos.example/late', mediaType: 'video/mp4' }),
+        stop: () => {
+          lateStops += 1;
+          return Promise.resolve({ url: 'https://videos.example/late', mediaType: 'video/mp4' });
+        },
       },
     };
     let starts = 0;
@@ -323,12 +327,17 @@ describe('ProviderVideo', () => {
     process.env.TMPDIR = '/nonexistent-e2e-bidi-tmpdir-for-test';
     try {
       arrive();
-      // Waiting on a subsequent start waits for the detached discard() to finish and release the slot.
-      await video.start(call(2_000));
+      // While TMPDIR is unavailable, late stop cannot run so a new start fails instead of overlapping.
+      await expect(video.start(call(2_000))).rejects.toMatchObject({ code: 'INVALID_STATE' });
+      expect(starts).toBe(1);
     } finally {
       if (previousTmp === undefined) delete process.env.TMPDIR;
       else process.env.TMPDIR = previousTmp;
     }
+    // Once TMPDIR is restored, the next start confirms late termination and proceeds.
+    await video.start(call(2_000));
+    expect(lateStops).toBe(1);
+    expect(starts).toBe(2);
     await expect(video.stop(call())).resolves.toEqual([expect.objectContaining({ url: 'https://videos.example/after' })]);
   });
 
@@ -421,5 +430,105 @@ describe('ProviderVideo', () => {
       }
     }).toBe(true);
     await expect(video.stop(call())).resolves.toEqual([expect.objectContaining({ url: 'https://videos.example/recovered' })]);
+  });
+
+  it('unblocks subsequent starts when a late stop() fulfills after the deadline even if the discarded file is missing', async () => {
+    let arrive!: () => void;
+    let finishLateStop!: () => void;
+    let starts = 0;
+    const video = new ProviderVideo(() => {
+      starts += 1;
+      if (starts === 1) {
+        return new Promise((resolve) => {
+          arrive = () =>
+            resolve({
+              provider: 'browser provider "test"',
+              leaseId: 'missing-file',
+              recording: {
+                startedAt: new Date().toISOString(),
+                stop: async () => {
+                  await new Promise<void>((resolveStop) => {
+                    finishLateStop = resolveStop;
+                  });
+                  // Missing file: artifact validation would fail, but provider stop() itself fulfilled.
+                  return { file: 'nonexistent.mp4' };
+                },
+              },
+            });
+        });
+      }
+      return Promise.resolve({
+        provider: 'browser provider "test"',
+        leaseId: 'next-ok',
+        recording: {
+          startedAt: new Date().toISOString(),
+          stop: () => Promise.resolve({ url: 'https://videos.example/next-ok', mediaType: 'video/mp4' }),
+        },
+      });
+    }, 40);
+    await expect(video.start(call(20))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    arrive();
+    await expect(video.start(call(5_000))).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    finishLateStop();
+    await expect
+      .poll(async () => {
+        try {
+          await video.start(call(2_000));
+          return true;
+        } catch {
+          return false;
+        }
+      })
+      .toBe(true);
+    await expect(video.stop(call())).resolves.toEqual([expect.objectContaining({ url: 'https://videos.example/next-ok' })]);
+  });
+
+  it('keeps a late recording reserved when its stop() rejects and retries until termination is confirmed', async () => {
+    let arrive!: () => void;
+    let failStop = true;
+    let lateStopAttempts = 0;
+    let starts = 0;
+    const video = new ProviderVideo(() => {
+      starts += 1;
+      if (starts === 1) {
+        return new Promise((resolve) => {
+          arrive = () =>
+            resolve({
+              provider: 'browser provider "test"',
+              leaseId: 'flaky-late',
+              recording: {
+                startedAt: new Date().toISOString(),
+                stop: async () => {
+                  lateStopAttempts += 1;
+                  if (failStop) throw new Error('provider busy');
+                  return { url: 'https://videos.example/flaky-late', mediaType: 'video/mp4' };
+                },
+              },
+            });
+        });
+      }
+      return Promise.resolve({
+        provider: 'browser provider "test"',
+        leaseId: 'after-flaky',
+        recording: {
+          startedAt: new Date().toISOString(),
+          stop: () => Promise.resolve({ url: 'https://videos.example/after-flaky', mediaType: 'video/mp4' }),
+        },
+      });
+    });
+    await expect(video.start(call(20))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    arrive();
+    await expect.poll(() => lateStopAttempts).toBe(1);
+    // While stop() continues rejecting, startVideo does not overlap a second record() call.
+    await expect(video.start(call(2_000))).rejects.toMatchObject({ code: 'INVALID_STATE', message: expect.stringContaining('provider busy') });
+    expect(starts).toBe(1);
+    expect(lateStopAttempts).toBe(2);
+    // Once stop() succeeds, stopVideo confirms termination and unblocks a subsequent startVideo.
+    failStop = false;
+    await expect(video.stop(call(2_000))).resolves.toEqual([]);
+    expect(lateStopAttempts).toBe(3);
+    await video.start(call(2_000));
+    expect(starts).toBe(2);
+    await expect(video.stop(call())).resolves.toEqual([expect.objectContaining({ url: 'https://videos.example/after-flaky' })]);
   });
 });
