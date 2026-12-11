@@ -103,8 +103,8 @@ export async function prepareLeased(runtime: MobileRuntime, provider: DeviceProv
 
 /** A failed acquire named after the provider; a configuration error (a missing key, an unknown device) stays one, so the run exits with its code. */
 function acquireFailure(provider: DeviceProvider, cause: unknown): Error {
-  if (cause instanceof EngineError) return cause;
   const text = `device provider "${provider.name}" could not lease a device: ${message(cause)}`;
+  if (cause instanceof EngineError) return new EngineError(cause.code, text, { retryable: cause.retryable, cause });
   // `isE2EError`, not `instanceof`: a provider package with its own copy of `@e2e-dev/core` throws another class.
   if (isE2EError(cause) && cause.category === 'configuration') return new ConfigurationError(cause.code, text, { cause });
   return new EngineError('ENGINE_FAILURE', text, { retryable: false, cause });

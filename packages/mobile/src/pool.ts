@@ -485,8 +485,11 @@ export class DevicePool {
     try {
       await this.warm(sessions, slot, bindings.length, binding, session, info);
     } catch (cause) {
-      if (cause instanceof TakenDevice && cause.passing) cause.kept = worker;
-      else await sessions.abandon(session, info.signal);
+      if (cause instanceof TakenDevice) {
+        // Only a refused slot moves; any other failure leaves its session to the bounded rollback.
+        if (cause.passing) cause.kept = worker;
+        else await sessions.abandon(session, info.signal);
+      }
       throw cause;
     }
     return worker;
