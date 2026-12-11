@@ -302,6 +302,37 @@ process.stdout.write(JSON.stringify(outcomes));
     }
   }, 90_000);
 
+  it('runs a createTest() fixture under its matching config', async () => {
+    createTypeScriptProject(dir, { type: 'module' }, {
+      'e2e.config.ts': `import { defineConfig } from 'e2e';
+import { defineEngine } from 'e2e/engine';
+
+export default defineConfig({
+  targets: [{
+    name: 'default',
+    engine: defineEngine({ name: 'default', version: '1.0.0', platform: 'test', start: async () => ({ open: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }),
+  }],
+});
+`,
+      'tests/e2e.ts': `import { createTest } from 'e2e';
+import config from '../e2e.config.js';
+
+export const test = createTest(config);
+`,
+      'tests/example.e2e.ts': `import { expect } from 'e2e';
+import { test } from './e2e.js';
+
+test('runs under matching config on Bun', ({ platform }) => {
+  expect(platform).toBe('test');
+});
+`,
+    });
+
+    const result = await runBun([CLI, 'run', '--workers', '1', '--no-cache']);
+    expect(result.stdout).toContain('1 passed');
+    expect(result.code).toBe(0);
+  });
+
   it('rejects collecting a createTest() fixture under a different --config, naming the active config', async () => {
     createTypeScriptProject(dir, { type: 'module' }, {
       'e2e.config.ts': `import { defineConfig } from 'e2e';
