@@ -113,9 +113,9 @@ describe('device provider', () => {
       'toy-cloud: leased lease-0 (sim-0)',
       'toy-cloud: leased lease-1 (sim-1)',
       'booting sim-0 (1 of 2)',
-      expect.stringMatching(/^sim-0: boot \d+\.\ds, iOS runner \d+\.\ds, open Settings \d+\.\ds$/),
+      expect.stringMatching(/^sim-0: boot \d+\.\ds, iOS runner \d+\.\ds$/),
       'booting sim-1 (2 of 2)',
-      expect.stringMatching(/^sim-1: boot \d+\.\ds, iOS runner \d+\.\ds, open Settings \d+\.\ds$/),
+      expect.stringMatching(/^sim-1: boot \d+\.\ds, iOS runner \d+\.\ds$/),
     ]);
     // Warmed like a local device, through the leased daemon: a fresh hosted simulator is the coldest device there is.
     expect(h.connections.map((connection) => connection?.daemon)).toEqual([
@@ -123,8 +123,8 @@ describe('device provider', () => {
       { baseUrl: 'https://1.example', authToken: 'token-1' },
     ]);
     expect(h.sessions).toEqual([`e2e-${OWNER}-run_1-${IOS_TARGET}-0`, `e2e-${OWNER}-run_1-${IOS_TARGET}-1`]);
-    expect(h.fake.methods()).toEqual(['devices.boot', 'command.prepare', 'apps.open', 'devices.boot', 'command.prepare', 'apps.open']);
-    expect(h.fake.calls[2]!.args).toEqual({ app: 'Settings', platform: 'ios', device: 'sim-0' });
+    expect(h.fake.methods()).toEqual(['devices.boot', 'command.prepare', 'devices.boot', 'command.prepare']);
+    expect(h.fake.calls[1]!.args).toEqual({ action: 'ios-runner', platform: 'ios', device: 'sim-0' });
     // Each worker's data is the lease it rides, under a session named after the lease; it survives a trip to a worker process.
     expect(prepared.workers).toEqual([0, 1].map((slot) => ({
       binding: { leaseId: `lease-${slot}`, device: `sim-${slot}`, daemon: { baseUrl: `https://${slot}.example`, authToken: `token-${slot}` }, session: `e2e-${OWNER}-run_1-${IOS_TARGET}-${slot}` },
@@ -228,7 +228,6 @@ describe('device provider', () => {
     expect(runner.fake.calls).toEqual([
       { method: 'devices.boot', args: { platform: 'ios', device: 'sim-0' } },
       { method: 'command.prepare', args: { action: 'ios-runner', platform: 'ios', device: 'sim-0' } },
-      { method: 'apps.open', args: { app: 'Settings', platform: 'ios', device: 'sim-0' } },
       { method: 'sessions.close', args: undefined },
     ]);
     expect(cloud.acquired.map((request) => request.slot)).toEqual([0]);
@@ -284,9 +283,7 @@ describe('device provider', () => {
     const cloud = provider({ installedApp: 'com.example.app' });
     const h = harness({ device: cloud.impl, appPath: 'build/App.app' }, false);
     const prepared = await prepare(h, 1);
-    // Installed by the provider: warm-up opens it right away.
-    expect(h.fake.methods()).toEqual(['devices.boot', 'command.prepare', 'apps.open']);
-    expect(h.fake.lastArgs('apps.open')).toEqual({ app: 'com.example.app', platform: 'ios', device: 'sim-0' });
+    expect(h.fake.methods()).toEqual(['devices.boot', 'command.prepare']);
     await h.start({ worker: workerData(prepared, 0) });
     expect(h.fake.methods().filter((method) => method === 'apps.install')).toEqual([]);
     await h.open();
@@ -578,6 +575,43 @@ describe('device provider', () => {
       message: 'device provider "toy-cloud" could not release a device: TOY_API_KEY was revoked',
     });
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0', 'lease-1']);
+  });
+
+  it('accepts a session close refused after the provider releases its daemon', async () => {
+    const cloud = provider();
+    const h = harness({ device: cloud.impl });
+    const prepared = await prepare(h, 1);
+    const released = deferred();
+    h.fake.respond('sessions.close', async () => {
+      await released.promise;
+      throw new Error('daemon stopped');
+    });
+    const disposing = release(prepared);
+    await vi.waitFor(() => expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']));
+    released.resolve();
+    await expect(disposing).resolves.toBeUndefined();
+  });
+
+  it('preserves both the failed release and the session whose close was refused', async () => {
+    const cloud = provider({ failRelease: true });
+    const h = harness({ device: cloud.impl });
+    const prepared = await prepare(h, 1);
+    const released = deferred();
+    h.fake.respond('sessions.close', async () => {
+      await released.promise;
+      throw new Error('close refused');
+    });
+    const disposing = release(prepared).catch((cause: unknown) => cause);
+    await vi.waitFor(() => expect(cloud.released).toHaveLength(1));
+    released.resolve();
+    const error = await disposing;
+    expect(error).toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: expect.stringContaining(`"${workerData(prepared, 0).session}" (close refused)`),
+      cause: expect.objectContaining({ message: expect.stringContaining('stop failed') }),
+    });
+    expect(error).toHaveProperty('message', expect.stringContaining('could not release a device: stop failed'));
+    expect(error).toHaveProperty('message', expect.not.stringContaining('npx agent-device'));
   });
 
   it('reports a release failure once every lease was tried', async () => {

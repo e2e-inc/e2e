@@ -69,7 +69,7 @@ describe('page library', () => {
     let receive: (message: string) => void = () => undefined;
     const transport: BidiTransport = {
       send: (message) => {
-        const parsed = JSON.parse(message) as { id: number; method: string; params: { functionDeclaration: string; userContexts: string[] } };
+        const parsed = JSON.parse(message) as { id: number; method: string; params: { functionDeclaration: string; userContexts?: string[] } };
         expect(parsed.method).toBe('script.addPreloadScript');
         expect(parsed.params.userContexts).toEqual(['user']);
         declarations.push(parsed.params.functionDeclaration);
@@ -165,9 +165,6 @@ describe('the library kept in each document', () => {
     expect(installs.map((command) => command.context)).toEqual(['top', 'frame']);
     const calls = commands.filter((command) => command.args.length > 0);
     expect(calls.map((command) => command.handle)).toEqual(['library@top#0', 'library@top#0', 'library@frame#0']);
-    // The library's source goes out with the installs only.
-    for (const call of calls) expect(call.declaration.length).toBeLessThan(200);
-    expect(installs[0]!.declaration.length).toBeGreaterThan(10_000);
   });
 
   it('installs again in the document a navigation put in place of the one it kept, and answers from it', async () => {

@@ -46,10 +46,12 @@ changes the runner, the agent loop, or an engine.
 
 Then the repo rules `pnpm check` cannot see (`AGENTS.md`, "Contracts"):
 
-- A user-visible change to a published package adds a `.changeset/` entry,
-  bumped `patch` on `0.x` even for a feature. `minor` only when the change is
-  breaking (summary opens `**Breaking:**`) or the maintainer calls a big
-  release (`**Release:**`).
+- A user-visible change to a published package adds a `.changeset/` entry
+  following the [writing-changesets](../writing-changesets/SKILL.md) skill:
+  bumped `patch` on `0.x` even for a feature (`minor` only for
+  `**Breaking:**` or a maintainer-called `**Release:**`), verb-led
+  one-sentence first line, code/migration snippet for new or breaking APIs,
+  and separate files when packages have different user impact.
 - Behavior changes update the docs in the same change, "not implemented
   yet" callouts included, and `skills/e2e/` when it describes the changed
   surface. A fix edits a guide only where the guide is now wrong; the exact
@@ -85,7 +87,7 @@ subagent, or a new session) and give it
 [references/review-prompt.md](references/review-prompt.md) with the base
 branch filled in. Verify each finding against the code before editing: fix
 real defects inside the PR's scope, reject pre-existing or out-of-scope asks
-(list them under the PR's `Not in this PR` fold or handoff), then re-run
+(mention them in the handoff if relevant), then re-run
 only the targeted build/test for what the fixes touched (skip re-running
 tests after docs-only or comment-only edits). A fix that changes behavior
 step 2 captured gets step 2 again, so the evidence matches.
@@ -99,14 +101,13 @@ prompt yourself, and say so in the handoff.
   Commits.
 - Title and body with the [writing-pr](../writing-pr/SKILL.md) skill. The
   body is the context a reviewer cannot get from the diff: why the change
-  exists, what it does to the public API and to existing users, and the
-  trade-offs you took. The flow, the file paths, and the commands from
-  step 2 go in folds. You hold that context now and the reviewer never
-  will, so write `## Why` from what you learned while building, and
-  `## Trade-offs` when you weighed a real alternative or took on a cost. Before opening:
+  exists, and what it does to the public API and to existing users. No
+  `## Trade-offs`, `## How it works` file lists, or `## Checklist`; only
+  commands/output go in a fold. Before opening:
   - every change a user or caller meets is under `## What`, visible or in
     its fold, and the body claims nothing the diff does not do
-  - at most 180 visible words, three bullets per section
+  - at most 120 visible words, short scannable bullets (~15-20 words max,
+    no parenthetical dumps), three bullets per section at most
   - the [unslop](../../../.claude/skills/unslop/SKILL.md) pass on the title
     and body
 - For an e2e team member, the title ends with the Linear ticket id so the
