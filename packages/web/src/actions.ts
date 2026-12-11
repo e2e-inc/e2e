@@ -23,6 +23,7 @@ import {
 import type { ConnectionBudget } from './operation-budget.ts';
 import { scrollToEdge } from './scroll-to.ts';
 import {
+  noteCallerKey,
   performTouchDrag,
   performTouchElementDrag,
   performTouchElementSwipe,
@@ -386,6 +387,7 @@ export async function dispatchLocatorAction(
       // Playwright spells keys as the contract grammar does; the harness has
       // already refused anything outside it, so the key is pressed as given.
       await locator.press(action.key, { timeout });
+      noteCallerKey(await targetPage(target), action.key, false);
       return;
     case 'check':
     case 'uncheck':

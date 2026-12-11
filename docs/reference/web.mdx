@@ -421,6 +421,7 @@ web({ touchscreen: true }); // default: false
 | Throws | When |
 | --- | --- |
 | `INVALID_CONFIG` | A value that is not a boolean, or `touchscreen: true` on a persistent context (`connect.reconnectEndpoint`, or a `scope: 'attempt'` provider). |
+| `ACTION_FAILED` | A touch swipe is too short to read as a pan, or another element covers where the swipe starts. |
 
 #### `userAgent`
 

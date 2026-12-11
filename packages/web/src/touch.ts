@@ -28,7 +28,6 @@ import {
   nextRenderedFrame,
   targetPage,
   type ActionTarget,
-  type Rect,
 } from './support.ts';
 
 /** Number of intermediate touch moves for an unpaced touch drag or swipe. */
@@ -232,8 +231,8 @@ function hitTestFrameInParent(
   },
 ):
   | { readonly ok: true; readonly x: number; readonly y: number; readonly endX?: number; readonly endY?: number }
-  | { readonly ok: false; readonly reason: string } {
-  if (!frameElement.isConnected) return { ok: false, reason: 'frame is detached' };
+  | { readonly ok: false; readonly reason: string; readonly detached?: boolean } {
+  if (!frameElement.isConnected) return { ok: false, reason: 'frame is detached', detached: true };
   const parentStep = (node: Node): Node | null =>
     (node instanceof Element ? node.assignedSlot : null) ??
     node.parentNode ??
@@ -368,6 +367,7 @@ export async function resolveActionableTouchPoint(
           lastReason = 'element is not enabled';
           return undefined;
         }
+        await handle.waitForElementState('stable', { timeout: remaining() });
         const result = await handle.evaluate(visiblePointInFrame, args);
         if (!result.ok) {
           if (result.detached === true) throw new EngineError('NODE_STALE', result.reason, { retryable: true });
@@ -388,6 +388,7 @@ export async function resolveActionableTouchPoint(
               ...(endX === undefined || endY === undefined ? {} : { endX, endY }),
             });
             if (!parentHit.ok) {
+              if (parentHit.detached === true) throw new EngineError('NODE_STALE', parentHit.reason, { retryable: true });
               lastReason = parentHit.reason;
               return undefined;
             }
@@ -442,11 +443,29 @@ async function withTouchCdp<T>(page: Page, verb: string, signal: AbortSignal | u
   }
 }
 
+/** CDP Input modifier bitmask (Alt=1, Control=2, Meta=4, Shift=8) for keys currently held on `page`. */
+function cdpModifiers(page: Page): number {
+  const held = HELD_BY_CALLER.get(page);
+  if (held === undefined || held.size === 0) return 0;
+  return (
+    (held.has('Alt') ? 1 : 0) |
+    (held.has('Control') ? 2 : 0) |
+    (held.has('Meta') ? 4 : 0) |
+    (held.has('Shift') ? 8 : 0)
+  );
+}
+
 /** Dispatches one CDP touch event; `touchEnd` and `touchCancel` carry no active touch points. */
-async function sendTouch(cdp: CDPSession, type: 'touchStart' | 'touchMove' | 'touchEnd' | 'touchCancel', point?: ViewportPoint): Promise<void> {
+async function sendTouch(
+  cdp: CDPSession,
+  type: 'touchStart' | 'touchMove' | 'touchEnd' | 'touchCancel',
+  point?: ViewportPoint,
+  modifiers = 0,
+): Promise<void> {
   await cdp.send('Input.dispatchTouchEvent', {
     type,
     touchPoints: point === undefined ? [] : [point],
+    ...(modifiers === 0 ? {} : { modifiers }),
   });
 }
 
@@ -538,18 +557,19 @@ export async function performTouchLongPress(
   signal?: AbortSignal,
 ): Promise<void> {
   const point = nearestPixel(at);
+  const modifiers = cdpModifiers(page);
   await withTouchCdp(page, 'longPress', signal, async (cdp) => {
     signal?.throwIfAborted();
     let down = false;
     try {
-      await sendTouch(cdp, 'touchStart', point);
+      await sendTouch(cdp, 'touchStart', point, modifiers);
       down = true;
       await setTimeout(durationMs, undefined, { signal });
       signal?.throwIfAborted();
-      await sendTouch(cdp, 'touchEnd');
+      await sendTouch(cdp, 'touchEnd', undefined, modifiers);
       down = false;
     } catch (cause) {
-      if (down) await sendTouch(cdp, 'touchCancel').catch(() => undefined);
+      if (down) await sendTouch(cdp, 'touchCancel', undefined, modifiers).catch(() => undefined);
       if (down) throw postDispatchError('longPress', cause, signal);
       throw cause;
     }
@@ -570,11 +590,12 @@ export async function performTouchDrag(
   const from = nearestPixel(start);
   const to = nearestPixel(end);
   const { durationMs, settleMs, signal } = options;
+  const modifiers = cdpModifiers(page);
   await withTouchCdp(page, 'drag', signal, async (cdp) => {
     signal?.throwIfAborted();
     let down = false;
     try {
-      await sendTouch(cdp, 'touchStart', from);
+      await sendTouch(cdp, 'touchStart', from, modifiers);
       down = true;
       const steps = durationMs === undefined ? DEFAULT_TOUCH_STEPS : Math.max(2, Math.round(durationMs / 16));
       const startedAt = performance.now();
@@ -588,18 +609,18 @@ export async function performTouchDrag(
         await sendTouch(cdp, 'touchMove', nearestPixel({
           x: from.x + ((to.x - from.x) * step) / steps,
           y: from.y + ((to.y - from.y) * step) / steps,
-        }));
+        }), modifiers);
       }
       if (settleMs !== undefined) {
         await setTimeout(settleMs, undefined, { signal });
         signal?.throwIfAborted();
-        await sendTouch(cdp, 'touchMove', to);
+        await sendTouch(cdp, 'touchMove', to, modifiers);
       }
       signal?.throwIfAborted();
-      await sendTouch(cdp, 'touchEnd');
+      await sendTouch(cdp, 'touchEnd', undefined, modifiers);
       down = false;
     } catch (cause) {
-      if (down) await sendTouch(cdp, 'touchCancel').catch(() => undefined);
+      if (down) await sendTouch(cdp, 'touchCancel', undefined, modifiers).catch(() => undefined);
       if (down) throw postDispatchError('drag', cause, signal);
       throw cause;
     }
@@ -628,33 +649,21 @@ export async function performTouchElementDrag(
   await performTouchDrag(src.page, src.point, dest.point, { signal });
 }
 
-/** Clamps `rect` to the visible viewport so touch points stay on screen. */
-function clampToViewport(rect: Rect, viewport: { readonly width: number; readonly height: number }): Rect {
-  const left = Math.max(0, rect.x);
-  const top = Math.max(0, rect.y);
-  const right = Math.min(viewport.width, rect.x + rect.width);
-  const bottom = Math.min(viewport.height, rect.y + rect.height);
-  return { x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
-}
-
-/** Swipes inside `box` so content scrolls in `direction` (finger moves opposite of `direction`). */
-async function performTouchSwipeInBox(
+/** Swipes the viewport so content scrolls in `direction` (finger moves opposite of `direction`). */
+export async function performTouchViewportSwipe(
   page: Page,
-  box: Rect,
   direction: ScrollDirection,
   momentum: Momentum,
   signal?: AbortSignal,
 ): Promise<void> {
   const viewport = await currentViewport(page);
-  const visible = clampToViewport(box, viewport);
   const vertical = direction === 'up' || direction === 'down';
-  const axisExtent = vertical ? visible.height : visible.width;
-  const span = Math.round(axisExtent * touchSwipeRatio(momentum));
-  if (visible.width < 2 || visible.height < 2 || span < MIN_TOUCH_SWIPE_PX) {
-    throw new EngineError('NOT_ACTIONABLE', 'not enough visible room in the element for a touch swipe', { retryable: false });
+  const span = Math.round((vertical ? viewport.height : viewport.width) * touchSwipeRatio(momentum));
+  if (viewport.width < 2 || viewport.height < 2 || span < MIN_TOUCH_SWIPE_PX) {
+    throw new EngineError('NOT_ACTIONABLE', 'not enough visible room in the viewport for a touch swipe', { retryable: false });
   }
-  const cx = visible.x + visible.width / 2;
-  const cy = visible.y + visible.height / 2;
+  const cx = viewport.width / 2;
+  const cy = viewport.height / 2;
   const half = span / 2;
   let start: ViewportPoint;
   let end: ViewportPoint;
@@ -681,17 +690,6 @@ async function performTouchSwipeInBox(
     ...(signal === undefined ? {} : { signal }),
   });
   await awaitSwipeFrame(page, signal);
-}
-
-/** Swipes the viewport so content scrolls in `direction`. */
-export async function performTouchViewportSwipe(
-  page: Page,
-  direction: ScrollDirection,
-  momentum: Momentum,
-  signal?: AbortSignal,
-): Promise<void> {
-  const viewport = await currentViewport(page);
-  await performTouchSwipeInBox(page, { x: 0, y: 0, width: viewport.width, height: viewport.height }, direction, momentum, signal);
 }
 
 /** Swipes starting at `at` so content under `at` scrolls in `direction`. */
@@ -748,7 +746,7 @@ export async function performTouchElementSwipe(
     requireEnabled: false,
     swipe: { direction, momentum },
   });
-  if (end === undefined) {
+  if (end === undefined || Math.hypot(end.x - start.x, end.y - start.y) < MIN_TOUCH_SWIPE_PX) {
     throw new EngineError('NOT_ACTIONABLE', 'not enough visible room in the element for a touch swipe', { retryable: false });
   }
   await performTouchDrag(page, start, end, {

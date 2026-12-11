@@ -52,7 +52,7 @@ import {
 } from '@e2e-dev/core/engine';
 import { matchesText } from '@e2e-dev/core/engine';
 import { classifyActionError, classifyInputError, dispatchLocatorAction, dispatchPointerAction } from './actions.ts';
-import { performTouchViewportSwipe } from './touch.ts';
+import { noteCallerKey, performTouchViewportSwipe } from './touch.ts';
 import { isBrowserName, type BrowserName } from './browser-connection.ts';
 import { grantedPermissions, grantPermissions } from './permissions.ts';
 import { pressCharacter, pressCharacterOn, requireCharacterPress } from './press-character.ts';
@@ -998,6 +998,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       checkpoint();
       if (replace === true) {
         await page.keyboard.press('ControlOrMeta+A');
+        noteCallerKey(page, 'ControlOrMeta+A', false);
         checkpoint();
         await page.keyboard.press('Delete');
         checkpoint();
@@ -1013,7 +1014,9 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       tab.requireObservation();
       const character = requireCharacterPress(key, this.browserName);
       const { page } = tab;
-      return character === undefined ? page.keyboard.press(key) : pressCharacter(page, character, tab.checkpoint(currentOperation.signal, 'keyboard.press'));
+      if (character === undefined) await page.keyboard.press(key);
+      else await pressCharacter(page, character, tab.checkpoint(currentOperation.signal, 'keyboard.press'));
+      noteCallerKey(page, key, false);
     }), classifyInputError));
   }
 

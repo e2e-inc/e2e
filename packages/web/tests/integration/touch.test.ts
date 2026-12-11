@@ -40,7 +40,10 @@ const ROUTES: Record<string, string> = {
     const root = host.attachShadow({ mode: 'open' });
     root.innerHTML = '<button style="width:140px;height:60px"><slot></slot></button>';
   </script>`,
-  '/iframe-child': `<!doctype html><style>body{margin:0}</style><button style="position:fixed;left:40px;top:20px;width:80px;height:40px">Inside</button>${LISTEN}`,
+  '/iframe-child': `<!doctype html><style>body{margin:0}</style><button style="position:fixed;left:40px;top:20px;width:80px;height:40px">Inside</button><script>
+    window.buttonDblclicks = 0;
+    document.querySelector('button').addEventListener('dblclick', () => { window.buttonDblclicks += 1; });
+  </script>${LISTEN}`,
   '/iframe-blocked': `<!doctype html><style>body{margin:0}</style><iframe src="/iframe-child" style="border:0;width:200px;height:120px"></iframe><div style="position:fixed;inset:0;background:rgba(0,0,0,0.5)">Overlay</div>`,
   '/iframe-scaled': `<!doctype html><style>body{margin:0}</style><iframe src="/iframe-child" style="position:fixed;left:200px;top:40px;border:0;width:200px;height:120px;transform-origin:0 0;translate:-50% 0;scale:0.5"></iframe>`,
   '/iframe-shadow-scale': `<!doctype html><style>body{margin:0}</style><div id="host" style="transform-origin:0 0;transform:scale(2)"></div><script>
@@ -163,7 +166,7 @@ describe('web({ touchscreen })', () => {
     expect(events.filter((e) => e === 'touchstart+shift')).toHaveLength(3);
     expect(events.filter((e) => e === 'click+shift')).toHaveLength(3);
 
-    // A chord press (`Shift+a`) releases Shift in Playwright; a following modified doubleTap must press Shift again.
+    // A chord press (`Shift+a`) releases Shift; a following modified doubleTap must press Shift again.
     await session.app.open('/');
     await session.context.keyboard.down('Shift');
     await session.context.keyboard.press('Shift+a');
@@ -171,6 +174,17 @@ describe('web({ touchscreen })', () => {
     const afterChord = await session.screen.evaluate<string[]>('window.events');
     expect(afterChord.filter((e) => e === 'touchstart+shift')).toHaveLength(2);
     expect(afterChord.filter((e) => e === 'click+shift')).toHaveLength(2);
+
+    // Holding Shift carries through to CDP touch gestures like longPress().
+    await session.app.open('/');
+    await session.context.keyboard.down('Shift');
+    try {
+      await session.screen.getByRole('button', 'Go').longPress({ duration: 100 });
+    } finally {
+      await session.context.keyboard.up('Shift');
+    }
+    const holdEvents = await session.screen.evaluate<string[]>('window.events');
+    expect(holdEvents.slice(0, 2)).toEqual(['touchstart+shift', 'touchend+shift']);
   });
 
   it('taps a viewport point and a locator position at the requested coordinates', async () => {
@@ -306,10 +320,10 @@ describe('web({ touchscreen })', () => {
     for (const route of ['/iframe-scaled', '/iframe-shadow-scale', '/iframe-rotate-x', '/iframe-zoom']) {
       await session.app.open(route);
       await session.screen.frameLocator('iframe').getByRole('button', 'Inside').doubleTap();
-      const iframeEvents = await session.screen.evaluate<string[]>(
-        '(document.querySelector("iframe") ?? document.getElementById("host").shadowRoot.querySelector("iframe")).contentWindow.events',
+      const hits = await session.screen.evaluate<number>(
+        '(document.querySelector("iframe") ?? document.getElementById("host").shadowRoot.querySelector("iframe")).contentWindow.buttonDblclicks',
       );
-      expect(iframeEvents, route).toContain('dblclick');
+      expect(hits, route).toBe(1);
     }
   });
 

@@ -43,7 +43,7 @@ export type ActionTarget =
   | { readonly kind: 'locator'; readonly locator: PwLocator }
   | { readonly kind: 'element'; readonly element: ElementHandle<Element> };
 
-export interface Rect {
+interface Rect {
   x: number;
   y: number;
   width: number;
