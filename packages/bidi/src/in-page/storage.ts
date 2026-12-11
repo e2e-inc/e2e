@@ -4,10 +4,9 @@
  * (Playwright's `storageState({ indexedDB: true })`). A record whose key or value is plain
  * JSON is kept as it is (`key`, `value`); any other is kept in Playwright's
  * serialized form (`keyEncoded`, `valueEncoded`): dates, typed arrays,
- * maps, sets, and the rest. Sent as source text (`toString()`), so each
- * function is self-contained and names nothing outside its body but the
- * page's globals; `state.ts` binds the built-ins among them that the preload
- * script copies (`JSON`, `Map`, ...) to that copy.
+ * maps, sets, and the rest. Sent as source text (`toString()`) and run in an
+ * isolated BiDi sandbox (`e2e.storage`), so each function is self-contained
+ * and unaffected by page mutations to built-in globals.
  */
 
 /**

@@ -46,9 +46,22 @@ const only = (contexts: readonly string[]): CaptureSources => ({ contexts, origi
 
 describe('captureState', () => {
   it("keeps the storage of each http(s) origin in the web engine's format and skips an opaque one and a tab that closed", async () => {
-    const connection = browserWith({ app: storageRead('http://localhost:3000', [['token', 'abc']]), blank: storageRead('null', []), gone: 'no such frame' });
+    const targets: unknown[] = [];
+    const base = browserWith({ app: storageRead('http://localhost:3000', [['token', 'abc']]), blank: storageRead('null', []), gone: 'no such frame' });
+    const origSend = base.send.bind(base);
+    const connection = Object.assign(Object.create(base) as BidiConnection, {
+      send: (method: string, params: Record<string, unknown>) => {
+        if (method === 'script.callFunction') targets.push(params['target']);
+        return origSend(method as never, params as never);
+      },
+    });
     const state = await captureState(connection, 'user', only(['app', 'blank', 'gone']));
     expect(state.data.type).toBe('application/json');
+    expect(targets).toEqual([
+      { context: 'app', sandbox: 'e2e.storage' },
+      { context: 'blank', sandbox: 'e2e.storage' },
+      { context: 'gone', sandbox: 'e2e.storage' },
+    ]);
     expect(JSON.parse(await state.data.text())).toEqual({
       format: 'playwright-storage-state',
       version: 1,

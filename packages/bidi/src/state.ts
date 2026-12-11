@@ -15,7 +15,6 @@ import type { Network, Storage } from 'webdriver-bidi-protocol';
 import { sameSiteOf } from './cookies.ts';
 import { collectStorage, restoreStorage } from './in-page/storage.ts';
 import type { BrowserName } from './install/index.ts';
-import { PRISTINE } from './page-lib.ts';
 import { BidiError, type BidiConnection } from './protocol/connection.ts';
 
 /** The web engine's format, which this engine writes. */
@@ -24,23 +23,11 @@ const STATE_VERSION = 1;
 /** This engine's first format, read only. */
 const LEGACY_FORMAT = 'e2e-bidi-storage';
 const LEGACY_VERSION = 1;
+/** Isolated BiDi sandbox for reading and restoring origin storage, unaffected by page mutations to built-ins or `JSON`. */
+const STORAGE_SANDBOX = 'e2e.storage';
 
-/**
- * The built-ins the storage halves name that the preload script keeps a
- * copy of. Each half runs with these bound to that copy, so a page that
- * replaces one (`window.JSON = undefined`) still saves and restores.
- */
-const STORAGE_GLOBALS = ['JSON', 'Object', 'Array', 'Number', 'String', 'Error', 'Promise', 'Map', 'Set', 'URL', 'RegExp', 'Uint8Array', 'atob'] as const;
-const PRISTINE_BINDINGS = `const { ${STORAGE_GLOBALS.join(', ')} } = ${PRISTINE};`;
-
-const COLLECT = `async function () {
-  ${PRISTINE_BINDINGS}
-  return await (${collectStorage.toString()})();
-}`;
-const RESTORE = `async function (origin, json) {
-  ${PRISTINE_BINDINGS}
-  return await (${restoreStorage.toString()})(origin, json);
-}`;
+const COLLECT = collectStorage.toString();
+const RESTORE = restoreStorage.toString();
 
 /** A cookie as the saved session keeps it, in the web engine's shape. */
 interface SavedCookie {
@@ -183,7 +170,7 @@ export async function restoreState(connection: BidiConnection, userContext: stri
       // Writes only into the saved origin: loaded from the app's server, the page can have redirected elsewhere.
       const answer = await connection.send('script.callFunction', {
         functionDeclaration: RESTORE,
-        target: { context },
+        target: { context, sandbox: STORAGE_SANDBOX },
         arguments: [
           { type: 'string', value: origin },
           { type: 'string', value: JSON.stringify({ localStorage: saved.localStorage, indexedDB: saved.indexedDB ?? [] }) },
@@ -264,7 +251,12 @@ function decodeCookieValue(cookie: Network.Cookie): string {
 
 /** The origin a context shows and its storage; none for a page outside http(s), whose storage the page cannot read. */
 async function readStorage(connection: BidiConnection, context: string): Promise<SavedOrigin> {
-  const answer = await connection.send('script.callFunction', { functionDeclaration: COLLECT, target: { context }, awaitPromise: true, resultOwnership: 'none' });
+  const answer = await connection.send('script.callFunction', {
+    functionDeclaration: COLLECT,
+    target: { context, sandbox: STORAGE_SANDBOX },
+    awaitPromise: true,
+    resultOwnership: 'none',
+  });
   const unreadable = new EngineError('ENGINE_FAILURE', "a tab's storage could not be read for the saved session", { retryable: false });
   if (answer.type !== 'success' || answer.result.type !== 'string') throw unreadable;
   let parsed: unknown;

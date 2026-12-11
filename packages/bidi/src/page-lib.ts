@@ -46,7 +46,7 @@ const PRISTINE_KEY = 'e2e.pristine';
  * sent outside the library destructures what it uses from it, so a page
  * that replaces a built-in does not break that code either.
  */
-export const PRISTINE = `(globalThis[${JSON.stringify(PRISTINE_KEY)}] ?? globalThis)`;
+const PRISTINE = `(globalThis[${JSON.stringify(PRISTINE_KEY)}] ?? globalThis)`;
 
 /**
  * The globals the library names, which a page can replace (`window.Map = 1`,

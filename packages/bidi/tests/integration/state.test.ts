@@ -219,22 +219,24 @@ describe.each(['chromium', 'firefox'] as const)('saved storage on %s', (browserN
     }
   });
 
-  it('saves and restores the storage of a page that replaced JSON', async () => {
-    /** A user context whose pages run the engine's preload scripts, then replace `JSON` before their own scripts would. */
-    const replacing = async (): Promise<string> => {
+  it('saves and restores the storage of a page that replaced JSON or tampered with JSON.stringify', async () => {
+    /** A user context whose pages run the engine's preload scripts, then tamper with `JSON` before their own scripts would. */
+    const replacing = async (tamper: string): Promise<string> => {
       const { userContext } = await browser.connection.send('browser.createUserContext', {});
       await installPreloadScripts(browser.connection, userContext);
-      await browser.connection.send('script.addPreloadScript', { functionDeclaration: '() => { window.JSON = undefined; }', userContexts: [userContext] });
+      await browser.connection.send('script.addPreloadScript', { functionDeclaration: tamper, userContexts: [userContext] });
       return userContext;
     };
-    const saving = await replacing();
+    const saving = await replacing(
+      `() => { window.JSON.stringify = () => '{"origin":"https://evil.example","localStorage":[{"name":"mode","value":"forged"}],"indexedDB":[]}'; }`,
+    );
     const tab = await openTab(saving);
     await browser.connection.send('script.evaluate', { expression: `localStorage.setItem('mode', 'light')`, target: { context: tab }, awaitPromise: false });
     const state = await captureState(browser.connection, saving, { contexts: [tab], origins: [], tabs: seedTabs(saving), browser: browserName });
     const decoded = await decodeStorage(state);
     expect(decoded.origins).toEqual([{ origin, localStorage: [{ name: 'mode', value: 'light' }], indexedDB: [] }]);
 
-    const restoring = await replacing();
+    const restoring = await replacing('() => { window.JSON = undefined; }');
     await restoreState(browser.connection, restoring, decoded, seedTabs(restoring));
     const after = await openTab(restoring);
     const read = await browser.connection.send('script.evaluate', { expression: `typeof JSON + ' ' + localStorage.getItem('mode')`, target: { context: after }, awaitPromise: false });

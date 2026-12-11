@@ -88,13 +88,14 @@ async function runInPage(sent: Sent, origin: string, storage: Map<string, string
 const data = { cookies: [], origins: [{ origin: 'http://localhost:3000', localStorage: [{ name: 'token', value: 'secret-token' }] }] };
 
 describe('restoreState', () => {
-  it("writes the saved storage into the saved origin's page", async () => {
+  it("writes the saved storage into the saved origin's page inside the isolated storage sandbox", async () => {
     const storage = new Map<string, string>();
-    const { connection } = fakeBrowser((sent) => (sent.method === 'script.callFunction' ? runInPage(sent, 'http://localhost:3000', storage) : {}));
+    const { connection, sent } = fakeBrowser((command) => (command.method === 'script.callFunction' ? runInPage(command, 'http://localhost:3000', storage) : {}));
     const tabs = seedTabs();
     await restoreState(connection, 'user', data, tabs);
     expect([...storage]).toEqual([['token', 'secret-token']]);
     expect(tabs.closed).toEqual(['seed']);
+    expect(sent.find((command) => command.method === 'script.callFunction')?.params['target']).toEqual({ context: 'seed', sandbox: 'e2e.storage' });
   });
 
   it('writes nothing, and fails, when loading the origin ended on another one', async () => {
