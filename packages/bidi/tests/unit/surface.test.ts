@@ -225,11 +225,10 @@ describe('BidiSurface handles', () => {
     await opening;
     expect(surface.openTabs().map((tab) => tab.context)).toEqual(['tab2', 'stay', 'mine']);
 
-    // Also an ordinary tab starting an uncommitted navigation must not record its origin, while domContentLoaded does.
+    // An ordinary tab starting an uncommitted navigation must not record its origin, while navigationCommitted and domContentLoaded do.
     fake.emit('browsingContext.navigationStarted', { context: 'tab2', navigation: 'n3a', timestamp: 0, url: 'https://aborted-tab.example/never' });
+    fake.emit('browsingContext.navigationCommitted', { context: 'tab2', navigation: 'n3c', timestamp: 0, url: 'https://early-redirect.example/streamed' });
     fake.emit('browsingContext.domContentLoaded', { context: 'tab2', navigation: 'n3b', timestamp: 0, url: 'https://committed.example/interactive' });
-
-    // `getStorage` opens a seed tab only for committed origins (`https://idp.example` and `https://committed.example`), not uncommitted `started` navigations.
     fake.answers.set('storage.getCookies', () => ({ result: { cookies: [], partitionKey: {} } }));
     fake.answers.set('script.callFunction', (params) => {
       const ctx = (params['target'] as { context: string }).context;
@@ -240,7 +239,7 @@ describe('BidiSurface handles', () => {
     });
     const saved = await surface.getStorage(operation());
     const navigated = fake.calls('browsingContext.navigate').map((each) => each.params['url']);
-    expect(navigated).toEqual(['https://idp.example/', 'https://committed.example/']);
+    expect(navigated).toEqual(['https://idp.example/', 'https://early-redirect.example/', 'https://committed.example/']);
     expect(JSON.parse(await saved.data.text())).toMatchObject({
       format: 'playwright-storage-state',
       version: 1,

@@ -45,6 +45,8 @@ const EVENTS: [string, ...string[]] = [
 const OPTIONAL_EVENTS: readonly (readonly [string, ...string[]])[] = [
   // A file chooser a control opens, which `setInputFiles` waits for.
   ['input.fileDialogOpened'],
+  // A committed document that redirects before HTML parsing finishes still records its origin.
+  ['browsingContext.navigationCommitted'],
   // A request that failed or was answered with an error status, for the handle's log.
   ['network.fetchError', 'network.responseCompleted'],
 ];
@@ -281,6 +283,9 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
       }),
       connection.on('browsingContext.navigationStarted', (info) => {
         this.owner(info.context)?.navigationStarted(info.context, info.navigation);
+      }),
+      connection.on('browsingContext.navigationCommitted', (info) => {
+        this.owner(info.context)?.committed(info.context, info.url);
       }),
       connection.on('browsingContext.domContentLoaded', (info) => {
         this.owner(info.context)?.committed(info.context, info.url);
