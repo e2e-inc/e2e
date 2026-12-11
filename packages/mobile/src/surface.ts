@@ -1139,6 +1139,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       if (closing !== undefined) await untilAborted(closing, signal);
     } finally {
       reuseSignal?.removeEventListener('abort', close);
+      // A provider's stop that outlived the budget is still running: the claim waits for it too.
+      if (attached && recording?.kind === 'lease' && recording.stopping !== undefined) outstanding.push(recording.stopping);
       // Held until the last stop and device call settled, past this budget if need be: another driver in this process must not meet them.
       if (outstanding.length === 0) releaseAttachment?.();
       else if (releaseAttachment !== undefined) void Promise.allSettled(outstanding).then(releaseAttachment);

@@ -482,6 +482,38 @@ describe('recordings on an attached session', () => {
     });
   });
 
+  it('holds the claim past the worker\'s cleanup budget until a provider\'s recording stop settles', async () => {
+    const stopped = deferred<void>();
+    const impl: DeviceProvider = {
+      name: 'toy-cloud',
+      async acquire() {
+        return { id: 'lease-0', daemon: { baseUrl: 'https://0.example' }, deviceId: 'cloud-device-0' };
+      },
+      async release() {},
+      async record() {
+        return {
+          startedAt: new Date().toISOString(),
+          async stop() {
+            await stopped.promise;
+            return { file: 'replay.mp4' };
+          },
+        };
+      },
+    };
+    const runner = attached({ device: impl });
+    const prepared = await runner.prepare();
+    const worker = attached({ device: impl });
+    await worker.start({ worker: prepared.workers![0]! });
+    await worker.open();
+    await worker.handle.artifacts!.startVideo!(operation());
+    await worker.worker.dispose({ signal: AbortSignal.timeout(20) });
+    await release(prepared);
+    const lease = { daemon: { baseUrl: 'https://0.example' } };
+    expect(() => claimAttachment(SESSION, lease, 'another run')).toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY' }));
+    stopped.resolve();
+    await vi.waitFor(() => claimAttachment(SESSION, lease, 'another run')());
+  });
+
   it('holds the claim past the worker\'s cleanup budget until a device call its caller gave up on settles', async () => {
     const h = attached();
     await openHandle(h, { worker: attachedWorker() });
