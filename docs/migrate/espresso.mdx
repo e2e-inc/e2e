@@ -44,11 +44,11 @@ For a migration that spans several sessions, the [`migrate-to-e2e` skill](/migra
 | --- | --- |
 | `applicationId` in `build.gradle.kts` | `app: { bundleId }` on the target |
 | Debug or release APK (`app-debug.apk`) | `app: { appPath }`. No `androidTest` APK is built or installed |
-| `testInstrumentationRunnerArguments` | Values the app reads move to `app.launchArguments` (an object of extra names to values, or an `am start` flag list, read from the launch `Intent`). Runner controls map separately: filters to `--tag` or `--grep`, sharding to `workers`, and `clearPackageData` to `app.clearState()` |
+| `testInstrumentationRunnerArguments` | Values the app reads move to `app.launchArguments` (an object of extra names to values, or an `am start` flag list, read from the launch `Intent`). Runner controls map separately: filters to `--tag` or `--grep`, sharding to `e2e run --shard <index>/<total>`, and `clearPackageData` to `app.clearState()` |
 | `GrantPermissionRule.grant(...)` | `app.permissions: { camera: 'grant' }`, or `app.permissions: 'all'` for every runtime permission the manifest declares |
 | `clearPackageData: true` (Test Orchestrator) | `app.clearState()` at the start of the test |
 | `ANDROID_SERIAL` or a connected device | `mobile({ platform: 'android', device: 'emulator-5554' })` |
-| Gradle Managed Devices, test sharding (`numShards`) | `device: ['emulator-5554', 'emulator-5556']` with `workers: 2`, or a [hosted device provider](/mobile#hosted-devices) |
+| Gradle Managed Devices, parallel devices | `device: ['emulator-5554', 'emulator-5556']` with `workers: 2`, or a [hosted device provider](/mobile#hosted-devices); split across CI jobs with `--shard <index>/<total>` |
 | `ActivityScenarioRule(MainActivity::class.java)` | `app.open()` in the test or `beforeEach` |
 
 ```ts title="e2e/e2e.config.ts"
@@ -177,7 +177,7 @@ await agent.act('sign in as {username}', { params: { username: ada.username, pas
 | Espresso | e2e |
 | --- | --- |
 | `check(matches(isDisplayed()))` | `await expect(locator).toBeVisible()` |
-| `check(matches(not(isDisplayed())))` | `await expect(locator).toBeHidden()`. Unlike Espresso, `toBeHidden()` also passes when the node is absent; assert `await expect(locator).toBeAttached()` first when the view must exist |
+| `check(matches(not(isDisplayed())))` | `await expect(locator).toBeHidden()`. Unlike Espresso, `toBeHidden()` also passes when the node is absent (Android drops `GONE` and `INVISIBLE` views from the accessibility tree); assert a visible landmark on the same screen first, or keep the check in Espresso when attached-and-hidden itself matters |
 | `check(doesNotExist())` | `await expect(locator).toBeAttached({ attached: false })` |
 | `check(matches(withText("t")))` | `await expect(locator).toHaveText('t')` |
 | `check(matches(withText(containsString("t"))))` | `await expect(locator).toContainText('t')` |
