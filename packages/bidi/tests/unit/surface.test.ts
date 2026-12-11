@@ -225,17 +225,22 @@ describe('BidiSurface handles', () => {
     await opening;
     expect(surface.openTabs().map((tab) => tab.context)).toEqual(['tab2', 'stay', 'mine']);
 
-    // `getStorage` opens a seed tab only for committed origins (`https://idp.example`), not uncommitted `started` navigations.
+    // Also an ordinary tab starting an uncommitted navigation must not record its origin, while domContentLoaded does.
+    fake.emit('browsingContext.navigationStarted', { context: 'tab2', navigation: 'n3a', timestamp: 0, url: 'https://aborted-tab.example/never' });
+    fake.emit('browsingContext.domContentLoaded', { context: 'tab2', navigation: 'n3b', timestamp: 0, url: 'https://committed.example/interactive' });
+
+    // `getStorage` opens a seed tab only for committed origins (`https://idp.example` and `https://committed.example`), not uncommitted `started` navigations.
     fake.answers.set('storage.getCookies', () => ({ result: { cookies: [], partitionKey: {} } }));
     fake.answers.set('script.callFunction', (params) => {
       const ctx = (params['target'] as { context: string }).context;
-      const origin = ctx === 'stay' ? 'https://stay.example' : ctx === 'tab2' || ctx === 'mine' ? 'null' : 'https://idp.example';
+      const seedUrls = fake.calls('browsingContext.navigate').filter((each) => each.params['context'] === ctx).map((each) => String(each.params['url']));
+      const origin = ctx === 'stay' ? 'https://stay.example' : ctx === 'tab2' || ctx === 'mine' ? 'null' : new URL(seedUrls.at(-1)!).origin;
       const payload = origin === 'https://idp.example' ? { origin, localStorage: [{ name: 'k', value: 'v' }], indexedDB: [] } : { origin, localStorage: [], indexedDB: [] };
       return { result: { type: 'success', realm: 'r', result: { type: 'string', value: JSON.stringify(payload) } } };
     });
     const saved = await surface.getStorage(operation());
     const navigated = fake.calls('browsingContext.navigate').map((each) => each.params['url']);
-    expect(navigated).toEqual(['https://idp.example/']);
+    expect(navigated).toEqual(['https://idp.example/', 'https://committed.example/']);
     expect(JSON.parse(await saved.data.text())).toMatchObject({
       format: 'playwright-storage-state',
       version: 1,

@@ -36,6 +36,7 @@ const EVENTS: [string, ...string[]] = [
   'browsingContext.contextDestroyed',
   'browsingContext.userPromptOpened',
   'browsingContext.navigationStarted',
+  'browsingContext.domContentLoaded',
   'browsingContext.load',
   'log.entryAdded',
 ];
@@ -279,7 +280,10 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
         });
       }),
       connection.on('browsingContext.navigationStarted', (info) => {
-        this.owner(info.context)?.navigationStarted(info.context, info.navigation, info.url);
+        this.owner(info.context)?.navigationStarted(info.context, info.navigation);
+      }),
+      connection.on('browsingContext.domContentLoaded', (info) => {
+        this.owner(info.context)?.committed(info.context, info.url);
       }),
       connection.on('browsingContext.load', (info) => {
         this.owner(info.context)?.loaded(info.context, info.navigation, info.url);

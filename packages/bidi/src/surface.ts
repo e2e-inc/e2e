@@ -76,7 +76,8 @@ interface CreatedTab {
 
 /** A navigation event observed for a held popup before it is adopted. */
 type HeldNavigation =
-  | { readonly kind: 'started'; readonly context: string; readonly navigation: string | null; readonly url: string | undefined }
+  | { readonly kind: 'started'; readonly context: string; readonly navigation: string | null }
+  | { readonly kind: 'committed'; readonly url: string }
   | { readonly kind: 'loaded'; readonly context: string; readonly navigation: string | null; readonly url: string };
 
 /** A top-level context held while the engine creates its own, with the handle's tab it was opened from when there was one. */
@@ -254,14 +255,22 @@ export class BidiSurface implements EngineDisposable {
     this.dialogs.dispatch(dialog);
   }
 
-  navigationStarted(context: string, navigation: string | null, url?: string): void {
+  navigationStarted(context: string, navigation: string | null): void {
     const held = this.heldOf(context);
     if (held !== undefined) {
-      held.navigations.push({ kind: 'started', context, navigation, url });
+      held.navigations.push({ kind: 'started', context, navigation });
       return;
     }
-    if (url !== undefined) this.noteOrigin(context, url);
     this.tabs.open.find((tab) => tab.context === context)?.navigationStarted(navigation);
+  }
+
+  committed(context: string, url: string): void {
+    const held = this.heldOf(context);
+    if (held !== undefined) {
+      held.navigations.push({ kind: 'committed', url });
+      return;
+    }
+    this.noteOrigin(context, url);
   }
 
   loaded(context: string, navigation: string | null, url: string): void {
@@ -311,7 +320,7 @@ export class BidiSurface implements EngineDisposable {
     if (info.closed) {
       this.noteUrl(info.url);
       for (const event of info.navigations) {
-        if (event.kind === 'loaded') this.noteUrl(event.url);
+        if (event.kind === 'committed' || event.kind === 'loaded') this.noteUrl(event.url);
       }
       return;
     }
@@ -330,6 +339,7 @@ export class BidiSurface implements EngineDisposable {
         continue;
       }
       this.noteUrl(event.url);
+      if (event.kind === 'committed') continue;
       if (event.context !== tab.context) {
         if (event.url !== 'about:blank' && event.url !== 'about:srcdoc' && !event.url.startsWith('data:')) this.emit({ type: 'navigation', line: `frame loaded ${event.url}` });
       } else if (tab.loaded(event.navigation, event.url)) {
