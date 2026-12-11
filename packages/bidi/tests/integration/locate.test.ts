@@ -204,10 +204,43 @@ describe.each(['chromium', 'firefox'] as const)('locate on %s', (name) => {
         },
         hasNot: css('xpath=../head/title'),
       };
-      const [first, second] = await Promise.all([
-        locateInTab(pageTab, readContext(), expr, Date.now() + 10_000),
-        locateInTab(pageTab, readContext(), css('#b'), Date.now() + 10_000),
-      ]);
+      // Deterministically interleave: let locate #1's pin-producing `queryWithin` complete in the page,
+      // hold its reply while locate #2 runs its initial `read` to completion, then release locate #1 to refresh.
+      let heldQuery = false;
+      let releaseQuery: (() => void) | undefined;
+      let onQueryPinned: (() => void) | undefined;
+      const queryPinned = new Promise<void>((resolve) => {
+        onQueryPinned = resolve;
+      });
+      const intercepted = new Proxy(browser.connection, {
+        get(target, property) {
+          if (property === 'send') {
+            return (method: string, params: { arguments?: { value?: unknown }[] }) => {
+              const pending = (target.send as (method: string, params: unknown) => Promise<unknown>)(method, params);
+              if (!heldQuery && method === 'script.callFunction' && params.arguments?.[0]?.value === 'queryWithin') {
+                heldQuery = true;
+                return pending.then(
+                  (answer) =>
+                    new Promise((resolve) => {
+                      onQueryPinned?.();
+                      releaseQuery = () => resolve(answer);
+                    }),
+                );
+              }
+              return pending;
+            };
+          }
+          const value: unknown = Reflect.get(target, property, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      const firstPending = locateInTab(new Tab(intercepted, context), readContext(), expr, Date.now() + 10_000);
+      await queryPinned;
+      // Also run 35 intervening locates to verify active locates are never evicted by a fixed map cap.
+      let second = await locateInTab(pageTab, readContext(), css('#b'), Date.now() + 10_000);
+      for (let i = 0; i < 34; i += 1) second = await locateInTab(pageTab, readContext(), css('#b'), Date.now() + 10_000);
+      releaseQuery?.();
+      const first = await firstPending;
       expect(first.nodes.map((node) => node.attributes?.['id'])).toEqual(['h', 'bd']);
       expect(second.nodes.map((node) => node.attributes?.['id'])).toEqual(['b']);
     } finally {
@@ -235,7 +268,7 @@ describe.each(['chromium', 'firefox'] as const)('locate on %s', (name) => {
     try {
       await browser.connection.send('browsingContext.navigate', {
         context,
-        url: `data:text/html,${encodeURIComponent('<script>window.XPathResult = undefined; Document.prototype.createExpression = () => { throw new Error("hijacked"); }; document.createExpression = () => { throw new Error("hijacked"); };</script><div id="panel"><button id="btn">Go</button></div>')}`,
+        url: `data:text/html,${encodeURIComponent('<script>window.XPathResult = undefined; Document.prototype.createExpression = () => { throw new Error("hijacked"); }; Document.prototype.evaluate = () => { throw new Error("hijacked"); }; document.createExpression = () => { throw new Error("hijacked"); };</script><div id="panel"><button id="btn">Go</button></div>')}`,
         wait: 'complete',
       });
       const { nodes } = await locateInTab(new Tab(browser.connection, context), readContext(), css('xpath=.//button', css('#panel')), Date.now() + 10_000);

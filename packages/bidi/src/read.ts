@@ -508,6 +508,7 @@ function scopedSearch(
   hasCaptured: (browsingContext: string, id: string) => boolean,
   pinKey: string,
   onPinnedNew: () => void,
+  onPinContext: (browsingContext: string) => void,
 ): ScopedSearch {
   interface Pending {
     readonly selector: string;
@@ -549,31 +550,51 @@ function scopedSearch(
         callMessage,
       );
     } catch (cause) {
+      onPinContext(browsingContext);
       const error = cause instanceof BidiClosedError || !(cause instanceof Error) || !/detached/i.test(cause.message) ? cause : stale('an element the selector searches from left the page', cause);
       for (const each of batch) each.reject(error);
       return;
+    }
+    if (answers?.some((answer) => (answer.unread ?? 0) > 0 || (answer.unreadIds?.length ?? 0) > 0)) {
+      onPinContext(browsingContext);
     }
     if (!isLive()) {
       const error = readTimeout('the locate ended before the scoped selector query answered');
       for (const each of batch) each.reject(error);
       return;
     }
+    const normalize = (id: string): string => (top && id === tab.rootPageId ? ROOT_ID : id);
     batch.forEach((each, position) => {
       const answer = answers?.[position];
-      if (answer === undefined) each.reject(stale('the page answered the scoped selector queries in part'));
-      else if (answer.invalid !== undefined) each.reject(selectorError(each.selector, answer.invalid));
-      else if (answer.unlisted > 0) each.reject(stale('the page changed between the read and the scoped selector query'));
-      else if ((answer.unread ?? 0) > 0) {
+      if (answer === undefined) {
+        each.reject(stale('the page answered the scoped selector queries in part'));
+        return;
+      }
+      if (answer.invalid !== undefined) {
+        each.reject(selectorError(each.selector, answer.invalid));
+        return;
+      }
+      const normalized = answer.ids.map(normalize);
+      const unreadSet = answer.unreadIds === undefined ? undefined : new Set(answer.unreadIds.map(normalize));
+      const unreadNewSet = answer.unreadNew === undefined ? undefined : new Set(answer.unreadNew.map(normalize));
+      let missingNormal = 0;
+      let missingUnread = 0;
+      for (const id of normalized) {
+        if (hasCaptured(browsingContext, id)) continue;
+        if (unreadSet?.has(id) === true) {
+          missingUnread += 1;
+          if (unreadNewSet?.has(id) === true) onPinnedNew();
+        } else {
+          missingNormal += 1;
+        }
+      }
+      if (answer.unlisted > 0 || missingNormal > 0) {
+        each.reject(stale('the page changed between the read and the scoped selector query'));
+      } else if ((answer.unread ?? 0) > 0 || missingUnread > 0) {
         if ((answer.pinnedNew ?? 0) > 0) onPinnedNew();
         each.reject(new NeedsRefresh());
-      }
-      else {
-        const normalized = answer.ids.map((id) => (top && id === tab.rootPageId ? ROOT_ID : id));
-        if (normalized.some((id) => !hasCaptured(browsingContext, id))) {
-          each.reject(stale('the page changed between the read and the scoped selector query'));
-        } else {
-          each.resolve(new Set(normalized));
-        }
+      } else {
+        each.resolve(new Set(normalized));
       }
     });
   };
@@ -743,12 +764,10 @@ export async function locateInTab(
   nextPinKey += 1;
   const pinKey = String(nextPinKey);
   let previousKept = 0;
-  let refreshed = false;
-  const touchedContexts = new Set<string>();
+  const pinnedContexts = new Set<string>();
   try {
     for (let refresh = 0; ; refresh += 1) {
       const read = await capture({ tab, context, mode: 'all', enterFrames: framed, selectors, roles, labels, deadline, live: isLive, pinKey }, tab.context, [], LOCATE_ID_BLOCK);
-      for (const ctx of read.documentOf.values()) touchedContexts.add(ctx);
       if (refresh > 0 && read.keptPinned <= previousKept) {
         throw stale('the page changed between the read and the scoped selector query');
       }
@@ -768,6 +787,9 @@ export async function locateInTab(
         pinKey,
         () => {
           pinnedNewInPass = true;
+        },
+        (browsingContext) => {
+          pinnedContexts.add(browsingContext);
         },
       );
       const offTree = (node: SemanticNode): boolean => read.ariaHidden.has(node.ref.id);
@@ -1032,10 +1054,7 @@ export async function locateInTab(
       try {
         resolved = anyPart(expression, needsRewrite) ? await rewrite(expression, tab.context) : expression;
       } catch (cause) {
-        if (cause instanceof NeedsRefresh && pinnedNewInPass && isLive()) {
-          refreshed = true;
-          continue;
-        }
+        if (cause instanceof NeedsRefresh && pinnedNewInPass && isLive()) continue;
         if (cause instanceof NeedsRefresh) throw stale('the page changed between the read and the scoped selector query');
         throw cause;
       }
@@ -1048,8 +1067,6 @@ export async function locateInTab(
       return { nodes, screen };
     }
   } finally {
-    if (refreshed) {
-      for (const ctx of touchedContexts) void pageCall(tab.connection, ctx, 'releasePins', pinKey).catch(() => undefined);
-    }
+    for (const ctx of pinnedContexts) void pageCall(tab.connection, ctx, 'releasePins', pinKey).catch(() => undefined);
   }
 }

@@ -150,10 +150,14 @@ export type ScopedQuery = readonly [selector: string, scopes: readonly string[]]
 export interface ScopedMatches {
   readonly ids: string[];
   readonly unlisted: number;
-  /** Matches omitted by the read only because they sit under skipped or opaque tags (such as `<title>` under `<head>`), pinned for a refresh read. */
+  /** Unstamped matches omitted by the read only because they sit under skipped or opaque tags (such as `<title>` under `<head>`), pinned for a refresh read. */
   readonly unread?: number;
-  /** How many of `unread` were newly added to `pinned` during this query (progress signal for refresh). */
+  /** How many of `unread` were newly added to `pinsByLocate` during this query (progress signal for refresh). */
   readonly pinnedNew?: number;
+  /** Subset of `ids` that sit under skipped or opaque tags (already stamped by an earlier read; pinned in case this locate's capture omitted them). */
+  readonly unreadIds?: string[];
+  /** Subset of `unreadIds` newly added to `pinsByLocate` during this query. */
+  readonly unreadNew?: string[];
   readonly invalid?: string;
 }
 
@@ -245,13 +249,7 @@ const LIBRARY = `(() => {
     }
     return false;
   };
-  const MAX_LOCATE_STATE = 32;
-  const rememberKey = (map, key, value) => {
-    if (!map.has(key) && map.size >= MAX_LOCATE_STATE) map.delete(map.keys().next().value);
-    map.set(key, value);
-  };
   const pinsByLocate = new Map();
-  const listedByLocate = new Map();
   return {
     read(options, selectors, roles, labels, pinKey) {
       if (document.documentElement === null) throw new Error(NO_ROOT);
@@ -279,7 +277,6 @@ const LIBRARY = `(() => {
       }
       const read = readSemantics(document.documentElement, { ...options, registry: ${JSON.stringify(REGISTRY_KEY)}, keep });
       const listed = new Set(read.ids);
-      if (options.mode.kind === 'all' && pinKey !== undefined) rememberKey(listedByLocate, pinKey, listed);
       const selected = Object.create(null);
       const counts = Object.create(null);
       for (const selector in matched) {
@@ -316,13 +313,24 @@ const LIBRARY = `(() => {
       return [JSON.stringify(meta), ...read.frames];
     },
     queryWithin(queries, pinKey) {
-      const listed = pinKey !== undefined ? (listedByLocate.get(pinKey) ?? null) : null;
       let pins = pinKey !== undefined ? pinsByLocate.get(pinKey) : undefined;
+      const pin = (el) => {
+        if (pinKey === undefined) return false;
+        if (pins === undefined) {
+          pins = new Set();
+          pinsByLocate.set(pinKey, pins);
+        }
+        if (pins.has(el)) return false;
+        pins.add(el);
+        return true;
+      };
       return queries.map(([selector, scopes]) => {
         const ids = [];
         let unlisted = 0;
         let unread = 0;
         let pinnedNew = 0;
+        const unreadIds = [];
+        const unreadNew = [];
         const from = scopes.map(element);
         let found;
         try {
@@ -333,27 +341,28 @@ const LIBRARY = `(() => {
         }
         for (const el of found) {
           const id = el[REF_KEY];
-          if (id !== undefined && (listed === null || listed.has(id))) ids.push(id);
-          else if (isUnread(el)) {
-            if (pinKey !== undefined) {
-              if (pins === undefined) {
-                pins = new Set();
-                rememberKey(pinsByLocate, pinKey, pins);
-              }
-              if (!pins.has(el)) {
-                pins.add(el);
-                pinnedNew += 1;
-              }
+          if (id !== undefined) {
+            ids.push(id);
+            if (isUnread(el)) {
+              unreadIds.push(id);
+              if (pin(el)) unreadNew.push(id);
             }
+          } else if (isUnread(el)) {
+            if (pin(el)) pinnedNew += 1;
             unread += 1;
           } else unlisted += 1;
         }
-        return unread > 0 ? { ids, unlisted, unread, pinnedNew } : { ids, unlisted };
+        return {
+          ids,
+          unlisted,
+          ...(unread > 0 ? { unread, pinnedNew } : {}),
+          ...(unreadIds.length > 0 ? { unreadIds } : {}),
+          ...(unreadNew.length > 0 ? { unreadNew } : {}),
+        };
       });
     },
     releasePins(pinKey) {
       pinsByLocate.delete(pinKey);
-      listedByLocate.delete(pinKey);
     },
     op(id, name, args) {
       return nodeOp(element(id), name, args);
