@@ -7,12 +7,13 @@
 import { LOCATOR_ACTION_KINDS, POINTER_ACTION_KINDS, type EngineSessionHandle } from '@e2e-dev/core/engine';
 import { createBrowser } from './browser.ts';
 import type { BidiExtension } from './fixtures.ts';
+import { registerLiveHandle } from './live-surface.ts';
 import { screenMembers, urlResolver } from './page-members.ts';
 import type { BidiSurface } from './surface.ts';
 
 export function sessionHandle(surface: BidiSurface): EngineSessionHandle<BidiExtension> {
   const resolveUrl = urlResolver(surface.app);
-  return {
+  const handle: EngineSessionHandle<BidiExtension> = {
     observe: (options, call) => surface.observe(options, call),
     locate: (expression, call) => surface.locate(expression, call),
     perform: (ref, action, call) => surface.perform(ref, action, call),
@@ -58,4 +59,6 @@ export function sessionHandle(surface: BidiSurface): EngineSessionHandle<BidiExt
     },
     dispose: (options) => surface.dispose(options),
   };
+  registerLiveHandle(handle, surface);
+  return handle;
 }

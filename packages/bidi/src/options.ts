@@ -37,6 +37,13 @@ export interface BidiOptions {
    * own steps never wait: `expect` polls their outcome. Default 100.
    */
   readonly settle?: number | false | undefined;
+  /**
+   * Launches the browser with WebMCP, the experimental browser API a page
+   * registers tools through (`document.modelContext`, `navigator.modelContext`
+   * on Firefox), so `context.webmcp` can list and call them. Off by default:
+   * with it the page sees an API most browsers do not have yet.
+   */
+  readonly webmcp?: boolean | undefined;
 }
 
 const OPTION_KEYS = Object.keys({
@@ -46,6 +53,7 @@ const OPTION_KEYS = Object.keys({
   viewport: true,
   testIdAttribute: true,
   settle: true,
+  webmcp: true,
 } satisfies Record<keyof BidiOptions, true>);
 
 /** The options with defaults applied. */
@@ -56,6 +64,7 @@ export interface ResolvedBidiOptions {
   readonly viewport: ViewportSize;
   readonly testIdAttribute: string;
   readonly settleMs: number;
+  readonly webmcp: boolean;
 }
 
 const DEFAULT_VIEWPORT: ViewportSize = { width: 1280, height: 720 };
@@ -106,6 +115,8 @@ export function resolveOptions(options: BidiOptions): ResolvedBidiOptions {
   if (typeof testIdAttribute !== 'string' || !/^[A-Za-z_:][-A-Za-z0-9_:.]*$/.test(testIdAttribute)) throw new ConfigurationError('INVALID_CONFIG', 'bidi({ testIdAttribute }) takes an attribute name, such as "data-testid"');
   const settle = options.settle === undefined ? DEFAULT_SETTLE_MS : options.settle;
   if (settle !== false && (typeof settle !== 'number' || !Number.isFinite(settle) || settle < 0)) throw new ConfigurationError('INVALID_CONFIG', 'bidi({ settle }) takes milliseconds, or false');
+  const webmcp = options.webmcp === undefined ? false : options.webmcp;
+  if (typeof webmcp !== 'boolean') throw new ConfigurationError('INVALID_CONFIG', 'bidi({ webmcp }) takes a boolean');
   return {
     browser,
     ...(options.executablePath === undefined ? {} : { executablePath: options.executablePath }),
@@ -113,6 +124,7 @@ export function resolveOptions(options: BidiOptions): ResolvedBidiOptions {
     viewport: { width: viewport.width, height: viewport.height },
     testIdAttribute,
     settleMs: settle === false ? 0 : settle,
+    webmcp,
   };
 }
 

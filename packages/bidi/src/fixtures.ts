@@ -10,6 +10,7 @@ import type { App, WindowContext, WindowScreen } from '@e2e-dev/core';
 import type { EngineExtension, Expectable, JsonValue, Locator, Screen, TextMatch } from '@e2e-dev/core/engine';
 import type { DialogHandler } from './dialogs.ts';
 import type { BrowserName } from './install/index.ts';
+import type { WebMcp } from './webmcp.ts';
 
 /** `app` on a bidi target. A `bidi()` target always declares `app.url`, so `baseUrl` is always set. */
 export interface BidiApp extends App {
@@ -249,4 +250,6 @@ export interface BidiBrowser extends Expectable<BidiBrowserExpectation> {
     /** Releases the primary pointer button. */
     up(): Promise<void>;
   };
+  /** Tools the page registers through WebMCP (`document.modelContext` / `navigator.modelContext`). */
+  readonly webmcp: WebMcp;
 }

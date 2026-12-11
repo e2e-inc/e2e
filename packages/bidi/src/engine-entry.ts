@@ -12,3 +12,6 @@ export type { BidiOptions, ViewportSize } from './options.ts';
 export type { BrowserName } from './install/index.ts';
 export type { Dialog, DialogHandler } from './dialogs.ts';
 export type { BidiApp, BidiBrowser, BidiBrowserExpectation, BidiBrowserTab, BidiBrowserMembers, BidiContext, BidiContextMembers, BidiExtension, BidiFixtures, BidiMetadata, BidiScreen, BidiScreenMembers, Cookie, CookieFields, CookieFilter, FrameScreen } from './fixtures.ts';
+export { surfaceOf } from './live-surface.ts';
+export type { BidiLiveSurface } from './live-surface.ts';
+export type { WebMcp, WebMcpTool } from './webmcp.ts';

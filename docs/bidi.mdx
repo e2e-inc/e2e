@@ -83,6 +83,7 @@ needs chromedriver, geckodriver, or Playwright.
 | `viewport` | `{ width, height }` in CSS pixels | `1280` by `720` |
 | `testIdAttribute` | the attribute `getByTestId` reads | `'data-testid'` |
 | `settle` | ms to wait after an agent action, or `false` | `100` |
+| `webmcp` | `boolean`, launches the browser with WebMCP on | `false` |
 
 `args` can't set the profile, the debugging endpoint, or headless mode: the
 engine owns those. Run with `--headed` to see the browser.
@@ -120,6 +121,7 @@ members below.
 | Screens | Each tab is a screen of the test's [`context`](/reference/context), as on the web engine: `context.screens()`, `waitForScreen()`, `newScreen()`, and `context.create()` for a second user |
 | Viewport | `setViewport` |
 | Matchers | `expect(context).toHaveURL`, `toHaveTitle`, `toHaveClass` |
+| WebMCP | `webmcp.tools`, `webmcp.callTool` (with `bidi({ webmcp: true })`) |
 
 Sessions work too: a setup test's `session.save()` keeps the user context's
 cookies and each open origin's `localStorage`, and a restore replaces them.

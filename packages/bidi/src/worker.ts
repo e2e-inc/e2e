@@ -26,7 +26,8 @@ import type { ResolvedBidiOptions } from './options.ts';
 import { Foreground } from './foreground.ts';
 import { BidiError } from './protocol/connection.ts';
 import { BidiSurface } from './surface.ts';
-
+import { registerOpenHandle, unregisterOpenHandle } from './live-surface.ts';
+import { webmcpLaunch } from './webmcp.ts';
 /** How long launching the browser and opening its session may take. */
 const LAUNCH_TIMEOUT_MS = 60_000;
 
@@ -80,8 +81,19 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
       options.executablePath !== undefined
         ? path.resolve(start.projectRoot, options.executablePath)
         : (installedExecutable(options.browser, start.headed, process.env) ?? (await ensureBrowser(options.browser, start.headed, { env: process.env, log: (message) => start.onEvent({ type: 'notice', message }), signal: start.signal })));
+    const webmcp = options.webmcp ? webmcpLaunch(options.browser) : undefined;
+    const launchArgs = webmcp === undefined ? options.args : [...webmcp.args, ...options.args];
     const launch = (signal: AbortSignal): Promise<LaunchedBrowser> =>
-      launchBrowser({ browser: options.browser, executable, headed: start.headed, args: options.args, env: process.env, timeoutMs: LAUNCH_TIMEOUT_MS, signal });
+      launchBrowser({
+        browser: options.browser,
+        executable,
+        headed: start.headed,
+        args: launchArgs,
+        ...(webmcp === undefined || Object.keys(webmcp.firefoxPrefs).length === 0 ? {} : { firefoxPrefs: webmcp.firefoxPrefs }),
+        env: process.env,
+        timeoutMs: LAUNCH_TIMEOUT_MS,
+        signal,
+      });
     const worker = new BidiWorker(options, start.app, start.projectRoot, launch);
     const browser = await worker.run(() => launch(start.signal));
     if (options.executablePath === undefined && !browser.version.startsWith(pinnedVersion(options.browser).split('.')[0]!)) {
@@ -129,6 +141,7 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
       await surface.dispose({ signal: AbortSignal.timeout(5_000) }).catch(() => undefined);
       throw cause;
     }
+    registerOpenHandle(this.options, surface);
     return surface;
   }
 
@@ -164,6 +177,7 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
   /** Forgets a handle that closed. */
   release(handle: BidiSurface): void {
     this.handles.delete(handle);
+    unregisterOpenHandle(this.options, handle);
   }
 
   /** Makes a user context. */

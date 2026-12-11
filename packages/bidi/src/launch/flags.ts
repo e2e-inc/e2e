@@ -182,11 +182,13 @@ export function chromiumArgs(profile: string, headed: boolean, extra: readonly s
 }
 
 /**
- * Writes the preferences above into `profile` and returns the arguments
- * Firefox launches with on it, its BiDi endpoint on a free port.
+ * Writes the preferences above, and `prefs` over them, into `profile` and
+ * returns the arguments Firefox launches with on it, its BiDi endpoint on a
+ * free port.
  */
-export function firefoxArgs(profile: string, headed: boolean, extra: readonly string[]): string[] {
-  const lines = Object.entries(FIREFOX_PREFS).map(([key, value]) => `user_pref(${JSON.stringify(key)}, ${JSON.stringify(value)});`);
+export function firefoxArgs(profile: string, headed: boolean, extra: readonly string[], prefs: Readonly<Record<string, string | number | boolean>> = {}): string[] {
+  const merged = { ...FIREFOX_PREFS, ...prefs };
+  const lines = Object.entries(merged).map(([key, value]) => `user_pref(${JSON.stringify(key)}, ${JSON.stringify(value)});`);
   writeFileSync(path.join(profile, 'user.js'), `${lines.join('\n')}\n`);
   return [
     '--remote-debugging-port=0',

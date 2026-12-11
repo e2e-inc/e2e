@@ -34,6 +34,7 @@ import { pageMembers, timeoutOption } from './page-members.ts';
 import type { BidiSurface } from './surface.ts';
 import type { Tab } from './tab.ts';
 import { urlPattern, describeExpectedUrl } from './url-glob.ts';
+import { createWebMcp } from './webmcp.ts';
 
 /** One read of a matcher poll: whether the condition holds (undefined: nothing to read yet), and what was seen. */
 interface Sample {
@@ -309,6 +310,7 @@ export function createBrowser(surface: BidiSurface, step: EngineStepFactory, res
       down: input('mouse.down', undefined, (tab, budget) => budget.send(() => tab.mouse.down())),
       up: input('mouse.up', undefined, (tab, budget) => budget.send(() => tab.mouse.up())),
     },
+    webmcp: createWebMcp(surface, step),
   };
   const metadata: BidiMetadata = {
     get browser() {

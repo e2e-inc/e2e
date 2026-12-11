@@ -49,7 +49,7 @@ import type { LocalValue } from './evaluation.ts';
 import { closedTab, invalidState, isGone, notActionable, stale, superseded, unreachable } from './errors.ts';
 import { traverseHistory } from './history.ts';
 import { installPreloadScripts } from './page-lib.ts';
-import type { BidiConnection } from './protocol/connection.ts';
+import type { BidiConnection, BidiEventName, BidiEventParams } from './protocol/connection.ts';
 import { locateInTab, observeTab, type ReadContext } from './read.ts';
 import { captureState, readState, restoreState } from './state.ts';
 import { ROOT_ID, Tab, type NodeHome } from './tab.ts';
@@ -94,6 +94,8 @@ export class BidiSurface implements EngineDisposable {
   private closed = false;
   /** Why the browser went away under this handle, once it did: every call after fails with it. */
   private lostReason: string | undefined;
+  /** Out-of-band session listeners added through `surfaceOf().on`, stopped when the handle disposes. */
+  private readonly externalListeners = new Set<() => void>();
 
   constructor(
     private readonly worker: BidiWorker,
@@ -125,6 +127,8 @@ export class BidiSurface implements EngineDisposable {
     this.tabs.endAttempt();
     this.ownContexts.clear();
     this.dialogs.close();
+    for (const stop of this.externalListeners) stop();
+    this.externalListeners.clear();
     this.worker.release(this);
     await this.worker.removeUserContexts(userContext, options.signal);
   }
@@ -160,6 +164,37 @@ export class BidiSurface implements EngineDisposable {
   private connection(): BidiConnection {
     if (this.lostReason !== undefined) throw invalidState(`the browser went away under this context: ${this.lostReason}`);
     return this.worker.connection();
+  }
+
+  /** The active BiDi connection while this handle is open and its browser runs; throws `INVALID_STATE` otherwise. */
+  liveConnection(): BidiConnection {
+    if (this.closed) throw invalidState('the browser context has closed');
+    return this.connection();
+  }
+
+  /** The handle's user context id while open and live. */
+  liveUserContext(): string {
+    this.liveConnection();
+    return this.requireUserContext();
+  }
+
+  /** The active tab while open and live; throws `INVALID_STATE` when no tab is open. */
+  requireShownTab(): Tab {
+    this.liveConnection();
+    const tab = this.tabs.shown;
+    if (tab === undefined) throw invalidState(NO_TAB_OPEN);
+    return tab;
+  }
+
+  /** Subscribes `handler` to `event` on the session until unsubscribed or this handle disposes. */
+  followForHandle<E extends BidiEventName>(event: E, handler: (params: BidiEventParams<E>) => void): () => void {
+    const stop = this.liveConnection().on(event, handler);
+    const release = (): void => {
+      this.externalListeners.delete(release);
+      stop();
+    };
+    this.externalListeners.add(release);
+    return release;
   }
 
   // --- the browser's events, as the worker routes them ---
