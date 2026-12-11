@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { defineEngine } from '@e2e-dev/core/lib/engine/index';
+import { defineEngine, type EngineDisposeOptions } from '@e2e-dev/core/lib/engine/index';
 import { checkTargetApp, resolveTargetApp } from '@e2e-dev/core/lib/config/app';
 import type { ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
 import { PreparedEngines } from '@e2e-dev/core/lib/run/provision';
@@ -16,6 +16,13 @@ function targetPreparing(workers: readonly unknown[], disposed: string[]): Resol
   });
   const app = resolveTargetApp('web', checkTargetApp('web', engine, { url: 'https://app.example.com' }), '/tmp/project');
   // The hook reads the target's name, engine, and app alone.
+  return { name: 'web', engine, app } as unknown as ResolvedTarget;
+}
+
+/** A target whose engine's `prepare` hands over one worker, with `dispose` as its `dispose`. */
+function targetDisposing(dispose: (options: EngineDisposeOptions) => Promise<void>): ResolvedTarget {
+  const engine = defineEngine({ name: 'leasing', version: '1.0.0', platform: 'fake', start: idleStart, prepare: async () => ({ workers: [{}], dispose }) });
+  const app = resolveTargetApp('web', checkTargetApp('web', engine, { url: 'https://app.example.com' }), '/tmp/project');
   return { name: 'web', engine, app } as unknown as ResolvedTarget;
 }
 
@@ -62,5 +69,28 @@ describe('PreparedEngines.prepare', () => {
     });
     await engines.dispose({ timeoutMs: 1000, onFailure: (cause) => { throw cause; } });
     expect(disposed).toEqual(['fake']);
+  });
+});
+
+describe('PreparedEngines.dispose', () => {
+  it('aborts the dispose signal at the deadline, so a dispose that settles on it reports its own failure', async () => {
+    const engines = new PreparedEngines();
+    let signal: AbortSignal | undefined;
+    await engines.prepare(targetDisposing((options) => {
+      signal = options.signal;
+      return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new Error('farm did not release browser lease-1 within 300ms'))));
+    }), 1, scope);
+    const failures: unknown[] = [];
+    await engines.dispose({ timeoutMs: 300, onFailure: (cause) => failures.push(cause) });
+    expect(failures).toEqual([expect.objectContaining({ message: expect.stringContaining('farm did not release browser lease-1 within 300ms') })]);
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it('abandons a dispose that ignores its signal with CLEANUP_TIMEOUT', async () => {
+    const engines = new PreparedEngines();
+    await engines.prepare(targetDisposing(() => new Promise(() => undefined)), 1, scope);
+    const failures: unknown[] = [];
+    await engines.dispose({ timeoutMs: 50, onFailure: (cause) => failures.push(cause) });
+    expect(failures).toEqual([expect.objectContaining({ code: 'CLEANUP_TIMEOUT', message: expect.stringContaining('releasing what engine leasing prepared for target "web" timed out') })]);
   });
 });
