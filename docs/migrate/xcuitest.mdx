@@ -183,10 +183,11 @@ included. Like XCUITest without `.firstMatch`, an e2e action fails with
 
 | XCUITest | e2e |
 | --- | --- |
-| `XCTAssertTrue(el.waitForExistence(timeout: 10))` | `await expect(el).toBeVisible({ timeout: 10_000 })` |
+| `XCTAssertTrue(el.waitForExistence(timeout: 10))` | `await expect(el).toBeAttached({ timeout: 10_000 })` (or `toBeVisible` when it must also be uncovered) |
 | `XCTAssertTrue(el.exists)`, `XCTAssertFalse(el.exists)` | `await expect(el).toBeAttached()`, `toBeAttached({ attached: false })` |
 | `XCTAssertTrue(el.isHittable)` | `await expect(el).toBeVisible()` |
-| `XCTAssertFalse(el.isHittable)`, `waitForNonExistence(timeout: 5)` | `await expect(el).toBeHidden({ timeout: 5_000 })` |
+| `XCTAssertFalse(el.isHittable)` | `await expect(el).toBeHidden()` |
+| `el.waitForNonExistence(timeout: 5)` | `await expect(el).toBeAttached({ attached: false, timeout: 5_000 })` (use a test-id, label, or text locator when the keyboard can cover it) |
 | `XCTAssertEqual(el.label, "Welcome")` | `await expect(el).toHaveAccessibleName('Welcome')` or `toHaveText('Welcome')` |
 | `XCTAssertEqual(el.value as? String, "ada@example.test")` | `await expect(el).toHaveValue('ada@example.test')` |
 | `XCTAssertEqual(el.value as? String, "1")` (on a switch) | `await expect(el).toBeChecked()` |
