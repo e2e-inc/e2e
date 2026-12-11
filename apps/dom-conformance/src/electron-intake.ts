@@ -58,7 +58,11 @@ export const electronIntake: Intake = {
         await load(url);
         const located = [];
         // Matches `ElectronSurface.locate` without its running-app check or timeout budget.
-        for (const expression of expressions) located.push((await locateIn(devtools, window, expression, { testIdAttribute: TEST_ID_ATTRIBUTE })).nodes);
+        for (const expression of expressions) {
+          located.push((await locateIn(devtools, window, expression, { testIdAttribute: TEST_ID_ATTRIBUTE })).nodes);
+          devtools.documents = [];
+        }
+
         return located;
       },
       close: () => opened.close(),

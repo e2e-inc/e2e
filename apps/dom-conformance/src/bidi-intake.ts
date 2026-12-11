@@ -96,7 +96,11 @@ export function bidiIntake(browser: BrowserName, executable?: () => Promise<stri
           await connection.send('browsingContext.navigate', { context, url, wait: 'complete' });
           const located = [];
           // Matches `BidiSurface.locate` without its dialog check or timeout budget.
-          for (const expression of expressions) located.push((await locateInTab(tab, readContext, expression, Date.now() + READ_TIMEOUT_MS)).nodes);
+          for (const expression of expressions) {
+            located.push((await locateInTab(tab, readContext, expression, Date.now() + READ_TIMEOUT_MS)).nodes);
+            documents = [];
+          }
+
           return located;
         },
         close: () => launched.close(),
