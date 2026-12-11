@@ -19,10 +19,10 @@ describe('resolveOptions', () => {
   });
 
   it('accepts undefined for every option, as read from the environment', () => {
-    expect(resolveOptions({ browser: undefined, executablePath: undefined, args: undefined, viewport: undefined, testIdAttribute: undefined, settle: undefined })).toEqual(resolveOptions({}));
+    expect(resolveOptions({ browser: undefined, executablePath: undefined, args: undefined, viewport: undefined, testIdAttribute: undefined, settle: undefined, headers: undefined, credentialOrigins: undefined })).toEqual(resolveOptions({}));
   });
 
-  it.each(['browser', 'executablePath', 'args', 'viewport', 'testIdAttribute', 'settle'])('refuses %s: null rather than taking the default', (key) => {
+  it.each(['browser', 'executablePath', 'args', 'viewport', 'testIdAttribute', 'settle', 'headers', 'credentialOrigins'])('refuses %s: null rather than taking the default', (key) => {
     expect(() => resolveOptions({ [key]: null } as unknown as BidiOptions)).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
   });
 
@@ -79,8 +79,13 @@ describe('bidi().validate', () => {
     expect(() => validate!({ url, ulr: 'http://localhost:3001' }, {})).toThrow(refused(/app has unknown key "ulr"/));
   });
 
-  it('refuses a file app and basic-auth credentials rather than open the one or drop the other', () => {
+  it('accepts app.basicAuth, and refuses file apps and unbacked credentialOrigins', () => {
+    expect(() => validate!({ url, basicAuth: { username: 'ada', password: 'synthetic' } }, {})).not.toThrow();
     expect(() => validate!({ url: 'file:///tmp/site/index.html' }, { fileApp: true })).toThrow(refused(/names a file for app\.url/));
-    expect(() => validate!({ url, basicAuth: { username: 'ada', password: 'synthetic' } }, {})).toThrow(refused(/app\.basicAuth/));
+    expect(() => validate!({ url: 'file:///tmp/site/index.html', basicAuth: { username: 'ada', password: 'synthetic' } }, { fileApp: true })).toThrow(refused(/app\.basicAuth/));
+    expect(() => bidi({ headers: { 'x-gate': 'open' } }).validate!({ url: 'file:///tmp/site/index.html' }, { fileApp: true })).toThrow(refused(/bidi\(\{ headers \}\)/));
+    expect(() => bidi({ credentialOrigins: ['https://api.example.com'] }).validate!({ url }, {})).toThrow(refused(/requires bidi\(\{ headers \}\) or the app's basicAuth/));
+    expect(() => bidi({ credentialOrigins: ['https://api.example.com'] }).validate!({ url, basicAuth: { username: 'ada', password: 'synthetic' } }, {})).not.toThrow();
+    expect(() => bidi({ headers: { 'x-gate': 'open' }, credentialOrigins: ['https://api.example.com'] }).validate!({ url }, {})).not.toThrow();
   });
 });

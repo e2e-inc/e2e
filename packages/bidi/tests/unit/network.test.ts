@@ -6,6 +6,7 @@ import * as zlib from 'node:zlib';
 import { Deadline, type EngineCall, type EngineEvent, type EngineStepFactory } from '@e2e-dev/core/engine';
 import { describe, expect, it } from 'vitest';
 import type { WebRoute } from '../../src/fixtures.ts';
+import { HttpCredentials } from '../../src/http-auth.ts';
 import { BidiNetwork, type NetworkHost, type RequestRecord, type ResponseRecord } from '../../src/network.ts';
 import { networkMembers } from '../../src/network-fixture.ts';
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
@@ -473,6 +474,33 @@ describe('routes', () => {
       expect(toOther).toMatchObject({ 'x-page': 'page', accept: '*/*' });
     } finally {
       for (const server of servers) server.close();
+    }
+  });
+
+  it('sends route.fetch() with the basic-auth credentials, which a server that challenges needs', async () => {
+    const server = createServer((request, response) => {
+      response.statusCode = request.headers.authorization === `Basic ${Buffer.from('preview:pw').toString('base64')}` ? 200 : 401;
+      response.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const app = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+      const credentials = new HttpCredentials({}, () => ({ own: true }));
+      credentials.init(app);
+      const basicAuth = { username: 'preview', password: 'pw' };
+      const { network, emit } = await setup('chromium', undefined, { fetchHeadersFor: (url, sent) => credentials.fetchHeadersFor(url, sent, basicAuth) });
+      const statuses: number[] = [];
+      await new RouteTable(network).add(
+        route(network, '**/*', async (each) => {
+          statuses.push((await each.fetch()).status);
+          await each.continue();
+        }),
+      );
+      emit('network.beforeRequestSent', requestEvent('r1', `${app}/private`, { blocked: true }));
+      await waitUntil(() => statuses.length === 1);
+      expect(statuses).toEqual([200]);
+    } finally {
+      server.close();
     }
   });
 

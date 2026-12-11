@@ -5,6 +5,7 @@
  */
 
 import { ConfigurationError, rejectUnknownKeys } from '@e2e-dev/core/engine';
+import { resolveCredentialOptions, type CredentialOptions, type ResolvedCredentialOptions } from './http-auth.ts';
 import type { BrowserName } from './install/index.ts';
 
 /** A viewport size in CSS pixels. */
@@ -17,7 +18,7 @@ export interface ViewportSize {
  * Options of the BiDi engine. Every optional value also accepts `undefined`,
  * so values read straight from `process.env` need no conditional spread.
  */
-export interface BidiOptions {
+export interface BidiOptions extends CredentialOptions {
   /** The browser to launch: `'chromium'` (Chrome for Testing, through the chromium-bidi mapper) or `'firefox'`. Default `'chromium'`. */
   readonly browser?: BrowserName | undefined;
   /**
@@ -46,10 +47,12 @@ const OPTION_KEYS = Object.keys({
   viewport: true,
   testIdAttribute: true,
   settle: true,
+  headers: true,
+  credentialOrigins: true,
 } satisfies Record<keyof BidiOptions, true>);
 
 /** The options with defaults applied. */
-export interface ResolvedBidiOptions {
+export interface ResolvedBidiOptions extends ResolvedCredentialOptions {
   readonly browser: BrowserName;
   readonly executablePath?: string;
   readonly args: readonly string[];
@@ -89,8 +92,11 @@ function windowsTrim(argument: string): string {
 /** Checks the options and applies the defaults. */
 export function resolveOptions(options: BidiOptions): ResolvedBidiOptions {
   if (typeof options !== 'object' || options === null) throw new ConfigurationError('INVALID_CONFIG', 'bidi() takes an options object');
+  if ('basicAuth' in options) {
+    throw new ConfigurationError('INVALID_CONFIG', "bidi({ basicAuth }) moved to the target's app: app: { url, basicAuth: { username, password } }");
+  }
   rejectUnknownKeys('bidi()', options, OPTION_KEYS);
-  // Only a missing value defaults: a null one (from JSON an agent wrote for e2e mcp) is a config error.
+  const credentials = resolveCredentialOptions(options);
   const browser = options.browser === undefined ? 'chromium' : options.browser;
   if (browser !== 'chromium' && browser !== 'firefox') throw new ConfigurationError('INVALID_CONFIG', `bidi({ browser }) is 'chromium' or 'firefox', not ${JSON.stringify(browser)}`);
   if (options.executablePath !== undefined && (typeof options.executablePath !== 'string' || options.executablePath.trim() === '')) {
@@ -113,6 +119,7 @@ export function resolveOptions(options: BidiOptions): ResolvedBidiOptions {
     viewport: { width: viewport.width, height: viewport.height },
     testIdAttribute,
     settleMs: settle === false ? 0 : settle,
+    ...credentials,
   };
 }
 

@@ -57,7 +57,7 @@ export function bidi(options: BidiOptions = {}): BidiEngine {
     name: 'bidi',
     version: ownVersion(),
     platform: 'web',
-    validate: (app, validateOptions) => validate(app, validateOptions),
+    validate: (app, validateOptions) => validate(app, validateOptions, resolved),
     doctor: (doctorOptions) => doctor(resolved, doctorOptions),
     async prepare({ headed, signal, onEvent }) {
       // The pinned build the run takes (Chromium's headless shell unless it is headed), unless `executablePath` names one.
@@ -69,7 +69,7 @@ export function bidi(options: BidiOptions = {}): BidiEngine {
 }
 
 /** A bidi target opens its app at `app.url`, over http(s): it has no installed app, sets no permissions, and reads no local file yet. */
-function validate(app: EngineAppDeclaration, { fileApp }: EngineValidateOptions): void {
+function validate(app: EngineAppDeclaration, { fileApp }: EngineValidateOptions, options: ResolvedBidiOptions): void {
   for (const key of NATIVE_APP_KEYS) {
     if (app[key] !== undefined) throw new ConfigurationError('INVALID_CONFIG', `declares app.${key}, which describes an installed device app; a bidi() target opens app.url`);
   }
@@ -77,8 +77,18 @@ function validate(app: EngineAppDeclaration, { fileApp }: EngineValidateOptions)
   if (app['linkBase'] !== undefined) throw new ConfigurationError('INVALID_CONFIG', 'declares app.linkBase, which opens links on a device; a bidi() target opens paths against app.url');
   rejectUnknownKeys('app', app, APP_KEYS);
   if (app.url === undefined) throw new ConfigurationError('INVALID_CONFIG', "needs app.url: bidi() opens the app at a URL, such as app: { url: 'http://localhost:3000' }");
-  if (fileApp === true) throw new ConfigurationError('INVALID_CONFIG', 'names a file for app.url, which a bidi() target cannot open yet: serve it over http(s)');
-  if (app.basicAuth !== undefined) throw new ConfigurationError('INVALID_CONFIG', 'declares app.basicAuth, which a bidi() target cannot send yet');
+  if (fileApp === true) {
+    if (options.headers !== undefined) {
+      throw new ConfigurationError('INVALID_CONFIG', "opens a file app.url, and bidi({ headers }) always goes to the app's origin, which a file does not have; remove the option, or serve the app over http(s)");
+    }
+    if (app.basicAuth !== undefined) {
+      throw new ConfigurationError('INVALID_CONFIG', 'opens a file app.url, and app.basicAuth needs an http(s) origin, which a file does not have; remove app.basicAuth, or serve the app over http(s)');
+    }
+    throw new ConfigurationError('INVALID_CONFIG', 'names a file for app.url, which a bidi() target cannot open yet: serve it over http(s)');
+  }
+  if (options.credentialOrigins !== undefined && options.headers === undefined && app.basicAuth === undefined) {
+    throw new ConfigurationError('INVALID_CONFIG', "bidi({ credentialOrigins }) requires bidi({ headers }) or the app's basicAuth: it lists more origins that receive them");
+  }
 }
 
 /** For `e2e doctor`: whether a run has a browser to start. */

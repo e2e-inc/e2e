@@ -56,6 +56,27 @@ afterEach(() => {
 const signal = new AbortController().signal;
 const call = (timeoutMs = 15_000, screenId?: string): EngineCall => ({ signal, timeoutMs, origin: 'test', ...(screenId === undefined ? {} : { screenId }) });
 const cleanup = { signal };
+/** The `Authorization` value of the credentials the basic-auth tests configure. */
+const PREVIEW_CREDENTIALS = `Basic ${Buffer.from('preview:pw').toString('base64')}`;
+
+/** A page behind basic auth: `401` without the preview credentials, else `ok`, or a redirect to `location`. */
+function protectedPage(location?: () => string): Handler {
+  return (request, response) => {
+    if (request.headers.authorization !== PREVIEW_CREDENTIALS) {
+      response.writeHead(401, { 'www-authenticate': 'Basic realm="preview"', 'content-type': 'text/html' });
+      response.end('<p>unauthorized</p>');
+    } else if (location !== undefined) {
+      response.writeHead(302, { location: location() });
+      response.end();
+    } else {
+      response.writeHead(200, { 'content-type': 'text/html' });
+      response.end('<p>ok</p>');
+    }
+  };
+}
+
+/** The server's origin under another host name, `localhost`: another origin to the browser. */
+const otherOrigin = (): string => origin.replace('127.0.0.1', 'localhost');
 
 /** A counter's response the browser may keep for an hour: `count <n>`. */
 function cacheable(): Handler {
@@ -107,8 +128,8 @@ function makeSteps(defaultTimeoutMs = 15_000): EngineStepFactory {
 describe.each(['chromium', 'firefox'] as const)('%s', (browser) => {
   const workers: BidiWorker[] = [];
 
-  /** A worker and open surface on `browser` with `options`, for the app at the server's origin. */
-  async function started(options: BidiOptions = {}): Promise<BidiSurface> {
+  /** A worker and open surface on `browser` with `options` and optional `basicAuth`, for the app at the server's origin. */
+  async function started(options: BidiOptions = {}, basicAuth?: { readonly username: string; readonly password: string }): Promise<BidiSurface> {
     const worker = await BidiWorker.start(resolveOptions({ browser, ...options }), {
       projectRoot: process.cwd(),
       app: { origin, declared: { url: origin } },
@@ -117,12 +138,26 @@ describe.each(['chromium', 'firefox'] as const)('%s', (browser) => {
       onEvent: () => undefined,
     });
     workers.push(worker);
-    return await worker.openSurface({ signal });
+    return await worker.openSurface({ signal, ...(basicAuth === undefined ? {} : { basicAuth }) });
   }
 
   afterEach(async () => {
     for (const worker of workers.splice(0)) await worker.dispose(cleanup);
   }, 60_000);
+
+  it('sends every request to the network under configured headers, and blocks service workers', async () => {
+    paths.set('/cached', cacheable());
+    paths.set('/sw.js', (_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/javascript' });
+      response.end('');
+    });
+    const surface = await started({ headers: { 'x-gate': 'open' } });
+    await surface.navigate(`${origin}/`, 'complete', call(), 'navigation');
+    expect(await inPage(surface, `fetch('/cached').then((r) => r.text())`)).toBe('count 1');
+    expect(await inPage(surface, `fetch('/cached').then((r) => r.text())`)).toBe('count 2');
+    expect(hits.filter((hit) => hit.startsWith('/cached '))).toEqual(['/cached open -', '/cached open -']);
+    expect(await inPage(surface, `navigator.serviceWorker.register('/sw.js').then((registration) => registration === undefined ? 'blocked' : 'registered')`)).toBe('blocked');
+  });
 
   it('runs the routes on every request, not a response the cache kept, and uses the cache again once they are gone', async () => {
     paths.set('/cached', cacheable());
@@ -139,6 +174,33 @@ describe.each(['chromium', 'firefox'] as const)('%s', (browser) => {
     await surface.routes.remove(() => true);
     expect(await inPage(surface, `fetch('/cached').then((r) => r.text())`)).toBe('count 2');
     expect(hits.filter((hit) => hit.startsWith('/cached '))).toHaveLength(2);
+  });
+
+  it('answers the basic-auth challenge of each hop of a redirect in scope', async () => {
+    paths.set('/a', protectedPage(() => `${otherOrigin()}/b`));
+    paths.set('/b', protectedPage());
+    const surface = await started({ credentialOrigins: [otherOrigin()] }, { username: 'preview', password: 'pw' });
+    await surface.navigate(`${origin}/a`, 'complete', call(), 'navigation');
+    expect(await inPage(surface, 'document.body.innerText')).toBe('ok');
+    expect(await inPage(surface, 'location.href')).toBe(`${otherOrigin()}/b`);
+  });
+
+  it('shows the 401 page of a challenge it has no credentials for', async () => {
+    paths.set('/private', protectedPage());
+    const surface = await started();
+    await surface.navigate(`${origin}/private`, 'complete', call(), 'navigation');
+    expect(await inPage(surface, 'document.body.innerText')).toBe('unauthorized');
+  });
+
+  it('shows the 401 page of a redirect out of scope, without sending the credentials there', async () => {
+    // The first hop challenges, so the credentials are in hand when the redirect leaves the scope.
+    paths.set('/r', protectedPage(() => `${otherOrigin()}/private`));
+    paths.set('/private', protectedPage());
+    const surface = await started({}, { username: 'preview', password: 'pw' });
+    await surface.navigate(`${origin}/r`, 'complete', call(), 'navigation');
+    expect(await inPage(surface, 'document.body.innerText')).toBe('unauthorized');
+    expect(hits.filter((hit) => hit.startsWith('/r '))).toContainEqual(expect.stringContaining(PREVIEW_CREDENTIALS));
+    expect(hits.filter((hit) => hit.startsWith('/private '))).not.toContainEqual(expect.stringContaining(PREVIEW_CREDENTIALS));
   });
 
   it('fulfills a route with the response route.fetch() read from a server that compresses it', async () => {
@@ -162,23 +224,40 @@ describe.each(['chromium', 'firefox'] as const)('%s', (browser) => {
     expect(fetched[0]).not.toHaveProperty('content-length');
   });
 
-  it('keeps an opaque content-encoding in route.fetch() as the server sent it', async () => {
+  it("sends the request's Accept-Encoding through route.fetch(), and keeps a coding Node cannot decode as the server sent it", async () => {
+    const accepted: string[] = [];
+    paths.set('/negotiated', (request, response) => {
+      const encodings = request.headers['accept-encoding'] ?? '';
+      accepted.push(encodings);
+      if (!encodings.includes('gzip')) {
+        response.writeHead(406, { 'content-type': 'text/plain' });
+        response.end('not acceptable');
+        return;
+      }
+      const body = gzipSync('<!doctype html><p>negotiated</p>');
+      response.writeHead(200, { 'content-type': 'text/html', 'content-encoding': 'gzip', 'content-length': String(body.length) });
+      response.end(body);
+    });
     const opaque = Buffer.from([0, 1, 2, 3, 255]);
     paths.set('/opaque', (_request, response) => {
       response.writeHead(200, { 'content-type': 'application/octet-stream', 'content-encoding': 'x-opaque', 'content-length': String(opaque.length) });
       response.end(opaque);
     });
-    const surface = await started();
+    const surface = await started({ headers: { 'Accept-Encoding': 'gzip, identity;q=0' } });
     const fetched = new Map<string, { status: number; headers: Record<string, string>; body: Buffer }>();
     await route(surface, async (each) => {
       const pathname = new URL(each.request.url).pathname;
-      if (pathname !== '/opaque') return await each.continue();
+      if (pathname !== '/negotiated' && pathname !== '/opaque') return await each.continue();
       const response = await each.fetch();
       const body = await response.body();
       fetched.set(pathname, { status: response.status, headers: { ...response.headers }, body });
-      await each.fulfill({ status: 200, contentType: 'text/plain', body: 'opaque read' });
+      if (pathname === '/opaque') return await each.fulfill({ status: 200, contentType: 'text/plain', body: 'opaque read' });
+      await each.fulfill({ status: response.status, headers: response.headers, body });
     });
-    await surface.navigate(`${origin}/`, 'complete', call(), 'navigation');
+    await surface.navigate(`${origin}/negotiated`, 'complete', call(), 'navigation');
+    expect(await inPage(surface, 'document.body.innerText')).toBe('negotiated');
+    expect(fetched.get('/negotiated')?.status).toBe(200);
+    expect(accepted).toEqual(['gzip, identity;q=0']);
     expect(await inPage(surface, `fetch('/opaque').then((r) => r.text())`)).toBe('opaque read');
     expect(fetched.get('/opaque')).toEqual({ status: 200, headers: expect.objectContaining({ 'content-encoding': 'x-opaque', 'content-length': '5' }), body: opaque });
   });

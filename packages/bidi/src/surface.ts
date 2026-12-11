@@ -50,7 +50,8 @@ import { DialogRouter, type DialogHandler, type OpenedDialog } from './dialogs.t
 import type { LocalValue } from './evaluation.ts';
 import { closedTab, invalidState, isGone, notActionable, stale, superseded, unreachable } from './errors.ts';
 import { traverseHistory } from './history.ts';
-import { installPreloadScripts } from './page-lib.ts';
+import type { ResolvedBasicAuth } from './http-auth.ts';
+import { blockServiceWorkers, installPreloadScripts } from './page-lib.ts';
 import { BidiNetwork } from './network.ts';
 import { BidiError, type BidiConnection } from './protocol/connection.ts';
 import { RouteTable } from './routes.ts';
@@ -116,10 +117,14 @@ export class BidiSurface implements EngineDisposable {
   /** Why the browser went away under this handle, once it did: every call after fails with it. */
   private lostReason: string | undefined;
 
+  /** Resolved HTTP basic-auth credentials handed to `worker.open()`, if any. */
+  readonly basicAuth: ResolvedBasicAuth | undefined;
+
   constructor(
     private readonly worker: BidiWorker,
-    private readonly listeners: Pick<EngineOpenOptions, 'onEvent' | 'traced'>,
+    private readonly listeners: Pick<EngineOpenOptions, 'onEvent' | 'traced' | 'basicAuth'>,
   ) {
+    this.basicAuth = listeners.basicAuth;
     this.viewport = worker.options.viewport;
     this.dialogs = new DialogRouter((error) => this.emit({ type: 'error', error }));
     this.network = new BidiNetwork({
@@ -128,6 +133,8 @@ export class BidiSurface implements EngineDisposable {
       userContext: () => this.userContext,
       browserName: () => this.worker.options.browser,
       emit: (event) => this.emit(event),
+      configuredHeadersFor: (url) => this.worker.credentials.configuredHeadersFor(url),
+      fetchHeadersFor: (url, sent) => this.worker.credentials.fetchHeadersFor(url, sent, this.basicAuth),
       sharedIntercept: (id) => this.worker.isSharedIntercept(id),
       bypassCache: (bypass) => (bypass ? this.worker.cache.hold(this.cacheKey) : this.worker.cache.release(this.cacheKey)),
       onInterceptRemoved: (id) => this.worker.noteInterceptRemoved(id),
@@ -345,6 +352,7 @@ export class BidiSurface implements EngineDisposable {
     // From here the context is the surface's: whoever takes over removes it.
     this.userContext = userContext;
     await installPreloadScripts(this.connection(), userContext);
+    if (this.worker.options.headers !== undefined) await blockServiceWorkers(this.connection(), userContext);
     await this.network.attach(userContext);
     const tab = await this.newTab(generation);
     if (generation !== this.generation) throw superseded();

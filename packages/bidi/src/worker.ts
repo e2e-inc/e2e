@@ -18,12 +18,13 @@ import {
   type EngineWorker,
 } from '@e2e-dev/core/engine';
 import { CacheBypass } from './cache-behavior.ts';
-import { invalidState, unsupported } from './errors.ts';
+import { invalidState } from './errors.ts';
 import type { BidiExtension } from './fixtures.ts';
 import { sessionHandle } from './handle.ts';
 import { ensureBrowser, installedExecutable, pinnedVersion } from './install/index.ts';
 import { launchBrowser, type LaunchedBrowser } from './launch/launch.ts';
 import type { ResolvedBidiOptions } from './options.ts';
+import { HttpCredentials, type RequestOwner } from './http-auth.ts';
 import { Foreground } from './foreground.ts';
 import { isGoneRequest, NETWORK_EVENTS, withHeaders } from './network.ts';
 import { BidiError, type BidiEventParams } from './protocol/connection.ts';
@@ -69,6 +70,8 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
   readonly foreground: Foreground;
   /** The browser's HTTP cache: bypassed while any handle has routes active (or headers configured). */
   readonly cache: CacheBypass;
+  /** Configured `headers` and per-handle `app.basicAuth` credential intercepts on the worker's browser. */
+  readonly credentials: HttpCredentials;
   /** Route intercepts removed on the current browser, so late blocked events from them are still continued. */
   private readonly removedIntercepts = new Set<string>();
   /** In-flight `network.addIntercept` calls across handles, including handles that closed before the browser answered. */
@@ -84,6 +87,9 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
   ) {
     this.foreground = new Foreground(options.browser === 'firefox');
     this.cache = new CacheBypass(() => this.connection());
+    this.credentials = new HttpCredentials(options, (event) => this.requestOwner(event), options.browser === 'firefox');
+    this.credentials.init(app.origin);
+    if (options.headers !== undefined) this.cache.require('headers');
   }
 
   /** Launches the worker's browser: the pinned build, installed first when `prepare` did not run here, or `executablePath`. */
@@ -127,9 +133,12 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
    */
   async openSurface(options: EngineOpenOptions): Promise<BidiSurface> {
     if (this.disposed) throw invalidState('the worker has closed');
-    if (options.basicAuth !== undefined) throw unsupported('a bidi() target sends no HTTP Basic credentials yet: remove app.basicAuth');
     await raceAbort(() => this.ensureRunning(), options.signal, 'relaunching the browser');
     if (this.disposed) throw invalidState('the worker has closed');
+    if (options.basicAuth !== undefined) {
+      await raceAbort(() => this.credentials.enableBasicAuth(this.connection()), options.signal, 'installing HTTP authentication');
+      if (this.disposed) throw invalidState('the worker has closed');
+    }
     const surface = new BidiSurface(this, options);
     this.handles.add(surface);
     try {
@@ -201,22 +210,32 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
     for (const event of pending) this.handleBeforeRequestSent(event);
   }
 
-  /** Whether an intercept belongs to the worker's shared layer (none in this layer). */
-  isSharedIntercept(_id: string): boolean {
-    return false;
+  /** Whether an intercept belongs to the worker's credential layer (`headers` or `authRequired`). */
+  isSharedIntercept(id: string): boolean {
+    return this.credentials.holdsIntercept(id);
   }
 
-  /** Extra headers configured on the worker for `url` (none in this layer). */
-  protected configuredHeadersFor(_url: string): Readonly<Record<string, string>> | undefined {
-    return undefined;
+  /** Extra headers configured on the worker for `url`. */
+  protected configuredHeadersFor(url: string): Readonly<Record<string, string>> | undefined {
+    return this.credentials.configuredHeadersFor(url);
+  }
+
+  /** Resolves the handle owning `event` (its tabs, frames, or user context's worker) and its `basicAuth` credentials. */
+  private requestOwner(event: { readonly context: string | null; readonly userContext?: string | null | undefined }): RequestOwner {
+    if (event.context !== null) {
+      const handle = this.owner(event.context);
+      return handle === undefined ? { own: false } : { own: true, basicAuth: handle.basicAuth };
+    }
+    if (event.userContext === undefined || event.userContext === null) return { own: false };
+    for (const handle of this.handles) {
+      if (handle.userContextId() === event.userContext) return { own: true, basicAuth: handle.basicAuth };
+    }
+    return { own: false };
   }
 
   /** Whether a request belongs to any open handle of this worker (its tabs/frames, or its user context's worker). */
   private ownsRequest(event: BidiEventParams<'network.beforeRequestSent'>): boolean {
-    if (event.context !== null) return this.owner(event.context) !== undefined;
-    if (event.userContext === undefined || event.userContext === null) return false;
-    for (const handle of this.handles) if (handle.userContextId() === event.userContext) return true;
-    return false;
+    return this.requestOwner(event).own;
   }
 
   /** Whether `id` is a route intercept owned by any open handle or removed on the current browser. */
@@ -296,6 +315,7 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
     this.earlyBlocked = [];
     try {
       await this.follow(browser);
+      this.stopListening.push(await this.credentials.attach(browser.connection));
       this.cache.browserStarted();
       await this.cache.sync();
       if (this.disposed) throw invalidState('the worker has closed');

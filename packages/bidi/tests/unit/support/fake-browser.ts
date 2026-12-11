@@ -31,6 +31,7 @@ export function fakeBrowser(name: LaunchedBrowser['name'] = 'chromium') {
   const sent: Sent[] = [];
   let receive: (message: string) => void = () => undefined;
   let nextContext = 0;
+  let nextIntercept = 0;
   let front: string | undefined;
   const landed: (string | undefined)[] = [];
   const answers = new Map<string, (params: Record<string, unknown>) => Answer | Promise<Answer>>();
@@ -42,6 +43,7 @@ export function fakeBrowser(name: LaunchedBrowser['name'] = 'chromium') {
       return { result: { context } };
     }
     if (method === 'script.addPreloadScript') return { result: { script: 'preload' } };
+    if (method === 'network.addIntercept') return { result: { intercept: `i${(nextIntercept += 1)}` } };
     return { result: {} };
   };
   const transport: BidiTransport = {
