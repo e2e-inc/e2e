@@ -493,7 +493,7 @@ export class BidiSurface implements EngineDisposable {
     return await withBudget(call, 'observe', async (budget) => {
       const tab = this.readTab(call);
       if (tab === undefined) return { root: { ref: { id: ROOT_ID, revision: '' }, role: 'document' }, viewport: this.viewport };
-      const snapshot = await observeTab(tab, this.readContext(), Date.now() + budget.deadline.remaining());
+      const snapshot = await observeTab(tab, this.readContext(), Date.now() + budget.deadline.remaining(), () => budget.live());
       return options.pixels === true ? await withPixels(tab, snapshot, options.fullPage === true) : snapshot;
     });
   }
@@ -504,8 +504,8 @@ export class BidiSurface implements EngineDisposable {
     return await withBudget(call, 'locate', async (budget) => {
       const tab = this.readTab(call);
       if (tab === undefined) return [];
-      const { nodes, screen } = await locateInTab(tab, this.readContext(), expression, Date.now() + budget.deadline.remaining());
-      if (this.listeners.traced === true) this.emit({ type: 'snapshot', snapshot: screen });
+      const { nodes, screen } = await locateInTab(tab, this.readContext(), expression, Date.now() + budget.deadline.remaining(), () => budget.live());
+      if (budget.live() && this.listeners.traced === true) this.emit({ type: 'snapshot', snapshot: screen });
       return nodes;
     });
   }

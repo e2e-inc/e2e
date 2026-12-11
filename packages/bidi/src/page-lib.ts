@@ -56,7 +56,7 @@ const PRISTINE_GLOBALS = [
   'Map', 'Set', 'WeakMap', 'WeakSet', 'WeakRef', 'URL', 'Event', 'UIEvent', 'DragEvent', 'DataTransfer', 'File', 'Uint8Array', 'atob', 'CSSStyleSheet',
   'Node', 'Document', 'DocumentFragment', 'ShadowRoot', 'Element', 'HTMLElement', 'HTMLAnchorElement', 'HTMLButtonElement',
   'HTMLImageElement', 'HTMLInputElement', 'HTMLOptionElement', 'HTMLSelectElement', 'HTMLSlotElement', 'HTMLTextAreaElement',
-  'SVGElement', 'SVGAElement', 'SVGTitleElement', 'MathMLElement',
+  'SVGElement', 'SVGAElement', 'SVGTitleElement', 'MathMLElement', 'XPathResult',
 ] as const;
 
 /**
@@ -89,7 +89,7 @@ export interface PageLibrary {
    * (`ReadAnswer.roles`), and with `labels`, the labels a label query for a
    * pattern searches (`ReadAnswer.labels`).
    */
-  read(options: ReadOptions, selectors: readonly string[], roles: boolean, labels: boolean): ReadAnswer;
+  read(options: ReadOptions, selectors: readonly string[], roles: boolean, labels: boolean, keepPinned?: boolean): ReadAnswer;
   /**
    * For each query, the elements its selector matches searched from each
    * element a read stamped with an id in its scopes, as Playwright searches
@@ -144,6 +144,8 @@ export type ScopedQuery = readonly [selector: string, scopes: readonly string[]]
 export interface ScopedMatches {
   readonly ids: string[];
   readonly unlisted: number;
+  /** Matches omitted by the read only because they sit under skipped or opaque tags (such as `<title>` under `<head>`), pinned for a refresh read. */
+  readonly unread?: number;
   readonly invalid?: string;
 }
 
@@ -215,13 +217,38 @@ const LIBRARY = `(() => {
   };
   const REF_KEY = Symbol.for('e2e.observation.ref');
   const NO_ROOT = ${JSON.stringify(NO_ROOT_ELEMENT)};
+  const SKIP_TAGS = [
+    'script', 'style', 'noscript', 'template', 'head', 'meta', 'link', 'title', 'base',
+    'param', 'source', 'track', 'col', 'colgroup', 'frame', 'frameset', 'object', 'embed', 'next-route-announcer',
+  ];
+  const OPAQUE_ANCESTORS = ['canvas', 'video', 'audio', 'iframe'];
+  const isUnread = (el) => {
+    for (let at = el, strict = false; at !== null; strict = true) {
+      const tag = at.tagName.toLowerCase();
+      if (SKIP_TAGS.indexOf(tag) !== -1 || (strict && OPAQUE_ANCESTORS.indexOf(tag) !== -1)) return true;
+      const parent = at.parentElement;
+      if (parent !== null) at = parent;
+      else {
+        const root = at.getRootNode();
+        at = root instanceof ShadowRoot ? root.host : null;
+      }
+    }
+    return false;
+  };
+  const pinned = new Set();
+  let lastListed = null;
   return {
-    read(options, selectors, roles, labels) {
+    read(options, selectors, roles, labels, keepPinned) {
       if (document.documentElement === null) throw new Error(NO_ROOT);
       // No prototype: __proto__ is a selector too, and an entry like any other.
       const matched = Object.create(null);
       const invalid = Object.create(null);
       const keep = new Set();
+      if (options.mode.kind === 'all') {
+        if (keepPinned === true) {
+          for (const el of pinned) if (el.isConnected) keep.add(el);
+        } else pinned.clear();
+      }
       for (const selector of selectors) {
         try {
           matched[selector] = queryAll(selector);
@@ -232,6 +259,7 @@ const LIBRARY = `(() => {
       }
       const read = readSemantics(document.documentElement, { ...options, registry: ${JSON.stringify(REGISTRY_KEY)}, keep });
       const listed = new Set(read.ids);
+      if (options.mode.kind === 'all') lastListed = listed;
       const selected = Object.create(null);
       const counts = Object.create(null);
       for (const selector in matched) {
@@ -257,9 +285,12 @@ const LIBRARY = `(() => {
         meta.roles = { hidden: idsOf(found.hidden), mixedChecked: idsOf(found.mixedChecked), mixedPressed: idsOf(found.mixedPressed) };
       }
       if (labels) {
-        const labelled = read.ids.filter((_, index) => read.nodes[index].labels !== null);
-        const found = labelPrecedence(labelled.map((id) => registry?.get(id)?.deref()));
-        meta.labels = Object.fromEntries(labelled.map((id, index) => [id, found[index]]));
+        const found = labelPrecedence(read.ids.map((id) => registry?.get(id)?.deref()));
+        const byId = Object.create(null);
+        for (let index = 0; index < read.ids.length; index += 1) {
+          if (found[index].length > 0) byId[read.ids[index]] = found[index];
+        }
+        meta.labels = byId;
       }
       return [JSON.stringify(meta), ...read.frames];
     },
@@ -267,6 +298,7 @@ const LIBRARY = `(() => {
       return queries.map(([selector, scopes]) => {
         const ids = [];
         let unlisted = 0;
+        let unread = 0;
         const from = scopes.map(element);
         let found;
         try {
@@ -276,10 +308,14 @@ const LIBRARY = `(() => {
           return { ids: [], unlisted: 0, invalid: error instanceof Error ? error.message : String(error) };
         }
         for (const el of found) {
-          if (el[REF_KEY] === undefined) unlisted += 1;
-          else ids.push(el[REF_KEY]);
+          const id = el[REF_KEY];
+          if (id !== undefined && (lastListed === null || lastListed.has(id))) ids.push(id);
+          else if (isUnread(el)) {
+            pinned.add(el);
+            unread += 1;
+          } else unlisted += 1;
         }
-        return { ids, unlisted };
+        return unread > 0 ? { ids, unlisted, unread } : { ids, unlisted };
       });
     },
     op(id, name, args) {
@@ -482,8 +518,8 @@ export async function focusedFrame(connection: BidiConnection, context: string):
 }
 
 /** Reads one document of a browsing context. */
-export async function pageRead(connection: BidiConnection, context: string, options: ReadOptions, selectors: readonly string[], roles = false, labels = false): Promise<ReadAnswer> {
-  const result = await callFunction(connection, context, 'read', [options, selectors, roles, labels]);
+export async function pageRead(connection: BidiConnection, context: string, options: ReadOptions, selectors: readonly string[], roles = false, labels = false, keepPinned = false): Promise<ReadAnswer> {
+  const result = await callFunction(connection, context, 'read', keepPinned ? [options, selectors, roles, labels, true] : [options, selectors, roles, labels]);
   const items = result.type === 'array' && Array.isArray(result.value) ? (result.value as RemoteValue[]) : [];
   const first = items[0];
   if (first?.type !== 'string' || typeof first.value !== 'string') throw new PageCallError('the page answered the read with no data');

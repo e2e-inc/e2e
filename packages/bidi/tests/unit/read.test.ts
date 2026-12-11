@@ -683,4 +683,179 @@ describe('locateInTab', () => {
     expect(nodes.map((found) => found.name)).toEqual(['Go']);
     expect(screen.truncated).toBe(true);
   });
+
+  it('rejects scoped matches missing from this locate snapshot as retryable NODE_STALE', async () => {
+    const page = fakePage({
+      top: {
+        nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'list' })],
+        ids: ['1', '2'],
+        selected: { ul: ['2'] },
+        scoped: { li: () => ({ ids: ['99'], unlisted: 0 }) },
+      },
+    });
+    const scoped: LocatorExpression = { kind: 'custom', type: 'selector', value: 'li', scope: { kind: 'custom', type: 'selector', value: 'ul' } };
+    await expect(locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), scoped, Date.now() + 5_000)).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
+  });
+
+  it('validates scoped filter selectors even when no candidate matches or has short-circuits hasNot', async () => {
+    const page = fakePage({
+      top: {
+        nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'listitem' })],
+        ids: ['1', '2'],
+        selected: { '.empty': [], li: ['2'], section: [] },
+        scoped: {
+          'div[': () => ({ ids: [], unlisted: 0, invalid: 'invalid: "div[" is not a valid selector' }),
+          b: () => ({ ids: [], unlisted: 0 }),
+        },
+      },
+    });
+    const invalidScoped: LocatorExpression = { kind: 'custom', type: 'selector', value: 'div[', scope: { kind: 'custom', type: 'selector', value: 'section' } };
+    await expect(
+      locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), { kind: 'filter', source: { kind: 'custom', type: 'selector', value: '.empty' }, has: invalidScoped }, Date.now() + 5_000),
+    ).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
+    await expect(
+      locateInTab(
+        new Tab(new BidiConnection(page), 'top'),
+        readContext(),
+        { kind: 'filter', source: { kind: 'custom', type: 'selector', value: 'li' }, has: { kind: 'custom', type: 'selector', value: 'b' }, hasNot: invalidScoped },
+        Date.now() + 5_000,
+      ),
+    ).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
+  });
+
+  it('gives each sibling iframe its own read allowance within the overall deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const page = fakePage(
+        {
+          top: { nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'iframe', ...IFRAME, frameSelector: '#outer' })], ids: ['1', '2'], frames: ['outer'] },
+          outer: {
+            nodes: [
+              node({ parent: -1, role: 'document' }),
+              node({ parent: 0, role: 'iframe', ...IFRAME, frameSelector: '#slow', frame: 0 }),
+              node({ parent: 0, role: 'iframe', ...IFRAME, frameSelector: '#fast', frame: 1 }),
+            ],
+            ids: ['3', '4', '5'],
+            frames: ['slow', 'fast'],
+          },
+          slow: { nodes: [], ids: [], hangs: true },
+          fast: { nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'button', name: 'Found' })], ids: ['6', '7'] },
+        },
+        { outer: 'http://localhost/outer', slow: 'http://localhost/slow', fast: 'http://localhost/fast' },
+      );
+      const pending = observeTab(new Tab(new BidiConnection(page), 'top'), readContext(), Date.now() + 15_000);
+      await vi.advanceTimersByTimeAsync(3_100);
+      const snapshot = await pending;
+      expect(snapshot.truncated).toBe(true);
+      const outer = snapshot.root.children?.[0]?.children?.[0];
+      const fast = outer?.children?.[1]?.children?.[0];
+      expect(fast?.children?.[0]?.name).toBe('Found');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops requesting frame URLs once the observation deadline expires', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      let urlRequests = 0;
+      let receive: (message: string) => void = () => undefined;
+      const meta = {
+        nodes: [
+          node({ parent: -1, role: 'document' }),
+          node({ parent: 0, role: 'iframe', ...IFRAME, frameSelector: '#a', frame: 0 }),
+          node({ parent: 0, role: 'iframe', ...IFRAME, frameSelector: '#b', frame: 1 }),
+        ],
+        ids: ['1', '2', '3'],
+        truncated: false,
+        href: 'http://localhost/',
+        title: '',
+        baseURI: 'http://localhost/',
+        viewport: { width: 800, height: 600 },
+        selected: {},
+        counts: {},
+        invalid: {},
+      };
+      const transport: BidiTransport = {
+        send: (message) => {
+          const { id, method, params } = JSON.parse(message) as { id: number; method: string; params: { arguments?: unknown[] } };
+          if (method === 'browsingContext.getTree') {
+            urlRequests += 1;
+            return;
+          }
+          const answer =
+            params.arguments === undefined
+              ? { type: 'success', id, result: { type: 'success', realm: 'r', result: { type: 'object', handle: 'lib-top' } } }
+              : { type: 'success', id, result: { type: 'success', realm: 'r', result: { type: 'array', value: [{ type: 'string', value: JSON.stringify(meta) }, { type: 'window', value: { context: 'fa' } }, { type: 'window', value: { context: 'fb' } }] } } };
+          queueMicrotask(() => receive(JSON.stringify(answer)));
+        },
+        onMessage: (handler) => {
+          receive = handler;
+        },
+        onClose: () => undefined,
+        close: () => undefined,
+      };
+      const pending = observeTab(new Tab(new BidiConnection(transport), 'top'), readContext(), Date.now() + 1_000);
+      await vi.advanceTimersByTimeAsync(1_100);
+      const snapshot = await pending;
+      expect(snapshot.truncated).toBe(true);
+      expect(urlRequests).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('bounds scoped selector queries in a frame by the frame read deadline and stops after cancellation', async () => {
+    let queryCalls = 0;
+    let releaseFirst: (() => void) | undefined;
+    let receive: (message: string) => void = () => undefined;
+    const topMeta = {
+      nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'listitem' })],
+      ids: ['1', '2'],
+      truncated: false,
+      href: 'http://localhost/',
+      title: '',
+      baseURI: 'http://localhost/',
+      viewport: { width: 800, height: 600 },
+      selected: { li: ['2'] },
+      counts: { li: 1 },
+      invalid: {},
+    };
+    const transport: BidiTransport = {
+      send: (message) => {
+        const { id, params } = JSON.parse(message) as { id: number; params: { arguments?: { value: string }[] } };
+        if (params.arguments === undefined) {
+          queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result: { type: 'success', realm: 'r', result: { type: 'object', handle: 'lib-top' } } })));
+          return;
+        }
+        if (params.arguments[0]?.value === 'queryWithin') {
+          queryCalls += 1;
+          releaseFirst = () => receive(JSON.stringify({ type: 'success', id, result: { type: 'success', realm: 'r', result: { type: 'string', value: JSON.stringify([{ ids: ['2'], unlisted: 0 }]) } } }));
+          return;
+        }
+        queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result: { type: 'success', realm: 'r', result: { type: 'array', value: [{ type: 'string', value: JSON.stringify(topMeta) }] } } })));
+      },
+      onMessage: (handler) => {
+        receive = handler;
+      },
+      onClose: () => undefined,
+      close: () => undefined,
+    };
+    let alive = true;
+    const filtered: LocatorExpression = {
+      kind: 'filter',
+      source: { kind: 'custom', type: 'selector', value: 'li' },
+      hasText: { kind: 'string', value: 'a', exact: false },
+      hasNotText: { kind: 'string', value: 'b', exact: false },
+    };
+    const pending = locateInTab(new Tab(new BidiConnection(transport), 'top'), readContext(), filtered, Date.now() + 5_000, () => alive);
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(queryCalls).toBe(1);
+    alive = false;
+    releaseFirst?.();
+    await expect(pending).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(queryCalls).toBe(1);
+  });
 });

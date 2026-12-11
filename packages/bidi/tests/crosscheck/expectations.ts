@@ -17,6 +17,7 @@ import type { Disagreement } from './crosscheck.ts';
 export const TODO_REASON = 'TODO: say why this disagreement is kept, or fix it';
 
 const SEPARATOR = ' | ';
+const KEY_FIELDS = 5;
 
 /** The line of one disagreement without its reason; equal keys are the same disagreement. */
 export function keyOf(page: string, disagreement: Disagreement): string {
@@ -34,7 +35,12 @@ export function readExpectations(file: string): Map<string, string> {
   const expected = new Map<string, string>();
   for (const line of readFileSync(file, 'utf8').split('\n')) {
     if (line.trim() === '' || line.startsWith('#')) continue;
-    const cut = line.lastIndexOf(SEPARATOR);
+    let cut = -SEPARATOR.length;
+    for (let field = 0; field < KEY_FIELDS; field += 1) {
+      cut = line.indexOf(SEPARATOR, cut + SEPARATOR.length);
+      if (cut === -1) break;
+    }
+    if (cut === -1) continue;
     expected.set(line.slice(0, cut), line.slice(cut + SEPARATOR.length));
   }
   return expected;

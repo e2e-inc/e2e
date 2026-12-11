@@ -16,7 +16,7 @@
  */
 
 import type { SemanticNode } from '@e2e-dev/core/engine';
-import { REGISTRY_KEY } from '@e2e-dev/dom';
+import { CLOSED_SHADOW_ROOTS_KEY, REGISTRY_KEY } from '@e2e-dev/dom';
 import type { BidiConnection } from '../../src/protocol/connection.ts';
 import { observeTab } from '../../src/read.ts';
 import type { Tab } from '../../src/tab.ts';
@@ -85,6 +85,9 @@ const STATES = ['checked', 'disabled', 'expanded', 'selected', 'pressed'] as con
 /** The attribute each read element carries its node id in. */
 const MARKER = 'data-e2e-crosscheck';
 
+/** Monotonic id floor across repeated checks so a second check on the same tab never reuses an id. */
+let nextCheckId = 1;
+
 /** Where an element sits, for the policies above and the oracle's reach. */
 interface ElementFacts {
   /** Chrome's tree of the top page does not reach into a child frame's document from here. */
@@ -131,15 +134,47 @@ async function cdp(connection: BidiConnection, session: string, method: string, 
 
 /** Reads the tab through the engine's own reader and tags every element it listed in the tab's document with its node id. */
 async function captureTagged(tab: Tab): Promise<{ nodes: SemanticNode[]; facts: Map<string, ElementFacts> }> {
-  let nextId = 1;
+  const prepared = await tab.connection.send('script.callFunction', {
+    functionDeclaration: `() => {
+      const marker = ${JSON.stringify(MARKER)};
+      const closed = globalThis[Symbol.for(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)})];
+      const clear = (root) => {
+        if (root === null || root === undefined) return;
+        for (const el of root.querySelectorAll('*')) {
+          if (el.hasAttribute(marker)) el.removeAttribute(marker);
+          if (el.shadowRoot !== null) clear(el.shadowRoot);
+          const closedRoot = closed?.get(el);
+          if (closedRoot !== undefined) clear(closedRoot);
+        }
+      };
+      clear(document);
+      const registry = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})];
+      let max = 0;
+      if (registry !== undefined) {
+        for (const id of registry.keys()) {
+          if (id.startsWith('n')) {
+            const n = Number(id.slice(1));
+            if (Number.isSafeInteger(n) && n > max) max = n;
+          }
+        }
+      }
+      return max + 1;
+    }`,
+    target: { context: tab.context },
+    awaitPromise: false,
+    resultOwnership: 'none',
+  });
+  if (prepared.type === 'success' && prepared.result.type === 'number' && typeof prepared.result.value === 'number' && prepared.result.value > nextCheckId) {
+    nextCheckId = prepared.result.value;
+  }
   const snapshot = await observeTab(
     tab,
     {
       testIdAttribute: 'data-testid',
       site: undefined,
       reserveIds: (count) => {
-        const first = nextId;
-        nextId += count;
+        const first = nextCheckId;
+        nextCheckId += count;
         return first;
       },
     },

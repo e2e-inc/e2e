@@ -96,6 +96,10 @@ interface Walk {
   /** Whether the page also reports `Captured.patternLabels`: only a locate with a label query for a regular expression or a substring asks. */
   readonly labels?: boolean;
   readonly deadline: number;
+  /** Whether the caller still waits for this read: false after timeout or cancellation. */
+  readonly live?: () => boolean;
+  /** Whether to include elements pinned by an earlier scoped query in the same locate. */
+  readonly keepPinned?: boolean;
 }
 
 /** Reads of one document that did not answer by their deadline: a frame's leaves the tree incomplete, the tab's fails the read. */
@@ -120,8 +124,9 @@ function by<T>(pending: Promise<T>, deadline: number, message: string): Promise<
 
 /** Reads the tab's document and the frames the walk enters. */
 async function capture(walk: Walk, browsingContext: string, framePath: readonly string[], budget: number): Promise<Captured> {
+  const isLive = (): boolean => (walk.live === undefined || walk.live()) && Date.now() < walk.deadline;
   // Each document gets its own cap within what is left of the read, so the documents of one read never sum past it.
-  const deadline = Math.min(walk.deadline, Date.now() + (framePath.length === 0 ? DOCUMENT_READ_MS : FRAME_READ_MS));
+  const documentDeadline = Math.min(walk.deadline, Date.now() + (framePath.length === 0 ? DOCUMENT_READ_MS : FRAME_READ_MS));
   const options: ReadOptions = {
     testIdAttribute: walk.context.testIdAttribute,
     secureFieldSelector: SECURE_FIELD_SELECTOR,
@@ -131,8 +136,8 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
         : { kind: 'all', maxNodes: budget, idSeed: walk.context.reserveIds(budget) },
   };
   const answer = await by(
-    pageRead(walk.tab.connection, browsingContext, options, walk.selectors, walk.roles === true, walk.labels === true),
-    deadline,
+    pageRead(walk.tab.connection, browsingContext, options, walk.selectors, walk.roles === true, walk.labels === true, walk.keepPinned === true),
+    documentDeadline,
     framePath.length === 0 ? 'the page did not answer the read in time' : 'a frame did not answer the read in time',
   );
   const invalid = Object.entries(answer.invalid)[0];
@@ -172,9 +177,14 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
     if (child === null || child === undefined) continue;
     walk.tab.linkFrame(child, browsingContext, raw.frameSelector);
     if (!walk.enterFrames) continue;
+    if (!isLive()) {
+      truncated = true;
+      continue;
+    }
     if (walk.mode === 'tree') {
+      const frameDeadline = Math.min(walk.deadline, Date.now() + FRAME_READ_MS);
       // Only a frame that is gone leaves the tree incomplete; a dead connection or another protocol failure fails the read.
-      const url = await by(frameUrl(walk.tab, child), deadline, 'the browser did not say where a frame is in time').catch((cause: unknown) => {
+      const url = await by(frameUrl(walk.tab, child), frameDeadline, 'the browser did not say where a frame is in time').catch((cause: unknown) => {
         if ((cause instanceof BidiError && cause.error === 'no such frame') || isReadTimeout(cause)) return undefined;
         throw cause;
       });
@@ -185,13 +195,13 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
       }
       if (!isOnSiteFrame(url, walk.context.site)) continue;
     }
-    if (framePath.length >= MAX_FRAME_DEPTH || budget - nodeCount <= 0 || Date.now() >= deadline) {
+    if (framePath.length >= MAX_FRAME_DEPTH || budget - nodeCount <= 0 || !isLive()) {
       truncated = true;
       continue;
     }
     let read: Captured;
     try {
-      read = await capture({ ...walk, deadline }, child, [...framePath, raw.frameSelector], budget - nodeCount);
+      read = await capture(walk, child, [...framePath, raw.frameSelector], budget - nodeCount);
     } catch (cause) {
       // Only a frame that navigated, closed, or stalled under the read leaves the tree incomplete, not wrong; a lost connection or any other failure fails the read at any depth.
       if (!isReadTimeout(cause) && (cause instanceof BidiClosedError || !frameGone(cause))) throw cause;
@@ -250,8 +260,8 @@ function isOnSiteFrame(url: string, site: string | undefined): boolean {
 }
 
 /** Reads the tab for an observation. */
-export async function observeTab(tab: Tab, context: ReadContext, deadline: number): Promise<EngineSnapshot> {
-  const read = await capture({ tab, context, mode: 'tree', enterFrames: true, selectors: [], deadline }, tab.context, [], MAX_OBSERVED_NODES);
+export async function observeTab(tab: Tab, context: ReadContext, deadline: number, live?: () => boolean): Promise<EngineSnapshot> {
+  const read = await capture({ tab, context, mode: 'tree', enterFrames: true, selectors: [], deadline, ...(live === undefined ? {} : { live }) }, tab.context, [], MAX_OBSERVED_NODES);
   return {
     location: read.answer.href,
     root: read.tree,
@@ -339,6 +349,37 @@ function readSelectors(expression: LocatorExpression, into: Set<string>): Set<st
   return into;
 }
 
+/** Every scoped selector string anywhere in `expression`: omitted from `readSelectors` and validated even when no candidate evaluates it. */
+function scopedSelectors(expression: LocatorExpression, into: Set<string>): Set<string> {
+  switch (expression.kind) {
+    case 'custom': {
+      const node = bidiNode(expression);
+      if (node.kind === 'frame') scopedSelectors(node.source, into);
+      else if (node.scope !== undefined) {
+        into.add(node.selector);
+        scopedSelectors(node.scope, into);
+      }
+      break;
+    }
+    case 'query':
+      if (expression.scope !== undefined) scopedSelectors(expression.scope, into);
+      break;
+    case 'filter':
+      scopedSelectors(expression.source, into);
+      if (expression.has !== undefined) scopedSelectors(expression.has, into);
+      if (expression.hasNot !== undefined) scopedSelectors(expression.hasNot, into);
+      break;
+    case 'index':
+      scopedSelectors(expression.source, into);
+      break;
+    case 'union':
+      scopedSelectors(expression.left, into);
+      scopedSelectors(expression.right, into);
+      break;
+  }
+  return into;
+}
+
 /**
  * The Playwright selector part that keeps an element whose whole text
  * matches `pattern` (or, for `internal:has-not-text`, does not), as
@@ -421,6 +462,16 @@ const needsRewrite = (part: LocatorExpression): boolean => {
   );
 };
 
+/** Internal signal that a scoped query matched unread elements (such as `<title>` under `<head>`) and pinned them for a refresh read. */
+class NeedsRefresh extends Error {
+  constructor() {
+    super('scoped selector matched unread elements');
+  }
+}
+
+/** How many refresh reads one locate may perform for nested scoped unread elements before treating the mismatch as stale. */
+const MAX_UNREAD_REFRESHES = 4;
+
 /** Searches `selector` from each of `scopes`, the ids of elements a read stamped, in one document: the ids of its matches. */
 type ScopedSearch = (browsingContext: string, selector: string, scopes: readonly string[]) => Promise<ReadonlySet<string>>;
 
@@ -434,7 +485,12 @@ type ScopedSearch = (browsingContext: string, selector: string, scopes: readonly
  * the two calls, and a scope that left the document too: both are stale,
  * and the locate reads again.
  */
-function scopedSearch(tab: Tab): ScopedSearch {
+function scopedSearch(
+  tab: Tab,
+  deadline: number,
+  isLive: () => boolean,
+  hasCaptured: (browsingContext: string, id: string) => boolean,
+): ScopedSearch {
   interface Pending {
     readonly selector: string;
     readonly scopes: readonly string[];
@@ -443,18 +499,33 @@ function scopedSearch(tab: Tab): ScopedSearch {
   }
   const waiting = new Map<string, Pending[]>();
   const send = async (browsingContext: string, batch: readonly Pending[]): Promise<void> => {
+    if (!isLive()) {
+      const error = readTimeout('the locate ended before the scoped selector query was sent');
+      for (const each of batch) each.reject(error);
+      return;
+    }
     const top = browsingContext === tab.context;
+    const callDeadline = Math.min(deadline, Date.now() + (top ? DOCUMENT_READ_MS : FRAME_READ_MS));
     const toPage = (id: string): string => (top && id === ROOT_ID ? (tab.rootPageId ?? id) : id);
     let answers: readonly ScopedMatches[];
     try {
-      answers = await pageCall(
-        tab.connection,
-        browsingContext,
-        'queryWithin',
-        batch.map(({ selector, scopes }) => [selector, scopes.map(toPage)] as const),
+      answers = await by(
+        pageCall(
+          tab.connection,
+          browsingContext,
+          'queryWithin',
+          batch.map(({ selector, scopes }) => [selector, scopes.map(toPage)] as const),
+        ),
+        callDeadline,
+        top ? 'the page did not answer the scoped selector query in time' : 'a frame did not answer the scoped selector query in time',
       );
     } catch (cause) {
       const error = cause instanceof BidiClosedError || !(cause instanceof Error) || !/detached/i.test(cause.message) ? cause : stale('an element the selector searches from left the page', cause);
+      for (const each of batch) each.reject(error);
+      return;
+    }
+    if (!isLive()) {
+      const error = readTimeout('the locate ended before the scoped selector query answered');
       for (const each of batch) each.reject(error);
       return;
     }
@@ -463,12 +534,21 @@ function scopedSearch(tab: Tab): ScopedSearch {
       if (answer === undefined) each.reject(stale('the page answered the scoped selector queries in part'));
       else if (answer.invalid !== undefined) each.reject(selectorError(each.selector, answer.invalid));
       else if (answer.unlisted > 0) each.reject(stale('the page changed between the read and the scoped selector query'));
-      else each.resolve(new Set(answer.ids.map((id) => (top && id === tab.rootPageId ? ROOT_ID : id))));
+      else if ((answer.unread ?? 0) > 0) each.reject(new NeedsRefresh());
+      else {
+        const normalized = answer.ids.map((id) => (top && id === tab.rootPageId ? ROOT_ID : id));
+        if (normalized.some((id) => !hasCaptured(browsingContext, id))) {
+          each.reject(stale('the page changed between the read and the scoped selector query'));
+        } else {
+          each.resolve(new Set(normalized));
+        }
+      }
     });
   };
   // A query with no scopes still goes to the page, which matches nothing but parses the selector: an invalid one is refused whether or not its scope matched, as Playwright parses the whole chain first.
-  return (browsingContext, selector, scopes) =>
-    new Promise((resolve, reject) => {
+  return (browsingContext, selector, scopes) => {
+    if (!isLive()) return Promise.reject(readTimeout('the locate ended before the scoped selector query was sent'));
+    return new Promise((resolve, reject) => {
       let batch = waiting.get(browsingContext);
       if (batch === undefined) {
         const made: Pending[] = [];
@@ -482,6 +562,7 @@ function scopedSearch(tab: Tab): ScopedSearch {
       }
       batch.push({ selector, scopes, resolve, reject });
     });
+  };
 }
 
 /**
@@ -614,21 +695,29 @@ const FRAME_MARK = '\u0000frame:';
  * resolving its source among their documents' nodes, and stands in the
  * expression as a selector whose matches are those nodes.
  */
-export async function locateInTab(tab: Tab, context: ReadContext, expression: LocatorExpression, deadline: number): Promise<{ readonly nodes: readonly SemanticNode[]; readonly screen: EngineSnapshot }> {
+export async function locateInTab(
+  tab: Tab,
+  context: ReadContext,
+  expression: LocatorExpression,
+  deadline: number,
+  live?: () => boolean,
+): Promise<{ readonly nodes: readonly SemanticNode[]; readonly screen: EngineSnapshot }> {
+  const isLive = (): boolean => (live === undefined || live()) && Date.now() < deadline;
   const framed = hasFrame(expression);
   if (framed) framesAlong(expression);
   const selectors = [...readSelectors(expression, new Set())];
   const roles = anyPart(expression, isRoleQuery);
   const labels = anyPart(expression, isLabelPatternQuery);
-  const read = await capture({ tab, context, mode: 'all', enterFrames: framed, selectors, roles, labels, deadline }, tab.context, [], LOCATE_ID_BLOCK);
-  const byId = new Map<string, SemanticNode>();
-  const index = (node: SemanticNode): void => {
-    byId.set(node.ref.id, node);
-    for (const child of node.children ?? []) index(child);
-  };
-  index(read.tree);
-  const queryWithin = scopedSearch(tab);
-  const offTree = (node: SemanticNode): boolean => read.ariaHidden.has(node.ref.id);
+  for (let refresh = 0; ; refresh += 1) {
+    const read = await capture({ tab, context, mode: 'all', enterFrames: framed, selectors, roles, labels, deadline, live: isLive, keepPinned: refresh > 0 }, tab.context, [], LOCATE_ID_BLOCK);
+    const byId = new Map<string, SemanticNode>();
+    const index = (node: SemanticNode): void => {
+      byId.set(node.ref.id, node);
+      for (const child of node.children ?? []) index(child);
+    };
+    index(read.tree);
+    const queryWithin = scopedSearch(tab, deadline, isLive, (browsingContext, id) => read.documentOf.get(id) === browsingContext);
+    const offTree = (node: SemanticNode): boolean => read.ariaHidden.has(node.ref.id);
   const answers = new Map<string, ReadonlySet<string>>();
   for (const [selector, ids] of read.selected) answers.set(selector, ids);
   /**
@@ -866,7 +955,14 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
             return resolveExpression(found, rootsOf(inside, match), { textQuery: 'text', offTree, custom: answerIn(documentIn(found) ?? inside) }).length > 0;
           };
           const matches = matchesOf(source);
-          const verdicts = await Promise.all(matches.map(async (match) => (has === undefined || (await holds(has, match))) && !(hasNot !== undefined && (await holds(hasNot, match)))));
+          const toValidate = new Set<string>();
+          if (has !== undefined) scopedSelectors(has, toValidate);
+          if (hasNot !== undefined) scopedSelectors(hasNot, toValidate);
+          const validations = [...toValidate].map((selector) => queryWithin(inside, selector, []));
+          const [verdicts] = await Promise.all([
+            Promise.all(matches.map(async (match) => (has === undefined || (await holds(has, match))) && !(hasNot !== undefined && (await holds(hasNot, match))))),
+            ...validations,
+          ]);
           return markOf(matches.filter((_, position) => verdicts[position]), inside);
         }
         const hasPart = has === undefined ? undefined : await rewrite(has, inside, root);
@@ -879,12 +975,20 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
         return { ...part, left: await rewrite(part.left, scope, root), right: await rewrite(part.right, scope, root) };
     }
   };
-  const resolved = anyPart(expression, needsRewrite) ? await rewrite(expression, tab.context) : expression;
-  const nodes = resolveExpression(resolved, [read.tree], { textQuery: 'text', offTree, custom: answerIn(documentIn(resolved) ?? tab.context) });
-  // A read that left a frame out (one that closed under it, stalled, or sits too deep) can leave the one match out: no match is not proof of absence, so the locator reads again until its deadline, unless the page counted no element its selectors match.
-  if (read.truncated && nodes.length === 0 && !provenAbsent(expression, read.answer.counts, read.selected)) {
-    throw stale('the page was read only in part (a frame that changed under the read, did not answer, or is nested too deep), so no match does not show the element is absent');
+    let resolved: LocatorExpression;
+    try {
+      resolved = anyPart(expression, needsRewrite) ? await rewrite(expression, tab.context) : expression;
+    } catch (cause) {
+      if (cause instanceof NeedsRefresh && refresh < MAX_UNREAD_REFRESHES && isLive()) continue;
+      if (cause instanceof NeedsRefresh) throw stale('the page changed between the read and the scoped selector query');
+      throw cause;
+    }
+    const nodes = resolveExpression(resolved, [read.tree], { textQuery: 'text', offTree, custom: answerIn(documentIn(resolved) ?? tab.context) });
+    // A read that left a frame out (one that closed under it, stalled, or sits too deep) can leave the one match out: no match is not proof of absence, so the locator reads again until its deadline, unless the page counted no element its selectors match.
+    if (read.truncated && nodes.length === 0 && !provenAbsent(expression, read.answer.counts, read.selected)) {
+      throw stale('the page was read only in part (a frame that changed under the read, did not answer, or is nested too deep), so no match does not show the element is absent');
+    }
+    const screen: EngineSnapshot = { location: read.answer.href, root: read.tree, viewport: read.answer.viewport, ...(read.truncated ? { truncated: true } : {}) };
+    return { nodes, screen };
   }
-  const screen: EngineSnapshot = { location: read.answer.href, root: read.tree, viewport: read.answer.viewport, ...(read.truncated ? { truncated: true } : {}) };
-  return { nodes, screen };
 }

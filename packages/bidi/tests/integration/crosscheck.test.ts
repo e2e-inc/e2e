@@ -12,6 +12,8 @@
  * register and never fire, which a paused clock does too.
  */
 
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
@@ -107,5 +109,18 @@ describe('cross-check', () => {
       stale: [],
       todo: [],
     });
+  });
+
+  it('keeps " | " inside a disagreement reason when reading expectations', () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'e2e-crosscheck-'));
+    try {
+      const file = path.join(dir, 'expected.txt');
+      const key = 'fixture: x | chrome name | button "Go" | ours Go | theirs ';
+      const reason = 'kept because A | B explains it | clearly';
+      writeFileSync(file, `${key} | ${reason}\n`);
+      expect(readExpectations(file).get(key)).toBe(reason);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

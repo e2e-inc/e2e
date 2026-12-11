@@ -35,7 +35,7 @@ class FakeNode {
     return this.children.flatMap((child) => [child, ...child.descendants()]);
   }
   querySelectorAll(css: string): FakeElement[] {
-    const lists = css.split(',').map((part) => part.trim());
+    const lists = css.split(',').map((part) => part.replace(/^[ \t\n\r\f]+|[ \t\n\r\f]+$/g, ''));
     // A browser parses the selector before it looks at any element.
     for (const list of lists) nativeMatches(new FakeElement('probe'), list);
     return this.descendants().filter((el) => lists.some((list) => nativeMatches(el, list)));
@@ -97,6 +97,16 @@ class FakeDocument extends FakeNode {
   }
   /** The XPath expressions evaluated, in order. */
   readonly evaluated: string[] = [];
+  /** Validates an XPath expression without touching `evaluated`, as DOM `Document.prototype.createExpression` does. */
+  createExpression(expression: string): object {
+    let brackets = 0;
+    for (const ch of expression) {
+      if (ch === '[') brackets += 1;
+      else if (ch === ']') brackets -= 1;
+    }
+    if (expression.trim() === '' || brackets !== 0) throw new SyntaxError(`invalid XPath: ${expression}`);
+    return {};
+  }
   /** Records the expression and answers with the elements under the context whose tag is the expression's last name step. */
   evaluate(expression: string, context: FakeNode): { snapshotLength: number; snapshotItem(index: number): FakeElement | null } {
     this.evaluated.push(expression);
@@ -393,5 +403,27 @@ describe('querySelectorAll in the page', () => {
     for (const selector of ['.absent >> div[', '.absent >> unknown-engine=x', '.absent >> internal:chain="p >> div["', '.absent >> xpath:light=//p', '.absent >> internal:has:light="p"']) {
       expect(() => query(selector, sections), selector).toThrow(/^invalid: /);
     }
+  });
+
+  it('preserves trailing non-ASCII whitespace such as U+00A0 in CSS identifiers', () => {
+    const document = build([['html', {}, ['div', { id: 'd' }, ['button', { id: 'row' }], ['button', { id: 'row\u00a0' }]]]]);
+    expect(query('#row\u00a0', document)).toEqual(['row\u00a0']);
+    expect(query('#row', document)).toEqual(['row']);
+  });
+
+  it('validates :text-matches() regexes and XPath syntax at parse time even when nothing matches', () => {
+    expect(() => query('#missing:text-matches("[")', sections)).toThrow(/^invalid: /);
+    expect(() => query('xpath=//*[', sections, [])).toThrow(/^invalid: /);
+    expect(() => query('.absent >> xpath=//*[', sections)).toThrow(/^invalid: /);
+    expect(query('xpath=.//p', sections, [])).toEqual([]);
+  });
+
+  it('memoizes ancestor walks so deep descendant chains do not blow up exponentially', () => {
+    let inner: Spec = ['span', { id: 'leaf' }];
+    for (let depth = 0; depth < 40; depth += 1) inner = ['div', { id: `d${depth}` }, inner];
+    const deep = build([['html', {}, inner]]);
+    expect(query('section div div div div div div div div div span', deep)).toEqual([]);
+    const matching = build([['html', {}, ['section', { id: 's' }, inner]]]);
+    expect(query('section div div div div div div div div div span', matching)).toEqual(['leaf']);
   });
 });

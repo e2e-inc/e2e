@@ -64,6 +64,7 @@ export const roleStatesFunction = (
     const style = styleOf(el);
     const isSlot = el.nodeName === 'SLOT';
     if (style?.display === 'contents' && !isSlot) {
+      if (belongsToHidden(el)) return true;
       for (let child = el.firstChild; child !== null; child = child.nextSibling) {
         if (child.nodeType === 1 && !hiddenForAria(child as Element)) return false;
         if (child.nodeType === 3 && isVisibleText(child)) return false;
@@ -87,7 +88,7 @@ export const roleStatesFunction = (
     if (hiddenForAria(el)) hidden.push(index);
     const input = el.nodeName === 'INPUT' ? (el as HTMLInputElement) : undefined;
     const native = input !== undefined && (input.type === 'checkbox' || input.type === 'radio');
-    if (input?.indeterminate === true) mixedChecked.push(index);
+    if (native && input.indeterminate === true) mixedChecked.push(index);
     else if (!native && CHECKED_ROLES.indexOf(role) !== -1 && (el.getAttribute('aria-checked') ?? '').toLowerCase() === 'mixed') mixedChecked.push(index);
     if (role === 'button' && (el.getAttribute('aria-pressed') ?? '').toLowerCase() === 'mixed') mixedPressed.push(index);
   }

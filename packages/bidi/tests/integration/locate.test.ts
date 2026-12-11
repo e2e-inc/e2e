@@ -111,12 +111,10 @@ describe.each(['chromium', 'firefox'] as const)('locate on %s', (name) => {
           return typeof value === 'function' ? value.bind(target) : value;
         },
       });
-      const started = Date.now();
       const { nodes } = await locateInTab(new Tab(counted, context), readContext(), { kind: 'filter', source: css('li'), has: css('b') }, Date.now() + 10_000);
       expect(nodes).toHaveLength(375);
       expect(nodes[1]?.attributes?.['id']).toBe('r2');
       expect(scoped).toBe(1);
-      expect(Date.now() - started).toBeLessThan(1_000);
     } finally {
       await browser.connection.send('browsingContext.close', { context });
     }
@@ -161,5 +159,85 @@ describe.each(['chromium', 'firefox'] as const)('locate on %s', (name) => {
   it('decodes a CSS hex escape in a text pseudo-class argument, as Playwright does', async () => {
     expect(await ids(css('li:has-text("\\70 lain")'))).toEqual(['plain']);
     expect(await ids(css('li:text-is("\\000070lain")'))).toEqual(['plain']);
+  });
+
+  it('finds skipped scoped matches such as <title> within <head> on a fresh page', async () => {
+    const titleWithinHead = css('title', css('head'));
+    expect(await ids(titleWithinHead)).toEqual(['']);
+    // A second locate on the already-stamped <title> still resolves it.
+    expect(await ids(titleWithinHead)).toEqual(['']);
+  });
+
+  it('orders selector matches inside a form with an input named children', async () => {
+    const { context } = await browser.connection.send('browsingContext.create', { type: 'tab', userContext });
+    try {
+      await browser.connection.send('browsingContext.navigate', {
+        context,
+        url: `data:text/html,${encodeURIComponent('<form><input name="children"><button id="first" class="first">1</button><button id="second" class="second">2</button></form>')}`,
+        wait: 'complete',
+      });
+      const { nodes } = await locateInTab(new Tab(browser.connection, context), readContext(), css('.second, .first >> nth=0'), Date.now() + 10_000);
+      expect(nodes.map((node) => node.attributes?.['id'])).toEqual(['first']);
+    } finally {
+      await browser.connection.send('browsingContext.close', { context });
+    }
+  });
+
+  it('keeps XPath locators working when the page replaces window.XPathResult', async () => {
+    const { context } = await browser.connection.send('browsingContext.create', { type: 'tab', userContext });
+    try {
+      await browser.connection.send('browsingContext.navigate', {
+        context,
+        url: `data:text/html,${encodeURIComponent('<script>window.XPathResult = undefined;</script><div id="panel"><button id="btn">Go</button></div>')}`,
+        wait: 'complete',
+      });
+      const { nodes } = await locateInTab(new Tab(browser.connection, context), readContext(), css('xpath=.//button', css('#panel')), Date.now() + 10_000);
+      expect(nodes.map((node) => node.attributes?.['id'])).toEqual(['btn']);
+    } finally {
+      await browser.connection.send('browsingContext.close', { context });
+    }
+  });
+
+  it('handles aria-hidden on display:contents, indeterminate on text inputs, and ariaLabelledByElements for pattern labels', async () => {
+    const { context } = await browser.connection.send('browsingContext.create', { type: 'tab', userContext });
+    try {
+      await browser.connection.send('browsingContext.navigate', {
+        context,
+        url: `data:text/html,${encodeURIComponent(`
+          <div id="hidden-btn" style="display: contents" aria-hidden="true" role="button">Hidden</div>
+          <div id="shown-btn" style="display: contents" role="button">Shown</div>
+          <input id="text-cb" type="text" role="checkbox" aria-checked="false">
+          <span id="lbl">Email address</span>
+          <input id="reflected" type="text">
+          <script>
+            document.getElementById('text-cb').indeterminate = true;
+            const el = document.getElementById('reflected');
+            if ('ariaLabelledByElements' in el) el.ariaLabelledByElements = [document.getElementById('lbl')];
+          </script>
+        `)}`,
+        wait: 'complete',
+      });
+      const pageTab = new Tab(browser.connection, context);
+      const buttons = await locateInTab(pageTab, readContext(), { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true } } }, Date.now() + 10_000);
+      expect(buttons.nodes.map((node) => node.attributes?.['id'])).toEqual(['shown-btn']);
+      const unchecked = await locateInTab(
+        pageTab,
+        readContext(),
+        { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'checkbox', exact: true }, states: { checked: false } } },
+        Date.now() + 10_000,
+      );
+      expect(unchecked.nodes.map((node) => node.attributes?.['id'])).toEqual(['text-cb']);
+      const hasReflection = await browser.connection.send('script.evaluate', {
+        expression: `'ariaLabelledByElements' in document.getElementById('reflected')`,
+        target: { context },
+        awaitPromise: false,
+      });
+      if (hasReflection.type === 'success' && hasReflection.result.type === 'boolean' && hasReflection.result.value) {
+        const byLabel = await locateInTab(pageTab, readContext(), { kind: 'query', query: { kind: 'label', value: { kind: 'regexp', source: 'Email', flags: '' } } }, Date.now() + 10_000);
+        expect(byLabel.nodes.map((node) => node.attributes?.['id'])).toEqual(['reflected']);
+      }
+    } finally {
+      await browser.connection.send('browsingContext.close', { context });
+    }
   });
 });

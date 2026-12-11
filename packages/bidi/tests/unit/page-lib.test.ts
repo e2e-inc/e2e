@@ -73,9 +73,11 @@ describe('page library', () => {
     class HTMLDialogElement extends Element {
       showModal(): void {}
     }
-    const page = vm.createContext({ document: { readyState: 'complete' }, Element, HTMLDialogElement, EventTarget });
+    const XPathResult = { ORDERED_NODE_SNAPSHOT_TYPE: 7 };
+    const page = vm.createContext({ document: { readyState: 'complete' }, Element, HTMLDialogElement, EventTarget, XPathResult });
     for (const preload of preloads) vm.runInContext(`(${preload})()`, page);
-    vm.runInContext('globalThis.JSON = null; globalThis.Map = 1; globalThis.Event = null; globalThis.UIEvent = null; globalThis.Symbol = undefined;', page);
+    vm.runInContext('globalThis.JSON = null; globalThis.Map = 1; globalThis.Event = null; globalThis.UIEvent = null; globalThis.Symbol = undefined; globalThis.XPathResult = undefined;', page);
+    expect(vm.runInContext('globalThis["e2e.pristine"].XPathResult', page)).toBe(XPathResult);
     const call = vm.runInContext(`(${declaration})`, page) as (name: string, json: string) => Promise<unknown>;
     await expect(call('readyState', '[]')).resolves.toBe('"complete"');
     // Without the preload's copy, the page's replacements are what the library reads.

@@ -57,6 +57,8 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
     readonly args: string[];
     /** The selector list of `:has()`, `:is()`, `:not()`, or `:where()`, which this engine evaluates. */
     readonly selectors?: Complex[];
+    /** The compiled regular expression of `:text-matches()`, compiled when parsed so invalid syntax fails even when nothing matches. */
+    readonly regex?: RegExp;
   }
   interface Compound {
     readonly css: string;
@@ -103,12 +105,31 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
    * selectors and parses each CSS part: a part after one that matches
    * nothing is still refused. Returns a `css=` part's parsed selector list.
    */
+  const validateXPath = (body: string): void => {
+    const doc = root.ownerDocument ?? (root as Document);
+    if (typeof doc.createExpression === 'function') {
+      try {
+        doc.createExpression(body, null);
+      } catch (error) {
+        throw invalid(`${JSON.stringify(body)} is not a valid XPath expression: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      return;
+    }
+    try {
+      doc.evaluate(body, doc.createDocumentFragment(), null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+    } catch (error) {
+      throw invalid(`${JSON.stringify(body)} is not a valid XPath expression: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+
   const checkPart = (name: string, body: string): Complex[] | undefined => {
     const light = name.endsWith(':light');
     const engine = light ? name.substring(0, name.length - ':light'.length) : name;
     if (UNSUPPORTED_ENGINES.indexOf(engine) !== -1) throw unsupported(`the "${engine}" selector engine is not supported`);
     if (light ? LIGHT_ENGINES.indexOf(engine) === -1 : ENGINES.indexOf(engine) === -1) throw invalid(`unknown selector engine "${name}"`);
-    return engine === 'css' ? parseCss(body) : undefined;
+    if (engine === 'css') return parseCss(body);
+    if (engine === 'xpath') validateXPath(body);
+    return undefined;
   };
 
   /** A selector string's parts, split at each `>>` outside quotes, as Playwright's `parseSelectorString` splits them. */
@@ -119,12 +140,12 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
     let start = 0;
     let quote: string | undefined;
     const append = (): void => {
-      const part = source.substring(start, index).trim();
+      const part = trimCss(source.substring(start, index));
       const eq = part.indexOf('=');
       let name: string;
       let body: string;
-      if (eq !== -1 && /^[a-zA-Z_0-9-+:*]+$/.test(part.substring(0, eq).trim())) {
-        name = part.substring(0, eq).trim();
+      if (eq !== -1 && /^[a-zA-Z_0-9-+:*]+$/.test(trimCss(part.substring(0, eq)))) {
+        name = trimCss(part.substring(0, eq));
         body = part.substring(eq + 1);
       } else if (part.length > 1 && ((part[0] === '"' && part[part.length - 1] === '"') || (part[0] === "'" && part[part.length - 1] === "'"))) {
         name = 'text';
@@ -433,7 +454,17 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
             if (most === 0) throw invalid(`:${name} takes no arguments`);
             throw invalid(name === 'text-matches' ? ':text-matches() expects a regular expression body and optional flags' : `:${name}() expects a single string`);
           }
-          funcs.push({ name, args });
+          if (name === 'text-matches') {
+            let regex: RegExp;
+            try {
+              regex = new RegExp(args[0]!, args[1]);
+            } catch (error) {
+              throw invalid(`:text-matches() has an invalid regular expression: ${error instanceof Error ? error.message : String(error)}`);
+            }
+            funcs.push({ name, args, regex });
+          } else {
+            funcs.push({ name, args });
+          }
         } else {
           const head = match === null ? ':' : match[0];
           css += head;
@@ -667,13 +698,7 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
       case 'has':
         return (func.selectors ?? []).some((complex) => queryComplex(el, complex, context.pierce).length > 0);
       case 'text-matches': {
-        const [source, flags] = func.args;
-        let re: RegExp;
-        try {
-          re = new RegExp(source!, flags);
-        } catch (error) {
-          throw invalid(`:text-matches() has an invalid regular expression: ${error instanceof Error ? error.message : String(error)}`);
-        }
+        const re = func.regex!;
         return (
           matchesText(el, (value) => {
             re.lastIndex = 0;
@@ -693,29 +718,47 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
   };
 
   /** Whether the compounds before `index` match the element's ancestors and siblings, as Playwright's `_matchesParents` walks them. */
-  const matchesBefore = (el: Element, complex: Complex, index: number, context: Context): boolean => {
+  const matchesBefore = (el: Element, complex: Complex, index: number, context: Context, memo?: Map<Element, Map<number, boolean>>): boolean => {
     if (index < 0) return true;
+    let perEl: Map<number, boolean> | undefined;
+    if (memo !== undefined) {
+      perEl = memo.get(el);
+      const cached = perEl?.get(index);
+      if (cached !== undefined) return cached;
+    }
     const compound = complex[index]!;
     const relation = complex[index + 1]!.combinator;
+    let matched = false;
     if (relation === '>') {
       const parent = parentOf(el, context);
-      return parent !== null && matchesCompound(parent, compound, context) && matchesBefore(parent, complex, index - 1, context);
-    }
-    if (relation === '+') {
+      matched = parent !== null && matchesCompound(parent, compound, context) && matchesBefore(parent, complex, index - 1, context, memo);
+    } else if (relation === '+') {
       const previous = el === context.scope ? null : el.previousElementSibling;
-      return previous !== null && matchesCompound(previous, compound, context) && matchesBefore(previous, complex, index - 1, context);
-    }
-    if (relation === '~') {
+      matched = previous !== null && matchesCompound(previous, compound, context) && matchesBefore(previous, complex, index - 1, context, memo);
+    } else if (relation === '~') {
       for (let previous = el === context.scope ? null : el.previousElementSibling; previous !== null; previous = previous.previousElementSibling) {
-        if (matchesCompound(previous, compound, context) && matchesBefore(previous, complex, index - 1, context)) return true;
+        if (matchesCompound(previous, compound, context) && matchesBefore(previous, complex, index - 1, context, memo)) {
+          matched = true;
+          break;
+        }
         if (previous === context.scope) break;
       }
-      return false;
+    } else {
+      for (let parent = parentOf(el, context); parent !== null; parent = parentOf(parent, context)) {
+        if (matchesCompound(parent, compound, context) && matchesBefore(parent, complex, index - 1, context, memo)) {
+          matched = true;
+          break;
+        }
+      }
     }
-    for (let parent = parentOf(el, context); parent !== null; parent = parentOf(parent, context)) {
-      if (matchesCompound(parent, compound, context) && matchesBefore(parent, complex, index - 1, context)) return true;
+    if (memo !== undefined) {
+      if (perEl === undefined) {
+        perEl = new Map<number, boolean>();
+        memo.set(el, perEl);
+      }
+      perEl.set(index, matched);
     }
-    return false;
+    return matched;
   };
 
   /** The element an ancestor walk for `:scope` runs to: the scope's parent, or the host of its shadow root; null for a document. */
@@ -726,7 +769,8 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
   const matchesComplex = (el: Element, complex: Complex, context: Context): boolean => {
     const widened = hasScopeClause(complex) ? widen(context.scope) : null;
     const inner: Context = widened === null ? context : { ...context, scope: widened };
-    return matchesCompound(el, complex[complex.length - 1]!, inner) && matchesBefore(el, complex, complex.length - 2, inner);
+    const memo = complex.length > 2 ? new Map<Element, Map<number, boolean>>() : undefined;
+    return matchesCompound(el, complex[complex.length - 1]!, inner) && matchesBefore(el, complex, complex.length - 2, inner, memo);
   };
 
   /** Every element of the document in Playwright's `sortInDOMOrder` order: a host, its light subtree, then its open shadow root's, before the host's next sibling. */
@@ -736,8 +780,14 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
     if (order === undefined) {
       order = new Map();
       const document = root.ownerDocument ?? (root as Document);
+      // A form answers `children` with its control of that name, so the walk asks the prototype's own getter.
+      const elementChildren = typeof Element !== 'undefined' ? Object.getOwnPropertyDescriptor(Element.prototype, 'children')?.get : undefined;
+      const childrenOf = (at: Document | Element | ShadowRoot): Iterable<Element> =>
+        typeof Element !== 'undefined' && at instanceof Element && elementChildren !== undefined
+          ? (elementChildren.call(at) as HTMLCollection)
+          : at.children;
       const visit = (at: Document | Element | ShadowRoot): void => {
-        for (const el of Array.from(at.children)) {
+        for (const el of Array.from(childrenOf(at))) {
           order!.set(el, order!.size);
           visit(el);
           if (el.shadowRoot !== null) visit(el.shadowRoot);
@@ -786,7 +836,8 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
   const queryIn = (outer: Context, complex: Complex): Element[] => {
     const widened = hasScopeClause(complex) ? widen(outer.scope) : null;
     const context: Context = widened === null ? outer : { ...outer, scope: widened };
-    return candidatesOf(context, complex[complex.length - 1]!).filter((el) => matchesBefore(el, complex, complex.length - 2, context));
+    const memo = complex.length > 2 ? new Map<Element, Map<number, boolean>>() : undefined;
+    return candidatesOf(context, complex[complex.length - 1]!).filter((el) => matchesBefore(el, complex, complex.length - 2, context, memo));
   };
 
   /** The elements one complex selector matches searched from `scope`. */
