@@ -46,10 +46,12 @@ changes the runner, the agent loop, or an engine.
 
 Then the repo rules `pnpm check` cannot see (`AGENTS.md`, "Contracts"):
 
-- A user-visible change to a published package adds a `.changeset/` entry,
-  bumped `patch` on `0.x` even for a feature. `minor` only when the change is
-  breaking (summary opens `**Breaking:**`) or the maintainer calls a big
-  release (`**Release:**`).
+- A user-visible change to a published package adds a `.changeset/` entry
+  following the [writing-changesets](../writing-changesets/SKILL.md) skill:
+  bumped `patch` on `0.x` even for a feature (`minor` only for
+  `**Breaking:**` or a maintainer-called `**Release:**`), verb-led
+  one-sentence first line, code/migration snippet for new or breaking APIs,
+  and separate files when packages have different user impact.
 - Behavior changes update the docs in the same change, "not implemented
   yet" callouts included, and `skills/e2e/` when it describes the changed
   surface. A fix edits a guide only where the guide is now wrong; the exact

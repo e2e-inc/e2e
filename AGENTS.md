@@ -527,7 +527,7 @@ the way a user would.
   `e2e guide`.
 - `.dev/skills/` — the skills we use to work on this repo (`authoring-docs`,
   `babysit`, `merge-risk`, `pr-review`, `pr-walkthrough`, `ship-pr`, `verify`,
-  `writing-pr`). `pr-review` is what the `e2e-oss-bot` account follows on its
+  `writing-changesets`, `writing-pr`). `pr-review` is what the `e2e-oss-bot` account follows on its
   scheduled runs: to change how the bot reviews, change that file.
   `npx skills add e2e-inc/e2e` offers only `skills/*`: its default scan never looks in `.dev/`, and it skips
   `.claude/skills/<name>`, the relative symlink to each that agents load
@@ -647,8 +647,9 @@ thread handled, and labeled `Ready for Human Review`. "It compiles" and
   site. If you cannot verify something, say so; never imply you did.
 - The PR body is the source of truth for the change (`writing-pr` skill):
   `## Why` first, in a newcomer's words, `## What` with user-facing
-  examples for any public API change (not implementation details) and the
-  changes for existing users, `## Trade-offs` one line each when you
+  examples for test/config/CLI API changes and exported type/signature
+  diffs for public contract changes (such as `e2e/engine`, not internal
+  implementation details), plus the changes for existing users, `## Trade-offs` one line each when you
   weighed an alternative or took on a cost, `## How it works`, `## Issue`
   when there is one, then `## Verified`. The
   flow, file paths, and command output sit in `<details>` folds. It is the reviewer's context, not a review: at most
@@ -1182,7 +1183,7 @@ trees, on both platforms, without a device.
   any prose an agent writes here; other agents install it with
   `npx skills add okwasniewski/dotfiles --skill unslop`.
 - Releases go through changesets: a user-visible change adds a `.changeset/`
-  entry. On `0.x` the bump is `patch` for a feature or fix; never
+  entry following `.dev/skills/writing-changesets/SKILL.md`. On `0.x` the bump is `patch` for a feature or fix; never
   pick `minor` on your own. A breaking change is a `minor` with the summary
   opening `**Breaking:**`; a `minor` or `major` for a release the maintainer
   calls opens `**Release:**` (`scripts/check-changeset-bumps.ts`, `pnpm check`). Peer ranges point one way only (engine -> `@e2e-dev/core` and optionally `e2e`, integration ->

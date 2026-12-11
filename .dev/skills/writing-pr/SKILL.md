@@ -87,12 +87,15 @@ them.
 
 ### `## What`
 
-1. **Public API as user examples.** Show how a user writes, calls, or
-   configures the new or changed API, never internal types, signatures, or
-   implementation details. New API: a fenced block with the call or config
-   a user now writes, cut to the new lines with `/* ... */` for the rest.
-   Changed API: a short before-and-after example (`// Before` / `// After`
-   or a `diff` of user code) showing how user code changes.
+1. **Public API changes.** Show every changed public surface. For test,
+   config, or CLI APIs, show how a user writes, calls, or configures it
+   (new API: a fenced block cut to the new lines with `/* ... */`; changed
+   API: a short `// Before` / `// After` or `diff` of user code - never
+   private or internal implementation types). For public contract APIs
+   (`e2e/engine`, `@e2e-dev/core/engine`, `e2e/agent`, `e2e/runner`,
+   `e2e/reporters`, wire schemas), show the exported type or signature
+   change directly: those are public API for engine and integration
+   authors, not internal types.
 2. **Changes for existing users**: what behaves differently for someone who
    upgrades and changes nothing. The three that matter most, one line each,
    before and after in the same line. None: "Nothing changes for existing

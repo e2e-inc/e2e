@@ -15,10 +15,11 @@ who hits it, and what this PR does about it. -->
 
 ## What
 
-<!-- New or changed public API as short user-facing examples (how a user calls or
-configures it, before and after if changed - not internal types or implementation
-details). Then what behaves differently for existing users, one line each, three at
-most. More go in a <details> fold. -->
+<!-- New or changed public API: short user-facing examples for test/config/CLI APIs
+(before and after if changed), and the exported type/signature diff for public
+contracts like e2e/engine or wire schemas (not internal implementation details).
+Then what behaves differently for existing users, one line each, three at most.
+More go in a <details> fold. -->
 
 -
 
