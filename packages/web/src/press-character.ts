@@ -11,6 +11,7 @@ import { EngineError, parseKey, type KeyModifier } from '@e2e-dev/core/engine';
 import type { BrowserName } from './browser-connection.ts';
 import type { ConnectionBudget } from './operation-budget.ts';
 import type { ActionTarget } from './support.ts';
+import { noteCallerKey } from './touch.ts';
 
 const US_LAYOUT_CHARACTER = /^[ -~]$/;
 
@@ -84,7 +85,12 @@ export async function pressCharacter(page: Page, press: CharacterPress, checkpoi
 /** Releases every held modifier, last first, then throws the first failure: a modifier that may still be down is not a finished press. */
 async function release(page: Page, held: readonly KeyModifier[]): Promise<void> {
   const failures: unknown[] = [];
-  for (const modifier of held.toReversed()) await page.keyboard.up(modifier).catch((cause: unknown) => { failures.push(cause); });
+  for (const modifier of held.toReversed()) {
+    await page.keyboard.up(modifier).then(
+      () => noteCallerKey(page, modifier, false),
+      (cause: unknown) => { failures.push(cause); },
+    );
+  }
   if (failures.length > 0) throw failures[0];
 }
 

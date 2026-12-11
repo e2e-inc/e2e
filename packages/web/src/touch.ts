@@ -363,11 +363,11 @@ export async function resolveActionableTouchPoint(
             : target.kind === 'element'
               ? target.element
               : (ownedHandle = await target.locator.elementHandle({ timeout: remaining() }));
+        await handle.waitForElementState('stable', { timeout: remaining() });
         if (requireEnabled && !(await handle.isEnabled())) {
           lastReason = 'element is not enabled';
           return undefined;
         }
-        await handle.waitForElementState('stable', { timeout: remaining() });
         const result = await handle.evaluate(visiblePointInFrame, args);
         if (!result.ok) {
           if (result.detached === true) throw new EngineError('NODE_STALE', result.reason, { retryable: true });
@@ -625,6 +625,23 @@ export async function performTouchDrag(
       throw cause;
     }
   });
+}
+
+/** Swipes along an explicit path from `start` to `end`, refusing paths shorter than `MIN_TOUCH_SWIPE_PX` before touching down. */
+export async function performTouchPathSwipe(
+  page: Page,
+  start: ViewportPoint,
+  end: ViewportPoint,
+  options: { readonly durationMs?: number; readonly signal?: AbortSignal } = {},
+): Promise<void> {
+  const from = nearestPixel(start);
+  const to = nearestPixel(end);
+  if (Math.hypot(to.x - from.x, to.y - from.y) < MIN_TOUCH_SWIPE_PX) {
+    throw new EngineError('NOT_ACTIONABLE', 'the requested touch swipe path is too short for the browser to read as a pan', {
+      retryable: false,
+    });
+  }
+  await performTouchDrag(page, from, to, options);
 }
 
 /**

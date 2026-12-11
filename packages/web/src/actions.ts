@@ -28,6 +28,7 @@ import {
   performTouchElementDrag,
   performTouchElementSwipe,
   performTouchLongPress,
+  performTouchPathSwipe,
   performTouchPointSwipe,
   resolveActionableTouchPoint,
   tapTouchPoints,
@@ -522,7 +523,7 @@ export async function dispatchPointerAction(
       return;
     case 'swipeTo':
       if (touch) {
-        await performTouchDrag(page, point, action.target, {
+        await performTouchPathSwipe(page, point, action.target, {
           ...(action.durationMs === undefined ? {} : { durationMs: action.durationMs }),
           ...(signal === undefined ? {} : { signal }),
         });

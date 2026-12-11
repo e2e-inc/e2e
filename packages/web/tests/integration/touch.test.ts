@@ -40,7 +40,7 @@ const ROUTES: Record<string, string> = {
     const root = host.attachShadow({ mode: 'open' });
     root.innerHTML = '<button style="width:140px;height:60px"><slot></slot></button>';
   </script>`,
-  '/iframe-child': `<!doctype html><style>body{margin:0}</style><button style="position:fixed;left:40px;top:20px;width:80px;height:40px">Inside</button><script>
+  '/iframe-child': `<!doctype html><style>body{margin:0}</style><button style="position:fixed;left:100px;top:60px;width:60px;height:30px">Inside</button><script>
     window.buttonDblclicks = 0;
     document.querySelector('button').addEventListener('dblclick', () => { window.buttonDblclicks += 1; });
   </script>${LISTEN}`,
@@ -175,6 +175,15 @@ describe('web({ touchscreen })', () => {
     expect(afterChord.filter((e) => e === 'touchstart+shift')).toHaveLength(2);
     expect(afterChord.filter((e) => e === 'click+shift')).toHaveLength(2);
 
+    // A character-press chord (`Shift+é`) also releases Shift; a following modified doubleTap must press Shift again.
+    await session.app.open('/');
+    await session.context.keyboard.down('Shift');
+    await session.screen.getByRole('button', 'Go').press('Shift+é');
+    await session.screen.getByRole('button', 'Go').doubleTap({ modifiers: ['Shift'] });
+    const afterCharChord = await session.screen.evaluate<string[]>('window.events');
+    expect(afterCharChord.filter((e) => e === 'touchstart+shift')).toHaveLength(2);
+    expect(afterCharChord.filter((e) => e === 'click+shift')).toHaveLength(2);
+
     // Holding Shift carries through to CDP touch gestures like longPress().
     await session.app.open('/');
     await session.context.keyboard.down('Shift');
@@ -248,9 +257,18 @@ describe('web({ touchscreen })', () => {
     });
 
     await session.app.open('/tiny');
-    await expect(session.screen.getByRole('button', 'Tiny').swipe({ direction: 'down', timeout: 300 })).rejects.toMatchObject({
+    await expect(session.screen.getByRole('button', 'Tiny').swipe({ direction: 'down', timeout: 600 })).rejects.toMatchObject({
       code: 'ACTION_FAILED',
       message: expect.stringContaining('not enough visible room'),
+    });
+    expect(await session.screen.evaluate<string[]>('window.events')).toEqual([]);
+
+    await session.app.open('/');
+    await expect(
+      session.screen.swipe({ from: { x: 50, y: 50 }, to: { x: 51, y: 50 }, duration: 100 }),
+    ).rejects.toMatchObject({
+      code: 'ACTION_FAILED',
+      message: expect.stringContaining('too short'),
     });
     expect(await session.screen.evaluate<string[]>('window.events')).toEqual([]);
   });
@@ -311,7 +329,7 @@ describe('web({ touchscreen })', () => {
 
     await session.app.open('/iframe-blocked');
     await expect(
-      session.screen.frameLocator('iframe').getByRole('button', 'Inside').doubleTap({ timeout: 300 }),
+      session.screen.frameLocator('iframe').getByRole('button', 'Inside').doubleTap({ timeout: 800 }),
     ).rejects.toMatchObject({
       code: 'ACTION_FAILED',
       message: expect.stringContaining('intercepts pointer events'),
