@@ -855,4 +855,92 @@ describe('BidiSurface network and teardown edge cases', () => {
     expect(calls[0]!.params).toMatchObject({ dataTypes: ['request', 'response'], userContexts: ['uc1'] });
     expect(calls[1]!.params).toMatchObject({ dataTypes: ['response'], userContexts: ['uc1'] });
   });
+
+  it('buffers early blocked requests in BidiWorker while network.addIntercept is pending and routes them once resolved', async () => {
+    const fake = fakeBrowser();
+    const worker = await startedWorker(fake);
+    const originalShared = worker.isSharedIntercept.bind(worker);
+    worker.isSharedIntercept = (id) => id === 'credentials' || originalShared(id);
+    const surface = await worker.openSurface(listening());
+    const steps: EngineStepFactory = (_options, run) => (...args) => run(operation(), ...args);
+    const { members } = createBrowser(surface, steps, (url) => url);
+    const tab = surface.shownTab()!.context;
+
+    const addIntercept = deferred<Answer>();
+    fake.answers.set('network.addIntercept', () => addIntercept.promise);
+    const routed: string[] = [];
+    const adding = members.route('**/*', async (route) => {
+      routed.push(route.request.url);
+      await route.fulfill({ status: 200, body: 'routed' });
+    });
+    await vi.waitFor(() => expect(fake.calls('network.addIntercept')).toHaveLength(1));
+
+    fake.emit('network.beforeRequestSent', {
+      context: tab,
+      isBlocked: true,
+      intercepts: ['i1', 'credentials'],
+      navigation: null,
+      redirectCount: 0,
+      timestamp: 0,
+      request: { request: 'r1', url: 'http://app.test/poll', method: 'GET', headers: [], cookies: [], headersSize: 0, bodySize: null, destination: '', initiatorType: null, timings: {} },
+    });
+    fake.emit('network.beforeRequestSent', {
+      context: tab,
+      isBlocked: true,
+      intercepts: ['another'],
+      navigation: null,
+      redirectCount: 0,
+      timestamp: 0,
+      request: { request: 'r2', url: 'http://app.test/other', method: 'GET', headers: [], cookies: [], headersSize: 0, bodySize: null, destination: '', initiatorType: null, timings: {} },
+    });
+    await Promise.resolve();
+    expect(routed).toEqual([]);
+
+    addIntercept.resolve({ result: { intercept: 'i1' } });
+    await adding;
+    await vi.waitFor(() => expect(fake.calls('network.provideResponse')).toHaveLength(1));
+    expect(routed).toEqual(['http://app.test/poll']);
+    expect(fake.calls('network.provideResponse').map((call) => call.params['request'])).toEqual(['r1']);
+    expect(fake.calls('network.continueRequest')).toEqual([]);
+  });
+
+  it('continues foreign-tab requests without leaking configured headers and defers to non-shared intercepts in BidiWorker', async () => {
+    const fake = fakeBrowser();
+    const worker = await startedWorker(fake);
+    const workerInternals = worker as unknown as {
+      isSharedIntercept: (id: string) => boolean;
+      configuredHeadersFor: (url: string) => Readonly<Record<string, string>> | undefined;
+    };
+    workerInternals.isSharedIntercept = (id) => id === 'credentials';
+    workerInternals.configuredHeadersFor = () => ({ 'x-preview-token': 'abc' });
+    const surface = await worker.openSurface(listening());
+    const steps: EngineStepFactory = (_options, run) => (...args) => run(operation(), ...args);
+    const { members } = createBrowser(surface, steps, (url) => url);
+    fake.answers.set('network.addIntercept', () => ({ result: { intercept: 'i1' } }));
+    await members.route('**/*', (route) => route.abort());
+
+    // Foreign tab blocked by route + shared intercept: continued with no added headers.
+    fake.emit('network.beforeRequestSent', {
+      context: 'users-tab',
+      isBlocked: true,
+      intercepts: ['i1', 'credentials'],
+      navigation: null,
+      redirectCount: 0,
+      timestamp: 0,
+      request: { request: 'r-foreign', url: 'http://app.test/', method: 'GET', headers: [{ name: 'Accept', value: { type: 'string', value: '*/*' } }], cookies: [], headersSize: 0, bodySize: null, destination: '', initiatorType: null, timings: {} },
+    });
+    // Foreign tab blocked by route + another non-shared intercept (e.g. seed tab): left for that intercept.
+    fake.emit('network.beforeRequestSent', {
+      context: 'seed',
+      isBlocked: true,
+      intercepts: ['i1', 'seed', 'credentials'],
+      navigation: null,
+      redirectCount: 0,
+      timestamp: 0,
+      request: { request: 'r-seed', url: 'http://app.test/', method: 'GET', headers: [], cookies: [], headersSize: 0, bodySize: null, destination: '', initiatorType: null, timings: {} },
+    });
+    await vi.waitFor(() => expect(fake.calls('network.continueRequest')).toHaveLength(1));
+    expect(fake.calls('network.continueRequest').map((call) => call.params)).toEqual([{ request: 'r-foreign' }]);
+    expect(fake.calls('network.failRequest')).toEqual([]);
+  });
 });

@@ -199,13 +199,6 @@ export class BidiNetwork {
   private interceptStarters = 0;
   /** Whether this handle currently holds the worker's cache bypass for routing. */
   private cacheHeld = false;
-  /**
-   * Blocked requests that came while `intercepting` was pending, naming an
-   * intercept this module does not know: chromium-bidi installs the new
-   * intercept before it answers with its id, so a request can stop at it
-   * first. They are judged once the id is known.
-   */
-  private early: BidiEventParams<'network.beforeRequestSent'>[] = [];
   private collector: string | undefined;
   private collecting: Promise<string | undefined> | undefined;
   private offline = false;
@@ -230,18 +223,6 @@ export class BidiNetwork {
   private readonly lastEnded = new WeakMap<Tab, { readonly sequence: number; readonly at: number }>();
 
   constructor(private readonly host: NetworkHost) {}
-
-  /** Subscribes to the network events on one standalone connection and routes them; returns what stops listening. */
-  async follow(connection: BidiConnection): Promise<(() => void)[]> {
-    await connection.send('session.subscribe', { events: [...NETWORK_EVENTS] });
-    return [
-      connection.on('network.beforeRequestSent', (event) => this.requestSent(event)),
-      connection.on('network.responseStarted', (event) => this.handleResponseStarted(event)),
-      connection.on('network.responseCompleted', (event) => this.handleResponseCompleted(event)),
-      connection.on('network.fetchError', (event) => this.handleFetchError(event)),
-      connection.on('browsingContext.contextDestroyed', (event) => this.handleContextDestroyed(event.context)),
-    ];
-  }
 
   /** Whether `id` is this handle's active or previously removed route intercept. */
   ownsIntercept(id: string): boolean {
@@ -280,7 +261,6 @@ export class BidiNetwork {
     this.intercept = undefined;
     this.intercepting = undefined;
     this.cacheHeld = false;
-    this.early = [];
     this.collector = undefined;
     this.collecting = undefined;
     for (const id of toRemove) this.host.onInterceptRemoved?.(id);
@@ -335,9 +315,6 @@ export class BidiNetwork {
           .finally(() => {
             if (attempt === this.attempts && this.intercepting === pending) {
               this.intercepting = undefined;
-              const early = this.early;
-              this.early = [];
-              for (const event of early) this.requestSent(event);
             }
             settled?.();
           });
@@ -582,7 +559,12 @@ export class BidiNetwork {
       if (!flight.ended && counted(flight)) open.set(id, flight);
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const { promise: idle, resolve: quiet, reject: failIdle } = Promise.withResolvers<void>();
+    let quiet: () => void = () => undefined;
+    let failIdle: (cause: Error) => void = () => undefined;
+    const idle = new Promise<void>((resolve, reject) => {
+      quiet = resolve;
+      failIdle = reject;
+    });
     const restart = (quietFor = 0): void => {
       clearTimeout(timer);
       timer = open.size === 0 ? setTimeout(quiet, Math.max(0, IDLE_MS - quietFor)) : undefined;
@@ -678,7 +660,10 @@ export class BidiNetwork {
     if (this.running.size === 0) return;
     const waited = [...this.running];
     const all = Promise.all(waited);
-    const { promise: done, resolve } = Promise.withResolvers<'done' | 'timeout'>();
+    let resolve!: (value: 'done' | 'timeout') => void;
+    const done = new Promise<'done' | 'timeout'>((finish) => {
+      resolve = finish;
+    });
     const timer = setTimeout(() => resolve('timeout'), Math.max(1, ms));
     const onAbort = (): void => resolve('timeout');
     if (signal?.aborted) {
@@ -757,7 +742,7 @@ export class BidiNetwork {
     }
   }
 
-  // --- events (standalone `follow` and worker-routed handlers) ---
+  // --- events (routed by BidiWorker) ---
 
   /**
    * Handles a `network.beforeRequestSent` event for one of this handle's own
@@ -779,28 +764,6 @@ export class BidiNetwork {
     }
     this.recordAndDispatch(event, tab, event.context, held, active);
     return held;
-  }
-
-  /** Handles `network.beforeRequestSent` on a standalone single-handle connection (`follow`). */
-  private requestSent(event: BidiEventParams<'network.beforeRequestSent'>): void {
-    if (this.intercepting !== undefined && event.isBlocked && event.intercepts?.some((id) => !this.isOwnIntercept(id) && this.host.sharedIntercept?.(id) !== true) === true) {
-      this.early.push(event);
-      return;
-    }
-    const tab = event.context === null ? undefined : this.host.tabOf(event.context);
-    const held = event.isBlocked && event.intercepts?.some((id) => this.isOwnIntercept(id)) === true;
-    const active = event.isBlocked && this.intercept !== undefined && event.intercepts?.includes(this.intercept) === true;
-    const userContext = this.host.userContext();
-    // The configured headers go only on the handle's requests: its tabs' and frames', and its workers', which name no context.
-    const own = tab !== undefined || (event.context === null && userContext !== undefined && event.userContext === userContext);
-    if (held && own) this.held.set(event.request.request, { url: event.request.url, headers: event.request.headers });
-    if (tab === undefined || event.context === null || isBrowserFavicon(event.request)) {
-      // A request of no tab of the handle (another user context's), or the browser's own: no route, wait, or idle count sees it.
-      // One an intercept of another holds too (a saved session's seed tab, which the engine answers itself) is that one's to decide.
-      if (held && event.intercepts?.every((id) => this.isOwnIntercept(id) || this.host.sharedIntercept?.(id) === true) === true) void this.continueRequest(event.request.request).catch(() => undefined);
-      return;
-    }
-    this.recordAndDispatch(event, tab, event.context, held, active);
   }
 
   private recordAndDispatch(event: BidiEventParams<'network.beforeRequestSent'>, tab: Tab, context: string, held: boolean, active: boolean): void {

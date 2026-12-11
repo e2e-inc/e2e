@@ -91,7 +91,11 @@ async function setup(
     ...(configuredHeadersFor === undefined ? {} : { configuredHeadersFor }),
     ...extra,
   });
-  await network.follow(browser.connection);
+  browser.connection.on('network.beforeRequestSent', (event) => network.handleBeforeRequestSent(event));
+  browser.connection.on('network.responseStarted', (event) => network.handleResponseStarted(event));
+  browser.connection.on('network.responseCompleted', (event) => network.handleResponseCompleted(event));
+  browser.connection.on('network.fetchError', (event) => network.handleFetchError(event));
+  browser.connection.on('browsingContext.contextDestroyed', (event) => network.handleContextDestroyed(event.context));
   return { ...browser, tab, network, events };
 }
 
@@ -217,29 +221,6 @@ function route(network: BidiNetwork, pattern: string, decide: (route: WebRoute) 
 }
 
 describe('routes', () => {
-  it('routes a request the new intercept blocked before network.addIntercept answered', async () => {
-    const { network, emit, calls, defer } = await setup('chromium', undefined, { sharedIntercept: (id) => id === 'credentials' });
-    const release = defer('network.addIntercept');
-    const routed: string[] = [];
-    const adding = new RouteTable(network).add(
-      route(network, '**/*', async (each) => {
-        routed.push(each.request.url);
-        await each.fulfill({ status: 200, body: 'routed' });
-      }),
-    );
-    await waitUntil(() => calls('network.addIntercept').length === 1);
-    emit('network.beforeRequestSent', requestEvent('r1', 'http://app.test/poll', { blocked: true, intercepts: ['i1', 'credentials'] }));
-    emit('network.beforeRequestSent', requestEvent('r2', 'http://app.test/other', { blocked: true, intercepts: ['another'] }));
-    await settle();
-    expect(routed).toEqual([]);
-    release();
-    await adding;
-    await settle();
-    expect(routed).toEqual(['http://app.test/poll']);
-    expect(calls('network.provideResponse').map((call) => call.params['request'])).toEqual(['r1']);
-    expect(calls('network.continueRequest')).toEqual([]);
-  });
-
   it('runs routes newest first, falls back down the chain, and continues a request no route decided', async () => {
     const { network, emit, calls } = await setup();
     const table = new RouteTable(network);
@@ -366,7 +347,6 @@ describe('routes', () => {
         return Promise.resolve();
       },
     });
-    await network.follow(browser.connection);
     await new RouteTable(network).add(route(network, '**/*', (each) => each.continue()));
     gone = true;
     await network.detach();
@@ -471,14 +451,6 @@ describe('routes', () => {
     expect(cdn?.params).toEqual({ request: 'r2' });
   });
 
-  it("continues a request of a tab that is not the handle's with its own headers", async () => {
-    const { network, emit, calls } = await setup('chromium', () => ({ 'x-preview-token': 'abc' }), { sharedIntercept: (id) => id === 'credentials' });
-    await new RouteTable(network).add(route(network, '**/*', (each) => each.continue()));
-    emit('network.beforeRequestSent', requestEvent('r1', 'http://app.test/', { blocked: true, context: 'users-tab', intercepts: ['i1', 'credentials'], headers: { Accept: '*/*' } }));
-    await settle();
-    expect(calls('network.continueRequest').map((call) => call.params)).toEqual([{ request: 'r1' }]);
-  });
-
   it('sends route.fetch() with the configured headers to an origin that gets them, and without them elsewhere', async () => {
     const seen: Record<string, string | string[] | undefined>[] = [];
     const servers = await Promise.all([listen(seen), listen(seen)]);
@@ -560,16 +532,6 @@ describe('routes', () => {
     await table.add(route(network, '**/*', (each) => each.continue()));
     await table.remove(() => true);
     expect(calls('network.removeIntercept')).toEqual([{ method: 'network.removeIntercept', params: { intercept: 'i1' } }]);
-  });
-
-  it("leaves a request of no tab of the handle to another intercept holding it, and continues it beside the credentials'", async () => {
-    const { network, emit, calls } = await setup('chromium', undefined, { sharedIntercept: (id) => id === 'credentials' });
-    await new RouteTable(network).add(route(network, '**/*', (each) => each.abort()));
-    emit('network.beforeRequestSent', requestEvent('r1', 'http://app.test/', { blocked: true, context: 'seed', intercepts: ['i1', 'seed', 'credentials'] }));
-    emit('network.beforeRequestSent', requestEvent('r2', 'http://app.test/', { blocked: true, context: 'other', intercepts: ['i1', 'credentials'] }));
-    await settle();
-    expect(calls('network.continueRequest').map((call) => call.params['request'])).toEqual(['r2']);
-    expect(calls('network.failRequest')).toEqual([]);
   });
 
   it('continues a request the removed intercept blocked before the removal took effect', async () => {
