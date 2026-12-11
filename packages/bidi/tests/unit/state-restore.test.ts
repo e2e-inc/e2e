@@ -198,14 +198,21 @@ describe('restoreState', () => {
 
     const record = {
       key: 'shared',
-      valueEncoded: { o: [{ k: 'first', v: { o: [{ k: 'n', v: 1 }], id: 2 } }, { k: 'second', v: { ref: 2 } }], id: 1 },
+      valueEncoded: {
+        o: [
+          { k: 'first', v: { o: [{ k: 'n', v: 1 }], id: 2 } },
+          { k: 'second', v: { ref: 2 } },
+          { k: '__proto__', v: { o: [{ k: 'polluted', v: true }], id: 3 } },
+        ],
+        id: 1,
+      },
     };
     const snapshot = {
       cookies: [],
       origins: [{ origin: 'http://localhost:3000', localStorage: [], indexedDB: [{ name: 'db', version: 1, stores: [{ name: 'kv', autoIncrement: false, indexes: [], records: [record] }] }] }],
     };
 
-    // 1. Waits for 'complete' before resolving, and preserves shared-object identity.
+    // 1. Waits for 'complete' across a full event-loop turn before resolving, and preserves shared-object identity and own __proto__ fields.
     let settled = false;
     const firstAdded = deferred<void>();
     notifyAdded = firstAdded.resolve;
@@ -214,7 +221,7 @@ describe('restoreState', () => {
       settled = true;
     });
     await firstAdded.promise;
-    await Promise.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(added).toHaveLength(1);
     expect(settled).toBe(false);
     finishTransaction!('complete');
@@ -222,13 +229,18 @@ describe('restoreState', () => {
     expect(settled).toBe(true);
     const restored = added[0]!.value as { first: object; second: object };
     expect(restored.first).toBe(restored.second);
+    expect(Object.getOwnPropertyDescriptor(restored, '__proto__')?.value).toEqual({ polluted: true });
+    expect(Object.getPrototypeOf(restored)).toBe(Object.getPrototypeOf(restored.first));
+    expect(Object.getPrototypeOf(Object.getPrototypeOf(restored))).toBeNull();
+    expect('polluted' in restored).toBe(false);
 
-    // 2. Rejects when the transaction aborts after add() succeeded.
+    // 2. Rejects when the transaction aborts after add() succeeded and a full turn elapsed.
     const secondAdded = deferred<void>();
     notifyAdded = secondAdded.resolve;
     const { connection: aborting } = fakeBrowser((command) => (command.method === 'script.callFunction' ? runWithTx(command) : {}));
     const failing = restoreState(aborting, 'user', snapshot, seedTabs());
     await secondAdded.promise;
+    await new Promise<void>((resolve) => setImmediate(resolve));
     finishTransaction!('abort');
     await expect(failing).rejects.toMatchObject({ code: 'INVALID_STATE' });
   });

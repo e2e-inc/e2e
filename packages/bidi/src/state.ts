@@ -205,7 +205,7 @@ async function inSeedTab<T>(connection: BidiConnection, tabs: SeedTabs, origin: 
   const context = await tabs.open();
   try {
     tabs.check?.();
-    await loadBlank(connection, context, `${origin}/`);
+    await loadBlank(connection, context, `${origin}/`, tabs.check);
     tabs.check?.();
     return await work(context);
   } finally {
@@ -219,7 +219,7 @@ function holdsStorage(saved: SavedOrigin): boolean {
 }
 
 /** Loads `url` in `context` as an empty document the engine serves, or from the network when interception is not available. */
-async function loadBlank(connection: BidiConnection, context: string, url: string): Promise<void> {
+async function loadBlank(connection: BidiConnection, context: string, url: string, check?: () => void): Promise<void> {
   let intercept: string | undefined;
   let subscription: string | undefined;
   const stop = connection.on('network.beforeRequestSent', (event) => {
@@ -244,6 +244,7 @@ async function loadBlank(connection: BidiConnection, context: string, url: strin
     } catch {
       // No interception here: the page comes from the app's server.
     }
+    check?.();
     await connection.send('browsingContext.navigate', { context, url, wait: 'complete' });
   } finally {
     stop();

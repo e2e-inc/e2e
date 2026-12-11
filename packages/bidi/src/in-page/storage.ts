@@ -240,7 +240,7 @@ export async function restoreStorage(origin: string, json: string): Promise<bool
       const object: Record<string, unknown> = {};
       refs.set(form['id'] as number, object);
       for (const { k, v } of form['o'] as { k: string; v: unknown }[]) {
-        if (k !== '__proto__') object[k] = decode(v, refs);
+        Object.defineProperty(object, k, { value: decode(v, refs), writable: true, enumerable: true, configurable: true });
       }
       return object;
     }

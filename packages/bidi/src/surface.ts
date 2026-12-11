@@ -311,7 +311,7 @@ export class BidiSurface implements EngineDisposable {
     if (info.closed) {
       this.noteUrl(info.url);
       for (const event of info.navigations) {
-        if (event.url !== undefined) this.noteUrl(event.url);
+        if (event.kind === 'loaded') this.noteUrl(event.url);
       }
       return;
     }
@@ -325,10 +325,12 @@ export class BidiSurface implements EngineDisposable {
     void this.sizeTab(tab).catch(() => undefined);
     this.emit({ type: 'navigation', line: `the app opened a new tab${info.url === '' || info.url === 'about:blank' ? '' : ` at ${info.url}`}` });
     for (const event of info.navigations) {
-      if (event.url !== undefined) this.noteUrl(event.url);
       if (event.kind === 'started') {
         if (event.context === tab.context) tab.navigationStarted(event.navigation);
-      } else if (event.context !== tab.context) {
+        continue;
+      }
+      this.noteUrl(event.url);
+      if (event.context !== tab.context) {
         if (event.url !== 'about:blank' && event.url !== 'about:srcdoc' && !event.url.startsWith('data:')) this.emit({ type: 'navigation', line: `frame loaded ${event.url}` });
       } else if (tab.loaded(event.navigation, event.url)) {
         this.emit({ type: 'navigation', line: tab === this.tabs.shown ? `navigated to ${event.url}` : `a background tab navigated to ${event.url}` });

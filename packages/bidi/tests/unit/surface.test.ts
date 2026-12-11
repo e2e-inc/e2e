@@ -210,20 +210,22 @@ describe('BidiSurface handles', () => {
     fake.answers.set('browsingContext.create', () => created.promise);
     const opening = surface.openTab(operation());
     await vi.waitFor(() => expect(fake.calls('browsingContext.create')).toHaveLength(2));
-    // Popup opens at about:blank while browsingContext.create is pending, navigates to an HTTP origin, and closes.
+    // Popup opens at about:blank while browsingContext.create is pending, starts an uncommitted navigation, then loads an HTTP origin and closes.
     fake.emit('browsingContext.contextCreated', topLevel('popup', 'uc1', 'about:blank'));
+    fake.emit('browsingContext.navigationStarted', { context: 'popup', navigation: 'n0', timestamp: 0, url: 'https://uncommitted.example/aborted' });
     fake.emit('browsingContext.navigationStarted', { context: 'popup', navigation: 'n1', timestamp: 0, url: 'https://idp.example/callback' });
     fake.emit('browsingContext.load', { context: 'popup', navigation: 'n1', timestamp: 0, url: 'https://idp.example/callback' });
     fake.emit('browsingContext.contextDestroyed', topLevel('popup', 'uc1', 'https://idp.example/callback'));
-    // Also a popup that stays open after navigating while held.
+    // Also a popup that stays open after an uncommitted navigation and a loaded navigation while held.
     fake.emit('browsingContext.contextCreated', topLevel('stay', 'uc1', 'about:blank'));
+    fake.emit('browsingContext.navigationStarted', { context: 'stay', navigation: 'n2a', timestamp: 0, url: 'https://uncommitted-stay.example/aborted' });
     fake.emit('browsingContext.load', { context: 'stay', navigation: 'n2', timestamp: 0, url: 'https://stay.example/page' });
     created.resolve({ result: { context: 'mine' } });
     fake.answers.delete('browsingContext.create');
     await opening;
     expect(surface.openTabs().map((tab) => tab.context)).toEqual(['tab2', 'stay', 'mine']);
 
-    // `getStorage` opens a seed tab for the closed popup's origin `https://idp.example`.
+    // `getStorage` opens a seed tab only for committed origins (`https://idp.example`), not uncommitted `started` navigations.
     fake.answers.set('storage.getCookies', () => ({ result: { cookies: [], partitionKey: {} } }));
     fake.answers.set('script.callFunction', (params) => {
       const ctx = (params['target'] as { context: string }).context;
@@ -233,7 +235,7 @@ describe('BidiSurface handles', () => {
     });
     const saved = await surface.getStorage(operation());
     const navigated = fake.calls('browsingContext.navigate').map((each) => each.params['url']);
-    expect(navigated).toContain('https://idp.example/');
+    expect(navigated).toEqual(['https://idp.example/']);
     expect(JSON.parse(await saved.data.text())).toMatchObject({
       data: { origins: [{ origin: 'https://idp.example', localStorage: [{ name: 'k', value: 'v' }] }] },
     });
@@ -478,6 +480,17 @@ describe('BidiSurface budgets', () => {
     await expect(surface.getStorage(operation(BUDGET_MS))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
     lateSeed.resolve({ result: { context: 'late-seed' } });
     await vi.waitFor(() => expect(fake.calls('browsingContext.close').map((each) => each.params['context'])).toContain('late-seed'));
+    expect(fake.calls('browsingContext.navigate')).toHaveLength(navBefore);
+
+    // Case 3: network.addIntercept was pending at expiry -> no navigation starts, intercept/subscription are cleaned up, and the seed tab is closed.
+    fake.answers.delete('browsingContext.create');
+    fake.answers.set('session.subscribe', () => ({ result: { subscription: 'sub-late' } }));
+    const lateIntercept = deferred<Answer>();
+    fake.answers.set('network.addIntercept', () => lateIntercept.promise);
+    await expect(surface.getStorage(operation(BUDGET_MS))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    lateIntercept.resolve({ result: { intercept: 'int-late' } });
+    await vi.waitFor(() => expect(fake.calls('network.removeIntercept').map((each) => each.params['intercept'])).toContain('int-late'));
+    await vi.waitFor(() => expect(fake.calls('session.unsubscribe').flatMap((each) => each.params['subscriptions'] as string[])).toContain('sub-late'));
     expect(fake.calls('browsingContext.navigate')).toHaveLength(navBefore);
   });
 });
