@@ -391,18 +391,21 @@ describe('BidiSurface budgets', () => {
     expect(surface.openTabs().map((tab) => tab.context)).toEqual([shown]);
   });
 
-  it('sizes no more tabs once the step timed out', async () => {
+  it('sizes the user context in one command and reports ACTION_MAY_HAVE_COMMITTED on timeout', async () => {
     const fake = fakeBrowser();
     const surface = await started(fake);
     await surface.openTab(operation());
     const before = fake.calls('browsingContext.setViewport').length;
+    expect(before).toBe(1);
+    expect(fake.calls('browsingContext.setViewport')[0]!.params['userContexts']).toEqual(['uc1']);
     const stalled = deferred<Answer>();
     fake.answers.set('browsingContext.setViewport', () => stalled.promise);
     await expect(surface.resize({ width: 800, height: 600 }, operation(BUDGET_MS))).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
     fake.answers.delete('browsingContext.setViewport');
     stalled.resolve({ result: {} });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await Promise.resolve();
     expect(fake.calls('browsingContext.setViewport')).toHaveLength(before + 1);
+    expect(fake.calls('browsingContext.setViewport')[before]!.params['userContexts']).toEqual(['uc1']);
   });
 });
 

@@ -235,7 +235,6 @@ export class BidiSurface implements EngineDisposable {
     if (this.tabs.open.some((tab) => tab.context === info.context)) return;
     const tab = new Tab(this.connection(), info.context);
     this.tabs.add(tab, 'app');
-    void this.sizeTab(tab).catch(() => undefined);
     this.emit({ type: 'navigation', line: `the app opened a new tab${info.url === '' || info.url === 'about:blank' ? '' : ` at ${info.url}`}` });
   }
 
@@ -273,6 +272,8 @@ export class BidiSurface implements EngineDisposable {
     }
     // From here the context is the surface's: whoever takes over removes it.
     this.userContext = userContext;
+    await this.sizeUserContext(userContext);
+    if (generation !== this.generation || this.closed) throw superseded();
     const tab = await this.newTab(generation);
     if (generation !== this.generation) throw superseded();
     this.tabs.startOver(tab);
@@ -312,7 +313,6 @@ export class BidiSurface implements EngineDisposable {
     const tab = new Tab(this.connection(), context);
     this.tabs.add(tab, background ? 'blank' : 'attempt');
     try {
-      await this.sizeTab(tab);
       // Firefox starts a new tab's pointer where the previous user of the window left it, so the first page it loads sees a hover there; a move puts it at the corner, where `Mouse` says it is. A tab behind the others gets it when it comes to the front (`Foreground`): until then Firefox would move the pointer of the tab in front.
       if (!background) await tab.mouse.move(0, 0);
     } catch (cause) {
@@ -326,8 +326,8 @@ export class BidiSurface implements EngineDisposable {
     return tab;
   }
 
-  private async sizeTab(tab: Tab): Promise<void> {
-    await this.connection().send('browsingContext.setViewport', { context: tab.context, viewport: { width: this.viewport.width, height: this.viewport.height } });
+  private async sizeUserContext(userContext: string): Promise<void> {
+    await this.connection().send('browsingContext.setViewport', { userContexts: [userContext], viewport: { width: this.viewport.width, height: this.viewport.height } });
   }
 
   /** Closes a tab, which stays one of the handle's when the browser refused: a close that did not happen is not reported as one. */
@@ -398,9 +398,10 @@ export class BidiSurface implements EngineDisposable {
 
   /** `resize`: the viewport of every open tab, and of each one that opens after it. */
   async resize(size: ViewportSize, call: EngineCall): Promise<void> {
+    const userContext = this.requireUserContext();
     this.viewport = size;
     await withBudget(call, 'resize', async (budget) => {
-      for (const tab of this.tabs.open) await budget.send(() => this.sizeTab(tab));
+      await budget.send(() => this.sizeUserContext(userContext));
     });
   }
 
