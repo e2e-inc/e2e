@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { screenshotPng } from '../../src/capture.ts';
+import { screenshotPng, withPixels } from '../../src/capture.ts';
 import type { MaskState } from '@e2e-dev/dom';
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
 import { Tab } from '../../src/tab.ts';
@@ -311,5 +311,16 @@ describe('a capture a navigation spoiled', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('returns the snapshot tree without pixels when a navigation overtakes withPixels without a deadline', async () => {
+    const base = { root: { ref: { id: 'root', revision: 'r1' } }, viewport: { width: 800, height: 600 } };
+    const { tab: throwing } = navigatingTab(1, 'throws');
+    const fromThrow = await withPixels(throwing, base, false);
+    expect(fromThrow).toEqual({ ...base, maskedRegionCount: 0 });
+
+    const { tab: unanswered } = navigatingTab(1, 'unanswered');
+    const fromUnanswered = await withPixels(unanswered, base, false);
+    expect(fromUnanswered).toEqual({ ...base, maskedRegionCount: 0 });
   });
 });

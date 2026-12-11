@@ -118,7 +118,8 @@ async function capture(tab: Tab, region: EngineScreenshotOptions | undefined, un
       if (Date.now() >= until) return { replacedUntil: until };
     } catch (cause) {
       // A call a navigation overtook (the page's metrics, the screenshot) throws instead of withholding; a tab that closed has nothing to take again.
-      if (until === undefined || cause instanceof TestError || tab.closed || !(frameGone(cause) || watch?.replaced() === true)) throw cause;
+      if (cause instanceof TestError || tab.closed || !(frameGone(cause) || watch?.replaced() === true)) throw cause;
+      if (until === undefined) return { masked: 0, withheld: 'a navigation overtook the screenshot, so it is withheld', replaced: true };
       if (Date.now() >= until) return { replacedUntil: until };
     } finally {
       watch?.stop();
