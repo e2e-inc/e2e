@@ -23,6 +23,7 @@ import { sessionHandle } from './handle.ts';
 import { ensureBrowser, installedExecutable, pinnedVersion } from './install/index.ts';
 import { launchBrowser, type LaunchedBrowser } from './launch/launch.ts';
 import type { ResolvedBidiOptions } from './options.ts';
+import { installPreloadScripts } from './page-lib.ts';
 import { Foreground } from './foreground.ts';
 import { BidiError } from './protocol/connection.ts';
 import { BidiSurface } from './surface.ts';
@@ -257,6 +258,7 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
     const { connection } = browser;
     await connection.send('session.subscribe', { events: EVENTS });
     for (const events of OPTIONAL_EVENTS) await connection.send('session.subscribe', { events: [...events] }).catch(() => undefined);
+    await installPreloadScripts(connection);
     this.stopListening.push(
       connection.on('browsingContext.contextCreated', (info) => {
         if (info.parent !== null && info.parent !== undefined) {

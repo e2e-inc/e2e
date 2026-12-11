@@ -86,7 +86,7 @@ describe('BidiSurface handles', () => {
     fake.answers.delete('input.performActions');
     const tabs = fake.calls('browsingContext.create').length;
     const opening = worker.openSurface(listening());
-    await vi.waitFor(() => expect(fake.calls('script.addPreloadScript').length).toBeGreaterThan(1));
+    await vi.waitFor(() => expect(fake.calls('browser.createUserContext').length).toBeGreaterThan(1));
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(fake.calls('browsingContext.create')).toHaveLength(tabs);
     pressed.resolve({ result: {} });
@@ -95,6 +95,20 @@ describe('BidiSurface handles', () => {
     expect(fake.calls('browsingContext.create')).toHaveLength(tabs + 1);
     // The key went to the first handle's tab, the one in front while it was pressed.
     expect(fake.landed[before]).toBe(first.openTabs()[0]!.context);
+  });
+
+  it('registers preload scripts once per browser session rather than per handle', async () => {
+    const fake = fakeBrowser();
+    const worker = await startedWorker(fake);
+    const preloadsAfterStart = fake.calls('script.addPreloadScript');
+    expect(preloadsAfterStart.length).toBeGreaterThan(0);
+    for (const call of preloadsAfterStart) expect(call.params).not.toHaveProperty('userContexts');
+    const first = await worker.openSurface(listening());
+    const second = await worker.openSurface(listening());
+    await first.reset(operation());
+    expect(fake.calls('script.addPreloadScript')).toHaveLength(preloadsAfterStart.length);
+    await first.dispose(cleanup);
+    await second.dispose(cleanup);
   });
 
   it('opens a plain handle of contract members only', async () => {
