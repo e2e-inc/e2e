@@ -324,7 +324,7 @@ export interface CloseTabAction extends ActionBase {
   readonly tab: number;
 }
 
-/** A viewport size in its logical unit (see `ViewportSize`), the precondition of a replayed point. */
+/** A viewport size in CSS pixels, the precondition of a replayed point. */
 export interface TraceViewport {
   readonly width: number;
   readonly height: number;

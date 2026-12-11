@@ -442,16 +442,15 @@ await screen.tapAt({ x: '50%', y: '50%' });
 ```
 
 - Each coordinate is a number from the viewport's top-left corner in the
-  same unit as [`boundingBox()`](#boundingbox) (CSS pixels on the web,
-  points on iOS and macOS, dp on Android by default), or a percentage of the
-  viewport from `'0%'` through `'100%'`, rounded to a whole unit (`'100%'` is
-  the last one). Android dp coordinates are from `@e2e-dev/mobile` 0.14.0;
-  earlier releases used physical pixels. You can mix numbers and percentages,
-  such as `{ x: '50%', y: 120 }`.
-- The tap does not resolve an element or wait for a control to be ready.
-  Whatever is at that point receives the tap. On Android in the default dp
-  mode, a device that reports no display density fails with
-  `UNSUPPORTED_CAPABILITY` without sending input; set
+  same unit as [`boundingBox()`](#boundingbox), or a percentage of the
+  viewport from `'0%'` through `'100%'`, rounded to a whole unit (`'100%'`
+  is the last one). The unit is CSS pixels on the web, points on iOS and
+  macOS, and density-independent pixels (dp) on Android by default. Android
+  dp coordinates are available from `@e2e-dev/mobile` 0.14.0. Earlier
+  releases used physical pixels. They may mix: `{ x: '50%', y: 120 }`.
+- Nothing is resolved or waited for; the page decides what the tap lands on.
+  On Android in the default dp mode, a device that reports no display density
+  fails with `UNSUPPORTED_CAPABILITY` without sending input. Set
   [`coordinates: 'px'`](/reference/mobile#coordinates) on `mobile()` to use
   physical pixels instead.
 - Uses `config.actionTimeout`.
@@ -633,7 +632,7 @@ inside the page, call it on the list: [`scrollTo`](#scrollto).
 | --- | --- |
 | `INVALID_ARGUMENT` | An edge it does not know, an option other than `timeout`, or a frame's screen. |
 | `ACTION_FAILED` | The edge was not reached before the timeout: `scrollTo('bottom') did not reach the edge within 30000ms (the content was still moving after 24 drags when the budget ran out)`. The parentheses hold the engine's reason. |
-| `UNSUPPORTED_CAPABILITY` | The engine does not list `scrollTo` in its actions (such as the desktop engine), or an Android device reports no display density under the default `'dp'` [`coordinates`](/reference/mobile#coordinates) mode. |
+| `UNSUPPORTED_CAPABILITY` | The engine does not list `scrollTo` in its actions, as the desktop engine does not, or an Android device reports no display density under the default `'dp'` [`coordinates`](/reference/mobile#coordinates) mode. |
 
 ### Screen reads
 
@@ -896,10 +895,10 @@ await screen.getByText('Shipping address').tap({ count: 3 });
   `Alt`, `Meta`, or `ControlOrMeta` (Control on Windows and Linux, Meta on
   macOS). The browser engine holds them.
 - `position`: an offset from the node's top-left corner, inside its border,
-  in the same unit as [`boundingBox()`](#boundingbox). Without it, the
-  platform picks the point, usually the node's center. The engine scrolls
-  the node into view when it lists `scrollIntoView`. The platform's other
-  actionability checks (enabled, not covered) do not run.
+  in the same unit as [`boundingBox()`](#boundingbox). Without it the platform picks the point, usually the node's
+  center. The engine scrolls the node into view when it lists
+  `scrollIntoView`. The platform's other actionability checks (enabled, not
+  covered) do not run.
 
 | Throws | When |
 | --- | --- |
@@ -1384,15 +1383,16 @@ const map = (await screen.getByRole('image', 'Map').boundingBox())!;
 ```
 
 The box is relative to the viewport, in CSS pixels on the web, points on iOS
-and macOS, and dp on Android by default, or physical pixels with
-[`coordinates: 'px'`](/reference/mobile#coordinates). Android dp coordinates
-are from `@e2e-dev/mobile` 0.14.0; earlier releases used physical pixels.
-Under Android `'dp'` mode, each box comes from whole physical pixels divided
-by the display density, so a box can differ from the layout's dp values by a
-fraction of a dp. For example, at density 2.625, a 100 dp layout height reads
-100.19. Compare Android dp box values with a tolerance that fits the density,
-such as `toBeCloseTo(value, 0)` at that density, because the default precision
-of `toBeCloseTo` is too strict. It is `null` for a node that lays out no box
+and macOS, and density-independent pixels (dp) on Android by default, or
+physical pixels with [`coordinates: 'px'`](/reference/mobile#coordinates).
+Android dp coordinates are available from `@e2e-dev/mobile` 0.14.0. Earlier
+releases used physical pixels. Under Android `'dp'` mode, each box comes
+from whole physical pixels divided by the display density, so a box can
+differ from the layout's dp values by a fraction of a dp. For example, at
+density 2.625, a 100 dp layout height reads 100.19. Compare Android dp box
+values with a tolerance that fits the density, such as
+`toBeCloseTo(value, 0)` at that density, because the default precision of
+`toBeCloseTo` is too strict. It is `null` for a node that lays out no box
 (`display: none` on it or an ancestor). A `visibility: hidden` node keeps its
 box.
 

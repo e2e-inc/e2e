@@ -25,15 +25,22 @@ const farm = {
 ({ platform: 'android', coordinates: 'px' }) satisfies MobileOptions;
 ({ platform: 'android', coordinates: process.env['E2E_COORDINATES'] === 'px' ? 'px' : undefined }) satisfies MobileOptions<'android'>;
 // @ts-expect-error coordinates is Android only: iOS always uses points.
-({ platform: 'ios', coordinates: 'px' }) satisfies MobileOptions;
-// @ts-expect-error coordinates is Android only, also on a value typed as the options.
-const iosInPixels: MobileOptions = { platform: 'ios', coordinates: 'px' };
-void iosInPixels;
+({ platform: 'ios', coordinates: 'px' }) satisfies MobileOptions<'ios'>;
+// @ts-expect-error mobile() takes coordinates on Android only.
+mobile({ platform: 'ios', coordinates: 'px' });
 // @ts-expect-error the unit is dp or px.
 ({ platform: 'android', coordinates: 'pt' }) satisfies MobileOptions;
 mobile({ platform: 'android', coordinates: 'dp' });
-// @ts-expect-error mobile() takes coordinates on Android only.
-mobile({ platform: 'ios', coordinates: 'px' });
+
+// A wrapper generic over the platform and an interface that extends the options both compile.
+function mobileFor<P extends 'ios' | 'android'>(platform: P) {
+  return mobile({ platform });
+}
+mobileFor('ios');
+interface FarmOptions extends MobileOptions {
+  readonly farm: string;
+}
+({ platform: 'android', farm: 'eu' }) satisfies FarmOptions;
 // @ts-expect-error the snapshot mode is full or interactive.
 ({ platform: 'ios', snapshot: 'all' }) satisfies MobileOptions;
 // @ts-expect-error settle is milliseconds or false; true names no window.

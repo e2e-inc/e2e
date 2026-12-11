@@ -93,8 +93,7 @@ export interface Harness {
 }
 
 /** The engine's options and its target's app, in one literal: what a test varies. */
-export type HarnessOptions = Partial<Omit<MobileOptions, 'platform' | 'coordinates'>> &
-  ({ readonly platform?: 'ios'; readonly coordinates?: undefined } | { readonly platform: 'android'; readonly coordinates?: 'dp' | 'px' | undefined }) & {
+export type HarnessOptions = Partial<MobileOptions> & {
   readonly bundleId?: string | undefined;
   readonly appPath?: string | undefined;
   readonly launchArguments?: ResolvedLaunchArguments | undefined;

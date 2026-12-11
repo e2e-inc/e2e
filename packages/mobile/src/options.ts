@@ -56,30 +56,7 @@ export type LaunchPermissions = Readonly<Partial<Record<DevicePermission, Permis
  * `undefined`, so values read straight from `process.env` need no
  * conditional spread.
  */
-export type MobileOptions<Platform extends MobilePlatform = MobilePlatform> = SharedOptions<Platform> & (AndroidOptions | IosOptions);
-
-/** `MobileOptions` on Android, where `coordinates` picks the unit. */
-type AndroidOptions = {
-  readonly platform: 'android';
-  /**
-   * The unit of element boxes, the viewport, and points on Android. `dp`
-   * (default) uses density-independent pixels, like points on iOS. `px`
-   * keeps the screen's physical pixels, for a device that reports no display
-   * density, an agent-device daemon older than 0.21.47, or a suite written
-   * in physical pixels. Android only: iOS always uses points.
-   */
-  readonly coordinates?: 'dp' | 'px' | undefined;
-};
-
-/** `MobileOptions` on iOS, which always uses points. */
-type IosOptions = {
-  readonly platform: 'ios';
-  /** Android only: iOS always uses points, so leave it out. */
-  readonly coordinates?: undefined;
-};
-
-/** The options both platforms take. */
-type SharedOptions<Platform extends MobilePlatform> = {
+export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform> {
   /** Platform the target's device runs. */
   readonly platform: Platform;
   /**
@@ -125,6 +102,15 @@ type SharedOptions<Platform extends MobilePlatform> = {
    */
   readonly snapshot?: 'full' | 'interactive' | undefined;
   /**
+   * The unit of element boxes, the viewport, and points on Android. `dp`
+   * (default) uses density-independent pixels, like points on iOS. `px`
+   * keeps the screen's physical pixels, for a device that reports no display
+   * density, an agent-device daemon older than 0.21.47, or a suite written
+   * in physical pixels. Android only: iOS always uses points, and an iOS
+   * target that sets it fails with `INVALID_CONFIG`.
+   */
+  readonly coordinates?: (Platform extends 'android' ? 'dp' | 'px' : never) | undefined;
+  /**
    * How long the UI must hold still after a tap, fill, screen scroll, or
    * back before the agent observes again, in milliseconds; `false` skips the
    * wait. The wait keeps that observation off a transition frame; the runner's
@@ -160,4 +146,4 @@ type SharedOptions<Platform extends MobilePlatform> = {
    * own recording ignores this option.
    */
   readonly videoTouches?: boolean | undefined;
-};
+}

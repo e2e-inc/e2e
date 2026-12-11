@@ -310,8 +310,8 @@ export interface ViewportPoint {
 
 /**
  * Viewport size in the platform's logical unit: CSS pixels in a browser,
- * points on iOS and macOS, and dp on Android. `SemanticNode.rect`,
- * `ViewportPoint`, and `Engine.performAt` all use this unit.
+ * points on iOS and macOS, dp or physical pixels on Android.
+ * `SemanticNode.rect`, `ViewportPoint`, and `Engine.performAt` use it.
  */
 export interface ViewportSize {
   readonly width: number;

@@ -209,7 +209,7 @@ declares `platforms: ['ios', 'android']` on those tests.
 | `driver.lock()`, `driver.unlock()`, `mobile: lock`, `mobile: unlock` | [`context.lock()`](/reference/mobile#lock), [`context.unlock()`](/reference/mobile#unlock); Android 11 or newer, or an iOS simulator. For `lock(seconds)`, wait between the two |
 | `driver.isKeyboardShown()` | `context.isKeyboardShown()`. It reads the screen as it is now: after an action that opens or closes the keyboard, poll it with `expect.poll` |
 | `driver.getPageSource()` | `screen.tree()`, or `screen.debug()` to print it |
-| `driver.getWindowSize()` | [`context.viewport()`](/reference/mobile#viewport), `{ width, height }` in points (dp on Android) |
+| `driver.getWindowSize()` | [`context.viewport()`](/reference/mobile#viewport), `{ width, height }` in points on iOS and density-independent pixels (dp) on Android. Android dp coordinates are available from `@e2e-dev/mobile` 0.14.0. Earlier releases used physical pixels |
 | `driver.takeScreenshot()`, `element.takeScreenshot()` | `app.screenshot('label')`, `locator.screenshot('label')`, secure fields masked |
 | `startRecordingScreen()`, `stopRecordingScreen()` | `app.startRecording()`, `app.stopRecording()`, or `npx e2e run --video` |
 | `mobile: setPermission`, `mobile: changePermissions` | `context.setPermission('camera', 'grant')`, one per call, before `app.open()` |

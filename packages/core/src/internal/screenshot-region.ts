@@ -15,7 +15,7 @@ const CLIP_KEYS = ['x', 'y', 'width', 'height'] as const;
 /** The part of the screen a screenshot keeps: the viewport or the whole page, cut to a clip when there is one. */
 export interface ScreenshotRegion {
   readonly fullPage: boolean;
-  /** In the viewport's unit (CSS pixels, points, or dp) from its top-left corner, or the page's with `fullPage`. */
+  /** In CSS pixels from the viewport's top-left corner, or the page's with `fullPage`. */
   readonly clip: ImageBox | undefined;
 }
 
@@ -39,10 +39,10 @@ function parseFullPage(api: string, value: unknown): boolean {
   return value;
 }
 
-/** The `clip` option: `{ x, y, width, height }` in finite viewport units, with a width and height above 0. */
+/** The `clip` option: `{ x, y, width, height }` in finite CSS pixels, with a width and height above 0. */
 function parseClip(api: string, value: unknown): ImageBox | undefined {
   if (value === undefined) return undefined;
-  const shape = `${api} option clip must be { x, y, width, height } in the viewport's units, with a width and height above 0`;
+  const shape = `${api} option clip must be { x, y, width, height } in CSS pixels, with a width and height above 0`;
   if (!isPlainObject(value)) throw new TestError('INVALID_ARGUMENT', `${shape}, got ${describeValue(value)}`);
   rejectUnknownOptions(`${api} option clip`, value, CLIP_KEYS);
   const { x, y, width, height } = value;
@@ -67,13 +67,10 @@ export function describeClip(clip: ImageBox): string {
  */
 export async function cutScreenshotFile(file: string, viewport: { readonly width: number; readonly height: number }, box: ImageBox, api: string, signal: AbortSignal): Promise<boolean> {
   const image = await decodeScreenshot(file, api);
-  // The width gives the scale, as the engines place their own masks: an
-  // image taller than the viewport shows a bar the viewport doesn't
-  // count. A viewport in whole units (dp on Android) can be up to half a
-  // unit off the screen on each side, and the width's error grows by the
-  // aspect ratio once it scales the height, so an image as tall as the
-  // viewport to within both errors gets the height's own scale. On a tall
-  // phone that is under 2 units, far less than any system bar.
+  // The width gives the scale. A whole-unit viewport can be half a unit off
+  // per side, and the error grows by the aspect ratio on the height, so an
+  // image as tall as the viewport within that error gets the height's own
+  // scale, and a taller one shows a system bar.
   const scale = image.width / viewport.width;
   const rounding = 0.5 * (viewport.height / viewport.width + 1);
   const scaleY = Math.abs(image.height / scale - viewport.height) <= rounding ? image.height / viewport.height : scale;

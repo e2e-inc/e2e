@@ -48,7 +48,7 @@ import {
   TestError,
 } from '@e2e-dev/core/engine';
 import type { MobileApp } from './app.ts';
-import { densityUnknown, isAppNotRunning, isSnapshotPresentationFailure, isUnreadableCapture, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr } from './errors.ts';
+import { isAppNotRunning, isSnapshotPresentationFailure, isUnreadableCapture, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr } from './errors.ts';
 import { pointerInteraction, DEFAULT_LONG_PRESS_MS, MAX_TAP_COUNT } from './actions.ts';
 import { resolveExpression } from './locate.ts';
 import { launchArgumentList, launchArgumentsForOpen } from './launch-arguments.ts';
@@ -182,11 +182,26 @@ function keyboardTop(raw: RawSnapshot, viewport: ViewportSize): number | undefin
  * One projection and the keyboard state captured with it, kept together
  * across an action. `originUnknown` is set when the capture could not place
  * its window on the screen, so its rects may be window-local.
- * `physicalPixels` marks a capture agent-device left in physical pixels,
- * having read no display density, while the session sends dp (see
- * `physicalFallback`).
+ * `physicalPixels` is set for a capture in physical pixels under dp (see
+ * `inPhysicalPixels`), and `density` is the one its geometry is in (see
+ * `densityOf`).
  */
-type ProjectedScreen = ProjectedSnapshot & { readonly keyboardVisible: boolean; readonly originUnknown: boolean; readonly physicalPixels: boolean };
+type ProjectedScreen = ProjectedSnapshot & {
+  readonly keyboardVisible: boolean;
+  readonly originUnknown: boolean;
+  readonly physicalPixels: boolean;
+  readonly density: number | undefined;
+};
+
+/**
+ * Whether agent-device labelled a capture px: under dp it read no display
+ * density for that request, so the geometry is in physical pixels. Such a
+ * capture is measured against its own viewport, never the session's (see
+ * `viewportFor`).
+ */
+function inPhysicalPixels(raw: RawSnapshot): boolean {
+  return raw.coordinates?.unit === 'px';
+}
 
 /**
  * Whether the capture's producer measured the soft keyboard on screen:
@@ -238,10 +253,10 @@ interface NodeBinding {
   readonly originUnknown: boolean;
   /** The size that capture read off its own tree, which `viewportFor` checks against the screen. */
   readonly captureViewport: ViewportSize | undefined;
+  /** Whether that capture is in physical pixels under dp (see `inPhysicalPixels`). */
+  readonly physicalPixels: boolean;
   /** Whether `fill` and `clear` may type into the node, judged with the children `node` leaves out. */
   readonly takesText: boolean;
-  /** Whether `node.rect` is in physical pixels under a dp session, so no point may be taken from it (see `physicalFallback`). */
-  readonly physicalPixels: boolean;
 }
 
 /**
@@ -601,15 +616,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * screen before any app is open, a sparse tree) or with an app drawn
    * smaller than the screen still reports the viewport every observation
    * must carry. A rotation replaces it; any other size needs the device's
-   * screen to agree, see `viewportFor`. Read it through `knownFor`.
+   * screen to agree, see `viewportFor`.
    */
   private knownViewport: ViewportSize | undefined;
-  /**
-   * Whether `knownViewport` came from a capture agent-device left in physical
-   * pixels under dp (see `physicalFallback`): it is the size of that capture's
-   * unit only, never paired with a capture in the other one.
-   */
-  private knownInPhysicalPixels = false;
 
   constructor(
     readonly options: MobileOptions<Platform>,
@@ -1032,7 +1041,6 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.appIdentity = undefined;
     this.installedApp = undefined;
     this.knownViewport = undefined;
-    this.knownInPhysicalPixels = false;
     // A restore that failed above is thrown below; the next start may bind another device.
     this.localeToRestore = undefined;
     const stopping = recording?.kind === 'lease' ? this.stopLeaseRecording(recording, signal).catch(() => undefined) : undefined;
@@ -1315,31 +1323,6 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /**
-   * Physical pixels per unit of a capture's geometry on Android: the density
-   * agent-device divided by for dp, or 1 when the geometry is in physical
-   * pixels, because agent-device read no density or `coordinates` is `'px'`.
-   * Undefined on iOS, whose points have no fixed ratio to the screenshot's
-   * pixels.
-   */
-  private densityOf(raw: RawSnapshot): number | undefined {
-    const { coordinates } = raw;
-    if (coordinates?.unit === 'dp') return coordinates.pixelDensity;
-    if (coordinates?.unit === 'px') return 1;
-    if (this.options.platform === 'android' && this.options.coordinates === 'px') return 1;
-    return undefined;
-  }
-
-  /**
-   * Whether agent-device left a capture in physical pixels, having read no
-   * display density, while this session sends dp. A point taken from it must
-   * not be sent: once a density read succeeds, agent-device would scale the
-   * physical pixels a second time.
-   */
-  private physicalFallback(raw: RawSnapshot): boolean {
-    return this.options.platform === 'android' && this.options.coordinates !== 'px' && raw.coordinates?.unit === 'px';
-  }
-
-  /**
    * The viewport as it leaves the engine: whole units on Android, where
    * agent-device reports dp with a fraction that the engine keeps inside,
    * and as read on iOS.
@@ -1405,24 +1388,13 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       }),
       keyboardVisible: keyboardShowing(raw),
       originUnknown: raw.warnings?.includes(ORIGIN_WARNING) === true,
-      physicalPixels: this.physicalFallback(raw),
+      physicalPixels: inPhysicalPixels(raw),
+      density: densityOf(raw),
     };
     this.latestScreen = projected;
     const read = projected.viewport;
-    const known = this.knownFor(projected.physicalPixels);
-    if (read !== undefined && (known === undefined || sameScreen(read, known))) this.learnViewport(read, projected.physicalPixels);
+    if (!projected.physicalPixels && read !== undefined && (this.knownViewport === undefined || sameScreen(read, this.knownViewport))) this.knownViewport = read;
     return projected;
-  }
-
-  /** The known viewport, when it is in the unit of a capture with or without `physicalPixels`. */
-  private knownFor(physicalPixels: boolean): ViewportSize | undefined {
-    return this.knownInPhysicalPixels === physicalPixels ? this.knownViewport : undefined;
-  }
-
-  /** Keeps `viewport` as the known one, in the unit `physicalPixels` names. */
-  private learnViewport(viewport: ViewportSize, physicalPixels: boolean): void {
-    this.knownViewport = viewport;
-    this.knownInPhysicalPixels = physicalPixels;
   }
 
   /**
@@ -1431,30 +1403,35 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * size read off one screenshot. A tree whose size is neither the known one
    * nor that one rotated replaces it only when the screenshot's size, in
    * either orientation, agrees: a screenshot reports the portrait size even
-   * in landscape, so it confirms a size but cannot pick the orientation. Only
-   * a simulator's screenshot reports a logical size; on a real device the
-   * tree's size is taken as it comes. A device whose size cannot be learned
-   * at all fails the observation: the harness
+   * in landscape, so it confirms a size but cannot pick the orientation.
+   * That check runs on iOS only: an Android screenshot under dp reports the
+   * whole display, system bars included, and a window that leaves out a bar
+   * never matches it. Only a simulator's screenshot reports a logical size;
+   * on a real device the tree's size is taken as it comes. A device whose
+   * size cannot be learned at all fails the observation: the harness
    * measures every rect and point against the viewport, so an invented one
    * would misplace every tap.
    *
-   * `physicalPixels` says the tree is a capture agent-device left in physical
-   * pixels under dp. Only a known viewport in that unit answers for it, and
-   * the screenshot is not asked, since it reports its size in dp.
+   * A capture in `physicalPixels` needs its own bounds, since the known
+   * viewport and the screenshot's logical size are in dp. Its size is taken
+   * as it comes and never kept, and a capture without one fails.
    */
   private async viewportFor(read: ViewportSize | undefined, physicalPixels: boolean, signal: AbortSignal, budget: InputBudget): Promise<ViewportSize> {
-    const probe = async (): Promise<ViewportSize | undefined> => (physicalPixels ? undefined : this.probeViewport(signal, budget));
-    const known = this.knownFor(physicalPixels);
+    if (physicalPixels) {
+      if (read !== undefined) return read;
+      throw new EngineError('ENGINE_FAILURE', 'the capture in physical pixels reported no screen bounds, so its viewport is unknown', { retryable: false });
+    }
+    const known = this.knownViewport;
     if (known !== undefined) {
       if (read === undefined) return known;
-      if (!sameScreen(read, known)) {
-        const probed = await probe();
+      if (this.options.platform === 'ios' && !sameScreen(read, known)) {
+        const probed = await this.probeViewport(signal, budget);
         if (probed !== undefined && !sameScreen(read, probed)) return known;
       }
-      this.learnViewport(read, physicalPixels);
+      this.knownViewport = read;
       return read;
     }
-    const probed = await probe();
+    const probed = await this.probeViewport(signal, budget);
     if (probed === undefined) {
       throw new EngineError(
         'ENGINE_FAILURE',
@@ -1462,7 +1439,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         { retryable: false },
       );
     }
-    this.learnViewport(probed, physicalPixels);
+    this.knownViewport = probed;
     return probed;
   }
 
@@ -1484,11 +1461,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (options?.pixels === true && options.fullPage === true) throw unsupported('a device observation captures the screen; there is no page beyond it to capture');
     const raw = await this.snapshotOrEmpty(operation, this.interactiveSnapshots, budget);
     const projected = this.project(raw);
-    const density = this.densityOf(raw);
     this.generation = new Map(projected.index.map((entry) => [entry.id, this.bind(entry, projected)]));
     const viewport = await this.viewportFor(projected.viewport, projected.physicalPixels, operation.signal, budget);
     const location = screenLocation(raw.appBundleId ?? raw.appName ?? this.appIdentity, screenTitle(projected));
-    const capture = options?.pixels === true ? await this.capturePixels(operation, projected, viewport, density, { normalizeStatusBar: options.comparable === true }, budget) : undefined;
+    const capture = options?.pixels === true ? await this.capturePixels(operation, projected, viewport, { normalizeStatusBar: options.comparable === true }, budget) : undefined;
     const keyboardVisible = measuredKeyboard(raw);
     const shown = this.shownViewport(viewport);
     return {
@@ -1525,7 +1501,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    */
   private traceScreen(raw: RawSnapshot, projected: ProjectedScreen): void {
     const handle = this.handle;
-    const known = this.knownFor(projected.physicalPixels);
+    const known = projected.physicalPixels ? projected.viewport : this.knownViewport;
     const onEvent = handle?.onEvent;
     if (handle?.traced !== true || onEvent === undefined || known === undefined) return;
     const viewport = this.shownViewport(known);
@@ -1619,9 +1595,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       keyboardVisible: snapshot.keyboardVisible,
       originUnknown: snapshot.originUnknown,
       captureViewport: snapshot.viewport,
+      physicalPixels: snapshot.physicalPixels,
       takesText: mayTakeText(entry.node),
       refsGeneration: snapshot.refsGeneration,
-      physicalPixels: snapshot.physicalPixels,
     };
   }
 
@@ -1889,7 +1865,6 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
               `${label} failed: the ${ORIGIN_UNKNOWN_BOUNDS} Nothing was sent. Swipe the screen with screen.swipe({ direction }), or between screen points with screen.swipe({ from, to }) not taken from those bounds.`,
             );
           }
-          if (target.physicalPixels) throw densityUnknown(label);
           const stabilization = gestureStabilization(operation);
           const sent = await input.send(() => client.interactions.swipe({ ...swipeWithin(rect, action.direction, action.momentum), ...stabilization }));
           this.noteGesture(operation);
@@ -1938,13 +1913,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    */
   private async scrollToEdge(entry: NodeBinding | undefined, edge: ScrollEdge, operation: EngineCall, input: InputBudget): Promise<void> {
     const client = this.requireClient();
-    // A read in physical pixels would be compared with a region in dp and
-    // could end the scroll early, so every read is checked, not only the first.
     const capture = async (): Promise<{ raw: RawSnapshot; projected: ProjectedScreen }> => {
       const raw = await this.snapshotOrEmpty(operation, false, input);
-      const projected = this.project(raw);
-      if (projected.physicalPixels) throw densityUnknown('perform scrollTo');
-      return { raw, projected };
+      return { raw, projected: this.project(raw) };
     };
     const first = await capture();
     const region = this.scrollRegion(entry, first.raw, first.projected);
@@ -1970,7 +1941,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * area, and a keyboard that is up with bounds the capture does not give.
    */
   private scrollRegion(entry: NodeBinding | undefined, raw: RawSnapshot, projected: ProjectedScreen): Rect {
-    const viewport = projected.viewport ?? this.knownFor(projected.physicalPixels);
+    const viewport = projected.physicalPixels ? projected.viewport : projected.viewport ?? this.knownViewport;
     let rect: Rect | undefined;
     if (entry === undefined) {
       rect = viewport === undefined ? undefined : { x: 0, y: 0, width: viewport.width, height: viewport.height };
@@ -2049,9 +2020,6 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const settle = operation.origin === 'test' ? {} : this.settleOptions;
     const before = this.latestScreen;
     const label = `${action.kind} at point`;
-    // A point read off the newest capture (a position on a node, a
-    // percentage, the agent's aim at the screen) is in its physical pixels.
-    if (before?.physicalPixels === true) throw densityUnknown(label);
     await this.command(label, (client) => pointerInteraction(client, point, action, settle, gestureStabilization(operation), input).catch(async (cause: unknown) => {
       if (action.kind !== 'swipeTo') throw cause;
       const screen = this.options.platform === 'ios' ? () => this.viewport(operation, input) : undefined;
@@ -2170,9 +2138,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (reading.shown !== true) return;
     for (const axis of ['horizontal', 'vertical'] as const) {
       const { raw } = reading;
-      if (this.physicalFallback(raw)) throw densityUnknown('keyboard dismissal');
       const projected = projectSnapshot(raw.nodes ?? [], { mintId: () => 'keyboard', viewport: raw.viewport });
-      const viewport = await this.viewportFor(projected.viewport, false, signal, input);
+      const viewport = await this.viewportFor(projected.viewport, inPhysicalPixels(raw), signal, input);
       const top = keyboardTop(raw, viewport);
       if (top === undefined) {
         throw new EngineError(
@@ -2326,16 +2293,14 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * hold a credential must not leave the engine.
    */
   private async maskedScreenshot(operation: EngineCall, budget: InputBudget): Promise<{ data: Uint8Array; masked: number }> {
-    const raw = await this.snapshotOrEmpty(operation, false, budget);
-    const projected = this.project(raw);
-    const density = this.densityOf(raw);
+    const projected = this.project(await this.snapshotOrEmpty(operation, false, budget));
     const secure = secureBounds(projected);
     if (secure === undefined) {
       throw new ConfigurationError('POLICY_DENIED', 'a secure field on screen has no bounds to mask, so the screenshot is withheld');
     }
     const data = await this.rawScreenshot(operation.signal, {}, budget);
-    const masked = await redactSecure(data, secure, density === undefined ? this.knownFor(false) : projected.viewport, density);
-    if (masked === 'unreadable') {
+    const masked = await redactSecure(data, secure, projected, this.knownViewport);
+    if (masked === undefined) {
       throw new EngineError('ENGINE_FAILURE', 'the screenshot could not be read to mask the secure fields on screen; screenshot withheld', {
         retryable: false,
       });
@@ -2353,15 +2318,13 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * be produced or redacted costs the observation its image, not the step,
    * unless the operation's budget ran out. A screen with a secure field that
    * has no bounds to mask takes none and reports no regions masked, so the
-   * harness knows the pixels were withheld. `density` is the one `projected`
-   * was converted with on Android, or 1 for physical pixels, and undefined
-   * on iOS (see `densityOf`).
+   * harness knows the pixels were withheld, and so does one whose image is
+   * not the size of the screen its labelled bounds describe.
    */
   private async capturePixels(
     operation: EngineCall,
-    projected: ProjectedSnapshot,
+    projected: ProjectedScreen,
     viewport: ViewportSize,
-    density: number | undefined,
     capture: ScreenshotCapture,
     budget: InputBudget,
   ): Promise<{ pixels?: ObservationPixels; masked: number } | undefined> {
@@ -2374,10 +2337,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       if (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') throw cause;
       return undefined;
     }
-    const redacted = await redactSecure(raw, secure, density === undefined ? viewport : projected.viewport, density);
+    const redacted = await redactSecure(raw, secure, projected, viewport);
     // Masking runs off the event loop; a capture cancelled meanwhile is not returned.
     if (operation.signal.aborted) throw new EngineError('CANCELLED', 'screenshot cancelled', { retryable: false });
-    if (typeof redacted === 'string') return undefined;
+    if (redacted === undefined) return undefined;
+    if (redacted === 'size-mismatch') return { masked: 0 };
     const size = readPngSize(redacted.data);
     if (size === undefined) return undefined;
     const scale = viewport.width > 0 ? size.width / viewport.width : 1;
@@ -2386,6 +2350,20 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       masked: redacted.masked,
     };
   }
+}
+
+/**
+ * Physical pixels per unit of an Android capture agent-device labelled with
+ * its unit: the density it divided by for `dp`, or 1 for `px`, the label of
+ * a capture it read no density for under dp. Undefined for an unlabelled
+ * capture (`coordinates: 'px'`) and on iOS, where `redactSecure` scales by
+ * the image-to-viewport ratio instead.
+ */
+function densityOf(raw: RawSnapshot): number | undefined {
+  const { coordinates } = raw;
+  if (coordinates?.unit === 'dp') return coordinates.pixelDensity;
+  if (coordinates?.unit === 'px') return 1;
+  return undefined;
 }
 
 /**
@@ -2404,30 +2382,34 @@ function secureBounds(projected: ProjectedSnapshot): readonly Rect[] | undefined
 
 /**
  * Paints the secure bounds black on a screenshot of the same screen.
- * Returns the masked bytes and how many regions were covered, or why the
- * caller must withhold the image rather than ship one it could not prove
- * redacted: `unreadable` when the image cannot be read or edited. Bounds are
- * in logical points; the image may be at device scale, so they are scaled by
+ * Returns the masked bytes and how many regions were covered, or undefined
+ * when the image cannot be read or edited: the caller then withholds the
+ * image rather than ship one it could not prove redacted. Bounds are in
+ * logical points; the image may be at device scale, so they are scaled by
  * the image-to-viewport ratio.
  *
- * On Android they are scaled by `density` instead, back to the physical
- * pixels agent-device divided them from (see `densityOf`), and `viewport` is the screen
- * of the capture they came from. The image must be that screen in whole
- * physical pixels, else it is `size-mismatch`: a viewport read off the nodes'
- * extent, or an image at another scale, would put the mask on the wrong
- * pixels.
+ * On an Android capture labelled with its unit they are scaled by its
+ * `density` instead, back to physical pixels (see `densityOf`), and checked
+ * against the capture's own viewport, not the one passed in. The image must be
+ * that screen's width in whole physical pixels and at least its height, else
+ * it is `size-mismatch`: the width proves the image is at its native scale,
+ * with the viewport at its top left, which the mask's placement takes for
+ * granted. Rows below the viewport are a system bar the window leaves out,
+ * as Appium's window rect does on UiAutomator2.
  */
 async function redactSecure(
   data: Uint8Array,
   secure: readonly Rect[],
+  screen: ProjectedScreen,
   viewport: ViewportSize | undefined,
-  density: number | undefined,
-): Promise<{ data: Uint8Array; masked: number } | 'unreadable' | 'size-mismatch'> {
+): Promise<{ data: Uint8Array; masked: number } | 'size-mismatch' | undefined> {
   if (secure.length === 0) return { data, masked: 0 };
   const size = readPngSize(data);
-  if (size === undefined) return 'unreadable';
+  if (size === undefined) return undefined;
+  const { density } = screen;
   if (density !== undefined) {
-    const fits = viewport !== undefined && Math.round(viewport.width * density) === size.width && Math.round(viewport.height * density) === size.height;
+    const own = screen.viewport;
+    const fits = own !== undefined && Math.round(own.width * density) === size.width && size.height >= Math.round(own.height * density);
     if (!fits) return 'size-mismatch';
   }
   const scale = density ?? (viewport !== undefined && viewport.width > 0 ? size.width / viewport.width : 1);
@@ -2435,7 +2417,7 @@ async function redactSecure(
   try {
     return { data: await maskPng(data, rects), masked: rects.length };
   } catch {
-    return 'unreadable';
+    return undefined;
   }
 }
 

@@ -41,10 +41,9 @@ function card(rect: NonNullable<SemanticNode['rect']>): SemanticNode {
   return { ref: { id: 'card', revision: '' }, role: 'group', name: 'Card', testId: 'card', rect };
 }
 
-/** The viewport at `scale` image pixels per viewport pixel, white, with `box` (in viewport pixels) red. */
-function screenImage(scale: number, box: NonNullable<SemanticNode['rect']>): RgbaImage {
-  const width = VIEWPORT.width * scale;
-  const height = VIEWPORT.height * scale;
+/** The viewport at `scale` image pixels per viewport pixel, or an image of `size`, white, with `box` (in viewport pixels) red. */
+function screenImage(scale: number, box: NonNullable<SemanticNode['rect']>, size = { width: VIEWPORT.width * scale, height: VIEWPORT.height * scale }): RgbaImage {
+  const { width, height } = size;
   const data = new Uint8Array(width * height * 4);
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
@@ -88,18 +87,6 @@ function isAll(image: RgbaImage, color: readonly number[]): boolean {
     if (color.some((channel, index) => image.data[at + index] !== channel)) return false;
   }
   return true;
-}
-
-/** A white `width` by `height` pixel screen with `box`, in dp at `density` pixels per dp, red. */
-function androidScreen(width: number, height: number, density: number, box: NonNullable<SemanticNode['rect']>): RgbaImage {
-  const data = new Uint8Array(width * height * 4);
-  for (let y = 0; y < height; y += 1) {
-    for (let x = 0; x < width; x += 1) {
-      const inside = x >= box.x * density && x < (box.x + box.width) * density && y >= box.y * density && y < (box.y + box.height) * density;
-      data.set(inside ? RED : WHITE, (y * width + x) * 4);
-    }
-  }
-  return { width, height, data };
 }
 
 /** How many rows of the image are red at column `x`, the middle one by default. */
@@ -171,14 +158,15 @@ describe('locator.screenshot', () => {
 
   it.each([
     // 411.43x914.29 dp, reported as 411x914.
-    { width: 1080, height: 2400, density: 2.625, box: { x: 40, y: 800, width: 240, height: 100 } },
+    { width: 1080, height: 2400, density: 2.625, viewport: { width: 411, height: 914 }, box: { x: 40, y: 800, width: 240, height: 100 } },
     // 392.73x881.45 dp, reported as 393x881, with the box ending a dp above the bottom.
-    { width: 1080, height: 2424, density: 2.75, box: { x: 40, y: 760, width: 240, height: 120 } },
+    { width: 1080, height: 2424, density: 2.75, viewport: { width: 393, height: 881 }, box: { x: 40, y: 760, width: 240, height: 120 } },
     // 411.43x960 dp, reported as 411x960: the width's rounding alone moves the height by a whole dp.
-    { width: 1080, height: 2520, density: 2.625, box: { x: 40, y: 840, width: 240, height: 110 } },
-  ])('cuts within a pixel on a $width x $height Android screen at density $density, its viewport rounded to whole dp', async ({ width, height, density, box }) => {
-    const viewport = { width: Math.round(width / density), height: Math.round(height / density) };
-    const image = androidScreen(width, height, density, box);
+    { width: 1080, height: 2520, density: 2.625, viewport: { width: 411, height: 960 }, box: { x: 40, y: 840, width: 240, height: 110 } },
+    // A 24 dp navigation bar below the 411x914 viewport, which the height keeps the width's scale for.
+    { width: 1080, height: 2465, density: 1080 / 411, viewport: { width: 411, height: 914 }, box: { x: 40, y: 800, width: 240, height: 100 } },
+  ])('cuts within a pixel on a $width x $height Android screen with a $viewport.width x $viewport.height dp viewport', async ({ width, height, density, viewport, box }) => {
+    const image = screenImage(density, box, { width, height });
     const { screen } = await screenOver({
       locate: (expression) => resolveExpression(expression, [card(box)]),
       observe: () => snapshot([card(box)], { viewport }),
@@ -191,27 +179,6 @@ describe('locator.screenshot', () => {
     const cut = await decodePng(readFileSync(await screen.getByTestId('card').screenshot()));
 
     // Within a pixel: at most one row of the card left out, and at most one row from around it.
-    expect(redRows(cut)).toBeGreaterThanOrEqual(redRows(image, Math.floor((box.x + box.width / 2) * density)) - 1);
-    expect(cut.height - redRows(cut)).toBeLessThanOrEqual(1);
-  });
-
-  it('keeps the width\'s scale for the height on an Android screen with a system bar below the viewport', async () => {
-    // A 24 dp navigation bar the 411x914 viewport doesn't count.
-    const density = 1080 / 411;
-    const box = { x: 40, y: 800, width: 240, height: 100 };
-    const viewport = { width: 411, height: 914 };
-    const image = androidScreen(1080, Math.round((914 + 24) * density), density, box);
-    const { screen } = await screenOver({
-      locate: (expression) => resolveExpression(expression, [card(box)]),
-      observe: () => snapshot([card(box)], { viewport }),
-      perform: () => undefined,
-      screenshot: () => pngOf(image),
-      artifactsDir,
-      timeoutMs: 2_000,
-    });
-
-    const cut = await decodePng(readFileSync(await screen.getByTestId('card').screenshot()));
-
     expect(redRows(cut)).toBeGreaterThanOrEqual(redRows(image, Math.floor((box.x + box.width / 2) * density)) - 1);
     expect(cut.height - redRows(cut)).toBeLessThanOrEqual(1);
   });

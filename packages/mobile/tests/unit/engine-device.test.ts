@@ -194,6 +194,56 @@ describe('context device members', () => {
       expect(await deviceFor(h).viewport()).toEqual({ width: 411, height: 914 });
     });
 
+    it('returns the viewport of an Android device that reports no density in physical pixels', async () => {
+      const h = harness({ platform: 'android' });
+      // Under dp agent-device labels the capture px, and the screenshot reports no logical size.
+      h.fake.respond('capture.snapshot', () => ({
+        nodes: [{ ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 1080, height: 2400 } }],
+        viewport: { width: 1080, height: 2400 },
+        coordinates: { unit: 'px' as const },
+      }));
+      h.fake.respond('capture.screenshot', () => ({}));
+      await openHandle(h);
+
+      expect(await deviceFor(h).viewport()).toEqual({ width: 1080, height: 2400 });
+    });
+
+    it('fails to read the viewport of an Android capture in physical pixels with no bounds, without asking for a screenshot', async () => {
+      const h = harness({ platform: 'android' });
+      h.fake.respond('capture.snapshot', () => ({
+        nodes: [{ ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout' }],
+        coordinates: { unit: 'px' as const },
+      }));
+      await openHandle(h);
+      const before = h.fake.methods().length;
+
+      await expect(deviceFor(h).viewport()).rejects.toMatchObject({
+        code: 'ENGINE_FAILURE',
+        message: expect.stringContaining('the capture in physical pixels reported no screen bounds'),
+      });
+      expect(h.fake.methods().slice(before)).not.toContain('capture.screenshot');
+    });
+
+    it('adopts a rotated Android window that leaves out a system bar, taking no screenshot', async () => {
+      const h = harness({ platform: 'android' });
+      const window = (width: number, height: number) => ({
+        nodes: [{ ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width, height } }],
+        viewport: { width, height },
+        coordinates: { unit: 'dp' as const, pixelDensity: 2.625 },
+      });
+      h.fake.respond('capture.snapshot', () => window(411, 890));
+      // Under dp the screenshot reports the whole display, the navigation bar included.
+      h.fake.respond('capture.screenshot', () => ({ logicalWidth: 411, logicalHeight: 914 }));
+      await openHandle(h);
+      const device = deviceFor(h);
+      expect(await device.viewport()).toEqual({ width: 411, height: 890 });
+      h.fake.respond('capture.snapshot', () => window(914, 387));
+      const before = h.fake.methods().length;
+
+      expect(await device.viewport()).toEqual({ width: 914, height: 387 });
+      expect(h.fake.methods().slice(before)).not.toContain('capture.screenshot');
+    });
+
     it.each([
       { logicalWidth: 390, logicalHeight: 844, width: 1170, height: 2532, pixelDensity: 3 },
       { width: 1170, height: 2532, pixelDensity: 3 },

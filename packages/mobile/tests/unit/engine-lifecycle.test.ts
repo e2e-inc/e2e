@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SETTINGS_SNAPSHOT } from '../helpers/fake-client.ts';
 import { cleanup, deviceOn, harness, openHandle, operation, testCall, IOS_TARGET, OWNER, HOST_TAG } from '../helpers/harness.ts';
 import { surfaceOf } from '../../src/handle.ts';
-import { mobile } from '../../src/engine.ts';
 import { observed, screenRootOf } from '../helpers/engine.ts';
 
 // The harness's project root, `/project`, is not on disk: a build under it
@@ -346,19 +345,10 @@ describe('lifecycle', () => {
         expect.objectContaining({ code: 'INVALID_CONFIG', message: `mobile: \`coordinates\` must be 'dp' or 'px', got ${shown}` }),
       );
     }
-    const iosOnly = expect.objectContaining({ code: 'INVALID_CONFIG', message: 'mobile: `coordinates` is Android only; iOS always uses points, so leave it out' });
     for (const coordinates of ['dp', 'px'] as const) {
-      expect(() => harness({ platform: 'ios', coordinates } as never)).toThrowError(iosOnly);
-    }
-    // @ts-expect-error iOS takes no `coordinates`: it always uses points.
-    expect(() => mobile({ platform: 'ios', coordinates: 'px' })).toThrowError(iosOnly);
-    for (const options of [
-      { platform: 'android', coordinates: 'dp' },
-      { platform: 'android', coordinates: 'px' },
-      { platform: 'android', coordinates: undefined },
-      { platform: 'ios', coordinates: undefined },
-    ] as const) {
-      expect(() => harness(options)).not.toThrow();
+      expect(() => harness({ platform: 'ios', coordinates })).toThrowError(
+        expect.objectContaining({ code: 'INVALID_CONFIG', message: 'mobile: `coordinates` is Android only; iOS always uses points, so leave it out' }),
+      );
     }
   });
 

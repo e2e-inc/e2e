@@ -7,7 +7,6 @@ import { decodePng, encodePng } from '../helpers/png.ts';
 import type { EngineSnapshot, EngineCall } from '@e2e-dev/core/engine';
 import type { RawNode } from '../../src/nodes.ts';
 import { ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING } from '../../src/errors.ts';
-import { swipeWithin } from '../../src/support.ts';
 import { ANDROID_APP_PACKAGE, ANDROID_ID_SNAPSHOT, SETTINGS_NODES, SETTINGS_SNAPSHOT } from '../helpers/fake-client.ts';
 import { cleanup, harness, openHandle, operation, testCall, type Harness } from '../helpers/harness.ts';
 import { autoAdvanceTimers, named, observed, testIdQuery, walk } from '../helpers/engine.ts';
@@ -656,18 +655,6 @@ describe('Android coordinates', () => {
   /** The RGB of the pixel at column `x`, row `y` of a decoded image. */
   const pixelAt = (image: ReturnType<typeof decodePng>, x: number, y: number) =>
     [...image.pixels.subarray((y * image.width + x) * image.channels, (y * image.width + x) * image.channels + 3)];
-  /** A 1080x2400 capture agent-device left in physical pixels, having read no density for it, with a keyboard when asked. */
-  const physicalCapture = (keyboard?: { x: number; y: number; width: number; height: number }) => ({
-    nodes: [
-      { ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 1080, height: 2400 } },
-      { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.Button', label: 'Pad', rect: { x: 105, y: 1050, width: 630, height: 263 } },
-    ],
-    viewport: { width: 1080, height: 2400 },
-    appBundleId: ANDROID_APP_PACKAGE,
-    coordinates: { unit: 'px' as const },
-    ...(keyboard === undefined ? {} : { keyboard: { kind: 'visible', frame: keyboard } }),
-  });
-  const densityRefusal = { code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining("mobile({ platform: 'android', coordinates: 'px' })") };
 
   it('reports element bounds as agent-device converts them, rounds the viewport to whole dp, and sends points as given', async () => {
     const h = harness({ platform: 'android' });
@@ -736,7 +723,9 @@ describe('Android coordinates', () => {
     }));
 
     await expect(h.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
-    expect((await h.handle.observe!({ pixels: true }, operation())).pixels).toBeUndefined();
+    const snapshot = await h.handle.observe!({ pixels: true }, operation());
+    expect(snapshot.pixels).toBeUndefined();
+    expect(snapshot.maskedRegionCount).toBe(0);
   });
 
   it.each([
@@ -753,13 +742,43 @@ describe('Android coordinates', () => {
       code: 'ENGINE_FAILURE',
       message: expect.stringMatching(/size doesn't match the screen/),
     });
-    expect((await h.handle.observe!({ pixels: true }, operation())).pixels).toBeUndefined();
+    const snapshot = await h.handle.observe!({ pixels: true }, operation());
+    expect(snapshot.pixels).toBeUndefined();
+    expect(snapshot.maskedRegionCount).toBe(0);
   });
 
-  it('keeps physical pixels, and masks at them, when agent-device reads no density', async () => {
+  it('masks a secure field at density scale on a screenshot taller than the viewport, whose rows below are a system bar', async () => {
+    const h = harness({ platform: 'android' });
+    // The window leaves out the bottom navigation bar; the screenshot is the whole display.
+    screenshotOf(h, 1080, 2400);
+    await openHandle(h);
+    passwordAt(h, 1080, 2274, 2.625, { x: 0, y: 1500, width: 1080, height: 150 });
+
+    const snapshot = await h.handle.observe!({ pixels: true }, operation());
+    const written = decodePng(new Uint8Array(await (await h.handle.artifacts!.screenshot({}, operation())).arrayBuffer()));
+
+    expect(snapshot.maskedRegionCount).toBe(1);
+    for (const image of [decodePng(snapshot.pixels!.data), written]) {
+      expect(pixelAt(image, 540, 1500)).toEqual([0, 0, 0]);
+      expect(pixelAt(image, 540, 1649)).toEqual([0, 0, 0]);
+      expect(pixelAt(image, 540, 1490)).toEqual([255, 255, 255]);
+      expect(pixelAt(image, 540, 1660)).toEqual([255, 255, 255]);
+    }
+  });
+
+  it.each([
+    { earlier: 'on a new session', dpFirst: false },
+    { earlier: 'after a capture in dp', dpFirst: true },
+  ])('keeps physical pixels, and masks at them, when agent-device reads no density $earlier', async ({ dpFirst }) => {
     const h = harness({ platform: 'android' });
     screenshotOf(h, 800, 1600);
     await openHandle(h);
+    if (dpFirst) {
+      passwordAt(h, 800, 1600, 2, { x: 0, y: 600, width: 800, height: 80 });
+      await h.handle.observe!({}, operation());
+    }
+    // agent-device read no density for this request, so it labels the
+    // capture px; a viewport the session learned before is still in dp.
     h.fake.respond('capture.snapshot', () => ({
       nodes: [
         { ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 800, height: 1600 } },
@@ -770,12 +789,17 @@ describe('Android coordinates', () => {
     }));
 
     const snapshot = await h.handle.observe!({ pixels: true }, operation());
+    const written = decodePng(new Uint8Array(await (await h.handle.artifacts!.screenshot({}, operation())).arrayBuffer()));
 
     expect(snapshot.viewport).toEqual({ width: 800, height: 1600 });
+    expect(snapshot.pixels?.scale).toBe(1);
     expect(named(snapshot.root, 'Password').rect).toEqual({ x: 0, y: 600, width: 800, height: 80 });
-    const decoded = decodePng(snapshot.pixels!.data);
-    expect(pixelAt(decoded, 400, 600)).toEqual([0, 0, 0]);
-    expect(pixelAt(decoded, 400, 690)).toEqual([255, 255, 255]);
+    for (const image of [decodePng(snapshot.pixels!.data), written]) {
+      expect(pixelAt(image, 400, 600)).toEqual([0, 0, 0]);
+      expect(pixelAt(image, 400, 679)).toEqual([0, 0, 0]);
+      expect(pixelAt(image, 400, 690)).toEqual([255, 255, 255]);
+      expect(pixelAt(image, 400, 1200)).toEqual([255, 255, 255]);
+    }
   });
 
   it('keeps physical pixel bounds and viewport with coordinates: px, sends points as given, and masks secure fields', async () => {
@@ -815,153 +839,122 @@ describe('Android coordinates', () => {
     expect(h.fake.lastArgs('interactions.swipe')).toMatchObject({ from: { x: 420, y: 1181 }, to: { x: 105, y: 1050 } });
   });
 
-  it('withholds the pixels and the app screenshot with coordinates: px when the image is not the screen\'s size', async () => {
-    const h = harness({ platform: 'android', coordinates: 'px' });
-    screenshotOf(h, 1080, 2398);
-    await openHandle(h);
-    h.fake.respond('capture.snapshot', () => ({
-      nodes: [
-        { ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 1080, height: 2400 } },
-        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.EditText', label: 'Password', password: true, rect: { x: 0, y: 2100, width: 1080, height: 150 } },
-      ],
-      viewport: { width: 1080, height: 2400 },
-    }));
-
-    await expect(h.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({
-      code: 'ENGINE_FAILURE',
-      message: expect.stringMatching(/size doesn't match the screen/),
+  /**
+   * agent-device's refusal of a path that leaves a 1080x2400 screen at
+   * density 2.625: it checks the path in physical pixels and words the
+   * refusal in them, then converts only the details to dp.
+   */
+  const outOfBounds = () => {
+    throw new AppError('INVALID_ARGS', 'Gesture point (400, 2400) is outside the usable area of the 1080x2400 viewport', {
+      reason: 'GESTURE_TRAJECTORY_OUT_OF_BOUNDS',
+      viewport: { x: 0, y: 0, width: 1080 / 2.625, height: 2400 / 2.625 },
+      sample: { offsetMs: 100, point: { x: 400 / 2.625, y: 2400 / 2.625 } },
+      coordinates: { unit: 'dp', pixelDensity: 2.625 },
+      hint: 'Use the coordinate units snapshot reports: points on Apple platforms, physical pixels on Android (dp under coordinateUnit dp), not screenshot pixels. Move the gesture away from the edge or reduce its translation, scale, or rotation.',
     });
-    expect((await h.handle.observe!({ pixels: true }, operation())).pixels).toBeUndefined();
-  });
+  };
+  const outsideInDp = 'Gesture point (152.38, 914.29) is outside the usable area of the 411.43x914.29 dp viewport. Hint: Nothing was sent.';
+  /** agent-device's refusal of a request in dp on a device that answered no density read. */
+  const densityUnknown = () => {
+    throw new AppError('UNSUPPORTED_OPERATION', 'No display density could be read for this request, so its dp coordinates cannot be converted.', {
+      reason: 'coordinate_unit_density_unknown',
+      dispatched: 'no',
+      coordinates: { unit: 'px' },
+      hint: 'This device answered no density read. Send coordinateDensity with the pixelDensity of an earlier coordinates label, or send this request with coordinateUnit native and physical pixels.',
+    });
+  };
+  const namesPixelsOption = expect.stringContaining("mobile({ platform: 'android', coordinates: 'px' })");
 
-  it('refuses a node swipe and scrollTo, sending nothing, when agent-device read no density for the capture they would aim from', async () => {
-    const h = harness({ platform: 'android' });
-    await openHandle(h);
-    // Physical pixels, labelled as such: agent-device read no density for
-    // this capture, though a later command may read one and convert again.
-    h.fake.respond('capture.snapshot', () => physicalCapture());
-    const snapshot = await h.handle.observe!({}, operation());
-
-    await expect(h.handle.perform!(named(snapshot.root, 'Pad').ref, { kind: 'swipe', direction: 'left' }, testCall())).rejects.toMatchObject(densityRefusal);
-    await expect(h.handle.perform!(snapshot.root.ref, { kind: 'scrollTo', edge: 'bottom' }, testCall())).rejects.toMatchObject(densityRefusal);
-    expect(h.fake.methods()).not.toContain('interactions.swipe');
-  });
-
-  it('refuses a point action, sending nothing, after a capture agent-device left in physical pixels', async () => {
+  it.each([
+    {
+      caller: 'test',
+      call: testCall,
+      hint: 'Use the density-independent pixels (dp) the screen reports, not screenshot pixels, and move the gesture away from the edge.',
+    },
+    { caller: 'agent', call: operation, hint: 'Choose a point farther inside the screenshot, away from its edges.' },
+  ])('words a swipe agent-device refused as out of bounds in the dp it converted, with a hint for the $caller', async ({ call, hint }) => {
     const h = harness({ platform: 'android', settle: false, transition: 0 });
     await openHandle(h);
-    h.fake.respond('capture.snapshot', () => physicalCapture());
-    await h.handle.observe!({}, operation());
+    h.fake.respond('interactions.swipe', outOfBounds);
 
-    await expect(h.handle.performAt!({ x: 540, y: 1200 }, { kind: 'tap' }, testCall())).rejects.toMatchObject(densityRefusal);
-    await expect(h.handle.performAt!({ x: 540, y: 1200 }, { kind: 'swipeTo', target: { x: 100, y: 1200 } }, testCall())).rejects.toMatchObject(densityRefusal);
-    expect(h.fake.methods()).not.toContain('interactions.press');
-    expect(h.fake.methods()).not.toContain('interactions.swipe');
-  });
-
-  it('stops scrollTo after its first drag when a later look comes back in physical pixels', async () => {
-    const h = harness({ platform: 'android', settle: false, transition: 0 });
-    await openHandle(h);
-    h.fake.respond('capture.snapshot', () => screen(1080, 2400, 2.625, []));
-    const snapshot = await h.handle.observe!({}, operation());
-    h.fake.respond('interactions.swipe', () => {
-      h.fake.respond('capture.snapshot', () => physicalCapture());
-      return {};
-    });
-
-    await expect(h.handle.perform!(snapshot.root.ref, { kind: 'scrollTo', edge: 'bottom' }, testCall())).rejects.toMatchObject(densityRefusal);
-    expect(h.fake.methods().filter((method) => method === 'interactions.swipe')).toHaveLength(1);
-  });
-
-  it('pairs each capture with a viewport in its own unit when agent-device reads no density for one of them', async () => {
-    const h = harness({ platform: 'android' });
-    await openHandle(h);
-    h.fake.respond('capture.snapshot', () => screen(1080, 2400, 2.625, []));
-    expect((await h.handle.observe!({}, operation())).viewport).toEqual({ width: 411, height: 914 });
-
-    h.fake.respond('capture.snapshot', () => physicalCapture());
-    const physical = await h.handle.observe!({}, operation());
-    expect(physical.viewport).toEqual({ width: 1080, height: 2400 });
-    expect(physical.root.rect).toEqual({ x: 0, y: 0, width: 1080, height: 2400 });
-
-    h.fake.respond('capture.snapshot', () => screen(1080, 2400, 2.625, []));
-    expect((await h.handle.observe!({}, operation())).viewport).toEqual({ width: 411, height: 914 });
-  });
-
-  it('refuses to drag a keyboard away, sending nothing, when the capture it would aim from is in physical pixels', async () => {
-    const h = harness({ platform: 'android', settle: false, transition: 0 });
-    await openHandle(h);
-    h.fake.respond('command.keyboard', () => {
-      throw new AppError('UNSUPPORTED_OPERATION', 'The keyboard cannot be dismissed automatically');
-    });
-    h.fake.respond('capture.snapshot', () => physicalCapture({ x: 0, y: 1500, width: 1080, height: 900 }));
-
-    await expect(h.surface.dismissKeyboard(testCall().signal, h.surface.inputBudget('keyboard dismiss', testCall()))).rejects.toMatchObject(densityRefusal);
-    expect(h.fake.methods()).toContain('command.keyboard');
-    expect(h.fake.methods()).not.toContain('interactions.swipe');
-  });
-
-  it('swipes a node with coordinates: px, where physical pixels are the unit asked for', async () => {
-    const h = harness({ platform: 'android', coordinates: 'px' });
-    await openHandle(h);
-    h.fake.respond('capture.snapshot', () => ({
-      nodes: [
-        { ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 1080, height: 2400 } },
-        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.Button', label: 'Pad', rect: { x: 105, y: 1050, width: 630, height: 263 } },
-      ],
-      viewport: { width: 1080, height: 2400 },
-      appBundleId: ANDROID_APP_PACKAGE,
-    }));
-    const snapshot = await h.handle.observe!({}, operation());
-
-    await h.handle.perform!(named(snapshot.root, 'Pad').ref, { kind: 'swipe', direction: 'left' }, testCall());
-
-    const { from, to } = swipeWithin({ x: 105, y: 1050, width: 630, height: 263 }, 'left', undefined);
-    expect(h.fake.lastArgs('interactions.swipe')).toMatchObject({ from, to });
-  });
-
-  it('words a swipe agent-device refused as out of bounds in the dp it converted, without its own coordinateUnit setting', async () => {
-    const h = harness({ platform: 'android', settle: false, transition: 0 });
-    await openHandle(h);
-    h.fake.respond('capture.snapshot', () => screen(1080, 2400, 2.625, []));
-    await h.handle.observe!({}, operation());
-    // agent-device checks the path in physical pixels and words the refusal in
-    // them, then converts only the details to dp.
-    h.fake.respond('interactions.swipe', () => {
-      throw new AppError('INVALID_ARGS', 'Gesture point (400, 2400) is outside the usable area of the 1080x2400 viewport', {
-        reason: 'GESTURE_TRAJECTORY_OUT_OF_BOUNDS',
-        viewport: { x: 0, y: 0, width: 1080 / 2.625, height: 2400 / 2.625 },
-        sample: { offsetMs: 100, point: { x: 400 / 2.625, y: 2400 / 2.625 } },
-        coordinates: { unit: 'dp', pixelDensity: 2.625 },
-        hint: 'Use the coordinate units snapshot reports: points on Apple platforms, physical pixels on Android (dp under coordinateUnit dp), not screenshot pixels. Move the gesture away from the edge or reduce its translation, scale, or rotation.',
-      });
-    });
-
-    const failure = h.handle.performAt!({ x: 100, y: 200 }, { kind: 'swipeTo', target: { x: 152.38, y: 914 } }, testCall());
-
-    await expect(failure).rejects.toMatchObject({
+    await expect(h.handle.performAt!({ x: 100, y: 200 }, { kind: 'swipeTo', target: { x: 400 / 2.625, y: 2400 / 2.625 } }, call())).rejects.toMatchObject({
       code: 'NOT_ACTIONABLE',
-      message: expect.stringContaining('Gesture point (152.38, 914.29) is outside the usable area of the 411.43x914.29 dp viewport. Hint: Nothing was sent.'),
+      message: `swipeTo at point failed: ${outsideInDp} ${hint}`,
     });
-    await expect(failure).rejects.not.toThrow(/coordinateUnit|1080x2400|\(400, 2400\)/);
   });
 
   it('fails a point action on a device that reports no density as UNSUPPORTED_CAPABILITY that names coordinates: px', async () => {
     const h = harness({ platform: 'android' });
     await openHandle(h);
-    h.fake.respond('interactions.press', () => {
-      throw new AppError('UNSUPPORTED_OPERATION', 'No display density could be read for this request, so its dp coordinates cannot be converted.', {
-        reason: 'coordinate_unit_density_unknown',
-        dispatched: 'no',
-        coordinates: { unit: 'px' },
-        hint: 'This device answered no density read. Send coordinateDensity with the pixelDensity of an earlier coordinates label, or send this request with coordinateUnit native and physical pixels.',
-      });
-    });
+    h.fake.respond('interactions.press', densityUnknown);
 
     const failure = h.handle.performAt!({ x: 100, y: 200 }, { kind: 'tap' }, testCall());
 
-    await expect(failure).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining("mobile({ platform: 'android', coordinates: 'px' })") });
+    await expect(failure).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: namesPixelsOption });
     await expect(failure).rejects.not.toThrow(/coordinateDensity/);
+  });
+
+  /**
+   * A 1080x2400 capture on a device that reports no display density: under dp
+   * agent-device leaves it in physical pixels and labels it px, and the
+   * device's screenshot reports no logical size (`screenshotOf`).
+   */
+  const noDensity = (h: Harness, nodes: readonly RawNode[], keyboard?: { x: number; y: number; width: number; height: number }) => {
+    screenshotOf(h, 1080, 2400);
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [{ ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 1080, height: 2400 } }, ...nodes],
+      viewport: { width: 1080, height: 2400 },
+      appBundleId: ANDROID_APP_PACKAGE,
+      coordinates: { unit: 'px' as const },
+      ...(keyboard === undefined ? {} : { keyboard: { kind: 'visible', frame: keyboard } }),
+    }));
+  };
+  const PAD = { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.Button', label: 'Pad', rect: { x: 105, y: 1050, width: 630, height: 263 } };
+
+  it('fails a locator swipe and a scrollTo on a device that reports no density as UNSUPPORTED_CAPABILITY that names coordinates: px', async () => {
+    const h = harness({ platform: 'android', settle: false, transition: 0 });
+    await openHandle(h);
+    noDensity(h, [PAD]);
+    const snapshot = await h.handle.observe!({}, operation());
+    h.fake.respond('interactions.swipe', densityUnknown);
+
+    await expect(h.handle.perform!(named(snapshot.root, 'Pad').ref, { kind: 'swipe', direction: 'left' }, testCall())).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: namesPixelsOption,
+    });
+    await expect(h.handle.perform!(snapshot.root.ref, { kind: 'scrollTo', edge: 'bottom' }, testCall())).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: namesPixelsOption,
+    });
+  });
+
+  it('measures whether a node is in the viewport of a device that reports no density in physical pixels', async () => {
+    const h = harness({ platform: 'android' });
+    await openHandle(h);
+    noDensity(h, [PAD, { ref: 'e3', index: 2, parentIndex: 0, depth: 1, type: 'android.widget.Button', label: 'Below', rect: { x: 105, y: 2500, width: 630, height: 263 } }]);
+    const measure = async (label: string) => {
+      const [node] = await h.handle.locate!({ kind: 'query', query: { kind: 'text', value: { kind: 'string', value: label, exact: true } } }, operation());
+      return h.handle.measureViewportIntersection!(node!.ref, operation());
+    };
+
+    expect(await measure('Pad')).toEqual({ intersects: true });
+    expect(await measure('Below')).toEqual({ intersects: false });
+  });
+
+  it('fails the drag that dismisses the keyboard on a device that reports no density as UNSUPPORTED_CAPABILITY that names coordinates: px', async () => {
+    const h = harness({ platform: 'android', settle: false, transition: 0 });
+    await openHandle(h);
+    h.fake.respond('command.keyboard', () => {
+      throw new AppError('UNSUPPORTED_OPERATION', 'The keyboard cannot be dismissed automatically');
+    });
+    noDensity(h, [], { x: 0, y: 1500, width: 1080, height: 900 });
+    h.fake.respond('interactions.swipe', densityUnknown);
+
+    await expect(h.surface.dismissKeyboard(testCall().signal, h.surface.inputBudget('keyboard dismiss', testCall()))).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: namesPixelsOption,
+    });
+    expect(h.fake.methods()).toContain('interactions.swipe');
   });
 
   it('leaves out an edge-to-edge navigation bar at a fractional density, and keeps a wide popup that ends a pixel above the edge', async () => {
@@ -988,38 +981,35 @@ describe('Android coordinates', () => {
     expect(names).not.toContain('Back');
   });
 
-  it('shows a refused swipe as agent-device words it, with no keyboard hint', async () => {
-    const h = harness({ platform: 'android', settle: false, transition: 0 });
+  it('shows a refused swipe in physical pixels as agent-device words it, with no keyboard hint', async () => {
+    const h = harness({ platform: 'android', coordinates: 'px', settle: false, transition: 0 });
     await openHandle(h);
-    h.fake.respond('capture.snapshot', () => screen(780, 1688, 2, []));
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [{ ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 780, height: 1688 } }],
+      viewport: { width: 780, height: 1688 },
+      appBundleId: ANDROID_APP_PACKAGE,
+    }));
     await h.handle.observe!({}, operation());
-    // A point below a viewport cut short of the 844 dp screen, the refusal
-    // iOS reads as the keyboard's.
+    // A point below a viewport cut short of the 1688 pixel screen, the
+    // refusal iOS reads as the keyboard's.
     h.fake.respond('interactions.swipe', () => {
-      throw new AppError('INVALID_ARGS', 'Gesture point (200, 600) is outside the usable area of the 390x500 viewport', {
+      throw new AppError('INVALID_ARGS', 'Gesture point (400, 1200) is outside the usable area of the 780x1000 viewport', {
         reason: 'GESTURE_TRAJECTORY_OUT_OF_BOUNDS',
-        viewport: { x: 0, y: 0, width: 390, height: 500 },
-        sample: { offsetMs: 100, point: { x: 200, y: 600 } },
+        viewport: { x: 0, y: 0, width: 780, height: 1000 },
+        sample: { offsetMs: 100, point: { x: 400, y: 1200 } },
       });
     });
     const captures = () => h.fake.methods().filter((method) => method === 'capture.snapshot').length;
     const before = captures();
 
-    const failure = h.handle.performAt!({ x: 100, y: 200 }, { kind: 'swipeTo', target: { x: 200, y: 600 } }, testCall());
+    const failure = h.handle.performAt!({ x: 200, y: 400 }, { kind: 'swipeTo', target: { x: 400, y: 1200 } }, testCall());
 
     await expect(failure).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
-    await expect(failure).rejects.toThrow(/Gesture point \(200, 600\) is outside the usable area of the 390x500 viewport/);
+    await expect(failure).rejects.toThrow(/Gesture point \(400, 1200\) is outside the usable area of the 780x1000 viewport/);
     await expect(failure).rejects.not.toThrow(/pass duration/);
     expect(captures()).toBe(before);
   });
 
-  it('reports a fractional iOS viewport as agent-device reads it', async () => {
-    const h = harness();
-    await openHandle(h);
-    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, viewport: { width: 390.5, height: 844.5 } }));
-
-    expect((await h.handle.observe!({}, operation())).viewport).toEqual({ width: 390.5, height: 844.5 });
-  });
 });
 
 describe('a screen agent-device cannot read yet', () => {
