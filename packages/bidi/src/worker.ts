@@ -84,7 +84,7 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
     const launch = (signal: AbortSignal): Promise<LaunchedBrowser> =>
       launchBrowser({ browser: options.browser, executable, headed: start.headed, args: options.args, env: process.env, timeoutMs: LAUNCH_TIMEOUT_MS, signal });
     const worker = new BidiWorker(options, start.app, start.projectRoot, launch);
-    const browser = await worker.run(() => launch(start.signal));
+    const browser = await worker.run(launch, start.signal);
     if (options.executablePath === undefined && !browser.version.startsWith(pinnedVersion(options.browser).split('.')[0]!)) {
       start.onEvent({ type: 'notice', message: `${options.browser} reports version ${browser.version}` });
     }
@@ -196,9 +196,9 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
     await raceAbort(removals, signal, 'removing the user context').catch(() => undefined);
   }
 
-  /** Launches a browser and follows its events; a browser whose events cannot be followed is closed again. */
-  private async run(launch: () => Promise<LaunchedBrowser>): Promise<LaunchedBrowser> {
-    const browser = await launch();
+  /** Launches a browser and follows its events within `signal`; a browser whose session cannot be initialized is closed again. */
+  private async run(launch: (signal: AbortSignal) => Promise<LaunchedBrowser>, signal: AbortSignal): Promise<LaunchedBrowser> {
+    const browser = await launch(signal);
     // A launch or relaunch that finished after the worker was disposed: its browser is no one's to close but this.
     if (this.disposed) {
       await browser.close();
@@ -206,7 +206,7 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
     }
     this.browser = browser;
     try {
-      await this.follow(browser);
+      await raceAbort(() => this.follow(browser), signal, 'initializing the browser session');
       if (this.disposed) throw invalidState('the worker has closed');
     } catch (cause) {
       this.stopFollowing();
@@ -234,7 +234,7 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
       // The user contexts of the browser that went away went with it.
       this.unremoved.clear();
       // The launch has its own timeout, and this bounds it as a whole.
-      await this.run(() => this.launch(AbortSignal.any([this.closing.signal, AbortSignal.timeout(LAUNCH_TIMEOUT_MS * 2)])));
+      await this.run(this.launch, AbortSignal.any([this.closing.signal, AbortSignal.timeout(LAUNCH_TIMEOUT_MS * 2)]));
     })().finally(() => {
       this.relaunching = undefined;
     });

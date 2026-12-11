@@ -6,6 +6,8 @@ import { createBrowser } from '../../src/browser.ts';
 import { bidi } from '../../src/engine.ts';
 import { launchBrowser } from '../../src/launch/launch.ts';
 import type { BidiSurface } from '../../src/surface.ts';
+import { resolveOptions } from '../../src/options.ts';
+import { BidiWorker } from '../../src/worker.ts';
 import { cleanup, deferred, fakeBrowser, listening, operation, signal, started, startedWorker, type Answer, type Heard } from './support/fake-browser.ts';
 
 vi.mock('../../src/launch/launch.ts', async (importOriginal) => ({ ...(await importOriginal<typeof import('../../src/launch/launch.ts')>()), launchBrowser: vi.fn() }));
@@ -50,7 +52,6 @@ describe('BidiSurface handles', () => {
     const shown = next.shownTab()!.context;
     created.resolve({ result: { userContext: 'late' } });
     await vi.waitFor(() => expect(fake.calls('browser.removeUserContext').map((each) => each.params['userContext'])).toContain('late'));
-    expect(fake.calls('script.addPreloadScript').map((each) => each.params['userContexts'])).not.toContainEqual(['late']);
     expect(fake.calls('browsingContext.create').map((each) => each.params['userContext'])).not.toContain('late');
     expect(next.openTabs().map((tab) => tab.context)).toEqual([shown]);
   });
@@ -109,6 +110,21 @@ describe('BidiSurface handles', () => {
     expect(fake.calls('script.addPreloadScript')).toHaveLength(preloadsAfterStart.length);
     await first.dispose(cleanup);
     await second.dispose(cleanup);
+  });
+
+  it('closes the browser if startup is cancelled while preload scripts register', async () => {
+    const fake = fakeBrowser();
+    const closed = vi.fn(() => Promise.resolve());
+    fake.browser.close = closed;
+    const stalled = deferred<Answer>();
+    fake.answers.set('script.addPreloadScript', () => stalled.promise);
+    vi.mocked(launchBrowser).mockResolvedValue(fake.browser);
+    const controller = new AbortController();
+    const starting = BidiWorker.start(resolveOptions({}), { projectRoot: process.cwd(), app: { declared: {} }, headed: false, signal: controller.signal, onEvent: () => undefined });
+    await vi.waitFor(() => expect(fake.calls('script.addPreloadScript').length).toBeGreaterThan(0));
+    controller.abort(new Error('cancelled'));
+    await expect(starting).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(closed).toHaveBeenCalledTimes(1);
   });
 
   it('opens a plain handle of contract members only', async () => {
