@@ -69,6 +69,7 @@ interface Origin {
 
 interface Pending {
   readonly download: BrowserDownload;
+  readonly dir: string | undefined;
   readonly settle: (outcome: { readonly file: string } | { readonly failure: Error }) => void;
 }
 
@@ -106,7 +107,7 @@ export class DownloadTracker {
     // A download nobody waits for must not reject unheard.
     finished.catch(() => undefined);
     const download: BrowserDownload = { id: info.download, context: info.context, suggestedFilename: info.suggestedFilename, finished };
-    this.pending.set(info.download, { download, settle });
+    this.pending.set(info.download, { download, dir: this.dir, settle });
     for (const watcher of this.watchers) watcher(download);
   }
 
@@ -119,7 +120,7 @@ export class DownloadTracker {
       entry.settle({ failure: new EngineError('ENGINE_FAILURE', `download failed: the browser canceled ${JSON.stringify(entry.download.suggestedFilename)}`, { retryable: false }) });
       return;
     }
-    const file = info.filepath ?? safeFallbackPath(this.dir, entry.download.suggestedFilename);
+    const file = info.filepath ?? safeFallbackPath(entry.dir, entry.download.suggestedFilename);
     if (file === undefined) entry.settle({ failure: new EngineError('ENGINE_FAILURE', 'download failed: the browser named no file it saved', { retryable: false }) });
     else entry.settle({ file });
   }
