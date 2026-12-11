@@ -7,12 +7,14 @@
  *
  * The types here cross between two copies of this package, when a project
  * installs `@e2e-dev/core` beside `e2e`: plain data and functions only.
+ * Both copies are one version (`internal/realm-slot.ts`), so every member is
+ * there on both sides.
  */
 
 import path from 'node:path';
 import { redactSerializedError } from '../internal/errors.ts';
 import { projectRelativePath, type SourceLocation } from '../internal/source.ts';
-import type { SessionRecording, SessionRecordingLink, SessionScreenshot, SessionVideo } from './records.ts';
+import type { SessionDownload, SessionRecording, SessionRecordingLink, SessionScreenshot, SessionVideo } from './records.ts';
 import type { StepProgress, StepProgressFact, StepRecord, StepRecorder } from './steps.ts';
 
 /** What a session offers the attempt it joins. */
@@ -36,7 +38,7 @@ export interface GuestHost {
   release(): void;
 }
 
-/** Where a joined session's steps, videos, and screenshots go. */
+/** Where a joined session's steps, videos, screenshots, and downloads go. */
 export interface GuestSteps {
   /** Takes one progress notification of the session's own recorder, with its record of the step. */
   progress(progress: StepProgress, record: StepRecord): void;
@@ -49,24 +51,19 @@ export interface GuestSteps {
   /**
    * Takes a screenshot the session captured. Resolves once the attempt holds
    * its own copy of the file: the session's host removes the original when it
-   * closes. Optional, since the attempt offering the seat may come from
-   * another installed copy of the package.
+   * closes.
    */
-  screenshot?(capture: SessionScreenshot): Promise<void>;
-  /** Takes a recording `app.startRecording` made in the session, as `screenshot` takes a screenshot; optional for the same reason. */
-  recording?(capture: SessionRecording): Promise<void>;
-  /**
-   * Takes a recording `app.startRecording` made in the session that a hosted
-   * service keeps, whatever the test's `video` says. Optional, since the
-   * attempt offering the seat may come from a copy of the package that
-   * takes only files.
-   */
-  recordingLink?(link: SessionRecordingLink): Promise<void>;
+  screenshot(capture: SessionScreenshot): Promise<void>;
+  /** Takes a recording `app.startRecording` made in the session, as `screenshot` takes a screenshot. */
+  recording(capture: SessionRecording): Promise<void>;
+  /** Takes a file the app downloaded in the session, as `screenshot` takes a screenshot. */
+  download(capture: SessionDownload): Promise<void>;
+  /** Takes a recording `app.startRecording` made in the session that a hosted service keeps, whatever the test's `video` says. */
+  recordingLink(link: SessionRecordingLink): Promise<void>;
   /**
    * Says a check passed on the session: the step at `index` of the session's
    * own record confirms what every session of the test did before it. Read
-   * only for a context the attempt made itself (`made-contexts.ts`), with
-   * the attempt's own copy of the package, so it is always there.
+   * only for a context the attempt made itself (`made-contexts.ts`).
    */
   verified(index: number): void;
   /** Where the session's step at `index` of its own record stands in the test's record; undefined for one never told here. Read as `verified` is. */
@@ -90,17 +87,15 @@ export interface GuestSeat<Opened, Taken> {
   /**
    * Gives the seat back after the opening failed and its rejection reached
    * the caller: nothing was opened, so nothing of it is left running in the
-   * test. Optional, since the attempt offering the seat may come from
-   * another installed copy of the package.
+   * test.
    */
-  release?(): void;
+  release(): void;
   /**
    * Hands over the opening itself, which settles once everything it started
    * is ended: an opening the attempt cancels goes on closing what it had
-   * opened, and the attempt waits for that before it ends. Optional as
-   * `release` is.
+   * opened, and the attempt waits for that before it ends.
    */
-  wait?(opening: Promise<unknown>): void;
+  wait(opening: Promise<unknown>): void;
 }
 
 /** A context `context.create()` makes, as the attempt seats its session. */
@@ -183,7 +178,7 @@ export interface GuestMirror {
   verified(index: number): void;
   /** See `GuestSteps.placed`. */
   placed(index: number): number | undefined;
-  /** The mirrored step currently running for the session's own step id, if any. */
+  /** The mirrored step for the session's own step id, if any: one that ended too, so a late artifact (a download) still attaches to it. */
   step(sessionStepId: string | undefined): GuestRecord | undefined;
   /** Ends the mirror: a step still running is told as cancelled, and what the session reports next is dropped. */
   cut(): void;
@@ -202,6 +197,8 @@ export function mirrorGuestSteps(steps: StepRecorder, actor: string, root: strin
   const running = new Map<string, { readonly filed: GuestRecord; readonly startedMs: number }>();
   /** The session's steps told here, by their index in its own record. */
   const filedAt = new Map<number, GuestRecord>();
+  /** Every mirrored step by its session step id, kept past end so late async artifacts (downloads) still attach. */
+  const filedById = new Map<string, GuestRecord>();
   const redact = (text: string): string => steps.redactText(text);
   /** A line of the session's, read against the test's project root; nothing when it lies outside it. */
   const relocated = (source: SourceLocation | undefined): SourceLocation | undefined => {
@@ -234,6 +231,7 @@ export function mirrorGuestSteps(steps: StepRecorder, actor: string, root: strin
         const filed = steps.guest({ kind: progress.kind, api: progress.api, label: progress.label, actor, source: relocated(record.source) });
         running.set(record.id, { filed, startedMs: Date.now() });
         filedAt.set(record.index, filed);
+        filedById.set(record.id, filed);
         return;
       }
       const step = running.get(record.id);
@@ -256,7 +254,7 @@ export function mirrorGuestSteps(steps: StepRecorder, actor: string, root: strin
       if (!cut) filedAt.get(index)?.verified();
     },
     placed: (index) => filedAt.get(index)?.index,
-    step: (sessionStepId) => (sessionStepId === undefined ? undefined : running.get(sessionStepId)?.filed),
+    step: (sessionStepId) => (sessionStepId === undefined ? undefined : filedById.get(sessionStepId)),
     cut: () => {
       cut = true;
       for (const { filed, startedMs } of running.values()) filed.end({ status: 'cancelled', durationMs: Date.now() - startedMs });

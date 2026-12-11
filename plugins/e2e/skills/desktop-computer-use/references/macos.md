@@ -71,6 +71,9 @@ open_session {engine: {package: "@e2e-dev/desktop", options: {attach: true}}, ap
 - The arrow keys, alone or with `Shift` or `ControlOrMeta`, move the cursor
   and select text, in the background too.
 - The menu bar is not in the tree. Trigger a menu item by its key shortcut.
+- A row scrolled out of its list reads as hidden and empty: `getByText` and
+  `getByTestId` don't find text or a control inside it until it is on
+  screen. Scroll it into view, or sort or search the list, to read it.
 - Some apps draw which option is chosen but do not tell the tree. In System
   Settings > Displays, the resolution options are buttons, and none shows
   `[selected]`, `[checked]`, or a value; `isChecked` fails on them. Do not
@@ -82,7 +85,7 @@ open_session {engine: {package: "@e2e-dev/desktop", options: {attach: true}}, ap
   document, often to iCloud Drive (`~/Library/Mobile Documents/`), while it
   is open. To discard a document you made, close its window, found by the
   title the tree shows, before `close_session`:
-  `(await desktop.window({ title: 'Untitled' })).close()` in `run_code`, or
+  `(await context.waitForScreen({ title: 'Untitled' })).close()` in `run_code`, or
   `ControlOrMeta+w` in a headed session with that window in front. Never
   close a window you did not open. Answer a sheet that asks to save with its
   don't-save or delete button. A document still open at
