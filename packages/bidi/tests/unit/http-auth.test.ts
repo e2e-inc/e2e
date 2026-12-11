@@ -80,10 +80,33 @@ describe('credential options', () => {
     [{ headers: { 'x-preview': '€ token' } }, 'bidi({ headers }) header "x-preview" must hold only Latin-1 characters; encode other text, such as with encodeURIComponent'],
     [{ headers: { 'x-preview': '😀' } }, 'bidi({ headers }) header "x-preview" must hold only Latin-1 characters; encode other text, such as with encodeURIComponent'],
     [{ basicAuth: { username: 'a', password: 'p' } }, "bidi({ basicAuth }) moved to the target's app: app: { url, basicAuth: { username, password } }"],
-    [{ headers: {}, credentialOrigins: ['https://a.example/path'] }, 'bidi({ credentialOrigins })[0] must be an origin such as "https://preview.example.com": an http or https URL with no path, query, or fragment, got "https://a.example/path"'],
-    [{ headers: {}, credentialOrigins: ['https://*.example'] }, 'bidi({ credentialOrigins })[0] must be an exact origin, got "https://*.example": a wildcard matches no request, so list each origin'],
+    [{ headers: {}, credentialOrigins: ['https://a.example/path'] }, 'bidi({ credentialOrigins })[0] must be an origin such as "https://preview.example.com": an http or https URL with no credentials, path, query, or fragment'],
+    [{ headers: {}, credentialOrigins: ['https://*.example'] }, 'bidi({ credentialOrigins })[0] must be an exact origin without wildcards: a wildcard matches no request, so list each origin'],
+    [{ headers: {}, credentialOrigins: ['https://a.example:0'] }, 'bidi({ credentialOrigins })[0] must name the port requests use: port 0 matches no request'],
+    [{ headers: {}, credentialOrigins: ['https://user:s3cr3t@a.example'] }, 'bidi({ credentialOrigins })[0] must not include URL credentials; use app.basicAuth instead'],
   ])('refuses %j', (options, message) => {
     expect(() => resolveOptions(options as BidiOptions)).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message }));
+  });
+
+  it('never echoes raw credentialOrigins URLs (including userinfo passwords) across validation failures', () => {
+    for (const bad of [
+      'https://user:s3cr3t@a.example',
+      'https://user:s3cr3t@a.example/path',
+      'https://user:s3cr3t@*.example',
+      'https://user:s3cr3t@a.example:0',
+      'http://user:s3cr3t@:bad',
+    ]) {
+      let caught: unknown;
+      try {
+        resolveOptions({ headers: {}, credentialOrigins: [bad] });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toMatchObject({ code: 'INVALID_CONFIG' });
+      expect((caught as Error).message).toContain('bidi({ credentialOrigins })[0]');
+      expect((caught as Error).message).not.toContain('s3cr3t');
+      expect((caught as Error).message).not.toContain(bad);
+    }
   });
 
   it('requires headers or app.basicAuth for credentialOrigins, and refuses fileApp beside either', () => {

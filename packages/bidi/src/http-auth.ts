@@ -126,18 +126,19 @@ function headerProblem(name: string, value: unknown): string | undefined {
  * fragment (a trailing `/` allowed), no `*` in the host, and not port 0.
  */
 function originProblem(value: unknown): string | undefined {
-  const expected = 'must be an origin such as "https://preview.example.com": an http or https URL with no path, query, or fragment';
+  const expected = 'must be an origin such as "https://preview.example.com": an http or https URL with no credentials, path, query, or fragment';
   if (typeof value !== 'string') return `${expected}, got ${typeof value}`;
   let url: URL;
   try {
     url = new URL(value);
   } catch {
-    return `${expected}, got "${value}"`;
+    return `${expected}, got an invalid URL`;
   }
-  if (url.hostname.includes('*')) return `must be an exact origin, got "${value}": a wildcard matches no request, so list each origin`;
-  if (url.port === '0') return `must name the port requests use, got "${value}": port 0 matches no request`;
-  const bare = url.username === '' && url.password === '' && url.pathname === '/' && url.search === '' && url.hash === '' && !value.endsWith('?') && !value.endsWith('#');
-  return (url.protocol === 'http:' || url.protocol === 'https:') && bare ? undefined : `${expected}, got "${value}"`;
+  if (url.username !== '' || url.password !== '') return 'must not include URL credentials; use app.basicAuth instead';
+  if (url.hostname.includes('*')) return 'must be an exact origin without wildcards: a wildcard matches no request, so list each origin';
+  if (url.port === '0') return 'must name the port requests use: port 0 matches no request';
+  const bare = url.pathname === '/' && url.search === '' && url.hash === '' && !value.endsWith('?') && !value.endsWith('#');
+  return (url.protocol === 'http:' || url.protocol === 'https:') && bare ? undefined : expected;
 }
 
 /** The origin of `url` as `URL.origin` serializes it, or undefined when it does not parse. */
