@@ -713,9 +713,23 @@ await context.reload();
 await context.back({ timeout: 10_000 });
 ```
 
+`back` and `forward` fail when the tab has no page in that direction, and the
+tab stays on the same page. `app.back()` and the agent's `back` do the same.
+Available from `@e2e-dev/web` 0.18.0. Earlier releases resolve without moving.
+On Firefox and WebKit, a call with nowhere to go can still resolve if the page
+navigates itself during the call, such as a router calling `replaceState`. On
+Chromium, only a navigation by the page that removes the forward entry as
+the move starts, such as `pushState`, can do that.
+
+In Chromium and WebKit, a tab that the engine opens starts on `about:blank` and
+keeps it as the first history entry when `goto()` or `app.open()` loads a page.
+Calling `back` from that first page goes to `about:blank`. A tab that opens
+straight to a URL, from a `target="_blank"` link or `window.open(url)`, has no
+`about:blank` entry.
+
 | Throws | When |
 | --- | --- |
-| `ACTION_FAILED` | The navigation failed. |
+| `ACTION_FAILED` | The navigation failed, or `back` or `forward` has no page to go to. |
 
 #### `url`, `title`
 
