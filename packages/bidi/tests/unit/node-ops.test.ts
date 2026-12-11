@@ -355,8 +355,11 @@ class FakeLabel extends FakeBox {
 
 /** A link over two lines: its first line holds still while the second grows, which only the bounding rect shows. */
 class FakeWrappedLink extends FakeBox {
-  override getClientRects(): { left: number; top: number; right: number; bottom: number; width: number; height: number }[] {
-    return [{ left: 0, top: 0, right: 100, bottom: 20, width: 100, height: 20 }];
+  line = { x: 0, y: 0, width: 100, height: 20 };
+
+  override getClientRects(): { x: number; y: number; left: number; top: number; right: number; bottom: number; width: number; height: number }[] {
+    const { x, y, width, height } = this.line;
+    return [{ x, y, left: x, top: y, right: x + width, bottom: y + height, width, height }];
   }
 }
 
@@ -407,6 +410,15 @@ describe('stableBox', () => {
     link.rect = { left: 0, top: 0, width: 100, height: 40 };
     frames(() => {
       link.rect = { ...link.rect, width: link.rect.width + 0.5 };
+    });
+    await expect(nodeOp(asNode(link), 'stableBox', [])).resolves.toMatchObject({ moving: true });
+  });
+
+  it('answers moving when the first line of a wrapped link moves inside a bounding rect that holds still', async () => {
+    const link = new FakeWrappedLink(doc);
+    link.rect = { left: 0, top: 0, width: 100, height: 40 };
+    frames(() => {
+      link.line = { ...link.line, x: link.line.x + 10, width: link.line.width - 10 };
     });
     await expect(nodeOp(asNode(link), 'stableBox', [])).resolves.toMatchObject({ moving: true });
   });

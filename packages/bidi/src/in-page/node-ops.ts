@@ -74,10 +74,11 @@ export interface NodeOps {
    * The box a pointer action aims at: the element's `box`, else, for a
    * checkbox or radio with no box that a label of its own draws, the
    * one-pixel box at that label's centre, which a click reaches the control
-   * through; null when it has neither. `moving` when the bounding rect of the
-   * element, or of that label, differs between two consecutive frames, as in
-   * a transition or animation, or the one picked changed between them. The
-   * box is the second frame's. Reads only: it scrolls nothing.
+   * through; null when it has neither. `moving` when, between two
+   * consecutive frames, the bounding rect of the element or of that label
+   * differs, or the element's `box` does (as when it lays one out, or a
+   * wrapped line moves), as in a transition or animation. The box is the
+   * second frame's. Reads only: it scrolls nothing.
    */
   stableBox(): Promise<{ readonly box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null; readonly moving: boolean }>;
   /**
@@ -466,7 +467,17 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       await frame();
       const after = read();
       if (after === null) return { box: null, moving: false };
-      const moving = before === null || before.left !== after.left || before.top !== after.top || before.width !== after.width || before.height !== after.height;
+      // The box aimed at is compared too: a wrapped link can move its first line while its bounding rect holds.
+      const moving =
+        before === null ||
+        before.left !== after.left ||
+        before.top !== after.top ||
+        before.width !== after.width ||
+        before.height !== after.height ||
+        before.own?.x !== after.own?.x ||
+        before.own?.y !== after.own?.y ||
+        before.own?.width !== after.own?.width ||
+        before.own?.height !== after.own?.height;
       if (after.own !== null) return { box: after.own, moving };
       return { box: { x: Math.round(after.left + after.width / 2) - 0.5, y: Math.round(after.top + after.height / 2) - 0.5, width: 1, height: 1 }, moving };
     },
