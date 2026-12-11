@@ -1766,13 +1766,19 @@ describe('DesktopSurface: keys', () => {
 
   it('drops the text of a Copy that answers after its handle closed, so the next handle cannot paste it', async () => {
     const paste = (fake: FakeDriver) => (last<{ paste?: string }>(fake, 'press') ?? {}).paste;
-    const { surface, fake } = await launched({ press: [{ ...ok({ copied: 'late' }), sleepMs: 300 }, ok({})] });
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const { surface, fake } = await launched({ press: [{ ...ok({ copied: 'late' }), until: held }, ok({})] });
     surface.open({});
     const copy = surface.pressKey('ControlOrMeta+c', operation());
     await surface.close(signal, 5_000);
     surface.open({});
     await surface.restart(operation());
-    await copy.catch(() => undefined);
+    // The Copy answers only now, after the next handle opened.
+    answer();
+    await copy;
     await surface.pressKey('ControlOrMeta+v', operation());
     expect(paste(fake)).toBeUndefined();
   });

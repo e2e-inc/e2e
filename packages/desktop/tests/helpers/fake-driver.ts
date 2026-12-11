@@ -19,6 +19,8 @@ export interface Answer {
   readonly error?: DriverError;
   /** How long the call takes before it answers. */
   readonly sleepMs?: number;
+  /** Holds the answer until this settles, so a test decides when a call ends. */
+  readonly until?: Promise<unknown>;
   /** For `snapshot`: the answer to the same call made with `interactive: true`. */
   readonly interactive?: Answer;
   /** For `screenshot`: writes an opaque black PNG of this size to the call's `path`. */
@@ -252,6 +254,7 @@ export class FakeDriver implements DesktopDriver {
     if (method === 'snapshot' && (args[0] as { interactive: boolean }).interactive && answer.interactive !== undefined) answer = answer.interactive;
     if (answer.writePng !== undefined) writeFileSync((args[0] as { path: string }).path, blackPng(answer.writePng.width, answer.writePng.height));
     if (answer.sleepMs !== undefined) await new Promise((resolve) => setTimeout(resolve, answer.sleepMs));
+    if (answer.until !== undefined) await answer.until;
     return (answer.ok ? { ok: true, data: answer.data } : { ok: false, error: answer.error ?? { code: 'INTERNAL', message: 'failed' } }) as Envelope<T>;
   }
 }
