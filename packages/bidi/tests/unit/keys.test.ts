@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { Budget } from '../../src/budget.ts';
 import { hasKey, Keyboard, parseChord } from '../../src/input.ts';
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
 
@@ -186,6 +187,111 @@ describe('Keyboard keys', () => {
       'rawKeyDown - NumpadSubtract',
       'keyUp - NumpadSubtract',
     ]);
+  });
+
+  it('dispatches no CDP key when the budget expires while getSession is pending', async () => {
+    let receive: (message: string) => void = () => undefined;
+    let resolveSession: () => void = () => undefined;
+    const sent: { method: string; params: Record<string, unknown> }[] = [];
+    const transport: BidiTransport = {
+      send: (message) => {
+        const { id, method, params } = JSON.parse(message) as { id: number; method: string; params: Record<string, unknown> };
+        sent.push({ method, params });
+        if (method === 'goog:cdp.getSession') {
+          resolveSession = () => receive(JSON.stringify({ type: 'success', id, result: { session: 's1' } }));
+          return;
+        }
+        queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result: {} })));
+      },
+      onMessage: (handler) => {
+        receive = handler;
+      },
+      onClose: () => undefined,
+      close: () => undefined,
+    };
+    const keys = new Keyboard(new BidiConnection(transport), () => 'context');
+    const budget = new Budget({ signal: new AbortController().signal, timeoutMs: 25, origin: 'test' }, 'keyboard.press');
+    await expect(budget.run(() => budget.send(() => keys.press('F13')))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    resolveSession();
+    for (let tick = 0; tick < 5; tick += 1) await Promise.resolve();
+    expect(sent.map((each) => each.method)).toEqual(['goog:cdp.getSession']);
+  });
+
+  it('still releases a CDP key that went down when the budget expires before its keyUp', async () => {
+    let receive: (message: string) => void = () => undefined;
+    let releaseUpSession: () => void = () => undefined;
+    let sessionCalls = 0;
+    const dispatched: string[] = [];
+    const transport: BidiTransport = {
+      send: (message) => {
+        const { id, method, params } = JSON.parse(message) as { id: number; method: string; params: Record<string, unknown> };
+        if (method === 'goog:cdp.getSession') {
+          sessionCalls += 1;
+          if (sessionCalls === 2) {
+            releaseUpSession = () => receive(JSON.stringify({ type: 'success', id, result: { session: 's1' } }));
+            return;
+          }
+          queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result: { session: 's1' } })));
+          return;
+        }
+        if (method === 'goog:cdp.sendCommand') {
+          const inner = params.params as { type: string; key: string };
+          dispatched.push(`${inner.type} ${inner.key}`);
+        }
+        queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result: {} })));
+      },
+      onMessage: (handler) => {
+        receive = handler;
+      },
+      onClose: () => undefined,
+      close: () => undefined,
+    };
+    const keys = new Keyboard(new BidiConnection(transport), () => 'context');
+    const budget = new Budget({ signal: new AbortController().signal, timeoutMs: 30, origin: 'test' }, 'keyboard.press');
+    await expect(budget.run(() => budget.send(() => keys.press('F13')))).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+    expect(dispatched).toEqual(['rawKeyDown F13']);
+    releaseUpSession();
+    await vi.waitFor(() => expect(dispatched).toEqual(['rawKeyDown F13', 'keyUp F13']));
+  });
+
+  it('keeps CDP ownership when an explicit up times out during getSession so a retry still releases over CDP', async () => {
+    let receive: (message: string) => void = () => undefined;
+    let holdSecondSession = true;
+    let releaseHeldSession: () => void = () => undefined;
+    let sessionCalls = 0;
+    const sent: { method: string; type?: string }[] = [];
+    const transport: BidiTransport = {
+      send: (message) => {
+        const { id, method, params } = JSON.parse(message) as { id: number; method: string; params: Record<string, unknown> };
+        const inner = method === 'goog:cdp.sendCommand' ? (params.params as { type?: string }) : undefined;
+        sent.push({ method, ...(inner?.type === undefined ? {} : { type: inner.type }) });
+        if (method === 'goog:cdp.getSession') {
+          sessionCalls += 1;
+          if (sessionCalls === 2 && holdSecondSession) {
+            holdSecondSession = false;
+            releaseHeldSession = () => receive(JSON.stringify({ type: 'success', id, result: { session: 's1' } }));
+            return;
+          }
+          queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result: { session: 's1' } })));
+          return;
+        }
+        queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result: {} })));
+      },
+      onMessage: (handler) => {
+        receive = handler;
+      },
+      onClose: () => undefined,
+      close: () => undefined,
+    };
+    const keys = new Keyboard(new BidiConnection(transport), () => 'context');
+    await keys.down('F13');
+    const budget = new Budget({ signal: new AbortController().signal, timeoutMs: 25, origin: 'test' }, 'keyboard.up');
+    await expect(budget.run(() => budget.send(() => keys.up('F13')))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    releaseHeldSession();
+    for (let tick = 0; tick < 5; tick += 1) await Promise.resolve();
+    await keys.up('F13');
+    expect(sent.filter((each) => each.method === 'goog:cdp.sendCommand').map((each) => each.type)).toEqual(['rawKeyDown', 'keyUp']);
+    expect(sent.filter((each) => each.method === 'input.performActions')).toEqual([]);
   });
 });
 

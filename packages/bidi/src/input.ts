@@ -7,6 +7,7 @@
 
 import { EngineError, parseKey } from '@e2e-dev/core/engine';
 import { cdpSend } from './cdp.ts';
+import { checkInputWindow, holdInput } from './input-window.ts';
 import { DEVTOOLS_ONLY_KEYS, MAC_EDITING_COMMANDS, VIRTUAL_KEY_CODES } from './mac-editing.ts';
 import type { BidiConnection } from './protocol/connection.ts';
 
@@ -266,8 +267,8 @@ export class Keyboard {
 
   async up(name: string): Promise<void> {
     if (this.devtoolsHeld.has(name)) {
-      this.devtoolsHeld.delete(name);
       await this.devtools('keyUp', name);
+      this.devtoolsHeld.delete(name);
       return;
     }
     const value = this.downValues.get(name) ?? this.valueFor(name);
@@ -280,7 +281,8 @@ export class Keyboard {
   async press(name: string): Promise<void> {
     if (this.devtoolsHeld.has(name)) {
       await this.devtools('rawKeyDown', name, this.editingCommands(name), true);
-      await this.devtools('keyUp', name);
+      // Release cleanup for a key already down runs even if the call's budget expired during keyDown.
+      await this.devtools('keyUp', name, undefined, false, false);
       this.devtoolsHeld.delete(name);
       return;
     }
@@ -335,6 +337,8 @@ export class Keyboard {
       commands = this.editingCommands(name);
       if (commands === undefined) return false;
     }
+    // Held before the first await so a fallback to WebDriver input below restores `sent` after checking the window.
+    const sending = holdInput();
     const repeat = this.devtoolsHeld.has(name);
     try {
       await this.devtools('rawKeyDown', name, commands, repeat);
@@ -342,13 +346,16 @@ export class Keyboard {
       // A browser with no passthrough still gets an editing chord as keys, as it did before; a key only it lacks fails.
       if (commands !== undefined && cause instanceof EngineError && cause.code === 'UNSUPPORTED_CAPABILITY') {
         this.noDevtools = true;
+        checkInputWindow();
+        sending();
         return false;
       }
       throw cause;
     }
-    if (how === 'down') this.devtoolsHeld.add(name);
-    else {
-      await this.devtools('keyUp', name);
+    this.devtoolsHeld.add(name);
+    if (how === 'press') {
+      // Release cleanup for the key that just went down runs even if the call's budget expired meanwhile.
+      await this.devtools('keyUp', name, undefined, false, false);
       this.devtoolsHeld.delete(name);
     }
     return true;
@@ -368,7 +375,7 @@ export class Keyboard {
    * them (`KeyA` is `a`, `A` with Shift held), as Playwright's US layout
    * sends it: given its code as its key, Chromium reports an empty key.
    */
-  private async devtools(type: 'rawKeyDown' | 'keyUp', name: string, commands?: readonly string[], autoRepeat = false): Promise<void> {
+  private async devtools(type: 'rawKeyDown' | 'keyUp', name: string, commands?: readonly string[], autoRepeat = false, guard = true): Promise<void> {
     const code = codeOf(name);
     const typed = own(CODE_KEYS, name) ?? own(NUMPAD_KEYS, name);
     const key = typed === undefined ? name : typed[this.holds('Shift') ? 1 : 0];
@@ -396,6 +403,7 @@ export class Keyboard {
         ...(commands === undefined ? {} : { commands: [...commands] }),
       },
       `the key ${JSON.stringify(name)} has no WebDriver key code; only Chromium presses it, through its DevTools protocol`,
+      guard,
     );
   }
   private async send(actions: KeyAction[]): Promise<void> {

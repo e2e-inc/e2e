@@ -9,6 +9,7 @@
  */
 
 import { unsupported } from './errors.ts';
+import { checkInputWindow, holdInput } from './input-window.ts';
 import { BidiError, type BidiConnection } from './protocol/connection.ts';
 
 /** Whether a failure says the remote end has no such command: Firefox, which has no DevTools passthrough. */
@@ -34,10 +35,25 @@ async function sessionOf(connection: BidiConnection, context: string, why: strin
 /**
  * Sends one DevTools command to the page of a browsing context and resolves
  * with its result. `why` is the `UNSUPPORTED_CAPABILITY` message where the
- * browser has no DevTools passthrough (Firefox).
+ * browser has no DevTools passthrough (Firefox). With `guard` (the default),
+ * rechecks the active input window after `getSession` so a timed-out or
+ * cancelled call never dispatches late input, and holds the input as not yet
+ * sent while `getSession` is pending; pass `false` for release cleanup of
+ * input that already went down.
  */
-export async function cdpSend(connection: BidiConnection, context: string, method: string, params: object, why: string): Promise<unknown> {
+export async function cdpSend(
+  connection: BidiConnection,
+  context: string,
+  method: string,
+  params: object,
+  why: string,
+  guard = true,
+): Promise<unknown> {
+  const sending = guard ? holdInput() : () => undefined;
+  if (guard) checkInputWindow();
   const session = await sessionOf(connection, context, why);
+  if (guard) checkInputWindow();
+  sending();
   try {
     const answer = await connection.sendExtension('goog:cdp.sendCommand', { method, params, ...(session === undefined ? {} : { session }) });
     return typeof answer === 'object' && answer !== null && 'result' in answer ? answer.result : undefined;
