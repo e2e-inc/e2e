@@ -11,4 +11,4 @@ export default defineConfig({
 });
 ```
 
-The default (`{testFilePath}-snapshots/{arg}-{target}-{platform}{ext}`) is unchanged. See [snapshotPathTemplate](https://e2e.com/docs/reference/config#snapshotpathtemplate).
+See [snapshotPathTemplate](https://e2e.com/docs/reference/config#snapshotpathtemplate).

@@ -5,5 +5,3 @@
 ---
 
 Fix `getByRole(role, { expanded: false })` matching non-expandable controls (such as plain buttons) on Electron, desktop, and mobile targets.
-
-Now matches only controls that actually report a collapsed state, aligning with browser role queries.

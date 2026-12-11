@@ -3,7 +3,7 @@
 '@e2e-dev/core': patch
 ---
 
-Add `expect.toHaveScreenshot` in `e2e.config.ts` to configure default screenshot comparison tolerances once.
+Add `expect.toHaveScreenshot` in `e2e.config.ts` to configure default screenshot tolerances (`threshold`, `maxDiffPixels`, `maxDiffPixelRatio`).
 
 ```ts
 export default defineConfig({
@@ -11,4 +11,4 @@ export default defineConfig({
 });
 ```
 
-Accepts `threshold`, `maxDiffPixels`, and `maxDiffPixelRatio`; per-call options override the defaults. See [expect](https://e2e.com/docs/reference/config#expect).
+See [expect](https://e2e.com/docs/reference/config#expect).

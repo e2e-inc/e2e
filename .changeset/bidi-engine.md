@@ -12,4 +12,4 @@ export default defineConfig({
 });
 ```
 
-Downloads SHA-256-verified Chrome for Testing or Firefox builds (or uses `executablePath`), isolates each attempt in a user context, and supports `screen` locators/actions, frames, `agent` steps, masked screenshots, sessions (cookies and `localStorage`), and core `browser` methods (`locator`, `frameLocator`, `evaluate`, keyboard/mouse, cookies, `setViewport`, tabs, `onDialog`, `expect(browser)`). Routes, clock, video, downloads, permissions, and browser providers are not supported yet.
+Supports `screen` locators/actions, frames, `agent` steps, masked screenshots, sessions, and core `browser` methods (`locator`, `frameLocator`, `evaluate`, keyboard/mouse, cookies, `setViewport`, tabs, `onDialog`, `expect(browser)`). Routes, clock, video, downloads, permissions, and browser providers are not supported yet.

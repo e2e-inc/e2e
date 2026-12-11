@@ -7,5 +7,3 @@ Allow `mobile({ device })` and `e2e run --device` to target a physical device by
 ```ts
 mobile({ platform: 'ios', device: '00008030-001A2B3C0E12802E' })
 ```
-
-Disambiguates multiple connected phones of the same model and is validated by `e2e doctor`.

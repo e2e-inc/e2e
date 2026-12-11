@@ -3,7 +3,7 @@
 '@e2e-dev/core': patch
 ---
 
-Add an `expect` config group in `e2e.config.ts` for matcher defaults (`timeout` and `toPass`).
+Add an `expect` config group in `e2e.config.ts` for `timeout` and `toPass` defaults.
 
 ```ts
 export default defineConfig({
@@ -11,4 +11,4 @@ export default defineConfig({
 });
 ```
 
-Top-level `assertionTimeout` and `toPass` still work; setting both spellings throws `INVALID_CONFIG`. See [expect](https://e2e.com/docs/reference/config#expect).
+Top-level `assertionTimeout` and `toPass` still work. See [expect](https://e2e.com/docs/reference/config#expect).

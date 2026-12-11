@@ -3,10 +3,9 @@
 'e2e': patch
 ---
 
-Fix several edge cases in `agent.act` params, scrolling, screenshots, and tool results.
+Fix edge cases in agent `params`, `scroll_to`, `attachScreenshot`, and large tool results.
 
-- Accept shared non-cyclic objects in agent `params` (such as `{ billing: address, shipping: address }`); only real cycles fail.
-- Scope `scroll_to` on a `#n42` container to that list so matching headings elsewhere do not stop scrolling early.
-- Append a numeric suffix in `attachScreenshot` (`evidence-2.png`) instead of overwriting an earlier image with the same label.
-- Truncate object tool results over 16 KiB as JSON with a truncation notice unless `toModelOutput` is set.
-- Avoid splitting emojis when quoting replies for repair, and parse fenced text replies in linear time.
+- Allow shared non-cyclic objects in agent `params` (e.g. `{ billing: address, shipping: address }`).
+- Scope `scroll_to` on a container id (`#n42`) to that list instead of matching text elsewhere on screen.
+- Number duplicate `attachScreenshot` labels (`evidence-2.png`) instead of overwriting earlier images.
+- Truncate object tool results over 16 KiB instead of failing unless `toModelOutput` is set.

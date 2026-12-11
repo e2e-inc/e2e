@@ -5,6 +5,4 @@
 '@e2e-dev/mobile': patch
 ---
 
-Move screenshot decode, resize, encode, and comparison off the main thread onto libuv's thread pool.
-
-Full-page screenshot encoding now blocks the worker event loop for ~3 ms instead of up to ~240 ms, resize runs natively ~30% faster (~2 ms event loop block), and `@e2e-dev/desktop` window detection runs ~10 ms faster on Retina displays.
+Speed up screenshot resize (~30%) and stop full-page screenshot encoding from blocking the worker event loop (~3 ms vs ~240 ms).

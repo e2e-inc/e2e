@@ -5,8 +5,6 @@
 
 Add a `tools` option on `agent.act` to scope `defineTool` tools to a single step.
 
-Pass per-call tools alongside the agent's configured tools without adding them globally:
-
 ```ts
 await agent.act('enter the verification code', {
   tools: { readInbox: defineTool(/* ... */) },

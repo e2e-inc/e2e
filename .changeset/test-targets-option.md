@@ -8,5 +8,3 @@ Add a `targets` option on `test()` and `describe()` to restrict tests to specifi
 ```ts
 test('two users', { targets: ['chromium'] }, async ({ screen }) => { /* ... */ });
 ```
-
-Distinguishes targets that share a platform (such as multiple browsers or viewports). Unmatched targets report `target-unavailable`; undeclared target names fail with `COLLECTION_ERROR`.

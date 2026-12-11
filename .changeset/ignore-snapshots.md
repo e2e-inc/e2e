@@ -11,4 +11,4 @@ export default defineConfig({
 });
 ```
 
-Every `toHaveScreenshot` passes without comparing or writing files (even with `--update-snapshots`). See [ignoreSnapshots](https://e2e.com/docs/reference/config#ignoresnapshots).
+See [ignoreSnapshots](https://e2e.com/docs/reference/config#ignoresnapshots).

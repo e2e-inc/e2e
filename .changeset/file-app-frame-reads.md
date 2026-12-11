@@ -3,6 +3,4 @@
 '@e2e-dev/dom': patch
 ---
 
-Fix `file:` app observations classifying child frames by pre-read URL instead of the document actually read.
-
-Child frames are now read only while blank or `srcdoc`, and observations report the local file that was actually read.
+Fix `file:` app observations reading child frames that navigated away from blank/`srcdoc` or reporting a stale local file location.

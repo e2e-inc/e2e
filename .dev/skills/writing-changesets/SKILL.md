@@ -50,17 +50,16 @@ Enforced by `scripts/check-changeset-bumps.ts` in `pnpm check`:
 3. **Name the exact surface in backticks up front** - the function, option,
    CLI flag, error code, or package - so a reader scanning a long release
    knows in one second whether it affects them.
-4. **Describe user impact, not implementation.** Say what broke for users
-   or what they can now do, not which internal helper or check moved.
-5. **Show code for new APIs and breaking changes.**
-   - New API, option, or CLI flag: add a 3-8 line usage snippet below a
-     blank line.
-   - Breaking change: add a `diff` (or `// Before` / `// After`) migration
-     snippet. When a default changes, show how to keep the previous
-     behavior.
-6. **Link to docs instead of dumping reference edge cases.** Put exhaustive
-   rules and corner cases in `docs/reference/` and link there
-   (`See [option](https://e2e.com/docs/...)`).
+4. **Say only what changed in the API or user-observable behavior.** Never
+   explain how it works inside, defensive checks, validation edge cases, or
+   internal error paths - those belong in `docs/reference/` or the PR body,
+   never the changelog.
+5. **Keep it short.**
+   - Bug fix: **1 sentence** (2 max if a workaround or error code helps).
+   - New feature: **1 sentence** + 3-8 line usage snippet + docs link.
+   - Breaking change: **1 sentence** + `diff` migration snippet (and how to
+     keep the old default when a default changes).
+6. **Link to docs for the full rules** (`See [option](https://e2e.com/docs/...)`).
 7. **Headings start at `####`.** Never use `##` or `###` inside a
    changeset (Changesets uses those for version and bump headings).
 8. **Plain prose, no em or en dashes.** Run the same
@@ -177,6 +176,6 @@ Flag as **Should fix** when a PR's changeset has any of these:
   example or migration `diff`.
 - Bundles unrelated packages together or attaches a `**Breaking:**` note to
   a package that did not break.
-- Dumps internal implementation details or exhaustive edge cases that
-  belong in `docs/reference/`.
+- Dumps internal implementation details, defensive checks, validation edge
+  cases, or spec-style bullet lists that belong in `docs/reference/`.
 - Uses `##` or `###` headings inside the changeset body.

@@ -2,10 +2,8 @@
 '@e2e-dev/mobile': patch
 ---
 
-Add `device.setLocale(locale)` to switch device language and region via a BCP 47 tag (such as `'fr-FR'` or `'zh-Hans-CN'`) on iOS simulators and Android 8.0+.
+Add `context.setLocale(locale)` (`device.setLocale`) to set language and region via BCP 47 tag on iOS simulators and Android 8.0+, restoring the previous locale after the test.
 
 ```ts
 await context.setLocale('fr-FR');
 ```
-
-Automatically restores the device's original locale when the test ends.

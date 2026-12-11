@@ -14,4 +14,4 @@ agents: {
 }
 ```
 
-Authenticate with `devin auth login` (or `WINDSURF_API_KEY`) and `agy acp --login`. Also adds stdio MCP fallback when an ACP agent lacks HTTP MCP support, scopes tool approval to the session, and redacts `WINDSURF_API_KEY` and `GEMINI_API_KEY`.
+Also redacts `WINDSURF_API_KEY` and `GEMINI_API_KEY`.
