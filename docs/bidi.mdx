@@ -133,6 +133,11 @@ See [Authentication](/authentication).
   scheme), and hosted browser providers
 - An HTML drag starts in the page: the drag events it fires aren't trusted,
   so an app that checks `event.isTrusted` on them ignores the drop
+- Playwright selector engines and pseudo-classes that throw
+  `UNSUPPORTED_CAPABILITY`: `role=`, `aria-ref=`, `aria-template=`, layout
+  selectors (`left-of=`, `right-of=`, `above=`, `below=`, `near=`, and their
+  pseudo-classes), `internal:role=`, `internal:label=`, `internal:attr=`,
+  `internal:testid=`, `internal:control=`, `:light()`, and `:nth-match()`
 
 ### On Firefox
 
