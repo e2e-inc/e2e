@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { CI_IDS } from '../../src/cli/init/choices.ts';
 import {
+  bidiBrowsersInConfig,
   CI_SERVICES,
   ciJobs,
   withoutJobNotices,
@@ -194,6 +195,14 @@ describe('renderGithubWorkflow', () => {
     expect(renderGithubWorkflow({ ...base, browserEngines: [] })).toBe(renderGithubWorkflow(base));
   });
 
+  it('installs Firefox (or both BiDi browsers) when bidiBrowsers names them', () => {
+    const firefox = githubJob(renderGithubWorkflow({ ...base, browserEngines: ['bidi'], bidiBrowsers: ['firefox'] }));
+    expect(firefox.step('Install browsers')['run']).toBe('npx e2e-bidi install firefox --with-deps');
+    expect(firefox.uses('actions/cache')!['with']).toEqual({ path: '~/.cache/e2e-bidi', key: "e2e-bidi-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}" });
+    const both = githubJob(renderGithubWorkflow({ ...base, manager: 'pnpm', browserEngines: ['bidi'], bidiBrowsers: ['firefox', 'chromium'] }));
+    expect(both.step('Install browsers')['run']).toBe('pnpm exec e2e-bidi install chromium firefox --with-deps --only-shell');
+  });
+
   it('keeps a folder name with a space as one value', () => {
     expect(githubJob(renderGithubWorkflow({ ...base, projectDir: 'my app', installDir: 'my app' })).job['defaults']).toEqual({ run: { 'working-directory': 'my app' } });
   });
@@ -314,6 +323,15 @@ describe('renderGitlabPipeline', () => {
     const both = (parse(renderGitlabPipeline({ ...base, browserEngines: ['web', 'bidi'] })) as Record<string, Node>)['e2e-web']!;
     expect(both['variables']).toEqual({ PLAYWRIGHT_BROWSERS_PATH: '$CI_PROJECT_DIR/.cache/ms-playwright', E2E_BIDI_BROWSERS_PATH: '$CI_PROJECT_DIR/.cache/e2e-bidi' });
     expect((both['cache'] as Node)['paths']).toEqual(['.cache/ms-playwright/', '.cache/e2e-bidi/', '.npm/']);
+  });
+
+  it('installs Firefox (or both BiDi browsers) in GitLab CI when bidiBrowsers names them', () => {
+    const firefox = gitlabJob(renderGitlabPipeline({ ...base, browserEngines: ['bidi'], bidiBrowsers: ['firefox'] }));
+    expect(firefox['variables']).toEqual({ E2E_BIDI_BROWSERS_PATH: '$CI_PROJECT_DIR/.cache/e2e-bidi' });
+    expect((firefox['cache'] as Node)['paths']).toEqual(['.cache/e2e-bidi/', '.npm/']);
+    expect(firefox['script']).toEqual(['npm ci --cache .npm --prefer-offline', 'npx e2e-bidi install firefox --with-deps', 'npx e2e run --reporter list,junit']);
+    const both = gitlabJob(renderGitlabPipeline({ ...base, browserEngines: ['bidi'], bidiBrowsers: ['chromium', 'firefox'] }));
+    expect(both['script']).toEqual(['npm ci --cache .npm --prefer-offline', 'npx e2e-bidi install chromium firefox --with-deps --only-shell', 'npx e2e run --reporter list,junit']);
   });
 
   it('renames every job, and what the phone jobs extend, beside a pipeline that has one of the names', () => {
@@ -624,5 +642,22 @@ describe('reading an existing config', () => {
     expect(configRunsScript("      ? { executable: 'npm', args: ['run', 'start:prod'] }", 'start')).toBe(false);
     expect(configRunsScript("      : { executable: 'npm', args: ['run', 'dev'], reuseExisting: true },", 'start')).toBe(false);
     expect(configRunsScript("    // command: { executable: 'npm', args: ['run', 'start'] },", 'start')).toBe(false);
+  });
+
+  it('detects the BiDi browsers an existing config configures, falling back to both when unknown', () => {
+    expect(bidiBrowsersInConfig("import { bidi } from '@e2e-dev/bidi';\nexport default { targets: [{ engine: bidi() }] };\n")).toEqual(['chromium']);
+    expect(bidiBrowsersInConfig("import { bidi } from '@e2e-dev/bidi';\nexport default { targets: [{ engine: bidi({ browser: 'firefox' }) }] };\n")).toEqual(['firefox']);
+    expect(bidiBrowsersInConfig("import { bidi } from '@e2e-dev/bidi';\nexport default { targets: [{ engine: bidi({ viewport: { width: 1280, height: 720 }, browser: \"firefox\" as const }) }] };\n")).toEqual(['firefox']);
+    expect(bidiBrowsersInConfig("import { bidi } from '@e2e-dev/bidi';\nexport default { targets: [{ engine: bidi() }, { engine: bidi({ browser: 'firefox' }) }] };\n")).toEqual(['chromium', 'firefox']);
+    // Commented-out targets do not add browsers.
+    expect(bidiBrowsersInConfig("import { bidi } from '@e2e-dev/bidi';\n// { engine: bidi({ browser: 'firefox' }) }\nexport default { targets: [{ engine: bidi() }] };\n")).toEqual(['chromium']);
+    // Aliased, default, and semicolon-less imports.
+    expect(bidiBrowsersInConfig("import type { E2EConfig } from 'e2e'\nimport { bidi as ff } from '@e2e-dev/bidi'\nexport default { targets: [{ engine: ff({ browser: 'firefox' }) }] }\n")).toEqual(['firefox']);
+    expect(bidiBrowsersInConfig("import bidi from '@e2e-dev/bidi/engine';\nexport default { targets: [{ engine: bidi({ browser: 'firefox' }) }] };\n")).toEqual(['firefox']);
+    // Spread before explicit browser vs dynamic or unknown configs.
+    expect(bidiBrowsersInConfig("import { bidi } from '@e2e-dev/bidi';\nexport default { targets: [{ engine: bidi({ ...common, browser: 'firefox' }) }] };\n")).toEqual(['firefox']);
+    expect(bidiBrowsersInConfig("import { bidi } from '@e2e-dev/bidi';\nexport default { targets: [{ engine: bidi({ browser: process.env.BROWSER }) }] };\n")).toEqual(['chromium', 'firefox']);
+    expect(bidiBrowsersInConfig("import { bidi } from '@e2e-dev/bidi';\nexport default { targets: [{ engine: bidi(sharedOptions) }] };\n")).toEqual(['chromium', 'firefox']);
+    expect(bidiBrowsersInConfig("export default { targets: [{ engine }] };\n")).toEqual(['chromium', 'firefox']);
   });
 });

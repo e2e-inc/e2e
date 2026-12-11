@@ -55,7 +55,9 @@ import {
   GITLAB_PIPELINE,
   posixRelative,
   readNodeMajor,
+  bidiBrowsersInConfig,
   BROWSER_ENGINES,
+  type BidiBrowser,
   type BrowserEngine,
   type CiFile,
   type CiJobs,
@@ -514,6 +516,7 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
       newTargets: engines.map(getEnginePreset).map((preset) => ({ name: preset.targetName ?? preset.platform, platform: preset.platform })),
       // A new config's browser engines are the ones just chosen; an existing config's are the ones its package.json declares.
       browserEngines: BROWSER_ENGINES.filter((engine) => (existingConfig === undefined ? engines.includes(engine) : declaresDependency(manifest, `@e2e-dev/${engine}`))),
+      bidiBrowsers: existingConfigText === undefined ? ['chromium'] : bidiBrowsersInConfig(existingConfigText),
       newStartsApp: scaffold?.startsApp === true,
       webBuild: existingConfigText === undefined ? app?.production?.build : servedBuild(manifest, existingConfigText),
       dependsOn: (name) => declaresDependency(manifest, name),
@@ -631,6 +634,7 @@ function planWorkflow(input: {
   readonly newStartsApp: boolean;
   readonly webBuild: string | undefined;
   readonly browserEngines: readonly BrowserEngine[];
+  readonly bidiBrowsers: readonly BidiBrowser[];
 }): PlannedWorkflow {
   const { cwd, repositoryRoot } = input;
   // A workspace member installs and caches at the workspace root, with the root's manager.
@@ -657,6 +661,7 @@ function planWorkflow(input: {
     jobs: input.jobs,
     ...(input.webBuild === undefined ? {} : { webBuild: input.webBuild }),
     browserEngines: input.browserEngines,
+    bidiBrowsers: input.bidiBrowsers,
     ...(input.jobSuffix === undefined ? {} : { jobSuffix: input.jobSuffix }),
   });
   return {
@@ -709,6 +714,8 @@ async function writePipeline(input: {
   readonly webBuild: string | undefined;
   /** The browser engines whose browsers the web job installs. */
   readonly browserEngines: readonly BrowserEngine[];
+  /** The BiDi browsers the web job installs when `browserEngines` includes `'bidi'`. */
+  readonly bidiBrowsers: readonly BidiBrowser[];
   readonly dependsOn: (name: string) => boolean;
 }): Promise<void> {
   const { service, file, relative, cwd, existingConfigText } = input;
@@ -741,6 +748,7 @@ async function writePipeline(input: {
     newStartsApp: input.newStartsApp,
     webBuild: input.webBuild,
     browserEngines: input.browserEngines,
+    bidiBrowsers: input.bidiBrowsers,
   });
   const absolute = path.join(input.repositoryRoot, file.file);
   mkdirSync(path.dirname(absolute), { recursive: true });

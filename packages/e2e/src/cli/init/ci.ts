@@ -198,6 +198,8 @@ export interface WorkflowContext {
   readonly jobSuffix?: string;
   /** The browser engines whose browsers the web job installs; `['web']`, the template's, when absent or empty. */
   readonly browserEngines?: readonly BrowserEngine[];
+  /** The browsers `@e2e-dev/bidi` installs in the web job; `['chromium']` when absent or empty. */
+  readonly bidiBrowsers?: readonly BidiBrowser[];
 }
 
 /** A browser engine with its own browser install: Playwright's builds for `@e2e-dev/web`, the pinned BiDi builds for `@e2e-dev/bidi`. */
@@ -206,34 +208,46 @@ export type BrowserEngine = 'web' | 'bidi';
 /** Every browser engine, in the order the web job installs their browsers. */
 export const BROWSER_ENGINES: readonly BrowserEngine[] = ['web', 'bidi'];
 
+/** A browser `@e2e-dev/bidi` installs a pinned build of. */
+export type BidiBrowser = 'chromium' | 'firefox';
+
+/** Every BiDi browser, in the order CI commands install them. */
+const BIDI_BROWSERS: readonly BidiBrowser[] = ['chromium', 'firefox'];
+
 /**
- * How the web job installs and caches one engine's browsers: its command, the
- * cache directory on a GitHub runner and the cache key's prefix, and on GitLab
- * the variable that moves the cache into the project, where GitLab caches it.
- * The headless CI run takes Chromium's headless shell alone.
+ * How the web job caches one engine's browsers: the cache directory on a
+ * GitHub runner and the cache key's prefix, and on GitLab the variable that
+ * moves the cache into the project, where GitLab caches it.
  */
 const BROWSER_INSTALLS: Readonly<Record<BrowserEngine, {
-  readonly command: string;
   readonly githubCache: string;
   readonly key: string;
   readonly gitlabVariable: string;
   readonly gitlabCache: string;
 }>> = {
   web: {
-    command: 'npx e2e-web install chromium --with-deps',
     githubCache: '~/.cache/ms-playwright',
     key: 'playwright',
     gitlabVariable: 'PLAYWRIGHT_BROWSERS_PATH',
     gitlabCache: '.cache/ms-playwright',
   },
   bidi: {
-    command: 'npx e2e-bidi install chromium --with-deps --only-shell',
     githubCache: '~/.cache/e2e-bidi',
     key: 'e2e-bidi',
     gitlabVariable: 'E2E_BIDI_BROWSERS_PATH',
     gitlabCache: '.cache/e2e-bidi',
   },
 };
+
+/** The template `npx ...` command that installs `engine`'s browsers and Linux system dependencies. */
+function browserInstallCommand(engine: BrowserEngine, context: WorkflowContext): string {
+  if (engine === 'web') return 'npx e2e-web install chromium --with-deps';
+  const named = BIDI_BROWSERS.filter((browser) => context.bidiBrowsers?.includes(browser) === true);
+  const selected: readonly BidiBrowser[] = named.length === 0 ? ['chromium'] : named;
+  // `--only-shell` skips full Chrome for headless CI; Firefox has one build and no headless shell.
+  const onlyShell = selected.includes('chromium') ? ' --only-shell' : '';
+  return `npx e2e-bidi install ${selected.join(' ')} --with-deps${onlyShell}`;
+}
 
 /** The browser engines the web job installs for, the template's own when the context names none. */
 function browserEngines(context: WorkflowContext): readonly BrowserEngine[] {
@@ -587,7 +601,7 @@ export function renderGithubWorkflow(context: WorkflowContext): string {
     const job = jobs.get('web') as YAMLMap;
     const engines = browserEngines(context);
     const browsers = byName(job, 'Install browsers');
-    const commands = engines.map((engine) => templateCommand(context.manager, BROWSER_INSTALLS[engine].command));
+    const commands = engines.map((engine) => templateCommand(context.manager, browserInstallCommand(engine, context)));
     browsers.set('run', commands.length === 1 ? commands[0] : `${commands.join('\n')}\n`);
     const cacheOptions = findItem((job.get('steps') as YAMLSeq).items, 'uses', (uses) => uses.startsWith('actions/cache@')).get('with') as YAMLMap;
     const cachePaths = engines.map((engine) => BROWSER_INSTALLS[engine].githubCache);
@@ -723,7 +737,7 @@ export function renderGitlabPipeline(context: WorkflowContext): string {
       ...cd(installDir),
       ...gitlabInstall(context),
       ...(installDir === projectDir ? [] : projectDir === '' ? ['cd "$CI_PROJECT_DIR"'] : cd(projectDir)),
-      ...engines.map((engine) => templateCommand(manager, BROWSER_INSTALLS[engine].command)),
+      ...engines.map((engine) => templateCommand(manager, browserInstallCommand(engine, context))),
       ...(context.webBuild === undefined ? [] : [runScriptCommand(manager, context.webBuild)]),
       templateCommand(manager, run!.value, context.jobs.web),
     ]));
@@ -859,4 +873,187 @@ export function configRunsScript(config: string, script: string): boolean {
   const name = script.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
   const pattern = new RegExp(`args\\s*:\\s*\\[\\s*(['"\`])run\\1\\s*,\\s*(['"\`])${name}\\2`, 'u');
   return config.split('\n').some((line) => !line.trimStart().startsWith('//') && pattern.test(line));
+}
+
+/** Removes JS/TS line and block comments while keeping string literals intact. */
+function stripJsComments(source: string): string {
+  let out = '';
+  for (let i = 0; i < source.length; ) {
+    const ch = source[i]!;
+    if (ch === "'" || ch === '"' || ch === '`') {
+      out += ch;
+      i++;
+      while (i < source.length) {
+        const current = source[i]!;
+        out += current;
+        i++;
+        if (current === '\\' && i < source.length) {
+          out += source[i]!;
+          i++;
+        } else if (current === ch) {
+          break;
+        }
+      }
+      continue;
+    }
+    if (ch === '/' && source[i + 1] === '/') {
+      i += 2;
+      while (i < source.length && source[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && source[i + 1] === '*') {
+      i += 2;
+      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i++;
+      i += 2;
+      out += ' ';
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+/** Local call expressions bound to `bidi` imported from `@e2e-dev/bidi` or `@e2e-dev/bidi/engine`. */
+function bidiCallees(source: string): string[] {
+  const callees = new Set<string>();
+  for (const match of source.matchAll(/\bimport\s+(?:type\s+)?(?:(\w+)\s*,\s*)?\{([^}]*)\}\s*from\s*['"]@e2e-dev\/bidi(?:\/engine)?['"]/gu)) {
+    if (/^import\s+type\b/u.test(match[0])) continue;
+    if (match[1] !== undefined) callees.add(match[1]);
+    for (const part of match[2]!.split(',')) {
+      const trimmed = part.trim();
+      if (trimmed === '' || /^type\s+/u.test(trimmed)) continue;
+      const named = /^bidi(?:\s+as\s+(\w+))?$/u.exec(trimmed);
+      if (named !== null) callees.add(named[1] ?? 'bidi');
+    }
+  }
+  for (const match of source.matchAll(/\bimport\s+\*\s+as\s+(\w+)\s+from\s*['"]@e2e-dev\/bidi(?:\/engine)?['"]/gu)) {
+    callees.add(`${match[1]!}.bidi`);
+    callees.add(`${match[1]!}.default`);
+  }
+  for (const match of source.matchAll(/\bimport\s+(?!type\b)(\w+)\s+from\s*['"]@e2e-dev\/bidi(?:\/engine)?['"]/gu)) {
+    callees.add(match[1]!);
+  }
+  return [...callees];
+}
+
+/** Advances `index` past a JS string literal starting at `index`, returning the index after its closing quote. */
+function skipString(source: string, index: number): number {
+  const quote = source[index]!;
+  let i = index + 1;
+  while (i < source.length) {
+    const ch = source[i]!;
+    i++;
+    if (ch === '\\' && i < source.length) i++;
+    else if (ch === quote) break;
+  }
+  return i;
+}
+
+/** Returns the index of the closing delimiter matching `source[openIndex]`, or -1 when unbalanced. */
+function matchingClose(source: string, openIndex: number): number {
+  const open = source[openIndex]!;
+  const close = open === '(' ? ')' : open === '{' ? '}' : ']';
+  let depth = 1;
+  for (let i = openIndex + 1; i < source.length; ) {
+    const ch = source[i]!;
+    if (ch === "'" || ch === '"' || ch === '`') {
+      i = skipString(source, i);
+      continue;
+    }
+    if (ch === open) depth++;
+    else if (ch === close) {
+      depth--;
+      if (depth === 0) return i;
+    }
+    i++;
+  }
+  return -1;
+}
+
+/** The raw argument slice of every `<callee>(...)` call in comment-stripped `source`. */
+function findCallArguments(source: string, callee: string): string[] {
+  const escaped = callee.replaceAll(/[.*+?^${}()|[\]\\/]/gu, '\\$&');
+  const pattern = new RegExp(`(?:^|[^.\\w$])(${escaped})\\s*\\(`, 'gu');
+  const results: string[] = [];
+  for (const match of source.matchAll(pattern)) {
+    const openIndex = match.index + match[0].length - 1;
+    const closeIndex = matchingClose(source, openIndex);
+    if (closeIndex !== -1) results.push(source.slice(openIndex + 1, closeIndex));
+  }
+  return results;
+}
+
+/** Splits an object literal interior by top-level commas, respecting nested delimiters and strings. */
+function splitTopLevel(body: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let depth = 0;
+  for (let i = 0; i < body.length; ) {
+    const ch = body[i]!;
+    if (ch === "'" || ch === '"' || ch === '`') {
+      i = skipString(body, i);
+      continue;
+    }
+    if (ch === '(' || ch === '{' || ch === '[') depth++;
+    else if (ch === ')' || ch === '}' || ch === ']') depth--;
+    else if (ch === ',' && depth === 0) {
+      const entry = body.slice(start, i).trim();
+      if (entry !== '') parts.push(entry);
+      start = i + 1;
+    }
+    i++;
+  }
+  const tail = body.slice(start).trim();
+  if (tail !== '') parts.push(tail);
+  return parts;
+}
+
+/** The browser configured by one `bidi(...)` call's argument slice, or `'unknown'` when dynamic. */
+function browserFromCallArgs(args: string): BidiBrowser | 'unknown' {
+  const trimmed = args.trim();
+  if (trimmed === '') return 'chromium';
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}') || matchingClose(trimmed, 0) !== trimmed.length - 1) return 'unknown';
+  let browser: BidiBrowser | 'unknown' | undefined;
+  let hasSpread = false;
+  for (const entry of splitTopLevel(trimmed.slice(1, -1))) {
+    if (entry.startsWith('...')) {
+      hasSpread = true;
+      if (browser !== undefined) browser = 'unknown';
+      continue;
+    }
+    if (entry === 'browser') return 'unknown';
+    const match = /^(?:browser|['"]browser['"])\s*:\s*([\s\S]+)$/u.exec(entry);
+    if (match === null) continue;
+    const value = match[1]!.trim().replace(/\s+as\s+const$/u, '');
+    if (value === "'chromium'" || value === '"chromium"' || value === '`chromium`' || value === 'undefined') browser = 'chromium';
+    else if (value === "'firefox'" || value === '"firefox"' || value === '`firefox`') browser = 'firefox';
+    else return 'unknown';
+  }
+  if (browser !== undefined) return browser;
+  return hasSpread ? 'unknown' : 'chromium';
+}
+
+/**
+ * The BiDi browsers an existing config configures in `bidi(...)` calls.
+ * Returns both browsers when the config does not statically reveal them
+ * (for example, dynamic `browser` values or targets imported from another file)
+ * so CI installs every browser and system library the run may need.
+ */
+export function bidiBrowsersInConfig(config: string): readonly BidiBrowser[] {
+  const clean = stripJsComments(config);
+  const callees = bidiCallees(clean);
+  if (callees.length === 0) return BIDI_BROWSERS;
+  const found = new Set<BidiBrowser>();
+  let calls = 0;
+  for (const callee of callees) {
+    for (const args of findCallArguments(clean, callee)) {
+      calls++;
+      const browser = browserFromCallArgs(args);
+      if (browser === 'unknown') return BIDI_BROWSERS;
+      found.add(browser);
+    }
+  }
+  if (calls === 0) return BIDI_BROWSERS;
+  return BIDI_BROWSERS.filter((browser) => found.has(browser));
 }

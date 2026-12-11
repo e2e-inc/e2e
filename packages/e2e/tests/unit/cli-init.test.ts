@@ -2236,12 +2236,24 @@ export default {
       expect(script).toEqual(expect.arrayContaining(['npx e2e-web install chromium --with-deps', 'npx e2e-bidi install chromium --with-deps --only-shell']));
     });
 
-    it('installs the browsers of the engines an existing config\'s package.json declares', async () => {
+    it('installs both BiDi browsers when an existing config declares @e2e-dev/bidi without revealing its browser', async () => {
       writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ devDependencies: { '@e2e-dev/bidi': '*' } }));
       writeFileSync(path.join(dir, 'e2e.config.ts'), `${WEB_ENGINE}export default { targets: [{ engine }] };\n`);
       await init(dir, { yes: true, ci: 'github-actions' });
-      expect(read(workflow)).toContain('run: npx e2e-bidi install chromium --with-deps --only-shell');
+      expect(read(workflow)).toContain('run: npx e2e-bidi install chromium firefox --with-deps --only-shell');
       expect(read(workflow)).not.toContain('e2e-web install');
+    });
+
+    it('installs Firefox for an existing bidi({ browser: "firefox" }) project across CI presets', async () => {
+      writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ devDependencies: { '@e2e-dev/bidi': '*' } }));
+      writeFileSync(
+        path.join(dir, 'e2e.config.ts'),
+        "import { bidi } from '@e2e-dev/bidi';\nexport default { targets: [{ name: 'firefox', engine: bidi({ browser: 'firefox' }), app: { url: 'http://localhost:3000' } }] };\n",
+      );
+      await init(dir, { yes: true, ci: 'gitlab' });
+      const script = (parseYaml(read('.gitlab-ci.yml')) as Record<string, { script: string[] }>)['e2e-web']!.script;
+      expect(script).toContain('npx e2e-bidi install firefox --with-deps');
+      expect(script).not.toContain('npx e2e-bidi install chromium --with-deps --only-shell');
     });
 
     it('builds an Expo app in the phone jobs', async () => {
