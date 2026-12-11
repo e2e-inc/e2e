@@ -46,8 +46,8 @@ interface Snapshot {
   readonly appBundleId?: string;
 }
 
-function snapshot(platform: Platform): Snapshot {
-  const out = execFileSync(CLI, ['snapshot', '--json', '--force-full', '--session', `e2e-mobile-benchmark-${platform}-0`], {
+function snapshot(session: string): Snapshot {
+  const out = execFileSync(CLI, ['snapshot', '--json', '--force-full', '--session', session], {
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
   });
@@ -58,12 +58,12 @@ function snapshot(platform: Platform): Snapshot {
  * A snapshot of a screen that has come to rest: two in a row with the same
  * types, labels, and values. A screen still pushing in reads half of each.
  */
-async function settledSnapshot(platform: Platform): Promise<Snapshot> {
+async function settledSnapshot(session: string): Promise<Snapshot> {
   const shape = (snap: Snapshot) => JSON.stringify(snap.nodes.map((node) => [node.type, node.label, node.value]));
-  let last = snapshot(platform);
+  let last = snapshot(session);
   for (let attempt = 0; attempt < 6; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 500));
-    const next = snapshot(platform);
+    const next = snapshot(session);
     if (shape(next) === shape(last)) return next;
     last = next;
   }
@@ -85,15 +85,15 @@ function write(platform: Platform, name: string, snap: Snapshot): void {
 
 for (const platform of ['ios', 'android'] as const) {
   test.describe(platform, () => {
-    test('home list', { platforms: [platform] }, async ({ app }) => {
+    test('home list', { platforms: [platform] }, async ({ app, context }) => {
       await app.open();
-      write(platform, 'home', await settledSnapshot(platform));
+      write(platform, 'home', await settledSnapshot(context.unstable_raw.session));
     });
     for (const scenario of scenarios()) {
       if (scenario.platform !== undefined && scenario.platform !== platform) continue;
       test(scenario.name, { platforms: [platform] }, async ({ context }) => {
         await openScenario(context, scenario.name);
-        write(platform, slug(scenario.name), await settledSnapshot(platform));
+        write(platform, slug(scenario.name), await settledSnapshot(context.unstable_raw.session));
       });
     }
   });
