@@ -139,9 +139,21 @@ export class BidiSurface implements EngineDisposable {
     if (recorder !== undefined) await recorder.abandon().catch(() => undefined);
     const videoDir = this.videoDir;
     this.videoDir = undefined;
-    if (videoDir !== undefined) rmSync(videoDir, { recursive: true, force: true });
+    let cleanupError: unknown;
+    if (videoDir !== undefined) {
+      try {
+        rmSync(videoDir, { recursive: true, force: true });
+      } catch (cause) {
+        cleanupError = cause;
+      }
+    }
     this.worker.release(this);
-    await this.worker.removeUserContexts(userContext, options.signal);
+    try {
+      await this.worker.removeUserContexts(userContext, options.signal);
+    } catch (cause) {
+      cleanupError ??= cause;
+    }
+    if (cleanupError !== undefined) throw cleanupError;
   }
 
   /** Waits for the dialog handlers still running, within the call's budget, then reports what a dialog left failed that no step took as an `error` event. */

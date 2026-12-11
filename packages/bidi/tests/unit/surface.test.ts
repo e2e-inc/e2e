@@ -422,3 +422,15 @@ describe('bidi().doctor', () => {
     expect(headed?.message).not.toContain('headless shell');
   });
 });
+
+describe('BidiSurface video cleanup', () => {
+  it('releases the handle and removes the user context even if removing the video directory throws', async () => {
+    const fake = fakeBrowser();
+    const worker = await startedWorker(fake);
+    const surface = await worker.openSurface(listening());
+    // A NUL byte makes rmSync throw deterministically across every OS without relying on filesystem permissions.
+    (surface as unknown as { videoDir: string }).videoDir = '\0';
+    await expect(surface.dispose(cleanup)).rejects.toThrow();
+    expect(fake.calls('browser.removeUserContext')).toHaveLength(1);
+  });
+});
