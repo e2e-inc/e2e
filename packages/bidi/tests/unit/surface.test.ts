@@ -641,6 +641,78 @@ describe('BidiSurface network and teardown edge cases', () => {
     });
   });
 
+  it.each(['network.fetchError', 'browsingContext.navigationFailed'] as const)(
+    'fails gotoNetworkIdle when only %s arrives during the replacement wait',
+    async (failureEvent) => {
+      const fake = fakeBrowser();
+      const surface = await started(fake);
+      const tab = surface.shownTab()!.context;
+      const entered = deferred<void>();
+
+      fake.answers.set('browsingContext.navigate', () => {
+        fake.emit('browsingContext.navigationStarted', { context: tab, navigation: 'nav1', timestamp: 0, url: 'http://app.test/' });
+        fake.emit('browsingContext.navigationStarted', { context: tab, navigation: 'nav2', timestamp: 0, url: 'http://app.test/final' });
+        entered.resolve();
+        return { error: 'unknown error', message: 'NS_BINDING_ABORTED' };
+      });
+
+      const pending = gotoNetworkIdle(surface, 'http://app.test/', operation(5_000), 'context.goto');
+      await entered.promise;
+      for (let i = 0; i < 5; i += 1) await Promise.resolve();
+
+      if (failureEvent === 'network.fetchError') {
+        fake.emit('network.fetchError', {
+          context: tab,
+          isBlocked: false,
+          navigation: 'nav2',
+          redirectCount: 0,
+          timestamp: 0,
+          errorText: 'net::ERR_CONNECTION_REFUSED',
+          request: { request: 'doc-2', url: 'http://app.test/final', method: 'GET', headers: [], cookies: [], headersSize: 0, bodySize: null, destination: 'document', initiatorType: null, timings: {} },
+        });
+      } else {
+        fake.emit('browsingContext.navigationFailed', { context: tab, navigation: 'nav2', timestamp: 0, url: 'http://app.test/final' });
+      }
+
+      await expect(pending).rejects.toThrow(failureEvent === 'network.fetchError' ? /ERR_CONNECTION_REFUSED/ : /navigation to http:\/\/app\.test\/final failed/);
+    },
+  );
+
+  it('fails a pending replacement navigation wait immediately when reset drops its tab', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    const tab = surface.shownTab()!.context;
+    const entered = deferred<void>();
+
+    fake.answers.set('browsingContext.navigate', () => {
+      fake.emit('browsingContext.navigationStarted', { context: tab, navigation: 'nav1', timestamp: 0, url: 'http://app.test/' });
+      fake.emit('browsingContext.navigationStarted', { context: tab, navigation: 'nav2', timestamp: 0, url: 'http://app.test/final' });
+      entered.resolve();
+      return { error: 'unknown error', message: 'NS_BINDING_ABORTED' };
+    });
+
+    const pending = gotoNetworkIdle(surface, 'http://app.test/', operation(5_000), 'context.goto');
+    await entered.promise;
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    await surface.reset(operation());
+    await expect(pending).rejects.toMatchObject({ code: 'INVALID_STATE', message: expect.stringContaining('tab closed') });
+  });
+
+  it('starts the worker when the browser rejects optional browsingContext.navigationFailed subscription', async () => {
+    const fake = fakeBrowser('firefox');
+    fake.answers.set('session.subscribe', (params) => {
+      const events = params['events'];
+      if (Array.isArray(events) && events.includes('browsingContext.navigationFailed')) {
+        return { error: 'invalid argument', message: 'unknown event browsingContext.navigationFailed' };
+      }
+      return { result: {} };
+    });
+    const worker = await startedWorker(fake, { browser: 'firefox' });
+    const surface = await worker.openSurface(listening());
+    expect(surface.shownTab()).toBeDefined();
+    await surface.dispose(cleanup);
+  });
+
   it('keeps route-abort tracking inside tab.exclusive when a second goto queues on the same tab', async () => {
     const fake = fakeBrowser();
     const surface = await started(fake);

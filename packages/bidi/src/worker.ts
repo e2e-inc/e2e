@@ -39,7 +39,6 @@ const EVENTS: [string, ...string[]] = [
   'browsingContext.userPromptOpened',
   'browsingContext.navigationStarted',
   'browsingContext.load',
-  'browsingContext.navigationFailed',
   'log.entryAdded',
   ...NETWORK_EVENTS,
 ];
@@ -48,6 +47,8 @@ const EVENTS: [string, ...string[]] = [
 const OPTIONAL_EVENTS: readonly (readonly [string, ...string[]])[] = [
   // A file chooser a control opens, which `setInputFiles` waits for.
   ['input.fileDialogOpened'],
+  // A navigation that fails to complete, for a `goto` a client redirect supersedes (Firefox 130+).
+  ['browsingContext.navigationFailed'],
 ];
 
 export class BidiWorker implements EngineWorker<BidiExtension> {

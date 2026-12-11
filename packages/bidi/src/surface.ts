@@ -408,6 +408,7 @@ export class BidiSurface implements EngineDisposable {
       .catch((cause: unknown) => {
         if (!closedTab(cause)) throw cause;
       });
+    this.notifyNavWatchers(tab, { type: 'closed' });
     this.tabs.drop(tab);
   }
 
@@ -417,6 +418,7 @@ export class BidiSurface implements EngineDisposable {
     if (this.closed) throw invalidState('the browser context has closed');
     const generation = (this.generation += 1);
     const old = this.userContext;
+    this.closeAllNavWatchers();
     this.tabs.dropAll();
     this.ownContexts.clear();
     this.userContext = undefined;
@@ -456,6 +458,7 @@ export class BidiSurface implements EngineDisposable {
         await this.closeContext(tab).catch(() => undefined);
         throw cause;
       }
+      for (const each of old) this.notifyNavWatchers(each, { type: 'closed' });
       this.tabs.startOver(tab);
       for (const each of old) await budget.send(() => this.closeContext(each));
     });
