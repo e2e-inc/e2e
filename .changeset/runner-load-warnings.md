@@ -3,4 +3,6 @@
 "@e2e-dev/html-reporter": patch
 ---
 
-The runner samples CPU, memory, event loop delay, and container CPU throttling while tests run, and warns when the machine is too loaded for its workers, a common cause of timeouts and flaky tests. The warning shows in the terminal summary, the markdown report, and the HTML report. `report.json` records the samples as `run.systemLoad`, and a merged report keeps each shard's on `run.merge.shards`.
+Warn in terminal, markdown, and HTML reports when CPU, memory, event loop delay, or container throttling indicates the machine is overloaded for its worker count.
+
+Samples are recorded on `run.systemLoad` in `report.json` (and per shard on `run.merge.shards`).

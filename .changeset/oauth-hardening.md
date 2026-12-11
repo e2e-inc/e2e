@@ -2,4 +2,6 @@
 'e2e': patch
 ---
 
-Harden subscription sign-in and token refresh. `e2e login` keeps waiting when its local callback receives a request it can't parse, and strips terminal control characters from what a provider sends before printing it. Token requests refuse a redirect instead of following it. `opencodeConsole()` sends its login only over `https:` to `opencode.ai`. A refreshed login the credentials file can't save stays in use for the rest of the process instead of being lost, and models that read `E2E_OAUTH_CREDENTIALS` in one process share one refresh.
+Harden `e2e login` and OAuth token refresh against malformed callbacks, control characters, redirects, and unsaved credentials.
+
+`e2e login` ignores unparseable local callback requests and strips terminal control sequences before printing; token requests refuse redirects; `opencodeConsole()` restricts login to `https://opencode.ai`; and refreshed tokens stay active in memory and are shared across models reading `E2E_OAUTH_CREDENTIALS`.

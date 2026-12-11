@@ -2,4 +2,6 @@
 '@e2e-dev/electron': patch
 ---
 
-Keys and mouse buttons held with `electron.keyboard.down()` and `electron.mouse.down()` carry across the app's windows until `up()` releases them, whichever window is active, or every window where they went down closes or crashes, and `mouse.wheel()` sends the buttons held. An `up()` whose window closes before its event is sent still releases, a long press or drag releases a held button as a tap does, and releasing `ShiftLeft` keeps `Shift` held while `ShiftRight` is. Launch checks also refuse engine-owned switches spelled with one dash (or `/` on Windows), in any letter case, or with surrounding whitespace, `--inspect-brk-node`, `--inspect-port`, `--debug-port`, `--inspect-publish-uid`, and empty or `=`-containing environment variable names.
+Fix `electron.keyboard.down()` and `electron.mouse.down()` state across window switches and tighten Electron launch flag validation.
+
+Held keys and buttons now persist across windows until `up()` or window closure, propagate into `mouse.wheel()`, keep `Shift` held if `ShiftRight` remains down after releasing `ShiftLeft`, and release cleanly on long-press/drag. Launch checks now also reject single-dash or `/` engine-owned switches, `--inspect-brk-node`, `--inspect-port`, `--debug-port`, `--inspect-publish-uid`, and invalid env var names.

@@ -2,4 +2,6 @@
 'e2e': patch
 ---
 
-`toBeGreaterThan`, `toBeLessThan` and their `OrEqual` forms, `toBeCloseTo`, `toHaveLength` and locator `toHaveCount` now refuse an expected value of the wrong type with `INVALID_ARGUMENT`, negated too: the four ordering matchers take a number or bigint, `toBeCloseTo` a number, and `toHaveLength` and `toHaveCount` a non-negative integer. Before, an `undefined` bound, such as a missing config value, made every negated form pass, and the positive form under `expect.poll` retried it until its timeout.
+Validate expected value types in `toBeGreaterThan`, `toBeLessThan` (and `OrEqual`), `toBeCloseTo`, `toHaveLength`, and `toHaveCount`.
+
+Invalid expected values (such as `undefined`) now throw `INVALID_ARGUMENT` immediately, including under `.not` and `expect.poll`, instead of silently passing or timing out.

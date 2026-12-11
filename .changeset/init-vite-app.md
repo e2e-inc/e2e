@@ -2,4 +2,6 @@
 'e2e': patch
 ---
 
-`e2e init` detects a Vite app and writes a web target that starts its `dev` script on the `vite` command's `--port`, else 5173, so the first run of a new Vite project passes. When it cannot tell where the app answers, it keeps the placeholder target and says why.
+Auto-detect Vite apps in `e2e init` and scaffold a web target that runs the `dev` script on the configured `--port` (default `5173`).
+
+Falls back to the placeholder target with an explanation when the dev URL cannot be inferred.

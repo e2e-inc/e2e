@@ -3,4 +3,10 @@
 'e2e': minor
 ---
 
-**Breaking:** `cache.strict` and `--strict-cache` now mean `agent.act` never calls a model. A step with no recording, a `gap` or `truncated` recording, an unreadable store, or an executor that declares `cache: 'off'` fails with the new `REPLAY_MISSING` (exit 2, no retry) where it used to run live. A step whose replay stopped partway reports `step.cache.mode: 'missed'` with the actions it replayed. Strict with the cache off is `INVALID_CONFIG`, except `--no-cache` over a config that sets `cache.strict`. `agent.assert`, `agent.waitFor`, and `agent.extract` still call their model, and so does `agent.act` where no cache is used: `e2e explore` and `e2e mcp` sessions. To keep a step live in CI, run its test without `--strict-cache`.
+**Breaking:** Stop `agent.act` from falling back to live model calls under `cache.strict` / `--strict-cache`; missing or unusable recordings now fail with `REPLAY_MISSING` (exit 2, no retry).
+
+Applies when a step has no recording, a `gap`/`truncated` recording, an unreadable store, or an executor with `cache: 'off'`. Partial replays report `step.cache.mode: 'missed'`, and strict mode with cache off fails with `INVALID_CONFIG` (except `--no-cache` overriding config). `agent.assert`, `agent.waitFor`, `agent.extract`, `e2e explore`, and `e2e mcp` still call models.
+
+#### Migration
+
+Record every `agent.act` step before running with `--strict-cache`, or tag live-only tests and run them without `--strict-cache`.

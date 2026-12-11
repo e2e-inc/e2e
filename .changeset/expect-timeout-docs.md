@@ -3,4 +3,6 @@
 '@e2e-dev/core': patch
 ---
 
-`e2e run --help` names `expect.timeout` as the config default of `--assertion-timeout`, and the config types mark `assertionTimeout` and the top-level `toPass` `@deprecated` in favor of `expect.timeout` and `expect.toPass`. Both still work.
+Deprecate top-level `assertionTimeout` and `toPass` config keys in TypeScript types in favor of `expect.timeout` and `expect.toPass`.
+
+`e2e run --help` now references `expect.timeout` as the default for `--assertion-timeout`. Both old keys continue to work.

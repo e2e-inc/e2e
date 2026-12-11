@@ -3,4 +3,6 @@
 'e2e': patch
 ---
 
-`e2e mcp` starts a shared app command again for the next session after any exit past readiness (exit code `0` included, ending what is left of its process group on macOS and Linux, as in `e2e run`): before, every session opened after the exit landed on an empty page until all the open sessions had closed. Sessions that were already open are not restarted (close and reopen them to hold the restarted command). Unexpected exits are logged as a warning in `e2e mcp`, quoting the command's recent output when the command sets `log`.
+Fix `e2e mcp` failing to restart a shared `app.command` after it exits (including exit code `0`), which left new sessions on an empty page.
+
+The next session now restarts the command cleanly (cleaning up its process group on macOS/Linux) and logs a warning with recent output when `log` is enabled.

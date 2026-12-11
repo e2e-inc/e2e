@@ -2,4 +2,6 @@
 'e2e': patch
 ---
 
-`e2e init` offers Claude Code and Codex for agent steps (`--gateway claude-code`, `--gateway codex`), written as an `@e2e-dev/acp` executor with the adapter it needs. For Vercel AI Gateway and OpenRouter the wizard lists the models the provider serves for agent steps in a searchable picker, and `--model <id>` answers it. The provider list now lives in `providers.json`; the wizard also reads it from GitHub, so a provider added there is offered without a release.
+Add Claude Code and Codex options (`--gateway claude-code`, `--gateway codex`) and a searchable model picker (`--model <id>`) to `e2e init`.
+
+Claude Code and Codex scaffold an `@e2e-dev/acp` executor with its adapter. The provider catalog now lives in `providers.json` and is also fetched from GitHub so new providers appear without a release.

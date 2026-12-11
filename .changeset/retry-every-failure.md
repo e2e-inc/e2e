@@ -3,6 +3,6 @@
 '@e2e-dev/core': patch
 ---
 
-`retries` now covers infrastructure failures, not only test failures and timeouts: a test that hits an engine, device, app, or model provider error during an attempt (a daemon timeout, a session that failed to open) runs again and is reported `flaky` when a later attempt passes. This applies to the CI default of `retries: 1` too. Configuration failures such as `REPLAY_STALE` still fail on the first attempt, as do an engine that could not start on its worker, a `HOOK_FAILED` suite hook failure, and a crashed worker.
+Retry infrastructure failures (engine, device, app, and model provider errors) under `retries` instead of only test failures and timeouts.
 
-A call to the built-in agent's model with no key configured now fails with `MODEL_UNAVAILABLE` (configuration, exit 2) instead of `MODEL_PROVIDER_FAILED` (infrastructure, exit 3), so it is not retried. As before, only the steps that call the model fail and the run goes on.
+Applies to the CI default `retries: 1` as well; passing on retry reports the test as `flaky`. Configuration errors (`REPLAY_STALE`, `HOOK_FAILED`, startup failures, worker crashes) still fail on attempt 1, and missing model keys now fail with `MODEL_UNAVAILABLE` (exit 2, not retried) instead of `MODEL_PROVIDER_FAILED`.

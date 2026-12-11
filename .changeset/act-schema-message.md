@@ -2,4 +2,6 @@
 '@e2e-dev/core': patch
 ---
 
-`agent.act` with a `schema` option now fails with a message that points to `agent.extract` for structured output. A third argument to `agent.act` is ignored like any other extra argument, instead of failing as the pre-0.8 call shape.
+Improve the error when passing `schema` to `agent.act` to point to `agent.extract` for structured output.
+
+An extra third argument to `agent.act` is now ignored instead of failing with the pre-0.8 call-shape error.
