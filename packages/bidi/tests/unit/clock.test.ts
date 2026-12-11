@@ -1,11 +1,12 @@
 import { MessageChannel as NodeMessageChannel } from 'node:worker_threads';
 import vm from 'node:vm';
 import type { EngineCall } from '@e2e-dev/core/engine';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AttemptClock, clockFailure, clockInstallLabel, clockTicks, clockTicksLabel, clockTime, clockTimeLabel } from '../../src/clock.ts';
 import { pageClock, type ClockEntry, type PageClock } from '../../src/in-page/clock.ts';
 import { nextFrame } from '../../src/in-page/node-ops.ts';
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
+import { deferred } from './support/fake-browser.ts';
 
 const T = Date.parse('2024-01-01T00:00:00Z');
 
@@ -421,6 +422,39 @@ describe('AttemptClock', () => {
     }) as typeof connection.send;
     await expect(clock.call({ method: 'pauseAt', ms: T + 200 }, call)).rejects.toMatchObject({ code: 'EVALUATE_FAILED' });
     expect(preloads).toHaveLength(preloadsAfterInstall + 1);
+  });
+
+  it('releases acknowledged realms immediately when pauseAt times out or is cancelled while another frame hangs', async () => {
+    const { connection } = browser();
+    const aborted: string[] = [];
+    const clock = new AttemptClock('chromium', {
+      connection: () => connection,
+      userContext: () => 'mine',
+      addPreload: async () => undefined,
+    });
+    await clock.call({ method: 'install', ms: T }, call);
+    const origSend = connection.send.bind(connection);
+    const hanging = deferred<{ type: 'success'; result: { type: 'string'; value: string } }>();
+    connection.send = ((method: string, params: Record<string, unknown>) => {
+      if (method === 'script.callFunction') {
+        const fn = String(params['functionDeclaration']);
+        const ctx = (params['target'] as { context: string }).context;
+        if (fn.includes('clock.holdForPause(')) {
+          return ctx === 'tab' ? Promise.resolve({ type: 'success', result: { type: 'string', value: 'ok' } }) : hanging.promise;
+        }
+        if (fn.includes('clock.abortPause()')) {
+          aborted.push(ctx);
+          return Promise.resolve({ type: 'success', result: { type: 'undefined' } });
+        }
+      }
+      return origSend(method as never, params as never);
+    }) as typeof connection.send;
+    await expect(clock.call({ method: 'pauseAt', ms: T + 100 }, { ...call, timeoutMs: 20 })).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+    // Acknowledged frame is unfrozen immediately even though the hanging frame has not settled.
+    expect(aborted).toEqual(['tab']);
+    // When the hanging frame eventually answers ok, it is also released right away.
+    hanging.resolve({ type: 'success', result: { type: 'string', value: 'ok' } });
+    await vi.waitFor(() => expect(aborted).toEqual(['tab', 'frame']));
   });
 
   it('sends no live clock calls when the step expires while getTree is pending', async () => {

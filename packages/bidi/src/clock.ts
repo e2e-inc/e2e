@@ -10,7 +10,7 @@
 
 import { types } from 'node:util';
 import { TestError, type EngineCall } from '@e2e-dev/core/engine';
-import { withBudget } from './budget.ts';
+import { answerOr, withBudget } from './budget.ts';
 import { frameGone } from './errors.ts';
 import { pageClock, type ClockEntry } from './in-page/clock.ts';
 import type { BrowserName } from './install/index.ts';
@@ -96,17 +96,20 @@ export class AttemptClock {
   /** Runs `call` now: the log entry, its preload, and the entry in every document of the handle. */
   private async callNow(call: ClockCall, engineCall: EngineCall): Promise<void> {
     const label = `context.clock.${call.method}`;
-    await withBudget(engineCall, label, async (budget) => {
-      const connection = this.host.connection();
-      const heldContexts: string[] = [];
-      let abandoned = false;
-      const releaseHeld = async (): Promise<void> => {
-        abandoned = true;
-        if (heldContexts.length === 0) return;
-        const toRelease = heldContexts.splice(0);
-        await Promise.all(toRelease.map((context) => abortPause(connection, context)));
-      };
-      try {
+    let connection: BidiConnection | undefined;
+    const heldContexts: string[] = [];
+    let abandoned = false;
+    const releaseHeld = async (): Promise<void> => {
+      abandoned = true;
+      if (connection === undefined || heldContexts.length === 0) return;
+      const active = connection;
+      const toRelease = heldContexts.splice(0);
+      await Promise.all(toRelease.map((context) => abortPause(active, context)));
+    };
+    try {
+      await withBudget(engineCall, label, async (budget) => {
+        const active = this.host.connection();
+        connection = active;
         if (call.method === 'pauseAt') {
           // Phase 1: validate and hold every live realm steady before committing preloads or running callbacks.
           const preContexts = await this.contexts();
@@ -114,10 +117,10 @@ export class AttemptClock {
             const holds = await budget.send(() =>
               Promise.all(
                 preContexts.map(async (context) => {
-                  const status = await holdForPause(connection, context, this.browser, call.ms);
+                  const status = await holdForPause(active, context, this.browser, call.ms);
                   if (status === 'ok') {
-                    // If preflight already failed or timed out while this hold was pending, resume immediately.
-                    if (abandoned) void abortPause(connection, context);
+                    // If preflight already failed, timed out, or was cancelled while this hold was pending, resume immediately.
+                    if (abandoned) void abortPause(active, context);
                     else heldContexts.push(context);
                   }
                   return { context, status };
@@ -151,7 +154,7 @@ export class AttemptClock {
         });
         budget.check();
         const contexts = await this.contexts();
-        const results = await budget.send(() => Promise.all(contexts.map((context) => runEntry(connection, context, this.browser, entry))));
+        const results = await budget.send(() => Promise.all(contexts.map((context) => runEntry(active, context, this.browser, entry))));
         heldContexts.length = 0;
         const past = results.some((result) => result.kind === 'past');
         if (past) {
@@ -161,11 +164,11 @@ export class AttemptClock {
         }
         const failure = results.find((result): result is { readonly kind: 'error'; readonly text: string } => result.kind === 'error');
         if (failure !== undefined) throw clockFailure(label, call.method, failure.text);
-      } catch (cause) {
-        await releaseHeld();
-        throw cause;
-      }
-    });
+      });
+    } catch (cause) {
+      await answerOr(releaseHeld(), 500, undefined);
+      throw cause;
+    }
   }
   /** Removes one log entry by identity, safe even when another call has already appended after it. */
   private dropEntry(entry: ClockEntry): void {
