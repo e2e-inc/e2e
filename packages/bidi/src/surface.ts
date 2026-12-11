@@ -186,7 +186,7 @@ export class BidiSurface implements EngineDisposable {
   async flush(call: EngineCall): Promise<void> {
     const deadline = new Deadline(call.timeoutMs);
     await answerWithin(this.dialogs.settled(), deadline.remaining());
-    await this.network.settled(deadline.remaining());
+    await this.network.settled(deadline.remaining(), call.signal);
     this.dialogs.report();
     this.network.report();
   }

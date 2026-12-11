@@ -755,4 +755,42 @@ describe('BidiSurface network and teardown edge cases', () => {
     await expect(goto1).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('a route aborted the request for http://app.test/first') });
     await goto2;
   });
+
+  it('reports CLEANUP_TIMEOUT when a route handler outlives flush() and drops its late error', async () => {
+    const fake = fakeBrowser();
+    const heard: Heard = { events: [], errors: [] };
+    const surface = await started(fake, {}, listening(heard));
+    const steps: EngineStepFactory = (_options, run) => (...args) => run(operation(), ...args);
+    const { members } = createBrowser(surface, steps, (url) => url);
+    const tab = surface.shownTab()!.context;
+    fake.answers.set('network.addIntercept', () => ({ result: { intercept: 'i1' } }));
+    const handlerStarted = deferred<void>();
+    const releaseHandler = deferred<void>();
+    await members.route('**/slow', async () => {
+      handlerStarted.resolve();
+      await releaseHandler.promise;
+      throw new Error('late assertion failure');
+    });
+
+    fake.emit('network.beforeRequestSent', {
+      context: tab,
+      isBlocked: true,
+      intercepts: ['i1'],
+      navigation: null,
+      redirectCount: 0,
+      timestamp: 0,
+      request: { request: 'r-slow', url: 'http://app.test/slow', method: 'GET', headers: [], cookies: [], headersSize: 0, bodySize: null, destination: '', initiatorType: null, timings: {} },
+    });
+    await handlerStarted.promise;
+
+    await surface.flush(operation(30));
+    expect(heard.errors).toEqual([expect.objectContaining({ code: 'CLEANUP_TIMEOUT' })]);
+
+    // A late rejection from the abandoned handler must not report a second error.
+    releaseHandler.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await surface.flush(operation(30));
+    expect(heard.errors).toHaveLength(1);
+  });
 });

@@ -8,7 +8,7 @@
  * offline.
  */
 
-import { Deadline, EngineError, sleep, TestError, withTimeout, type EngineEvent } from '@e2e-dev/core/engine';
+import { Deadline, EngineError, InfrastructureError, sleep, TestError, withTimeout, type EngineEvent } from '@e2e-dev/core/engine';
 import type { Network } from 'webdriver-bidi-protocol';
 import { cdpSend } from './cdp.ts';
 import { cookieMatchesUrl } from './cookies.ts';
@@ -207,6 +207,8 @@ export class BidiNetwork {
   private readonly failures: Error[] = [];
   /** Bumped on `detach`, so a failure reported for an ended handle is dropped. */
   private attempts = 0;
+  /** Bumped when `flush` abandons stalled route handlers or `detach` runs, dropping late failures from those handlers. */
+  private handlerGeneration = 0;
   /** Route handlers still running, which `flush` waits for. */
   private readonly running = new Set<Promise<unknown>>();
   /** What a route's continue changed of a request's headers, by request id, for each redirect hop to change the same way. */
@@ -259,6 +261,7 @@ export class BidiNetwork {
     this.removed.clear();
     this.failures.length = 0;
     this.attempts += 1;
+    this.handlerGeneration += 1;
     this.running.clear();
     const intercept = this.intercept;
     const collector = this.collector;
@@ -624,8 +627,9 @@ export class BidiNetwork {
    */
   latchForAttempt(): (failure: Error) => void {
     const attempt = this.attempts;
+    const generation = this.handlerGeneration;
     return (failure) => {
-      if (attempt === this.attempts) this.failures.push(failure);
+      if (attempt === this.attempts && generation === this.handlerGeneration) this.failures.push(failure);
     };
   }
 
@@ -643,10 +647,35 @@ export class BidiNetwork {
     for (const error of this.failures.splice(0)) this.host.emit({ type: 'error', error });
   }
 
-  /** Waits, within `ms`, for the route handlers still running. */
-  async settled(ms: number): Promise<void> {
+  /**
+   * Waits, within `ms` (and `signal`), for the route handlers running when
+   * called. A handler that outlives the cleanup budget fails closed: if no
+   * failure is already latched, `CLEANUP_TIMEOUT` is latched for `report()`,
+   * and anything those abandoned handlers throw afterwards is dropped.
+   */
+  async settled(ms: number, signal?: AbortSignal): Promise<void> {
     if (this.running.size === 0) return;
-    await withTimeout(Promise.all(this.running), Math.max(1, ms), () => new Error('route handlers still running')).catch(() => undefined);
+    const waited = [...this.running];
+    const all = Promise.all(waited);
+    const { promise: done, resolve } = Promise.withResolvers<'done' | 'timeout'>();
+    const timer = setTimeout(() => resolve('timeout'), Math.max(1, ms));
+    const onAbort = (): void => resolve('timeout');
+    if (signal?.aborted) {
+      resolve('timeout');
+    } else {
+      signal?.addEventListener('abort', onAbort, { once: true });
+      void all.then(() => resolve('done'));
+    }
+    const outcome = await done;
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+    if (outcome === 'done') return;
+    if (!waited.some((work) => this.running.has(work))) return;
+    this.running.clear();
+    if (this.failures.length === 0) {
+      this.failures.push(new InfrastructureError('CLEANUP_TIMEOUT', 'a route handler was still running when the cleanup budget ended; anything it throws now is dropped'));
+    }
+    this.handlerGeneration += 1;
   }
 
   // --- protocol decisions for a held request ---
