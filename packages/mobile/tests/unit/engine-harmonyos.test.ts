@@ -16,7 +16,9 @@ describe('local HarmonyOS target', () => {
   it('refuses interactive snapshots at config load before creating a device client', () => {
     const options = { platform: 'harmonyos', snapshot: 'interactive' } as const;
     const createClient = vi.fn(() => createFakeClient().client);
+    // @ts-expect-error Untyped callers must still receive a configuration error.
     expect(() => mobile(options)).toThrowError(expect.objectContaining({ code: 'INVALID_CONFIG' }));
+    // @ts-expect-error The runtime guard also precedes client creation.
     expect(() => mobileRuntime(options, createClient)).toThrow(/HarmonyOS requires.*full/);
     expect(createClient).not.toHaveBeenCalled();
   });

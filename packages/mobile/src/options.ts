@@ -102,7 +102,7 @@ export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform>
    * is cheaper on screens with long lists. HarmonyOS requires `full` because
    * interactive captures omit screen bounds and text inputs used for masking.
    */
-  readonly snapshot?: 'full' | 'interactive' | undefined;
+  readonly snapshot?: 'full' | (Platform extends 'harmonyos' ? never : 'interactive') | undefined;
   /**
    * How long the UI must hold still after a tap, fill, screen scroll, or
    * back before the agent observes again, in milliseconds; `false` skips the

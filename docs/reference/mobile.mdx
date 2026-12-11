@@ -199,7 +199,8 @@ on screens with long lists.
 HarmonyOS requires `'full'`, the default. Setting `'interactive'` throws
 `INVALID_CONFIG` when the config loads: the driver omits screen bounds and
 text inputs from interactive captures, so those captures cannot place screenshot
-masks correctly.
+masks correctly. TypeScript rejects `'interactive'` for `MobileOptions<'harmonyos'>`
+and for `mobile({ platform: 'harmonyos', snapshot: 'interactive' })`.
 
 #### `settle`
 
