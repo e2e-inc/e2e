@@ -7,13 +7,71 @@
  * test worker. It exits when stdin closes or the CDP connection drops.
  */
 
+import nodeModule from 'node:module';
 import { createInterface } from 'node:readline';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { WebSocket } from 'ws';
 import { openSocket, textOf } from '../protocol/socket.ts';
 
 /** First line on stdout once the mapper serves, so the parent knows it can send. */
 export const MAPPER_READY = '{"e2e":"ready"}';
+
+/** The part of Bun's plugin API the mapper uses, so the package does not depend on Bun's types. */
+type BunApi = {
+  plugin(plugin: {
+    readonly name: string;
+    setup(build: {
+      onResolve(
+        options: { readonly filter: RegExp },
+        resolve: (args: { readonly path: string; readonly importer: string }) => { readonly path: string } | undefined,
+      ): void;
+    }): void;
+  }): void;
+};
+
+/** Bun's global, read only on Bun. */
+declare const Bun: BunApi;
+
+/**
+ * FIXME: Loads `log-helper.ts` where chromium-bidi's `LogManager.js` imports
+ * `./logHelper.js`, whose console formatter throws on a call whose arguments
+ * do not match its specifiers (see that file). The module is ESM, so its
+ * exports cannot be replaced once loaded: Node gets a resolve hook, and Bun,
+ * which has no `registerHooks`, a plugin. Returns a check that throws when
+ * `LogManager.js` loaded without that import, so a chromium-bidi release that
+ * moves the formatter fails at start instead of dropping the fix. Remove
+ * with `log-helper.ts`.
+ */
+function replaceLogHelper(): () => void {
+  const manager = import.meta.resolve('chromium-bidi/out/Default/gen/src/bidiMapper/modules/log/LogManager.js');
+  const fix = new URL(import.meta.url.endsWith('.ts') ? './log-helper.ts' : './log-helper.js', import.meta.url).href;
+  let replaced = false;
+  if (process.versions['bun'] === undefined) {
+    nodeModule.registerHooks({
+      resolve: (specifier, context, nextResolve) => {
+        if (specifier !== './logHelper.js' || context.parentURL !== manager) return nextResolve(specifier, context);
+        replaced = true;
+        return { url: fix, shortCircuit: true };
+      },
+    });
+  } else {
+    const importer = fileURLToPath(manager);
+    Bun.plugin({
+      name: 'e2e-log-helper',
+      setup: (build) => {
+        build.onResolve({ filter: /^\.\/logHelper\.js$/ }, (args) => {
+          if (args.importer !== importer) return undefined;
+          replaced = true;
+          return { path: fileURLToPath(fix) };
+        });
+      },
+    });
+  }
+
+  return () => {
+    if (!replaced) throw new Error(`chromium-bidi's ${manager} did not import ./logHelper.js, which log-helper.ts replaces`);
+  };
+}
 
 /**
  * The rejection the mapper leaves unhandled when a tab closes while its
@@ -80,6 +138,7 @@ function inTasks(socket: WebSocket, deliver: (message: string) => void, closed: 
 /** Serves the CDP target at `cdpUrl` until the parent or the browser goes away. */
 async function serve(cdpUrl: string): Promise<void> {
   installDisposableStack();
+  const checkLogHelper = replaceLogHelper();
   process.on('unhandledRejection', (reason) => {
     if (isCloseRace(reason)) return;
     process.stderr.write(`chromium-bidi: ${reason instanceof Error ? (reason.stack ?? reason.message) : String(reason)}\n`);
@@ -101,6 +160,7 @@ async function serve(cdpUrl: string): Promise<void> {
     import('chromium-bidi/out/Default/gen/src/cdp/CdpConnection.js'),
     openSocket(cdpUrl, new AbortController().signal),
   ]);
+  checkLogHelper();
   socket.on('error', (cause) => {
     process.stderr.write(`chromium-bidi: the CDP connection failed: ${cause.message}\n`);
     process.exit(1);
