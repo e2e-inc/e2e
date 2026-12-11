@@ -2322,7 +2322,7 @@ export class WorkerLeases {
 | Throws | When |
 | --- | --- |
 | `ENGINE_FAILURE` | `worker` data is missing or malformed, `acquire` or `release` fails, or `record` returns an invalid recording. |
-| `CANCELLED` | `signal` aborts or `WorkerLeases` is disposed before an endpoint or lease is returned. |
+| `CANCELLED` | `WorkerLeases` is disposed before `endpoint` or `leaseFor` returns; `signal` aborts while acquiring a replacement lease in `endpoint` or a handle lease in `leaseFor` (the initial `endpoint` call for a prepared lease only forwards `signal` to `cdpHeaders` when defined); or `signal` aborts (without a timeout reason) during `releaseLease`, `recorder`, or `downloads().read`. |
 | `INVALID_STATE` | `recorder` or `downloads` is invoked while `lease()` returns `undefined`. |
 
 #### `releaseEach`
