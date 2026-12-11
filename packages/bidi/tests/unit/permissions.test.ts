@@ -58,13 +58,23 @@ describe('app.permissions', () => {
     });
   });
 
-  it('skips unknown names for all on older browsers, but still fails on connection loss', async () => {
+  it('skips unknown names for all on older browsers, and rethrows connection loss or removed-context errors', async () => {
     const { sent, connection } = recorder(['local-network-access', 'local-fonts']);
     await applyPermissions(connection, 'uc', 'chromium', { origin: 'http://a.test', declared: { permissions: 'all' } });
     expect(sent.map((params) => (params['descriptor'] as { name: string }).name)).toContain('notifications');
     const closed = recorder(['camera'], () => new BidiClosedError('eof'));
-    await expect(applyPermissions(closed.connection, 'uc', 'chromium', { origin: 'http://a.test', declared: { permissions: 'all' } })).rejects.toMatchObject({
-      code: 'INVALID_CONFIG',
+    await expect(applyPermissions(closed.connection, 'uc', 'chromium', { origin: 'http://a.test', declared: { permissions: 'all' } })).rejects.toBeInstanceOf(BidiClosedError);
+
+    const removedFirefox = recorder(['camera'], () => new BidiError('permissions.setPermission', 'no such user context', 'gone'));
+    await expect(applyPermissions(removedFirefox.connection, 'uc', 'firefox', { origin: 'http://a.test', declared: { permissions: { camera: 'grant' } } })).rejects.toMatchObject({
+      name: 'BidiError',
+      error: 'no such user context',
+    });
+
+    const removedChromium = recorder(['camera'], () => new BidiError('permissions.setPermission', 'invalid argument', 'Failed to find context with id uc'));
+    await expect(applyPermissions(removedChromium.connection, 'uc', 'chromium', { origin: 'http://a.test', declared: { permissions: 'all' } })).rejects.toMatchObject({
+      name: 'BidiError',
+      error: 'invalid argument',
     });
   });
 });

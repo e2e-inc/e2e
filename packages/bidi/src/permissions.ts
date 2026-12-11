@@ -73,9 +73,10 @@ function permissionStates(browser: BrowserName, declared: unknown): Readonly<Rec
   return Object.fromEntries(Object.entries(declared).filter((entry): entry is [string, AppPermissionState] => isPermissionState(entry[1])));
 }
 
-/** Whether `cause` is the browser refusing a permission name it does not recognize or support. */
-function isUnsupportedPermission(cause: unknown): boolean {
+/** Whether `cause` is the browser refusing the permission itself, not a lost connection or removed user context. */
+function isPermissionRefusal(cause: unknown): cause is BidiError {
   if (!(cause instanceof BidiError)) return false;
+  if (/failed to find context with id/i.test(cause.message)) return false;
   if (cause.error === 'invalid argument' || cause.error === 'unsupported operation') return true;
   return cause.error === 'unknown error' && /unknown permission|not supported/i.test(cause.message);
 }
@@ -90,8 +91,9 @@ export async function applyPermissions(connection: BidiConnection, userContext: 
     try {
       await connection.send('permissions.setPermission', { descriptor: { name }, state: STATES[state], origin, userContext });
     } catch (cause) {
-      if (skipUnknown && isUnsupportedPermission(cause)) continue;
-      throw new ConfigurationError('INVALID_CONFIG', `app.permissions.${name} could not be set on ${browser}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+      if (!isPermissionRefusal(cause)) throw cause;
+      if (skipUnknown) continue;
+      throw new ConfigurationError('INVALID_CONFIG', `app.permissions.${name} could not be set on ${browser}: ${cause.message}`, { cause });
     }
   }
 }
