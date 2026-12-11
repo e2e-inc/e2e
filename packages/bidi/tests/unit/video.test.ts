@@ -221,6 +221,20 @@ describe.skipIf(process.platform === 'win32')('Recorder', () => {
     expect(capturedContexts.at(-1)).toBe('tab-2');
     expect(readFileSync(segments[0]!.file, 'utf8')).toContain('<tab-2>');
   });
+
+  it('fails and deletes a partial file when ffmpeg exits non-zero', async () => {
+    const { connection } = fakeBrowser('<frame>');
+    const tab = new Tab(connection, 'tab');
+    const dir = tempDir();
+    const broken = path.join(tempDir(), 'ffmpeg-fail');
+    writeFileSync(broken, '#!/bin/sh\nfor last; do :; done\nprintf "partial" > "$last"\necho "boom" >&2\nexit 1\n');
+    chmodSync(broken, 0o755);
+    const recorder = new Recorder(broken, { connection, shown: () => tab, screencast: false }, dir, 'video/video.webm', size);
+    recorder.start();
+    await sleep(100);
+    await expect(recorder.stop()).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    expect(existsSync(path.join(dir, 'video/video.webm'))).toBe(false);
+  });
 });
 
 describe('ensureFfmpeg', () => {
