@@ -30,7 +30,7 @@ export interface CliIo {
   readonly stdout: (text: string) => void;
   readonly stderr: (text: string) => void;
   /** Installs the system libraries `browsers` need and resolves to an exit code. */
-  readonly installDeps: (browsers: readonly BrowserName[]) => Promise<number>;
+  readonly installDeps: (browsers: readonly BrowserName[], signal?: AbortSignal) => Promise<number>;
   /** Installs one pinned build when it is missing, narrating through `log`, and resolves to one line saying where it is. */
   readonly install: (request: InstallRequest, log: (line: string) => void, signal: AbortSignal) => Promise<string>;
 }
@@ -41,7 +41,7 @@ async function installBuild({ browser, headed }: InstallRequest, log: (line: str
   await ensureBrowser(browser, headed, {
     env: process.env,
     log: (line) => {
-      narrated = true;
+      if (!line.startsWith('waiting ')) narrated = true;
       log(line);
     },
     signal,
@@ -52,7 +52,7 @@ async function installBuild({ browser, headed }: InstallRequest, log: (line: str
 const PROCESS_IO: CliIo = {
   stdout: (text) => process.stdout.write(text),
   stderr: (text) => process.stderr.write(text),
-  installDeps: (browsers) => installSystemDependencies(browsers, processHost((line) => process.stdout.write(`${line}\n`))),
+  installDeps: (browsers, signal) => installSystemDependencies(browsers, processHost((line) => process.stdout.write(`${line}\n`)), signal),
   install: installBuild,
 };
 
@@ -87,17 +87,21 @@ export async function main(args: readonly string[], io: CliIo = PROCESS_IO, sign
     return 2;
   }
   const browsers = [...new Set(names.length > 0 ? (names as BrowserName[]) : (['chromium'] as const))];
+  const cancelled = (): boolean => signal?.aborted === true;
+  if (cancelled()) {
+    io.stderr('installing was cancelled\n');
+    return 130;
+  }
   if (options.includes('--with-deps')) {
-    const code = await io.installDeps(browsers);
+    const code = await io.installDeps(browsers, signal);
+    if (cancelled()) {
+      io.stderr('installing was cancelled\n');
+      return 130;
+    }
     if (code !== 0) {
       io.stderr(`installing system dependencies failed (exit ${String(code)})\n`);
       return code;
     }
-  }
-  // An interrupt that came while the system dependencies installed has fired already: no listener added now would hear it.
-  if (signal?.aborted === true) {
-    io.stderr('installing was cancelled\n');
-    return 130;
   }
   const controller = new AbortController();
   const stop = (): void => controller.abort();

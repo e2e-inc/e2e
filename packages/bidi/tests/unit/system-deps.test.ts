@@ -25,6 +25,11 @@ describe('distroOf', () => {
   it("reads single-quoted values and ignores lines that aren't fields", () => {
     expect(distroOf("# comment\nID='debian'\nVERSION_ID='12'\n")).toEqual({ distro: 'debian12', exact: true });
   });
+
+  it('recognizes Ubuntu derivatives through ID_LIKE and UBUNTU_CODENAME', () => {
+    expect(distroOf('ID=zorin\nID_LIKE=ubuntu\nUBUNTU_CODENAME=jammy\nVERSION_ID="17"\n')).toEqual({ distro: 'ubuntu22.04', exact: false });
+    expect(distroOf('ID=elementary\nID_LIKE="ubuntu debian"\nVERSION_ID="22.04"\n')).toEqual({ distro: 'ubuntu22.04', exact: false });
+  });
 });
 
 describe('systemPackages', () => {
@@ -104,5 +109,14 @@ describe('installSystemDependencies', () => {
       expect(await installSystemDependencies(['chromium', 'firefox'], host)).toBe(0);
       expect(ran).toEqual([]);
     }
+  });
+
+  it('includes unzip and xz-utils in system packages and returns 130 when already aborted', async () => {
+    expect(systemPackages(['chromium'], 'debian12')).toEqual(expect.arrayContaining(['unzip', 'xz-utils']));
+    const { host, ran } = fakeHost();
+    const aborted = new AbortController();
+    aborted.abort();
+    expect(await installSystemDependencies(['chromium'], host, aborted.signal)).toBe(130);
+    expect(ran).toEqual([]);
   });
 });

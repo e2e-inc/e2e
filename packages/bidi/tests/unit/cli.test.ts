@@ -72,6 +72,13 @@ describe('e2e-bidi', () => {
     expect(result).toMatchObject({ code: 130, installed: [], stderr: 'installing was cancelled\n' });
   });
 
+  it('skips system dependencies when already cancelled before --with-deps starts', async () => {
+    const aborted = new AbortController();
+    aborted.abort();
+    const result = await run(['install', '--with-deps'], { signal: aborted.signal });
+    expect(result).toMatchObject({ code: 130, deps: [], installed: [], stderr: 'installing was cancelled\n' });
+  });
+
   it.each([[['--help']], [['help']], [['install', 'firefox', '-h']]])('prints usage for %j without installing anything', async (args) => {
     const result = await run(args);
     expect(result).toMatchObject({ code: 0, installed: [], deps: [] });

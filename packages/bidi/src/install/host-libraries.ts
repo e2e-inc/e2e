@@ -47,11 +47,11 @@ function runLdd(file: string, env: NodeJS.ProcessEnv, timeoutMs: number, signal:
       signal?.removeEventListener('abort', kill);
       resolve(output);
     };
-    child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
-      listing += chunk;
-    });
     child.once('error', () => settle(undefined));
     child.once('close', (code) => settle(code === 0 ? listing : undefined));
+    child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
+      listing += chunk;
+    });
     signal?.addEventListener('abort', kill, { once: true });
     if (signal?.aborted === true) kill();
   });
