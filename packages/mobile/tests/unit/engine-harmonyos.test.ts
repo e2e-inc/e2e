@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mobile } from '../../src/engine.ts';
 import { decodePng } from '../helpers/png.ts';
-import { harness, operation, stepFactory, UNREAD_SCREEN } from '../helpers/harness.ts';
+import { harness, HOST_TAG, operation, stepFactory, UNREAD_SCREEN } from '../helpers/harness.ts';
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -75,6 +75,50 @@ describe('local HarmonyOS target', () => {
     const bytes = new Uint8Array(await shot.arrayBuffer());
     expect([...bytes.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
     expect(decodePng(bytes)).toMatchObject({ width: 2, height: 2 });
+  });
+
+  it('masks an ArkUI password input in both the artifact and model pixels', async () => {
+    const h = harness({ platform: 'harmonyos', device: phone.id });
+    h.fake.respond('devices.list', () => [phone]);
+    const field = { index: 1, parentIndex: 0, depth: 1, type: 'TextInput', value: 'secret-password' };
+    const root = { index: 0, depth: 0, type: 'Application', rect: { x: 0, y: 0, width: 2, height: 2 } };
+    h.fake.respond('capture.snapshot', () => ({ nodes: [root, { ...field, rect: { x: 0, y: 0, width: 1, height: 1 } }] }));
+    const jpeg = readFileSync(new URL('../fixtures/square.jpg', import.meta.url));
+    h.fake.respond('capture.screenshot', (args) => {
+      const { path } = args as { path: string };
+      writeFileSync(path, jpeg);
+      return { path, logicalWidth: 2, logicalHeight: 2 };
+    });
+    await h.start();
+    await h.open();
+    const observation = await h.handle.observe!({ pixels: true }, operation());
+    expect(JSON.stringify(observation.root)).not.toContain(field.value);
+    expect(observation.maskedRegionCount).toBe(1);
+    const artifact = await h.handle.artifacts!.screenshot({}, operation());
+    for (const bytes of [observation.pixels!.data, new Uint8Array(await artifact.arrayBuffer())]) {
+      expect([...decodePng(bytes).pixels.subarray(0, 8)]).toEqual([0, 0, 0, 255, 255, 255, 255, 255]);
+    }
+    for (const unsafe of [{ nodes: [root, field] }, { nodes: [root], truncated: true }]) {
+      h.fake.respond('capture.snapshot', () => unsafe);
+      expect((await h.handle.observe!({ pixels: true }, operation())).pixels).toBeUndefined();
+      await expect(h.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+    }
+  });
+
+  it('reclaims a dead local owner and leaves a live owner alone', async () => {
+    for (const pid of [2000000000, process.pid]) {
+      const owner = `e2e-h${HOST_TAG}-p${pid}-boot-0123abcd`;
+      const h = harness({ platform: 'harmonyos', device: phone.id });
+      h.fake.respond('devices.list', () => [{ ...phone, claimedBy: { session: owner } }]);
+      if (pid === process.pid) {
+        await expect(h.prepare()).rejects.toThrow(/held by session/);
+        expect(h.sessions).not.toContain(owner);
+      } else {
+        await h.prepare();
+        expect(h.sessions).toContain(owner);
+        expect(h.fake.lastArgs('apps.open')).toMatchObject({ serial: phone.id });
+      }
+    }
   });
 
   it('lets --device override the configured serial before opening an app', async () => {

@@ -74,17 +74,13 @@
   "peerDependencies": {
     "@e2e-dev/core": ">=0.27.0 <1",
     "ai": "^7.0.0",
-    "e2e": ">=0.27.0 <1",
-    "sharp": "^0.35.5"
+    "e2e": ">=0.27.0 <1"
   },
   "peerDependenciesMeta": {
     "ai": {
       "optional": true
     },
     "e2e": {
-      "optional": true
-    },
-    "sharp": {
       "optional": true
     }
   },
@@ -93,7 +89,6 @@
     "@types/node": "26.6.11",
     "ai": "7.1.1",
     "e2e": "workspace:*",
-    "sharp": "0.35.6",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
   },

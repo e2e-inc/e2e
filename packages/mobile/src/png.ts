@@ -1,5 +1,5 @@
 /** Screenshot masking policy: a PNG decoded with @swc/anyfiles-image, its secure regions painted black, encoded again. */
-import { EngineError, InfrastructureError } from '@e2e-dev/core/engine';
+import { EngineError } from '@e2e-dev/core/engine';
 import { decode, encode } from '@swc/anyfiles-image';
 import type { Rect } from './support.ts';
 
@@ -13,12 +13,8 @@ interface Rgba {
 /** HDC may write JPEG data even when the capture path ends in .png. */
 export async function harmonyScreenshotPng(bytes: Uint8Array): Promise<Uint8Array> {
   if (bytes[0] === 0xff && bytes[1] === 0xd8) {
-    // anyfiles-image detects JPEG but only decodes PNG.
-    const { default: sharp } = await import('sharp').catch((cause: unknown) => {
-      throw new InfrastructureError('IMAGE_CODEC_UNAVAILABLE', 'HarmonyOS JPEG screenshots require sharp. Run npm install -D sharp@^0.35.5 with optional dependencies enabled.', { cause });
-    });
     try {
-      return await sharp(bytes).png().toBuffer();
+      return await encodeRgba(await decode(bytes, { formats: ['jpeg'], orientation: 'ignore' }));
     } catch (cause) {
       throw new EngineError('ENGINE_FAILURE', 'could not convert the HarmonyOS JPEG screenshot to PNG', { retryable: false, cause });
     }

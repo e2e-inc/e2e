@@ -316,8 +316,7 @@ export default {
   and set `app.bundleId`. Connect and unlock one phone, or select its HDC
   serial with `--device` when several are connected. Use `app.open()`, tap
   by role or test ID, and assert the updated text. Install the signed app
-  before the run. For HarmonyOS screenshots, run `npm install -D sharp@^0.35.5`
-  in the test project.
+  before the run.
 - `app.bundleId` is what `app.open()` launches fresh. `app.appPath` is the
   `.app` or `.apk` under test, but the engine installs nothing: a fixture
   with `auto: true` calls `context.installApp()` once per device,

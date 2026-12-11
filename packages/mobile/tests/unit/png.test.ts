@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { harmonyScreenshotPng, maskPng } from '../../src/png.ts';
 import { decodePng, encodePng, rawPng, type DecodedPng } from '../helpers/png.ts';
 
@@ -68,16 +68,6 @@ it('converts HDC JPEG captures to PNG and retains a native PNG', async () => {
   expect(decodePng(normalized)).toMatchObject({ width: 2, height: 2 });
 });
 
-it('gives install guidance only when a JPEG needs the missing codec', async () => {
-  vi.doMock('sharp', () => { throw new Error('codec unavailable'); });
-  try {
-    const png = encodePng(solid(2, 2, 4, 255));
-    expect(await harmonyScreenshotPng(png)).toBe(png);
-    await expect(harmonyScreenshotPng(new Uint8Array([0xff, 0xd8]))).rejects.toMatchObject({
-      code: 'IMAGE_CODEC_UNAVAILABLE',
-      message: expect.stringContaining('npm install -D sharp'),
-    });
-  } finally {
-    vi.doUnmock('sharp');
-  }
+it('classifies a corrupt HDC JPEG as a capture failure', async () => {
+  await expect(harmonyScreenshotPng(new Uint8Array([0xff, 0xd8]))).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
 });

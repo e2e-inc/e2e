@@ -718,7 +718,9 @@ export function projectSnapshot(
     const value = showsHint(source, android, editable) ? '' : spelled === undefined ? source.value : spelled.value;
     // iOS names a secure field by class; UIAutomator flags a password
     // `EditText` by attribute, the class being the plain one.
-    const secure = SECURE_KINDS.has(kind) || source.password === true;
+    // ArkUI reports password and plain TextInput controls with the same type.
+    const arkInput = options.arkUI === true && (editable || kind === 'text-input' || kind === 'text-area' || kind === 'search');
+    const secure = SECURE_KINDS.has(kind) || source.password === true || arkInput;
     const checked = spelled?.states.checked ?? source.checked ?? checkedOf(role, value);
     const identifier = nonEmpty(source.identifier);
     const kids = children.get(position) ?? [];

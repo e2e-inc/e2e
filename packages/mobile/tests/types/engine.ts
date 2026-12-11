@@ -101,3 +101,12 @@ configTest.beforeAll(async ({ platform }) => { void platform; });
 configTest.beforeAll(async ({ device: workerDevice }) => { await workerDevice.lock(); });
 // @ts-expect-error context is a test fixture: a suite hook does not get it
 configTest.beforeAll(async ({ context }) => { void context.name; });
+
+// The runner's mobile fixtures may drive a HarmonyOS phone without keyboard dismissal.
+declare const iosScreen: import('../../src/fixtures.ts').MobileScreen<'ios'>;
+void iosScreen.keyboard.dismiss();
+declare const harmonyScreen: import('../../src/fixtures.ts').MobileScreen<'harmonyos'>;
+// @ts-expect-error HarmonyOS has no dismiss verb.
+void harmonyScreen.keyboard.dismiss();
+// @ts-expect-error Mixed-platform fixtures require a capability check.
+void fixtures.screen.keyboard.dismiss();

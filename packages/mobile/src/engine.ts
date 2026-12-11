@@ -13,7 +13,7 @@ import { ConfigurationError, defineEngine, obj, type EngineExtension, type Engin
 import { mobileApp, validateApp } from './app.ts';
 import type { MobileWorkerData } from './bindings.ts';
 import type { Device, MobileMetadata } from './device.ts';
-import type { MobileKeyboard } from './fixtures.ts';
+import type { MobileScreen } from './fixtures.ts';
 import { mobileDoctor } from './doctor.ts';
 import type { ClientFactory, MobileOptions, MobilePlatform } from './options.ts';
 import { DevicePool } from './pool.ts';
@@ -24,14 +24,14 @@ import { startWorker, type MobileRuntime } from './worker.ts';
 export type MobileContextMembers = Device;
 
 /** What a mobile handle's `extend` returns, as the `mobile()` engine's type carries it. */
-export type MobileExtension = EngineExtension<
+export type MobileExtension<Platform extends string = MobilePlatform> = EngineExtension<
   MobileContextMembers,
   MobileMetadata,
   {
     /** @deprecated Use `context.<method>()` instead, such as `context.setLocale()`. */
     readonly device: Device;
   },
-  { readonly keyboard: MobileKeyboard }
+  { readonly keyboard: MobileScreen<Platform>['keyboard'] }
 >;
 
 /**
@@ -39,15 +39,16 @@ export type MobileExtension = EngineExtension<
  * names this package: a project sees `@e2e-dev/core` only through its
  * dependencies, and TypeScript cannot write that path in a declaration.
  */
-export interface MobileEngine<Platform extends string = string> extends EngineHandle<MobileWorkerData, Platform, MobileExtension> {}
+export interface MobileEngine<Platform extends string = string> extends EngineHandle<MobileWorkerData, Platform, MobileExtension<Platform>> {}
 
 /** The runtime behind each engine this package created, for `@e2e-dev/mobile/tools`. */
 const runtimes = new WeakMap<EngineHandle, MobileRuntime>();
 
 /** Assembles the engine for one runtime. Exported for tests that script the client. */
-export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRuntime<Platform>): MobileEngine<Platform> {
+export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRuntime<Platform>): MobileEngine<Platform>;
+export function buildEngine(runtime: MobileRuntime): MobileEngine {
   const { platform } = runtime.options;
-  const engine = defineEngine<MobileWorkerData, Platform, MobileExtension>({
+  const engine = defineEngine<MobileWorkerData, MobilePlatform, MobileExtension>({
     name: 'mobile',
     version: ownVersion(),
     platform,

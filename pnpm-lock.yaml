@@ -1016,9 +1016,6 @@ importers:
       e2e:
         specifier: workspace:*
         version: link:../e2e
-      sharp:
-        specifier: 0.35.6
-        version: 0.35.6(@types/node@26.6.11)
       typescript:
         specifier: 7.0.2
         version: 7.0.2

@@ -113,7 +113,7 @@ mobile({ platform: 'android' });
 ```
 
 - Required. Choose `'ios'`, `'android'` or `'harmonyos'`.
-- A [local HarmonyOS phone](/mobile#local-harmonyos-phone) runs one worker against an installed app. Set `app.bundleId` and select a single phone by HDC serial or name.
+- A [local HarmonyOS phone](/mobile#local-harmonyos-phone) runs one worker against an installed app. Set `app.bundleId` and select a single phone by HDC serial or name. Available from `@e2e-dev/mobile` 0.14.0. The driver does not distinguish ArkUI password inputs, so text inputs are redacted in observations and screenshots.
 
 #### `device` option
 
