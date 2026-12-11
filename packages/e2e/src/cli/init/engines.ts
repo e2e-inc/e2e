@@ -26,8 +26,12 @@ export interface EnginePreset {
   readonly host?: NodeJS.Platform;
   /** The step that swaps the target's placeholder app for the user's, before an agent command can run on it. */
   readonly pointAtApp?: string;
-  /** The platform the target drives, which is also its name in the config, for the CI job that runs it. */
+  /** The platform the target drives, which is also its name in the config unless `targetName` says otherwise, for the CI job that runs it. */
   readonly platform: 'web' | 'ios' | 'android' | 'electron' | 'macos';
+  /** The target's `name` in the config, when it is not the platform, so it stays apart from another engine's target on that platform. */
+  readonly targetName?: string;
+  /** The engine call a target for a detected app writes; only browser engines start one. */
+  readonly appEngine?: string;
 }
 
 /** Builds prompt choices and scaffolds with defaults for the machine running init. */
@@ -68,6 +72,46 @@ test('app opens', ${options}async ({ app, screen }) => {
 `,
       needsAppUrl: true,
       platform: 'web',
+      appEngine: 'web()',
+    },
+    {
+      id: 'bidi',
+      label: 'WebDriver BiDi',
+      hint: 'Chromium, Firefox; experimental',
+      dependencies: siblingDependency('@e2e-dev/bidi'),
+      imports: ["import { bidi } from '@e2e-dev/bidi';"],
+      targetComment: "bidi({ browser: 'firefox' }) runs Firefox.",
+      target: `{
+  name: 'bidi',
+  engine: bidi(),
+  app: {
+    url: process.env.APP_URL ?? 'http://localhost:3000',
+    // Or let the runner start the dev server:
+    // command: { executable: 'npm', args: ['run', 'dev'] },
+  },
+}`,
+      settings: [],
+      file: 'bidi',
+      example: (options: string) => `import { test } from '@e2e-dev/bidi';
+import { expect } from 'e2e';
+
+test('app opens', ${options}async ({ app, screen }) => {
+  await app.open('/');
+  await expect(screen.locator('body')).toBeVisible();
+});
+`,
+      aiExample: (options: string) => `
+// With the model key in the environment, uncomment:
+// test('the agent drives a flow', ${options}async ({ app, agent }) => {
+//   await app.open('/');
+//   await agent.act('one goal in natural language');
+//   await agent.assert('one question about the screen');
+// });
+`,
+      needsAppUrl: true,
+      platform: 'web',
+      targetName: 'bidi',
+      appEngine: 'bidi()',
     },
     {
       id: 'mobile',

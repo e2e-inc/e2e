@@ -196,6 +196,49 @@ export interface WorkflowContext {
   readonly webBuild?: string;
   /** Appended to every GitLab job name; see {@link CiFile.jobSuffix}. */
   readonly jobSuffix?: string;
+  /** The browser engines whose browsers the web job installs; `['web']`, the template's, when absent or empty. */
+  readonly browserEngines?: readonly BrowserEngine[];
+}
+
+/** A browser engine with its own browser install: Playwright's builds for `@e2e-dev/web`, the pinned BiDi builds for `@e2e-dev/bidi`. */
+export type BrowserEngine = 'web' | 'bidi';
+
+/** Every browser engine, in the order the web job installs their browsers. */
+export const BROWSER_ENGINES: readonly BrowserEngine[] = ['web', 'bidi'];
+
+/**
+ * How the web job installs and caches one engine's browsers: its command, the
+ * cache directory on a GitHub runner and the cache key's prefix, and on GitLab
+ * the variable that moves the cache into the project, where GitLab caches it.
+ * The headless CI run takes Chromium's headless shell alone.
+ */
+const BROWSER_INSTALLS: Readonly<Record<BrowserEngine, {
+  readonly command: string;
+  readonly githubCache: string;
+  readonly key: string;
+  readonly gitlabVariable: string;
+  readonly gitlabCache: string;
+}>> = {
+  web: {
+    command: 'npx e2e-web install chromium --with-deps',
+    githubCache: '~/.cache/ms-playwright',
+    key: 'playwright',
+    gitlabVariable: 'PLAYWRIGHT_BROWSERS_PATH',
+    gitlabCache: '.cache/ms-playwright',
+  },
+  bidi: {
+    command: 'npx e2e-bidi install chromium --with-deps --only-shell',
+    githubCache: '~/.cache/e2e-bidi',
+    key: 'e2e-bidi',
+    gitlabVariable: 'E2E_BIDI_BROWSERS_PATH',
+    gitlabCache: '.cache/e2e-bidi',
+  },
+};
+
+/** The browser engines the web job installs for, the template's own when the context names none. */
+function browserEngines(context: WorkflowContext): readonly BrowserEngine[] {
+  const named = BROWSER_ENGINES.filter((engine) => context.browserEngines?.includes(engine) === true);
+  return named.length === 0 ? ['web'] : named;
 }
 
 /**
@@ -542,8 +585,14 @@ export function renderGithubWorkflow(context: WorkflowContext): string {
   if (isScalar(firstJob)) firstJob.spaceBefore = false;
   if (context.jobs.web !== undefined) {
     const job = jobs.get('web') as YAMLMap;
+    const engines = browserEngines(context);
     const browsers = byName(job, 'Install browsers');
-    browsers.set('run', templateCommand(context.manager, String(browsers.get('run'))));
+    const commands = engines.map((engine) => templateCommand(context.manager, BROWSER_INSTALLS[engine].command));
+    browsers.set('run', commands.length === 1 ? commands[0] : `${commands.join('\n')}\n`);
+    const cacheOptions = findItem((job.get('steps') as YAMLSeq).items, 'uses', (uses) => uses.startsWith('actions/cache@')).get('with') as YAMLMap;
+    const cachePaths = engines.map((engine) => BROWSER_INSTALLS[engine].githubCache);
+    cacheOptions.set('path', cachePaths.length === 1 ? cachePaths[0] : `${cachePaths.join('\n')}\n`);
+    cacheOptions.set('key', String(cacheOptions.get('key')).replace(/^playwright-/u, `${engines.length === 1 ? BROWSER_INSTALLS[engines[0]!].key : 'browsers'}-`));
     const run = byName(job, 'Run e2e');
     if (context.webBuild !== undefined) {
       const steps = job.get('steps') as YAMLSeq;
@@ -648,18 +697,33 @@ export function renderGitlabPipeline(context: WorkflowContext): string {
     // Yarn 2 and later keep their own cache and ignore --cache-folder.
     const store = manager === 'yarn' && context.yarnBerry === true ? undefined : GITLAB_STORE[manager];
     const usesCorepack = (manager === 'pnpm' && context.pnpmVersion === undefined) || (manager === 'yarn' && context.yarnBerry === true);
+    const engines = browserEngines(context);
     job.set('image', `node:${context.nodeMajor ?? DEFAULT_NODE}`);
-    if (usesCorepack) (job.get('variables') as YAMLMap).set('COREPACK_ENABLE_DOWNLOAD_PROMPT', '0');
+    const variables = job.get('variables') as YAMLMap;
+    if (engines.length !== 1 || engines[0] !== 'web') {
+      // The template's comment on the cache variable stays above the first one.
+      const comment = variables.items[0]?.key;
+      const commentBefore = isScalar(comment) ? comment.commentBefore : undefined;
+      variables.delete(BROWSER_INSTALLS.web.gitlabVariable);
+      for (const engine of engines.toReversed()) {
+        variables.items.unshift(doc.createPair(BROWSER_INSTALLS[engine].gitlabVariable, `$CI_PROJECT_DIR/${BROWSER_INSTALLS[engine].gitlabCache}`));
+      }
+      const first = variables.items[0]?.key;
+      if (isScalar(first) && commentBefore !== undefined && commentBefore !== null) first.commentBefore = commentBefore;
+    }
+    if (usesCorepack) variables.set('COREPACK_ENABLE_DOWNLOAD_PROMPT', '0');
     (job.getIn(['cache', 'key', 'files']) as YAMLSeq).set(0, join(installDir, context.lockfile ?? LOCKFILE[manager]));
     const cachePaths = job.getIn(['cache', 'paths']) as YAMLSeq;
     if (store === undefined) cachePaths.delete(1);
     else cachePaths.set(1, `${join(installDir, store)}/`);
-    const [, browsers, run] = (job.get('script') as YAMLSeq<Scalar<string>>).items;
+    cachePaths.delete(0);
+    cachePaths.items.unshift(...engines.map((engine) => doc.createNode(`${BROWSER_INSTALLS[engine].gitlabCache}/`)));
+    const [, , run] = (job.get('script') as YAMLSeq<Scalar<string>>).items;
     job.set('script', doc.createNode([
       ...cd(installDir),
       ...gitlabInstall(context),
       ...(installDir === projectDir ? [] : projectDir === '' ? ['cd "$CI_PROJECT_DIR"'] : cd(projectDir)),
-      templateCommand(manager, browsers!.value),
+      ...engines.map((engine) => templateCommand(manager, BROWSER_INSTALLS[engine].command)),
       ...(context.webBuild === undefined ? [] : [runScriptCommand(manager, context.webBuild)]),
       templateCommand(manager, run!.value, context.jobs.web),
     ]));

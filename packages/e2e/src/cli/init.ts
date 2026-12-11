@@ -55,6 +55,8 @@ import {
   GITLAB_PIPELINE,
   posixRelative,
   readNodeMajor,
+  BROWSER_ENGINES,
+  type BrowserEngine,
   type CiFile,
   type CiJobs,
   type CiService,
@@ -373,7 +375,7 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
   }
 
   // A new config's web target starts an app init recognizes, such as Next.js or Vite, with the project's own scripts.
-  const framework = existingConfig === undefined && engines.includes('web')
+  const framework = existingConfig === undefined && engines.some((id) => getEnginePreset(id).appEngine !== undefined)
     ? detectFramework({ manifest: pkg.manifest, readFile: (name) => readProjectFile(cwd, name) })
     : undefined;
   const app = framework?.kind === 'app' ? framework : undefined;
@@ -416,7 +418,7 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
   // Only engines a pipeline has a job for: init writes none for an Electron target, which needs a display, or a macOS one, which needs a Mac with the Accessibility permission.
   const engineInstalled = existingConfig === undefined
     ? engines.some((id) => hasJob(getEnginePreset(id).platform))
-    : declaresDependency(manifest, '@e2e-dev/web') || declaresDependency(manifest, '@e2e-dev/mobile');
+    : ['@e2e-dev/web', '@e2e-dev/bidi', '@e2e-dev/mobile'].some((name) => declaresDependency(manifest, name));
   // Asked once: a later run finds e2e already running in some service's pipeline and leaves the question out.
   const setUp = CI_SERVICES.some((service) => service.locate(repositoryRoot).existing);
   let ci: CiChoice = 'none';
@@ -509,7 +511,9 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
       model,
       existingConfig,
       existingConfigText,
-      newTargets: engines.map((id) => getEnginePreset(id).platform).map((platform) => ({ name: platform, platform })),
+      newTargets: engines.map(getEnginePreset).map((preset) => ({ name: preset.targetName ?? preset.platform, platform: preset.platform })),
+      // A new config's browser engines are the ones just chosen; an existing config's are the ones its package.json declares.
+      browserEngines: BROWSER_ENGINES.filter((engine) => (existingConfig === undefined ? engines.includes(engine) : declaresDependency(manifest, `@e2e-dev/${engine}`))),
       newStartsApp: scaffold?.startsApp === true,
       webBuild: existingConfigText === undefined ? app?.production?.build : servedBuild(manifest, existingConfigText),
       dependsOn: (name) => declaresDependency(manifest, name),
@@ -626,6 +630,7 @@ function planWorkflow(input: {
   readonly jobSuffix: string | undefined;
   readonly newStartsApp: boolean;
   readonly webBuild: string | undefined;
+  readonly browserEngines: readonly BrowserEngine[];
 }): PlannedWorkflow {
   const { cwd, repositoryRoot } = input;
   // A workspace member installs and caches at the workspace root, with the root's manager.
@@ -651,6 +656,7 @@ function planWorkflow(input: {
     secrets,
     jobs: input.jobs,
     ...(input.webBuild === undefined ? {} : { webBuild: input.webBuild }),
+    browserEngines: input.browserEngines,
     ...(input.jobSuffix === undefined ? {} : { jobSuffix: input.jobSuffix }),
   });
   return {
@@ -701,6 +707,8 @@ async function writePipeline(input: {
   readonly newStartsApp: boolean;
   /** The script the web job runs before `e2e run`, the production build the config serves in CI. */
   readonly webBuild: string | undefined;
+  /** The browser engines whose browsers the web job installs. */
+  readonly browserEngines: readonly BrowserEngine[];
   readonly dependsOn: (name: string) => boolean;
 }): Promise<void> {
   const { service, file, relative, cwd, existingConfigText } = input;
@@ -708,7 +716,7 @@ async function writePipeline(input: {
   let jobs: CiJobs;
   if (targets !== undefined) {
     jobs = ciJobs(targets, detectMobileBuilds(cwd, input.dependsOn));
-  } else if (input.dependsOn('@e2e-dev/web') && !input.dependsOn('@e2e-dev/mobile') && !noJobEngines().some(input.dependsOn)) {
+  } else if ((input.dependsOn('@e2e-dev/web') || input.dependsOn('@e2e-dev/bidi')) && !input.dependsOn('@e2e-dev/mobile') && !noJobEngines().some(input.dependsOn)) {
     clack.log.warn(`The pipeline runs every target in one web job; run e2e init again once ${input.existingConfig} loads to split them`);
     jobs = { web: 'all' };
   } else {
@@ -732,6 +740,7 @@ async function writePipeline(input: {
     jobSuffix: file.jobSuffix,
     newStartsApp: input.newStartsApp,
     webBuild: input.webBuild,
+    browserEngines: input.browserEngines,
   });
   const absolute = path.join(input.repositoryRoot, file.file);
   mkdirSync(path.dirname(absolute), { recursive: true });

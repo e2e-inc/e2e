@@ -30,7 +30,11 @@ https://e2e.com/docs/<path>.
   add `playwright` for it. Missing browsers download on first boot; in CI or a
   Linux sandbox run `npx @e2e-dev/web install chromium --with-deps` (pnpm:
   `pnpm exec e2e-web install chromium --with-deps`), since a bare Linux lacks
-  the browser's system libraries and `e2e doctor` then fails `browser`.
+  the browser's system libraries and `e2e doctor` then fails `browser`. The
+  experimental WebDriver BiDi engine, `@e2e-dev/bidi` (`--engine bidi`),
+  downloads its own pinned Chromium or Firefox:
+  `npx @e2e-dev/bidi install chromium --with-deps` (pnpm:
+  `pnpm exec e2e-bidi install chromium --with-deps`).
   Mobile tests: `@e2e-dev/mobile`, pinning `agent-device` exactly.
 
 ## Scaffold

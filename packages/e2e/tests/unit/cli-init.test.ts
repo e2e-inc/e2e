@@ -326,6 +326,7 @@ describe('e2e init', () => {
       required: true,
       options: [
         expect.objectContaining({ value: 'web', label: 'Web', hint: 'Chrome, Firefox, WebKit' }),
+        expect.objectContaining({ value: 'bidi', label: 'WebDriver BiDi', hint: 'Chromium, Firefox; experimental' }),
         expect.objectContaining({ value: 'mobile', label: 'Mobile', hint: 'iOS, Android' }),
         expect.objectContaining({ value: 'electron', label: 'Electron', hint: 'macOS, Windows, Linux' }),
         expect.objectContaining({ value: 'desktop', label: 'Desktop', hint: 'macOS' }),
@@ -349,6 +350,24 @@ describe('e2e init', () => {
     } finally {
       rmSync(mac, { recursive: true, force: true });
     }
+  });
+
+  it('writes a named bidi target beside the web one, each with its example', async () => {
+    expect(await init(dir, { yes: true, engines: ['web', 'bidi'] })).toMatchObject({ exitCode: 0, engine: 'web,bidi' });
+    expect(Object.keys(JSON.parse(read('package.json')).devDependencies)).toEqual(expect.arrayContaining(['e2e', '@e2e-dev/web', '@e2e-dev/bidi', '@e2e-dev/core']));
+    expect(read('e2e.config.ts')).toContain("import { web } from '@e2e-dev/web';\nimport { bidi } from '@e2e-dev/bidi';\n");
+    expect(read('e2e.config.ts')).toContain(`    // bidi({ browser: 'firefox' }) runs Firefox.
+    {
+      name: 'bidi',
+      engine: bidi(),`);
+    expect(read('tests/bidi.e2e.ts')).toContain("import { test } from '@e2e-dev/bidi';");
+    // Both targets drive the web platform, so each example names its own target.
+    expect(read('tests/web.e2e.ts')).toContain("test('app opens', { targets: ['web'] }, async ({ app, screen }) => {");
+    expect(read('tests/web.e2e.ts')).toContain("// test('the agent drives a flow', { targets: ['web'] }, async ({ app, agent }) => {");
+    expect(read('tests/bidi.e2e.ts')).toContain("test('app opens', { targets: ['bidi'] }, async ({ app, screen }) => {");
+    expect(read('tests/web.e2e.ts')).not.toContain('platforms');
+    expect(read('tests/bidi.e2e.ts')).not.toContain('platforms');
+    expect(read('tests/web.e2e.ts')).toContain("import { test } from '@e2e-dev/web';");
   });
 
   it('writes one target and one example file per engine when both are selected', async () => {
@@ -686,7 +705,7 @@ describe('e2e init', () => {
 
   it('refuses a new config with no engine and writes nothing', async () => {
     expect(await init(dir, { yes: true, engines: [] })).toMatchObject({ exitCode: 2, result: 'invalid-project' });
-    expect(output()).toContain('A new config needs at least one engine: pick one, or pass --engine with web, mobile, electron, desktop');
+    expect(output()).toContain('A new config needs at least one engine: pick one, or pass --engine with web, bidi, mobile, electron, desktop');
     expect(readdirSync(dir)).toEqual([]);
   });
 
@@ -1963,6 +1982,17 @@ export default {`);
       expect(output()).not.toContain('APP_URL=');
     });
 
+    it('starts the detected app on a bidi target too', async () => {
+      nextApp();
+      expect((await init(dir, { yes: true, engines: ['bidi'] })).exitCode).toBe(0);
+      expect(read('e2e.config.ts')).toContain(`  targets: [{
+    name: 'bidi',
+    engine: bidi(),
+    app: {
+      url: 'http://localhost:3000',`);
+      expect(read('e2e.config.ts')).not.toContain('APP_URL');
+    });
+
     it('runs the scripts with pnpm on the port the dev script sets', async () => {
       nextApp({ dev: 'next dev --turbopack -p 3100', build: 'next build', start: 'next start --port 3100' }, { packageManager: 'pnpm@10.0.0' });
       expect((await init(dir, { yes: true })).exitCode).toBe(0);
@@ -2188,6 +2218,30 @@ export default {
       expect(Object.keys((parseYaml(read(workflow)) as { jobs: object }).jobs)).toEqual(['web', 'ios']);
       expect(read(workflow)).toContain('run: npx e2e run --target web --reporter list,junit');
       expect(read(workflow)).toContain('run: npx e2e run --target ios --workers 1 --reporter list,junit');
+    });
+
+    it("installs the BiDi engine's pinned Chromium for a bidi target, and names the target beside a phone job", async () => {
+      vi.spyOn(os, 'platform').mockReturnValue('darwin');
+      await init(dir, { yes: true, engines: ['bidi', 'mobile'], ci: 'github-actions' });
+      expect(Object.keys((parseYaml(read(workflow)) as { jobs: object }).jobs)).toEqual(['web', 'ios']);
+      expect(read(workflow)).toContain('run: npx e2e-bidi install chromium --with-deps --only-shell');
+      expect(read(workflow)).toContain('path: ~/.cache/e2e-bidi');
+      expect(read(workflow)).not.toContain('e2e-web install');
+      expect(read(workflow)).toContain('run: npx e2e run --target bidi --reporter list,junit');
+    });
+
+    it('installs both engines\' browsers for a config with web and bidi targets', async () => {
+      await init(dir, { yes: true, engines: ['web', 'bidi'], ci: 'gitlab' });
+      const script = (parseYaml(read('.gitlab-ci.yml')) as Record<string, { script: string[] }>)['e2e-web']!.script;
+      expect(script).toEqual(expect.arrayContaining(['npx e2e-web install chromium --with-deps', 'npx e2e-bidi install chromium --with-deps --only-shell']));
+    });
+
+    it('installs the browsers of the engines an existing config\'s package.json declares', async () => {
+      writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ devDependencies: { '@e2e-dev/bidi': '*' } }));
+      writeFileSync(path.join(dir, 'e2e.config.ts'), `${WEB_ENGINE}export default { targets: [{ engine }] };\n`);
+      await init(dir, { yes: true, ci: 'github-actions' });
+      expect(read(workflow)).toContain('run: npx e2e-bidi install chromium --with-deps --only-shell');
+      expect(read(workflow)).not.toContain('e2e-web install');
     });
 
     it('builds an Expo app in the phone jobs', async () => {
