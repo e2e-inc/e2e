@@ -146,6 +146,33 @@ Chromium can see a different result there:
   nothing else.
 - A key pressed while Alt is held still types its character.
 
+## `surfaceOf`
+
+`surfaceOf(engine)` returns a `BidiLiveSurface` for the open `bidi()` context in
+this process (the first open handle on `engine`, or the exact handle passed to
+`surfaceOf(handle)`), or `undefined` for any other engine or value. Unstable:
+it exposes raw WebDriver BiDi calls that the engine may drive differently in
+later releases, and direct commands are not recorded as steps.
+
+```ts
+import { bidi, surfaceOf } from '@e2e-dev/bidi';
+
+const engine = bidi();
+const live = surfaceOf(engine); // BidiLiveSurface | undefined
+live!.context();                // active browsing context id
+live!.userContext();            // user context id
+await live!.send('browsingContext.getTree', { root: live!.context() });
+const stop = live!.on('script.message', (params) => console.log(params));
+```
+
+- Each surface stays bound to the handle that was open when `surfaceOf` created
+  it and never jumps to a later context.
+- `on()` unsubscribes automatically when that context closes; subscribe to any
+  BiDi event the engine does not track with `send('session.subscribe', ...)`.
+- `context()`, `userContext()`, `on()`, and `send()` (as a rejected promise)
+  fail with `INVALID_STATE` if called before any context is open, once the bound
+  context closes, when no tab is shown, or once the browser exits.
+
 ## Next
 
 <CardGroup cols={2}>
