@@ -188,7 +188,11 @@ if (env.ARGENT_XCODEBUILD_JANITOR) {
     }
   }, 1000);
 } else {
-  await main();
+  // A failure before main's own handler, such as a plist it cannot read, goes through log, which removes the key.
+  await main().catch((error) => {
+    log(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  });
 }
 
 async function main() {

@@ -50,6 +50,7 @@ function run(bin: string, args: readonly string[], env: NodeJS.ProcessEnv, signa
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let kept = 0;
+    let overflowed = false;
     let failure: Error | undefined;
     let escalation: NodeJS.Timeout | undefined;
     const stop = (reason: Error) => {
@@ -64,7 +65,10 @@ function run(bin: string, args: readonly string[], env: NodeJS.ProcessEnv, signa
     if (signal?.aborted) abort();
     // Past the limit the pipes are still read, so the client is not blocked on them, but nothing is kept.
     const collect = (into: Buffer[]) => (chunk: Buffer) => {
-      if (kept + chunk.length > MAX_OUTPUT) return stop(new Error(`printed more than ${MAX_OUTPUT / 1024 / 1024} MiB`));
+      if (kept + chunk.length > MAX_OUTPUT) {
+        overflowed = true;
+        return stop(new Error(`printed more than ${MAX_OUTPUT / 1024 / 1024} MiB`));
+      }
       kept += chunk.length;
       into.push(chunk);
     };
@@ -75,7 +79,8 @@ function run(bin: string, args: readonly string[], env: NodeJS.ProcessEnv, signa
       clearTimeout(escalation);
       signal?.removeEventListener('abort', abort);
       if (error === undefined) resolve(Buffer.concat(stdout).toString('utf8'));
-      else reject(Object.assign(error, { stderr: Buffer.concat(stderr).toString('utf8') }));
+      // Cut short, stderr could end inside the key, which redaction would then miss: the error says why instead.
+      else reject(overflowed ? error : Object.assign(error, { stderr: Buffer.concat(stderr).toString('utf8') }));
     };
     // A client that never started has no 'close' to wait for.
     child.on('error', (error) => {

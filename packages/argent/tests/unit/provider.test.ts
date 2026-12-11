@@ -227,14 +227,15 @@ it('leaves a runner another process published while it waited for the cache lock
   await rm(path.join(app, 'Info.plist'));
   await writeFile(path.join(app, 'being published'), '');
   const lock = `${path.dirname(app)}.lock`;
-  await mkdir(lock);
+  // Held by a process on another host, so it is taken over only after going untouched for 10 s.
+  await writeFile(lock, 'another-host 1 holder');
   await stubRunnerRelease();
   const acquired = argent({ device: 'iPhone 99' }).acquire(request());
   await new Promise((resolve) => setTimeout(resolve, 500));
   // Untouched while the other process holds the lock; it then finishes publishing its runner and lets go.
   expect((await stat(path.join(app, 'being published'))).isFile()).toBe(true);
   await writeFile(path.join(app, 'Info.plist'), 'published elsewhere');
-  await rm(lock, { recursive: true });
+  await rm(lock);
   await expect(acquired).rejects.toThrow(/no simulator named "iPhone 99"/);
   expect(await readFile(path.join(app, 'Info.plist'), 'utf8')).toBe('published elsewhere');
 });

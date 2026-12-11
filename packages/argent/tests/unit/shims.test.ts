@@ -270,6 +270,20 @@ it('fails at once when the runner\'s log stream exits after its banner, not afte
   expect(logged).not.toContain('sk-sentinel-key');
 });
 
+it('logs a plist it cannot read without the key, before the runner starts', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'argent-xcodebuild-'));
+  roots.push(root);
+  await writeFile(path.join(root, 'plutil'), '#!/bin/sh\necho "denied for $ARGENT_CLOUD_API_KEY" >&2\nexit 1\n');
+  await chmod(path.join(root, 'plutil'), 0o755);
+  const shim = spawnSync(process.execPath, [path.join(shims, 'xcodebuild'), 'test-without-building', '-xctestrun', path.join(root, 'Runner.xctestrun')], {
+    encoding: 'utf8',
+    env: { PATH: `${root}:${process.env.PATH}`, ARGENT_CLOUD_API_KEY: 'sk-sentinel-key' },
+  });
+  expect(shim.status).toBe(1);
+  expect(shim.stdout + shim.stderr).toContain('denied for [ARGENT_CLOUD_API_KEY]');
+  expect(shim.stdout + shim.stderr).not.toContain('sk-sentinel-key');
+});
+
 it('tears the tunnel, the runner and the log stream down after the runner shim is SIGKILLed', async () => {
   const { shim, exited, calls, work } = await startRunner({});
   shim.kill('SIGKILL');

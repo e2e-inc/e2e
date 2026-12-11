@@ -77,7 +77,7 @@ describe('argentCloud', () => {
     const root = await mkdtemp(path.join(tmpdir(), 'argent-cloud-'));
     onTestFinished(() => rm(root, { recursive: true, force: true }));
     const bin = path.join(root, 'argent-cloud');
-    await writeFile(bin, `#!/usr/bin/env node\nprocess.on('SIGTERM', () => {});\nconst chunk = Buffer.alloc(1 << 20, 120);\nconst write = () => process.stdout.write(chunk, write);\nwrite();\n`);
+    await writeFile(bin, `#!/usr/bin/env node\nprocess.on('SIGTERM', () => {});\nprocess.stderr.write('cut short');\nconst chunk = Buffer.alloc(1 << 20, 120);\nconst write = () => process.stdout.write(chunk, write);\nwrite();\n`);
     await chmod(bin, 0o755);
     const before = process.memoryUsage().arrayBuffers;
     await expect(argentCloud({ bin, env: { PATH: process.env['PATH'] } }, ['list'])).rejects.toThrow(/printed more than 64 MiB/);

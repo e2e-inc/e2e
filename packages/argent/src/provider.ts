@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { access, chmod, constants, copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
@@ -10,6 +10,7 @@ import type { DeviceProvider, DeviceRequest } from '@e2e-dev/mobile';
 import { ConfigurationError, rejectUnknownKeys } from 'e2e/engine';
 import { acquire, argentCloud, boot, type CloudSession, installShims, login, logout, pickSimulator, reverse, simulators, stopSession } from './cloud.ts';
 import { agentDevice, startDaemon, stopDaemon } from './daemon.ts';
+import { holdLock } from './lock.ts';
 import { identify, shimRunning, UNRELEASED } from './teardown.ts';
 import { binaryPath } from 'argent-cloud';
 
@@ -368,44 +369,19 @@ async function releaseRunner(version: string, cache: string): Promise<string> {
     if (extracted === undefined) throw new Error(`agent-device ${version} runner archive holds no agent-device-ios-runner-${version}.app`);
     await mkdir(path.dirname(app), { recursive: true });
     // Other e2e processes may share the cache: only one at a time replaces or publishes the runner.
-    await withLock(`${path.dirname(app)}.lock`, async () => {
+    const unlock = await holdLock(`${path.dirname(app)}.lock`);
+    try {
       // Under the lock no one else publishes, so a runner without its Info.plist is a leftover.
-      if (await stat(path.join(app, 'Info.plist')).then(() => true, () => false)) return;
-      await rm(app, { recursive: true, force: true });
-      await rename(path.join(staging, extracted), app);
-    });
+      if (!await stat(path.join(app, 'Info.plist')).then((found) => found.isFile(), () => false)) {
+        await rm(app, { recursive: true, force: true });
+        await rename(path.join(staging, extracted), app);
+      }
+    } finally {
+      unlock();
+    }
     return app;
   } finally {
     await rm(staging, { recursive: true, force: true });
-  }
-}
-
-/**
- * Runs `step` holding `lock`, a directory that processes sharing the cache take in turn. It is held
- * for a removal and a rename, so one older than a minute was left by a process that died or was
- * paused. A holder whose lock was taken over in the meantime leaves the new holder's lock in place.
- */
-async function withLock<T>(lock: string, step: () => Promise<T>): Promise<T> {
-  const owner = path.join(lock, 'owner');
-  const token = randomUUID();
-  for (const deadline = Date.now() + 120_000; ;) {
-    const taken = await mkdir(lock).then(() => true, (error: NodeJS.ErrnoException) => {
-      if (error.code !== 'EEXIST') throw error;
-      return false;
-    });
-    if (taken) {
-      await writeFile(owner, token);
-      break;
-    }
-    const age = await stat(lock).then((found) => Date.now() - found.mtimeMs, () => 0);
-    if (age > 60_000) await rm(lock, { recursive: true, force: true });
-    else if (Date.now() > deadline) throw new Error(`argent(): ${lock} is still held after 2 minutes`);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  try {
-    return await step();
-  } finally {
-    if (await readFile(owner, 'utf8').catch(() => '') === token) await rm(lock, { recursive: true, force: true });
   }
 }
 
