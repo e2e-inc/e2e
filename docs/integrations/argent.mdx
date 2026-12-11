@@ -16,13 +16,6 @@ The machine is released when the run ends.
   are not supported.
 - Your app, built for the iOS simulator.
 
-<Note>
-`@e2e-dev/argent` is Apache-2.0, but it installs the `argent-cloud` client,
-which is proprietary software of Software Mansion, licensed only for use
-with Argent and Argent Cloud. See its
-[license](https://www.npmjs.com/package/argent-cloud?activeTab=code).
-</Note>
-
 ## Set up
 
 <Steps>
@@ -177,9 +170,13 @@ To fix it, do one of these:
 The provider talks to Argent Cloud through `argent-cloud`, Argent Cloud's client.
 
 - The client comes from the `argent-cloud` npm package, which installs with
-  `@e2e-dev/argent` at the version it's tested with. It's proprietary, as
-  noted under Requirements. Its binary for your platform is an optional
-  dependency, so don't install with `--omit=optional`.
+  `@e2e-dev/argent` at the version it's tested with. Its binary for your
+  platform is an optional dependency, so don't install with
+  `--omit=optional`.
+- `@e2e-dev/argent` is Apache-2.0, but `argent-cloud` is proprietary
+  software of Software Mansion, licensed only for use with Argent and Argent
+  Cloud. See its
+  [license](https://www.npmjs.com/package/argent-cloud?activeTab=code).
 - agent-device's iOS runner is downloaded from github.com on first use,
   checked against the sha256 that `@e2e-dev/argent` pins for its
   agent-device version, and kept in the cache directory above.
