@@ -4,6 +4,7 @@ import { chromium, type Frame, type JSHandle } from 'playwright-core';
 import { captureDocument } from '../../../packages/web/src/observation.ts';
 import { readDocumentSemanticsFunction } from '@e2e-dev/dom';
 import { installReaderScripts } from '../../../packages/web/src/document-scripts.ts';
+import { appAt, call, openHandle, startWorker } from '../../../packages/web/tests/helpers/harness.ts';
 import { Published } from '../../../packages/web/tests/helpers/published.ts';
 import { NODE_BUDGET, READ_TIMEOUT_MS, TEST_ID_ATTRIBUTE, VIEWPORT, type Intake, type RawNode } from './intake.ts';
 
@@ -51,6 +52,16 @@ export const webIntake: Intake = {
       if (pageFunction === readDocumentSemanticsFunction) documents.push(await handle.evaluate((observation) => (observation as { nodes: RawNode[] }).nodes));
       return handle;
     };
+    // Run locate through the web engine handle so exact label queries use the reader's labels instead of raw Playwright.
+    const { worker } = await startWorker({}, { app: appAt(site) }).catch(async (cause: unknown) => {
+      await browser.close();
+      throw cause;
+    });
+    const located = await openHandle(worker).catch(async (cause: unknown) => {
+      await worker.dispose({ signal: AbortSignal.timeout(10_000) });
+      await browser.close();
+      throw cause;
+    });
     let nextId = 1;
     return {
       async read(url) {
@@ -77,8 +88,16 @@ export const webIntake: Intake = {
           published.dispose();
         }
       },
+      async locate(url, expressions) {
+        await located.handle.navigate({ url }, call());
+        const matches = [];
+        for (const expression of expressions) matches.push(await located.handle.locate(expression, call()));
+        return matches;
+      },
       async close() {
         frames.evaluateHandle = evaluateHandle;
+        await located.close();
+        await worker.dispose({ signal: AbortSignal.timeout(10_000) });
         await browser.close();
       },
     };
