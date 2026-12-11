@@ -91,14 +91,18 @@ export interface NodeOps {
   scrollBy(dx: number, dy: number): { readonly moved: boolean };
   /** Scrolls the element's container to an edge, as far as it goes; whether it is there now. */
   scrollToEdge(edge: 'top' | 'bottom' | 'left' | 'right'): { readonly atEdge: boolean };
-  /** Runs the same-document actionability checks, scrolling, box clipping, and hit test in one call. */
+  /** Runs the same-document actionability checks, scrolling, box clipping, and hit test in one call, yielding a turn after scrolling so scroll-triggered overlays settle before hit-testing. */
   probeActionable(
     enabled: boolean,
     centerScroll: boolean,
     clipToViewport: boolean,
   ):
     | { readonly ok: true; readonly x: number; readonly y: number; readonly box: { readonly width: number; readonly height: number } | null }
-    | { readonly ok: false; readonly reason: string; readonly covered?: true };
+    | { readonly ok: false; readonly reason: string; readonly covered?: true }
+    | Promise<
+        | { readonly ok: true; readonly x: number; readonly y: number; readonly box: { readonly width: number; readonly height: number } | null }
+        | { readonly ok: false; readonly reason: string; readonly covered?: true }
+      >;
   /** Sets a picker value directly, or focuses and selects a text field's contents in one call. */
   prepareFill(value: string): { readonly outcome: 'done' } | { readonly outcome: 'insert' } | { readonly outcome: 'lostFocus' } | { readonly outcome: 'refused'; readonly reason: string };
   /** Reads checked state and native-radio status together before toggling. */
@@ -518,26 +522,60 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     probeActionable(enabled, centerScroll, clipToViewport) {
       const state = ops.checkEnabled(enabled);
       if (!state.ok) return { ok: false, reason: state.reason };
-      if (centerScroll) ops.scrollIntoView();
-      else ops.scrollIntoViewIfNeeded();
-      const own = ops.box();
-      const label = own === null ? ops.labelPoint() : null;
-      const box = own ?? (label === null ? undefined : { x: label.x - 0.5, y: label.y - 0.5, width: 1, height: 1 });
-      if (box === undefined) return { ok: false, reason: 'it has no box on screen (hidden, or empty)' };
-      let shown = box;
-      if (clipToViewport) {
-        const left = Math.max(0, box.x);
-        const top = Math.max(0, box.y);
-        const right = Math.min(innerWidth, box.x + box.width);
-        const bottom = Math.min(innerHeight, box.y + box.height);
-        if (right <= left || bottom <= top) return { ok: false, reason: 'it is outside the viewport' };
-        shown = { x: left, y: top, width: right - left, height: bottom - top };
+      const element = live();
+      let scrolled = false;
+      if (centerScroll) {
+        element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+        scrolled = true;
+      } else if (element.getClientRects().length > 0) {
+        const rect = element.getBoundingClientRect();
+        const inside = rect.top >= 0 && rect.left >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth;
+        const clipped = rect.width > 0 && rect.height > 0 && ops.viewportIntersection().ratio < 1;
+        if (!inside || clipped) {
+          element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+          scrolled = true;
+        }
       }
-      const x = Math.round(shown.x + shown.width / 2);
-      const y = Math.round(shown.y + shown.height / 2);
-      const hit = ops.hitTest(x, y);
-      if (!hit.ok) return { ok: false, reason: hit.reason, covered: true };
-      return { ok: true, x, y, box: own === null ? null : { width: own.width, height: own.height } };
+      const finish = (
+        prefetchedOwn?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null,
+      ):
+        | { readonly ok: true; readonly x: number; readonly y: number; readonly box: { readonly width: number; readonly height: number } | null }
+        | { readonly ok: false; readonly reason: string; readonly covered?: true } => {
+        const own = prefetchedOwn === undefined ? ops.box() : prefetchedOwn;
+        const label = own === null ? ops.labelPoint() : null;
+        const box = own ?? (label === null ? undefined : { x: label.x - 0.5, y: label.y - 0.5, width: 1, height: 1 });
+        if (box === undefined) return { ok: false, reason: 'it has no box on screen (hidden, or empty)' };
+        let shown = box;
+        if (clipToViewport) {
+          const left = Math.max(0, box.x);
+          const top = Math.max(0, box.y);
+          const right = Math.min(innerWidth, box.x + box.width);
+          const bottom = Math.min(innerHeight, box.y + box.height);
+          if (right <= left || bottom <= top) return { ok: false, reason: 'it is outside the viewport' };
+          shown = { x: left, y: top, width: right - left, height: bottom - top };
+        }
+        const x = Math.round(shown.x + shown.width / 2);
+        const y = Math.round(shown.y + shown.height / 2);
+        const hit = ops.hitTest(x, y);
+        if (!hit.ok) return { ok: false, reason: hit.reason, covered: true };
+        return { ok: true, x, y, box: own === null ? null : { width: own.width, height: own.height } };
+      };
+      if (!scrolled) {
+        const own = ops.box();
+        // A boxless checkbox or radio scrolls its label into view inside `labelPoint()`, which also needs a turn yield before hit-testing.
+        if (own === null && ops.labelPoint() !== null) scrolled = true;
+        else return finish(own);
+      }
+      return new Promise((resolve, reject) => {
+        setTimeout(() => {
+          try {
+            const after = ops.checkEnabled(enabled);
+            resolve(after.ok ? finish() : { ok: false, reason: after.reason });
+          } catch (error) {
+            reject(error);
+          }
+        }, 0);
+      });
     },
     prepareFill(value) {
       const set = ops.setValue(value);

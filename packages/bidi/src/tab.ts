@@ -163,8 +163,8 @@ export class Tab {
   }
 
   /** Runs one node operation on a node of this tab. */
-  op<K extends keyof NodeOps>(home: NodeHome, name: K, ...args: Parameters<NodeOps[K]>): Promise<ReturnType<NodeOps[K]>> {
-    return pageCall(this.connection, home.context, 'op', home.pageId, name, args) as Promise<ReturnType<NodeOps[K]>>;
+  op<K extends keyof NodeOps>(home: NodeHome, name: K, ...args: Parameters<NodeOps[K]>): Promise<Awaited<ReturnType<NodeOps[K]>>> {
+    return pageCall(this.connection, home.context, 'op', home.pageId, name, args) as Promise<Awaited<ReturnType<NodeOps[K]>>>;
   }
 
   /**

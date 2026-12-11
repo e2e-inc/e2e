@@ -337,4 +337,30 @@ describe('batched ops', () => {
     radio.checked = true;
     expect(nodeOp(asNode(radio), 'readCheckTarget', [])).toEqual({ checked: true, nativeRadio: true });
   });
+
+  it('probeActionable yields a turn after scrolling so a scroll-triggered overlay fails hit-testing', async () => {
+    const overlay = new FakeBox(doc);
+    Object.assign(overlay, { tagName: 'DIV', id: 'overlay', assignedSlot: null, parentNode: null, closest: () => null });
+    const target = new FakeBox(doc);
+    let overlayShown = false;
+    Object.assign(target, {
+      rect: { left: 100, top: 1500, width: 120, height: 40 },
+      computed: { ...target.computed, visibility: 'visible' },
+      assignedSlot: null,
+      parentNode: null,
+      closest: () => null,
+      hasAttribute: () => false,
+      matches: () => false,
+      getClientRects: () => [{ x: target.rect.left, y: target.rect.top, width: target.rect.width, height: target.rect.height }],
+      scrollIntoView: () => {
+        target.rect = { left: 100, top: 300, width: 120, height: 40 };
+        queueMicrotask(() => {
+          overlayShown = true;
+        });
+      },
+    });
+    vi.stubGlobal('document', { elementFromPoint: () => (overlayShown ? overlay : target) });
+    const result = await nodeOp(asNode(target), 'probeActionable', [true, false, true]);
+    expect(result).toEqual({ ok: false, covered: true, reason: expect.stringMatching(/div#overlay/) });
+  });
 });
