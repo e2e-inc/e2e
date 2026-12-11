@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { launch } from '@e2e-dev/core';
 import { afterEach, expect, it, vi } from 'vitest';
 import { mobile } from '../../src/engine-entry.ts';
+import { unstable_deviceSession } from '../../src/tools.ts';
+import type { DeviceClientConfig } from '../../src/engine-entry.ts';
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -92,4 +94,97 @@ it.each([
     await new Promise<void>((resolve) => server.close(() => resolve()));
     rmSync(cwd, { recursive: true, force: true });
   }
+});
+
+type DaemonRequest = { readonly command: string; readonly meta: { readonly coordinateUnit?: string; readonly coordinateDensity?: number } };
+
+/**
+ * A daemon on 127.0.0.1 that reports `capabilities` in its health check, records every command, and answers each with a booted Android device.
+ * Its provider leases the device with `client` as the lease's client configuration.
+ */
+async function scriptedDaemon(capabilities: readonly string[], client?: DeviceClientConfig) {
+  const deviceId = 'emulator-5554';
+  const requests: DaemonRequest[] = [];
+  const server = createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(chunk as Buffer);
+    response.setHeader('content-type', 'application/json');
+    if (request.url !== '/rpc') {
+      response.end(JSON.stringify({ ok: true, capabilities }));
+      return;
+    }
+    const { id, params }: { id: string; params: DaemonRequest } = JSON.parse(Buffer.concat(chunks).toString());
+    requests.push(params);
+    const data = { device: { id: deviceId, serial: deviceId, platform: 'android', name: 'Scripted device', booted: true } };
+    response.end(JSON.stringify({ jsonrpc: '2.0', id, result: { ok: true, data } }));
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject).listen(0, '127.0.0.1', resolve);
+  });
+  const device = {
+    name: 'scripted daemon',
+    async acquire() {
+      const { port } = server.address() as AddressInfo;
+      return { id: 'leased-device', deviceId, daemon: { baseUrl: `http://127.0.0.1:${port}` }, ...(client === undefined ? {} : { client }) };
+    },
+    async release() {},
+  };
+  return {
+    device,
+    requests,
+    async [Symbol.asyncDispose]() {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+it('fails to start an Android target on a daemon older than agent-device 0.21.47, naming the upgrade and coordinates: px', async () => {
+  vi.stubEnv('AGENT_DEVICE_DAEMON_TRANSPORT', 'http');
+  vi.stubEnv('AGENT_DEVICE_DAEMON_AUTH_TOKEN', undefined);
+  await using daemon = await scriptedDaemon([]);
+
+  await expect(launch(mobile({ platform: 'android', device: daemon.device }), { app: { bundleId: 'com.example.app' }, timeout: 5000 })).rejects.toMatchObject({
+    code: 'ENGINE_FAILURE',
+    message: expect.stringContaining(
+      "the agent-device daemon doesn't convert Android coordinates to density-independent pixels (dp). Upgrade the daemon to agent-device 0.21.47 or newer, or use physical pixels with mobile({ platform: 'android', coordinates: 'px' })",
+    ),
+  });
+  expect(daemon.requests).toEqual([]);
+});
+
+it.each([
+  { coordinates: 'dp', capabilities: ['android-dp-coordinates'], unit: 'dp' },
+  { coordinates: 'px', capabilities: ['android-dp-coordinates'], unit: undefined },
+  { coordinates: 'px', capabilities: [], unit: undefined },
+] as const)(
+  'sends every Android command with coordinates: $coordinates in $unit, through context.unstable_raw and unstable_deviceSession() too, on a daemon with capabilities $capabilities',
+  async ({ coordinates, capabilities, unit }) => {
+    vi.stubEnv('AGENT_DEVICE_DAEMON_TRANSPORT', 'http');
+    vi.stubEnv('AGENT_DEVICE_DAEMON_AUTH_TOKEN', undefined);
+    await using daemon = await scriptedDaemon(capabilities);
+    const engine = mobile({ platform: 'android', device: daemon.device, coordinates });
+    await using host = await launch(engine, { app: { bundleId: 'com.example.app' }, timeout: 5000 });
+    await using session = await host.newSession();
+
+    for (const raw of [session.context.unstable_raw, unstable_deviceSession(engine)]) {
+      await raw.client.apps.list(raw.selection);
+    }
+
+    expect(daemon.requests.map((request) => request.command).slice(-2)).toEqual(['apps', 'apps']);
+    expect(daemon.requests.map((request) => request.meta.coordinateUnit)).toEqual(daemon.requests.map(() => unit));
+  },
+);
+
+it('sends the coordinateDensity a provider lease sets with every Android command in dp, for agent-device to use when its own density read fails', async () => {
+  vi.stubEnv('AGENT_DEVICE_DAEMON_TRANSPORT', 'http');
+  vi.stubEnv('AGENT_DEVICE_DAEMON_AUTH_TOKEN', undefined);
+  await using daemon = await scriptedDaemon(['android-dp-coordinates'], { coordinateDensity: 2.625 });
+  await using host = await launch(mobile({ platform: 'android', device: daemon.device }), { app: { bundleId: 'com.example.app' }, timeout: 5000 });
+  await using session = await host.newSession();
+
+  await session.context.unstable_raw.client.apps.list(session.context.unstable_raw.selection);
+
+  expect(daemon.requests.map((request) => request.command)).toContain('open');
+  expect(daemon.requests.map((request) => request.meta)).toEqual(daemon.requests.map(() => expect.objectContaining({ coordinateUnit: 'dp', coordinateDensity: 2.625 })));
 });

@@ -182,6 +182,15 @@ describe('context device members', () => {
       expect(h.fake.methods().filter((method) => method === 'capture.screenshot')).toHaveLength(screenshotsBeforeRotation);
     });
 
+    it('returns a fractional iOS viewport in points as the device reports it, unrounded', async () => {
+      const h = harness();
+      // An iPad app window resized in Stage Manager can measure a fraction of a point.
+      h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, viewport: { width: 507.5, height: 694.5 } }));
+      await openHandle(h);
+
+      expect(await deviceFor(h).viewport()).toEqual({ width: 507.5, height: 694.5 });
+    });
+
     it('returns the Android viewport in whole dp', async () => {
       const h = harness({ platform: 'android' });
       h.fake.respond('capture.snapshot', () => ({
@@ -208,20 +217,19 @@ describe('context device members', () => {
       expect(await deviceFor(h).viewport()).toEqual({ width: 1080, height: 2400 });
     });
 
-    it('fails to read the viewport of an Android capture in physical pixels with no bounds, without asking for a screenshot', async () => {
+    it('fails to read the viewport of an Android capture in physical pixels with no bounds, rather than return the screenshot\'s size in dp', async () => {
       const h = harness({ platform: 'android' });
       h.fake.respond('capture.snapshot', () => ({
         nodes: [{ ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout' }],
         coordinates: { unit: 'px' as const },
       }));
+      h.fake.respond('capture.screenshot', () => ({ logicalWidth: 411, logicalHeight: 914 }));
       await openHandle(h);
-      const before = h.fake.methods().length;
 
       await expect(deviceFor(h).viewport()).rejects.toMatchObject({
         code: 'ENGINE_FAILURE',
         message: expect.stringContaining('the capture in physical pixels reported no screen bounds'),
       });
-      expect(h.fake.methods().slice(before)).not.toContain('capture.screenshot');
     });
 
     it('reads the dp viewport off the screenshot for a capture with no bounds after one in physical pixels, not the physical pixel size', async () => {
@@ -242,7 +250,7 @@ describe('context device members', () => {
       expect(await deviceFor(h).viewport()).toEqual({ width: 411, height: 914 });
     });
 
-    it('adopts a rotated Android window that leaves out a system bar, taking no screenshot', async () => {
+    it('adopts a rotated Android window that leaves out a system bar, which the whole-display screenshot does not match', async () => {
       const h = harness({ platform: 'android' });
       const window = (width: number, height: number) => ({
         nodes: [{ ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width, height } }],
@@ -256,10 +264,8 @@ describe('context device members', () => {
       const device = deviceFor(h);
       expect(await device.viewport()).toEqual({ width: 411, height: 890 });
       h.fake.respond('capture.snapshot', () => window(914, 387));
-      const before = h.fake.methods().length;
 
       expect(await device.viewport()).toEqual({ width: 914, height: 387 });
-      expect(h.fake.methods().slice(before)).not.toContain('capture.screenshot');
     });
 
     it.each([

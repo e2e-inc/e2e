@@ -121,6 +121,33 @@ describe('captureAppScreenshot', () => {
     expect([...image.data.subarray(image.data.length - 4)]).toEqual([...RED]);
   });
 
+  it('cuts a clip at the bottom edge of an Android viewport rounded to whole dp onto the rows that show it', async () => {
+    // 1080x2400 physical pixels at density 2.625, 411.43x914.29 dp, reported as 411x914, with its last 14 dp red.
+    const density = 2.625;
+    const data = new Uint8Array(1080 * 2400 * 4);
+    for (let y = 0; y < 2400; y += 1) {
+      for (let x = 0; x < 1080; x += 1) data.set(y >= 900 * density ? RED : WHITE, (y * 1080 + x) * 4);
+    }
+    const { engine } = await screenOver({
+      locate: () => [],
+      observe: () => snapshot([], { viewport: { width: 411, height: 914 } }),
+      screenshot: () => pngOf({ width: 1080, height: 2400, data }),
+      artifactsDir,
+      timeoutMs: 2_000,
+    });
+
+    const relative = await captureAppScreenshot(engine, artifactsDir, { label: 'footer', region: { fullPage: false, clip: { x: 0, y: 880, width: 411, height: 34 } } });
+
+    const image = await decodePng(readFileSync(path.join(artifactsDir, relative)));
+    const red = Array.from({ length: image.height }, (_, row) => image.data[(row * image.width + 540) * 4 + 1] === 0).filter(Boolean).length;
+    expect(image.width).toBe(1080);
+    // Within a pixel of the 20 white dp and 14 red dp the clip covers.
+    expect(Math.abs(image.height - 34 * density)).toBeLessThanOrEqual(1);
+    expect(Math.abs(red - 14 * density)).toBeLessThanOrEqual(1);
+    expect([...image.data.subarray(0, 4)]).toEqual([...WHITE]);
+    expect([...image.data.subarray(image.data.length - 4)]).toEqual([...RED]);
+  });
+
   it('keeps the part of a clip inside the viewport', async () => {
     const { engine } = await engineWith(screenImage(1, { x: 0, y: 0, width: 0, height: 0 }));
     const relative = await captureAppScreenshot(engine, artifactsDir, { label: undefined, region: { fullPage: false, clip: { x: 90, y: -10, width: 50, height: 20 } } });

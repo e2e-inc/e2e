@@ -33,6 +33,7 @@ import type {
   PointerActionKind,
   SemanticNode,
   ViewportPoint,
+  ViewportSize,
 } from '@e2e-dev/core/lib/engine/index';
 import type { Locator, Screen } from '@e2e-dev/core/lib/types';
 import { ConfigurationError, customLocator, defineEngine, engineFailure, expectable, LOCATOR_ACTION_KINDS, resolveNavigationUrl, scopeScreen } from './engine-runtime.ts';
@@ -182,6 +183,8 @@ export interface FakeEngineBehavior {
   screens?: { readonly open?: boolean };
   /** What the engine adds to `context` and to each `screen` (`EngineSessionHandle.extend`), given the list its members record calls into. */
   extend?(calls: string[]): (handle: FakeHandle, step: EngineStepFactory) => AnyEngineExtension;
+  /** The viewport every observation reports; default 1280x720. */
+  viewport?: ViewportSize;
   /** Captures the whole page on `fullPage` observations and screenshots; without it such a capture is `UNSUPPORTED_CAPABILITY`, as an engine that captures the viewport only throws. */
   fullPage?: boolean;
   /** Declares `back`, `restart`, and `reset` beside `navigate`; with a scene, the last two close the app. */
@@ -412,7 +415,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
         return {
           location: scene?.location ?? location,
           root: scene?.root() ?? shownOn(call, tree),
-          viewport: FAKE_VIEWPORT,
+          viewport: behavior.viewport ?? FAKE_VIEWPORT,
           ...(captured?.pixels === undefined ? {} : { pixels: captured.pixels }),
           ...(captured?.maskedRegionCount === undefined ? {} : { maskedRegionCount: captured.maskedRegionCount }),
         };
