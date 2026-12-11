@@ -1607,7 +1607,7 @@ attempt id for a per-attempt lease, the run's environment, an abort signal,
 and a `log` that reaches the reporter. Read tokens from `request.env`, not
 `process.env`.
 
-From `@e2e-dev/smol` 0.1.5, calling `smol().acquire()` directly for a per-attempt
+From `@e2e-dev/smol` 0.2.0, calling `smol().acquire()` directly for a per-attempt
 lease without `request.attemptId` fails before the provider starts a machine.
 Earlier versions use a timestamp when the ID is missing. The web engine supplies
 the ID when it requests a per-attempt lease.
