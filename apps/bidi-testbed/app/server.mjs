@@ -161,8 +161,8 @@ const crossServer = createServer((request, response) => {
   response.end('Not found');
 });
 
-mainServer.listen(PORT, '127.0.0.1', () => {
-  crossServer.listen(CROSS_PORT, '127.0.0.1', () => {
+crossServer.listen(CROSS_PORT, '127.0.0.1', () => {
+  mainServer.listen(PORT, '127.0.0.1', () => {
     console.log(`bidi-testbed listening on http://127.0.0.1:${PORT} (cross-origin: ${CROSS_ORIGIN})`);
   });
 });
