@@ -232,8 +232,8 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
       } else if (part.length > 1 && ((part[0] === '"' && part[part.length - 1] === '"') || (part[0] === "'" && part[part.length - 1] === "'"))) {
         name = 'text';
         body = part;
-      } else if (part.startsWith('/') || part.startsWith('(') || part.startsWith('..')) {
-        // Playwright takes `//` and `..`; a CSS selector cannot start with `/` or `(`, so an absolute path and a parenthesized expression are XPath too, as this engine always read them.
+      } else if ((part.startsWith('/') && !part.startsWith('/*')) || part.startsWith('(') || part.startsWith('..')) {
+        // Playwright takes `//` and `..`; a CSS selector cannot start with `/` (except a `/* ... */` comment) or `(`, so an absolute path and a parenthesized expression are XPath too, as this engine always read them.
         name = 'xpath';
         body = part;
       } else {

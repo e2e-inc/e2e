@@ -341,12 +341,19 @@ describe('querySelectorAll in the page', () => {
   });
 
   it('drops a CSS comment, keeping one inside a quoted string as text', () => {
+    vi.stubGlobal('XPathResult', { ORDERED_NODE_SNAPSHOT_TYPE: 7 });
     const document = build([['html', {}, ['div', { id: 'd', class: 'box' }, ['p', { id: 'p' }, 'a /* b */ c'], ['p', { id: 'q' }, 'a c']]]]);
+    expect(query('/* note */ .box', document)).toEqual(['d']);
+    expect(query('/* a */ /* b */ div >> /* inner */ > p', document)).toEqual(['p', 'q']);
     expect(query('div/* note */.box', document)).toEqual(['d']);
     expect(query('div /* comment */ > p', document)).toEqual(['p', 'q']);
     expect(query('div/* a */ /* b */p/**/', document)).toEqual(['p', 'q']);
     expect(query('p:text-is("a /* b */ c")', document)).toEqual(['p']);
+    expect(() => query('/* nothing */', document)).toThrow(/^invalid: /);
     expect(() => query('p:has(/* nothing */)', document)).toThrow(/^invalid: /);
+    // Explicit xpath= still reads a path starting with `/*` as XPath.
+    query('xpath=/*/div', document);
+    expect(document.evaluated).toEqual(['/*/div']);
   });
 
   it('drops a selector the browser refuses from :is() and :where(), refusing it anywhere else', () => {

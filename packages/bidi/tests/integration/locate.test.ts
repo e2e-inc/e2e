@@ -346,4 +346,10 @@ describe.each(['chromium', 'firefox'] as const)('locate on %s', (name) => {
       await browser.connection.send('browsingContext.close', { context });
     }
   });
+
+  it('reads a leading CSS comment as CSS while keeping explicit xpath= unchanged', async () => {
+    expect(await ids(css('/* note */ #plain'))).toEqual(['plain']);
+    expect(await ids(css('/* outer */ ul >> /* inner */ > #plain'))).toEqual(['plain']);
+    expect(await ids(css('xpath=/*//*[@id="plain"]'))).toEqual(['plain']);
+  });
 });
