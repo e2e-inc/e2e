@@ -1,9 +1,10 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { launchBrowser } from '../../src/launch/launch.ts';
+import { firefoxArgs } from '../../src/launch/flags.ts';
 
 const root = mkdtempSync(path.join(tmpdir(), 'e2e-bidi-launch-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -52,5 +53,15 @@ describe.skipIf(process.platform === 'win32')("Firefox's BiDi handshake", () => 
       for (const socket of sockets) socket.destroy();
       await new Promise((resolve) => server.close(resolve));
     }
+  });
+});
+
+describe('firefoxArgs', () => {
+  it('keeps strict_origin_policy enabled for file: apps', () => {
+    const profile = mkdtempSync(path.join(root, 'profile-'));
+    firefoxArgs(profile, false, []);
+    const prefs = readFileSync(path.join(profile, 'user.js'), 'utf8');
+    expect(prefs).toContain('user_pref("security.fileuri.strict_origin_policy", true);');
+    expect(prefs).not.toContain('"security.fileuri.strict_origin_policy", false');
   });
 });

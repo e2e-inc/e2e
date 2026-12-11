@@ -137,7 +137,8 @@ const FIREFOX_PREFS: Readonly<Record<string, string | number | boolean>> = {
   'network.manage-offline-status': false,
   'privacy.trackingprotection.enabled': false,
   'security.certerrors.mitm.priming.enabled': false,
-  'security.fileuri.strict_origin_policy': false,
+  // Keep local files isolated from parent and unrelated directories so a `file:` app cannot fetch or frame-read outside its bound.
+  'security.fileuri.strict_origin_policy': true,
   'security.notification_enable_delay': 0,
   'signon.autofillForms': false,
   'signon.rememberSignons': false,
