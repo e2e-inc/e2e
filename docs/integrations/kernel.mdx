@@ -17,15 +17,15 @@ Install the provider and the Kernel SDK:
 
 <CodeGroup>
 ```bash npm
-npm install --save-dev @e2e-dev/kernel @onkernel/sdk
+npm install --save-dev @e2e-dev/web @e2e-dev/kernel @onkernel/sdk
 ```
 
 ```bash pnpm
-pnpm add -D @e2e-dev/kernel @onkernel/sdk
+pnpm add -D @e2e-dev/web @e2e-dev/kernel @onkernel/sdk
 ```
 
 ```bash bun
-bun add -d @e2e-dev/kernel @onkernel/sdk
+bun add -d @e2e-dev/web @e2e-dev/kernel @onkernel/sdk
 ```
 </CodeGroup>
 
@@ -46,8 +46,6 @@ export default {
   ],
 } satisfies E2EConfig;
 ```
-
-The [BiDi engine](/bidi) takes it too, as `bidi({ browser: kernel() })`, with no `@e2e-dev/web` installed. Available from `@e2e-dev/kernel` 0.2.5.
 
 Set `KERNEL_API_KEY` in the environment that `e2e run` starts in, such as a
 CI secret. `workers` sets how many browsers run at the same time.

@@ -6,7 +6,7 @@
 ## Install
 
 ```bash
-npm install --save-dev @e2e-dev/notte notte-sdk
+npm install --save-dev @e2e-dev/web @e2e-dev/notte notte-sdk
 ```
 
 ## Usage

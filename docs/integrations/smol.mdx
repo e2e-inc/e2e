@@ -27,15 +27,15 @@ Install the provider and the smol machines SDK:
 
 <CodeGroup>
 ```bash npm
-npm install --save-dev @e2e-dev/smol smolmachines
+npm install --save-dev @e2e-dev/web @e2e-dev/smol smolmachines
 ```
 
 ```bash pnpm
-pnpm add -D @e2e-dev/smol smolmachines
+pnpm add -D @e2e-dev/web @e2e-dev/smol smolmachines
 ```
 
 ```bash bun
-bun add -d @e2e-dev/smol smolmachines
+bun add -d @e2e-dev/web @e2e-dev/smol smolmachines
 ```
 </CodeGroup>
 
@@ -60,8 +60,6 @@ export default {
   workers: 4,
 } satisfies E2EConfig;
 ```
-
-The [BiDi engine](/bidi) takes it too, as `bidi({ browser: smol({ hostPorts: [3000] }) })`, with no `@e2e-dev/web` installed. Available from `@e2e-dev/smol` 0.1.5.
 
 In the machine, `localhost` is the machine itself. `hostPorts` lists ports
 on your computer that the browser reaches as its own `localhost`, so

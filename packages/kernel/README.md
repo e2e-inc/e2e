@@ -6,7 +6,7 @@
 ## Install
 
 ```bash
-npm install --save-dev @e2e-dev/kernel @onkernel/sdk
+npm install --save-dev @e2e-dev/web @e2e-dev/kernel @onkernel/sdk
 ```
 
 ## Usage

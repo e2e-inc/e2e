@@ -16,7 +16,7 @@ account. External services are still shared between attempts.
 ## Install
 
 ```bash
-npm install --save-dev @e2e-dev/smol smolmachines
+npm install --save-dev @e2e-dev/web @e2e-dev/smol smolmachines
 ```
 
 ## Usage

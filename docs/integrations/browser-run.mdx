@@ -16,15 +16,15 @@ Install the provider alongside `e2e` and `@e2e-dev/web`:
 
 <CodeGroup>
 ```bash npm
-npm install --save-dev @e2e-dev/browser-run
+npm install --save-dev @e2e-dev/web @e2e-dev/browser-run
 ```
 
 ```bash pnpm
-pnpm add -D @e2e-dev/browser-run
+pnpm add -D @e2e-dev/web @e2e-dev/browser-run
 ```
 
 ```bash bun
-bun add -d @e2e-dev/browser-run
+bun add -d @e2e-dev/web @e2e-dev/browser-run
 ```
 </CodeGroup>
 
@@ -44,8 +44,6 @@ export default {
   workers: 2,
 } satisfies E2EConfig;
 ```
-
-The [BiDi engine](/bidi) takes it too, as `bidi({ browser: browserRun() })`, with no `@e2e-dev/web` installed. Available from `@e2e-dev/browser-run` 0.1.2.
 
 Use a public HTTPS app URL. A hosted browser cannot reach the runner's `localhost`; expose local apps through a tunnel.
 
