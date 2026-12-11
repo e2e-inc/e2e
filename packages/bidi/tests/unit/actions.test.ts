@@ -28,17 +28,18 @@ type PageAnswer = { readonly value: unknown } | { readonly exception: string };
 
 /**
  * A tab whose page answers each library call through `answer`, by the call's
- * name and arguments (a node op as `op` with the op's name first), and every
+ * name, arguments (a node op as `op` with the op's name first), and browsing
+ * context, and every
  * other script with `script`. Input is recorded in `inputs`, and goes through
  * unless `fails` says the browser fails the input call at that index.
  */
-function scriptedTab(answer: (name: string, args: unknown[]) => PageAnswer, script: () => unknown, fails: (index: number) => boolean = () => false): { tab: Tab; inputs: unknown[] } {
+function scriptedTab(answer: (name: string, args: unknown[], context: string) => PageAnswer, script: () => unknown, fails: (index: number) => boolean = () => false): { tab: Tab; inputs: unknown[] } {
   let receive: (message: string) => void = () => undefined;
   const inputs: unknown[] = [];
   const reply = (id: number, result: unknown): void => queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result })));
   const transport: BidiTransport = {
     send: (message) => {
-      const { id, method, params } = JSON.parse(message) as { id: number; method: string; params: { functionDeclaration?: string; arguments?: { value: string }[] } };
+      const { id, method, params } = JSON.parse(message) as { id: number; method: string; params: { functionDeclaration?: string; arguments?: { value: string }[]; target?: { context: string } } };
       if (method === 'input.performActions') {
         inputs.push(params);
         if (fails(inputs.length - 1)) {
@@ -51,7 +52,8 @@ function scriptedTab(answer: (name: string, args: unknown[]) => PageAnswer, scri
       const library = params.functionDeclaration === LIBRARY_CALL;
       if (!library || name === undefined || json === undefined) return reply(id, { type: 'success', result: script(), realm: 'r' });
       const args = JSON.parse(json.value) as unknown[];
-      const got = name.value === 'op' ? answer(String(args[1]), (args[2] as unknown[] | undefined) ?? []) : answer(name.value, args);
+      const context = params.target?.context ?? '';
+      const got = name.value === 'op' ? answer(String(args[1]), (args[2] as unknown[] | undefined) ?? [], context) : answer(name.value, args, context);
       if ('exception' in got) return reply(id, { type: 'exception', exceptionDetails: { text: got.exception }, realm: 'r' });
       reply(id, { type: 'success', result: { type: 'string', value: JSON.stringify(got.value ?? null) }, realm: 'r' });
     },
@@ -355,6 +357,43 @@ describe('with a touchscreen', () => {
   it('refuses a touch swipe too short for the browser to read as a pan, before any input', async () => {
     const tiny = (name: string): PageAnswer => (name === 'box' ? { value: { x: 10, y: 20, width: 100, height: 10 } } : readyNode(name));
     await expect(onNode({ kind: 'swipe', direction: 'down', momentum: 'slow' }, tiny)).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/not enough room/) });
+  });
+
+  it('refuses a touch swipe on a node whose start is covered, though its centre is clear, before any input', async () => {
+    const covered = (name: string, args: unknown[]): PageAnswer => (name === 'hitTest' && Number(args[1]) > 50 ? { value: { ok: false, reason: 'another element covers it there' } } : readyNode(name));
+    const { tab, inputs } = scriptedTab(covered, () => ({ type: 'null' }));
+    const home = { tab, context: 'top', pageId: 'n1' };
+    await expect(performOnNode({ projectRoot: '.', touch: true, home: () => home }, home, { kind: 'swipe', direction: 'down', momentum: 'fast' }, budgetFor('swipe'))).rejects.toMatchObject({
+      code: 'NOT_ACTIONABLE',
+      message: expect.stringMatching(/cannot start on the element: another element covers it there/),
+    });
+    expect(inputs).toEqual([]);
+  });
+
+  it('swipes a node in a frame over the part of its box inside the frame', async () => {
+    const calls: string[] = [];
+    // A 300 pixel tall node in a 300 by 200 frame at 100,100 of the tab: only its top 180 pixels are in the frame.
+    const framed = (name: string, args: unknown[], context: string): PageAnswer => {
+      if (name === 'hitTest') calls.push(`hitTest ${args.join(',')}`);
+      if (name === 'box') return { value: { x: 10, y: 20, width: 100, height: 300 } };
+      if (name === 'metrics') return { value: context === 'frame' ? { width: 300, height: 200 } : { width: 800, height: 600 } };
+      if (name === 'frameBox') return { value: { x: 100, y: 100, hit: true } };
+      return readyNode(name);
+    };
+    const { tab, inputs } = scriptedTab(framed, () => ({ type: 'null' }));
+    tab.linkFrame('frame', 'top', 'iframe');
+    const home = { tab, context: 'frame', pageId: 'n1' };
+    await performOnNode({ projectRoot: '.', touch: true, home: () => home }, home, { kind: 'swipe', direction: 'down' }, budgetFor('swipe'));
+    // 60% of the 180 pixels in the frame, centred on them, so the finger stays inside the frame.
+    expect(sources(inputs)[0]).toBe('touch: move 160,264, pointerDown 0');
+    expect(sources(inputs).slice(-3)).toEqual(['touch: move 160,156', 'touch: move 160,156', 'touch: pointerUp 0']);
+    expect(calls.at(-1)).toBe('hitTest 60,164');
+  });
+
+  it('refuses a touch swipe between two points too short for the browser to read as a pan, before any input', async () => {
+    const { tab, inputs } = scriptedTab(readyNode, () => ({ type: 'null' }));
+    await expect(performAtPoint(tab, { x: 50, y: 50 }, { kind: 'swipeTo', target: { x: 51, y: 50 } }, budgetFor('swipeTo'), true)).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/not enough room/) });
+    expect(inputs).toEqual([]);
   });
 
   it('taps and double-taps a point with a touch, and clicks it for click({ position })', async () => {

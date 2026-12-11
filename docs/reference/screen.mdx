@@ -1140,13 +1140,13 @@ await screen.getByText('Design review').dragTo(screen.getByRole('region', 'Done'
 On a browser with touch emulation (`web({ touchscreen: true })`,
 `electron({ touchscreen: true })`, or `bidi({ touchscreen: true })`), `dragTo`
 sends touch events and doesn't start native HTML drag-and-drop
-(`draggable="true"`). Use `context.mouse` for native HTML drag-and-drop. With
-`web()` on Firefox and WebKit, `dragTo` under touch emulation throws
-`UNSUPPORTED_CAPABILITY`.
+(`draggable="true"`). With `web()` on Firefox and WebKit, `dragTo` under touch
+emulation throws `UNSUPPORTED_CAPABILITY`.
 
-With `bidi()` and no touch emulation, `dragTo` from a `draggable` element fires
-the HTML drag events in the page, so `event.isTrusted` is `false` and an app
-that checks it ignores the drop.
+For native HTML drag-and-drop on `web()` and `electron()`, use
+`context.mouse`. On `bidi()`, use a target without `touchscreen: true`. There
+`dragTo()` fires synthetic drag events in the page, so `event.isTrusted` is
+`false` and an app that checks it ignores the drop.
 
 | Throws | When |
 | --- | --- |

@@ -13,6 +13,7 @@ const LISTEN = `<script>
   window.touchPoints = [];
   window.clickDetails = [];
   window.mouseMoves = 0;
+  window.touchTimes = [];
   // A touch makes Chromium send a mouse move too: only one from the mouse itself counts.
   document.addEventListener('mousemove', (event) => {
     if (!event.sourceCapabilities?.firesTouchEvents) window.mouseMoves += 1;
@@ -21,6 +22,7 @@ const LISTEN = `<script>
     document.addEventListener(type, (event) => {
       window.events.push(event.shiftKey ? type + '+shift' : type);
       if (type === 'click') window.clickDetails.push(event.detail);
+      if (type === 'touchstart' || type === 'touchend') window.touchTimes.push(performance.now());
       if (type === 'touchstart' && event.touches[0]) {
         window.touchPoints.push([Math.round(event.touches[0].clientX), Math.round(event.touches[0].clientY)]);
       }
@@ -34,6 +36,8 @@ const ROUTES: Record<string, string> = {
   '/tiny': `<!doctype html><style>body{margin:0}</style><button style="border:0;width:200px;height:10px">Tiny</button>${LISTEN}`,
   '/labelled': `<!doctype html><label><input type="checkbox" style="position:absolute;opacity:0;width:0;height:0;margin:0">Accept</label>${LISTEN}`,
   '/list': `<!doctype html><div role="list" style="height:200px;overflow:auto;margin-top:300px"><button>Row</button><div style="height:2000px"></div></div><div style="height:3000px"></div>${LISTEN}`,
+  '/footer-list': `<!doctype html><style>body{margin:0}</style><div role="list" style="height:600px;overflow:auto"><div style="height:3000px">Row</div></div><footer style="position:fixed;left:0;right:0;top:450px;height:150px;background:#ccc">Footer</footer>${LISTEN}`,
+  '/frame-list': `<!doctype html><style>body{margin:0}</style><iframe style="display:block;border:0;width:300px;height:300px" srcdoc="<style>body{margin:0}</style><div role='list' aria-label='Inner' style='height:500px;overflow:auto'><div style='height:3000px'>Row</div></div>"></iframe><div style="height:3000px"></div>${LISTEN}`,
   '/blocked-list': `<!doctype html><div role="list" style="height:200px;overflow:auto;margin-top:50px"><div style="height:2000px">Row</div></div><div role="dialog" style="position:fixed;inset:0;background:rgba(0,0,0,0.5)">Modal</div>${LISTEN}`,
   '/rerender': `<!doctype html><div id="host"><button aria-label="Like" style="width:120px;height:60px">Like</button></div><script>
     window.clicks = 0;
@@ -186,12 +190,12 @@ describe('bidi({ touchscreen })', () => {
   });
 
   it('holds a touch for longPress()', async () => {
-    const startedAt = Date.now();
-    const events = await runTouch('/', async ({ screen }) => {
-      await screen.getByRole('button', 'Go').longPress({ duration: 250 });
-    });
-    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(200);
-    expect(events.slice(0, 2)).toEqual(['touchstart', 'touchend']);
+    await using session = await touchHost.newSession();
+    await session.app.open('/');
+    await session.screen.getByRole('button', 'Go').longPress({ duration: 250 });
+    expect((await session.screen.evaluate<string[]>('window.events')).slice(0, 2)).toEqual(['touchstart', 'touchend']);
+    const [down, up] = await session.screen.evaluate<[number, number]>('window.touchTimes');
+    expect(up - down).toBeGreaterThanOrEqual(180);
   });
 
   it('scrolls an element and the page with touch swipes, without moving the mouse', async () => {
@@ -223,6 +227,32 @@ describe('bidi({ touchscreen })', () => {
       message: expect.stringContaining('not enough room'),
     });
     expect(await session.screen.evaluate('window.events')).toEqual([]);
+
+    await session.app.open('/');
+    await expect(session.screen.swipe({ from: { x: 50, y: 50 }, to: { x: 51, y: 50 } })).rejects.toMatchObject({
+      code: 'ACTION_FAILED',
+      message: expect.stringContaining('not enough room'),
+    });
+    expect(await session.screen.evaluate('window.events')).toEqual([]);
+  });
+
+  it('refuses a touch swipe that would start where something covers the element, though its centre is clear', async () => {
+    await using session = await touchHost.newSession();
+    await session.app.open('/footer-list');
+    await expect(session.screen.getByRole('list').swipe({ direction: 'down', timeout: 500 })).rejects.toMatchObject({
+      code: 'ACTION_FAILED',
+      message: expect.stringContaining('cannot start on the element'),
+    });
+    expect(await session.screen.evaluate('window.events')).toEqual([]);
+    expect(await session.screen.evaluate('document.querySelector(\'[role="list"]\').scrollTop')).toBe(0);
+  });
+
+  it('swipes an element in a frame within the frame, though the element extends past it', async () => {
+    await using session = await touchHost.newSession();
+    await session.app.open('/frame-list');
+    await session.screen.frameLocator('iframe').getByRole('list', 'Inner').swipe({ direction: 'down' });
+    expect(await session.screen.evaluate('document.querySelector(\'iframe\').contentDocument.querySelector(\'[role="list"]\').scrollTop')).toBeGreaterThan(0);
+    expect(await session.screen.evaluate('[scrollY, window.events]')).toEqual([0, []]);
   });
 
   it('drags a finger for dragTo() and a path swipe()', async () => {

@@ -388,6 +388,17 @@ describe('BidiSurface touchscreen', () => {
     await surface.dispose(cleanup);
   });
 
+  it('removes a cleared user context the touchscreen could not be emulated in, and opens no tab in it', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake, { touchscreen: true });
+    fake.answers.set('emulation.setTouchOverride', () => ({ error: 'unknown error' }));
+    await expect(surface.reset(operation())).rejects.toThrow();
+    expect(fake.calls('browser.removeUserContext').map((each) => each.params['userContext'])).toEqual(['uc1', 'uc3']);
+    expect(fake.calls('browsingContext.create').map((each) => each.params['userContext'])).not.toContain('uc3');
+    await expect(surface.openTab(operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await surface.dispose(cleanup);
+  });
+
   it('emulates no touchscreen by default', async () => {
     const fake = fakeBrowser();
     const surface = await started(fake);

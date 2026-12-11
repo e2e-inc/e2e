@@ -29,6 +29,7 @@ import { closingWindow, WaitEnded, withInputWindow } from './input-window.ts';
 import { isGone, lostFocus, notActionable, stale, unsupported } from './errors.ts';
 import { parseChord, type MouseButton } from './input.ts';
 import type { NodeOps, Readiness } from './in-page/node-ops.ts';
+import { pageCall } from './page-lib.ts';
 import type { NodeHome, Tab } from './tab.ts';
 
 /** How long a long press holds by default. */
@@ -169,8 +170,11 @@ export async function performAtPoint(tab: Tab, point: ViewportPoint, action: Poi
       return longPress(budget, tab, at, action.durationMs, touch);
     case 'dragTo':
       return drag(budget, tab, at, () => Promise.resolve(whole(action.target)), { html: true, touch });
-    case 'swipeTo':
-      return drag(budget, tab, at, () => Promise.resolve(whole(action.target)), { durationMs: action.durationMs ?? SWIPE_TO_MS, html: true, touch });
+    case 'swipeTo': {
+      const to = whole(action.target);
+      if (touch && tooShort(at, to)) throw notActionable('there is not enough room on screen for a touch swipe that way');
+      return drag(budget, tab, at, () => Promise.resolve(to), { durationMs: action.durationMs ?? SWIPE_TO_MS, html: true, touch });
+    }
     case 'swipe': {
       const metrics = await tab.call('metrics');
       if (!touch) return swipe(budget, tab, at, metrics, action);
@@ -189,7 +193,10 @@ export async function performAtPoint(tab: Tab, point: ViewportPoint, action: Poi
  */
 export async function swipeTab(tab: Tab, action: ActionOf<'swipe'>, budget: Budget, touch: boolean): Promise<void> {
   const metrics = await tab.call('metrics');
-  if (touch) return await touchSwipeAcross(budget, tab, { x: 0, y: 0, width: metrics.width, height: metrics.height }, metrics, action);
+  if (touch) {
+    const { from, to } = touchSwipePath({ x: 0, y: 0, width: metrics.width, height: metrics.height }, metrics, action);
+    return await touchSwipe(budget, tab, from, to, action.momentum);
+  }
   const { x, y } = tab.mouse.position;
   const inside = x >= 0 && y >= 0 && x < metrics.width && y < metrics.height;
   await swipe(budget, tab, inside ? { x, y } : whole({ x: metrics.width / 2, y: metrics.height / 2 }), metrics, action);
@@ -557,12 +564,24 @@ async function swipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
   const box = await op(step, 'box');
   if (box === null) throw notActionable('the element has no box on screen to swipe');
   if (!step.context.touch) return await swipe(step.budget, step.home.tab, point, box, action);
-  const { tab } = step.home;
+  const { tab, context } = step.home;
   const metrics = await tab.call('metrics');
-  // The box is in its own document's viewport; the swipe is centred on the point found in the tab's, over the part of the box on screen.
-  const shown = step.home.context === tab.context ? clip(box, metrics.width, metrics.height) : box;
+  // The box is in its own document's viewport: the part inside it, moved into the tab's, is the part inside the tab's too.
+  const own = context === tab.context ? metrics : await pageCall(tab.connection, context, 'metrics');
+  const offset = await tab.offsetOf(context);
+  if (offset === undefined) throw stale('the frame the element is in went away');
+  const inFrame = clip(box, own.width, own.height);
+  const shown = inFrame === undefined ? undefined : clip({ ...inFrame, x: inFrame.x + offset.x, y: inFrame.y + offset.y }, metrics.width, metrics.height);
   if (shown === undefined) throw notActionable('the element is outside the viewport');
-  await touchSwipeAcross(step.budget, tab, { ...shown, x: point.x - shown.width / 2, y: point.y - shown.height / 2 }, metrics, action);
+  const { from, to } = touchSwipePath(shown, metrics, action);
+  // The finger goes down at the path's start, not the centre the wait checked: something can cover the element there.
+  const start = { x: from.x - offset.x, y: from.y - offset.y };
+  const hit = await op(step, 'hitTest', start.x, start.y);
+  if (!hit.ok) throw notActionable(`the swipe cannot start on the element: ${hit.reason}`);
+  const through = await tab.offsetOf(context, start);
+  if (through === undefined) throw stale('the frame the element is in went away');
+  if (!through.hit) throw notActionable('the swipe cannot start on the element: the frame it is in is hidden, or something covers the frame there');
+  await touchSwipe(step.budget, tab, from, to, action.momentum);
 }
 
 /** Scrolls the node's container to an edge, then waits for it to stay there, as content that loads on reaching the edge may move it. */
@@ -676,16 +695,21 @@ async function touchDrag(budget: Budget, tab: Tab, from: ViewportPoint, target: 
   }
 }
 
-/** A touch swipe through the middle of `box`, so content scrolls `direction`: the finger travels a share of the box by momentum. */
-async function touchSwipeAcross(budget: Budget, tab: Tab, box: Box, viewport: { readonly width: number; readonly height: number }, action: { readonly direction: ScrollDirection; readonly momentum?: Momentum }): Promise<void> {
+/** The path of a touch swipe through the middle of `box`, so content scrolls `direction`: the finger travels a share of the box by momentum. */
+function touchSwipePath(box: Box, viewport: { readonly width: number; readonly height: number }, action: { readonly direction: ScrollDirection; readonly momentum?: Momentum }): { from: ViewportPoint; to: ViewportPoint } {
   const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   const half = Math.round(extentOf(box, action.direction) * TOUCH_SHARE[action.momentum ?? 'none']) / 2;
-  await touchSwipe(budget, tab, fingerward(centre, action.direction, -half, viewport), fingerward(centre, action.direction, half, viewport), action.momentum);
+  return { from: fingerward(centre, action.direction, -half, viewport), to: fingerward(centre, action.direction, half, viewport) };
+}
+
+/** Whether a finger moving from `from` to `to` travels too little for the browser to read a pan rather than a tap. */
+function tooShort(from: ViewportPoint, to: ViewportPoint): boolean {
+  return Math.hypot(to.x - from.x, to.y - from.y) < MIN_TOUCH_SWIPE_PX;
 }
 
 /** A finger swipe from `from` to `to`, resting at the end unless the momentum is `fast`, then a frame for the app to render it. */
 async function touchSwipe(budget: Budget, tab: Tab, from: ViewportPoint, to: ViewportPoint, momentum: Momentum | undefined): Promise<void> {
-  if (Math.hypot(to.x - from.x, to.y - from.y) < MIN_TOUCH_SWIPE_PX) throw notActionable('there is not enough room on screen for a touch swipe that way');
+  if (tooShort(from, to)) throw notActionable('there is not enough room on screen for a touch swipe that way');
   await touchDrag(budget, tab, from, () => Promise.resolve(to), momentum === 'fast' ? {} : { settleMs: SWIPE_SETTLE_MS });
   await tab.call('nextFrame').catch(() => undefined);
 }

@@ -268,14 +268,18 @@ export class BidiSurface implements EngineDisposable {
   private async openUserContext(generation: number): Promise<void> {
     if (generation !== this.generation || this.closed) throw superseded();
     const userContext = await this.worker.createUserContext();
-    if (generation !== this.generation || this.closed) {
+    try {
+      if (generation !== this.generation || this.closed) throw superseded();
+      // Set up before the handle takes it: a navigation in a context that reports no touchscreen would run without touch.
+      await installPreloadScripts(this.connection(), userContext);
+      if (this.worker.options.touchscreen) await this.emulateTouch(userContext);
+      if (generation !== this.generation || this.closed) throw superseded();
+    } catch (cause) {
       await this.worker.removeUserContext(userContext).catch(() => undefined);
-      throw superseded();
+      throw cause;
     }
     // From here the context is the surface's: whoever takes over removes it.
     this.userContext = userContext;
-    await installPreloadScripts(this.connection(), userContext);
-    if (this.worker.options.touchscreen) await this.emulateTouch(userContext);
     const tab = await this.newTab(generation);
     if (generation !== this.generation) throw superseded();
     this.tabs.startOver(tab);

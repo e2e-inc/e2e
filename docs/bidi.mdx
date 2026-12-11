@@ -107,9 +107,11 @@ bidi({ touchscreen: true }); // default: false
   - `click()`, `dblclick()`, `click({ count })`, `click({ position })`,
     `hover()`, `secondaryTap()`, and `context.mouse` stay mouse input, so
     one test can use both.
-  - A touch `dragTo()` doesn't start HTML drag-and-drop
-    (`draggable="true"`). Drag with `context.mouse` for that.
-  - A touch swipe too short for the browser to read as a pan fails with
+  - A touch `dragTo()` sends touch events and doesn't trigger native HTML
+    drag-and-drop (`draggable="true"`). To test HTML drag-and-drop on BiDi,
+    run `dragTo()` on a target without `touchscreen: true`.
+  - A touch swipe too short for the browser to read as a pan, or a swipe on
+    an element that would start where something covers it, fails with
     `ACTION_FAILED` before it touches the page.
 </Accordion>
 
