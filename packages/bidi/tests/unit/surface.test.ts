@@ -158,6 +158,23 @@ describe('BidiSurface handles', () => {
     await f4.dispose(cleanup);
   });
 
+  it('always resets the window pointer on headed Firefox because physical cursor moves bypass Mouse', async () => {
+    const fake = fakeBrowser('firefox');
+    vi.mocked(launchBrowser).mockResolvedValue(fake.browser);
+    const worker = await BidiWorker.start(resolveOptions({ browser: 'firefox' }), {
+      projectRoot: process.cwd(),
+      app: { declared: {} },
+      headed: true,
+      signal,
+      onEvent: () => undefined,
+    });
+    const h1 = await worker.openSurface(listening());
+    const h2 = await worker.openSurface(listening());
+    expect(fake.calls('input.performActions')).toHaveLength(2);
+    await h1.dispose(cleanup);
+    await h2.dispose(cleanup);
+  });
+
   it('opens a plain handle of contract members only', async () => {
     const handle = await (await startedWorker(fakeBrowser())).open(listening());
     expect(Object.getPrototypeOf(handle)).toBe(Object.prototype);

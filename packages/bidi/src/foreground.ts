@@ -23,14 +23,19 @@ export class Foreground {
   /** Whether Firefox's shared window pointer is known to sit at `(0, 0)`. */
   private pointerAtOrigin = false;
 
-  /** `frontTakesInput`: the browser sends a pointer action to the tab in front, as Firefox does. */
-  constructor(private readonly frontTakesInput = false) {}
+  /**
+   * `frontTakesInput`: the browser sends a pointer action to the tab in front, as Firefox does.
+   * `alwaysResetPointer`: physical mouse moves can move the pointer outside the engine (headed Firefox), so every new foreground tab resets it.
+   */
+  constructor(
+    private readonly frontTakesInput = false,
+    private readonly alwaysResetPointer = false,
+  ) {}
 
   /** Whether a newly opened foreground tab must reset the window pointer to `(0, 0)`. */
   needsPointerReset(): boolean {
-    return this.frontTakesInput && !this.pointerAtOrigin;
+    return this.frontTakesInput && (this.alwaysResetPointer || !this.pointerAtOrigin);
   }
-
   /** Records whether a pointer move left the window pointer at `(0, 0)`. */
   notePointer(atOrigin: boolean): void {
     this.pointerAtOrigin = atOrigin;
