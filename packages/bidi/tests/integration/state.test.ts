@@ -8,6 +8,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { Script } from 'webdriver-bidi-protocol';
 import { ensureBrowser, type BrowserName } from '../../src/install/index.ts';
 import { launchBrowser, type LaunchedBrowser } from '../../src/launch/launch.ts';
 import { installPreloadScripts } from '../../src/page-lib.ts';
@@ -69,27 +70,51 @@ async function frameOf(tab: string): Promise<string> {
   return frame;
 }
 
-/** Runs an async function in the tab's page and answers its JSON-safe result. */
-async function inPage(context: string, functionDeclaration: string): Promise<unknown> {
-  const answer = await browser.connection.send('script.callFunction', { functionDeclaration: `async () => JSON.stringify((await (${functionDeclaration})()) ?? null)`, target: { context }, awaitPromise: true, resultOwnership: 'none' });
+/** Runs an async function in the tab's page with `args` and answers its JSON-safe result. */
+async function inPage(context: string, functionDeclaration: string, args: Script.LocalValue[] = []): Promise<unknown> {
+  const answer = await browser.connection.send('script.callFunction', {
+    functionDeclaration,
+    target: { context },
+    arguments: args,
+    awaitPromise: true,
+    resultOwnership: 'none',
+  });
   if (answer.type !== 'success' || answer.result.type !== 'string') throw new Error(`the page call failed: ${JSON.stringify(answer)}`);
   return JSON.parse(answer.result.value) as unknown;
 }
 
-/** Page code that opens the database `name` at `version` with one store, `kv`, holding `value` under `key`, then closes it. */
-function putRecord(name: string, version: number, key: string, value: string): string {
-  return `() => new Promise((resolve, reject) => {
-    const opening = indexedDB.open(${JSON.stringify(name)}, ${version});
-    opening.onupgradeneeded = () => opening.result.createObjectStore('kv');
-    opening.onerror = () => reject(opening.error);
-    opening.onsuccess = () => {
-      const db = opening.result;
-      const transaction = db.transaction('kv', 'readwrite');
-      transaction.objectStore('kv').put(${JSON.stringify(value)}, ${JSON.stringify(key)});
-      transaction.oncomplete = () => { db.close(); resolve(null); };
-      transaction.onerror = () => reject(transaction.error);
-    };
-  })`;
+const PUT_RECORD = `async (name, version, key, value) => JSON.stringify((await new Promise((resolve, reject) => {
+  const opening = indexedDB.open(name, version);
+  opening.onupgradeneeded = () => opening.result.createObjectStore('kv');
+  opening.onerror = () => reject(opening.error);
+  opening.onsuccess = () => {
+    const db = opening.result;
+    const transaction = db.transaction('kv', 'readwrite');
+    transaction.objectStore('kv').put(value, key);
+    transaction.oncomplete = () => { db.close(); resolve(null); };
+    transaction.onerror = () => reject(transaction.error);
+  };
+})) ?? null)`;
+
+const READ_RECORD = `async (name) => JSON.stringify(await new Promise((resolve, reject) => {
+  const opening = indexedDB.open(name);
+  opening.onerror = () => reject(opening.error);
+  opening.onsuccess = () => {
+    const db = opening.result;
+    const request = db.transaction('kv', 'readonly').objectStore('kv').get('k');
+    request.onsuccess = () => { db.close(); resolve({ version: db.version, value: request.result }); };
+    request.onerror = () => reject(request.error);
+  };
+}))`;
+
+/** Opens the database `name` at `version` with one store, `kv`, holding `value` under `key`, then closes it. */
+async function putRecord(context: string, name: string, version: number, key: string, value: string): Promise<void> {
+  await inPage(context, PUT_RECORD, [
+    { type: 'string', value: name },
+    { type: 'number', value: version },
+    { type: 'string', value: key },
+    { type: 'string', value: value },
+  ]);
 }
 
 /** Reads `EngineStorageData` back into `RestorableState`. */
@@ -103,9 +128,9 @@ describe.each(['chromium', 'firefox'] as const)('saved storage on %s', (browserN
   it('saves and restores an IndexedDB database whose name is empty, beside localStorage', async () => {
     const { userContext: saving } = await browser.connection.send('browser.createUserContext', {});
     const tab = await openTab(saving);
-    await inPage(tab, `async () => localStorage.setItem('token', 'abc')`);
-    await inPage(tab, putRecord('', 1, 'k', 'unnamed'));
-    await inPage(tab, putRecord('named', 2, 'k', 'named'));
+    await inPage(tab, `async () => { localStorage.setItem('token', 'abc'); return 'null'; }`);
+    await putRecord(tab, '', 1, 'k', 'unnamed');
+    await putRecord(tab, 'named', 2, 'k', 'named');
     const state = await captureState(browser.connection, saving, { contexts: [tab], origins: [], tabs: seedTabs(saving), browser: browserName });
     const decoded = await decodeStorage(state);
     expect(decoded.origins.map((each) => each.localStorage)).toEqual([[{ name: 'token', value: 'abc' }]]);
@@ -117,23 +142,13 @@ describe.each(['chromium', 'firefox'] as const)('saved storage on %s', (browserN
     const { userContext: restoring } = await browser.connection.send('browser.createUserContext', {});
     // An empty-named database already there at a later version: the restore deletes it, or opening the saved version 1 fails.
     const before = await openTab(restoring);
-    await inPage(before, putRecord('', 5, 'k', 'stale'));
+    await putRecord(before, '', 5, 'k', 'stale');
     await browser.connection.send('browsingContext.close', { context: before });
     await restoreState(browser.connection, restoring, decoded, seedTabs(restoring));
     const after = await openTab(restoring);
-    const read = (name: string): string => `() => new Promise((resolve, reject) => {
-      const opening = indexedDB.open(${JSON.stringify(name)});
-      opening.onerror = () => reject(opening.error);
-      opening.onsuccess = () => {
-        const db = opening.result;
-        const request = db.transaction('kv', 'readonly').objectStore('kv').get('k');
-        request.onsuccess = () => { db.close(); resolve({ version: db.version, value: request.result }); };
-        request.onerror = () => reject(request.error);
-      };
-    })`;
-    expect(await inPage(after, `async () => localStorage.getItem('token')`)).toBe('abc');
-    expect(await inPage(after, read(''))).toEqual({ version: 1, value: 'unnamed' });
-    expect(await inPage(after, read('named'))).toEqual({ version: 2, value: 'named' });
+    expect(await inPage(after, `async () => JSON.stringify(localStorage.getItem('token') ?? null)`)).toBe('abc');
+    expect(await inPage(after, READ_RECORD, [{ type: 'string', value: '' }])).toEqual({ version: 1, value: 'unnamed' });
+    expect(await inPage(after, READ_RECORD, [{ type: 'string', value: 'named' }])).toEqual({ version: 2, value: 'named' });
   });
 
   it('restores an empty slot of a saved IndexedDB array as undefined, as the web engine does', async () => {
@@ -141,7 +156,7 @@ describe.each(['chromium', 'firefox'] as const)('saved storage on %s', (browserN
     const tab = await openTab(saving);
     await inPage(
       tab,
-      `() => new Promise((resolve, reject) => {
+      `async () => JSON.stringify((await new Promise((resolve, reject) => {
         const opening = indexedDB.open('sparse', 1);
         opening.onupgradeneeded = () => opening.result.createObjectStore('kv');
         opening.onerror = () => reject(opening.error);
@@ -154,7 +169,7 @@ describe.each(['chromium', 'firefox'] as const)('saved storage on %s', (browserN
           transaction.oncomplete = () => { db.close(); resolve(null); };
           transaction.onerror = () => reject(transaction.error);
         };
-      })`,
+      })) ?? null)`,
     );
     const state = await captureState(browser.connection, saving, { contexts: [tab], origins: [], tabs: seedTabs(saving), browser: browserName });
 
@@ -163,7 +178,7 @@ describe.each(['chromium', 'firefox'] as const)('saved storage on %s', (browserN
     const after = await openTab(restoring);
     const slots = await inPage(
       after,
-      `() => new Promise((resolve, reject) => {
+      `async () => JSON.stringify(await new Promise((resolve, reject) => {
         const opening = indexedDB.open('sparse');
         opening.onerror = () => reject(opening.error);
         opening.onsuccess = () => {
@@ -175,7 +190,7 @@ describe.each(['chromium', 'firefox'] as const)('saved storage on %s', (browserN
           dated.onsuccess = () => { db.close(); resolve({ plain: describe(plain.result), dated: describe(dated.result) }); };
           dated.onerror = () => reject(dated.error);
         };
-      })`,
+      }))`,
     );
     expect(slots).toEqual({ plain: ['undefined', 'undefined', 'field'], dated: ['date', 'undefined', 'field'] });
   });
@@ -190,7 +205,7 @@ describe.each(['chromium', 'firefox'] as const)('saved storage on %s', (browserN
     try {
       const { userContext: saving } = await browser.connection.send('browser.createUserContext', {});
       const tab = await openTab(saving, `${framed}/framed`);
-      await inPage(await frameOf(tab), `async () => localStorage.setItem('fromFrame', 'yes')`);
+      await inPage(await frameOf(tab), `async () => { localStorage.setItem('fromFrame', 'yes'); return 'null'; }`);
       const state = await captureState(browser.connection, saving, { contexts: [tab], origins: [framed, origin], tabs: seedTabs(saving), browser: browserName });
       const decoded = await decodeStorage(state);
       expect(decoded.origins).toEqual([{ origin, localStorage: [{ name: 'fromFrame', value: 'yes' }], indexedDB: [] }]);
@@ -198,7 +213,7 @@ describe.each(['chromium', 'firefox'] as const)('saved storage on %s', (browserN
       const { userContext: restoring } = await browser.connection.send('browser.createUserContext', {});
       await restoreState(browser.connection, restoring, decoded, seedTabs(restoring));
       const after = await openTab(restoring, `${framed}/framed`);
-      expect(await inPage(await frameOf(after), `async () => localStorage.getItem('fromFrame')`)).toBe('yes');
+      expect(await inPage(await frameOf(after), `async () => JSON.stringify(localStorage.getItem('fromFrame') ?? null)`)).toBe('yes');
     } finally {
       paths.delete('/framed');
     }
