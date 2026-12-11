@@ -38,6 +38,7 @@ const ROUTES: Record<string, string> = {
   '/list': `<!doctype html><div role="list" style="height:200px;overflow:auto;margin-top:300px"><button>Row</button><div style="height:2000px"></div></div><div style="height:3000px"></div>${LISTEN}`,
   '/footer-list': `<!doctype html><style>body{margin:0}</style><div role="list" style="height:600px;overflow:auto"><div style="height:3000px">Row</div></div><footer style="position:fixed;left:0;right:0;top:450px;height:150px;background:#ccc">Footer</footer>${LISTEN}`,
   '/frame-list': `<!doctype html><style>body{margin:0}</style><iframe style="display:block;border:0;width:300px;height:300px" srcdoc="<style>body{margin:0}</style><div role='list' aria-label='Inner' style='height:500px;overflow:auto'><div style='height:3000px'>Row</div></div>"></iframe><div style="height:3000px"></div>${LISTEN}`,
+  '/tall-frame-list': `<!doctype html><style>body{margin:0}</style><iframe style="display:block;border:0;width:300px;height:200px" srcdoc="<style>body{margin:0}</style><div style='height:200px;overflow:clip'><div role='list' aria-label='Inner' style='height:900px;overflow:auto'><div style='height:3000px'>Row</div></div></div>"></iframe><div style="height:3000px"></div>${LISTEN}`,
   '/blocked-list': `<!doctype html><div role="list" style="height:200px;overflow:auto;margin-top:50px"><div style="height:2000px">Row</div></div><div role="dialog" style="position:fixed;inset:0;background:rgba(0,0,0,0.5)">Modal</div>${LISTEN}`,
   '/rerender': `<!doctype html><div id="host"><button aria-label="Like" style="width:120px;height:60px">Like</button></div><script>
     window.clicks = 0;
@@ -250,6 +251,14 @@ describe('bidi({ touchscreen })', () => {
   it('swipes an element in a frame within the frame, though the element extends past it', async () => {
     await using session = await touchHost.newSession();
     await session.app.open('/frame-list');
+    await session.screen.frameLocator('iframe').getByRole('list', 'Inner').swipe({ direction: 'down' });
+    expect(await session.screen.evaluate('document.querySelector(\'iframe\').contentDocument.querySelector(\'[role="list"]\').scrollTop')).toBeGreaterThan(0);
+    expect(await session.screen.evaluate('[scrollY, window.events]')).toEqual([0, []]);
+  });
+
+  it('swipes a list taller than the frame it is in, within the part the frame shows', async () => {
+    await using session = await touchHost.newSession();
+    await session.app.open('/tall-frame-list');
     await session.screen.frameLocator('iframe').getByRole('list', 'Inner').swipe({ direction: 'down' });
     expect(await session.screen.evaluate('document.querySelector(\'iframe\').contentDocument.querySelector(\'[role="list"]\').scrollTop')).toBeGreaterThan(0);
     expect(await session.screen.evaluate('[scrollY, window.events]')).toEqual([0, []]);

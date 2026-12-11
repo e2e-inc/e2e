@@ -560,8 +560,8 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
 }
 
 async function swipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
-  const point = await actionablePoint(step, false);
   if (step.context.touch) return await touchSwipeNode(step, action);
+  const point = await actionablePoint(step, false);
   const box = await op(step, 'box');
   if (box === null) throw notActionable('the element has no box on screen to swipe');
   await swipe(step.budget, step.home.tab, point, box, action);
@@ -569,16 +569,25 @@ async function swipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
 
 /**
  * A finger swipe across the middle of the part of the node's box on screen.
- * The box, the path, and what is under the path's start are read again until
- * the path is long enough for a pan and a touch at its start reaches the node
- * through every frame on the way: an overlay that passes is waited out, and a
- * layout that moves the node moves the path with it.
+ * The node is scrolled into view, and the box, the path, and what is under
+ * the path's start are read again until the path is long enough for a pan
+ * and a touch at its start reaches the node through every frame on the way:
+ * an overlay that passes is waited out, a node a sticky bar covers is
+ * scrolled to the centre, and a layout that moves the node moves the path
+ * with it. Only the start is checked, never the box's centre, which a node
+ * taller than its frame can hold out of sight.
  */
 async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
   const { tab, context } = step.home;
   let reason = 'it never became actionable';
   let route: { from: ViewportPoint; to: ViewportPoint } | undefined;
+  let covered = false;
   const probe = async (): Promise<{ from: ViewportPoint; to: ViewportPoint } | string> => {
+    const state = await op(step, 'checkEnabled', false);
+    if (!state.ok) return state.reason;
+    // As in actionablePoint: no scroll goes out once the wait has ended, and a covered start scrolls the node to the centre.
+    if (step.deadline.expired() || step.call.signal.aborted) return reason;
+    if ((await whileWaiting(step, () => op(step, covered ? 'scrollIntoView' : 'scrollIntoViewIfNeeded'))) === ENDED) return reason;
     const box = await op(step, 'box');
     if (box === null) return 'it has no box on screen to swipe';
     const metrics = await tab.call('metrics');
@@ -591,14 +600,16 @@ async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<vo
     if (shown === undefined) return 'it is outside the viewport';
     const found = touchSwipePath(shown, metrics, action);
     if (tooShort(found.from, found.to)) return `it has too little room on screen to swipe ${action.direction}`;
-    // The finger goes down at the path's start, not the centre the wait checked: something can cover the element there.
+    // The finger goes down at the path's start, not the centre: something can cover the element there.
     const start = { x: found.from.x - offset.x, y: found.from.y - offset.y };
     const hit = await op(step, 'hitTest', start.x, start.y);
+    covered = !hit.ok;
     if (!hit.ok) return `the swipe cannot start on it: ${hit.reason}`;
     const through = await tab.offsetOf(context, start);
     if (through === undefined) throw stale('the frame the element is in went away');
     // A frame that moved since the path was read would take the finger somewhere the hit test did not check.
     if (through.x !== offset.x || through.y !== offset.y) return 'the frame it is in moved';
+    covered = !through.hit;
     if (!through.hit) return 'the swipe cannot start on it: the frame it is in is hidden, or something covers the frame there';
     return found;
   };

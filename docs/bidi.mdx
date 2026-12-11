@@ -110,9 +110,12 @@ bidi({ touchscreen: true }); // default: false
   - A touch `dragTo()` sends touch events and doesn't trigger native HTML
     drag-and-drop (`draggable="true"`). To test HTML drag-and-drop on BiDi,
     run `dragTo()` on a target without `touchscreen: true`.
+  - A touch swipe on an element runs over the part of it on screen, so an
+    element taller than its frame swipes within the part the frame shows.
   - A touch swipe too short for the browser to read as a pan, or a swipe on
-    an element that would start where something covers it, fails with
-    `ACTION_FAILED` before it touches the page.
+    an element that would start where something covers it, even with the
+    element scrolled to the centre, fails with `ACTION_FAILED` before it
+    touches the page.
 </Accordion>
 
 ## Write a test

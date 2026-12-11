@@ -392,6 +392,39 @@ describe('with a touchscreen', () => {
     expect(calls.at(-1)).toBe('hitTest 60,164');
   });
 
+  it('swipes a node taller than its frame, whose centre is outside the frame, over the part the frame shows', async () => {
+    // A 900 pixel tall node at the top of a 300 by 200 frame at 0,0 of the tab: a hit test past the frame's bottom finds nothing.
+    const framed = (name: string, args: unknown[], context: string): PageAnswer => {
+      if (name === 'hitTest') return { value: Number(args[1]) < 200 ? { ok: true } : { ok: false, reason: 'its centre is outside the window' } };
+      if (name === 'box') return { value: { x: 0, y: 0, width: 300, height: 900 } };
+      if (name === 'metrics') return { value: context === 'frame' ? { width: 300, height: 200 } : { width: 800, height: 600 } };
+      if (name === 'frameBox') return { value: { x: 0, y: 0, hit: true } };
+      return readyNode(name);
+    };
+    const { tab, inputs } = scriptedTab(framed, () => ({ type: 'null' }));
+    tab.linkFrame('frame', 'top', 'iframe');
+    const home = { tab, context: 'frame', pageId: 'n1' };
+    await performOnNode({ projectRoot: '.', touch: true, home: () => home }, home, { kind: 'swipe', direction: 'down' }, budgetFor('swipe'));
+    // 60% of the 200 pixels in the frame, centred on them.
+    expect(sources(inputs)[0]).toBe('touch: move 150,160, pointerDown 0');
+    expect(sources(inputs).at(-2)).toBe('touch: move 150,40');
+  });
+
+  it('scrolls a node whose swipe start is covered to the centre, and swipes from where it lands', async () => {
+    let box = { x: 0, y: 100, width: 400, height: 200 };
+    const footer = (name: string, args: unknown[]): PageAnswer => {
+      if (name === 'scrollIntoView') box = { x: 0, y: 50, width: 400, height: 200 };
+      if (name === 'box') return { value: box };
+      if (name === 'hitTest') return { value: Number(args[1]) > 220 ? { ok: false, reason: 'another element (footer) would receive the click' } : { ok: true } };
+      return readyNode(name);
+    };
+    const { tab, inputs } = scriptedTab(footer, () => ({ type: 'null' }));
+    const home = { tab, context: 'top', pageId: 'n1' };
+    await performOnNode({ projectRoot: '.', touch: true, home: () => home }, home, { kind: 'swipe', direction: 'down' }, budgetFor('swipe'));
+    expect(sources(inputs)[0]).toBe('touch: move 200,210, pointerDown 0');
+    expect(sources(inputs).at(-2)).toBe('touch: move 200,90');
+  });
+
   it('refuses a touch swipe between two points too short for the browser to read as a pan, before any input', async () => {
     const { tab, inputs } = scriptedTab(readyNode, () => ({ type: 'null' }));
     await expect(performAtPoint(tab, { x: 50, y: 50 }, { kind: 'swipeTo', target: { x: 51, y: 50 } }, budgetFor('swipeTo'), true)).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/too short for the browser to read as a pan/) });
