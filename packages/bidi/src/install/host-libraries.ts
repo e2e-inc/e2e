@@ -21,6 +21,8 @@ export interface HostLibraryProbe {
   readonly timeoutMs?: number;
   /** Resolves to `ldd <file>`'s stdout, or undefined when `ldd` is absent or cannot read the file. */
   readonly ldd?: (file: string, env: NodeJS.ProcessEnv) => Promise<string | undefined>;
+  /** Whether to also inspect sibling `.so` files in `executable`'s directory. Set only for known browser bundles; a custom `executablePath` can sit beside unrelated plugins or libraries. */
+  readonly includeSiblings?: boolean;
 }
 
 /**
@@ -66,21 +68,27 @@ function unresolvedLibraries(lddOutput: string): string[] {
 }
 
 /**
- * The shared libraries `executable` and the libraries shipped beside it link
- * against that the loader cannot resolve, in the order `ldd` reports them.
- * Empty off Linux, and when `ldd` is absent or cannot read the executable,
- * where nothing can be told.
+ * The shared libraries `executable` (and, when `probe.includeSiblings` is set
+ * for a known browser bundle, the `.so` files shipped beside it) link against
+ * that the loader cannot resolve, in the order `ldd` reports them. Empty off
+ * Linux, and when `ldd` is absent or cannot read the executable, where nothing
+ * can be told.
  */
 export async function missingHostLibraries(executable: string, env: Readonly<Record<string, string | undefined>>, probe: HostLibraryProbe = {}): Promise<string[]> {
   if ((probe.platform ?? process.platform) !== 'linux') return [];
-  const directory = path.dirname(executable);
-  const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
-  const bundled = entries.filter((entry) => entry.isFile() && /\.so(\.|$)/.test(entry.name)).map((entry) => path.join(directory, entry.name));
+  const files = [executable];
+  if (probe.includeSiblings === true) {
+    const directory = path.dirname(executable);
+    const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (entry.isFile() && /\.so(\.|$)/.test(entry.name)) files.push(path.join(directory, entry.name));
+    }
+  }
   // A bundled library links against its siblings, which the browser loads from its own directory.
   // The loader expands `$ORIGIN` to that directory; its literal path would split at a `:` in it.
   const searchPath = [env['LD_LIBRARY_PATH'], '$ORIGIN'].filter((part) => part !== undefined && part !== '').join(':');
   const ldd = probe.ldd ?? ((file: string, lddEnv: NodeJS.ProcessEnv) => runLdd(file, lddEnv, probe.timeoutMs ?? LDD_TIMEOUT_MS, probe.signal));
-  const listings = await Promise.all([...new Set([executable, ...bundled])].map((file) => ldd(file, { ...env, LD_LIBRARY_PATH: searchPath })));
+  const listings = await Promise.all([...new Set(files)].map((file) => ldd(file, { ...env, LD_LIBRARY_PATH: searchPath })));
   return [...new Set(listings.flatMap((listing) => (listing === undefined ? [] : unresolvedLibraries(listing))))];
 }
 

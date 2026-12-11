@@ -29,10 +29,11 @@ describe('missingHostLibraries', () => {
     rmSync(directory, { recursive: true, force: true });
   });
 
-  it('asks ldd about the executable and the libraries beside it, once per missing name', async () => {
+  it('asks ldd about the executable and the libraries beside it for a bundled build, once per missing name', async () => {
     const asked: Array<{ file: string; searchPath: string | undefined }> = [];
     const missing = await missingHostLibraries(executable, { LD_LIBRARY_PATH: '/opt/lib' }, {
       platform: 'linux',
+      includeSiblings: true,
       ldd: async (file, env) => {
         asked.push({ file: path.basename(file), searchPath: env['LD_LIBRARY_PATH'] });
         return path.basename(file) === 'libEGL.so' ? '\tlibnss3.so => not found\n\tlibX11.so.6 => not found\n' : LISTING;
@@ -41,6 +42,19 @@ describe('missingHostLibraries', () => {
     expect(asked.map((ask) => ask.file).toSorted()).toEqual(['chrome-headless-shell', 'libEGL.so', 'libvulkan.so.1']);
     expect(new Set(asked.map((ask) => ask.searchPath))).toEqual(new Set(['/opt/lib:$ORIGIN']));
     expect(missing.toSorted()).toEqual(['libX11.so.6', 'libglib-2.0.so.0', 'libnss3.so']);
+  });
+
+  it('does not scan sibling .so files for a custom executablePath when includeSiblings is not set', async () => {
+    const asked: string[] = [];
+    const missing = await missingHostLibraries(executable, {}, {
+      platform: 'linux',
+      ldd: async (file) => {
+        asked.push(path.basename(file));
+        return path.basename(file) === 'libEGL.so' ? '\tlibplugin-missing.so.1 => not found\n' : '';
+      },
+    });
+    expect(asked).toEqual(['chrome-headless-shell']);
+    expect(missing).toEqual([]);
   });
 
   it('names only the libraries a listing marks not found', async () => {
@@ -83,7 +97,7 @@ describe('missingHostLibraries', () => {
 
     it.skipIf(process.platform === 'win32')('reads what ldd prints for each file, with the search path it was given', async () => {
       const env = withLdd('printf "\\tlib%s.so => not found\\n" "${1##*/}"\nprintf "\\t%s => not found\\n" "$LD_LIBRARY_PATH"');
-      const missing = await missingHostLibraries(executable, { ...env, LD_LIBRARY_PATH: '/opt/lib' }, { platform: 'linux' });
+      const missing = await missingHostLibraries(executable, { ...env, LD_LIBRARY_PATH: '/opt/lib' }, { platform: 'linux', includeSiblings: true });
       expect(missing.toSorted()).toEqual(['/opt/lib:$ORIGIN', 'libchrome-headless-shell.so', 'liblibEGL.so.so', 'liblibvulkan.so.1.so']);
     });
 
@@ -164,6 +178,27 @@ describe('withLibraryCheck', () => {
     expect(missing).toEqual({ id: 'browser', status: 'fail', message: expect.stringContaining('firefox cannot launch: a system library is missing (libgtk-3.so.0)') });
     expect(await withLibraryCheck(passed, 'firefox', '/opt/firefox/firefox', {}, { platform: 'linux', ldd: async () => '' })).toBe(passed);
     expect(await withLibraryCheck(passed, 'firefox', '/opt/firefox/firefox', {}, { platform: 'darwin' })).toBe(passed);
+  });
+
+  it('ignores unrelated sibling .so files when checking a custom executablePath', async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'e2e-custom-exec-'));
+    try {
+      const custom = path.join(directory, 'firefox');
+      writeFileSync(custom, '');
+      writeFileSync(path.join(directory, 'libunrelated-plugin.so'), '');
+      const asked: string[] = [];
+      const result = await withLibraryCheck(passed, 'firefox', custom, {}, {
+        platform: 'linux',
+        ldd: async (file) => {
+          asked.push(path.basename(file));
+          return path.basename(file) === 'libunrelated-plugin.so' ? '\tliboptional.so.0 => not found\n' : '';
+        },
+      });
+      expect(asked).toEqual(['firefox']);
+      expect(result).toBe(passed);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });
 

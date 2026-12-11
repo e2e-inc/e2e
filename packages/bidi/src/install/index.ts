@@ -97,5 +97,5 @@ export async function doctorBrowser(
   const found = describeBrowser(browser, headed, env);
   const check: EngineDoctorCheck = { id: 'browser', status: found.status, message: found.message };
   const executable = found.status === 'pass' ? installedExecutable(browser, headed, env) : undefined;
-  return executable === undefined ? check : withLibraryCheck(check, browser, executable, env, signal === undefined ? undefined : { signal });
+  return executable === undefined ? check : withLibraryCheck(check, browser, executable, env, { includeSiblings: true, ...(signal === undefined ? {} : { signal }) });
 }

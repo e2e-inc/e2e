@@ -37,6 +37,8 @@ export interface LaunchedBrowser {
 export interface LaunchOptions {
   readonly browser: BrowserName;
   readonly executable: string;
+  /** Whether `executable` is a pinned browser bundle installed by this package (as opposed to a user-supplied `executablePath`). */
+  readonly bundled?: boolean;
   readonly headed: boolean;
   /** Extra command-line arguments. */
   readonly args: readonly string[];
@@ -293,7 +295,10 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
     kill();
     removeProfile();
     if (cause instanceof Error && cause.name === 'BidiError') throw launchFailed(`${options.browser} refused the BiDi session: ${cause.message}`, cause);
-    throw await explainLaunchFailure(cause, options.browser, options.executable, options.env, { signal: options.signal });
+    throw await explainLaunchFailure(cause, options.browser, options.executable, options.env, {
+      signal: options.signal,
+      ...(options.bundled === true ? { includeSiblings: true } : {}),
+    });
   }
 }
 
