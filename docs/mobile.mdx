@@ -662,6 +662,8 @@ test('increments the ArkUI counter', async ({ app, screen }) => {
 
 The local target supports taps, app restart and screenshots. Device management
 methods such as `context.back()` and `context.openLink()` return `UNSUPPORTED_CAPABILITY`. The target accepts physical phones only.
+Keep `snapshot` at its default, `'full'`; `'interactive'` is refused at config load
+because it omits the screen bounds and text inputs needed for screenshot masking.
 HAP installation, launch arguments, permission presets, video recording,
 emulators and hosted devices are outside its supported scope.
 

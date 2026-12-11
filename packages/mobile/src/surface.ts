@@ -496,6 +496,9 @@ export interface SurfaceSettings {
 /** Checks `mobile()`'s options and resolves the settings its surfaces share; `INVALID_CONFIG` for a bad one. */
 export function surfaceSettings(options: MobileOptions): SurfaceSettings {
   rejectUnknownKeys('mobile()', options, MOBILE_OPTION_KEYS);
+  if (options.platform === 'harmonyos' && options.snapshot === 'interactive') {
+    throw new ConfigurationError('INVALID_CONFIG', 'mobile: HarmonyOS requires `snapshot: \'full\'` (the default); interactive snapshots omit the screen bounds and text inputs needed to mask screenshots');
+  }
   return {
     settleOptions: settleOptions(options.settle),
     transitionMs: transitionMs(options.transition),
@@ -1411,17 +1414,13 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
 
   async observe(operation: EngineCall, options: EngineObserveOptions | undefined, budget: InputBudget): Promise<EngineSnapshot> {
     if (options?.pixels === true && options.fullPage === true) throw unsupported('a device observation captures the screen; there is no page beyond it to capture');
-    const needsFullMask = this.options.platform === 'harmonyos' && options?.pixels === true && this.interactiveSnapshots;
-    const fullMaskRaw = needsFullMask ? await this.snapshotOrEmpty(operation, false, budget) : undefined;
     const raw = await this.snapshotOrEmpty(operation, this.interactiveSnapshots, budget);
-    const maskRaw = fullMaskRaw ?? raw;
-    const maskProjection = fullMaskRaw === undefined ? undefined : this.project(fullMaskRaw);
     const projected = this.project(raw);
     this.generation = new Map(projected.index.map((entry) => [entry.id, this.bind(entry, projected)]));
     const viewport = await this.viewportFor(projected.viewport, operation.signal, budget);
     const location = screenLocation(raw.appBundleId ?? raw.appName ?? this.appIdentity, screenTitle(projected));
-    const incompleteHarmonyTree = this.options.platform === 'harmonyos' && (isTruncated(maskRaw) || (maskRaw.nodes ?? []).length === 0);
-    const capture = options?.pixels === true && !incompleteHarmonyTree ? await this.capturePixels(operation, maskProjection ?? projected, viewport, { normalizeStatusBar: options.comparable === true }, budget) : undefined;
+    const incompleteHarmonyTree = this.options.platform === 'harmonyos' && (isTruncated(raw) || (raw.nodes ?? []).length === 0);
+    const capture = options?.pixels === true && !incompleteHarmonyTree ? await this.capturePixels(operation, projected, viewport, { normalizeStatusBar: options.comparable === true }, budget) : undefined;
     const keyboardVisible = measuredKeyboard(raw);
     return {
       root: screenRoot(projected.roots, viewport),

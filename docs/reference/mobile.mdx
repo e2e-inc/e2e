@@ -98,7 +98,7 @@ Every optional value also accepts `undefined`, so values read straight from
 | `INVALID_CONFIG` | An empty `device` list, a blank `device` name, or a blank or non-string list entry. |
 | `INVALID_CONFIG` | A `device` value that is neither a string, a list, nor a valid provider: a provider without a non-empty `name`, without `acquire()` or `release()`, or with a `record` that is not a function. |
 | `INVALID_CONFIG` | `platform` is missing or outside `'ios'`, `'android'` and `'harmonyos'`; the match is case-sensitive. |
-| `INVALID_CONFIG` | A provided `snapshot` value is not `'full'` or `'interactive'`, or a provided `videoTouches` value is not a boolean. |
+| `INVALID_CONFIG` | A provided `snapshot` value is not `'full'` or `'interactive'`, HarmonyOS uses `'interactive'`, or a provided `videoTouches` value is not a boolean. |
 | `INVALID_CONFIG` | An option `mobile()` does not take, such as `mobile({ app })` and the other old app options. The message names the nearest known option for a likely typo, or lists every option. |
 | `INVALID_CONFIG` | `settle` or `transition` is not a non-negative integer of milliseconds (`settle` may also be `false`). |
 
@@ -195,6 +195,11 @@ mobile({ platform: 'android', snapshot: 'interactive' }); // default: 'full'
 What an observation captures. `'full'` includes static text, so judgments
 can read values. `'interactive'` keeps only actionable nodes and is cheaper
 on screens with long lists.
+
+HarmonyOS requires `'full'`, the default. Setting `'interactive'` throws
+`INVALID_CONFIG` when the config loads: the driver omits screen bounds and
+text inputs from interactive captures, so those captures cannot place screenshot
+masks correctly.
 
 #### `settle`
 

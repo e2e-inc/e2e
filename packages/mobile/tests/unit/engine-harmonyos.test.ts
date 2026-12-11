@@ -3,7 +3,7 @@ import { formatPinnedRef } from 'agent-device';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DevicePool } from '../../src/pool.ts';
 import { createFakeClient } from '../helpers/fake-client.ts';
-import { mobile } from '../../src/engine.ts';
+import { mobile, mobileRuntime } from '../../src/engine.ts';
 import { decodePng } from '../helpers/png.ts';
 import { harness, HOST_TAG, operation, stepFactory, UNREAD_SCREEN } from '../helpers/harness.ts';
 
@@ -12,6 +12,14 @@ afterEach(() => vi.unstubAllEnvs());
 describe('local HarmonyOS target', () => {
   const phone = { id: 'HDC-A', name: 'Mate', platform: 'harmonyos', kind: 'device', target: 'mobile', booted: true };
   const other = { ...phone, id: 'HDC-B' };
+
+  it('refuses interactive snapshots at config load before creating a device client', () => {
+    const options = { platform: 'harmonyos', snapshot: 'interactive' } as const;
+    const createClient = vi.fn(() => createFakeClient().client);
+    expect(() => mobile(options)).toThrowError(expect.objectContaining({ code: 'INVALID_CONFIG' }));
+    expect(() => mobileRuntime(options, createClient)).toThrow(/HarmonyOS requires.*full/);
+    expect(createClient).not.toHaveBeenCalled();
+  });
 
   it('limits the handle to tap, restart and screenshots', async () => {
     const h = harness({ platform: 'harmonyos', device: phone.id });
@@ -70,7 +78,7 @@ describe('local HarmonyOS target', () => {
     h.fake.respond('capture.screenshot', (args) => {
       const file = (args as { path: string }).path;
       writeFileSync(file, jpeg);
-      return { path: file, logicalWidth: 2, logicalHeight: 2 };
+      return { path: file };
     });
     await h.start();
     await h.open();
@@ -80,7 +88,7 @@ describe('local HarmonyOS target', () => {
     expect(decodePng(bytes)).toMatchObject({ width: 2, height: 2 });
   });
 
-  it.each([undefined, 'interactive'] as const)('masks an ArkUI password input with snapshot %s', async (snapshot) => {
+  it.each([undefined, 'full'] as const)('masks an ArkUI password input with snapshot %s', async (snapshot) => {
     const h = harness({ platform: 'harmonyos', device: phone.id, snapshot });
     h.fake.respond('devices.list', () => [phone]);
     let generation = 0;
@@ -91,7 +99,7 @@ describe('local HarmonyOS target', () => {
       generation += 1;
       return {
         refsGeneration: generation,
-        nodes: (args as { interactiveOnly?: boolean }).interactiveOnly ? [root, button] : [
+        nodes: (args as { interactiveOnly?: boolean }).interactiveOnly ? [button] : [
           root,
           { ...field, rect: { x: 0, y: 0, width: 1, height: 1 } },
           { index: 2, parentIndex: 0, depth: 1, type: 'Text', value: 'static caption' },
@@ -107,14 +115,14 @@ describe('local HarmonyOS target', () => {
     h.fake.respond('capture.screenshot', (args) => {
       const { path } = args as { path: string };
       writeFileSync(path, jpeg);
-      return { path, logicalWidth: 2, logicalHeight: 2 };
+      return { path };
     });
     await h.start();
     await h.open();
     const treeOnly = await h.handle.observe!({}, operation());
     const observation = await h.handle.observe!({ pixels: true }, operation());
-    expect(JSON.stringify(observation.root).includes('static caption')).toBe(snapshot !== 'interactive');
-    expect(JSON.stringify(treeOnly.root).includes('static caption')).toBe(snapshot !== 'interactive');
+    expect(JSON.stringify(observation.root)).toContain('static caption');
+    expect(JSON.stringify(treeOnly.root)).toContain('static caption');
     expect(JSON.stringify(observation.root)).not.toContain(field.value);
     expect(observation.maskedRegionCount).toBe(1);
     const target = observation.root.children!.flatMap((node) => [node, ...(node.children ?? [])]).find((node) => node.name === 'Continue')!;
