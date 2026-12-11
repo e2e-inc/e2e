@@ -7,6 +7,7 @@ import { ConfiguredInitScripts, initScriptLabel, initScriptPreload, testInitScri
 import { resolveOptions } from '../../src/options.ts';
 import { PageSetup } from '../../src/page-setup.ts';
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
+import { deferred } from './support/fake-browser.ts';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -95,10 +96,12 @@ describe('PageSetup', () => {
   /** A connection that records what it was sent. */
   function recorder() {
     const sent: { method: string; params: Record<string, unknown> }[] = [];
+    let nextId = 0;
     const connection = {
+      closed: false,
       send: (method: string, params: Record<string, unknown>) => {
         sent.push({ method, params });
-        return Promise.resolve({ script: 'id' });
+        return Promise.resolve(method === 'script.addPreloadScript' ? { script: `s${(nextId += 1)}` } : {});
       },
     } as unknown as BidiConnection;
     return { sent, connection };
@@ -149,5 +152,38 @@ describe('PageSetup', () => {
     const { sent, connection } = recorder();
     await setup.install(connection, 'uc2');
     expect(sent.filter(({ method }) => method === 'script.addPreloadScript').map(({ params }) => params['functionDeclaration'])).toEqual([initScriptPreload('kept()')]);
+  });
+
+  it('unregisters configured and added preload script IDs on uninstall and drops late registrations', async () => {
+    const { sent, connection } = recorder();
+    let userContext: string | undefined = 'uc1';
+    const configured = new ConfiguredInitScripts(['configured()']);
+    await configured.load(process.cwd());
+    const setup = new PageSetup(resolveOptions({ initScripts: ['configured()'] }), { connection: () => connection, userContext: () => userContext }, configured.forAttempt());
+    await setup.install(connection, 'uc1');
+    await setup.addInitScript('added()', call());
+    await setup.uninstall('uc1');
+    expect(sent.filter(({ method }) => method === 'script.removePreloadScript').map(({ params }) => params['script'])).toEqual(['s1', 's2']);
+
+    // A preload registration that resolves after uninstall removes itself immediately.
+    const late = deferred<{ script: string }>();
+    const removed: string[] = [];
+    const lateConnection = {
+      closed: false,
+      send: (method: string, params: Record<string, unknown>) => {
+        if (method === 'script.addPreloadScript') return late.promise;
+        if (method === 'script.removePreloadScript') removed.push(String(params['script']));
+        return Promise.resolve({});
+      },
+    } as unknown as BidiConnection;
+    const lateSetup = new PageSetup(resolveOptions({}), { connection: () => lateConnection, userContext: () => userContext });
+    userContext = 'uc2';
+    const pending = lateSetup.addInitScript('late()', call());
+    await Promise.resolve();
+    userContext = undefined;
+    await lateSetup.uninstall('uc2');
+    late.resolve({ script: 'late-id' });
+    await pending;
+    expect(removed).toEqual(['late-id']);
   });
 });

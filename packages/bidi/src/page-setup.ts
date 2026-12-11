@@ -9,7 +9,7 @@
  */
 
 import path from 'node:path';
-import type { EngineApp, EngineCall, ViewportSize } from '@e2e-dev/core/engine';
+import { raceAbort, type EngineApp, type EngineCall, type ViewportSize } from '@e2e-dev/core/engine';
 import { withBudget } from './budget.ts';
 import { applyEmulation, applyMedia, checkMediaChange } from './emulation.ts';
 import { initScriptPreload } from './init-scripts.ts';
@@ -28,6 +28,8 @@ export interface PageSetupHost {
 export class PageSetup {
   /** The preload scripts this handle added after the configured ones, tracking which user contexts each has registered on. */
   private readonly added: { readonly declaration: string; readonly contexts: Set<string> }[] = [];
+  /** Preload script IDs registered by this setup, keyed by user context, so replacement and disposal unregister them. */
+  private readonly preloads = new Map<string, Set<string>>();
   /** The media features this handle's pages report: the configured ones, then each `emulateMedia`. */
   private media: BidiMedia;
   /** Serializes read/apply/commit of `emulateMedia` and replacement replay so concurrent updates keep every requested feature. */
@@ -47,14 +49,17 @@ export class PageSetup {
 
   /** Registers the handle's setup on a user context it just opened, before any tab of it loads a page. */
   async install(connection: BidiConnection, userContext: string, viewport: ViewportSize | null = this.options.viewport): Promise<void> {
+    const ids = this.preloadIds(userContext);
     for (const declaration of this.configured.map(initScriptPreload)) {
-      await connection.send('script.addPreloadScript', { functionDeclaration: declaration, userContexts: [userContext] });
+      if (this.preloads.get(userContext) !== ids) return;
+      await this.registerPreload(connection, userContext, ids, declaration);
     }
     for (const entry of this.added.slice()) {
+      if (this.preloads.get(userContext) !== ids) return;
       if (entry.contexts.has(userContext)) continue;
       entry.contexts.add(userContext);
       try {
-        await connection.send('script.addPreloadScript', { functionDeclaration: entry.declaration, userContexts: [userContext] });
+        await this.registerPreload(connection, userContext, ids, entry.declaration);
       } catch (cause) {
         entry.contexts.delete(userContext);
         throw cause;
@@ -69,6 +74,24 @@ export class PageSetup {
       }
     });
   }
+  /** Unregisters every preload script this handle added to `userContext`. */
+  async uninstall(userContext: string, signal?: AbortSignal): Promise<void> {
+    const ids = this.preloads.get(userContext);
+    this.preloads.delete(userContext);
+    for (const entry of this.added) entry.contexts.delete(userContext);
+    if (ids === undefined || ids.size === 0) return;
+    let connection: BidiConnection;
+    try {
+      connection = this.host.connection();
+    } catch {
+      return;
+    }
+    if (connection.closed) return;
+    const removals = Promise.allSettled([...ids].map((script) => connection.send('script.removePreloadScript', { script })));
+    if (signal === undefined) await removals;
+    else await raceAbort(removals, signal, 'removing preload scripts').catch(() => undefined);
+  }
+
   /** Sizes a user context (its open tabs and every tab or popup opened after): `viewport` in CSS pixels at the configured device pixel ratio, or no override for `null`. */
   async sizeUserContext(userContext: string, viewport: ViewportSize | null): Promise<void> {
     await this.applyViewport(this.host.connection(), userContext, viewport);
@@ -142,14 +165,36 @@ export class PageSetup {
     const entry = { declaration, contexts: new Set<string>() };
     this.added.push(entry);
     if (userContext === undefined) return;
+    const ids = this.preloadIds(userContext);
     entry.contexts.add(userContext);
     try {
-      await this.host.connection().send('script.addPreloadScript', { functionDeclaration: declaration, userContexts: [userContext] });
+      await this.registerPreload(this.host.connection(), userContext, ids, declaration);
     } catch (cause) {
       entry.contexts.delete(userContext);
       const index = this.added.indexOf(entry);
       if (index >= 0) this.added.splice(index, 1);
       throw cause;
     }
+  }
+
+  private preloadIds(userContext: string): Set<string> {
+    let ids = this.preloads.get(userContext);
+    if (ids === undefined) {
+      ids = new Set<string>();
+      this.preloads.set(userContext, ids);
+    }
+    return ids;
+  }
+
+  private async registerPreload(connection: BidiConnection, userContext: string, ids: Set<string>, functionDeclaration: string): Promise<string | undefined> {
+    const result = await connection.send('script.addPreloadScript', { functionDeclaration, userContexts: [userContext] });
+    const script = typeof result?.script === 'string' ? result.script : undefined;
+    if (script === undefined) return undefined;
+    if (this.preloads.get(userContext) !== ids) {
+      await connection.send('script.removePreloadScript', { script }).catch(() => undefined);
+      return undefined;
+    }
+    ids.add(script);
+    return script;
   }
 }

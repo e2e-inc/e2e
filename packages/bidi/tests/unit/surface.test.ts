@@ -387,6 +387,18 @@ describe('BidiSurface budgets', () => {
       devicePixelRatio: 3,
     });
   });
+
+  it('unregisters configured and runtime preload scripts on reset and disposal', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake, { initScripts: ['globalThis.a = 1'] });
+    await surface.setup.addInitScript('globalThis.b = 2', operation());
+    const firstAdded = fake.calls('script.addPreloadScript').filter((each) => String(each.params['functionDeclaration']).includes('globalThis.'));
+    expect(firstAdded).toHaveLength(2);
+    await surface.reset(operation());
+    expect(fake.calls('script.removePreloadScript')).toHaveLength(2);
+    await surface.dispose(cleanup);
+    expect(fake.calls('script.removePreloadScript')).toHaveLength(4);
+  });
 });
 
 describe('BidiSurface history', () => {

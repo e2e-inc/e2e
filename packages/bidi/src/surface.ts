@@ -139,6 +139,7 @@ export class BidiSurface implements EngineDisposable {
     this.ownContexts.clear();
     this.dialogs.close();
     this.worker.release(this);
+    if (userContext !== undefined) await this.setup.uninstall(userContext, options.signal);
     await this.worker.removeUserContexts(userContext, options.signal);
   }
 
@@ -370,7 +371,10 @@ export class BidiSurface implements EngineDisposable {
     this.userContext = undefined;
     const work = (async () => {
       // A removal that fails stays in the worker's list, which the next teardown asks again.
-      if (old !== undefined) await this.worker.removeUserContext(old).catch(() => undefined);
+      if (old !== undefined) {
+        await this.setup.uninstall(old).catch(() => undefined);
+        await this.worker.removeUserContext(old).catch(() => undefined);
+      }
       await this.openUserContext(generation);
     })();
     this.replacing = work;
