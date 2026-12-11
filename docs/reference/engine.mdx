@@ -902,8 +902,8 @@ export interface EngineObserveOptions {
 | `keyboardVisible` | Whether an on-screen keyboard is showing, as the engine measured it apart from `root`. Set `false` when it measured none; omit it only when the engine did not measure it. |
 | `pixels` | Masked pixels, when requested and producible; omitted otherwise. |
 | `pixels.data` | The PNG bytes. e2e reads the image's size from the PNG header; bytes without a readable PNG header fail the observation with `ENGINE_FAILURE`. |
-| `pixels.logicalWidth` | How many logical units (CSS pixels on web, points on native) wide the image is. e2e divides the image's pixel width by it for the scale. Defaults to `viewport.width`. |
-| `pixels.scale` | Image pixels per logical unit, for an engine that knows the ratio, such as a display's scale factor. When set, e2e doesn't read `logicalWidth`. |
+| `pixels.logicalWidth` | How many logical units (CSS pixels on web, points on native) wide the image is. e2e divides the image's pixel width by it for the scale. Defaults to `viewport.width`. Available from `e2e` 0.27.0. |
+| `pixels.scale` | Image pixels per logical unit, for an engine that knows the ratio, such as a display's scale factor. When set to a finite positive number, e2e doesn't read `logicalWidth`. Optional from `e2e` 0.27.0; earlier releases require `width`, `height`, and `scale`. |
 | `options.pixels` | Requests masked pixels of the viewport, or of the whole page with `fullPage`, for the same revision as the tree. |
 | `options.pixelFallback` | Permits the [pixel fallback](#pixel-fallback). |
 | `options.comparable` | The pixels are compared against a stored screenshot: hold system chrome, such as a status bar's clock and battery, in a fixed state where the platform can. |

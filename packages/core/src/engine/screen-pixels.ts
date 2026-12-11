@@ -8,6 +8,12 @@ function positive(value: number | undefined): number | undefined {
   return value !== undefined && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
+/** `numerator / denominator` when both yield a finite positive ratio, else undefined. */
+function ratio(numerator: number, denominator: number | undefined): number | undefined {
+  const valid = positive(denominator);
+  return valid === undefined ? undefined : positive(numerator / valid);
+}
+
 /**
  * Reads the image's size off the PNG header and resolves its scale: the
  * engine's own, else the image's width over the logical width it spans (the
@@ -19,9 +25,7 @@ export function screenPixels(pixels: ObservationPixels, viewport: ViewportSize):
   if (size === undefined) {
     throw new EngineError('ENGINE_FAILURE', `the engine's screenshot is not a PNG (${String(pixels.data.byteLength)} bytes)`, { retryable: false });
   }
-  const logicalWidth = positive(pixels.logicalWidth) ?? positive(viewport.width);
-  const measured = logicalWidth === undefined ? undefined : positive(size.width / logicalWidth);
-  const scale = positive(pixels.scale) ?? measured ?? 1;
+  const scale = positive(pixels.scale) ?? ratio(size.width, pixels.logicalWidth) ?? ratio(size.width, viewport.width) ?? 1;
   return {
     data: pixels.data,
     mediaType: pixels.mediaType,

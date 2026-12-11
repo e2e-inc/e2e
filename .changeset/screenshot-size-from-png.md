@@ -1,10 +1,17 @@
 ---
 '@e2e-dev/core': minor
-'@e2e-dev/web': patch
-'@e2e-dev/mobile': patch
-'@e2e-dev/bidi': patch
-'@e2e-dev/electron': patch
-'@e2e-dev/desktop': patch
+'e2e': minor
 ---
 
-**Breaking:** e2e reads a screenshot's size from the PNG an engine returns, so `ObservationPixels` drops `width` and `height`, and `readPngSize` is gone from `@e2e-dev/core/engine`. An engine sets `scale` when it knows the ratio, such as a display's scale factor, or `logicalWidth`, the logical width the image spans, which defaults to the viewport's width. Bytes without a readable PNG header fail the observation with `ENGINE_FAILURE`.
+**Breaking:** Read screenshot dimensions from the PNG header in core, removing `readPngSize` from `@e2e-dev/core/engine` and `e2e/engine` and dropping `width` and `height` from `ObservationPixels`.
+
+Engines pass optional `scale` or `logicalWidth` (defaulting to `viewport.width`), and kept captures without a readable PNG header fail with `ENGINE_FAILURE`.
+
+#### Migration
+
+```diff
+- import { readPngSize } from '@e2e-dev/core/engine';
+- const size = readPngSize(data);
+- return { pixels: { data, mediaType: 'image/png', width: size.width, height: size.height, scale: size.width / viewport.width } };
++ return { pixels: { data, mediaType: 'image/png' } };
+```

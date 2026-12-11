@@ -599,6 +599,8 @@ describe('createHandleSession pixels-only observation', () => {
     expect(await look()).toMatchObject({ width: 1, height: 1, scale: 0.25 });
     pixels = { data: PNG_1X1, mediaType: 'image/png', logicalWidth: 0 };
     expect(await look()).toMatchObject({ width: 1, height: 1, scale: 0.25 });
+    pixels = { data: PNG_1X1, mediaType: 'image/png', logicalWidth: Number.MIN_VALUE };
+    expect(await look()).toMatchObject({ width: 1, height: 1, scale: 0.25 });
     viewport = { width: 0, height: 0 };
     pixels = { data: PNG_1X1, mediaType: 'image/png', logicalWidth: Number.NaN };
     expect(await look()).toMatchObject({ width: 1, height: 1, scale: 1 });
@@ -619,8 +621,9 @@ describe('createHandleSession pixels-only observation', () => {
       return { pixels: observation.pixels, withheld: observation.pixelsWithheld };
     };
     expect(await look(snapshot([pin, label], { pixels, maskedRegionCount: 1 }))).toEqual({ pixels: { ...pixels, width: 1, height: 1 }, withheld: undefined });
-    // Sent without proof, or withheld by the engine: either way the session keeps no image.
+    // Sent without proof, or withheld by the engine: either way the session keeps no image (and skips PNG parsing on discarded bytes).
     expect(await look(snapshot([pin, label], { pixels }))).toEqual({ pixels: undefined, withheld: 'MASKING_UNPROVEN' });
+    expect(await look(snapshot([pin, label], { pixels: { data: new Uint8Array([1, 2, 3]), mediaType: 'image/png' } }))).toEqual({ pixels: undefined, withheld: 'MASKING_UNPROVEN' });
     expect(await look(snapshot([pin, label], { maskedRegionCount: 0 }))).toEqual({ pixels: undefined, withheld: 'MASKING_UNPROVEN' });
     // No screenshot taken withholds nothing.
     expect(await look(snapshot([pin, label]))).toEqual({ pixels: undefined, withheld: undefined });
