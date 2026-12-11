@@ -325,10 +325,13 @@ async function acquireLease(provider: BrowserProvider, request: BrowserRequest):
 /** Releases every lease, then reports the first failure; nothing is skipped because a sibling failed. */
 async function releaseAll(provider: BrowserProvider, leases: readonly BrowserLease[], context: BrowserReleaseContext): Promise<void> {
   if (leases.length === 0) return;
-  await allOrFirstFailure(
+  const work = allOrFirstFailure(
     leases.map((lease) => () => provider.release(lease, context)),
     `browser provider "${provider.name}" could not release a browser`,
   );
+  // Absorb late rejections once the cleanup signal abandons the wait.
+  work.catch(discard);
+  await raceAbort(work, context.signal, `releasing browsers of "${provider.name}"`);
   context.log(`released ${leases.length} browser(s)`);
 }
 
@@ -476,10 +479,17 @@ export class WorkerLeases {
    * straight back and never committed.
    */
   async endpoint(signal: AbortSignal): Promise<CdpTarget> {
+    if (this.disposed) {
+      throw new EngineError('CANCELLED', `browser lease from "${this.provider.name}" cancelled after worker disposal`, { retryable: false });
+    }
     const previous = this.current;
     if (previous !== undefined && !this.attached) {
       this.attached = true;
-      return this.cdpTarget(previous.lease, signal);
+      const target = await this.cdpTarget(previous.lease, signal);
+      if (this.disposed) {
+        throw new EngineError('CANCELLED', `browser lease from "${this.provider.name}" cancelled after worker disposal`, { retryable: false });
+      }
+      return target;
     }
     const lease = await this.acquire(signal);
     if (signal.aborted || this.disposed) {
@@ -489,7 +499,14 @@ export class WorkerLeases {
     this.current = { lease, owned: true };
     this.attached = true;
     if (previous?.owned === true) await this.provider.release(previous.lease, this.releaseContext(signal)).catch(discard);
-    return this.cdpTarget(lease, signal);
+    if (this.disposed) {
+      throw new EngineError('CANCELLED', `browser lease from "${this.provider.name}" cancelled after worker disposal`, { retryable: false });
+    }
+    const target = await this.cdpTarget(lease, signal);
+    if (this.disposed) {
+      throw new EngineError('CANCELLED', `browser lease from "${this.provider.name}" cancelled after worker disposal`, { retryable: false });
+    }
+    return target;
   }
 
   /** Resolves connection credentials inside the worker, separately from the lease handoff. */
@@ -506,7 +523,7 @@ export class WorkerLeases {
    */
   async leaseFor(attemptId: string, signal: AbortSignal): Promise<BrowserLease> {
     // A handle that gave up before asking must not start a billed browser only to release it.
-    if (signal.aborted) throw new EngineError('CANCELLED', `browser lease from "${this.provider.name}" cancelled`, { retryable: false });
+    if (signal.aborted || this.disposed) throw new EngineError('CANCELLED', `browser lease from "${this.provider.name}" cancelled`, { retryable: false });
     const lease = await this.acquire(signal, attemptId);
     if (signal.aborted || this.disposed) {
       await this.provider.release(lease, this.releaseContext(signal)).catch(discard);
