@@ -2238,11 +2238,17 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       budget,
     );
     const read = projected.viewport;
-    // One capture: its logical size (simulators only) confirms the tree's size as the screen, else the learned size stands (a resize that is not a rotation, with no observe() before the screenshot, is then masked by the old size on a device).
+    // One capture: its logical size (simulators only) confirms the tree's size as the screen, else the learned size stands (a resize that keeps the orientation, with no observe() before the screenshot, is then masked by the old size on a device; an observe() in between learns the window size instead).
     const confirmed = screen !== undefined && read !== undefined && sameScreen(read, screen);
     if (confirmed) this.knownViewport = read;
-    const viewport = confirmed ? read : this.knownViewport;
-    const masked = await redactSecure(data, secure, viewport);
+    let viewport = confirmed ? read : this.knownViewport;
+    const size = readPngSize(data);
+    // A device whose capture reports no logical size: an upright image that matches the tree's orientation and not the learned one is a screen that turned or folded since (the learned size is stale), so the tree's size stands, as `viewportFor` takes it.
+    if (!confirmed && size !== undefined && read !== undefined && viewport !== undefined && isTurned(size, viewport) && !isTurned(size, read)) {
+      viewport = read;
+      this.knownViewport = read;
+    }
+    const masked = await redactSecure(data, secure, viewport, read);
     if (masked === 'turned') {
       throw new ConfigurationError('POLICY_DENIED', 'the screenshot is turned 90 degrees from the screen size the app reports (a rotated simulator capture, or an app window in another orientation than the screen), so the secure fields on screen cannot be masked; screenshot withheld');
     }
@@ -2278,7 +2284,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       if (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') throw cause;
       return undefined;
     }
-    const redacted = await redactSecure(raw, secure, viewport);
+    const redacted = await redactSecure(raw, secure, viewport, projected.viewport);
     // Masking runs off the event loop; a capture cancelled meanwhile is not returned.
     if (operation.signal.aborted) throw new EngineError('CANCELLED', 'screenshot cancelled', { retryable: false });
     if (redacted === 'turned') return { masked: 0 };
@@ -2318,17 +2324,21 @@ function secureBounds(projected: ProjectedSnapshot): readonly Rect[] | undefined
  * capture can come back portrait in landscape, and the engine does not
  * read which way the image is turned (agent-device's `displayRotation`,
  * reported only when the simulator answers in time), so the bounds have no
- * place on it.
+ * place on it. The image must also agree in orientation with `read`, the
+ * size the tree just reported: bounds are in the tree's frame, so a stale
+ * learned viewport that happens to match a turned image (a rotation into a
+ * split window) does not make them fit.
  */
 async function redactSecure(
   data: Uint8Array,
   secure: readonly Rect[],
   viewport: ViewportSize | undefined,
+  read: ViewportSize | undefined,
 ): Promise<{ data: Uint8Array; masked: number } | 'turned' | undefined> {
   if (secure.length === 0) return { data, masked: 0 };
   const size = readPngSize(data);
   if (size === undefined) return undefined;
-  if (viewport !== undefined && (size.width - size.height) * (viewport.width - viewport.height) < 0) return 'turned';
+  if ((viewport !== undefined && isTurned(size, viewport)) || (read !== undefined && isTurned(size, read))) return 'turned';
   const scale = viewport !== undefined && viewport.width > 0 ? size.width / viewport.width : 1;
   const rects = secure.map((rect) => ({ x: rect.x * scale, y: rect.y * scale, width: rect.width * scale, height: rect.height * scale }));
   try {
@@ -2336,6 +2346,11 @@ async function redactSecure(
   } catch {
     return undefined;
   }
+}
+
+/** Whether an image is portrait where the screen is landscape, or the reverse. */
+function isTurned(image: ViewportSize, screen: ViewportSize): boolean {
+  return (image.width - image.height) * (screen.width - screen.height) < 0;
 }
 
 /** Whether a reuse permission was revoked; a function, so a check made earlier in the caller does not narrow it. */

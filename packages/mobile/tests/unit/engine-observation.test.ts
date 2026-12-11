@@ -394,7 +394,7 @@ describe('observation', () => {
     expect((await h.handle.artifacts!.screenshot({}, operation())).type).toBe('image/png');
   });
 
-  it('masks a secure field in a smaller app window by the screen size it learned first, and takes one capture', async () => {
+  it('masks a secure field in a smaller app window by the screen size it learned first (an observe() in between would learn the window size instead), and takes one capture', async () => {
     const h = harness();
     const png = encodePng({ width: 1194, height: 834, channels: 3, pixels: new Uint8Array(1194 * 834 * 3).fill(200) });
     let captures = 0;
@@ -421,6 +421,55 @@ describe('observation', () => {
     expect(captures).toBe(1);
     const written = decodePng(new Uint8Array(await file.arrayBuffer()));
     expect(written.pixels[(320 * written.width + 400) * written.channels]).toBe(0);
+  });
+
+  it('masks an upright screenshot after a device resize turned the screen, with no observe() before it', async () => {
+    const h = harness();
+    let png = encodePng({ width: 1080, height: 1920, channels: 3, pixels: new Uint8Array(1080 * 1920 * 3).fill(200) });
+    h.fake.respond('capture.screenshot', (args) => {
+      writeFileSync((args as { path: string }).path, png);
+      return { path: (args as { path: string }).path };
+    });
+    let screen = { width: 1080, height: 1920 };
+    h.fake.respond('capture.snapshot', () => ({
+      viewport: screen,
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'application', label: 'Bank', rect: { x: 0, y: 0, ...screen } },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'SecureTextField', label: 'Password', rect: { x: 100, y: 300, width: 600, height: 40 } },
+      ],
+    }));
+    await openHandle(h);
+    await h.handle.observe!({}, operation());
+    screen = { width: 1080, height: 900 };
+    png = encodePng({ width: 1080, height: 900, channels: 3, pixels: new Uint8Array(1080 * 900 * 3).fill(200) });
+    const file = await h.handle.artifacts!.screenshot({}, operation());
+    const written = decodePng(new Uint8Array(await file.arrayBuffer()));
+    expect(written.pixels[(320 * written.width + 400) * written.channels]).toBe(0);
+    expect(written.pixels[(600 * written.width + 400) * written.channels]).toBe(200);
+  });
+
+  it('withholds a turned capture when the tree turned into a split window and the learned size is stale', async () => {
+    const h = harness();
+    const turned = encodePng({ width: 834, height: 1194, channels: 3, pixels: new Uint8Array(834 * 1194 * 3).fill(200) });
+    h.fake.respond('capture.screenshot', (args) => {
+      writeFileSync((args as { path: string }).path, turned);
+      return { path: (args as { path: string }).path, logicalWidth: 834, logicalHeight: 1194 };
+    });
+    let screen = { width: 834, height: 1194 };
+    h.fake.respond('capture.snapshot', () => ({
+      viewport: screen,
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'application', label: 'Bank', rect: { x: 0, y: 0, ...screen } },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'SecureTextField', label: 'Password', rect: { x: 100, y: 300, width: 600, height: 40 } },
+      ],
+    }));
+    await openHandle(h);
+    await h.handle.observe!({}, operation());
+    screen = { width: 900, height: 834 };
+    const seen = await h.handle.observe!({ pixels: true }, operation());
+    expect(seen.pixels).toBeUndefined();
+    expect(seen.maskedRegionCount).toBe(0);
+    await expect(h.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({ category: 'configuration', code: 'POLICY_DENIED' });
   });
 
   it('keeps a resize the capture confirmed for the next screenshot, whose snapshot omits the size', async () => {
