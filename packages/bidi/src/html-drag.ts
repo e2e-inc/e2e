@@ -50,8 +50,12 @@ export interface TrustedDrag {
 
 /** Hooks a Chromium drag shares with the tab and action budget. */
 interface DragInterceptOptions {
-  /** Throws when the action's budget or signal has ended, stopping further setup commands. */
+  /** Throws when the action's budget or signal has ended, stopping further setup and dispatch commands. */
   readonly check?: () => void;
+  /** Signal that aborts the action so waiting for `dragIntercepted` stops promptly. */
+  readonly signal?: AbortSignal;
+  /** Remaining time (ms) in the action's budget so waiting for `dragIntercepted` stays within the deadline. */
+  readonly remainingMs?: () => number;
   /** Current CDP modifier bitmask from held keyboard keys. */
   readonly modifiers?: () => number;
   /** Synchronizes the tab's shared `Mouse` position after CDP pointer/drag input succeeds. */
@@ -61,9 +65,13 @@ interface DragInterceptOptions {
 /** One press of a drag on Chromium: intercepts the drag the page may start, and gives up intercepting once it is over. */
 export class DragIntercept {
   private data: unknown;
+  private dragActive = false;
   private at = { x: 0, y: 0 };
   private readonly heard: Promise<void>;
   private stopListening: () => void = () => undefined;
+  private readonly check: () => void;
+  private readonly signal: AbortSignal | undefined;
+  private readonly remainingMs: (() => number) | undefined;
   private readonly modifiers: () => number;
   private readonly onMove: (x: number, y: number) => void;
 
@@ -73,12 +81,16 @@ export class DragIntercept {
     private readonly session: string | undefined,
     options: DragInterceptOptions = {},
   ) {
+    this.check = options.check ?? (() => undefined);
+    this.signal = options.signal;
+    this.remainingMs = options.remainingMs;
     this.modifiers = options.modifiers ?? (() => 0);
     this.onMove = options.onMove ?? (() => undefined);
     this.heard = new Promise<void>((resolve) => {
       this.stopListening = connection.onExtension(INTERCEPTED, (params) => {
         if (!isRecord(params) || (session !== undefined && params.session !== session) || !isRecord(params.params)) return;
         this.data = params.params.data;
+        this.dragActive = true;
         resolve();
       });
     });
@@ -150,8 +162,12 @@ export class DragIntercept {
     await this.mouse('mouseMoved', x, y);
   }
 
-  /** Releases the left button where the pointer is: only when no drag took the press, as a drop ends the press itself. */
+  /** Releases the left button where the pointer is: only when no drag took the press, as a drop or dragCancel ends the press itself. */
   async release(): Promise<void> {
+    if (this.data !== undefined) {
+      if (this.dragActive) await this.dispatch('dragCancel', this.at.x, this.at.y, this.data).catch(() => undefined);
+      return;
+    }
     await this.mouse('mouseReleased', this.at.x, this.at.y);
   }
 
@@ -164,20 +180,59 @@ export class DragIntercept {
   async started(x: number, y: number): Promise<TrustedDrag | 'pointer' | undefined> {
     if (this.data === undefined) {
       const outcome = await this.script(READ);
-      if (outcome === 'cancelled') return 'pointer';
-      if (outcome === 'started') await Promise.race([this.heard, new Promise((resolve) => setTimeout(resolve, INTERCEPT_WAIT_MS).unref())]);
+      if (outcome === 'cancelled') {
+        this.check();
+        return 'pointer';
+      }
+      if (outcome === 'started') await this.waitIntercepted();
     }
     const { data } = this;
-    if (data === undefined) return undefined;
-    await this.dispatch('dragEnter', x, y, data);
-    await this.dispatch('dragOver', x, y, data);
-    return {
+    if (data === undefined) {
+      this.check();
+      return undefined;
+    }
+    const drag: TrustedDrag = {
       over: (toX, toY) => this.dispatch('dragOver', toX, toY, data),
       drop: (toX, toY) => this.dispatch('drop', toX, toY, data),
-      cancel: () => this.dispatch('dragCancel', x, y, data),
+      cancel: () => this.dispatch('dragCancel', this.at.x, this.at.y, data),
     };
+    try {
+      this.check();
+      await this.dispatch('dragEnter', x, y, data);
+      this.check();
+      await this.dispatch('dragOver', x, y, data);
+    } catch (cause) {
+      await drag.cancel().catch(() => undefined);
+      throw cause;
+    }
+    return drag;
   }
 
+  /** Waits for `Input.dragIntercepted`, bounded by `INTERCEPT_WAIT_MS`, the call's remaining deadline, and its abort signal. */
+  private async waitIntercepted(): Promise<void> {
+    if (this.data !== undefined || this.signal?.aborted === true) return;
+    const waitMs = this.remainingMs === undefined ? INTERCEPT_WAIT_MS : Math.min(INTERCEPT_WAIT_MS, Math.max(0, this.remainingMs()));
+    if (waitMs <= 0) return;
+    let timer: NodeJS.Timeout | undefined;
+    let onAbort: (() => void) | undefined;
+    const signal = this.signal;
+    try {
+      await Promise.race([
+        this.heard,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, waitMs);
+          timer.unref();
+          if (signal !== undefined) {
+            onAbort = resolve;
+            signal.addEventListener('abort', onAbort, { once: true });
+          }
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      if (onAbort !== undefined) signal?.removeEventListener('abort', onAbort);
+    }
+  }
   /** Stops intercepting, whatever happened; a page that went away needs nothing stopped. */
   async stop(): Promise<void> {
     this.stopListening();
@@ -209,6 +264,7 @@ export class DragIntercept {
   }
 
   private async dispatch(type: 'dragEnter' | 'dragOver' | 'drop' | 'dragCancel', x: number, y: number, data: unknown): Promise<void> {
+    if (type === 'drop' || type === 'dragCancel') this.dragActive = false;
     this.at = { x, y };
     await this.send('Input.dispatchDragEvent', { type, x, y, data, modifiers: this.modifiers() });
     if (type !== 'dragCancel') this.onMove(x, y);

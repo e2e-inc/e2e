@@ -622,6 +622,8 @@ async function drag(budget: Budget, tab: Tab, from: ViewportPoint, target: () =>
     ? await budget.send(() =>
         DragIntercept.start(tab.connection, tab.context, {
           check: () => budget.check(),
+          signal: budget.call.signal,
+          remainingMs: () => budget.deadline.remaining(),
           modifiers: () => tab.keyboard.modifierMask(),
           onMove: (x, y) => mouse.syncPosition(x, y),
         }),
