@@ -186,8 +186,7 @@ export function pageClock(browser: string): PageClock {
     }
   };
 
-  const runTo = async (target: number, exact = false): Promise<void> => {
-    const to = exact ? target : Math.ceil(target);
+  const runTo = async (to: number): Promise<void> => {
     if (ticks > to) return;
     let failure: { readonly error: unknown } | undefined;
     for (;;) {
@@ -250,12 +249,12 @@ export function pageClock(browser: string): PageClock {
     }
   };
 
-  const fastForwardTo = async (to: number, exact = false): Promise<void> => {
+  const fastForwardTo = async (to: number): Promise<void> => {
     if (to < ticks) throw new Error('Cannot fast-forward to the past');
     for (const timer of timers.values()) {
       if (to > timer.callAt) timer.callAt = to;
     }
-    await runTo(to, exact);
+    await runTo(to);
   };
 
   const install = (to: number): void => {
@@ -273,8 +272,8 @@ export function pageClock(browser: string): PageClock {
       if (!paused && lastAt !== -1) advanceTo(ticks + entry.at - lastAt);
       lastAt = entry.at;
       if (entry.method === 'install') install(entry.ms);
-      else if (entry.method === 'runFor') advanceTo(Math.ceil(ticks + entry.ms));
-      else if (entry.method === 'fastForward') advanceTo(Math.ceil(ticks + Math.trunc(entry.ms)));
+      else if (entry.method === 'runFor') advanceTo(ticks + Math.ceil(entry.ms));
+      else if (entry.method === 'fastForward') advanceTo(ticks + Math.trunc(entry.ms));
       else if (entry.method === 'pauseAt') {
         paused = true;
         if (started) {
@@ -473,7 +472,7 @@ export function pageClock(browser: string): PageClock {
       lastSeq = entry.seq;
       started = true;
       fixed = false;
-      await fastForwardTo(ticks + (entry.ms - time), true);
+      await fastForwardTo(ticks + (entry.ms - time));
       setTime(entry.ms);
       return 'ok';
     }
@@ -496,7 +495,7 @@ export function pageClock(browser: string): PageClock {
         resume();
         return 'ok';
       case 'runFor':
-        await withRealTimePaused(() => runTo(ticks + entry.ms));
+        await withRealTimePaused(() => runTo(ticks + Math.ceil(entry.ms)));
         return 'ok';
       case 'fastForward':
         await withRealTimePaused(() => fastForwardTo(ticks + Math.trunc(entry.ms)));

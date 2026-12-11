@@ -244,15 +244,29 @@ describe('the page clock', () => {
     await runFirst.clock.run(entry('pauseAt', 5000));
     expect(runFirst.run('globalThis.fired')).toBe(true);
 
-    // fractional pauseAt stops at the exact target without firing timers due later
+    // fractional pauseAt stops at the exact target and zero-duration advances do not round the starting tick
     const frac = realm();
     await frac.clock.run(entry('pauseAt', 0));
     frac.run('globalThis.lateFired = false; setTimeout(() => { globalThis.lateFired = true; }, 1);');
     await frac.clock.run(entry('pauseAt', 0.5));
     expect(frac.run('globalThis.lateFired')).toBe(false);
     expect(frac.run('performance.now()')).toBe(0.5);
+    await frac.clock.run(entry('fastForward', 0));
+    expect(frac.run('globalThis.lateFired')).toBe(false);
+    expect(frac.run('performance.now()')).toBe(0.5);
+    await frac.clock.run(entry('runFor', 0));
+    expect(frac.run('globalThis.lateFired')).toBe(false);
+    expect(frac.run('performance.now()')).toBe(0.5);
     await frac.clock.run(entry('pauseAt', 1));
     expect(frac.run('globalThis.lateFired')).toBe(true);
+
+    const fracReplay = realm();
+    fracReplay.clock.log({ method: 'pauseAt', ms: 0, at: 1000, seq: 0 });
+    fracReplay.clock.log({ method: 'pauseAt', ms: 0.5, at: 1000, seq: 1 });
+    fracReplay.clock.log({ method: 'fastForward', ms: 0, at: 1000, seq: 2 });
+    fracReplay.clock.log({ method: 'runFor', ms: 0, at: 1000, seq: 3 });
+    expect(fracReplay.run('performance.now()')).toBe(0.5);
+    expect(fracReplay.clock.now()).toBe(0.5);
   });
 });
 describe('clock arguments', () => {
