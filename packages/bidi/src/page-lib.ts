@@ -164,39 +164,33 @@ const LIBRARY = stripJsSource(`(() => {
   };
   const REF_KEY = Symbol.for('e2e.observation.ref');
   const compactNode = (node, defaultEmpty) => {
-    const out = { parent: node.parent };
-    if (node.role !== null) out.role = node.role;
-    if (node.name !== null) out.name = node.name;
-    if (node.labels !== null) out.labels = node.labels;
-    if (node.text !== null) out.text = node.text;
-    if (node.value !== null) out.value = node.value;
-    if (node.selection !== null) out.selection = node.selection;
-    if (node.inputPurpose !== 'none') out.inputPurpose = node.inputPurpose;
-    const st = node.states;
-    let cst;
-    if (st.checked !== null) (cst ??= {}).checked = st.checked;
-    if (st.disabled) (cst ??= {}).disabled = true;
-    if (st.selected !== null) (cst ??= {}).selected = st.selected;
-    if (st.expanded !== null) (cst ??= {}).expanded = st.expanded;
-    if (st.pressed !== null) (cst ??= {}).pressed = st.pressed;
-    if (st.focused) (cst ??= {}).focused = true;
-    if (st.hidden) (cst ??= {}).hidden = true;
-    if (st.secure) (cst ??= {}).secure = true;
-    if (st.readonly !== null) (cst ??= {}).readonly = st.readonly;
-    if (st.empty !== defaultEmpty) (cst ??= {}).empty = st.empty;
-    if (cst !== undefined) out.states = cst;
-    if (node.level !== null) out.level = node.level;
-    for (const _ in node.attributes) {
-      out.attributes = node.attributes;
-      break;
+    const out = {};
+    for (const key in node) {
+      if (!Object.hasOwn(node, key)) continue;
+      const val = node[key];
+      if (val === undefined) continue;
+      if (key === 'states') {
+        let cst;
+        for (const sk in val) {
+          if (!Object.hasOwn(val, sk)) continue;
+          const sv = val[sk];
+          if (sk === 'empty' ? sv === defaultEmpty : sv === null || (sv === false && (sk === 'disabled' || sk === 'focused' || sk === 'hidden' || sk === 'secure'))) continue;
+          (cst ??= {})[sk] = sv;
+        }
+        if (cst !== undefined) out.states = cst;
+      } else if (key === 'attributes') {
+        for (const ak in val) {
+          if (Object.hasOwn(val, ak)) {
+            out.attributes = val;
+            break;
+          }
+        }
+      } else if (key === 'inputPurpose') {
+        if (val !== 'none') out.inputPurpose = val;
+      } else if (val !== null) {
+        out[key] = val;
+      }
     }
-    if (node.testId !== null) out.testId = node.testId;
-    if (node.rect !== null) out.rect = node.rect;
-    if (node.origin !== null) out.origin = node.origin;
-    if (node.frameSelector !== undefined) out.frameSelector = node.frameSelector;
-    if (node.frame !== undefined) out.frame = node.frame;
-    if (node.frameInset !== undefined) out.frameInset = node.frameInset;
-    if (node.ariaHidden !== undefined) out.ariaHidden = node.ariaHidden;
     return out;
   };
   return {
@@ -457,6 +451,7 @@ export function decodeReadNodes(nodes: readonly CompactNode[], emptyDefault: boo
       st === undefined
         ? defaultStates
         : {
+            ...st,
             checked: st.checked ?? null,
             disabled: st.disabled ?? false,
             selected: st.selected ?? null,
@@ -469,6 +464,7 @@ export function decodeReadNodes(nodes: readonly CompactNode[], emptyDefault: boo
             empty: st.empty === undefined ? emptyDefault : st.empty,
           };
     return {
+      ...node,
       role: node.role ?? null,
       name: node.name ?? null,
       labels: node.labels ?? null,
@@ -483,10 +479,6 @@ export function decodeReadNodes(nodes: readonly CompactNode[], emptyDefault: boo
       rect: node.rect ?? null,
       origin: node.origin ?? null,
       parent: node.parent,
-      ...(node.frameSelector === undefined ? {} : { frameSelector: node.frameSelector }),
-      ...(node.frame === undefined ? {} : { frame: node.frame }),
-      ...(node.frameInset === undefined ? {} : { frameInset: node.frameInset }),
-      ...(node.ariaHidden === undefined ? {} : { ariaHidden: node.ariaHidden }),
     };
   });
 }

@@ -1,8 +1,9 @@
 import vm from 'node:vm';
 import { sleep } from '@e2e-dev/core/engine';
 import { describe, expect, it } from 'vitest';
-import { CLOSED_SHADOW_ROOTS_KEY, READER_INIT_SCRIPTS, SECURE_FIELD_SELECTOR } from '@e2e-dev/dom';
+import { CLOSED_SHADOW_ROOTS_KEY, READER_INIT_SCRIPTS, readSemanticsFunction, SECURE_FIELD_SELECTOR, type RawObservedNode } from '@e2e-dev/dom';
 import { decodeReadNodes, focusedFrame, installPreloadScripts, LIBRARY_CALL, pageCall, pageRead, type ReadOptions } from '../../src/page-lib.ts';
+import { stripJsSource } from '../../src/strip-source.ts';
 import { Budget } from '../../src/budget.ts';
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
 
@@ -159,6 +160,67 @@ describe('page library', () => {
         ariaHidden: true,
       },
     ]);
+  });
+
+  it('compacts default fields in-page across both tree and all modes and round-trips through decodeReadNodes', async () => {
+    const strippedReader = stripJsSource(readSemanticsFunction.toString());
+    expect(LIBRARY_CALL).toContain(strippedReader);
+    const makeNode = (overrides: Partial<RawObservedNode> & { readonly parent: number; readonly extraField?: string }): RawObservedNode & { readonly extraField?: string } => ({
+      role: 'generic',
+      name: null,
+      labels: null,
+      text: null,
+      value: null,
+      selection: null,
+      inputPurpose: 'none',
+      states: { checked: null, disabled: false, selected: null, expanded: null, pressed: null, focused: false, hidden: false, secure: false, readonly: null, empty: null },
+      level: null,
+      attributes: {},
+      testId: null,
+      rect: null,
+      origin: null,
+      ...overrides,
+    });
+    const withStub = LIBRARY_CALL.replace(strippedReader, '(_root, opts) => globalThis.__stubRead(opts)');
+    for (const [kind, expectedEmptyDefault, nodes] of [
+      [
+        'tree',
+        null,
+        [
+          makeNode({ parent: -1, role: 'document', name: 'Home' }),
+          makeNode({ parent: 0, role: 'button', name: 'Save', states: { ...makeNode({ parent: 0 }).states, disabled: true }, attributes: { type: 'submit' }, extraField: 'kept' }),
+        ],
+      ],
+      [
+        'all',
+        false,
+        [
+          makeNode({ parent: -1, role: 'document', states: { ...makeNode({ parent: -1 }).states, empty: false } }),
+          makeNode({ parent: 0, role: 'textbox', states: { ...makeNode({ parent: 0 }).states, focused: true, empty: null }, attributes: { type: 'password' } }),
+          makeNode({ parent: 0, role: 'button', states: { ...makeNode({ parent: 0 }).states, empty: true }, ariaHidden: true }),
+        ],
+      ],
+    ] as const) {
+      const page = vm.createContext({
+        document: { documentElement: {}, title: 'Home', baseURI: 'http://app/' },
+        location: { href: 'http://app/' },
+        innerWidth: 1280,
+        innerHeight: 720,
+        __stubRead: () => ({ nodes, ids: nodes.map((_, i) => `n${i}`), truncated: false, frames: [] }),
+      });
+      const run = vm.runInContext(`(${withStub})`, page) as (name: string, json: string) => Promise<[string]>;
+      const [rawMeta] = await run('read', JSON.stringify([{ testIdAttribute: 'data-testid', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind, maxNodes: 10, idSeed: 1 } }, []]));
+      const wire = JSON.parse(rawMeta) as { nodes: Record<string, unknown>[]; emptyDefault: boolean | null };
+      expect(wire.emptyDefault).toBe(expectedEmptyDefault);
+      // Default fields must actually be omitted on the wire.
+      expect(wire.nodes[0]).not.toHaveProperty('labels');
+      expect(wire.nodes[0]).not.toHaveProperty('inputPurpose');
+      expect(wire.nodes[0]).not.toHaveProperty('attributes');
+      expect(wire.nodes[0]).not.toHaveProperty('states');
+      if (kind === 'tree') expect(wire.nodes[1]).toHaveProperty('extraField', 'kept');
+      if (kind === 'all') expect(wire.nodes[1]!['states']).toEqual({ focused: true, empty: null });
+      expect(decodeReadNodes(wire.nodes as unknown as Parameters<typeof decodeReadNodes>[0], wire.emptyDefault)).toEqual(nodes);
+    }
   });
 });
 
