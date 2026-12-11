@@ -1,9 +1,10 @@
 /** Locator action dispatch for the Playwright engine. */
 
 import type { ElementHandle, Page } from 'playwright-core';
-import { Deadline, EngineError, pollCondition, TestError, type KeyModifier, type LocatorAction, type NodeRef, type PointerAction, type ViewportPoint } from '@e2e-dev/core/engine';
+import { Deadline, EngineError, pollCondition, TestError, type KeyModifier, type LocatorAction, type NodeRef, type PointerAction, type SelectOption, type ViewportPoint } from '@e2e-dev/core/engine';
 import {
   asActionable,
+  describe,
   isClassified,
   isNavigationRace,
   isPwTimeout,
@@ -497,6 +498,17 @@ function actionabilitySummary(text: string): string {
   return blocker === undefined ? text : `${headline} ${blocker}`;
 }
 
+/** Playwright's call-log line when `selectOption` waits for an option the select does not have. */
+const MISSING_OPTION_PATTERN = /^\s*- did not find some options$/m;
+
+/** What `selectOption` was asked for, in the words of the headline: `labeled "Poland"`, `with value "pl"`, `at index 9`. */
+function wantedOption(value: SelectOption): string {
+  if (typeof value === 'string') return `labeled ${describe(value)}`;
+  if (value.index !== undefined) return `at index ${describe(value.index)}`;
+  if (value.value !== undefined) return `with value ${describe(value.value)}`;
+  return `labeled ${describe(value.label)}`;
+}
+
 /**
  * Classifies a failed action onto the error contract (see the table above
  * `POST_DISPATCH_PATTERN` in support.ts): stale, not actionable, possibly
@@ -539,6 +551,13 @@ export function classifyActionError(rawCause: unknown, action: LocatorAction): E
         `${action.kind} timed out after its input was dispatched: ${text}`,
         { retryable: false, cause },
       );
+    }
+    // Playwright kept waiting because the select has no such option. Say that, not "did not become actionable".
+    if (action.kind === 'selectOption' && MISSING_OPTION_PATTERN.test(text)) {
+      return new EngineError('NOT_ACTIONABLE', `selectOption found no option ${wantedOption(action.value)}: ${text}`, {
+        retryable: false,
+        cause,
+      });
     }
     return new EngineError(
       'NOT_ACTIONABLE',
