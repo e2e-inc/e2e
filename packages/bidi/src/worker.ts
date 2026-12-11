@@ -205,6 +205,7 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
       throw invalidState('the worker has closed');
     }
     this.browser = browser;
+    this.foreground.resetPointer();
     try {
       await raceAbort(() => this.follow(browser), signal, 'initializing the browser session');
       if (this.disposed) throw invalidState('the worker has closed');

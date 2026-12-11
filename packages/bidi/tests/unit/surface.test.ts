@@ -127,6 +127,37 @@ describe('BidiSurface handles', () => {
     expect(closed).toHaveBeenCalledTimes(1);
   });
 
+  it('skips pointer reset on Chromium and resets on Firefox only after a pointer move', async () => {
+    const chromiumFake = fakeBrowser('chromium');
+    const chromiumWorker = await startedWorker(chromiumFake, { browser: 'chromium' });
+    const c1 = await chromiumWorker.openSurface(listening());
+    await c1.openTabs()[0]!.mouse.move(50, 50);
+    const c2 = await chromiumWorker.openSurface(listening());
+    expect(chromiumFake.calls('input.performActions')).toHaveLength(1);
+    await c1.dispose(cleanup);
+    await c2.dispose(cleanup);
+
+    const firefoxFake = fakeBrowser('firefox');
+    const firefoxWorker = await startedWorker(firefoxFake, { browser: 'firefox' });
+    const f1 = await firefoxWorker.openSurface(listening());
+    // First tab in a fresh Firefox window resets the pointer once.
+    expect(firefoxFake.calls('input.performActions')).toHaveLength(1);
+    // Next handle skips the reset because the pointer is still at (0, 0).
+    const f2 = await firefoxWorker.openSurface(listening());
+    expect(firefoxFake.calls('input.performActions')).toHaveLength(1);
+    // Moving the pointer marks it dirty, so the next handle resets it again.
+    await f2.openTabs()[0]!.mouse.move(80, 40);
+    const f3 = await firefoxWorker.openSurface(listening());
+    expect(firefoxFake.calls('input.performActions')).toHaveLength(3);
+    // Subsequent handle without another move skips the reset again.
+    const f4 = await firefoxWorker.openSurface(listening());
+    expect(firefoxFake.calls('input.performActions')).toHaveLength(3);
+    await f1.dispose(cleanup);
+    await f2.dispose(cleanup);
+    await f3.dispose(cleanup);
+    await f4.dispose(cleanup);
+  });
+
   it('opens a plain handle of contract members only', async () => {
     const handle = await (await startedWorker(fakeBrowser())).open(listening());
     expect(Object.getPrototypeOf(handle)).toBe(Object.prototype);
