@@ -35,10 +35,16 @@ export class ProviderVideo {
   private starting: Promise<void> | undefined;
   /**
    * A discarded late recording whose provider `stop()` has not yet confirmed termination
-   * (either still in flight past `lateStopMs`, or rejected/failed so cleanup must retry it).
+   * (either still in flight, or rejected/failed so cleanup must retry it).
    */
-  private unconfirmedLate: { readonly recording: LeaseRecording; readonly error: EngineError; inFlight?: Promise<void> } | undefined;
-  /** The stop in flight, shared: a stop or dispose that retries while a timed-out one still runs waits for it instead of stopping twice. */
+  private unconfirmedLate:
+    | {
+        readonly recording: LeaseRecording;
+        error: EngineError;
+        inFlight?: Promise<LateStopOutcome>;
+        timedOut: boolean;
+      }
+    | undefined;
   private stopping: Promise<readonly VideoSegment[]> | undefined;
   /** Set by `dispose`: a start that lands after it is stopped at once and never kept. */
   private abandoned = false;
@@ -125,6 +131,7 @@ export class ProviderVideo {
     this.abandoned = true;
     const timeoutMs = Math.max(1, options.timeoutMs ?? DEFAULT_DISPOSE_MS);
     try {
+      const deadline = Date.now() + timeoutMs;
       const signal = AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)]);
       if (this.started !== undefined) {
         const stopping = this.stopWithin(signal);
@@ -135,13 +142,7 @@ export class ProviderVideo {
           'stopping the recording',
         ).catch(() => undefined);
       } else if (this.unconfirmedLate !== undefined) {
-        const pending = this.unconfirmedLate.inFlight ?? this.retryUnconfirmedLate(this.unconfirmedLate.recording, signal);
-        pending.catch(() => undefined);
-        await raceAbort(
-          withTimeout(pending, timeoutMs, () => new Error('the late recording did not stop in time')),
-          options.signal,
-          'stopping the late recording',
-        ).catch(() => undefined);
+        await this.disposeUnconfirmedLate(signal, options.signal, deadline);
       }
     } finally {
       this.started = undefined;
@@ -166,95 +167,126 @@ export class ProviderVideo {
     return this.stopping;
   }
 
+  /** Joins an in-flight late stop within the disposal budget, retrying once if it rejects and time remains. */
+  private async disposeUnconfirmedLate(signal: AbortSignal, cancel: AbortSignal, deadline: number): Promise<void> {
+    const waitWithin = async (inFlight: Promise<LateStopOutcome>): Promise<LateStopOutcome | undefined> => {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0 || cancel.aborted) return undefined;
+      return await raceAbort(
+        withTimeout(inFlight, remaining, () => new Error('the late recording did not stop in time')),
+        cancel,
+        'stopping the late recording',
+      ).catch(() => undefined);
+    };
+    const current = this.unconfirmedLate;
+    if (current === undefined) return;
+    if (current.inFlight !== undefined) {
+      const outcome = await waitWithin(current.inFlight);
+      if (outcome === undefined || outcome.ok) return;
+    }
+    const retryable = this.unconfirmedLate;
+    if (retryable === undefined || retryable.inFlight !== undefined || cancel.aborted || Date.now() >= deadline) return;
+    const started = this.beginLateStop(retryable.recording, signal);
+    if (started !== undefined) await waitWithin(started);
+  }
+
   /** Ensures any unconfirmed late recording has confirmed termination before proceeding. */
   private async clearUnconfirmedLate(signal: AbortSignal): Promise<void> {
     const pending = this.unconfirmedLate;
     if (pending === undefined) return;
-    if (pending.inFlight !== undefined) throw pending.error;
-    await this.retryUnconfirmedLate(pending.recording, signal);
+    if (pending.inFlight !== undefined) {
+      if (pending.timedOut) throw pending.error;
+      const outcome = await raceAbort(pending.inFlight, signal, 'video');
+      if (!outcome.ok) throw outcome.error;
+      return;
+    }
+    const started = this.beginLateStop(pending.recording, signal);
+    if (started === undefined) throw this.unconfirmedLate?.error ?? pending.error;
+    const outcome = await raceAbort(started, signal, 'video');
+    if (!outcome.ok) throw outcome.error;
   }
 
-  /** Retries stopping a late recording whose previous stop failed; clears `unconfirmedLate` only once the provider confirms termination. */
-  private async retryUnconfirmedLate(late: LeaseRecording, signal: AbortSignal): Promise<void> {
-    let dir: string | undefined;
+  /**
+   * Starts one provider `stop()` for `late` and publishes it on `unconfirmedLate.inFlight`
+   * before invoking the provider. Confirmation, error retention, and temp-directory removal
+   * attach to settlement of the provider promise, never to a caller's abort.
+   */
+  private beginLateStop(late: LeaseRecording, signal: AbortSignal): Promise<LateStopOutcome> | undefined {
+    const existing = this.unconfirmedLate;
+    if (existing?.recording === late && existing.inFlight !== undefined) return existing.inFlight;
+    let dir: string;
     try {
       dir = mkdtempSync(path.join(tmpdir(), 'e2e-bidi-late-video-'));
-      await raceAbort(() => late.recording.stop({ dir: dir!, signal }), signal, 'video');
-      if (this.unconfirmedLate?.recording === late) this.unconfirmedLate = undefined;
     } catch (cause) {
-      if (signal.aborted) throw cause;
-      const error = new EngineError(
-        'INVALID_STATE',
-        `${late.provider} did not confirm stopping a timed-out recording of browser ${late.leaseId}: ${cause instanceof Error ? cause.message : String(cause)}`,
-        { retryable: false, cause },
-      );
-      if (this.unconfirmedLate?.recording === late) this.unconfirmedLate = { recording: late, error };
-      throw error;
-    } finally {
-      if (dir !== undefined) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      const error = this.lateStopError(late, cause);
+      this.unconfirmedLate = { recording: late, error, timedOut: false };
+      return undefined;
     }
+    const entry: NonNullable<ProviderVideo['unconfirmedLate']> = {
+      recording: late,
+      error: new EngineError(
+        'INVALID_STATE',
+        `${late.provider} is still stopping a timed-out recording of browser ${late.leaseId}`,
+        { retryable: false },
+      ),
+      timedOut: false,
+    };
+    let settled!: Promise<LateStopOutcome>;
+    // Publish `inFlight` synchronously before invoking `late.recording.stop` so concurrent
+    // callers and disposal share this attempt instead of starting a second stop.
+    const invocation = Promise.resolve().then(() => late.recording.stop({ dir, signal }));
+    settled = invocation
+      .then<LateStopOutcome, LateStopOutcome>(
+        () => {
+          if (this.unconfirmedLate === entry) this.unconfirmedLate = undefined;
+          return { ok: true };
+        },
+        (cause: unknown) => {
+          const error = this.lateStopError(late, cause);
+          if (this.unconfirmedLate === entry) {
+            this.unconfirmedLate = { recording: late, error, timedOut: false };
+          }
+          return { ok: false, error };
+        },
+      )
+      .finally(() => {
+        void rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      });
+    entry.inFlight = settled;
+    this.unconfirmedLate = entry;
+    return settled;
+  }
+
+  private lateStopError(late: LeaseRecording, cause: unknown): EngineError {
+    return new EngineError(
+      'INVALID_STATE',
+      `${late.provider} did not confirm stopping a timed-out recording of browser ${late.leaseId}: ${cause instanceof Error ? cause.message : String(cause)}`,
+      { retryable: false, cause },
+    );
   }
 
   /**
    * Stops a late recording nobody collects and removes whatever its stop wrote.
    * Confirmation depends only on `recording.stop()` fulfilling, independent of
-   * artifact validation; an unconfirmed stop (timeout, rejection, or temp-dir
-   * error) keeps the recording retained in `unconfirmedLate` until confirmed.
+   * artifact validation; the stop is published on `unconfirmedLate.inFlight`
+   * immediately so disposal joins it if the handle closes while it runs.
    */
   private async discard(late: LeaseRecording): Promise<void> {
-    let dir: string | undefined;
-    let timedOut = false;
-    try {
-      dir = mkdtempSync(path.join(tmpdir(), 'e2e-bidi-late-video-'));
-      const cleanupDir = dir;
-      const stopping = Promise.resolve().then(() => late.recording.stop({ dir: cleanupDir, signal: AbortSignal.timeout(this.lateStopMs) }));
-      const settled = stopping
-        .then(
-          () => {
-            if (this.unconfirmedLate?.recording === late) this.unconfirmedLate = undefined;
-          },
-          (cause: unknown) => {
-            const error = new EngineError(
-              'INVALID_STATE',
-              `${late.provider} did not confirm stopping a timed-out recording of browser ${late.leaseId}: ${cause instanceof Error ? cause.message : String(cause)}`,
-              { retryable: false, cause },
-            );
-            if (this.unconfirmedLate?.recording === late) this.unconfirmedLate = { recording: late, error };
-          },
-        )
-        .finally(() => {
-          if (timedOut) void rm(cleanupDir, { recursive: true, force: true }).catch(() => undefined);
-        });
-      await withTimeout(stopping, this.lateStopMs, () => {
-        timedOut = true;
-        return new EngineError(
-          'INVALID_STATE',
-          `${late.provider} did not confirm stopping a timed-out recording of browser ${late.leaseId} within ${String(this.lateStopMs)}ms; cannot start another recording`,
-          { retryable: false },
-        );
-      }).catch((cause: unknown) => {
-        const error =
-          cause instanceof EngineError
-            ? cause
-            : new EngineError(
-                'INVALID_STATE',
-                `${late.provider} did not confirm stopping a timed-out recording of browser ${late.leaseId}: ${cause instanceof Error ? cause.message : String(cause)}`,
-                { retryable: false, cause },
-              );
-        this.unconfirmedLate = timedOut ? { recording: late, error, inFlight: settled } : { recording: late, error };
-      });
-    } catch (cause) {
-      // Best-effort late cleanup: do not surface an unhandled rejection when the temp directory is unavailable,
-      // but keep the recording retained so a later retry or dispose can still confirm termination.
+    const inFlight = this.beginLateStop(late, AbortSignal.timeout(this.lateStopMs));
+    if (inFlight === undefined) return;
+    const entry = this.unconfirmedLate;
+    await withTimeout(inFlight, this.lateStopMs, () => {
       const error = new EngineError(
         'INVALID_STATE',
-        `${late.provider} did not confirm stopping a timed-out recording of browser ${late.leaseId}: ${cause instanceof Error ? cause.message : String(cause)}`,
-        { retryable: false, cause },
+        `${late.provider} did not confirm stopping a timed-out recording of browser ${late.leaseId} within ${String(this.lateStopMs)}ms; cannot start another recording`,
+        { retryable: false },
       );
-      this.unconfirmedLate = { recording: late, error };
-    } finally {
-      if (dir !== undefined && !timedOut) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
-    }
+      if (this.unconfirmedLate === entry && entry !== undefined) {
+        entry.timedOut = true;
+        entry.error = error;
+      }
+      return error;
+    }).catch(() => undefined);
   }
 
   private end(started: LeaseRecording, dir: string, signal: AbortSignal): Promise<VideoSegment> {
@@ -266,6 +298,8 @@ export class ProviderVideo {
     return path.join(this.dir, randomUUID().slice(0, 8));
   }
 }
+
+type LateStopOutcome = { readonly ok: true } | { readonly ok: false; readonly error: EngineError };
 
 function abortError(signal: AbortSignal, timeoutMs: number): EngineError {
   if (isTimeoutReason(signal.reason)) {

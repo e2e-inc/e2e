@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { EngineCall, LeaseRecording } from '@e2e-dev/core/engine';
@@ -6,6 +6,20 @@ import { ProviderVideo } from '../../src/provider-video.ts';
 
 function call(timeoutMs = 5_000, signal = new AbortController().signal): EngineCall {
   return { signal, timeoutMs, origin: 'test' };
+}
+
+function deferred<T = void>(): {
+  readonly promise: Promise<T>;
+  readonly resolve: (value: T) => void;
+  readonly reject: (reason: unknown) => void;
+} {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
 }
 
 /** A recorder whose stops answer with `stops` in turn: a link, a file, or a failure. */
@@ -530,5 +544,85 @@ describe('ProviderVideo', () => {
     await video.start(call(2_000));
     expect(starts).toBe(2);
     await expect(video.stop(call())).resolves.toEqual([expect.objectContaining({ url: 'https://videos.example/after-flaky' })]);
+  });
+
+  it('shares an in-flight late-stop retry across callers and keeps its output directory until the provider settles', async () => {
+    const firstRecord = deferred<LeaseRecording>();
+    const retryStop = deferred();
+    let retryDir: string | undefined;
+    let stopCalls = 0;
+    let starts = 0;
+    const video = new ProviderVideo(() => {
+      starts += 1;
+      if (starts === 1) return firstRecord.promise;
+      return Promise.resolve({
+        provider: 'browser provider "test"',
+        leaseId: 'after-shared',
+        recording: {
+          startedAt: new Date().toISOString(),
+          stop: () => Promise.resolve({ url: 'https://videos.example/after-shared', mediaType: 'video/mp4' }),
+        },
+      });
+    });
+    await expect(video.start(call(20))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    firstRecord.resolve({
+      provider: 'browser provider "test"',
+      leaseId: 'retry-shared',
+      recording: {
+        startedAt: new Date().toISOString(),
+        stop: async ({ dir }: { readonly dir: string }) => {
+          stopCalls += 1;
+          if (stopCalls === 1) throw new Error('transient');
+          retryDir = dir;
+          await retryStop.promise;
+          // Output directory must still exist while the provider writes its file.
+          expect(existsSync(dir)).toBe(true);
+          return { url: 'https://videos.example/retry-shared', mediaType: 'video/mp4' };
+        },
+      },
+    });
+    await expect.poll(() => stopCalls).toBe(1);
+    // First retry caller times out while the provider ignores abort; stop() must remain inFlight and dir intact.
+    await expect(video.stop(call(30))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    expect(stopCalls).toBe(2);
+    expect(retryDir).toBeDefined();
+    expect(existsSync(retryDir!)).toBe(true);
+    // A concurrent dispose joins the same in-flight retry rather than calling stop() a third time.
+    const disposing = video.dispose({ signal: new AbortController().signal, timeoutMs: 2_000 });
+    await Promise.resolve();
+    expect(stopCalls).toBe(2);
+    retryStop.resolve();
+    await disposing;
+    expect(stopCalls).toBe(2);
+    await expect.poll(() => existsSync(retryDir!)).toBe(false);
+  });
+
+  it('makes an ongoing initial late discard visible to disposal and retries once if it rejects', async () => {
+    const firstRecord = deferred<LeaseRecording>();
+    const initialStop = deferred();
+    let stopCalls = 0;
+    const video = new ProviderVideo(() => firstRecord.promise, 5_000);
+    await expect(video.start(call(20))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    firstRecord.resolve({
+      provider: 'browser provider "test"',
+      leaseId: 'discard-visible',
+      recording: {
+        startedAt: new Date().toISOString(),
+        stop: async () => {
+          stopCalls += 1;
+          if (stopCalls === 1) await initialStop.promise;
+          return { url: 'https://videos.example/discard-visible', mediaType: 'video/mp4' };
+        },
+      },
+    });
+    await expect.poll(() => stopCalls).toBe(1);
+    // Dispose starts while the initial discard is still pending: it must join it, not issue a duplicate stop.
+    const disposing = video.dispose({ signal: new AbortController().signal, timeoutMs: 2_000 });
+    await Promise.resolve();
+    expect(stopCalls).toBe(1);
+    // When the initial discard rejects, disposal retries once within its budget.
+    initialStop.reject(new Error('first stop failed'));
+    await disposing;
+    expect(stopCalls).toBe(2);
   });
 });
