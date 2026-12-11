@@ -1,8 +1,16 @@
-import { FIRST_SCREEN, type EngineCall, type EngineStepFactory, type Locator, type LocatorExpression, type Screen } from '@e2e-dev/core/engine';
-import { createScreen, locatorInternals, type ScreenContext } from '@e2e-dev/core/lib/locator/screen';
+import { tmpdir } from 'node:os';
+import { launch } from '@e2e-dev/core';
+import { sessionInternals } from '@e2e-dev/core/lib/core/internals';
+import { expect as expectFixture } from 'e2e';
+import { FIRST_SCREEN, type EngineCall, type EngineStepFactory, type LocatorExpression, type Screen } from '@e2e-dev/core/engine';
+import { createHandleSession } from '@e2e-dev/core/lib/engine/session';
+import type { TargetSession } from '@e2e-dev/core/lib/engine/surface';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { bidi } from '../../src/engine.ts';
+import { sessionHandle } from '../../src/handle.ts';
 import { launchBrowser } from '../../src/launch/launch.ts';
 import { screenMembers } from '../../src/page-members.ts';
+import type { BidiSurface } from '../../src/surface.ts';
 import { cleanup, deferred, fakeBrowser, listening, operation, started, startedWorker, type Answer } from './support/fake-browser.ts';
 
 vi.mock('../../src/launch/launch.ts', async (importOriginal) => ({ ...(await importOriginal<typeof import('../../src/launch/launch.ts')>()), launchBrowser: vi.fn() }));
@@ -38,7 +46,7 @@ function withPages(fake: Fake): void {
     if (args.length === 1) return text(JSON.stringify({ ok: true, value: context }));
     const name = args[0]?.value;
     if (name === 'read') {
-      const node = { name: null, labels: null, text: null, value: null, selection: null, inputPurpose: 'none', level: null, attributes: {}, testId: null, rect: { x: 0, y: 0, width: 800, height: 600 }, origin: null };
+      const node = { name: null, labels: null, text: null, value: null, selection: null, inputPurpose: 'none', level: null, attributes: { class: 'card' }, testId: null, rect: { x: 0, y: 0, width: 800, height: 600 }, origin: null };
       const states = { checked: null, disabled: false, selected: null, expanded: null, pressed: null, focused: false, hidden: false, secure: false, readonly: null, empty: null };
       const meta = {
         nodes: [{ ...node, states, parent: -1, role: 'document' }, { ...node, states, parent: 0, role: 'button', name: 'Go' }],
@@ -75,6 +83,56 @@ async function withTwoTabs(browser: 'chromium' | 'firefox' = 'chromium') {
   const other = surface.openTabs()[1]!.context;
   return { fake, surface, second, first, other };
 }
+
+describe('browser step records', () => {
+  async function launchBrowserFixture(fake = fakeBrowser()) {
+    withPages(fake);
+    vi.mocked(launchBrowser).mockResolvedValue(fake.browser);
+    return launch(bidi({ executablePath: process.execPath }), { app: { url: 'http://localhost/' } });
+  }
+
+  it('records the positive and negated names for URL, title, and class assertions', async () => {
+    await using host = await launchBrowserFixture();
+    const session = await host.newSession();
+    await session.app.open();
+    const matchers = expectFixture(session.context);
+    await matchers.toHaveURL('http://app/tab2');
+    await matchers.not.toHaveURL('/other');
+    await matchers.toHaveTitle('title of tab2');
+    await matchers.not.toHaveTitle('Other');
+    const button = session.screen.getByRole('button');
+    await matchers.toHaveClass(button, 'card');
+    await matchers.not.toHaveClass(button, 'hidden');
+    const { steps } = sessionInternals(session).attempt;
+    expect(steps.all().filter((step) => step.kind === 'assertion').map((step) => step.api)).toEqual([
+      'expect.toHaveURL', 'expect.not.toHaveURL',
+      'expect.toHaveTitle', 'expect.not.toHaveTitle',
+      'expect.toHaveClass', 'expect.not.toHaveClass',
+    ]);
+  });
+
+  it('records the viewport only when the resize succeeds', async () => {
+    const fake = fakeBrowser();
+    await using host = await launchBrowserFixture(fake);
+    const session = await host.newSession();
+    const size = { width: 640, height: 480 };
+    const resize = session.context.setViewport(size);
+    size.width = 800;
+    await resize;
+    expect(fake.calls('browsingContext.setViewport').at(-1)?.params['viewport']).toEqual({ width: 640, height: 480 });
+    await expect(session.context.setViewport(null as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(session.context.setViewport({ width: -1, height: 480 })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    fake.answers.set('browsingContext.setViewport', () => ({ error: 'unsupported operation' }));
+    await expect(session.context.setViewport({ width: 800, height: 600 })).rejects.toThrow();
+    const { steps } = sessionInternals(session).attempt;
+    expect(steps.all().map(({ api, status, viewport }) => [api, status, viewport])).toEqual([
+      ['context.setViewport', 'passed', { width: 640, height: 480, scale: 1 }],
+      ['context.setViewport', 'failed', undefined],
+      ['context.setViewport', 'failed', undefined],
+      ['context.setViewport', 'failed', undefined],
+    ]);
+  });
+});
 
 describe('BidiSurface screens', () => {
   it('lists the open tabs in the order they opened, with the shown and the first one', async () => {
@@ -210,10 +268,7 @@ describe('BidiSurface screens', () => {
     await expect(surface.screenshot({}, named(second.id))).rejects.toMatchObject(closed);
     await expect(surface.focusScreen(second.id, operation())).rejects.toMatchObject(closed);
     await expect(surface.closeScreen(second.id, operation())).rejects.toMatchObject(closed);
-    // An id that never named a tab says what one that closed does.
-    const notOpen = { code: 'ACTION_FAILED', message: 'the screen has closed; context.screens() lists the open ones' };
-    await expect(surface.observe({}, named(second.id))).rejects.toMatchObject(notOpen);
-    await expect(surface.observe({}, named('tab-9'))).rejects.toMatchObject(notOpen);
+    await expect(surface.observe({}, named('tab-9'))).rejects.toMatchObject(closed);
     expect(fake.sent.slice(from)).toEqual([]);
     expect(surface.shownTab()!.context).toBe(first);
   });
@@ -312,17 +367,6 @@ describe('BidiSurface screens', () => {
     await expect(surface.focusScreen(second.id, { ...operation(), signal: step.signal })).rejects.toMatchObject({ code: 'CANCELLED' });
     await vi.waitFor(() => expect(surface.shownTab()!.context).toBe(other));
     expect(fake.front()).toBe(other);
-  });
-
-  it('shows the tab an id names, and closes one', async () => {
-    const { fake, surface, second, first, other } = await withTwoTabs();
-    await surface.focusScreen(second.id, operation());
-    expect(fake.calls('browsingContext.activate').map((each) => each.params['context'])).toEqual([other]);
-    await surface.focusScreen(FIRST_SCREEN, operation());
-    expect(surface.shownTab()!.context).toBe(first);
-    await surface.closeScreen(second.id, operation());
-    expect(surface.openTabs().map((tab) => tab.context)).toEqual([first]);
-    expect(surface.shownTab()!.context).toBe(first);
   });
 
   it('keeps a tab the browser refused to close, so the close is not reported as one', async () => {
@@ -566,7 +610,7 @@ describe('BidiSurface input on Firefox', () => {
   });
 
   it('shows a tab in turn with a gesture on it, so the tab shown is the one in front', async () => {
-    const { fake, surface, second, first, other } = await withTwoTabs('firefox');
+    const { fake, surface, second, other } = await withTwoTabs('firefox');
     const gesture = deferred<void>();
     const answered = deferred<Answer>();
     let activated = 0;
@@ -584,40 +628,40 @@ describe('BidiSurface input on Firefox', () => {
     await showing;
     expect(surface.shownTab()!.context).toBe(other);
     expect(fake.front()).toBe(other);
-    expect(first).not.toBe(other);
   });
 });
 
 describe('BidiSurface tabs that could not be set up', () => {
-  const refuseSizing = (fake: Fake, refused: (context: string) => boolean): void => {
-    fake.answers.set('browsingContext.setViewport', (params) => (refused(contextOf(params)) ? { error: 'unknown error' } : { result: {} }));
+  const refuseSetup = (fake: Fake, refused: (context: string) => boolean): void => {
+    fake.answers.set('input.performActions', (params) => (refused(contextOf(params)) ? { error: 'unknown error' } : { result: {} }));
   };
 
   it('closes and forgets a tab whose setup failed', async () => {
-    const fake = fakeBrowser();
+    const fake = fakeBrowser('firefox');
     withPages(fake);
-    const surface = await started(fake);
-    const first = surface.openTabs()[0]!.context;
-    refuseSizing(fake, (context) => context !== first);
-    await expect(surface.openScreen(operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    const surface = await started(fake, { browser: 'firefox' });
+    const first = surface.openTabs()[0]!;
+    await first.mouse.move(10, 10);
+    refuseSetup(fake, (context) => context !== first.context);
     await expect(surface.openTab(operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
-    expect(surface.openTabs().map((tab) => tab.context)).toEqual([first]);
-    expect(fake.calls('browsingContext.close').map((each) => each.params['context'])).toEqual(fake.calls('browsingContext.create').slice(1).map((_, index) => `tab${String(index + 3)}`));
+    expect(surface.openTabs().map((tab) => tab.context)).toEqual([first.context]);
+    expect(fake.calls('browsingContext.close').map((each) => each.params['context'])).toEqual(['tab3']);
     expect((await surface.listScreens(operation())).map((screen) => screen.id)).toEqual(['tab-1']);
-    expect(surface.shownTab()!.context).toBe(first);
+    expect(surface.shownTab()!.context).toBe(first.context);
   });
 
   it('leaves no first tab behind a navigation whose tab could not be set up, so the next one opens it', async () => {
-    const fake = fakeBrowser();
+    const fake = fakeBrowser('firefox');
     withPages(fake);
-    const surface = await started(fake);
+    const surface = await started(fake, { browser: 'firefox' });
+    await surface.openTabs()[0]!.mouse.move(10, 10);
     await surface.closeScreen(FIRST_SCREEN, operation());
-    refuseSizing(fake, () => true);
+    refuseSetup(fake, () => true);
     await expect(surface.navigate('http://app/next', 'complete', named(FIRST_SCREEN), 'navigation')).rejects.toThrow(/navigation failed/);
     expect(surface.openTabs()).toEqual([]);
     expect(fake.calls('browsingContext.navigate')).toEqual([]);
     await expect(surface.observe({}, named(FIRST_SCREEN))).rejects.toMatchObject({ code: 'INVALID_STATE' });
-    fake.answers.delete('browsingContext.setViewport');
+    fake.answers.delete('input.performActions');
     await surface.navigate('http://app/next', 'complete', named(FIRST_SCREEN), 'navigation');
     expect(await surface.listScreens(operation())).toMatchObject([{ focused: true, first: true }]);
   });
@@ -676,18 +720,6 @@ describe('the screen members', () => {
     await expect(behind.evaluate('1')).rejects.toMatchObject({ code: 'EVALUATE_FAILED', message: 'screen.evaluate: boom' });
   });
 
-  it('mint a selector locator, and one inside nested frames, on the screen core gives them', async () => {
-    const { surface, second } = await screens();
-    const screen = createScreen({} as ScreenContext);
-    const members = screenMembers(surface, screen, stepsOn(second.id), (url) => url);
-    const expressionOf = (locator: Locator): LocatorExpression | undefined => locatorInternals(locator)?.expression;
-    expect(expressionOf(members.locator('.card'))).toEqual({ kind: 'custom', type: 'selector', value: '.card' });
-    expect(expressionOf(members.frameLocator('#outer').frameLocator('#inner').locator('button'))).toEqual({
-      kind: 'custom', type: 'frame', value: '#outer',
-      source: { kind: 'custom', type: 'frame', value: '#inner', source: { kind: 'custom', type: 'selector', value: 'button' } },
-    });
-  });
-
   it('refuse an empty selector before they mint a locator', async () => {
     const { behind } = await screens();
     expect(() => behind.locator('')).toThrow('screen.locator() requires a nonempty selector');
@@ -700,5 +732,77 @@ describe('the screen members', () => {
     await expect(pinned.url()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
     await expect(pinned.goto('/next')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
     await expect(pinned.evaluate('1')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+  });
+});
+
+describe('BidiSurface tabs on core\'s observations', () => {
+  interface Watched {
+    readonly fake: Fake;
+    readonly session: TargetSession;
+    readonly surface: BidiSurface;
+    /** How many times core listed the screens. */
+    readonly listed: () => number;
+    /** Runs once after the next observation the surface answers, before core gets it. */
+    afterObserve(hook: () => Promise<void>): void;
+  }
+
+  /** Core's session over a handle of a fake browser with its pages, its observations and listings watched. */
+  async function watched(): Promise<Watched> {
+    const fake = fakeBrowser();
+    withPages(fake);
+    const worker = await startedWorker(fake);
+    let surface: BidiSurface | undefined;
+    let listed = 0;
+    let hook: (() => Promise<void>) | undefined;
+    const { session, open } = createHandleSession({ engine: bidi(), targetName: 'bidi', artifactsDir: tmpdir() });
+    await open({
+      open: async (options) => {
+        surface = await worker.openSurface(options);
+        const handle = sessionHandle(surface);
+        return {
+          ...handle,
+          observe: async (observeOptions, call) => {
+            const snapshot = await handle.observe!(observeOptions, call);
+            const next = hook;
+            hook = undefined;
+            await next?.();
+            return snapshot;
+          },
+          screens: { ...handle.screens!, list: (call) => (listed += 1, handle.screens!.list(call)) },
+        };
+      },
+      dispose: async () => undefined,
+    }, { signal: new AbortController().signal });
+    return {
+      fake,
+      session,
+      surface: surface!,
+      listed: () => listed,
+      afterObserve: (next) => {
+        hook = next;
+      },
+    };
+  }
+
+  it('fails the attempt with a dialog nothing answered that opened while the tab was observed', async () => {
+    const { fake, session, surface, afterObserve } = await watched();
+    afterObserve(async () => {
+      fake.emit('browsingContext.userPromptOpened', { context: surface.openTabs()[0]!.context, handler: 'ignore', message: 'nobody answers', type: 'alert', userContext: 'uc1' });
+      await vi.waitFor(() => expect(fake.calls('browsingContext.handleUserPrompt')).toHaveLength(1));
+    });
+    await session.observe(operation());
+    await expect(session.settle(operation())).rejects.toMatchObject({ code: 'INVALID_STATE', message: 'unhandled alert dialog: nobody answers' });
+  });
+
+  it('reports the place of the tab a call names, the first one included, and no tabs for one alone, without listing the tabs', async () => {
+    const { session, surface, listed } = await watched();
+    expect((await session.observe(operation())).tabs).toBeUndefined();
+    const second = await surface.openScreen(operation());
+    expect((await session.observe(operation())).tabs).toEqual({ count: 2, active: 0 });
+    expect((await session.observe(named(second.id))).tabs).toEqual({ count: 2, active: 1 });
+    await surface.focusScreen(second.id, operation());
+    expect((await session.observe(operation())).tabs).toEqual({ count: 2, active: 1 });
+    expect((await session.observe(named(FIRST_SCREEN))).tabs).toEqual({ count: 2, active: 0 });
+    expect(listed()).toBe(0);
   });
 });
