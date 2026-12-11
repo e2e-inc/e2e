@@ -46,9 +46,9 @@ findings.
    does not back, a `## Verified` bullet the diff
    could not have produced, a cost or a dropped alternative missing from
    `## Trade-offs`, or a `## Why` a newcomer to this code could not follow
-   is an `important` finding. So is a body over 180 visible words
-   (outside code blocks and `<details>` folds) or one that lists internals
-   nobody has to decide on.
+   is an `important` finding. So is a body over 120 visible words
+   (outside code blocks and `<details>` folds), dense run-on bullets, a
+   `## How it works` file list, or a `## Checklist`.
 
 Hard scope rules:
 - **No pre-existing issues.** Flag only defects introduced or worsened by

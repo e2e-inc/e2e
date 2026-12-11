@@ -101,14 +101,13 @@ prompt yourself, and say so in the handoff.
   Commits.
 - Title and body with the [writing-pr](../writing-pr/SKILL.md) skill. The
   body is the context a reviewer cannot get from the diff: why the change
-  exists, what it does to the public API and to existing users, and the
-  trade-offs you took. The flow, the file paths, and the commands from
-  step 2 go in folds. You hold that context now and the reviewer never
-  will, so write `## Why` from what you learned while building, and
-  `## Trade-offs` when you weighed a real alternative or took on a cost. Before opening:
+  exists, what it does to the public API and to existing users, and which
+  trade-offs you took. No `## How it works` file lists and no `## Checklist`;
+  only commands/output go in a fold. Before opening:
   - every change a user or caller meets is under `## What`, visible or in
     its fold, and the body claims nothing the diff does not do
-  - at most 180 visible words, three bullets per section
+  - at most 120 visible words, short scannable bullets (~15-20 words max,
+    no parenthetical dumps), three bullets per section at most
   - the [unslop](../../../.claude/skills/unslop/SKILL.md) pass on the title
     and body
 - For an e2e team member, the title ends with the Linear ticket id so the

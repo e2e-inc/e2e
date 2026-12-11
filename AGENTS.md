@@ -646,15 +646,13 @@ thread handled, and labeled `Ready for Human Review`. "It compiles" and
   the `e2e` MCP server (`.mcp.json`), a scratch project for `init`, the docs
   site. If you cannot verify something, say so; never imply you did.
 - The PR body is the source of truth for the change (`writing-pr` skill):
-  `## Why` first, in a newcomer's words, `## What` with user-facing
+  `## Why` first (1-2 short sentences), `## What` with user-facing
   examples for test/config/CLI API changes and exported type/signature
-  diffs for public contract changes (such as `e2e/engine`, not internal
-  implementation details), plus the changes for existing users, `## Trade-offs` one line each when you
-  weighed an alternative or took on a cost, `## How it works`, `## Issue`
-  when there is one, then `## Verified`. The
-  flow, file paths, and command output sit in `<details>` folds. It is the reviewer's context, not a review: at most
-  180 visible words, and never an inventory of the diff. It describes the
-  head commit. After every push to a branch with an open PR, whatever the
+  diffs for public contract changes (such as `e2e/engine`), `## Trade-offs`
+  one line each when relevant, `## Issue` when there is one, then
+  `## Verified`. No `## How it works` file lists and no `## Checklist`;
+  command output sits in a `<details>` fold. At most 120 visible words with
+  short, scannable bullets. It describes the head commit. After every push to a branch with an open PR, whatever the
   task was, run the `writing-pr` skill's "After every push to an open PR"
   steps. A push that changes how the PR works, its scope, or a measured
   number edits the body in the same step, in place and never by appending,
