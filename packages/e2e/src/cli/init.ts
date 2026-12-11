@@ -2,7 +2,7 @@
 
 import * as clack from '@clack/prompts';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { redactError } from '@e2e-dev/core/lib/run/secrecy';
@@ -61,7 +61,7 @@ import {
   type CiTarget,
 } from './init/ci.ts';
 import { MCP_LOCATIONS, type CiChoice } from './init/choices.ts';
-import { missingConfigDependencies } from './init/config-dependencies.ts';
+import { incompatiblePinnedRunner, missingConfigDependencies } from './init/config-dependencies.ts';
 import { loadConfigModule } from '../config/load.ts';
 import { getEnginePreset, getEnginePresets, DEFAULT_ENGINE_IDS, type EngineId } from './init/engines.ts';
 import { detectFramework, productionScripts, type FrameworkApp, type FrameworkManifest } from './init/frameworks.ts';
@@ -382,14 +382,54 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
   } else if (framework?.kind === 'unsupported') {
     clack.log.warn(`Found ${framework.framework}, but ${framework.reason}; set app.url and app.command in e2e.config.ts, see ${DOCS_URL}${framework.docs}`);
   }
+  // The typed test fixture and examples belong to a new config: beside an existing one, files that are gone were deleted on purpose.
+  const fixturePath = path.join(cwd, 'tests', 'e2e.ts');
+  const fixtureRelative = posixRelative(cwd, fixturePath);
+  const testsDir = path.dirname(fixturePath);
+  if (example === undefined && newEngines !== undefined) {
+    const pinnedRunner = incompatiblePinnedRunner(pkg.manifest);
+    if (pinnedRunner !== undefined) {
+      clack.log.error(
+        `package.json pins e2e@${pinnedRunner}, which predates createTest(); upgrade e2e to ^0.27.0 or run your project's own e2e init`,
+      );
+      return done('invalid-project', 2);
+    }
+    const fixtureLink = linkOnPath(cwd, fixturePath);
+    if (fixtureLink !== undefined) {
+      clack.log.error(`Cannot write ${fixtureRelative}: symlink at ${fixtureLink.relative} -> ${fixtureLink.target}; remove or replace it before running e2e init`);
+      return done('invalid-project', 2);
+    }
+    if (existsSync(testsDir)) {
+      if (!statSync(testsDir).isDirectory()) {
+        clack.log.error(`Cannot write ${fixtureRelative}: tests is not a directory; move or remove it before running e2e init`);
+        return done('invalid-project', 2);
+      }
+      try {
+        accessSync(testsDir, process.platform === 'win32' ? constants.W_OK : constants.W_OK | constants.X_OK);
+      } catch {
+        clack.log.error(`Cannot write ${fixtureRelative}: tests directory is not writable; fix its permissions before running e2e init`);
+        return done('invalid-project', 2);
+      }
+    }
+    // Check sibling extensions (`e2e.tsx`, `e2e.js`, `e2e.jsx`, etc.) too: writing `tests/e2e.ts` beside them breaks `./e2e.js` resolution on Node and Bun.
+    for (const name of ['e2e.ts', 'e2e.tsx', 'e2e.js', 'e2e.jsx', 'e2e.mts', 'e2e.mjs', 'e2e.cts', 'e2e.cjs']) {
+      const candidate = path.join(testsDir, name);
+      if (existsSync(candidate) || linkOnPath(cwd, candidate) !== undefined) {
+        clack.log.error(`${posixRelative(cwd, candidate)} already exists; move or remove it before running e2e init`);
+        return done('invalid-project', 2);
+      }
+    }
+  }
   // Only a new config has a scaffold: an existing config keeps its engines, its example tests, and where its app is.
   const scaffold = newEngines === undefined ? undefined : createScaffold(newEngines, model, app === undefined ? undefined : { app, manager });
   // The scaffold's config and example read APP_URL.
   const needsAppUrl = scaffold?.needsAppUrl === true;
-  // The example belongs to a new config: beside an existing one, a test that is gone was deleted on purpose.
+  const plannedFixture: PlannedFile | undefined = scaffold === undefined
+    ? undefined
+    : { relative: fixtureRelative, content: scaffold.fixture, existing: false };
   const tests = scaffold === undefined
     ? []
-    : scaffold.tests.map((test) => ({ relative: path.join('tests', `${test.name}.e2e.ts`), content: test.content }));
+    : scaffold.tests.map((test) => ({ relative: posixRelative(cwd, path.join(cwd, 'tests', `${test.name}.e2e.ts`)), content: test.content }));
   const newTests = tests.filter((test) => !existsSync(path.join(cwd, test.relative)));
   if (example === undefined) {
     for (const test of tests) {
@@ -459,6 +499,7 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
       ? [{ relative: 'package.json', content: serializePackage(manifest, pkg.original), existing: pkg.original !== undefined }]
       : []),
     ...(scaffold === undefined ? [] : [{ relative: 'e2e.config.ts', content: scaffold.config, existing: false }]),
+    ...(plannedFixture === undefined ? [] : [plannedFixture]),
     ...newTests.map((test) => ({ ...test, existing: false })),
   ];
 

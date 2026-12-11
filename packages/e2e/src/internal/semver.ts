@@ -94,6 +94,48 @@ export function specAccepts(spec: string, version: Version): boolean | undefined
   return sets.some((set) => set !== undefined && setSatisfies(version, set));
 }
 
+/**
+ * Whether `spec` can admit any version `>= floor`. Returns `true` when at
+ * least one comparator set permits a satisfiable version `>= floor` (even in a
+ * mixed range like `0.27.0 || workspace:*`), `undefined` when no parsed set
+ * admits `>= floor` and at least one branch is non-semver (`workspace:*`,
+ * `latest`, `file:...`), and `false` when every branch is a semver range that
+ * admits nothing `>= floor` (including empty ranges like `>=0.28.0 <0.27.5` or
+ * `>1 <1`).
+ */
+export function specAdmitsAtLeast(spec: string, floor: Version): boolean | undefined {
+  const sets = spec.split('||').map(parseComparatorSet);
+  if (sets.some((set) => set !== undefined && setAdmitsAtLeast(set, floor))) return true;
+  if (sets.includes(undefined)) return undefined;
+  return false;
+}
+
+function setAdmitsAtLeast(set: readonly Comparator[], floor: Version): boolean {
+  let lower = floor;
+  let lowerInclusive = true;
+  for (const { operator, version: bound } of set) {
+    if (operator !== '>=' && operator !== '>' && operator !== '=') continue;
+    const order = compareVersions(bound, lower);
+    if (operator === '=' && (order < 0 || (order === 0 && !lowerInclusive))) return false;
+    if (order > 0) {
+      lower = bound;
+      lowerInclusive = operator !== '>';
+    } else if (order === 0 && operator === '>') {
+      lowerInclusive = false;
+    }
+  }
+  for (const { operator, version: bound } of set) {
+    if (operator !== '<' && operator !== '<=' && operator !== '=') continue;
+    const order = compareVersions(bound, lower);
+    if (operator === '<') {
+      if (order <= 0) return false;
+    } else if (order < 0 || (order === 0 && !lowerInclusive)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function parseComparatorSet(text: string): Comparator[] | undefined {
   const trimmed = text.trim();
   const hyphen = HYPHEN.exec(trimmed);
