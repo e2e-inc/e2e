@@ -74,7 +74,7 @@ describe('installSystemDependencies', () => {
     expect(await installSystemDependencies(['firefox'], host)).toBe(0);
     expect(ran).toEqual([['sudo', '--', 'sh', '-c', line]]);
     expect(line).toContain("trap '[ -n \"$pid\" ] && kill -TERM \"$pid\" 2>/dev/null; exit 130' INT TERM");
-    expect(line).toMatch(/apt-get update & pid=\$!; wait "\$pid" \|\| exit \$\?; DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xvfb .*libgtk-3-0t64 .* & pid=\$!; wait "\$pid"$/);
+    expect(line).toMatch(/^exec 3<&0; .*apt-get update <&3 & pid=\$!; wait "\$pid" \|\| exit \$\?; DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xvfb .*libgtk-3-0t64 .* <&3 & pid=\$!; wait "\$pid"$/);
   });
 
   it('runs it directly as root, and through su without sudo', async () => {

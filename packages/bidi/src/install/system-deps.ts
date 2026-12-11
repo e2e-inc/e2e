@@ -114,7 +114,7 @@ export function systemPackages(browsers: readonly BrowserName[], distro: Distro)
  */
 export function aptCommand(packages: readonly string[]): string {
   const install = `DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ${packages.join(' ')}`;
-  return `pid=; trap '[ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null; exit 130' INT TERM; apt-get update & pid=$!; wait "$pid" || exit $?; ${install} & pid=$!; wait "$pid"`;
+  return `exec 3<&0; pid=; trap '[ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null; exit 130' INT TERM; apt-get update <&3 & pid=$!; wait "$pid" || exit $?; ${install} <&3 & pid=$!; wait "$pid"`;
 }
 
 /** What `installSystemDependencies` reads of the host and runs; tests replace it. */
