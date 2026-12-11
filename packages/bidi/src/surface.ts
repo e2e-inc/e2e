@@ -15,7 +15,6 @@ import {
   Deadline,
   FIRST_SCREEN,
   pollCondition,
-  sleep,
   TestError,
   validateComputedStyleProperties,
   type ComputedStyleProperty,
@@ -48,7 +47,7 @@ import { DialogRouter, type DialogHandler, type OpenedDialog } from './dialogs.t
 import type { LocalValue } from './evaluation.ts';
 import { closedTab, invalidState, isGone, notActionable, stale, superseded, unreachable } from './errors.ts';
 import { traverseHistory } from './history.ts';
-import { installPreloadScripts } from './page-lib.ts';
+import { installPreloadScripts, suppressNativeContextMenu } from './page-lib.ts';
 import type { BidiConnection } from './protocol/connection.ts';
 import { locateInTab, observeTab, type ReadContext } from './read.ts';
 import { captureState, readState, restoreState } from './state.ts';
@@ -275,6 +274,7 @@ export class BidiSurface implements EngineDisposable {
     // From here the context is the surface's: whoever takes over removes it.
     this.userContext = userContext;
     await installPreloadScripts(this.connection(), userContext);
+    if (this.worker.options.browser === 'firefox') await suppressNativeContextMenu(this.connection(), userContext);
     const tab = await this.newTab(generation);
     if (generation !== this.generation) throw superseded();
     this.tabs.startOver(tab);
@@ -573,12 +573,16 @@ export class BidiSurface implements EngineDisposable {
   /**
    * Every action goes through here: its input within the call's budget,
    * one gesture at a time per tab, with the tab in front where the browser
-   * needs it there, then time for the UI to settle when an agent acts, then
-   * the screen it left for the trace.
+   * needs it there, then, when an agent acts, the wait for a navigation it
+   * started (`action-settle.ts`), then the screen it left for the trace.
    */
   private async act(call: EngineCall, label: string, tab: Tab, input: (budget: Budget) => Promise<void>): Promise<void> {
+    const since = this.worker.navigations.mark();
+    const began = Date.now();
     await withBudget(call, label, (budget) => tab.exclusive(() => this.worker.foreground.hold(tab, () => this.worker.sharesFront(), budget, () => this.tabs.shown, () => input(budget))));
-    if (call.origin === 'agent' && this.worker.options.settleMs > 0) await sleep(Math.min(this.worker.options.settleMs, call.timeoutMs), call.signal).catch(() => undefined);
+    if (call.origin === 'agent' && this.worker.options.settleMs > 0) {
+      await this.worker.navigations.settle(tab.context, since, this.worker.options.settleMs, call.timeoutMs - (Date.now() - began), call.signal);
+    }
     await this.traceScreen(tab);
   }
 

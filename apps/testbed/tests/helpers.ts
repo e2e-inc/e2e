@@ -25,6 +25,17 @@ export function centerOf(box: Box): Point {
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
 }
 
+/**
+ * Whether the suite runs on `@e2e-dev/bidi` with Firefox: `e2e.bidi.config.ts`
+ * sets both variables, and the workers inherit them. A test that meets one of
+ * the Firefox limits `docs/bidi.mdx` lists ("On Firefox") is marked with
+ * `test.fail(onBidiFirefox, reason)` and still runs everywhere else. Where
+ * the engine refuses the call with `UNSUPPORTED_CAPABILITY`, which a fail
+ * mark does not cover (the runner reads it as a broken test), the mark is
+ * `test.skip(onBidiFirefox, reason)`.
+ */
+export const onBidiFirefox = process.env.E2E_TESTBED_ENGINE === 'bidi' && process.env.E2E_TESTBED_BROWSER === 'firefox';
+
 /** The app's origin, Playwright's `server.PREFIX` in the tests ported from it. */
 export const PREFIX = 'http://127.0.0.1:4271';
 

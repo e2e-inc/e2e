@@ -5,7 +5,9 @@
  * is sent for exactly what went down.
  */
 
-import { parseKey } from '@e2e-dev/core/engine';
+import { EngineError, parseKey } from '@e2e-dev/core/engine';
+import { cdpSend } from './cdp.ts';
+import { DEVTOOLS_ONLY_KEYS, MAC_EDITING_COMMANDS, VIRTUAL_KEY_CODES } from './mac-editing.ts';
 import type { BidiConnection } from './protocol/connection.ts';
 
 /** A mouse button by name. */
@@ -103,6 +105,35 @@ const CODE_KEYS: Readonly<Record<string, readonly [string, string]>> = {
   Slash: ['/', '?'],
 };
 
+/**
+ * The numpad keys as they press with Num Lock off and no Shift, as
+ * `@e2e-dev/web`'s keyboard (Playwright's US layout) presses them: `Numpad1`
+ * is End, `NumpadDecimal` is Delete. With Shift held they type their digit.
+ */
+const NUMPAD_NAVIGATION: Readonly<Record<string, string>> = {
+  Numpad0: '\uE05C',
+  Numpad1: '\uE056',
+  Numpad2: '\uE05B',
+  Numpad3: '\uE055',
+  Numpad4: '\uE058',
+  Numpad6: '\uE05A',
+  Numpad7: '\uE057',
+  Numpad8: '\uE059',
+  Numpad9: '\uE054',
+  NumpadDecimal: '\uE05D',
+};
+
+/** The numpad's operator keys, as the character each types without Shift and with it, as Playwright's US layout names them. */
+const NUMPAD_KEYS: Readonly<Record<string, readonly [string, string]>> = {
+  NumpadMultiply: ['*', '*'],
+  NumpadAdd: ['+', '+'],
+  NumpadSubtract: ['-', '-'],
+  NumpadDivide: ['/', '/'],
+};
+
+/** `NumpadDecimal` with Shift held: the `.` it types. */
+const NUMPAD_DECIMAL = '\uE028';
+
 /** The modifiers a chord may hold before its key. */
 const MODIFIERS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'ControlOrMeta']);
 
@@ -117,13 +148,26 @@ function platformModifier(name: string): string {
 
 /**
  * Whether the keyboard has a key of this name: a named key, a modifier, a key
- * code, a line break (the Enter key), or a single character the contract's
- * key grammar takes. A control or private-use character is refused, since the
- * protocol would read a private-use one as a raw WebDriver key code.
+ * code, a line break (the Enter key), or a character a US keyboard types, as
+ * `@e2e-dev/web`'s keyboard takes them. A key with no WebDriver key code
+ * (`CapsLock`, `F13`, a media key) is named too; only Chromium presses it.
  */
 export function hasKey(name: string): boolean {
-  if (own(KEY_CODES, platformModifier(name)) !== undefined || own(CODE_KEYS, name) !== undefined || name === '\n' || name === '\r') return true;
-  return [...name].length === 1 && parseKey(name)?.key.kind === 'char';
+  if (own(KEY_CODES, platformModifier(name)) !== undefined || own(CODE_KEYS, name) !== undefined || DEVTOOLS_ONLY_KEYS.has(name) || name === '\n' || name === '\r') return true;
+  // Printable ASCII: a character outside a US keyboard (`ё`, an emoji) is typed with `type`, not pressed.
+  return name.length === 1 && name >= ' ' && name <= '~' && parseKey(name)?.key.kind === 'char';
+}
+
+/** The message for a key the keyboard has no key for, in `@e2e-dev/web`'s words. */
+export function unknownKey(name: string): string {
+  return `Unknown key: ${JSON.stringify(name)}: name a key such as "Shift" or "Enter", or a character of a US keyboard`;
+}
+
+/** The code of the key that types a character or that a name names, for a macOS editing chord: `b` and `B` are `KeyB`. */
+function codeOf(name: string): string {
+  if (/^[a-z]$/i.test(name)) return `Key${name.toUpperCase()}`;
+  for (const [code, [plain, shifted]] of Object.entries(CODE_KEYS)) if (name === plain || name === shifted) return code;
+  return name;
 }
 
 /** The value a key action sends for a key name or a character. */
@@ -139,14 +183,19 @@ function own<T>(table: Readonly<Record<string, T>>, name: string): T | undefined
   return Object.hasOwn(table, name) ? table[name] : undefined;
 }
 
+/** A control, private-use (WebDriver's key codes), or lone surrogate code point: never a character to press. */
+const RAW_CODE_POINT = /[\p{Cc}\p{Co}\p{Cs}]/u;
+
 /**
  * Parses a chord such as `Shift+Tab`, `ControlOrMeta+KeyA`, or `+`: the
  * modifiers held, outermost first, and the key pressed under them. A key
  * named by its code is pressed as the character it types with those
  * modifiers (`Shift+Digit3` types `#`). Undefined for a chord with an
- * unknown modifier or key.
+ * unknown modifier or key. With `anyCharacter`, a character a US keyboard
+ * has no key for (`ё`, an emoji) is a key too, as a node's `press` and the
+ * agent's take it on `@e2e-dev/web`; `context.keyboard` refuses it there.
  */
-export function parseChord(chord: string): { readonly key: string; readonly modifiers: readonly string[] } | undefined {
+export function parseChord(chord: string, anyCharacter = false): { readonly key: string; readonly modifiers: readonly string[] } | undefined {
   if (chord === '') return undefined;
   // The `+` key itself, alone (`+`) or after modifiers (`Shift++`).
   const parts = chord === '+' ? ['+'] : chord.endsWith('++') ? [...chord.slice(0, -2).split('+'), '+'] : chord.split('+');
@@ -157,7 +206,7 @@ export function parseChord(chord: string): { readonly key: string; readonly modi
     if (!MODIFIERS.has(part) || modifiers.includes(part)) return undefined;
     modifiers.push(part);
   }
-  if (!hasKey(last)) return undefined;
+  if (!hasKey(last) && !(anyCharacter && parseKey(last)?.key.kind === 'char' && !RAW_CODE_POINT.test(last))) return undefined;
   const code = own(CODE_KEYS, last);
   const key = code === undefined ? last : modifiers.includes('Shift') ? code[1] : code[0];
   return { key, modifiers };
@@ -170,9 +219,23 @@ type PointerStep =
   | { type: 'pointerUp'; button: number }
   | { type: 'pause'; duration: number };
 
+/** The bit each modifier sets in a DevTools key event's `modifiers`. */
+const MODIFIER_BITS: readonly (readonly [name: string, bit: number])[] = [
+  ['Alt', 1],
+  ['Control', 2],
+  ['Meta', 4],
+  ['Shift', 8],
+];
+
 /** The keyboard of one tab. */
 export class Keyboard {
   private readonly held = new Set<string>();
+  /** The value each key held by name went down with, so its release matches it whatever Shift did since. */
+  private readonly downValues = new Map<string, string>();
+  /** Keys held down through the DevTools protocol, by name: their release goes the same way. */
+  private readonly devtoolsHeld = new Set<string>();
+  /** Set once the browser answered that it has no DevTools passthrough (Firefox): macOS editing chords go as plain keys. */
+  private noDevtools = false;
 
   constructor(
     private readonly connection: BidiConnection,
@@ -188,26 +251,37 @@ export class Keyboard {
   }
 
   async down(name: string): Promise<void> {
-    const value = keyValue(name);
+    if (await this.devtoolsKey(name, 'down')) return;
+    // A key already down repeats as it went down, whatever Shift did since: its release has one value to clear.
+    const value = this.downValues.get(name) ?? this.valueFor(name);
     await this.send([{ type: 'keyDown', value }]);
     this.held.add(value);
+    this.downValues.set(name, value);
   }
 
   async up(name: string): Promise<void> {
-    const value = keyValue(name);
+    if (this.devtoolsHeld.has(name)) {
+      this.devtoolsHeld.delete(name);
+      await this.devtools('keyUp', name);
+      return;
+    }
+    const value = this.downValues.get(name) ?? this.valueFor(name);
+    this.downValues.delete(name);
     this.held.delete(value);
     await this.send([{ type: 'keyUp', value }]);
   }
 
   /** Presses and releases one key. */
   async press(name: string): Promise<void> {
-    const value = keyValue(name);
+    if (await this.devtoolsKey(name, 'press')) return;
+    const value = this.valueFor(name);
     await this.send([
       { type: 'keyDown', value },
       { type: 'keyUp', value },
     ]);
     // The keyUp released it in the protocol even when the test held it down before.
     this.held.delete(value);
+    this.downValues.delete(name);
   }
 
   /** Types `text` as key presses, one per character, in one call. */
@@ -222,6 +296,73 @@ export class Keyboard {
   /** Forgets what was held: the protocol forgets it too when the tab's document is replaced. */
   reset(): void {
     this.held.clear();
+    this.downValues.clear();
+    this.devtoolsHeld.clear();
+  }
+
+  /** The key value a press of `name` sends now: a numpad key is its navigation key unless Shift is held. */
+  private valueFor(name: string): string {
+    const shifted = this.holds('Shift');
+    if (name === 'NumpadDecimal') return shifted ? NUMPAD_DECIMAL : NUMPAD_NAVIGATION.NumpadDecimal!;
+    return (shifted ? undefined : own(NUMPAD_NAVIGATION, name)) ?? keyValue(name);
+  }
+
+  /** The `modifiers` of a DevTools key event: the modifiers held now, either side. */
+  private modifierMask(): number {
+    return MODIFIER_BITS.reduce((mask, [modifier, bit]) => (this.holds(modifier) ? mask | bit : mask), 0);
+  }
+
+  /**
+   * Sends a key the WebDriver protocol cannot: one with no WebDriver key code,
+   * or, on macOS, a chord that runs an editing command (`MAC_EDITING_COMMANDS`).
+   * True when it went; false when the key is for the protocol's own input.
+   */
+  private async devtoolsKey(name: string, how: 'down' | 'press'): Promise<boolean> {
+    let commands: readonly string[] | undefined;
+    if (!DEVTOOLS_ONLY_KEYS.has(name)) {
+      commands = this.editingCommands(name);
+      if (commands === undefined) return false;
+    }
+    try {
+      await this.devtools('rawKeyDown', name, commands);
+    } catch (cause) {
+      // A browser with no passthrough still gets an editing chord as keys, as it did before; a key only it lacks fails.
+      if (commands !== undefined && cause instanceof EngineError && cause.code === 'UNSUPPORTED_CAPABILITY') {
+        this.noDevtools = true;
+        return false;
+      }
+      throw cause;
+    }
+    if (how === 'down') this.devtoolsHeld.add(name);
+    else await this.devtools('keyUp', name);
+    return true;
+  }
+
+  /** The editing commands macOS runs for `name` under the modifiers held now; undefined off macOS or for no such chord. */
+  private editingCommands(name: string): readonly string[] | undefined {
+    if (process.platform !== 'darwin' || this.noDevtools) return undefined;
+    const modifiers = ['Shift', 'Control', 'Alt', 'Meta'].filter((modifier) => this.holds(modifier));
+    if (!modifiers.some((modifier) => modifier !== 'Shift')) return undefined;
+    return own(MAC_EDITING_COMMANDS, [...modifiers, codeOf(name)].join('+'));
+  }
+
+  /**
+   * One key event through Chromium's DevTools protocol, with the modifiers
+   * held now. A key named by its code goes as the character it types under
+   * them (`KeyA` is `a`, `A` with Shift held), as Playwright's US layout
+   * sends it: given its code as its key, Chromium reports an empty key.
+   */
+  private async devtools(type: 'rawKeyDown' | 'keyUp', name: string, commands?: readonly string[]): Promise<void> {
+    const code = codeOf(name);
+    const typed = own(CODE_KEYS, name) ?? own(NUMPAD_KEYS, name);
+    const key = typed === undefined ? name : typed[this.holds('Shift') ? 1 : 0];
+    await cdpSend(
+      this.connection,
+      this.context(),
+      'Input.dispatchKeyEvent',
+      { type, key, code, windowsVirtualKeyCode: own(VIRTUAL_KEY_CODES, code) ?? 0, modifiers: this.modifierMask(), ...(commands === undefined ? {} : { commands: [...commands] }) },
+      `the key ${JSON.stringify(name)} has no WebDriver key code; only Chromium presses it, through its DevTools protocol`,
+    );
   }
 
   private async send(actions: KeyAction[]): Promise<void> {
@@ -248,8 +389,9 @@ export class Mouse {
     return { x: this.x, y: this.y };
   }
 
+  /** Moves the pointer to a point of the viewport, a fraction of a pixel included, as a node's centre can be. */
   async move(x: number, y: number, durationMs = 0): Promise<void> {
-    const to = { x: Math.round(x), y: Math.round(y) };
+    const to = { x, y };
     // A move with a button down carries the pressure a pressed mouse reports, as browsers give one: 0.5.
     await this.pointer([{ type: 'pointerMove', ...to, origin: 'viewport', ...(durationMs > 0 ? { duration: Math.round(durationMs) } : {}), ...(this.pressed.size > 0 ? { pressure: PRESSED } : {}) }]);
     this.x = to.x;
@@ -271,7 +413,7 @@ export class Mouse {
   /** Moves to the point and clicks `count` times in a row, in one call, so the browser counts them as one multi-click. */
   async click(x: number, y: number, button: MouseButton = 'left', count = 1): Promise<void> {
     const code = BUTTONS[button];
-    const to = { x: Math.round(x), y: Math.round(y) };
+    const to = { x, y };
     const steps: PointerStep[] = [{ type: 'pointerMove', ...to, origin: 'viewport' }];
     for (let index = 0; index < count; index += 1) steps.push({ type: 'pointerDown', button: code, pressure: PRESSED }, { type: 'pointerUp', button: code });
     await this.pointer(steps);
@@ -283,7 +425,7 @@ export class Mouse {
   async wheel(deltaX: number, deltaY: number): Promise<void> {
     await this.connection.send('input.performActions', {
       context: this.context(),
-      actions: [{ type: 'wheel', id: 'e2e-wheel', actions: [{ type: 'scroll', x: this.x, y: this.y, deltaX: Math.round(deltaX), deltaY: Math.round(deltaY), origin: 'viewport' }] }],
+      actions: [{ type: 'wheel', id: 'e2e-wheel', actions: [{ type: 'scroll', x: Math.round(this.x), y: Math.round(this.y), deltaX: Math.round(deltaX), deltaY: Math.round(deltaY), origin: 'viewport' }] }],
     });
   }
 

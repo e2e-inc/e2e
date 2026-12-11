@@ -17,6 +17,7 @@ import {
   type EngineStartOptions,
   type EngineWorker,
 } from '@e2e-dev/core/engine';
+import { NavigationWatch } from './action-settle.ts';
 import { invalidState, unsupported } from './errors.ts';
 import type { BidiExtension } from './fixtures.ts';
 import { sessionHandle } from './handle.ts';
@@ -64,6 +65,8 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
    * that shows another's take turns across handles.
    */
   readonly foreground: Foreground;
+  /** Navigations of every top-level context, for the wait after an agent's action. */
+  readonly navigations = new NavigationWatch();
 
   private constructor(
     readonly options: ResolvedBidiOptions,
@@ -257,6 +260,7 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
     const { connection } = browser;
     await connection.send('session.subscribe', { events: EVENTS });
     for (const events of OPTIONAL_EVENTS) await connection.send('session.subscribe', { events: [...events] }).catch(() => undefined);
+    this.stopListening.push(...(await this.navigations.follow(connection)));
     this.stopListening.push(
       connection.on('browsingContext.contextCreated', (info) => {
         if (info.parent !== null && info.parent !== undefined) {

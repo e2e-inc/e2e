@@ -89,8 +89,6 @@ export interface NodeOps {
    * the document. Whether anything moved.
    */
   scrollBy(dx: number, dy: number): { readonly moved: boolean };
-  /** Scrolls the element's container to an edge, as far as it goes; whether it is there now. */
-  scrollToEdge(edge: 'top' | 'bottom' | 'left' | 'right'): { readonly atEdge: boolean };
 }
 
 /** Runs one of `NodeOps` on `node`. */
@@ -185,9 +183,18 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     if (target instanceof HTMLElement && target.isContentEditable) while (host.parentElement?.isContentEditable === true) host = host.parentElement;
     return host;
   };
+  /** Whether `candidate` is an event class: a page can replace `Event` or `UIEvent` with anything. */
+  const makesEvents = (candidate: unknown): candidate is typeof Event => typeof candidate === 'function' && typeof (candidate as { prototype?: { stopPropagation?: unknown } }).prototype?.stopPropagation === 'function';
+  const viaUIEvent: unknown = typeof UIEvent === 'function' ? Object.getPrototypeOf(UIEvent) : undefined;
+  /**
+   * The `Event` class: the library's binding first; a page that redefined
+   * `window.Event` still gets real events through `UIEvent`, whose parent
+   * class it is.
+   */
+  const EventClass = makesEvents(Event) ? Event : makesEvents(viaUIEvent) ? viaUIEvent : Event;
   const fire = (target: Element): void => {
-    target.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-    target.dispatchEvent(new Event('change', { bubbles: true }));
+    target.dispatchEvent(new EventClass('input', { bubbles: true, composed: true }));
+    target.dispatchEvent(new EventClass('change', { bubbles: true }));
   };
 
   const ops: NodeOps = {
@@ -279,7 +286,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     setValue(value) {
       const element = live();
       if (!(element instanceof HTMLInputElement)) return null;
-      const type = typeOf(element);
+      // A type the browser does not implement (Firefox's month and week) reads as text; it still takes its value set, as on the web.
+      const declared = (element.getAttribute('type') ?? '').toLowerCase();
+      const type = SET_VALUE_TYPES.has(declared) ? declared : typeOf(element);
       const refused: Readiness = { ok: false, reason: `the ${type} input does not take ${JSON.stringify(value)}` };
       if (type === 'number' && value.trim() !== '' && Number.isNaN(Number(value))) return { ok: false, reason: `Cannot type text into input[type=number]: the number input does not take ${JSON.stringify(value)}` };
       if (!SET_VALUE_TYPES.has(type)) return null;
@@ -429,7 +438,14 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const inside = rect.top >= 0 && rect.left >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth;
       // A box the window holds whole can still sit past the visible part of a scrolling ancestor.
       const clipped = rect.width > 0 && rect.height > 0 && ops.viewportIntersection().ratio < 1;
-      if (!inside || clipped) element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      // As Chromium's own "if needed" scroll, which the web engine gets: an axis the box is wholly off is centred, one it is partly on moves only to its nearest edge, so a box larger than the window that already shows stays where it is.
+      const offY = rect.bottom <= 0 || rect.top >= innerHeight;
+      const offX = rect.right <= 0 || rect.left >= innerWidth;
+      if (!inside || clipped) {
+        element.scrollIntoView({ block: offY ? 'center' : 'nearest', inline: offX ? 'center' : 'nearest', behavior: 'instant' });
+        // Firefox can stop at a fractional offset (the page's end): it paints at a whole pixel but measures boxes from the fraction, so a box cut from a screenshot would miss a row.
+        if (!Number.isInteger(scrollX) || !Number.isInteger(scrollY)) scrollTo({ left: Math.floor(scrollX), top: Math.floor(scrollY), behavior: 'instant' });
+      }
       return true;
     },
     selectAll() {
@@ -466,29 +482,6 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const before = [target.scrollLeft, target.scrollTop];
       target.scrollBy({ left: dx, top: dy, behavior: 'instant' });
       return { moved: target.scrollLeft !== before[0] || target.scrollTop !== before[1] };
-    },
-    scrollToEdge(edge) {
-      const horizontal = edge === 'left' || edge === 'right';
-      const scrolls = (at: Element): boolean => {
-        const style = getComputedStyle(at);
-        const overflow = horizontal ? style.overflowX : style.overflowY;
-        const room = horizontal ? at.scrollWidth - at.clientWidth : at.scrollHeight - at.clientHeight;
-        const page = at === at.ownerDocument.scrollingElement;
-        return room > 1 && (page ? overflow !== 'hidden' : overflow === 'auto' || overflow === 'scroll' || overflow === 'overlay');
-      };
-      let container: Element | null = live();
-      while (container !== null && !scrolls(container)) container = container.parentElement ?? ((container.getRootNode() as ShadowRoot).host ?? null);
-      if (container === null) return { atEdge: true };
-      const max = horizontal ? container.scrollWidth - container.clientWidth : container.scrollHeight - container.clientHeight;
-      // Content that overflows leftward or upward (right-to-left text, a reversed flex column) scrolls over [-max, 0], not
-      // [0, max]. The scroll asks for a point past either range, the browser stops it at the edge, and where it stopped
-      // says which range it is. Instant, so a smooth-scrolling container is at the edge when it is read.
-      const toward = edge === 'top' || edge === 'left' ? -1 : 1;
-      const past = toward * 2 * (max + 1);
-      container.scrollTo(horizontal ? { left: past, behavior: 'instant' } : { top: past, behavior: 'instant' });
-      const now = horizontal ? container.scrollLeft : container.scrollTop;
-      const goal = toward < 0 ? (now < -1 ? -max : 0) : now > 1 ? max : 0;
-      return { atEdge: Math.abs(now - goal) <= 1 };
     },
     takesText() {
       const active = live();
@@ -529,6 +522,9 @@ export function activeUnder(root: Node, closed?: WeakMap<Element, ShadowRoot>): 
 /** Resolves after the next frame renders, or at once in a hidden window, which renders none. Sent as source text: self-contained. */
 export function nextFrame(): Promise<void> {
   if (document.visibilityState === 'hidden') return Promise.resolve();
-  return new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+  // Under `browser.clock` the page's own timers are fake and may be paused: the clock keeps the native ones.
+  const clock = Reflect.get(globalThis, Symbol.for('e2e.bidi.clock')) as { natives?: Pick<Window, 'requestAnimationFrame' | 'setTimeout'> } | undefined;
+  const timers = clock?.natives ?? window;
+  return new Promise((resolve) => timers.requestAnimationFrame(() => timers.setTimeout(resolve, 0)));
 }
 

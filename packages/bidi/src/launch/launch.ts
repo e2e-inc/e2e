@@ -94,6 +94,13 @@ async function spawnBrowser(options: LaunchOptions, profile: string, watchdogs: 
   if (options.browser === 'firefox') {
     // A crash leaves no reporter dialog waiting on a headless run.
     env.MOZ_CRASHREPORTER_DISABLE = '1';
+    // A headless window is 1366 by 768 with its toolbars, and input past its content area is dropped though the viewport the
+    // engine sets reaches further: the bottom 30 pixels of a 720-pixel viewport took no click. A window as large as the
+    // headless screen allows (about 960 pixels of content) holds the default viewport whole.
+    if (!options.headed) {
+      env.MOZ_HEADLESS_WIDTH ??= '1920';
+      env.MOZ_HEADLESS_HEIGHT ??= '1200';
+    }
   }
   const child = spawn(options.executable, args, { env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
   installExitHook();

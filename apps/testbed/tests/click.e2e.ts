@@ -33,7 +33,7 @@
 
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
-import { content, CROSS } from './helpers.ts';
+import { content, CROSS, onBidiFirefox } from './helpers.ts';
 
 /** Two animation frames and a task, Playwright's `rafraf`, so a pending tap has had its chance. */
 const giveItAChanceToClick = '() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 0))))';
@@ -654,6 +654,7 @@ test.describe('page click', { platforms: ['web'], tags: ['playwright'] }, () => 
   });
 
   test('should click if opened select covers the button', async ({ screen, context }) => {
+    test.fail(onBidiFirefox, 'on Firefox the tap after a tap that opened a <select> closes its list and reaches nothing else');
     await context.goto(content(`
       <div>
         <select>
@@ -686,6 +687,19 @@ test.describe('page click', { platforms: ['web'], tags: ['playwright'] }, () => 
     await screen.getByRole('button').secondaryTap();
     await screen.getByRole('button').tap();
     await expect(screen.getByRole('button')).toHaveText('Clicked!');
+  });
+
+  // Not in Playwright: a right click the page lets through opens the browser's own menu at the pointer on Firefox, whose mouse input goes where a real mouse's does; a tap below it must still reach the page.
+  test('should click where a right click would have opened the context menu', async ({ context, screen }) => {
+    await context.setViewport({ width: 500, height: 500 });
+    await context.goto(content(`
+      <style>body { margin: 0; } button { position: absolute; width: 60px; height: 30px; }</style>
+      <button style="left: 10px; top: 10px">Menu</button>
+      <button style="left: 40px; top: 60px" onclick="window.__clicked = true">Below</button>
+    `));
+    await screen.getByRole('button', 'Menu').secondaryTap();
+    await screen.getByRole('button', 'Below').tap();
+    expect(await context.evaluate('window.__clicked')).toBe(true);
   });
 
   test('should click into shadow root with slotted div', async ({ context, screen }) => {

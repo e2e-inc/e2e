@@ -27,7 +27,7 @@ import { cookieMatchesUrl, cookieUrlsLabel, resolveCookieUrl, resolveCookieUrls,
 import type { BrowserCookie } from './cookie-store.ts';
 import type { DialogHandler } from './dialogs.ts';
 import type { BidiBrowser, BidiBrowserExpectation, BidiBrowserMembers, BidiBrowserTab, BidiMetadata, Cookie, CookieFilter } from './fixtures.ts';
-import { hasKey } from './input.ts';
+import { hasKey, parseChord, unknownKey } from './input.ts';
 import { unsupported } from './errors.ts';
 import { isSize } from './options.ts';
 import { pageMembers, timeoutOption } from './page-members.ts';
@@ -174,8 +174,13 @@ export function createBrowser(surface: BidiSurface, step: EngineStepFactory, res
   };
   const keyName = (value: unknown, method: string): string => {
     const name = plainText(value, method);
-    if (!hasKey(name)) throw unsupported(`the keyboard has no key ${JSON.stringify(name)}: name a key such as "Shift" or "Enter", or a character of a US keyboard`);
+    if (!hasKey(name)) throw unsupported(unknownKey(name));
     return name;
+  };
+  // As on web, `context.keyboard` presses only keys of a US keyboard; a node's `press` takes any character.
+  const usChord = (chord: string): string => {
+    if (parseChord(chord) === undefined) throw unsupported(unknownKey(chord));
+    return chord;
   };
   const numbers = (call: string, ...values: readonly unknown[]): void => {
     if (values.some((value) => typeof value !== 'number' || !Number.isFinite(value))) throw new TestError('INVALID_ARGUMENT', `context.mouse.${call} takes two numbers`);
@@ -283,7 +288,7 @@ export function createBrowser(surface: BidiSurface, step: EngineStepFactory, res
     ),
     newTab: step({ name: 'browser.newTab' }, async (call) => handle(await surface.openTab(call))),
     keyboard: {
-      press: step({ name: 'context.keyboard.press', label: (key) => String(key) }, (call, key: string) => surface.pressKey(plainText(key, 'press'), call)),
+      press: step({ name: 'context.keyboard.press', label: (key) => String(key) }, (call, key: string) => surface.pressKey(usChord(plainText(key, 'press')), call)),
       down: input('keyboard.down', (key: string) => String(key), (tab, budget, key) => {
         const name = keyName(key, 'down');
         return budget.send(() => tab.keyboard.down(name));

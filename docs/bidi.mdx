@@ -131,18 +131,30 @@ See [Authentication](/authentication).
   and downloads
 - `app.permissions`, `app.basicAuth`, emulation (geolocation, locale, color
   scheme), and hosted browser providers
-- An HTML drag starts in the page: the drag events it fires aren't trusted,
-  so an app that checks `event.isTrusted` on them ignores the drop
 
 ### On Firefox
 
 Firefox handles input the way it does for a person, so a test written on
 Chromium can see a different result there:
 
-- `<input type="month">` and `type="week"` are plain text fields.
+- `<input type="month">` and `type="week"` are plain text fields. `fill`
+  still sets their value with `input` and `change` events.
 - After a tap opens a `<select>`, the next tap closes its list and reaches
   nothing else.
-- A key pressed while Alt is held still types its character.
+- A right click the page doesn't cancel opens no context menu, since
+  Firefox's own menu would stay open and take a later tap. A listener that
+  stops the event's propagation without cancelling it lets the menu open.
+- On macOS, a key pressed while Alt is held still types its character.
+- With Shift held, a numpad key presses its navigation key
+  (`Shift+Numpad1` is End), as the WebDriver spec reads it.
+- `CapsLock`, `F13` to `F24`, `ContextMenu`, and the media keys fail with
+  `UNSUPPORTED_CAPABILITY`: WebDriver has no key code for them.
+- On macOS, a chord that runs a text editing command
+  (`Shift+Control+Alt+KeyB` selects the word before the caret) reaches the
+  page as keys only.
+- An HTML drag (`dragTo`, or a swipe from a `draggable` element) fires
+  untrusted drag events, so an app that checks `event.isTrusted` ignores
+  the drop. Chromium's are trusted.
 
 ## Next
 

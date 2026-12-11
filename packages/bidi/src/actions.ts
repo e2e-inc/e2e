@@ -7,6 +7,7 @@
  * moved into the tab's viewport through the frames between.
  */
 
+import { randomUUID } from 'node:crypto';
 import { statSync, type Stats } from 'node:fs';
 import path from 'node:path';
 import {
@@ -27,8 +28,11 @@ import { REGISTRY_KEY } from '@e2e-dev/dom';
 import type { Budget } from './budget.ts';
 import { closingWindow, WaitEnded, withInputWindow } from './input-window.ts';
 import { isGone, lostFocus, notActionable, stale, unsupported } from './errors.ts';
-import { parseChord, type MouseButton } from './input.ts';
+import { DragIntercept, type TrustedDrag } from './html-drag.ts';
+import { parseChord, unknownKey, type MouseButton } from './input.ts';
+import { SCROLL_MODES } from './in-page/actionability.ts';
 import type { NodeOps, Readiness } from './in-page/node-ops.ts';
+import { pageCall } from './page-lib.ts';
 import type { NodeHome, Tab } from './tab.ts';
 
 /** How long a long press holds by default. */
@@ -63,13 +67,6 @@ interface Step extends WaitTarget {
 }
 
 type ActionOf<K extends LocatorAction['kind']> = Extract<LocatorAction, { readonly kind: K }>;
-
-interface Box {
-  readonly x: number;
-  readonly y: number;
-  readonly width: number;
-  readonly height: number;
-}
 
 /** The checks `waitReady` runs: the `NodeOps` that answer `Readiness`. */
 type ReadinessCheck = { [K in keyof NodeOps]: ReturnType<NodeOps[K]> extends Readiness ? K : never }[keyof NodeOps];
@@ -181,11 +178,9 @@ export async function swipeTab(tab: Tab, action: ActionOf<'swipe'>, budget: Budg
   await swipe(budget, tab, inside ? { x, y } : whole({ x: metrics.width / 2, y: metrics.height / 2 }), metrics, action);
 }
 
-/** `scrollTo` on the tab itself: the document's scrolling, to an edge. */
+/** `scrollTo` on the tab itself: the page's scrolling, or an app shell's scroller under the viewport's centre, to an edge. */
 export async function scrollTabTo(tab: Tab, edge: ActionOf<'scrollTo'>['edge'], budget: Budget): Promise<void> {
-  if (tab.rootPageId === undefined) throw stale('the page has not been read yet');
-  const home: NodeHome = { tab, context: tab.context, pageId: tab.rootPageId };
-  await budget.send(() => tab.op(home, 'scrollToEdge', edge));
+  await jumpToEdge(tab, tab.context, null, edge, budget.waits, budget);
 }
 
 /** Types into the focused element, one character at a time: no key goes out once the caller stopped waiting. */
@@ -242,41 +237,37 @@ async function waitReady<K extends ReadinessCheck>(target: WaitTarget, check: K,
 
 /**
  * Waits until the node can take a pointer action, then returns the point to
- * send it to, in the tab's viewport: in the document, laid out with a box,
- * enabled when `enabled` asks, scrolled into view, and the topmost thing at
- * its centre (or a label for it).
+ * send it to, in the tab's viewport: in the document, enabled when `enabled`
+ * asks, visible, holding still for two frames, scrolled into view, and the
+ * topmost thing at its centre (or a label for it). One page call per try
+ * (`in-page/actionability.ts`), plus one per frame between the node's
+ * document and the tab's. A try that scrolled and still found the node
+ * covered or out of view scrolls another way the next time, as Playwright's
+ * retries do: a sticky header that covers the centre leaves the bottom edge.
  */
 async function actionablePoint(target: WaitTarget, enabled: boolean): Promise<ViewportPoint> {
   let reason = 'it never became actionable';
   let point: ViewportPoint | undefined;
-  let covered = false;
+  let tries = 0;
+  const { home } = target;
   const probe = async (): Promise<ViewportPoint | string> => {
-    const state = await op(target, 'checkEnabled', enabled);
-    if (!state.ok) return state.reason;
-    // A reply that came after the wait gave up sends no scroll: the operation has ended, and nothing more may reach the app.
+    // A wait that gave up sends no scroll: the operation has ended, and nothing more may reach the app.
     if (target.deadline.expired() || target.call.signal.aborted) return reason;
-    // After a read where something covered the element, it is scrolled to the centre, clear of sticky chrome at an edge. The scroll
-    // may wait for the page library's install first, and goes out only while the wait still runs.
-    if ((await whileWaiting(target, () => op(target, covered ? 'scrollIntoView' : 'scrollIntoViewIfNeeded'))) === ENDED) return reason;
-    const own = await op(target, 'box');
-    const label = own === null ? await op(target, 'labelPoint') : null;
-    const box: Box | undefined = own ?? (label === null ? undefined : { x: label.x - 0.5, y: label.y - 0.5, width: 1, height: 1 });
-    if (box === undefined) return 'it has no box on screen (hidden, or empty)';
-    const metrics = await target.home.tab.call('metrics');
-    // The box is in its own document's viewport, which the read of that document measures; a frame's is the frame's.
-    const shown = target.home.context === target.home.tab.context ? clip(box, metrics.width, metrics.height) : box;
-    if (shown === undefined) return 'it is outside the viewport';
-    const centre = whole({ x: shown.x + shown.width / 2, y: shown.y + shown.height / 2 });
-    const hit = await op(target, 'hitTest', centre.x, centre.y);
-    covered = !hit.ok;
-    if (!hit.ok) return hit.reason;
-    const offset = await target.home.tab.offsetOf(target.home.context, centre);
+    // The probe may wait for the page library's install first, and goes out only while the wait still runs.
+    const answer = await whileWaiting(target, () => pageCall(home.tab.connection, home.context, 'actionPoint', home.pageId, enabled, SCROLL_MODES[tries % SCROLL_MODES.length] ?? 'if-needed'));
+    if (answer === ENDED) return reason;
+    if (!answer.ok) {
+      if (answer.scrolled === true) tries += 1;
+      return answer.reason;
+    }
+    if (home.context === home.tab.context) return { x: answer.x, y: answer.y };
+    const offset = await home.tab.offsetOf(home.context, answer);
     if (offset === undefined) throw stale('the frame the element is in went away');
     if (!offset.hit) {
-      covered = true;
+      tries += 1;
       return 'the frame it is in is hidden, or something covers the frame there';
     }
-    return whole({ x: centre.x + offset.x, y: centre.y + offset.y });
+    return { x: answer.x + offset.x, y: answer.y + offset.y };
   };
   await pollCondition({
     deadline: target.deadline,
@@ -302,15 +293,6 @@ function whole(point: ViewportPoint): ViewportPoint {
   return { x: Math.round(point.x), y: Math.round(point.y) };
 }
 
-/** The part of a box inside a viewport of the given size, or undefined when none of it is. */
-function clip(box: Box, width: number, height: number): Box | undefined {
-  const left = Math.max(0, box.x);
-  const top = Math.max(0, box.y);
-  const right = Math.min(width, box.x + box.width);
-  const bottom = Math.min(height, box.y + box.height);
-  return right > left && bottom > top ? { x: left, y: top, width: right - left, height: bottom - top } : undefined;
-}
-
 // --- node actions ---
 
 async function tap(step: Step, action: ActionOf<'tap' | 'doubleTap' | 'secondaryTap' | 'multiTap'>): Promise<void> {
@@ -328,19 +310,27 @@ async function focus(step: Step): Promise<void> {
 }
 
 /**
- * Scrolls the element into view once it lays out a box, as Playwright does:
- * one of no size counts, and it is scrolled once. Waiting for a box with an
- * area instead scrolled again whenever the first scroll made the page grow,
- * such as a lazy loader that fills the element when it comes into view.
+ * Scrolls the element into view once it lays out a box that holds still for
+ * two frames, as Playwright does: one of no size counts, and it is scrolled
+ * once. Waiting for a box with an area instead scrolled again whenever the
+ * first scroll made the page grow, such as a lazy loader that fills the
+ * element when it comes into view.
  */
 async function scrollIntoView(step: Step): Promise<void> {
+  let reason = 'it lays out no box (display: none, or not in the page)';
   await pollCondition({
     deadline: step.deadline,
     signal: step.call.signal,
     negated: false,
-    // A poll's scroll may wait for the page library's install first, and goes out only while the wait still runs.
-    evaluate: async () => (await whileWaiting(step, () => op(step, 'scrollIntoViewIfNeeded'))) === true,
-    onTimeout: () => notActionable('the element cannot be scrolled into view: it lays out no box (display: none, or not in the page)'),
+    evaluate: async () => {
+      // A poll's scroll may wait for the page library's install first, and goes out only while the wait still runs.
+      const outcome = await whileWaiting(step, () => pageCall(step.home.tab.connection, step.home.context, 'scrollNodeIntoView', step.home.pageId));
+      if (outcome === ENDED) return false;
+      if (outcome === 'scrolled') return true;
+      reason = outcome === 'moving' ? 'it is not stable: it is still moving' : 'it lays out no box (display: none, or not in the page)';
+      return false;
+    },
+    onTimeout: () => notActionable(`the element cannot be scrolled into view: ${reason}`),
   });
 }
 
@@ -547,13 +537,46 @@ async function swipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
 /** Scrolls the node's container to an edge, then waits for it to stay there, as content that loads on reaching the edge may move it. */
 async function scrollTo(step: Step, action: ActionOf<'scrollTo'>): Promise<void> {
   await waitReady(step, 'checkConnected');
-  await pollCondition({
-    deadline: step.deadline,
-    signal: step.call.signal,
-    negated: false,
-    evaluate: async () => (await step.budget.send(() => op(step, 'scrollToEdge', action.edge))).atEdge,
-    onTimeout: () => new EngineError('OPERATION_TIMEOUT', `the container did not stay at its ${action.edge} edge`, { retryable: false }),
-  });
+  await jumpToEdge(step.home.tab, step.home.context, step.home.pageId, action.edge, step.deadline, step.budget);
+}
+
+/** Below this much time left no jump starts: a jump is a round trip and a rendered frame, and one cut short would only report the deadline late. */
+const MIN_JUMP_MS = 50;
+
+/**
+ * Jumps a container to `edge` until a jump moves nothing (`in-page/scroll-to.ts`),
+ * as `@e2e-dev/web`'s `scrollTo` does: the node's container, or with no node
+ * the page, else the scroller under the viewport's centre. Content that loads
+ * at the end after a jump's frame gets another jump. The loop runs here, one
+ * page call per jump, so a cancelled step leaves nothing running in the page.
+ */
+async function jumpToEdge(tab: Tab, context: string, pageId: string | null, edge: ActionOf<'scrollTo'>['edge'], deadline: Deadline, budget: Budget): Promise<void> {
+  const key = `scroll-${randomUUID()}`;
+  let jumps = 0;
+  let firstExtent: number | undefined;
+  let grew = false;
+  const outOfTime = (): EngineError => {
+    const done = `${jumps} ${jumps === 1 ? 'jump' : 'jumps'}`;
+    const reason =
+      jumps === 0
+        ? `the time ran out before the first jump toward the ${edge} edge`
+        : grew
+          ? `more content kept loading at the ${edge} edge after ${done}, until the time ran out`
+          : `the time ran out after ${done}, before a jump confirmed the ${edge} edge`;
+    return new EngineError('OPERATION_TIMEOUT', reason, { retryable: false });
+  };
+  for (;;) {
+    budget.call.signal.throwIfAborted();
+    if (deadline.remaining() < MIN_JUMP_MS) throw outOfTime();
+    const answer = await budget.send(() => pageCall(tab.connection, context, 'scrollJump', pageId, edge, key));
+    if (answer.state === 'settled' || answer.state === 'none') return;
+    // A container that left the page is found again from the node, which fails as stale when the node left too.
+    if (answer.state === 'moved') {
+      jumps += 1;
+      firstExtent ??= answer.from;
+      if (answer.extent > firstExtent) grew = true;
+    }
+  }
 }
 
 // --- pointer gestures at a point, which node and point actions share ---
@@ -585,15 +608,18 @@ async function longPress(budget: Budget, tab: Tab, at: ViewportPoint, durationMs
  * Presses at `from` and drags to the point `target` answers once the pointer
  * is down, through a move in between so drag handlers see motion before the
  * drop. With `html`, a drag that starts on a `draggable` element is an HTML
- * drag instead: the page fires its drag events, since the protocol's pointer
- * input starts no HTML drag in Chromium, nor in Firefox for a paced swipe.
- * Those events are not trusted, so an app that checks `isTrusted` on them
- * ignores the drop.
+ * drag instead. On Chromium the browser intercepts the drag the page starts
+ * and the engine sends the rest of it as drag input (`html-drag.ts`), so the
+ * page gets trusted drag events. Firefox has no way to send drag input, and
+ * its pointer input starts no HTML drag for a paced swipe: there the page
+ * fires the drag events, which are not trusted, so an app that checks
+ * `isTrusted` on them ignores the drop.
  */
 async function drag(budget: Budget, tab: Tab, from: ViewportPoint, target: () => Promise<ViewportPoint>, durationMs?: number, html = false): Promise<void> {
   const { mouse } = tab;
   await budget.send(() => mouse.move(from.x, from.y));
-  if (html) {
+  const intercept = html ? await budget.send(() => DragIntercept.start(tab.connection, tab.context)) : undefined;
+  if (html && intercept === undefined) {
     const to = await target();
     const dragged = await budget.send(() => tab.call('htmlDrag', from.x, from.y, to.x, to.y));
     if (dragged === 'dropped' || dragged === 'refused') {
@@ -603,18 +629,46 @@ async function drag(budget: Budget, tab: Tab, from: ViewportPoint, target: () =>
     // An app that cancels `dragstart` follows the pointer itself (a sortable list), so the drag is the pointer's. The pointer's own
     // drag fires `dragstart` once more, which the app cancels again.
   }
-  await budget.send(() => mouse.down());
+  // A drag the browser may intercept takes the press through the same DevTools session (`html-drag.ts`).
+  const button = intercept ?? { press: () => mouse.down(), moveTo: (x: number, y: number) => mouse.move(x, y), release: () => mouse.up() };
+  let dragging: TrustedDrag | undefined;
+  // Whether the drag is the pointer's for good: no intercept, or the page cancelled the drag it started.
+  let pointerOnly = intercept === undefined;
+  let dropped = false;
   try {
+    await budget.send(() => button.press(from.x, from.y));
     // Measured again: an app may rearrange on the press (a list lifting the item).
     const to = await target();
     const steps = durationMs === undefined ? 2 : Math.max(2, Math.round(durationMs / FRAME_MS));
     for (let index = 1; index <= steps; index += 1) {
-      await budget.send(() => mouse.move(from.x + ((to.x - from.x) * index) / steps, from.y + ((to.y - from.y) * index) / steps));
+      const x = from.x + ((to.x - from.x) * index) / steps;
+      const y = from.y + ((to.y - from.y) * index) / steps;
+      const drop = dragging;
+      if (drop !== undefined) await budget.send(() => drop.over(x, y));
+      else {
+        await budget.send(() => button.moveTo(x, y));
+        // The browser starts a drag on the first move past a few pixels: the page's drag, or none and the pointer goes on.
+        if (!pointerOnly && intercept !== undefined) {
+          const started = await budget.send(() => intercept.started(x, y));
+          if (started === 'pointer') pointerOnly = true;
+          else dragging = started;
+        }
+      }
       if (durationMs !== undefined) await sleep(durationMs / steps, budget.call.signal);
     }
-    await budget.send(() => mouse.move(to.x, to.y));
+    const drop = dragging;
+    if (drop === undefined) await budget.send(() => button.moveTo(to.x, to.y));
+    else {
+      await budget.send(() => drop.drop(to.x, to.y));
+      dropped = true;
+    }
   } finally {
-    await mouse.up();
+    try {
+      if (dragging !== undefined && !dropped) await dragging.cancel().catch(() => undefined);
+      if (dragging === undefined) await button.release();
+    } finally {
+      await intercept?.stop();
+    }
   }
 }
 
@@ -652,7 +706,7 @@ async function withModifiers(budget: Budget, tab: Tab, modifiers: readonly strin
 
 /** A key as the keyboard presses it: the key and the modifiers held with it. */
 function keyChord(key: string): { readonly key: string; readonly modifiers: readonly string[] } {
-  const parsed = parseChord(key);
-  if (parsed === undefined) throw unsupported(`Unknown key: ${JSON.stringify(key)}`);
+  const parsed = parseChord(key, true);
+  if (parsed === undefined) throw unsupported(unknownKey(key));
   return parsed;
 }

@@ -1,0 +1,136 @@
+/**
+ * The editing commands macOS binds to key chords in a text field by default
+ * (Cocoa's standard key bindings), which a person's Chrome runs through the
+ * system and Chromium driven over WebDriver BiDi does not: a chord such as
+ * `Shift+Control+Alt+KeyB` reaches the page as keys and selects nothing.
+ * Only chords with Control, Alt, or Meta are listed: a plain or shifted key
+ * the browser already handles. Commands that insert text are left out, as
+ * Chromium's `Input.dispatchKeyEvent` takes none. Keyed by the modifiers in
+ * the order Shift, Control, Alt, Meta, then the key's code; each value is
+ * the command names in Chromium's spelling (Cocoa's selector, with no colon).
+ */
+export const MAC_EDITING_COMMANDS: Readonly<Record<string, readonly string[]>> = {
+  'Control+KeyA': ['moveToBeginningOfParagraph'],
+  'Control+KeyB': ['moveBackward'],
+  'Control+KeyD': ['deleteForward'],
+  'Control+KeyE': ['moveToEndOfParagraph'],
+  'Control+KeyF': ['moveForward'],
+  'Control+KeyH': ['deleteBackward'],
+  'Control+KeyK': ['deleteToEndOfParagraph'],
+  'Control+KeyL': ['centerSelectionInVisibleArea'],
+  'Control+KeyN': ['moveDown'],
+  'Control+KeyO': ['moveBackward'],
+  'Control+KeyP': ['moveUp'],
+  'Control+KeyT': ['transpose'],
+  'Control+KeyV': ['pageDown'],
+  'Control+KeyY': ['yank'],
+  'Control+Backspace': ['deleteBackwardByDecomposingPreviousCharacter'],
+  'Control+ArrowUp': ['scrollPageUp'],
+  'Control+ArrowDown': ['scrollPageDown'],
+  'Control+ArrowLeft': ['moveToLeftEndOfLine'],
+  'Control+ArrowRight': ['moveToRightEndOfLine'],
+  'Shift+Control+KeyA': ['moveToBeginningOfParagraphAndModifySelection'],
+  'Shift+Control+KeyB': ['moveBackwardAndModifySelection'],
+  'Shift+Control+KeyE': ['moveToEndOfParagraphAndModifySelection'],
+  'Shift+Control+KeyF': ['moveForwardAndModifySelection'],
+  'Shift+Control+KeyN': ['moveDownAndModifySelection'],
+  'Shift+Control+KeyP': ['moveUpAndModifySelection'],
+  'Shift+Control+KeyV': ['pageDownAndModifySelection'],
+  'Shift+Control+Backspace': ['deleteBackwardByDecomposingPreviousCharacter'],
+  'Shift+Control+ArrowUp': ['scrollPageUp'],
+  'Shift+Control+ArrowDown': ['scrollPageDown'],
+  'Shift+Control+ArrowLeft': ['moveToLeftEndOfLineAndModifySelection'],
+  'Shift+Control+ArrowRight': ['moveToRightEndOfLineAndModifySelection'],
+  'Alt+Backspace': ['deleteWordBackward'],
+  'Alt+Escape': ['complete'],
+  'Alt+ArrowUp': ['moveBackward', 'moveToBeginningOfParagraph'],
+  'Alt+ArrowDown': ['moveForward', 'moveToEndOfParagraph'],
+  'Alt+ArrowLeft': ['moveWordLeft'],
+  'Alt+ArrowRight': ['moveWordRight'],
+  'Alt+Delete': ['deleteWordForward'],
+  'Alt+PageUp': ['pageUp'],
+  'Alt+PageDown': ['pageDown'],
+  'Shift+Alt+Backspace': ['deleteWordBackward'],
+  'Shift+Alt+Escape': ['complete'],
+  'Shift+Alt+ArrowUp': ['moveParagraphBackwardAndModifySelection'],
+  'Shift+Alt+ArrowDown': ['moveParagraphForwardAndModifySelection'],
+  'Shift+Alt+ArrowLeft': ['moveWordLeftAndModifySelection'],
+  'Shift+Alt+ArrowRight': ['moveWordRightAndModifySelection'],
+  'Shift+Alt+Delete': ['deleteWordForward'],
+  'Shift+Alt+PageUp': ['pageUp'],
+  'Shift+Alt+PageDown': ['pageDown'],
+  'Control+Alt+KeyB': ['moveWordBackward'],
+  'Control+Alt+KeyF': ['moveWordForward'],
+  'Control+Alt+Backspace': ['deleteWordBackward'],
+  'Shift+Control+Alt+KeyB': ['moveWordBackwardAndModifySelection'],
+  'Shift+Control+Alt+KeyF': ['moveWordForwardAndModifySelection'],
+  'Shift+Control+Alt+Backspace': ['deleteWordBackward'],
+  'Meta+NumpadSubtract': ['cancel'],
+  'Meta+Backspace': ['deleteToBeginningOfLine'],
+  'Meta+ArrowUp': ['moveToBeginningOfDocument'],
+  'Meta+ArrowDown': ['moveToEndOfDocument'],
+  'Meta+ArrowLeft': ['moveToLeftEndOfLine'],
+  'Meta+ArrowRight': ['moveToRightEndOfLine'],
+  'Shift+Meta+NumpadSubtract': ['cancel'],
+  'Shift+Meta+Backspace': ['deleteToBeginningOfLine'],
+  'Shift+Meta+ArrowUp': ['moveToBeginningOfDocumentAndModifySelection'],
+  'Shift+Meta+ArrowDown': ['moveToEndOfDocumentAndModifySelection'],
+  'Shift+Meta+ArrowLeft': ['moveToLeftEndOfLineAndModifySelection'],
+  'Shift+Meta+ArrowRight': ['moveToRightEndOfLineAndModifySelection'],
+};
+
+/**
+ * The Windows virtual key code Chromium reads from a key event, for the keys
+ * a chord above or a key with no WebDriver key code names, by code.
+ */
+export const VIRTUAL_KEY_CODES: Readonly<Record<string, number>> = {
+  ...Object.fromEntries([...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].map((letter, index) => [`Key${letter}`, 65 + index])),
+  Backspace: 8,
+  Tab: 9,
+  Enter: 13,
+  NumpadEnter: 13,
+  Escape: 27,
+  PageUp: 33,
+  PageDown: 34,
+  End: 35,
+  Home: 36,
+  ArrowLeft: 37,
+  ArrowUp: 38,
+  ArrowRight: 39,
+  ArrowDown: 40,
+  Delete: 46,
+  NumpadSubtract: 109,
+  CapsLock: 20,
+  PrintScreen: 44,
+  ContextMenu: 93,
+  NumLock: 144,
+  ScrollLock: 145,
+  ...Object.fromEntries(Array.from({ length: 12 }, (_, index) => [`F${13 + index}`, 124 + index])),
+  AudioVolumeMute: 173,
+  AudioVolumeDown: 174,
+  AudioVolumeUp: 175,
+  MediaTrackNext: 176,
+  MediaTrackPrevious: 177,
+  MediaStop: 178,
+  MediaPlayPause: 179,
+};
+
+/**
+ * The keys WebDriver has no key code for, which only Chromium presses,
+ * through its DevTools protocol: each is its own key name and code.
+ */
+export const DEVTOOLS_ONLY_KEYS: ReadonlySet<string> = new Set([
+  'CapsLock',
+  'PrintScreen',
+  'ContextMenu',
+  'NumLock',
+  'ScrollLock',
+  ...Array.from({ length: 12 }, (_, index) => `F${13 + index}`),
+  'AudioVolumeMute',
+  'AudioVolumeDown',
+  'AudioVolumeUp',
+  'MediaTrackNext',
+  'MediaTrackPrevious',
+  'MediaStop',
+  'MediaPlayPause',
+]);

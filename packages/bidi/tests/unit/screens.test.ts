@@ -53,6 +53,7 @@ function withPages(fake: Fake): void {
       };
       return success({ type: 'array', value: [{ type: 'string', value: JSON.stringify(meta) }] });
     }
+    if (name === 'scrollJump') return text(JSON.stringify({ state: 'settled', from: 0, extent: 0 }));
     return text(name === 'op' ? JSON.stringify({ display: context }) : 'true');
   });
 }
@@ -177,7 +178,9 @@ describe('BidiSurface screens', () => {
     await surface.perform(root.ref, { kind: 'scrollTo', edge: 'bottom' }, named(second.id));
     const calls = fake.sent.slice(from).filter((each) => each.method === 'script.callFunction');
     expect(calls.map((each) => contextOf(each.params))).toEqual([other]);
-    expect(JSON.parse(String((calls[0]!.params['arguments'] as { value: string }[])[1]!.value))).toEqual([`${other}-document`, 'scrollToEdge', ['bottom']]);
+    const [name, args] = (calls[0]!.params['arguments'] as { value: string }[]).map((each) => each.value);
+    expect(name).toBe('scrollJump');
+    expect(JSON.parse(String(args))).toEqual([null, 'bottom', expect.any(String)]);
   });
 
   it('refuses a node of one tab in a call that names another', async () => {

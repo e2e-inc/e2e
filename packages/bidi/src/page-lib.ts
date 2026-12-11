@@ -16,6 +16,8 @@
 import { BidiError, type BidiConnection, type BidiEventParams } from './protocol/connection.ts';
 import { checkInputWindow, holdInput } from './input-window.ts';
 import { activeUnder, nextFrame, nodeOp, type NodeOps } from './in-page/node-ops.ts';
+import { actionPoint, framePoint, scrollNodeIntoView, type PointAnswer, type ScrollMode } from './in-page/actionability.ts';
+import { scrollJump, type Edge, type JumpAnswer } from './in-page/scroll-to.ts';
 import {
   CLOSED_SHADOW_ROOTS_KEY,
   placeMasks,
@@ -37,20 +39,51 @@ export async function installPreloadScripts(connection: BidiConnection, userCont
   for (const script of READER_INIT_SCRIPTS) await connection.send('script.addPreloadScript', { functionDeclaration: `() => { ${script} }`, userContexts: [userContext] });
 }
 
+/**
+ * Firefox's own context menu, which a right click opens when the page lets
+ * its `contextmenu` event through. Firefox sends the engine's mouse input
+ * the way a real mouse's goes (`remote.events.async.mouse.enabled` in
+ * `launch/flags.ts`), so that menu stays open after the step and takes a
+ * later click, of this test or the next one in the browser: a tap that
+ * lands on its Reload item reloads the page. The preload cancels the event
+ * after the page's own listeners have seen it: a listener the window adds
+ * as the event starts runs after every listener it had before, and the
+ * page's handlers read `defaultPrevented` as the app left it.
+ */
+const NO_NATIVE_CONTEXT_MENU_PRELOAD = `() => {
+  addEventListener('contextmenu', (event) => {
+    if (!event.isTrusted) return;
+    addEventListener('contextmenu', (late) => { if (late === event && !late.defaultPrevented) late.preventDefault(); }, { once: true });
+  }, true);
+}`;
+
+/** Keeps Firefox from opening its own context menu over the pages of `userContext` (`NO_NATIVE_CONTEXT_MENU_PRELOAD`). */
+export async function suppressNativeContextMenu(connection: BidiConnection, userContext: string): Promise<void> {
+  await connection.send('script.addPreloadScript', { functionDeclaration: NO_NATIVE_CONTEXT_MENU_PRELOAD, userContexts: [userContext] });
+}
+
 /** The library's entries, by name, with the arguments each takes and what it answers. */
 export interface PageLibrary {
   /** Reads the document; with `selectors`, also the ids of the elements each one matches. */
   read(options: ReadOptions, selectors: readonly string[]): ReadAnswer;
   /** Runs one node operation on the element a read stamped with `id`. */
   op<K extends keyof NodeOps>(id: string, name: K, args: Parameters<NodeOps[K]>): ReturnType<NodeOps[K]>;
+  /** The point a pointer action on the element goes to, once it holds still, scrolled as `scroll` says (`in-page/actionability.ts`). */
+  actionPoint(id: string, enabled: boolean, scroll: ScrollMode): PointAnswer;
+  /** One jump of `scrollTo` toward an edge, from the element with `id` or, for null, the page (`in-page/scroll-to.ts`). */
+  scrollJump(id: string | null, edge: Edge, key: string): JumpAnswer;
+  /** Scrolls the element into view once it holds still (`in-page/actionability.ts`). */
+  scrollNodeIntoView(id: string): 'scrolled' | 'moving' | 'no-box';
   /** Runs one node operation on the focused element, through open and recorded shadow roots; null when nothing holds focus. */
   focused<K extends keyof NodeOps>(name: K, args: Parameters<NodeOps[K]>): ReturnType<NodeOps[K]> | null;
   /** The window of the iframe that holds this document's focus, which answers as that frame's browsing context; null when focus is in this document. */
   focusedFrame(): Window | null;
   /**
    * Where the frame's content starts in this document's viewport, and, for a
-   * point of the frame's own viewport, whether the frame is what a click at
-   * that point reaches here: shown, and not covered.
+   * point of the frame's own viewport, the offset that takes that point here
+   * through the transforms of the frame and the elements above it, and
+   * whether the frame is what a click at that point reaches: shown, and not
+   * covered.
    */
   frameBox(selector: string, x?: number, y?: number): { readonly x: number; readonly y: number; readonly hit: boolean } | null;
   placeMasks(selector: string): MaskState;
@@ -112,6 +145,10 @@ const LIBRARY = `(() => {
   const placeMasks = ${placeMasks.toString()};
   const removeMasks = ${removeMasks.toString()};
   const nextFrame = ${nextFrame.toString()};
+  const actionPoint = ${actionPoint.toString()};
+  const scrollNodeIntoView = ${scrollNodeIntoView.toString()};
+  const framePoint = ${framePoint.toString()};
+  const scrollJump = ${scrollJump.toString()};
   const closedRoots = globalThis[Symbol.for(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)})];
   const element = (id) => {
     const registry = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})];
@@ -196,6 +233,15 @@ const LIBRARY = `(() => {
     op(id, name, args) {
       return nodeOp(element(id), name, args);
     },
+    actionPoint(id, enabled, scroll) {
+      return actionPoint(element(id), enabled, scroll, nodeOp);
+    },
+    scrollJump(id, edge, key) {
+      return scrollJump(() => (id === null ? document.documentElement : element(id)), edge, id === null, key, closedRoots);
+    },
+    scrollNodeIntoView(id) {
+      return scrollNodeIntoView(element(id), nodeOp);
+    },
     focused(name, args) {
       const active = activeUnder(document, closedRoots);
       return active === null ? null : nodeOp(active, name, args);
@@ -207,10 +253,10 @@ const LIBRARY = `(() => {
     frameBox(selector, x, y) {
       const frame = frameAt(selector);
       if (frame === null) return null;
-      const box = frame.getBoundingClientRect();
-      const style = getComputedStyle(frame);
-      const left = box.left + frame.clientLeft + (parseFloat(style.paddingLeft) || 0);
-      const top = box.top + frame.clientTop + (parseFloat(style.paddingTop) || 0);
+      // Through the transforms of the frame and the elements above it, the offset that point needs here.
+      const mapped = framePoint(frame, typeof x === 'number' ? x : 0, typeof y === 'number' ? y : 0);
+      const left = mapped.x - (typeof x === 'number' ? x : 0);
+      const top = mapped.y - (typeof y === 'number' ? y : 0);
       if (typeof x !== 'number' || typeof y !== 'number') return { x: left, y: top, hit: true };
       if (!frame.checkVisibility({ visibilityProperty: true })) return { x: left, y: top, hit: false };
       let at = document.elementFromPoint(left + x, top + y);

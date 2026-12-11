@@ -49,7 +49,7 @@ class FakeElement {
   getRootNode(): FakeDocument {
     return this.ownerDocument;
   }
-  dispatchEvent(): boolean {
+  dispatchEvent(_event?: Event): boolean {
     return true;
   }
 }
@@ -114,6 +114,8 @@ class FakeBox extends FakeHTMLElement {
   /** Whether a plain assignment starts an animation, as `scroll-behavior: smooth` makes it, rather than moving now. */
   smooth = false;
   scrolledIntoView = false;
+  /** The alignment the last `scrollIntoView` asked for. */
+  scrolledTo: unknown;
   /** Whether the element lays out a box, as `display: none` makes it not. */
   rendered = true;
   private left = 0;
@@ -145,8 +147,9 @@ class FakeBox extends FakeHTMLElement {
     if (options.left !== undefined) this.left = this.clamp(options.left, this.scrollWidth - this.clientWidth);
     if (options.top !== undefined) this.top = this.clamp(options.top, this.scrollHeight - this.clientHeight);
   }
-  scrollIntoView(): void {
+  scrollIntoView(options?: unknown): void {
     this.scrolledIntoView = true;
+    this.scrolledTo = options;
   }
   private clamp(value: number, max: number): number {
     return Math.min(this.min + max, Math.max(this.min, value));
@@ -176,6 +179,12 @@ beforeEach(() => {
   vi.stubGlobal('document', doc);
   vi.stubGlobal('innerWidth', 800);
   vi.stubGlobal('innerHeight', 600);
+  vi.stubGlobal('scrollX', 0);
+  vi.stubGlobal('scrollY', 0);
+  vi.stubGlobal('scrollTo', (options: { left: number; top: number }) => {
+    vi.stubGlobal('scrollX', options.left);
+    vi.stubGlobal('scrollY', options.top);
+  });
   vi.stubGlobal('getComputedStyle', (element: FakeElement) => (element instanceof FakeBox ? element.computed : { position: 'static', overflowX: 'visible', overflowY: 'visible' }));
 });
 
@@ -221,6 +230,51 @@ describe('nodeOp', () => {
     expect(input.value).toBe('');
   });
 
+  it('sets the value of a month input the browser reads as text, with its input and change events', () => {
+    const input = new FakeInput(doc);
+    input.attributes.set('type', 'month');
+    const fired: string[] = [];
+    input.dispatchEvent = (event?: Event) => {
+      fired.push(`${event?.type}:${event?.composed}`);
+      return true;
+    };
+    expect(nodeOp(asNode(input), 'setValue', ['2013-05'])).toEqual({ ok: true });
+    expect(input.value).toBe('2013-05');
+    expect(fired).toEqual(['input:true', 'change:false']);
+  });
+
+  it('fires real events where the page redefined Event', () => {
+    const input = new FakeInput(doc);
+    input.type = 'date';
+    const original = Event;
+    const fired: unknown[] = [];
+    input.dispatchEvent = (event?: Event) => {
+      fired.push(event instanceof original);
+      return true;
+    };
+    vi.stubGlobal('UIEvent', class extends original {});
+    vi.stubGlobal('Event', null);
+    try {
+      expect(nodeOp(asNode(input), 'setValue', ['2024-01-02'])).toEqual({ ok: true });
+    } finally {
+      vi.stubGlobal('Event', original);
+    }
+    expect(fired).toEqual([true, true]);
+  });
+
+  it('fires real events where the page replaced UIEvent but not Event', () => {
+    const input = new FakeInput(doc);
+    input.type = 'date';
+    const fired: string[] = [];
+    input.dispatchEvent = (event?: Event) => {
+      fired.push(`${event?.type}:${event instanceof Event}`);
+      return true;
+    };
+    vi.stubGlobal('UIEvent', function NotAnEvent() {});
+    expect(nodeOp(asNode(input), 'setValue', ['2024-01-02'])).toEqual({ ok: true });
+    expect(fired).toEqual(['input:true', 'change:true']);
+  });
+
   it('focuses the editing host for an element inside it, and selects the element there', () => {
     const host = new FakeHTMLElement('DIV', doc);
     host.isContentEditable = true;
@@ -236,31 +290,6 @@ describe('nodeOp', () => {
 });
 
 describe('scrolling', () => {
-  /** A container 200 pixels wide over 1000 of content that scrolls sideways. */
-  function sideways(): FakeBox {
-    const scroller = new FakeBox(doc);
-    scroller.computed = { ...scroller.computed, overflowX: 'auto', overflowY: 'hidden' };
-    Object.assign(scroller, { clientWidth: 200, scrollWidth: 1000, clientHeight: 100, scrollHeight: 100 });
-    return scroller;
-  }
-
-  it('reaches both edges of content that overflows leftward', () => {
-    const scroller = sideways();
-    // Right-to-left content: the scroll offset runs from -800 at the left edge to 0 at the right.
-    scroller.min = -800;
-    expect(nodeOp(asNode(scroller), 'scrollToEdge', ['left'])).toEqual({ atEdge: true });
-    expect(scroller.scrollLeft).toBe(-800);
-    expect(nodeOp(asNode(scroller), 'scrollToEdge', ['right'])).toEqual({ atEdge: true });
-    expect(scroller.scrollLeft).toBe(0);
-  });
-
-  it('reaches the edge of a smooth-scrolling container before reading it', () => {
-    const scroller = sideways();
-    scroller.smooth = true;
-    expect(nodeOp(asNode(scroller), 'scrollToEdge', ['right'])).toEqual({ atEdge: true });
-    expect(scroller.scrollLeft).toBe(800);
-  });
-
   it('scrolls a box into view that the window holds but its scrolling container hides', () => {
     const scroller = new FakeBox(doc);
     scroller.computed = { ...scroller.computed, overflowX: 'hidden', overflowY: 'auto' };
@@ -281,6 +310,28 @@ describe('scrolling', () => {
     row.rect = { left: 0, top: 50, width: 100, height: 20 };
     nodeOp(asNode(row), 'scrollIntoViewIfNeeded', []);
     expect(row.scrolledIntoView).toBe(false);
+  });
+
+  it('moves a box larger than the window that already shows only to its nearest edge, as Chromium does', () => {
+    const body = new FakeBox(doc);
+    body.rect = { left: 0, top: 0, width: 800, height: 3000 };
+    nodeOp(asNode(body), 'scrollIntoViewIfNeeded', []);
+    expect(body.scrolledTo).toMatchObject({ block: 'nearest', inline: 'nearest' });
+  });
+
+  it('snaps the window to a whole pixel when the browser stopped it at a fraction, as Firefox does at the end of a page', () => {
+    const row = new FakeBox(doc);
+    row.rect = { left: 0, top: 2000, width: 100, height: 20 };
+    row.scrollIntoView = () => vi.stubGlobal('scrollY', 1248.87);
+    nodeOp(asNode(row), 'scrollIntoViewIfNeeded', []);
+    expect(globalThis.scrollY).toBe(1248);
+  });
+
+  it('centres a box on the axis it is wholly off', () => {
+    const row = new FakeBox(doc);
+    row.rect = { left: 0, top: 2000, width: 100, height: 20 };
+    nodeOp(asNode(row), 'scrollIntoViewIfNeeded', []);
+    expect(row.scrolledTo).toMatchObject({ block: 'center', inline: 'nearest' });
   });
 
   it('scrolls an element of no size into view, which counts as laid out', () => {
